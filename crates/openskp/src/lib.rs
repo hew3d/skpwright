@@ -43,8 +43,8 @@ pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
 pub use model::{Error, Model, Node};
 pub use settings::{
     Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,
-    RenderingOptions, Scene, SceneProperties, ShadowInfo, Style, Text, TextDefaults, Units,
-    Watermark,
+    MatchPhoto, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes, Style, Text,
+    TextDefaults, Units, Watermark,
 };
 
 /// Header-only identification: `(version, model_guid)` — works even when the
@@ -129,6 +129,35 @@ pub struct Definition {
     /// (§16.5). `None` on the legacy byte-scan path (which links
     /// positionally through `Model::definition_links` instead).
     pub map_index: Option<usize>,
+    /// The definition's preview image, a PNG or a JPEG, as the file
+    /// holds it; a group's definition has none.
+    pub thumbnail: Option<Vec<u8>>,
+    /// The camera the preview was rendered with.
+    pub thumbnail_camera: Option<Camera>,
+    /// A flag both containers store with a definition (§7.1, `0x1582`),
+    /// set on some definitions and clear on others; its meaning is not
+    /// decoded, and a new definition takes it set.
+    pub flag: bool,
+}
+
+impl Default for Definition {
+    /// A new definition: a component with the flag set, as the writers
+    /// wrote every definition before the flag was carried.
+    fn default() -> Definition {
+        Definition {
+            name: String::new(),
+            guid: String::new(),
+            kind: DefinitionKind::Component,
+            description: String::new(),
+            source_path: String::new(),
+            behaviour: Behaviour::default(),
+            timestamp: 0,
+            map_index: None,
+            thumbnail: None,
+            thumbnail_camera: None,
+            flag: true,
+        }
+    }
 }
 
 /// A placed component/group instance.
@@ -169,6 +198,13 @@ pub struct Instance {
     /// walk; `None` on the 2017 byte-scan fallback and on 2026 files,
     /// which have no store map.
     pub slot: Option<usize>,
+    /// The placement's own 16-byte GUID, hex; empty when unknown.
+    pub guid: String,
+    /// Whether the placement casts and receives shadows, and whether it
+    /// is locked (§5.2, §16.4); `None` on the legacy path.
+    pub casts_shadows: Option<bool>,
+    pub receives_shadows: Option<bool>,
+    pub locked: Option<bool>,
 }
 
 /// A material. `.skp` distinguishes solid from textured by on-disk shape.
@@ -178,6 +214,9 @@ pub enum Material {
         name: String,
         rgba: [u8; 4],
         opacity: f64,
+        /// The colorize type (§8.1, `colorizeType`): 0 on every authored
+        /// material, 1 on some library glass.
+        colorize_type: u32,
     },
     Textured {
         name: String,
@@ -204,6 +243,8 @@ pub enum Material {
         /// texture holds the tint in both of its colours (§8.1) and
         /// reads back with the tint here.
         texture_avg_rgba: Option<[u8; 4]>,
+        /// The colorize type (§8.1, `colorizeType`).
+        colorize_type: u32,
         /// Effective opacity 0..1 — same stored-slider semantics as
         /// solids: the record's f64 applies only when the use-opacity
         /// flag byte is set, else 1.0 (house.skp's "[Translucent Glass
@@ -226,7 +267,7 @@ pub struct Layer {
 /// the definition's for a definition run): the stored `[A, B, C, D]` with
 /// the unit normal `(A, B, C)` and the offset `D` in inches, so a point
 /// `p` (inches) lies on the plane when `A·x + B·y + C·z + D = 0`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SectionPlane {
     /// Persistent id — the identity a scene's `active_section_planes`
     /// names.
@@ -237,6 +278,11 @@ pub struct SectionPlane {
     /// decode them.
     pub name: String,
     pub symbol: String,
+    /// The layer's archive slot (0 = the default layer); link via
+    /// `Model::layer_of`.
+    pub layer: u16,
+    /// The material's archive slot; link via `Model::material_of`.
+    pub material: Option<u16>,
 }
 
 /// A curve (`CCurve` / `CArcCurve`, §6.4; §16.4 `0x1396` / `0x1397`): a
@@ -267,11 +313,17 @@ pub struct Arc {
 /// A tape-measure guide point (`CConstructionPoint`, §10.3; §16.4
 /// `0x1392`): the point and the anchor it was measured from, metres, in
 /// the owning run's local frame.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct GuidePoint {
     pub pid: u32,
     pub point_m: [f64; 3],
     pub anchor_m: [f64; 3],
+    /// The layer's archive slot (0 = the default layer); link via
+    /// `Model::layer_of`.
+    pub layer: u16,
+    /// The material's archive slot; link via `Model::material_of`.
+    pub material: Option<u16>,
+    pub hidden: bool,
 }
 
 /// A placed image (§16.4 `0x1390`): an instance of an image definition
@@ -301,6 +353,12 @@ pub struct Guide {
     pub pid: u32,
     /// Line-parameter bounds along `direction`, inches; ±1e30 = infinite.
     pub bounds: [f64; 2],
+    /// The layer's archive slot (0 = the default layer); link via
+    /// `Model::layer_of`.
+    pub layer: u16,
+    /// The material's archive slot; link via `Model::material_of`.
+    pub material: Option<u16>,
+    pub hidden: bool,
 }
 
 /// A typed attribute-dictionary value.
@@ -309,6 +367,87 @@ pub enum AttrValue {
     Int(i32),
     F64(f64),
     Bool(bool),
+}
+
+/// A value of an attribute dictionary (§10.5, §16.8).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Value {
+    #[default]
+    Nil,
+    Int(i32),
+    Float(f32),
+    Double(f64),
+    Bool(bool),
+    Text(String),
+    Array(Vec<Value>),
+    /// Eight bytes of a type that is not decoded (2017 type `0x0c`).
+    Bytes8([u8; 8]),
+    /// A point or a vector (2017 type `0x11`).
+    Vector([f64; 3]),
+}
+
+/// An attribute dictionary: a named set of keys and values that an
+/// object carries, as SketchUp's extensions and dynamic components store
+/// their data.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dictionary {
+    pub name: String,
+    /// The entries in the order the file holds them.
+    pub entries: Vec<(String, Value)>,
+    /// A 2017 field after the entries, 0 or 1, not decoded; kept for a
+    /// round trip.
+    pub flag: u32,
+}
+
+/// What owns a set of dictionaries: the model or an object of it, named
+/// by its place in the model's lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Owner {
+    Model,
+    /// Index into `Model::definitions`.
+    Definition(usize),
+    /// Index into `Model::materials`.
+    Material(usize),
+    /// Index into `Model::layers`.
+    Layer(usize),
+    /// Index into `Model::geometry`, then into the run's `mesh.faces`.
+    Face(usize, usize),
+    /// Into the run's `mesh.edges`.
+    Edge(usize, usize),
+    /// Into the run's `curves`.
+    Curve(usize, usize),
+    /// Into the run's `placed`.
+    Instance(usize, usize),
+    /// Into the run's `images`.
+    Image(usize, usize),
+    /// Into the run's `sections`.
+    SectionPlane(usize, usize),
+    /// Into the run's `guide_points`.
+    GuidePoint(usize, usize),
+    /// Index into `Model::guides`.
+    Guide(usize),
+    /// Index into `Model::texts`.
+    Text(usize),
+    /// Index into `Model::dimensions`.
+    Dimension(usize),
+}
+
+/// A classification schema stored with the model (§4, §16.1): the
+/// SKC archive SketchUp loaded from `source_path`, as the file holds
+/// it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Classification {
+    pub name: String,
+    pub source_path: String,
+    /// The `.skc` file, a ZIP archive.
+    pub data: Vec<u8>,
+}
+
+/// The dictionaries of one owner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attributes {
+    pub owner: Owner,
+    pub dictionaries: Vec<Dictionary>,
 }
 
 /// One attribute key/value (model options, geo-location, dynamic-component params).
@@ -354,6 +493,35 @@ pub struct PlacedInstance {
     /// walk; `None` on the 2017 byte-scan fallback and on 2026 files,
     /// which have no store map.
     pub slot: Option<usize>,
+    /// The placement's own 16-byte GUID, hex; empty when unknown, and a
+    /// writer then makes one.
+    pub guid: String,
+    /// Whether the placement casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
+    /// Locked against editing.
+    pub locked: bool,
+}
+
+impl Default for PlacedInstance {
+    /// A placement that casts and receives shadows and is not locked,
+    /// as SketchUp makes one; the rest zero and empty.
+    fn default() -> PlacedInstance {
+        PlacedInstance {
+            pid: 0,
+            defref: 0,
+            transform: [0.0; 13],
+            is_group: false,
+            material: 0,
+            hidden: false,
+            layer: 0,
+            slot: None,
+            guid: String::new(),
+            casts_shadows: true,
+            receives_shadows: true,
+            locked: false,
+        }
+    }
 }
 
 /// Resolved concrete topology of one geometry run (a box → 8/12/6).
@@ -636,6 +804,7 @@ pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagno
                         hidden,
                         layer,
                         is_group,
+                        more,
                         ..
                     }) => Some(PlacedInstance {
                         pid: *pid,
@@ -646,6 +815,10 @@ pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagno
                         hidden: *hidden,
                         layer: *layer,
                         is_group: *is_group,
+                        guid: more.guid.iter().map(|x| format!("{x:02x}")).collect(),
+                        casts_shadows: more.casts_shadows,
+                        receives_shadows: more.receives_shadows,
+                        locked: more.locked,
                     }),
                     _ => None,
                 })

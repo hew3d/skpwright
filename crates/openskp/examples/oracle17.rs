@@ -12,6 +12,7 @@ fn material_json(m: &openskp::Material) -> Value {
             name,
             rgba,
             opacity,
+            ..
         } => {
             json!({"name": name, "kind": "solid", "rgba": rgba, "opacity": opacity})
         }

@@ -378,9 +378,11 @@ pub struct Units {
     pub snap_angle: f64,
     pub suppress_units_display: bool,
     pub force_inch_display: bool,
-    /// 2026 only: 0 in², 1 ft², 2 mm², 3 cm², 4 m², 5 yd².
+    /// 0 in², 1 ft², 2 mm², 3 cm², 4 m², 5 yd². Every 2026 file holds
+    /// it; a 2017 file only when a later SketchUp saved it (SketchUp
+    /// 2017 ignores it and drops it on save).
     pub area_unit: Option<u32>,
-    /// 2026 only: 0 in³ … 5 yd³, 6 litres, 7 US gallons.
+    /// 0 in³ … 5 yd³, 6 litres, 7 US gallons; present as `area_unit` is.
     pub volume_unit: Option<u32>,
     pub area_precision: Option<u32>,
     pub volume_precision: Option<u32>,
@@ -452,6 +454,44 @@ pub struct Watermark {
     /// The watermark's image (PNG or JPEG bytes), when the reader could
     /// reach it.
     pub image_bytes: Option<Vec<u8>>,
+    /// UNIX time the image was loaded; 0 when unknown, and a writer then
+    /// stores the time of writing.
+    pub time: u32,
+}
+
+/// The strokes of a sketchy-edge style (§10.8): the images its edges
+/// are drawn with, one for each stroke length and variant.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Strokes {
+    /// Two numbers of the style, 0.0–0.02 and 1.0–2.1 observed; not
+    /// decoded.
+    pub numbers: [f64; 2],
+    /// Three settings, not decoded: a u32 (the height of the images in
+    /// most styles), a u8 and a u32.
+    pub settings: (u32, u8, u32),
+    /// The images stored for each length.
+    pub variants: u32,
+    /// The stroke lengths in pixels, ascending.
+    pub lengths: Vec<u32>,
+    /// The images, PNGs, the variants of the first length first.
+    pub images: Vec<Vec<u8>>,
+}
+
+/// The photo of a Match Photo scene (§10.10).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MatchPhoto {
+    /// Where the image was loaded from.
+    pub path: String,
+    /// The image, as the file holds it.
+    pub image: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// UNIX seconds.
+    pub time: u32,
+    pub scale: f64,
+    /// Points in the image, x and y from 0 to 1 and a zero: the ends of
+    /// the perspective bars among them.
+    pub points: Vec<[f64; 3]>,
 }
 
 /// A saved style (§10.8, §16.14): its display settings and watermarks.
@@ -463,6 +503,10 @@ pub struct Style {
     pub guid: String,
     pub settings: RenderingOptions,
     pub watermarks: Vec<Watermark>,
+    /// The strokes of a sketchy-edge style (§10.8), which a 2017 file
+    /// stores with the style; how a 2026 file stores them is not known,
+    /// so a 2026 file written from the model leaves them out.
+    pub strokes: Option<Strokes>,
 }
 
 /// The model axes: origin in metres and three unit directions.
@@ -518,6 +562,36 @@ pub struct Scene {
     /// on the 2017 legacy byte-scan path.
     pub hidden_layers: Vec<usize>,
     pub in_animation: bool,
+    /// The scene's preview image, a PNG, as the file holds it.
+    pub thumbnail: Option<Vec<u8>>,
+    /// The photo of a Match Photo scene (§10.10), which a 2017 file
+    /// stores with the scene; how a 2026 file stores it is not known, so
+    /// a 2026 file written from the model leaves it out.
+    pub match_photo: Option<MatchPhoto>,
+}
+
+impl Default for Scene {
+    /// A nameless scene saving the seven 2017 properties and taking part
+    /// in the animation, with no part of its own: a writer fills each
+    /// saved property from the model's.
+    fn default() -> Scene {
+        Scene {
+            name: String::new(),
+            description: String::new(),
+            saved: SceneProperties(127),
+            camera: None,
+            rendering: None,
+            style: None,
+            shadows: None,
+            axes: None,
+            hidden_entities: Vec::new(),
+            active_section_planes: Vec::new(),
+            hidden_layers: Vec::new(),
+            in_animation: true,
+            thumbnail: None,
+            match_photo: None,
+        }
+    }
 }
 
 /// A text font (§10.1, §16.13).
@@ -531,7 +605,7 @@ pub struct Font {
 }
 
 /// What a text or dimension is attached to (§16.13 anchor).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Anchor {
     /// 0 none, 2 a vertex, 5 a point on an edge.
     pub kind: u32,
@@ -547,8 +621,9 @@ pub struct Anchor {
 }
 
 /// How a text is led to its anchor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Leader {
+    #[default]
     None,
     ViewBased,
     Pushpin,
@@ -573,6 +648,37 @@ pub struct Text {
     pub arrow: u32,
     /// Index into `Model::fonts`.
     pub font: Option<usize>,
+    /// The layer's archive slot (0 = the default layer); link via
+    /// `Model::layer_of`.
+    pub layer: u16,
+    /// The material's archive slot; link via `Model::material_of`.
+    pub material: Option<u16>,
+    pub hidden: bool,
+    /// The direction the view looked along when the text was placed
+    /// (a unit vector; `[0, 0, -1]` when unknown).
+    pub view_direction: [f64; 3],
+}
+
+impl Default for Text {
+    /// A new one, with the values the writers wrote before these fields
+    /// were carried.
+    fn default() -> Text {
+        Text {
+            pid: 0,
+            def_index: None,
+            content: String::new(),
+            screen_position: [0.0; 2],
+            anchor: Anchor::default(),
+            leader_offset: [0.0; 3],
+            leader: Leader::None,
+            arrow: 0,
+            font: None,
+            layer: 0,
+            material: None,
+            hidden: false,
+            view_direction: [0.0, 0.0, -1.0],
+        }
+    }
 }
 
 /// A linear dimension (§10.1, §16.13).
@@ -596,6 +702,42 @@ pub struct Dimension {
     pub aligned: bool,
     /// Index into `Model::fonts`.
     pub font: Option<usize>,
+    /// The arrow at the ends: 0 none, 1 slash, 2 dot, 3 closed, 4 open.
+    pub arrow: u32,
+    /// The layer's archive slot (0 = the default layer); link via
+    /// `Model::layer_of`.
+    pub layer: u16,
+    /// The material's archive slot; link via `Model::material_of`.
+    pub material: Option<u16>,
+    pub hidden: bool,
+    /// A field of the record, 1 or 2, whose meaning is not decoded;
+    /// kept for a round trip (§10.1).
+    pub variant: u32,
+}
+
+impl Default for Dimension {
+    /// A new one, with the values the writers wrote before these fields
+    /// were carried.
+    fn default() -> Dimension {
+        Dimension {
+            pid: 0,
+            def_index: None,
+            text_override: String::new(),
+            start: Anchor::default(),
+            end: Anchor::default(),
+            normal: [0.0, 0.0, 1.0],
+            x_axis: [1.0, 0.0, 0.0],
+            offset_m: 0.0,
+            text_position: 0,
+            aligned: false,
+            font: None,
+            arrow: 1,
+            layer: 0,
+            material: None,
+            hidden: false,
+            variant: 1,
+        }
+    }
 }
 
 /// A component definition's behaviour (§7.1, §16.5).

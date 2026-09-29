@@ -41,6 +41,9 @@ two by their coordinates. No separate `.dae` is kept here.
 | `blank-template-box.skp` | [`../2017/blank-template-box.skp`](../2017/blank-template-box.skp) | The cube in a truly blank template |
 | `box-component.skp` | [`../2017/box-component.skp`](../2017/box-component.skp) | One named component |
 | `box-component-two-instances.skp` | [`../2017/box-component-two-instances.skp`](../2017/box-component-two-instances.skp) | The same definition placed twice |
+| `box-component-no-cast.skp` | [`../2017/box-component-no-cast.skp`](../2017/box-component-no-cast.skp) | The instance's Cast Shadows off: drawing flag `0x02` clear (§16.4) |
+| `box-component-no-receive-shadows.skp` | [`../2017/box-component-no-receive-shadows.skp`](../2017/box-component-no-receive-shadows.skp) | Receive Shadows off: flag `0x04` clear |
+| `box-component-locked.skp` | [`../2017/box-component-locked.skp`](../2017/box-component-locked.skp) | The instance locked: flag `0x20` set |
 | `box-group.skp` | [`../2017/box-group.skp`](../2017/box-group.skp) | Grouped geometry: a group is a component instance with an anonymous definition. |
 | `box-one-material.skp` | [`../2017/box-one-material.skp`](../2017/box-one-material.skp) | One painted cube face |
 | `box-two-materials.skp` | [`../2017/box-two-materials.skp`](../2017/box-two-materials.skp) | Two distinct solid materials |

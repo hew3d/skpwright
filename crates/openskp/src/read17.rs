@@ -40,6 +40,14 @@ fn slot16(p: &Ptr) -> u16 {
     p.id().and_then(|id| u16::try_from(id).ok()).unwrap_or(0)
 }
 
+fn drawn(d: &crate::file17::Drawbase) -> crate::entity::Drawn {
+    crate::entity::Drawn {
+        material: slot16(&d.material),
+        layer: slot16(&d.layer),
+        hidden: d.hidden != 0,
+    }
+}
+
 fn slot32(p: &Ptr) -> u32 {
     p.id().unwrap_or(0)
 }
@@ -55,14 +63,28 @@ pub(crate) fn kept(b: &Body) -> bool {
         b,
         Body::Dib(_)
             | Body::Camera(_)
+            | Body::Thumbnail(_)
+            | Body::AttrContainer(_)
             | Body::AttrNamed(_)
             | Body::Material(_)
             | Body::Scene(_)
             | Body::Style(_)
             | Body::Watermark(_)
             | Body::BackgroundImage(_)
+            | Body::SchemaZip(_)
             | Body::Def(_)
     )
+}
+
+/// The attribute container an object names in its preamble, or, for a
+/// material, in its texture.
+pub(crate) fn attributes_of(b: &Body) -> Option<u32> {
+    if let Body::Material(m) = b {
+        if let Some(id) = m.texture.as_ref().and_then(|t| t.attrs.id()) {
+            return Some(id);
+        }
+    }
+    b.pre()?.attrs.id()
 }
 
 /// An object as the entity the model is built from.
@@ -120,6 +142,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                     always_faces_camera: v.mid[34] & 1 != 0,
                     shadows_face_sun: v.mid[34] & 2 != 0,
                 },
+                flag: v.mid[0] != 0,
             }),
             decl_index: (slot32(&v.space.active_layer) as usize).saturating_sub(1),
             count: v.space.entities.len(),
@@ -135,6 +158,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
         Body::Edge(v) => Entity::Edge {
             pid: v.pre.pid,
             at: f.marks[0] as u32,
+            material: slot16(&v.drawbase.material),
             soft: v.drawbase.soft != 0,
             smooth: v.drawbase.smooth != 0,
             hidden: v.drawbase.hidden != 0,
@@ -181,13 +205,19 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             pid: v.pre.pid,
             defref: slot32(&v.definition),
             transform: Box::new(v.transform),
-            name: v.name.text(),
             tf_at: f.marks[1],
             drawbase_at: f.marks[0],
             hidden: v.drawbase.hidden != 0,
             layer: slot16(&v.drawbase.layer),
             material: slot16(&v.drawbase.material),
             is_group: v.class == InstanceClass::Group,
+            more: Box::new(crate::entity::InstanceMore {
+                name: v.name.text(),
+                guid: v.guid,
+                casts_shadows: v.drawbase.casts_shadows != 0,
+                receives_shadows: v.drawbase.receives_shadows != 0,
+                locked: v.drawbase.locked != 0,
+            }),
         },
         Body::Relationship(v) => Entity::Relationship {
             pid: v.pre.pid,
@@ -219,6 +249,8 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
         Body::Dimension(v) => Entity::Dimension {
             pid: v.pre.pid,
             body: Box::new(DimensionBody {
+                drawn: drawn(&v.drawbase),
+                arrow: v.arrow,
                 text_override: v.text.text(),
                 font: child(&v.font),
                 anchors: [
@@ -230,11 +262,13 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                 offset: v.offset,
                 text_position: v.text_position,
                 aligned: v.aligned != 0,
+                variant: v.u,
             }),
         },
         Body::Text(v) => Entity::Text {
             pid: v.pre.pid,
             body: Box::new(TextBody {
+                drawn: drawn(&v.drawbase),
                 content: v.content.text(),
                 font: child(&v.font),
                 screen_position: v.screen,
@@ -242,6 +276,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                 anchor_point: v.anchor.point,
                 anchor_entity: child(&v.anchor.entity),
                 leader_offset: v.leader_offset,
+                view_direction: v.view_direction,
                 leader: v.leader,
                 arrow: v.arrow,
             }),
@@ -249,16 +284,17 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
         Body::SectionPlane(v) => Entity::SectionPlane {
             pid: v.pre.pid,
             plane: v.plane,
-            hidden: v.drawbase.hidden != 0,
+            drawn: drawn(&v.drawbase),
         },
         Body::GuidePoint(v) => Entity::ConstructionPoint {
             pid: v.pre.pid,
-            point_in: v.point,
-            anchor_in: v.anchor,
+            points_in: Box::new([v.point, v.anchor]),
+            drawn: drawn(&v.drawbase),
         },
         Body::GuideLine(v) => Entity::ConstructionLine {
             pid: v.pre.pid,
             params: Box::new(v.params),
+            drawn: drawn(&v.drawbase),
         },
         Body::Scene(_)
         | Body::Style(_)
@@ -280,6 +316,19 @@ pub(crate) struct Read17 {
     pub attributes: Vec<Attribute>,
     pub images: Vec<Image>,
     pub settings: Settings17,
+    /// The slot of the model's active layer.
+    pub active_layer: Option<usize>,
+    /// The dictionaries of every object that holds any, by the object's
+    /// slot, and the model's own (its space's, then its properties).
+    pub dictionaries: Vec<(usize, Vec<crate::Dictionary>)>,
+    pub model_dictionaries: Vec<crate::Dictionary>,
+    /// The model's preview images.
+    pub thumbnail: Option<Vec<u8>>,
+    pub preview: Option<Vec<u8>>,
+    /// Each definition's preview image and camera, by the definition's
+    /// slot.
+    pub definition_thumbnails: HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
+    pub classifications: Vec<crate::Classification>,
 }
 
 /// Read a 2017 file by the grammar. An error names what does not fit:
@@ -292,6 +341,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         mut definitions,
         file,
         records,
+        attributes: owned,
     } = c;
     definitions.sort_by_key(|f| f.id);
 
@@ -380,7 +430,87 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         attributes,
         images,
         settings,
+        active_layer: f.space.active_layer.id().map(|id| id as usize),
+        dictionaries: owned
+            .iter()
+            .filter_map(|&(owner, container)| {
+                let dicts = dictionaries_of(container, &records);
+                (!dicts.is_empty()).then_some((owner as usize, dicts))
+            })
+            .collect(),
+        model_dictionaries: [&f.space.pre.attrs, &f.properties]
+            .into_iter()
+            .filter_map(|p| p.id())
+            .flat_map(|id| dictionaries_of(id, &records))
+            .collect(),
+        thumbnail: image_bytes(&f.thumbnail, &records),
+        preview: image_bytes(&f.preview, &records),
+        classifications: f
+            .schemas
+            .iter()
+            .filter_map(|p| match records.get(&p.id()?)? {
+                Body::SchemaZip(z) => Some(crate::Classification {
+                    name: z.name.text(),
+                    source_path: z.path.text(),
+                    data: z.data.0.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
+        definition_thumbnails: records
+            .iter()
+            .filter_map(|(id, b)| match b {
+                Body::Def(d) => match records.get(&d.thumbnail.id()?)? {
+                    Body::Thumbnail(t) => Some((
+                        *id as usize,
+                        (image_bytes(&t.image, &records), camera_of(&t.camera, &records)),
+                    )),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
     })
+}
+
+/// A value of a dictionary as the model holds it.
+fn value(v: &AttrVal) -> crate::Value {
+    use crate::Value;
+    match v {
+        AttrVal::Nil => Value::Nil,
+        AttrVal::I32(x) => Value::Int(*x),
+        AttrVal::F32(x) => Value::Float(*x),
+        AttrVal::F64(x) => Value::Double(*x),
+        AttrVal::Bool(b) => Value::Bool(*b != 0),
+        AttrVal::Str(s) => Value::Text(s.text()),
+        AttrVal::Array(items) => Value::Array(items.iter().map(value).collect()),
+        AttrVal::Raw8(b) => Value::Bytes8(*b),
+        AttrVal::Vec3(p) => Value::Vector(*p),
+    }
+}
+
+/// The dictionaries of the attribute container at `container` (§10.5),
+/// in order; a face's texture placement in the same container is not
+/// one.
+fn dictionaries_of(container: u32, records: &HashMap<u32, Body>) -> Vec<crate::Dictionary> {
+    let Some(Body::AttrContainer(c)) = records.get(&container) else {
+        return Vec::new();
+    };
+    c.dictionaries
+        .iter()
+        .filter_map(|p| match records.get(&p.id()?)? {
+            Body::AttrNamed(d) => Some(crate::Dictionary {
+                name: d.name.text(),
+                entries: d
+                    .entries
+                    .iter()
+                    .map(|e| (e.key.text(), value(&e.value)))
+                    .collect(),
+                flag: d.tail,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The image an object pointer names, whatever its format (§8.2).
@@ -419,6 +549,7 @@ fn materials(ids: &[u32], records: &HashMap<u32, Body>) -> (Vec<Material>, Vec<(
                 name,
                 rgba: m.rgba,
                 opacity: opacity(m.opacity, m.use_opacity),
+                colorize_type: m.colorize,
             },
             Some(t) => {
                 let image = t.image.id();
@@ -441,6 +572,7 @@ fn materials(ids: &[u32], records: &HashMap<u32, Body>) -> (Vec<Material>, Vec<(
                     avg_rgba: Some(t.color),
                     colorized: m.kind == 2,
                     texture_avg_rgba: Some(m.rgba),
+                    colorize_type: m.colorize,
                     opacity: opacity(m.opacity, m.use_opacity),
                 }
             }
@@ -553,14 +685,33 @@ fn watermark(w: &Watermark17, background: bool, records: &HashMap<u32, Body>) ->
         blend: w.blend,
         scale: w.scale,
         image_bytes: image_bytes(&w.image, records),
+        time: w.time,
     }
 }
 
 /// A style's settings and its watermarks (§10.8).
-fn style(s: &Style17, records: &HashMap<u32, Body>) -> (RenderingOptions, Vec<Watermark>) {
+fn style(
+    s: &Style17,
+    records: &HashMap<u32, Body>,
+) -> (RenderingOptions, Vec<Watermark>, Option<Strokes>) {
     let mut settings = RenderingOptions::default();
     let mut watermarks = Vec::new();
+    let mut strokes = None;
     for item in &s.items {
+        if let Some(st) = item.strokes.as_deref() {
+            strokes = Some(Strokes {
+                numbers: st.numbers,
+                settings: (st.a, st.b, st.c),
+                variants: st.variants,
+                lengths: st.lengths.clone(),
+                images: st
+                    .images
+                    .iter()
+                    .filter_map(|p| image_bytes(p, records))
+                    .collect(),
+            });
+            continue;
+        }
         if item.id == ITEM_WATERMARKS {
             // Backgrounds, a null for the model, then overlays.
             let mut background = true;
@@ -596,7 +747,23 @@ fn style(s: &Style17, records: &HashMap<u32, Body>) -> (RenderingOptions, Vec<Wa
             }
         }
     }
-    (settings, watermarks)
+    (settings, watermarks, strokes)
+}
+
+/// A scene's matched photo (§10.10).
+fn match_photo(p: &Ptr, records: &HashMap<u32, Body>) -> Option<MatchPhoto> {
+    match records.get(&p.id()?)? {
+        Body::BackgroundImage(b) => Some(MatchPhoto {
+            path: b.path.text(),
+            image: image_bytes(&b.image, records).unwrap_or_default(),
+            width: b.width,
+            height: b.height,
+            time: b.time,
+            scale: b.scale,
+            points: b.points.clone(),
+        }),
+        _ => None,
+    }
 }
 
 fn text16(s: &S16) -> String {
@@ -636,7 +803,7 @@ fn settings(
         if s.styles.iter().any(|x| x.guid == guid) {
             continue;
         }
-        let (settings, watermarks) = style(st, records);
+        let (settings, watermarks, strokes) = style(st, records);
         slot_of_style.push(*id);
         s.styles.push(Style {
             name: text16(&st.name),
@@ -644,6 +811,7 @@ fn settings(
             guid,
             settings,
             watermarks,
+            strokes,
         });
     }
     let style_index = |p: &Ptr| -> Option<usize> {
@@ -714,8 +882,16 @@ fn settings(
                 Vec::new()
             },
             in_animation: sc.in_animation != 0,
+            thumbnail: (sc.thumb_flags == [1, 1] && !sc.thumb.0.is_empty())
+                .then(|| sc.thumb.0.clone()),
+            match_photo: match_photo(&sc.photo, records),
         });
     }
+
+    s.selected_scene = f
+        .selected_scene
+        .id()
+        .and_then(|id| f.scenes.iter().position(|p| p.id() == Some(id)));
 
     // Fonts, texts and dimensions are entities of the map.
     crate::settings17::annotations(&walk.map, &mut s);
@@ -864,9 +1040,10 @@ mod tests {
     }
 
     /// On every corpus file the grammar reads what the walk reads, and
-    /// two things more: the fonts of the annotation defaults, which the
-    /// walk ends before, and the end of a definition whose thumbnail is
-    /// a JPEG, which the walk puts before the image's quality (§8.2).
+    /// more: the fonts of the annotation defaults, which the walk ends
+    /// before; the end of a definition whose thumbnail is a JPEG, which
+    /// the walk puts before the image's quality (§8.2); the previews,
+    /// the dictionaries and the active layer, which the walk never read.
     #[test]
     fn the_grammar_reads_what_the_walk_reads() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
@@ -883,8 +1060,20 @@ mod tests {
                     continue;
                 }
                 let name = path.display();
-                let g = Model::parse_grammar(&d, &hdr).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let mut g = Model::parse_grammar(&d, &hdr).unwrap_or_else(|e| panic!("{name}: {e}"));
                 let w = Model::parse_walk(&d, hdr).unwrap();
+                assert!(g.definitions.iter().any(|d| d.thumbnail_camera.is_some()) || g.definitions.is_empty(), "{name}: previews");
+                for def in &mut g.definitions {
+                    def.thumbnail = None;
+                    def.thumbnail_camera = None;
+                }
+                for s in &mut g.scenes {
+                    s.thumbnail = None;
+                }
+                g.thumbnail = None;
+                g.preview = None;
+                g.dictionaries.clear();
+                g.active_layer = None;
                 for ((part, a), (_, b)) in parts(&w).into_iter().zip(parts(&g)) {
                     let (a, b) = match part {
                         "text_defaults" => continue,
@@ -912,6 +1101,168 @@ mod tests {
             }
         }
         assert!(read >= 70, "{read} files");
+    }
+
+    /// Survey: what a file loses when it is read into a model and the
+    /// model is written as a 2017 file. Both files are held as records
+    /// and every field is counted by the record it belongs to and its
+    /// value; what the source holds more of than the written file is
+    /// listed by field, with an example value.
+    #[test]
+    #[ignore]
+    fn survey_what_a_round_trip_loses() {
+        use crate::file17::{describe, File17};
+        fn fields(text: &str) -> std::collections::HashMap<String, i64> {
+            let mut out: std::collections::HashMap<String, i64> = Default::default();
+            // The records a line lies in, by their indentation.
+            let mut open: Vec<(usize, String)> = Vec::new();
+            for line in text.lines() {
+                let indent = line.len() - line.trim_start().len();
+                let t = line.trim().trim_end_matches(',');
+                while open.last().is_some_and(|(i, _)| *i >= indent) {
+                    open.pop();
+                }
+                if let Some(name) = t.strip_suffix(" {").or_else(|| t.strip_suffix("(")) {
+                    let name = name.rsplit(": ").next().unwrap_or(name);
+                    open.push((indent, name.to_string()));
+                    continue;
+                }
+                let Some((field, value)) = t.split_once(": ") else { continue };
+                if field == "id" || value.starts_with("Ref") || field == "pid" || field == "guid" {
+                    continue;
+                }
+                let owner = open
+                    .iter()
+                    .rev()
+                    .map(|(_, n)| n.as_str())
+                    .find(|n| n.ends_with("17") || n.chars().next().is_some_and(char::is_uppercase))
+                    .unwrap_or("File17");
+                *out.entry(format!("{owner}.{field} = {value}")).or_default() += 1;
+            }
+            out
+        }
+        let only = std::env::var("OPENSKP_READ17_PART").ok();
+        let mut lost: std::collections::BTreeMap<String, (i64, String, String)> = Default::default();
+        let mut read = 0;
+        for path in files() {
+            let Ok(d) = std::fs::read(&path) else { continue };
+            if d.len() > 30_000_000 {
+                continue;
+            }
+            let Some(hdr) = header::parse_header(&d) else { continue };
+            if !hdr.version.starts_with("{17.") {
+                continue;
+            }
+            let (Ok(source), Ok(model)) = (File17::read(&d), Model::parse(&d)) else { continue };
+            let Ok(built) = crate::build17::from_model(&model) else { continue };
+            read += 1;
+            let (a, b) = (fields(&describe(&source)), fields(&describe(&built.file)));
+            if let Some(part) = &only {
+                // Both sides of one field, file by file.
+                let side = |m: &std::collections::HashMap<String, i64>,
+                            o: &std::collections::HashMap<String, i64>| {
+                    let mut v: Vec<String> = m
+                        .iter()
+                        .filter(|(k, n)| k.starts_with(part.as_str()) && **n > o.get(*k).copied().unwrap_or(0))
+                        .map(|(k, n)| format!("{}x {}", n - o.get(k).copied().unwrap_or(0), &k[part.len()..].chars().take(90).collect::<String>()))
+                        .collect();
+                    v.sort();
+                    v.truncate(6);
+                    v
+                };
+                let (x, y) = (side(&a, &b), side(&b, &a));
+                if !x.is_empty() || !y.is_empty() {
+                    eprintln!("{:?}\n  source {x:?}\n  written {y:?}", path.file_name().unwrap());
+                }
+            }
+            for (key, n) in a {
+                let more = n - b.get(&key).copied().unwrap_or(0);
+                if more > 0 {
+                    let (field, value) = key.split_once(" = ").unwrap();
+                    let e = lost.entry(field.to_string()).or_insert((0, String::new(), String::new()));
+                    e.0 += more;
+                    if e.1.is_empty() {
+                        e.1 = value.chars().take(60).collect();
+                        e.2 = path.file_name().unwrap().to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
+        eprintln!("{read} files");
+        for (field, (n, value, file)) in lost {
+            eprintln!("{n:>9}  {field}  e.g. {value}  ({file})");
+        }
+    }
+
+    /// Survey: which classes of object carry attribute dictionaries, and
+    /// the dictionary names and value types they hold.
+    #[test]
+    #[ignore]
+    fn survey_the_attributes() {
+        use crate::file17::{AttrVal, Body, File17};
+        let mut owners: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut names: std::collections::BTreeMap<(String, String), usize> = Default::default();
+        let mut types: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut nested = 0;
+        fn kind(v: &AttrVal, types: &mut std::collections::BTreeMap<String, usize>) {
+            let k = match v {
+                AttrVal::Nil => "nil",
+                AttrVal::I32(_) => "i32",
+                AttrVal::F32(_) => "f32",
+                AttrVal::F64(_) => "f64",
+                AttrVal::Bool(_) => "bool",
+                AttrVal::Str(_) => "str",
+                AttrVal::Array(items) => {
+                    for i in items {
+                        kind(i, types);
+                    }
+                    "array"
+                }
+                AttrVal::Raw8(_) => "raw8",
+                AttrVal::Vec3(_) => "vec3",
+            };
+            *types.entry(k.to_string()).or_default() += 1;
+        }
+        for path in files() {
+            let Ok(d) = std::fs::read(&path) else { continue };
+            if d.len() > 60_000_000 {
+                continue;
+            }
+            let Ok((f, c)) = File17::collect(&d) else { continue };
+            let file_container = f.space.pre.attrs.id();
+            for (owner, container) in &c.attributes {
+                let class = match c.map.get(*owner as usize) {
+                    Some(crate::carchive::Slot::Object(e)) => e.class_name().to_string(),
+                    _ => "?".into(),
+                };
+                *owners.entry(class.clone()).or_default() += 1;
+                let Some(Body::AttrContainer(_)) = c.records.get(container) else { continue };
+                // The dictionaries of this container.
+                for (id, b) in &c.records {
+                    let Body::AttrNamed(dict) = b else { continue };
+                    let _ = id;
+                    let _ = dict;
+                }
+            }
+            let _ = file_container;
+            for b in c.records.values() {
+                let Body::AttrNamed(dict) = b else { continue };
+                if dict.pre.attrs.id().is_some() {
+                    nested += 1;
+                }
+                let owner = "dictionary";
+                *names.entry((owner.to_string(), dict.name.text())).or_default() += 1;
+                for e in &dict.entries {
+                    kind(&e.value, &mut types);
+                }
+            }
+        }
+        eprintln!("owners: {owners:?}\ntypes: {types:?}\nnested dictionaries: {nested}");
+        let mut v: Vec<_> = names.into_iter().collect();
+        v.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for ((_, name), n) in v.iter().take(40) {
+            eprintln!("{n:>7} {name:?}");
+        }
     }
 
     /// Survey: the image subtypes of every file, with the first bytes of

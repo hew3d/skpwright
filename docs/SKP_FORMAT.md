@@ -125,10 +125,14 @@ Consequences:
   section varies (thumbnails, attribute dictionaries, materials,
   imported images). Two structural anchors make calibration
   deterministic: the layer list is followed by an object pointer to the
-  **active layer**, which on every observed file is the default layer
+  **active layer**, which on every corpus file is the default layer
   in the slot directly after the `CLayer` class slot (single-layer
   files: `base = pointer − 2`); in multi-layer files the second list
-  layer's class-ref gives the `CLayer` class slot directly. A reader
+  layer's class-ref gives the `CLayer` class slot directly. The active
+  layer is any layer of the list: local production models name a
+  layer the user added, with the default layer hidden, and a
+  calibration by this pointer stops on them (the grammar of §4 reads
+  the pointer as what it is). A reader
   that walks the stream from 0x50 (§4) counts the slots and needs no
   calibration.
 - A writer assigns the map: a class is declared where an object of it is
@@ -211,7 +215,8 @@ u32 count, count × <pointer>   materials: CMaterial objects (§8.1); none in a
 3 bytes                     zeros
 u32 count, count × <pointer>   layers: CLayer objects (§8.3); a definition holds
                             one, its own copy of the default layer
-<pointer>                   the active layer
+<pointer>                   the active layer: the one new entities are drawn
+                            on, shown whatever its hidden flag says
 u32 count, count × <pointer>   definitions: CComponentDefinition objects;
                             none in a definition
 u32 count, count × <pointer>   THE ENTITY LIST
@@ -264,14 +269,20 @@ the preamble with a fixed 10-byte block:
 ```
 <pointer>     the material: a CMaterial object (null = none)      [§4n]
 u8            hidden flag (1 = entity hidden)
-u8, u8        01 01 on every element but a placed image (00 01)
-              (**candidate**: casts shadows, receives shadows — the
-              2026 flags, §16.4)
+u8            casts shadows (1 on every element but a placed image)
+u8            receives shadows (1 on every observed element)
 u8            soft flag (edges)
 u8            smooth flag (edges)
-u8            unknown (0 in all observed files)
+u8            locked flag (instances and groups; 0 elsewhere)
 <pointer>     the layer: a CLayer object (null = the default layer)
 ```
+
+The three flags are pinned by one-change pairs against
+`box-component.skp` [0x125f7]: `box-component-no-cast.skp` clears the
+first byte, `box-component-no-receive-shadows.skp` the second and
+`box-component-locked.skp` sets the byte after the smooth flag; nothing
+else in the entity changes. They are the 2026 flags `0x02`, `0x04` and
+`0x20` (§16.4), split one byte each.
 
 The two pointers are object pointers (§3.1): ten bytes while both
 targets sit below slot 0x7FFF, which materials and layers do in every
@@ -379,7 +390,9 @@ utf16             name
 utf16             description
 utf16             source path (library provenance; empty on authored files)
 u32               UNIX timestamp (publish/save date) [0x1581]
-u8                0 or 1                     [0x1582]
+u8                0 or 1                     [0x1582]: equal to the
+                  2026 field on all 144 definitions of one conversion,
+                  set on every definition by another; meaning undecoded
 27 bytes          zero in the corpus, except an f32 at +12 in 41 of 892
                   definitions; production models hold values in the
                   first three bytes too (no 2026 counterpart found;
@@ -1070,7 +1083,13 @@ earlier reading took it for a shared thumbnail.)
 The axes are a drawing element: a preamble with a null attribute
 pointer and pid mask 0, then a drawbase (§5.2). Next come the origin and
 the x, y and z axis directions (4 × 3 f64, `0x4651`–`0x4654`), and a u8
-that is 1 on a scene's axes and 0 on the model's. Bits 128 and above add no fields. The three
+that on a scene's axes equals the scene's "model axes" rendering option
+(§10.7, byte 117) and is 0 on the model's. SketchUp Make 2017 trusts
+the byte: a file whose scenes carried 1 beside a rendering option of 0
+came back from a re-save with both set (a five-scene model with the
+axes hidden). Where a scene saves no rendering options the byte follows
+the model's option (1 in a matched-photo model showing its axes). Bits
+128 and above add no fields. The three
 lists match the 2026 id lists in length. The bit-16 list holds the
 hidden entities (**candidate**), the bit-32 list the hidden layers
 (references to CLayer objects: 1, 3, 3 and 4 in a third-party bathroom
@@ -1226,8 +1245,6 @@ Unknown bytes inside otherwise-exact records:
   (§10.6).
 - CLayer: the two bytes after the internal name; the second pid field's
   role; the colour opacity, which the flag never applies (§8.3).
-- Drawbase: the two bytes after the hidden flag (shadow flags,
-  candidate) and the byte after the smooth flag (§5.2).
 - CCurve's u8; CRelationship's two object pointers (§6.4, §7.1).
 - CConstructionLine's 4-byte tail; CConstructionPoint's u8 (§10.3).
 - CDimensionLinear and CText: the constant fields and single-valued
@@ -1367,7 +1384,8 @@ shadows, `0x04` receives shadows, `0x08` soft, `0x10` smooth, `0x20`
 locked; the record is omitted when the byte would be 0. Hidden, soft and
 smooth are pinned across 33,041 theater edges and 13,268 faces; casts,
 receives and locked by one-change pairs on a component instance (web-app
-edits of `box.skp`).
+edits of `box.skp`) and by the 2026 saves of the three `box-component`
+variants of §5.2, which carry the same three changes.
 
 An entity container `0x1388` (the model's, or a definition's) holds a
 drawing-element header (its id is the id instances refer to) and pools:
@@ -1416,7 +1434,7 @@ A definition `0x157c`:
 | `0x1581` | u32 UNIX time: the 2017 tail's timestamp (§7.1), equal in all 892 definitions of the converted corpus models |
 | `0x1582` | u8 0/1 on every kind of definition: the 2017 u32 after the timestamp (§7.1); meaning undecoded |
 | `0x1583` | kind: 0 component, 1 group, 2 image (pinned against the instances that place each of 949 definitions) |
-| `0x1585` | thumbnail: `0x251c > 0x251d` camera (a `0x34bc` record, §16.9) and `0x251e > 0x2328` image {`0x2329` type (1 JPEG, 4 PNG — the 2017 `CDib` subtype, §8.2), `0x232a` archive path, `0x232c` JPEG quality (JPEG only)} |
+| `0x1585` | thumbnail: `0x251c` holding `0x251d` camera (a `0x34bc` record, §16.9) and `0x251e > 0x2328` image {`0x2329` type (1 JPEG, 4 PNG — the 2017 `CDib` subtype, §8.2), `0x232a` archive path (`thumbnails/<definition>.png` or `.jpg`; the record, not the name, links the two), `0x232c` JPEG quality (JPEG only)} |
 | `0x1b58` | behaviour (below) |
 
 Behaviour `0x1b58` (one-change pairs on a web-app component):
@@ -1646,8 +1664,12 @@ The keys are self-describing: `PageOptions` (`ShowTransition`,
 | `VolumeUnit` | 0 in³, 1 ft³, 2 mm³, 3 cm³, 4 m³, 5 yd³, 6 litres, 7 US gallons |
 | `SuppressUnitsDisplay`, `ForceInchDisplay` | bool |
 
-2017 files carry `UnitsOptions` too, without the area and volume keys;
-the conversion fills those in inconsistently. `LengthFormat` 2
+2017 files carry `UnitsOptions` too. Those SketchUp 2017 saved lack
+the area and volume keys, and the conversion fills those in
+inconsistently; a 2017 file a later SketchUp saved holds all four, in
+this order after `ForceInchDisplay` (third-party components saved as
+2017), and SketchUp Make 2017 opens such a file, ignores the keys and
+drops them on save (a box written with them and re-saved). `LengthFormat` 2
 (engineering, feet with decimals) exists only in 2017 files: the
 conversion writes format 0 with `LengthUnit` 1 and keeps the precision
 and snap length.

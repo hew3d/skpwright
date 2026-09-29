@@ -166,7 +166,7 @@ fn inv3(k: &[f64; 9]) -> Option<[f64; 9]> {
     ])
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct MeshEdge {
     /// The entity's persistent id (§4i).
     pub pid: u32,
@@ -178,6 +178,9 @@ pub struct MeshEdge {
     pub hidden: bool,
     /// Layer archive slot (0 = default layer); link via `Model::layer_of`.
     pub layer: u16,
+    /// The material painted on the edge, by archive slot; link via
+    /// `Model::material_of`.
+    pub material: Option<u16>,
     /// Index into the run's `curves` when the edge belongs to a curve.
     pub curve: Option<u32>,
 }
@@ -185,7 +188,14 @@ pub struct MeshEdge {
 /// Build the mesh from a run's object pool. `base` is the resolver's voted
 /// back-ref base: a back-ref `r` targets `map[r - base + 1]`.
 pub(crate) fn build(map: &[Slot], base: Option<i64>) -> Mesh {
-    build_ranges(map, base, &[(0, map.len())])
+    build_ranges(map, base, &[(0, map.len())]).0
+}
+
+/// The map slot each face and each edge of a mesh was built from.
+#[derive(Default)]
+pub(crate) struct MeshSlots {
+    pub faces: Vec<usize>,
+    pub edges: Vec<usize>,
 }
 
 /// [`build`] restricted to the map slots of `ranges` — the continuous walk's
@@ -194,7 +204,12 @@ pub(crate) fn build(map: &[Slot], base: Option<i64>) -> Mesh {
 /// dereference against the WHOLE map (with the continuous path's `base = 1`
 /// a back-ref `r` IS `map[r]`), but only in-range vertices/edges/faces
 /// enter the mesh.
-pub(crate) fn build_ranges(map: &[Slot], base: Option<i64>, ranges: &[(usize, usize)]) -> Mesh {
+pub(crate) fn build_ranges(
+    map: &[Slot],
+    base: Option<i64>,
+    ranges: &[(usize, usize)],
+) -> (Mesh, MeshSlots) {
+    let mut slots_of = MeshSlots::default();
     // The slots of the ranges, in order, each clipped to the map.
     let slots = || {
         ranges.iter().flat_map(|&(lo, hi)| {
@@ -243,9 +258,10 @@ pub(crate) fn build_ranges(map: &[Slot], base: Option<i64>, ranges: &[(usize, us
         }
     }
     // Edges, in pool order.
-    for (_, slot) in slots() {
+    for (i, slot) in slots() {
         if let Slot::Object(Entity::Edge {
             pid,
+            material,
             soft,
             smooth,
             hidden,
@@ -257,6 +273,7 @@ pub(crate) fn build_ranges(map: &[Slot], base: Option<i64>, ranges: &[(usize, us
         }) = slot
         {
             if let (Some(a), Some(b)) = (vert_of_child(v0), vert_of_child(v1)) {
+                slots_of.edges.push(i);
                 mesh.edges.push(MeshEdge {
                     pid: *pid,
                     v0: a,
@@ -265,6 +282,7 @@ pub(crate) fn build_ranges(map: &[Slot], base: Option<i64>, ranges: &[(usize, us
                     smooth: *smooth,
                     hidden: *hidden,
                     layer: *layer,
+                    material: (*material != 0).then_some(*material),
                     curve: deref(curve).and_then(|s| curve_of_slot.get(&s).copied()),
                 });
             }
@@ -338,7 +356,7 @@ pub(crate) fn build_ranges(map: &[Slot], base: Option<i64>, ranges: &[(usize, us
         })
     };
 
-    for (_, slot) in slots() {
+    for (i, slot) in slots() {
         let Slot::Object(Entity::Face {
             pid,
             front_material,
@@ -379,6 +397,7 @@ pub(crate) fn build_ranges(map: &[Slot], base: Option<i64>, ranges: &[(usize, us
             .map(|(i, _)| i)
             .unwrap();
         let outer = rings.remove(outer_at);
+        slots_of.faces.push(i);
         mesh.faces.push(MeshFace {
             pid: *pid,
             outer,
@@ -391,7 +410,7 @@ pub(crate) fn build_ranges(map: &[Slot], base: Option<i64>, ranges: &[(usize, us
             texture: texture_of(attrs).map(Box::new),
         });
     }
-    mesh
+    (mesh, slots_of)
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

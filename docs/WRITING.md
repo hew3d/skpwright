@@ -215,10 +215,9 @@ which closes these gaps in `Model` (API additions; 0.5.0):
 - **Vertices** keep their persistent ids (`Mesh::vertex_pids`), which
   anchors name.
 
-Anything `Model` still does not expose (thumbnails, classification, the
-undecoded bits of §16.16) is exactly what the document layer preserves;
-it is dropped only on the model-level path, and that is documented as
-such.
+Anything `Model` still does not expose (the undecoded bits of §16.16)
+is exactly what the document layer preserves; it is dropped only on
+the model-level path, and that is documented as such.
 
 ## The 2017 container
 
@@ -339,26 +338,30 @@ settings and their watermarks; scenes with each saved property
 (camera, style and display settings, shadows, axes, hidden entities,
 hidden layers, active section planes).
 
+**Carried by a `Model` as well.** Attribute dictionaries of the model
+and of every kind of object; the layer, material and visibility of
+every drawing element; a placement's GUID and whether it casts and
+receives shadows and is locked; the colorize type; the view direction
+a text was placed from; the previews of the document, the definitions
+and the scenes; the classification schemas; which scene is selected
+and which layer is active; the time a watermark image was loaded; a
+scene's matched photo and a sketchy style's strokes (2017 only:
+`Document::from_model` leaves these two out and says so in its notes).
+
 **In the format, read by the grammar, not carried by a `Model`.** A
 file written from a model leaves these out or writes the default; a
 lossless rewrite of a file (`File17`) keeps them:
 
 | what | written as |
 |---|---|
-| attribute dictionaries on entities, definitions and materials (dynamic components, plugin data, classifications, contributor records) | none |
-| the model's dictionaries other than `GeoReference`; string values in it (`LocationSource`) | left out |
-| material on an edge, a text or a dimension | none |
-| whether an instance casts or receives shadows; a locked instance | casts and receives; not locked |
 | relationships between entities of a list | none |
-| the view direction a text was placed from | straight down |
-| the colorize type; an opacity slider position the flag does not apply | 0; the effective opacity |
+| an opacity slider position the flag does not apply; a solid's colour alpha | the effective opacity; opaque |
 | the current material | none |
-| thumbnails: the document's two, a definition's, a scene's | flat placeholders; none; none |
-| classification schemas (the `IFC 2x3` archive every SketchUp save embeds) | none |
-| instance and image GUIDs | fresh |
+| an image's GUID | fresh |
 | a face's stored plane offset | the offset midway between the face's vertices |
-| which scene is selected | the last |
-| the time a watermark image was loaded | the time of writing |
+| the loop flag SketchUp clears on some loops of curves | whether the ring is convex |
+| a definition's own copy of the default layer: its colour and opacity field | the model's default layer's |
+| the persistent id counter | one past the highest id written |
 
 Two precision limits come from the 2017 reader, which the writer
 inherits when its model was read from a 2017 file: a vertex or camera
@@ -367,19 +370,18 @@ stored values share a metre value), and a solid material's colour alpha
 is derived from its opacity.
 
 **In a 2026 file, without a 2017 counterpart.** Dropped when a 2026
-model is written as 2017: area and volume units, section fill and its
-colour, the split of hidden geometry from hidden objects (one setting
-in 2017), scene property bits past 64, line styles, tag folders, and
-the records `SKP_FORMAT.md` §16.16 lists as undecoded.
+model is written as 2017: section fill and its colour, the split of
+hidden geometry from hidden objects (one setting in 2017), scene
+property bits past 64, line styles, tag folders, and the records
+`SKP_FORMAT.md` §16.16 lists as undecoded. Area and volume units are
+written: a 2017 file holds them when a later SketchUp saved it, and
+SketchUp 2017 ignores them (§16.12).
 
-**Not decoded** (`SKP_FORMAT.md` §15). A file holding one reads into a
-`Model` without it and is refused by the grammar; a model never
-produces one:
-
-- the strokes of a sketchy-edge style (style item 1013);
-- a scene's matched photo (`CBackgroundImage`);
-- the undecoded bytes inside decoded records, which are written at the
-  values of a default document.
+**Not decoded** (`SKP_FORMAT.md` §15): the undecoded bytes inside
+decoded records, which are written at the values of a default
+document, and the fields a `Model` carries without knowing their
+meaning (a definition's flag, a dimension's variant, the numbers of a
+style's strokes).
 
 **Never observed.** What the format may hold that no file at hand
 does, and that is therefore neither read nor written:
@@ -387,7 +389,7 @@ does, and that is therefore neither read nor written:
 - `CDimensionRadial` and `CPolyline3d`, the two entity classes of the
   version map that no corpus file or production model contains;
 - attribute value types other than the nine of §10.5, image subtypes
-  other than JPEG and PNG, anchor kinds other than those of §10.1;
+  other than the five of §8.2, anchor kinds other than those of §10.1;
 - whatever SketchUp writes for features the corpus does not exercise.
   A feature is exercised when a corpus file or evidence pair isolates
   it; `corpus/2017/README.md` is the list.

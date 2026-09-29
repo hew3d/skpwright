@@ -70,6 +70,9 @@ content as ordinary model content).
 | `group.skp` / `box-group.skp` | Grouped geometry — a group is a component instance with an anonymous definition. |
 | `box-component.skp` | One named component — definition + placed instance. |
 | `box-component-two-instances.skp` | The same definition placed twice — instance reuse via a shared definition reference. |
+| `box-component-no-cast.skp` | `box-component.skp` with the instance's Cast Shadows off (Entity Info) — pins the first shadow byte of the drawbase. |
+| `box-component-no-receive-shadows.skp` | The same with Receive Shadows off — pins the second shadow byte. |
+| `box-component-locked.skp` | The same instance locked (context menu > Lock) — pins the drawbase byte after the smooth flag. |
 | `two-components.skp` | Two distinct definitions — multi-definition serialization and per-definition entity lists. |
 | `nested-component.skp` | A component inside a component — two-level hierarchy. |
 | `nested-3-deep.skp` | Three levels of nesting — transform composition depth. |

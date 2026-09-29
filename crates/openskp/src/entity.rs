@@ -40,6 +40,8 @@ pub enum Entity {
         pid: u32,
         /// File offset of the drawbase (§4q), u32 as `Vertex::at`.
         at: u32,
+        /// The slot of the edge's material, 0 for none.
+        material: u16,
         soft: bool,
         smooth: bool,
         hidden: bool,
@@ -111,7 +113,6 @@ pub enum Entity {
         pid: u32,
         defref: u32,
         transform: Box<[f64; 13]>,
-        name: String,
         /// File offset of the 13-f64 transform block (top-level detection).
         tf_at: usize,
         /// File offset of the drawbase (§4q).
@@ -123,19 +124,22 @@ pub enum Entity {
         /// (house: the walls' texture lives here, not on the faces).
         material: u16,
         is_group: bool,
+        /// The GUID and the flags, boxed to keep the slot small.
+        more: Box<InstanceMore>,
     },
     /// A section plane (exact extent — SKP_FORMAT §4l, §10.3).
     SectionPlane {
         pid: u32,
         plane: [f64; 4],
-        hidden: bool,
+        drawn: Drawn,
     },
     /// A tape-measure guide point (Phase 2.2, typed-dimension-proven).
     ConstructionPoint {
         pid: u32,
-        point_in: [f64; 3],
-        /// The tape-measure anchor the point was measured from, inches.
-        anchor_in: [f64; 3],
+        /// The point, then the tape-measure anchor it was measured
+        /// from, inches; boxed.
+        points_in: Box<[[f64; 3]; 2]>,
+        drawn: Drawn,
     },
     /// A tape-measure guide LINE — schema 1 (guide.skp root list, §4l
     /// single-instance rules): preamble + drawbase + point (inches) +
@@ -146,6 +150,7 @@ pub enum Entity {
         pid: u32,
         /// point (3), unit direction (3), line-parameter bounds (2); boxed.
         params: Box<[f64; 8]>,
+        drawn: Drawn,
     },
     /// A placed image (SKP_FORMAT §10.4): the instance layout (§7.2) —
     /// drawbase, a pointer to the image's definition, the 13-f64
@@ -256,6 +261,38 @@ pub enum Entity {
     Other(String),
 }
 
+/// What the drawing base of an element holds beside its flags (§5.2):
+/// the slots of its material and its layer, 0 for none and for the
+/// default layer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Drawn {
+    pub material: u16,
+    pub layer: u16,
+    pub hidden: bool,
+}
+
+impl Drawn {
+    /// From the ten bytes of a drawing base whose pointers are plain
+    /// words.
+    pub(crate) fn of(b: &[u8]) -> Drawn {
+        Drawn {
+            material: u16::from_le_bytes([b[0], b[1]]),
+            hidden: b[2] != 0,
+            layer: u16::from_le_bytes([b[8], b[9]]),
+        }
+    }
+}
+
+/// What a placement holds beyond its transform (§5.2, §7.2).
+#[derive(Debug, Clone, Default)]
+pub struct InstanceMore {
+    pub name: String,
+    pub guid: [u8; 16],
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
+    pub locked: bool,
+}
+
 /// A definition's provenance block (§7.1).
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -269,12 +306,16 @@ pub struct DefMeta {
     /// Component behaviour (§7.1), decoded from the bytes after the
     /// timestamp.
     pub behaviour: crate::settings::Behaviour,
+    /// The first byte after the timestamp (§7.1).
+    pub flag: bool,
 }
 
 /// A linear dimension's payload (§10.1), boxed behind
 /// [`Entity::Dimension`].
 #[derive(Debug, Clone)]
 pub struct DimensionBody {
+    pub drawn: Drawn,
+    pub arrow: u32,
     pub text_override: String,
     pub font: Child,
     /// `(kind, point in inches, entity)` for the start and end anchors.
@@ -285,11 +326,14 @@ pub struct DimensionBody {
     pub offset: f64,
     pub text_position: u32,
     pub aligned: bool,
+    /// The u32 after the basis, 1 or 2 (§10.1).
+    pub variant: u32,
 }
 
 /// A text annotation's payload (§10.2), boxed behind [`Entity::Text`].
 #[derive(Debug, Clone)]
 pub struct TextBody {
+    pub drawn: Drawn,
     pub content: String,
     pub font: Child,
     pub screen_position: [f64; 2],
@@ -299,6 +343,7 @@ pub struct TextBody {
     pub anchor_entity: Child,
     /// Inches for a pushpin leader, screen space otherwise.
     pub leader_offset: [f64; 3],
+    pub view_direction: [f64; 3],
     pub leader: u32,
     pub arrow: u32,
 }
@@ -564,6 +609,7 @@ fn r_cedge(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
     let at = ar.pos as u32;
     let drawbase = ar.take(10)?; // CDrawingElement base (SKP_FORMAT §4q)
+    let material = u16::from_le_bytes([drawbase[0], drawbase[1]]);
     let soft = drawbase[5] != 0;
     let smooth = drawbase[6] != 0;
     let hidden = drawbase[2] != 0;
@@ -574,6 +620,7 @@ fn r_cedge(ar: &mut CArchive) -> Result<Entity, Stall> {
     Ok(Entity::Edge {
         pid,
         at,
+        material,
         soft,
         smooth,
         hidden,
@@ -676,13 +723,13 @@ fn r_cskfont(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// why the fixed-length reading desynced there.
 fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    ar.take(10)?; // drawbase (matref u16 + flags)
+    let drawn = Drawn::of(ar.take(10)?); // drawbase (matref u16 + flags)
     let text_override = ar.utf16()?;
     let font = ar.read_object()?;
     let aligned = ar.take(1)?[0] != 0; // u8 after the font object (present for
                                        // inline AND back-ref fonts — guest-house
                                        // dim #2 pins it outside the CSkFont record)
-    ar.take(4)?; // u32 arrow
+    let arrow = ar.u4()?;
     let mut anchors = [(0u32, [0.0; 3], Child::Null), (0u32, [0.0; 3], Child::Null)];
     for a in anchors.iter_mut() {
         let kind = ar.u4()?;
@@ -704,13 +751,15 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
     }
     let normal = [ar.f8()?, ar.f8()?, ar.f8()?];
     let x_axis = [ar.f8()?, ar.f8()?, ar.f8()?];
-    ar.take(4)?; // u32 (1 or 2)
+    let variant = ar.u4()?;
     let offset = ar.f8()?;
     ar.take(8)?; // f64 0
     let text_position = ar.u4()?;
     Ok(Entity::Dimension {
         pid,
         body: Box::new(DimensionBody {
+            drawn,
+            arrow,
             text_override,
             font,
             anchors,
@@ -719,6 +768,7 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
             offset,
             text_position,
             aligned,
+            variant,
         }),
     })
 }
@@ -733,7 +783,7 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// hold the arrow and so only matched texts with the default one.)
 fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    ar.take(10)?; // drawbase
+    let drawn = Drawn::of(ar.take(10)?); // drawbase
     let font = ar.read_object()?;
     let start = ar.pos;
     let screen_position = [ar.f8()?, ar.f8()?];
@@ -752,7 +802,7 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
         }
     }
     let leader_offset = [ar.f8()?, ar.f8()?, ar.f8()?];
-    ar.take(24)?; // view direction
+    let view_direction = [ar.f8()?, ar.f8()?, ar.f8()?];
     let leader = ar.u4()?;
     ar.take(6)?; // u32, u8, u8
     let arrow = ar.u4()?;
@@ -767,6 +817,7 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
     Ok(Entity::Text {
         pid,
         body: Box::new(TextBody {
+            drawn,
             content,
             font,
             screen_position,
@@ -774,6 +825,7 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
             anchor_point,
             anchor_entity,
             leader_offset,
+            view_direction,
             leader,
             arrow,
         }),
@@ -788,13 +840,12 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// the definition tail hard behind them, pinning the extent.
 fn r_csectionplane(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    let drawbase = ar.take(10)?; // §4q
-    let hidden = drawbase[2] != 0;
+    let drawn = Drawn::of(ar.take(10)?); // §4q
     let mut plane = [0.0f64; 4];
     for slot in plane.iter_mut() {
         *slot = ar.f8()?;
     }
-    Ok(Entity::SectionPlane { pid, plane, hidden })
+    Ok(Entity::SectionPlane { pid, plane, drawn })
 }
 
 /// `CConstructionPoint` schema 0 (SKP_FORMAT §4l): preamble + drawbase +
@@ -807,7 +858,7 @@ fn r_csectionplane(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// exactly one byte (0 there, 1 in the corpus).
 fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    ar.take(10)?; // drawbase
+    let drawn = Drawn::of(ar.take(10)?); // drawbase
     let mut point_in = [0.0f64; 3];
     for slot in point_in.iter_mut() {
         *slot = ar.f8()?;
@@ -819,8 +870,8 @@ fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
     ar.take(1)?; // u8 flag (1 in the corpus instance, 0 mid-definition)
     Ok(Entity::ConstructionPoint {
         pid,
-        point_in,
-        anchor_in,
+        points_in: Box::new([point_in, anchor_in]),
+        drawn,
     })
 }
 
@@ -885,6 +936,8 @@ fn r_instance_like(ar: &mut CArchive, is_group: bool) -> Result<Entity, Stall> {
     let material = u16::from_le_bytes([drawbase[0], drawbase[1]]); // 0 = none
     let hidden = drawbase[2] != 0;
     let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
+    let (casts_shadows, receives_shadows, locked) =
+        (drawbase[3] != 0, drawbase[4] != 0, drawbase[7] != 0);
     // §4o revision (§4s addendum): the def-ref is an MFC OBJECT POINTER —
     // a back-ref word for slots < 0x8000 (byte-identical to the old raw
     // u16 read), escalating through `7F FF` + u32 on big maps
@@ -899,18 +952,24 @@ fn r_instance_like(ar: &mut CArchive, is_group: bool) -> Result<Entity, Stall> {
         *slot = ar.f8()?;
     }
     let name = ar.utf16()?;
-    ar.take(16)?; // GUID
+    let guid: [u8; 16] = ar.take(16)?.try_into().unwrap_or([0; 16]); // GUID
     Ok(Entity::InstancePlaced {
         pid,
         defref,
         transform: Box::new(transform),
-        name,
         tf_at,
         drawbase_at,
         hidden,
         layer,
         material,
         is_group,
+        more: Box::new(InstanceMore {
+            name,
+            guid,
+            casts_shadows,
+            receives_shadows,
+            locked,
+        }),
     })
 }
 
@@ -1032,6 +1091,7 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
     // u8 glues, u8 cuts, u32 plane, u8 bits (1 faces the camera, 2 shadows
     // face the sun).
     let p = ar.pos;
+    let flag = ar.d.get(p).is_some_and(|b| *b != 0);
     let behaviour = match ar.d.get(p + 28..p + 35) {
         Some(b) => crate::settings::Behaviour {
             glues_to_surface: b[0] != 0,
@@ -1074,6 +1134,7 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
             guid,
             timestamp,
             behaviour,
+            flag,
         }),
         decl_index: decl.saturating_sub(1),
         count,
@@ -1263,7 +1324,7 @@ fn r_cfacetexturecoords(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// and pin the tail to exactly 4.
 fn r_cconstructionline(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    ar.take(10)?; // drawbase (§4q)
+    let drawn = Drawn::of(ar.take(10)?); // drawbase (§4q)
     let mut v = [0.0f64; 8];
     for slot in v.iter_mut() {
         *slot = ar.f8()?;
@@ -1272,6 +1333,7 @@ fn r_cconstructionline(ar: &mut CArchive) -> Result<Entity, Stall> {
     Ok(Entity::ConstructionLine {
         pid,
         params: Box::new(v),
+        drawn,
     })
 }
 

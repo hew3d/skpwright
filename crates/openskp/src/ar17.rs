@@ -88,6 +88,10 @@ pub(crate) struct Collected {
     pub map: Vec<crate::carchive::Slot>,
     /// The definitions, as they ended.
     pub definitions: Vec<Frame>,
+    /// Every attribute container an object names in its preamble, as
+    /// (the object's slot, the container's slot); the model's own space
+    /// names its container as slot 0.
+    pub attributes: Vec<(u32, u32)>,
     /// The marks set outside any object: by the model's own space.
     pub file: Frame,
     pub records: HashMap<u32, Body>,
@@ -547,6 +551,9 @@ impl<'a> Ar<'a> {
         };
         (frame.end, frame.last) = (self.pos, self.slots);
         c.map[id as usize] = crate::carchive::Slot::Object(crate::read17::entity(&body, &frame));
+        if let Some(container) = crate::read17::attributes_of(&body) {
+            c.attributes.push((id, container));
+        }
         if matches!(body, Body::Def(_)) {
             c.definitions.push(frame);
         }

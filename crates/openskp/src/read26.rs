@@ -10,7 +10,7 @@
 //! Materials live beside it as `materials/<name>/material.xml` plus their
 //! texture images.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::{Error, Model};
 use crate::zip::{Archive, Entries};
@@ -290,6 +290,11 @@ const VALUE: u16 = 0x38A4;
 const VALUE_INT: u16 = 0x38A7;
 const VALUE_F64: u16 = 0x38A9;
 const VALUE_BOOL: u16 = 0x38AA;
+const VALUE_STRING: u16 = 0x38AD;
+const VALUE_ARRAY: u16 = 0x38AE;
+const ATTR_DICTIONARY: u16 = 0x36B3;
+const ATTR_NAME: u16 = 0x36B4;
+const ATTR_TAIL: u16 = 0x36B7;
 const OPTION_PAIRS: u16 = 0x61AC;
 const OPTION_KEY: u16 = 0x61AD;
 // Face texture placement (inside the face's attribute set).
@@ -486,6 +491,7 @@ fn material(
                 avg_rgba,
                 colorized,
                 texture_avg_rgba,
+                colorize_type: num("colorizeType").unwrap_or(0.0) as u32,
                 opacity,
             }
         }
@@ -493,6 +499,7 @@ fn material(
             name,
             rgba: [rgb[0], rgb[1], rgb[2], (opacity * 255.0) as u8],
             opacity,
+            colorize_type: num("colorizeType").unwrap_or(0.0) as u32,
         },
     };
     Ok((id, m))
@@ -502,7 +509,7 @@ fn material(
 
 /// Dense u16 slots for 2026 ids (which exceed u16 on large models), so
 /// materials and layers link through the same slot tables as 2017 files.
-struct Slots {
+pub(crate) struct Slots {
     material: HashMap<u32, u16>,
     layer: HashMap<u32, u16>,
     definition_name: HashMap<u32, String>,
@@ -514,6 +521,12 @@ impl Slots {
     }
     fn layer(&self, id: Option<u32>) -> u16 {
         id.and_then(|i| self.layer.get(&i).copied()).unwrap_or(0)
+    }
+    /// The layer slot, the material slot and the hidden flag of the
+    /// drawing element whose header `n` holds (§16.4).
+    pub(crate) fn drawn(&self, n: &Node<'_>) -> Result<(u16, Option<u16>, bool), Error> {
+        let h = drawing(n)?;
+        Ok((self.layer(h.layer), self.material(h.material), h.flags & 0x01 != 0))
     }
 }
 
@@ -568,6 +581,117 @@ struct Built {
     /// (defref, instance record offset, name, placement) per instance.
     instances: Vec<(PlacedInstance, usize, String)>,
     guides: Vec<Guide>,
+    /// The dictionaries of the container's objects, by the owner they
+    /// get once the run has its index.
+    dictionaries: Vec<(RunOwner, Vec<crate::Dictionary>)>,
+}
+
+/// An owner inside one run, before the run's index is known.
+#[derive(Clone, Copy)]
+enum RunOwner {
+    Face(usize),
+    Edge(usize),
+    Curve(usize),
+    Instance(usize),
+    SectionPlane(usize),
+    GuidePoint(usize),
+    Image(usize),
+    /// Index into the run's own guides, which the model appends.
+    Guide(usize),
+}
+
+impl RunOwner {
+    fn owner(self, run: usize, first_guide: usize) -> crate::Owner {
+        match self {
+            RunOwner::Face(k) => crate::Owner::Face(run, k),
+            RunOwner::Edge(k) => crate::Owner::Edge(run, k),
+            RunOwner::Curve(k) => crate::Owner::Curve(run, k),
+            RunOwner::Instance(k) => crate::Owner::Instance(run, k),
+            RunOwner::SectionPlane(k) => crate::Owner::SectionPlane(run, k),
+            RunOwner::GuidePoint(k) => crate::Owner::GuidePoint(run, k),
+            RunOwner::Image(k) => crate::Owner::Image(run, k),
+            RunOwner::Guide(k) => crate::Owner::Guide(first_guide + k),
+        }
+    }
+}
+
+/// The attribute dictionaries of an entity's attribute record (§16.8):
+/// `0x36b1 > 0x36b2 > 0x36b3`, each a name, alternating keys and typed
+/// values, and a u32. A record that does not parse gives none.
+pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Vec<crate::Dictionary> {
+    let Some(a) = attrs else { return Vec::new() };
+    let Ok(a) = Node::of(a) else { return Vec::new() };
+    let Ok(Some(root)) = a.node(ATTR_ROOT) else { return Vec::new() };
+    let Ok(Some(set)) = root.node(ATTR_SET) else { return Vec::new() };
+    let mut out = Vec::new();
+    for d in set.kids.iter().filter(|k| k.tag == ATTR_DICTIONARY) {
+        let Ok(d) = Node::of(*d) else { continue };
+        let mut entries = Vec::new();
+        if let Some(pairs) = d.get(ATTR_PAIRS) {
+            let Ok(kids) = records(pairs.data, pairs.off) else { continue };
+            let mut key: Option<String> = None;
+            for k in kids {
+                if k.tag == ATTR_KEY {
+                    key = Some(String::from_utf8_lossy(k.data).into_owned());
+                } else if k.tag == VALUE {
+                    if let Some(key) = key.take() {
+                        entries.push((key, dictionary_value(k)));
+                    }
+                }
+            }
+        }
+        out.push(crate::Dictionary {
+            name: text(d.get(ATTR_NAME)),
+            entries,
+            flag: uint(d.get(ATTR_TAIL)).unwrap_or(0) as u32,
+        });
+    }
+    out
+}
+
+/// A typed value record: one child naming the type, none for nil.
+fn dictionary_value(r: Rec<'_>) -> crate::Value {
+    dictionary_value_at(r, 0)
+}
+
+/// Arrays nest to `depth`; past 32 levels, hostile depth, a value reads
+/// as nil.
+fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
+    use crate::Value;
+    if depth > 32 {
+        return Value::Nil;
+    }
+    let Ok(kids) = records(r.data, r.off) else { return Value::Nil };
+    let Some(v) = kids.first() else { return Value::Nil };
+    let b = v.data;
+    match v.tag {
+        VALUE_INT if b.len() == 4 => Value::Int(i32::from_le_bytes(b.try_into().unwrap())),
+        VALUE_F64 if b.len() == 8 => Value::Double(f64::from_le_bytes(b.try_into().unwrap())),
+        VALUE_BOOL if b.len() == 1 => Value::Bool(b[0] != 0),
+        VALUE_STRING => Value::Text(String::from_utf8_lossy(b).into_owned()),
+        VALUE_ARRAY => Value::Array(
+            records(b, v.off)
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .filter(|i| i.tag == VALUE)
+                        .map(|i| dictionary_value_at(i, depth + 1))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ),
+        _ => Value::Nil,
+    }
+}
+
+/// The attribute record of a drawing element.
+pub(crate) fn attrs_of_drawing<'a>(n: &Node<'a>) -> Option<Rec<'a>> {
+    drawing(n).ok()?.attrs
+}
+
+/// The attribute record of an object that has an entity base.
+fn attrs_of<'a>(n: &Node<'a>) -> Option<Rec<'a>> {
+    n.get(ENTITY).and_then(|e| Node::of(e).ok()?.get(ENTITY_ATTRS))
 }
 
 fn container(
@@ -579,6 +703,13 @@ fn container(
     diags: &mut Vec<Diagnostic>,
 ) -> Result<Built, Error> {
     report_unknown(n, KNOWN_CONTAINER, "entity container", diags);
+    let mut owned: Vec<(RunOwner, Vec<crate::Dictionary>)> = Vec::new();
+    let mut own = |owner: RunOwner, attrs: Option<Rec<'_>>| {
+        let d = read_dictionaries(attrs);
+        if !d.is_empty() {
+            owned.push((owner, d));
+        }
+    };
     // Vertices, keyed by persistent id.
     let mut vindex: HashMap<u32, u32> = HashMap::new();
     let mut vertices = Vec::new();
@@ -601,6 +732,7 @@ fn container(
     if let Some(pool) = pool(n, PLAIN_CURVES, diags) {
         for c in pool.nodes(CURVE)? {
             let members = uint(c.get(CURVE_MEMBERS)).unwrap_or(0);
+            own(RunOwner::Curve(curves.len()), attrs_of(&c));
             curve_index.insert(entity_id(&c)?, curves.len() as u32);
             curve_members.push(members);
             curves.push(crate::Curve {
@@ -615,6 +747,7 @@ fn container(
             let c = a.need(CURVE)?;
             let p: [f64; 16] = f64s(a.get(ARC_FRAME), a.at)?;
             let m = |v: [f64; 3]| v.map(|x| x * M_PER_INCH);
+            own(RunOwner::Curve(curves.len()), attrs_of(&c));
             curve_index.insert(entity_id(&c)?, curves.len() as u32);
             curves.push(crate::Curve {
                 pid: entity_id(&c)?,
@@ -653,6 +786,7 @@ fn container(
             };
             sat += 2;
             ends.insert(h.id, (a, b));
+            own(RunOwner::Edge(edges.len()), h.attrs);
             edges.push(MeshEdge {
                 pid: h.id,
                 v0: a,
@@ -661,6 +795,7 @@ fn container(
                 smooth: h.flags & 0x10 != 0,
                 hidden: h.flags & 0x01 != 0,
                 layer: s.layer(h.layer),
+                material: s.material(h.material),
                 curve: uint(e.get(EDGE_CURVE)).and_then(|c| curve_index.get(&c).copied()),
             });
         }
@@ -670,10 +805,13 @@ fn container(
     if let Some(pool) = pool(n, SECTION_PLANES, diags) {
         for sp in pool.nodes(SECTION_PLANE)? {
             let h = drawing(&sp)?;
+            own(RunOwner::SectionPlane(sections.len()), h.attrs);
             sections.push(SectionPlane {
                 pid: h.id,
                 plane: f64s(sp.get(SECTION_PLANE_EQ), sp.at)?,
                 hidden: h.flags & 0x01 != 0,
+                layer: s.layer(h.layer),
+                material: s.material(h.material),
                 name: text(sp.get(SECTION_PLANE_NAME)),
                 symbol: text(sp.get(SECTION_PLANE_SYMBOL)),
             });
@@ -726,6 +864,7 @@ fn container(
                 r.reverse();
                 r
             });
+            own(RunOwner::Face(faces.len()), h.attrs);
             faces.push(MeshFace {
                 pid: h.id,
                 outer,
@@ -758,6 +897,7 @@ fn container(
         con += 1;
         sat += usize::from(s.definition_name.contains_key(&defref));
         let t: [f64; 13] = f64s(x.get(INSTANCE_TRANSFORM), x.at)?;
+        own(RunOwner::Instance(placed.len()), h.attrs);
         let p = PlacedInstance {
             pid: h.id,
             slot: None,
@@ -767,6 +907,13 @@ fn container(
             material: s.material(h.material).unwrap_or(0),
             hidden: h.flags & 0x01 != 0,
             layer: s.layer(h.layer),
+            guid: x
+                .get(0x1968)
+                .map(|g| g.data.iter().map(|b| format!("{b:02x}")).collect())
+                .unwrap_or_default(),
+            casts_shadows: h.flags & 0x02 != 0,
+            receives_shadows: h.flags & 0x04 != 0,
+            locked: h.flags & 0x20 != 0,
         };
         placed.push(p.clone());
         instances.push((p, x.at, text(x.get(INSTANCE_NAME))));
@@ -786,7 +933,12 @@ fn container(
     if let Some(pool) = pool(n, GUIDE_LINES, diags) {
         for g in pool.nodes(GUIDE_LINE)? {
             let v: [f64; 8] = f64s(g.get(GUIDE_LINE_GEOMETRY), g.at)?;
+            let (layer, material, hidden) = s.drawn(&g.need(GUIDE_BASE)?)?;
+            own(RunOwner::Guide(guides.len()), drawing(&g.need(GUIDE_BASE)?)?.attrs);
             guides.push(Guide {
+                layer,
+                material,
+                hidden,
                 def_index: def.map(|d| d as usize),
                 point_m: [v[0] / INCH, v[1] / INCH, v[2] / INCH],
                 direction: [v[3], v[4], v[5]],
@@ -800,7 +952,12 @@ fn container(
         for g in pool.nodes(GUIDE_POINT)? {
             let p: [f64; 3] = f64s(g.get(GUIDE_POINT_POINT), g.at)?;
             let a: [f64; 3] = f64s(g.get(GUIDE_POINT_ANCHOR), g.at)?;
+            let (layer, material, hidden) = s.drawn(&g.need(GUIDE_BASE)?)?;
+            own(RunOwner::GuidePoint(guide_points.len()), drawing(&g.need(GUIDE_BASE)?)?.attrs);
             guide_points.push(crate::GuidePoint {
+                layer,
+                material,
+                hidden,
                 pid: drawing(&g.need(GUIDE_BASE)?)?.id,
                 point_m: p.map(|x| x * M_PER_INCH),
                 anchor_m: a.map(|x| x * M_PER_INCH),
@@ -812,6 +969,7 @@ fn container(
         for im in pool.nodes(IMAGE_PLACEMENT)? {
             let x = im.need(INSTANCE)?;
             let h = drawing(&x)?;
+            own(RunOwner::Image(images.len()), h.attrs);
             images.push(crate::ImagePlacement {
                 pid: h.id,
                 defref: uint(x.get(INSTANCE_DEFINITION))
@@ -865,6 +1023,7 @@ fn container(
         },
         instances,
         guides,
+        dictionaries: owned,
     })
 }
 
@@ -994,9 +1153,14 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
     // A damaged material list keeps the materials before the damage; a
     // damaged material is skipped. Faces that used one fall back to the
     // default material. Both are recorded.
+    let mut dictionaries: Vec<crate::Attributes> = Vec::new();
     if let Some(list) = section(&top, MATERIALS, &[0x30D4, 0x30D5], &mut diagnostics) {
         for r in list.all(0x32C8) {
-            let Ok((id, m)) = Node::of(r).and_then(|rec| material(zip, &rec, &mut diagnostics))
+            let node = Node::of(r);
+            let Ok((id, m)) = node
+                .as_ref()
+                .map_err(|e| e.clone())
+                .and_then(|rec| material(zip, rec, &mut diagnostics))
             else {
                 diagnostics.push(Diagnostic::Skipped {
                     class: "material".into(),
@@ -1005,12 +1169,25 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                 });
                 continue;
             };
+            if let Ok(rec) = &node {
+                let d = read_dictionaries(attrs_of(rec));
+                if !d.is_empty() {
+                    dictionaries.push(crate::Attributes {
+                        owner: crate::Owner::Material(materials.len()),
+                        dictionaries: d,
+                    });
+                }
+            }
             slots.material.insert(id, materials.len() as u16 + 1);
             materials.push(m);
         }
     }
     let material_links = (0..materials.len()).map(|i| (i as u16 + 1, i)).collect();
     let mut layers = Vec::new();
+    let mut layer_ids: Vec<u32> = Vec::new();
+    // The current layer, by its id (§16.6).
+    let current_layer = section(&top, LAYERS, &[0x3A98], &mut diagnostics)
+        .and_then(|n| uint(n.get(0x3A9A)));
     if let Some(list) = section(&top, LAYERS, &[0x3A98, 0x3A99], &mut diagnostics) {
         for r in list.all(0x3C8C) {
             // A damaged layer is skipped and recorded; entities on it fall
@@ -1046,10 +1223,22 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                 });
                 continue;
             };
+            if let Ok(l) = Node::of(r) {
+                let d = read_dictionaries(attrs_of(&l));
+                if !d.is_empty() {
+                    dictionaries.push(crate::Attributes {
+                        owner: crate::Owner::Layer(layers.len()),
+                        dictionaries: d,
+                    });
+                }
+            }
             slots.layer.insert(id, layers.len() as u16 + 1);
+            layer_ids.push(id);
             layers.push(layer);
         }
     }
+    let active_layer =
+        current_layer.and_then(|c| layer_ids.iter().position(|id| *id == c));
     let mut layer_links = Vec::new();
     if !layers.is_empty() {
         layer_links.push((0u16, 0usize));
@@ -1058,6 +1247,10 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
 
     // Definitions: id -> name first, so instance links resolve anywhere.
     let mut defs = Vec::new();
+    // The names the 2026 writer gives preview entries: taken across the
+    // definitions in file order, so a name a later definition shares
+    // with an earlier one gets a suffix (§16.5).
+    let mut thumbnail_names_taken = HashSet::new();
     if let Some(sec) = pool(&top, DEFINITIONS, &mut diagnostics) {
         for lrec in sec.all(0x1770) {
             let Some(list) = pool(&Node::of_lenient(lrec).0, 0x1771, &mut diagnostics) else {
@@ -1115,6 +1308,37 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                     }
                 };
                 let timestamp = uint(d.get(0x1581)).unwrap_or(0);
+                // The preview: its camera in the record, its image the
+                // entry the record names (§16.5); without a record, an
+                // entry named after the definition.
+                let preview = d.node(0x1585).ok().flatten();
+                let thumbnail_camera = preview
+                    .as_ref()
+                    .and_then(|t| t.node(0x251C).ok().flatten())
+                    .and_then(|c| c.node(0x251D).ok().flatten())
+                    .and_then(|c| c.need(0x34BC).ok())
+                    .and_then(|c| crate::settings26::camera(&c).ok());
+                let named = preview
+                    .as_ref()
+                    .and_then(|t| t.node(0x251C).ok().flatten())
+                    .and_then(|t| t.node(0x251E).ok().flatten())
+                    .and_then(|i| i.node(0x2328).ok().flatten())
+                    .map(|i| text(i.get(0x232A)))
+                    .filter(|p| !p.is_empty());
+                let def_name = text(d.get(DEFINITION_NAME));
+                let safe = crate::build26::folder_name(&def_name, &mut thumbnail_names_taken);
+                // A file from elsewhere names the entry after the
+                // definition as it is; a suffixed name says an earlier
+                // definition owns the plain entry.
+                let first = safe == crate::build26::folder_name(&def_name, &mut HashSet::new());
+                let thumbnail = named
+                    .and_then(|p| zip.read(&p).ok().flatten())
+                    .or_else(|| zip.read(&format!("thumbnails/{safe}.png")).ok().flatten())
+                    .or_else(|| {
+                        first
+                            .then(|| zip.read(&format!("thumbnails/{def_name}.png")).ok().flatten())
+                            .flatten()
+                    });
                 let kind = match uint(d.get(0x1583)) {
                     Some(1) => crate::DefinitionKind::Group,
                     Some(2) => crate::DefinitionKind::Image,
@@ -1130,6 +1354,8 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                     behaviour,
                     timestamp,
                     provenance,
+                    (thumbnail, thumbnail_camera),
+                    uint(d.get(0x1582)).unwrap_or(1) != 0,
                 ));
             }
         }
@@ -1140,7 +1366,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
     let mut instances = Vec::new();
     let mut guides = Vec::new();
     let round5 = |x: f64| (x * 1e5).round() / 1e5;
-    let mut take = |b: Built, geometry: &mut Vec<GeometryRun>| {
+    let mut take = |b: Built, geometry: &mut Vec<GeometryRun>, dictionaries: &mut Vec<crate::Attributes>| {
         for (p, at, name) in b.instances {
             instances.push(Instance {
                 pid: p.pid,
@@ -1159,9 +1385,19 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                 material: Some(p.material),
                 hidden: Some(p.hidden),
                 layer: Some(p.layer),
+                guid: p.guid.clone(),
+                casts_shadows: Some(p.casts_shadows),
+                receives_shadows: Some(p.receives_shadows),
+                locked: Some(p.locked),
             });
         }
+        let first_guide = guides.len();
         guides.extend(b.guides);
+        let run = geometry.len();
+        dictionaries.extend(b.dictionaries.into_iter().map(|(o, d)| crate::Attributes {
+            owner: o.owner(run, first_guide),
+            dictionaries: d,
+        }));
         geometry.push(b.run);
     };
     let (fonts, font_ids) = match crate::settings26::fonts(&top) {
@@ -1177,8 +1413,17 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
     };
     let mut texts = Vec::new();
     let mut dimensions = Vec::new();
-    for (id, name, guid, ents, rec, behaviour, timestamp, provenance) in &defs {
+    for (id, name, guid, ents, rec, behaviour, timestamp, provenance, preview, flag) in &defs {
         definition_links.push((*id, definitions.len()));
+        if let Ok(h) = drawing(ents) {
+            let d = read_dictionaries(h.attrs);
+            if !d.is_empty() {
+                dictionaries.push(crate::Attributes {
+                    owner: crate::Owner::Definition(definitions.len()),
+                    dictionaries: d,
+                });
+            }
+        }
         definitions.push(Definition {
             name: name.clone(),
             guid: guid.clone(),
@@ -1188,6 +1433,9 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             behaviour: behaviour.clone(),
             timestamp: *timestamp,
             map_index: Some(*id as usize),
+            thumbnail: preview.0.clone(),
+            thumbnail_camera: preview.1.clone(),
+            flag: *flag,
         });
         // Annotations and geometry of a damaged container are skipped and
         // recorded, as a 2017 desync is.
@@ -1199,12 +1447,28 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             })
         };
         match (
-            crate::settings26::texts(ents, &font_ids, Some(*id as usize)),
-            crate::settings26::dimensions(ents, &font_ids, Some(*id as usize)),
+            crate::settings26::texts(ents, &font_ids, Some(*id as usize), &slots),
+            crate::settings26::dimensions(ents, &font_ids, Some(*id as usize), &slots),
         ) {
             (Ok(t), Ok(dm)) => {
-                texts.extend(t);
-                dimensions.extend(dm);
+                for (x, d) in t {
+                    if !d.is_empty() {
+                        dictionaries.push(crate::Attributes {
+                            owner: crate::Owner::Text(texts.len()),
+                            dictionaries: d,
+                        });
+                    }
+                    texts.push(x);
+                }
+                for (x, d) in dm {
+                    if !d.is_empty() {
+                        dictionaries.push(crate::Attributes {
+                            owner: crate::Owner::Dimension(dimensions.len()),
+                            dictionaries: d,
+                        });
+                    }
+                    dimensions.push(x);
+                }
             }
             _ => {
                 skipped(&mut diagnostics);
@@ -1220,7 +1484,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             &slots,
             &mut diagnostics,
         ) {
-            Ok(b) => take(b, &mut geometry),
+            Ok(b) => take(b, &mut geometry, &mut dictionaries),
             Err(_) => skipped(&mut diagnostics),
         }
     }
@@ -1239,8 +1503,19 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                 bytes: root_rec.off + root_rec.data.len() - at,
             });
         }
+        // The model's own dictionaries sit with its entity container,
+        // whose header has no id of its own (§16.4).
+        if let Some(header) = root.get(DRAWING).and_then(|r| Node::of(r).ok()) {
+            let d = read_dictionaries(attrs_of(&header));
+            if !d.is_empty() {
+                dictionaries.push(crate::Attributes {
+                    owner: crate::Owner::Model,
+                    dictionaries: d,
+                });
+            }
+        }
         match container(&root, root.at, root.at, None, &slots, &mut diagnostics) {
-            Ok(b) => take(b, &mut geometry),
+            Ok(b) => take(b, &mut geometry, &mut dictionaries),
             Err(_) => diagnostics.push(Diagnostic::Skipped {
                 class: "root entity container".into(),
                 at: root.at,
@@ -1249,12 +1524,28 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         }
 
         match (
-            crate::settings26::texts(&root, &font_ids, None),
-            crate::settings26::dimensions(&root, &font_ids, None),
+            crate::settings26::texts(&root, &font_ids, None, &slots),
+            crate::settings26::dimensions(&root, &font_ids, None, &slots),
         ) {
             (Ok(t), Ok(dm)) => {
-                texts.extend(t);
-                dimensions.extend(dm);
+                for (x, d) in t {
+                    if !d.is_empty() {
+                        dictionaries.push(crate::Attributes {
+                            owner: crate::Owner::Text(texts.len()),
+                            dictionaries: d,
+                        });
+                    }
+                    texts.push(x);
+                }
+                for (x, d) in dm {
+                    if !d.is_empty() {
+                        dictionaries.push(crate::Attributes {
+                            owner: crate::Owner::Dimension(dimensions.len()),
+                            dictionaries: d,
+                        });
+                    }
+                    dimensions.push(x);
+                }
             }
             _ => diagnostics.push(Diagnostic::Skipped {
                 class: "root entity container".into(),
@@ -1325,13 +1616,14 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         .iter()
         .map(|(id, i)| (*id, *i as usize - 1))
         .collect();
-    let scenes = match crate::settings26::scenes(&top, &st.names, &layer_index) {
-        Ok(s) => s,
-        Err(_) => {
-            lenient("scenes", 0x0207, false);
-            Vec::new()
-        }
-    };
+    let (scenes, selected_scene) =
+        match crate::settings26::scenes(&top, &st.names, &layer_index, zip) {
+            Ok(s) => s,
+            Err(_) => {
+                lenient("scenes", 0x0207, false);
+                (Vec::new(), None)
+            }
+        };
     let axes = match top.node(0x01FC).and_then(|n| {
         n.map(|a| crate::settings26::axes(&a.need(0x4650)?))
             .transpose()
@@ -1363,6 +1655,14 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         if attributes(*k, &mut attrs, 0).is_err() {
             lenient("attributes", k.tag, false);
         }
+    }
+    // The model's properties (§16.8), a dictionary of the model's own.
+    let own = read_dictionaries(top.get(0x0209));
+    if !own.is_empty() {
+        dictionaries.push(crate::Attributes {
+            owner: crate::Owner::Model,
+            dictionaries: own,
+        });
     }
 
     // Embedded images: every PNG/JPEG in the archive (thumbnails, textures).
@@ -1402,9 +1702,32 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         geometry,
         materials,
         layers,
+        active_layer,
         scenes,
+        selected_scene,
         guides,
         attributes: attrs,
+        dictionaries,
+        classifications: {
+            // `0x0205 > 0x6784`: path, name, and the entry that holds the
+            // schema (§16.1).
+            let mut out = Vec::new();
+            if let Some(sec) = top.get(0x0205).and_then(|r| Node::of(r).ok()) {
+                for c in sec.kids.iter().filter(|k| k.tag == 0x6784) {
+                    let Ok(c) = Node::of(*c) else { continue };
+                    let entry = text(c.get(0x6787));
+                    let Some(data) = zip.read(&entry).ok().flatten() else { continue };
+                    out.push(crate::Classification {
+                        name: text(c.get(0x6786)),
+                        source_path: text(c.get(0x6785)),
+                        data,
+                    });
+                }
+            }
+            out
+        },
+        thumbnail: zip.read("meta/model_thumbnail.png").ok().flatten(),
+        preview: zip.read("meta/preview_thumbnail.png").ok().flatten(),
         images,
         camera,
         rendering,

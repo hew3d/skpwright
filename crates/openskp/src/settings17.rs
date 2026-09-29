@@ -19,6 +19,7 @@ pub(crate) struct Settings17 {
     pub rendering: Option<RenderingOptions>,
     pub shadows: Option<ShadowInfo>,
     pub scenes: Vec<Scene>,
+    pub selected_scene: Option<usize>,
     pub styles: Vec<Style>,
     pub active_style: Option<usize>,
     pub watermarks: Vec<Watermark>,
@@ -363,6 +364,7 @@ fn watermark_at(d: &[u8], i: usize, background: bool) -> Option<(Watermark, usiz
             blend,
             scale,
             image_bytes,
+            time,
         },
         end,
     ))
@@ -525,6 +527,7 @@ fn styles_of(
             guid: r.guid.clone(),
             settings: r.settings.clone(),
             watermarks: resolve(r),
+            strokes: None,
         });
     }
     let active = styles.iter().position(|s| s.guid == current.guid);
@@ -728,6 +731,8 @@ fn scene_at(
             active_section_planes,
             hidden_layers,
             in_animation: anim != 0,
+            thumbnail: None,
+            match_photo: None,
         },
         end,
     ))
@@ -798,8 +803,12 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                         t.leader_offset
                     },
                     leader: leader_kind,
+                    view_direction: t.view_direction,
                     arrow: t.arrow,
                     font: font_of(&t.font),
+                    layer: t.drawn.layer,
+                    material: (t.drawn.material != 0).then_some(t.drawn.material),
+                    hidden: t.drawn.hidden,
                 });
             }
             Slot::Object(Entity::Dimension { pid, body: dm }) => {
@@ -814,7 +823,12 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     offset_m: dm.offset / INCH,
                     text_position: dm.text_position,
                     aligned: dm.aligned,
+                    variant: dm.variant,
                     font: font_of(&dm.font),
+                    arrow: dm.arrow,
+                    layer: dm.drawn.layer,
+                    material: (dm.drawn.material != 0).then_some(dm.drawn.material),
+                    hidden: dm.drawn.hidden,
                 });
             }
             _ => {}

@@ -50,7 +50,7 @@ pub struct Document {
     header: Vec<u8>,
     version: String,
     entries: Vec<Entry>,
-    notes: Vec<String>,
+    pub(crate) notes: Vec<String>,
 }
 
 impl Document {

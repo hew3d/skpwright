@@ -284,12 +284,26 @@ either container. What a 2017
 file written from a model carries and leaves behind is listed in
 `docs/WRITING.md`, with what SketchUp Make 2017 was found to accept.
 
-What `Model::write` does not carry: thumbnails (the two `meta/` images are
-written as flat PNGs, definition and scene thumbnails are omitted), the
-classification entry, attribute dictionaries other than the option sets
-the typed settings cover, and the undecoded records of `docs/SKP_FORMAT.md`
-§16.16, which are written at the constant values every corpus file
-shares. A `Document` edit keeps all of them.
+What `Model::write` does not carry: the undecoded records of
+`docs/SKP_FORMAT.md` §16.16, which are written at the constant values
+every corpus file shares, and, in a 2026 file, a scene's matched photo
+and a sketchy style's strokes, whose 2026 form is not known
+(`Document::notes` says when either was left out). A `Document` edit
+keeps all of them.
+
+Beyond geometry and settings, a model carries what the files store of
+each object: `Model::dictionaries` holds the attribute dictionaries of
+the model and its objects (`Attributes { owner: Owner, dictionaries }`,
+each `Dictionary` a name and typed `Value` entries); every drawing
+element — text, dimension, guide, guide point, section plane, edge —
+has its `layer`, `material` and `hidden`; a `PlacedInstance` its `guid`,
+`casts_shadows`, `receives_shadows` and `locked`; a `Definition` its
+`thumbnail`, `thumbnail_camera` and `flag`; a `Scene` its `thumbnail`
+and `match_photo`; a `Style` its `strokes`; a `Material` its
+`colorize_type`; the model its `thumbnail` and `preview`,
+`classifications`, `active_layer` and `selected_scene`. Every one of
+these types has a `Default`, so a program builds one by naming the
+fields it sets.
 
 ## The command-line tool
 

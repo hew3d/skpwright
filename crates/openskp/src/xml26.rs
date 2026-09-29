@@ -106,14 +106,14 @@ const MATERIAL_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone
 /// useTrans="0"`, as every opaque corpus material does; anything else
 /// writes the value with `useTrans="1"`. `owned` marks a layer colour
 /// (`pbrPromoState` stays 0, as the converted files have it).
-pub(crate) fn solid_material_xml(name: &str, rgb: [u8; 3], opacity: f64) -> String {
+pub(crate) fn solid_material_xml(name: &str, rgb: [u8; 3], opacity: f64, colorize_type: u32) -> String {
     let (trans, use_trans) = if opacity >= 1.0 {
         ("1".to_string(), 0)
     } else {
         (g17(opacity), 1)
     };
     format!(
-        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"0\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"0\">\n{}  </mat:material>\n</materialDocument>\n",
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"0\">\n{}  </mat:material>\n</materialDocument>\n",
         esc(name),
         rgb[0],
         rgb[1],
@@ -141,6 +141,7 @@ pub(crate) fn textured_material_xml(
     colorized: bool,
     size_in: (f64, f64),
     opacity: f64,
+    colorize_type: u32,
 ) -> String {
     let kind = if colorized { 2 } else { 1 };
     let (trans, use_trans) = if opacity >= 1.0 {
@@ -155,7 +156,7 @@ pub(crate) fn textured_material_xml(
     };
     let (x, y) = (g17(size_in.0), g17(size_in.1));
     format!(
-        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"0\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"1\">\n\
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"1\">\n\
          \x20   <mat:texture textureFilename=\"{}\" xScale=\"{x}\" yScale=\"{y}\" avgColor=\"{}\">\n\
          \x20     <mat:images>\n\
          \x20       <mat:image id=\"1\" path=\"{}\" file_name=\"{}\"/>\n\
@@ -310,10 +311,14 @@ pub(crate) fn fitting_of(w: &Watermark) -> (u32, u32) {
     (fitting, w.keep_aspect_ratio as u32)
 }
 
-/// The file time a watermark record carries; the model carries none, so
-/// the write time is used.
-pub(crate) fn watermark_time(_w: &Watermark) -> u32 {
-    now_secs()
+/// The file time a watermark record carries: the model's, or the write
+/// time when the model has none.
+pub(crate) fn watermark_time(w: &Watermark) -> u32 {
+    if w.time != 0 {
+        w.time
+    } else {
+        now_secs()
+    }
 }
 
 pub(crate) fn now_secs() -> u32 {

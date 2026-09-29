@@ -123,6 +123,10 @@ fn matches_python_reference() {
             "anti_aliased_textures",
             "animation",
             "geo_located",
+            "active_layer",
+            "dictionaries",
+            "classifications",
+            "thumbnails",
             "texts",
             "dimensions",
         ] {

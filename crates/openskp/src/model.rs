@@ -28,10 +28,30 @@ pub struct Model {
     pub geometry: Vec<GeometryRun>,
     pub materials: Vec<Material>,
     pub layers: Vec<Layer>,
+    /// Index into `layers` of the active layer, the one new entities
+    /// are drawn on (§4, §16.6); `None` when the reader does not know
+    /// it, which a writer takes for the default layer. SketchUp shows
+    /// the active layer whatever its visibility says.
+    pub active_layer: Option<usize>,
     pub scenes: Vec<Scene>,
+    /// Index into `scenes` of the selected scene; `None` when there is
+    /// none or the reader does not know it (a writer then selects the
+    /// last).
+    pub selected_scene: Option<usize>,
     pub guides: Vec<Guide>,
     pub attributes: Vec<Attribute>,
+    /// The attribute dictionaries of the model and its objects, by
+    /// owner, in the order the file holds them. The 2017 reader and
+    /// the 2026 reader fill it; `attributes` remains the flat list of
+    /// the numbers and switches among them and among the option sets.
+    pub dictionaries: Vec<crate::Attributes>,
+    /// The classification schemas stored with the model, in order.
+    pub classifications: Vec<crate::Classification>,
     pub images: Vec<Image>,
+    /// The model's preview image and the smaller one beside it, PNGs as
+    /// the file holds them (§4, §16.1).
+    pub thumbnail: Option<Vec<u8>>,
+    pub preview: Option<Vec<u8>>,
     /// The current view.
     pub camera: Option<Camera>,
     /// The document's display settings.
@@ -91,10 +111,16 @@ impl Default for Model {
             geometry: Vec::new(),
             materials: Vec::new(),
             layers: Vec::new(),
+            active_layer: None,
             scenes: Vec::new(),
+            selected_scene: None,
             guides: Vec::new(),
             attributes: Vec::new(),
+            dictionaries: Vec::new(),
+            classifications: Vec::new(),
             images: Vec::new(),
+            thumbnail: None,
+            preview: None,
             camera: None,
             rendering: None,
             shadows: None,
@@ -191,6 +217,10 @@ fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     out
 }
 
+fn hex16(b: &[u8; 16]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 /// The slots of `ranges`, in order, each range clipped to the map.
 fn slots_of<'a>(
     map: &'a [crate::carchive::Slot],
@@ -205,16 +235,21 @@ fn slots_of<'a>(
 /// The curves of the map slots of `ranges`, serialization order, each arc's
 /// 14-f64 body (§6.4: centre, normal, x axis, start, end, y axis) turned
 /// into an [`Arc`]. An arc's member count is the number of edges naming it.
-fn curves_of(map: &[crate::carchive::Slot], ranges: &[(usize, usize)]) -> Vec<crate::Curve> {
+fn curves_of(
+    map: &[crate::carchive::Slot],
+    ranges: &[(usize, usize)],
+) -> (Vec<crate::Curve>, Vec<usize>) {
     use crate::carchive::{Child, Slot};
     use crate::entity::Entity;
     let slots = || slots_of(map, ranges);
     let mut out = Vec::new();
+    let mut slots_out = Vec::new();
     let mut index_of_slot: std::collections::HashMap<usize, usize> = Default::default();
     for (i, s) in slots() {
         match s {
             Slot::Object(Entity::Curve { pid, members }) => {
                 index_of_slot.insert(i, out.len());
+                slots_out.push(i);
                 out.push(crate::Curve {
                     pid: *pid,
                     members: *members,
@@ -223,6 +258,7 @@ fn curves_of(map: &[crate::carchive::Slot], ranges: &[(usize, usize)]) -> Vec<cr
             }
             Slot::Object(Entity::ArcCurve { pid, params: p }) => {
                 index_of_slot.insert(i, out.len());
+                slots_out.push(i);
                 let m = |v: [f64; 3]| v.map(|x| x / INCH);
                 let x = [p[6], p[7], p[8]];
                 out.push(crate::Curve {
@@ -255,7 +291,7 @@ fn curves_of(map: &[crate::carchive::Slot], ranges: &[(usize, usize)]) -> Vec<cr
             }
         }
     }
-    out
+    (out, slots_out)
 }
 
 /// What the grammar read beside the entities ([`crate::read17`]): with
@@ -266,6 +302,17 @@ pub(crate) struct Typed {
     pub attributes: Vec<Attribute>,
     pub images: Vec<crate::Image>,
     pub settings: crate::settings17::Settings17,
+    /// The slot of the model's active layer.
+    pub active_layer: Option<usize>,
+    /// The dictionaries of every object that holds any, by the object's
+    /// slot, and the model's own.
+    pub dictionaries: Vec<(usize, Vec<crate::Dictionary>)>,
+    pub model_dictionaries: Vec<crate::Dictionary>,
+    pub thumbnail: Option<Vec<u8>>,
+    pub preview: Option<Vec<u8>>,
+    pub definition_thumbnails:
+        std::collections::HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
+    pub classifications: Vec<crate::Classification>,
 }
 
 /// A read/parse error.
@@ -337,6 +384,13 @@ impl Model {
             attributes: r.attributes,
             images: r.images,
             settings: r.settings,
+            active_layer: r.active_layer,
+            dictionaries: r.dictionaries,
+            model_dictionaries: r.model_dictionaries,
+            thumbnail: r.thumbnail,
+            preview: r.preview,
+            definition_thumbnails: r.definition_thumbnails,
+            classifications: r.classifications,
         };
         let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed))
             .ok_or("an instance names a definition the file does not hold")?;
@@ -451,10 +505,16 @@ impl Model {
             geometry,
             materials,
             layers,
+            active_layer: None,
             scenes: s17.scenes,
+            selected_scene: None,
             guides: extract::guides(d),
             attributes,
+            dictionaries: Vec::new(),
+            classifications: Vec::new(),
             images: extract::images(d),
+            thumbnail: None,
+            preview: None,
             camera: s17.camera,
             rendering: s17.rendering,
             shadows: s17.shadows,
@@ -557,6 +617,10 @@ impl Model {
             if let Ok(slot) = u32::try_from(ds.slot) {
                 definition_links.push((slot, definitions.len()));
             }
+            let (thumbnail, thumbnail_camera) = typed
+                .as_mut()
+                .and_then(|t| t.definition_thumbnails.remove(&ds.slot))
+                .unwrap_or((None, None));
             definitions.push(Definition {
                 name: name.clone(),
                 guid: guid.clone(),
@@ -566,6 +630,9 @@ impl Model {
                 behaviour: behaviour.clone(),
                 timestamp: *timestamp,
                 map_index: Some(ds.slot),
+                thumbnail,
+                thumbnail_camera,
+                flag: meta.flag,
             });
         }
         definition_links.sort_unstable();
@@ -575,6 +642,10 @@ impl Model {
         // Guides come from the map, run by run (the byte scan only finds
         // the first CConstructionLine, the one carrying the class name).
         let guides17 = std::cell::RefCell::new(Vec::new());
+        // The owner each slot's dictionaries belong to (§10.5), as the
+        // runs are built.
+        let owners = std::cell::RefCell::new(std::collections::HashMap::<usize, crate::Owner>::new());
+        let run_index = std::cell::Cell::new(0usize);
         let run_of = |start: usize,
                       end: usize,
                       top_level: usize,
@@ -583,19 +654,68 @@ impl Model {
                       ranges: &[(usize, usize)]|
          -> GeometryRun {
             let slots = || slots_of(map, ranges);
-            guides17.borrow_mut().extend(
-                slots()
-                    .filter_map(|(_, s)| match s {
-                        Slot::Object(Entity::ConstructionLine { pid, params }) => Some(Guide {
-                            def_index,
-                            point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
-                            direction: [params[3], params[4], params[5]],
-                            pid: *pid,
-                            bounds: [params[6], params[7]],
-                        }),
-                        _ => None,
-                    }),
-            );
+            let ri = run_index.get();
+            run_index.set(ri + 1);
+            let mut own = owners.borrow_mut();
+            let mut guides = guides17.borrow_mut();
+            for (slot, s) in slots() {
+                if let Slot::Object(Entity::ConstructionLine { .. }) = s {
+                    own.insert(slot, crate::Owner::Guide(guides.len()));
+                }
+                match s {
+                    Slot::Object(Entity::ConstructionLine { pid, params, drawn }) => {
+                        let _ = slot;
+                        guides.push(Guide {
+                                def_index,
+                                point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
+                                direction: [params[3], params[4], params[5]],
+                                pid: *pid,
+                                bounds: [params[6], params[7]],
+                            layer: drawn.layer,
+                            material: (drawn.material != 0).then_some(drawn.material),
+                            hidden: drawn.hidden,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            drop(guides);
+            let (mesh, mesh_slots) = crate::mesh::build_ranges(map, Some(1), ranges);
+            for (k, &slot) in mesh_slots.faces.iter().enumerate() {
+                own.insert(slot, crate::Owner::Face(ri, k));
+            }
+            for (k, &slot) in mesh_slots.edges.iter().enumerate() {
+                own.insert(slot, crate::Owner::Edge(ri, k));
+            }
+            let (curves, curve_slots) = curves_of(map, ranges);
+            for (k, &slot) in curve_slots.iter().enumerate() {
+                own.insert(slot, crate::Owner::Curve(ri, k));
+            }
+            for (k, (slot, _)) in slots()
+                .filter(|(_, s)| matches!(s, Slot::Object(Entity::InstancePlaced { .. })))
+                .enumerate()
+            {
+                own.insert(slot, crate::Owner::Instance(ri, k));
+            }
+            for (k, (slot, _)) in slots()
+                .filter(|(_, s)| matches!(s, Slot::Object(Entity::SectionPlane { .. })))
+                .enumerate()
+            {
+                own.insert(slot, crate::Owner::SectionPlane(ri, k));
+            }
+            for (k, (slot, _)) in slots()
+                .filter(|(_, s)| matches!(s, Slot::Object(Entity::Image { .. })))
+                .enumerate()
+            {
+                own.insert(slot, crate::Owner::Image(ri, k));
+            }
+            for (k, (slot, _)) in slots()
+                .filter(|(_, s)| matches!(s, Slot::Object(Entity::ConstructionPoint { .. })))
+                .enumerate()
+            {
+                own.insert(slot, crate::Owner::GuidePoint(ri, k));
+            }
+            drop(own);
             let count = |cls: &str| {
                 slots()
                     .filter(|(_, s)| matches!(s, Slot::Object(e) if e.class_name() == cls))
@@ -627,7 +747,7 @@ impl Model {
                 resolved,
                 // Global map ⇒ a back-ref `r` IS `map[r]`: base 1 makes
                 // mesh::build_range's `map[r - base + 1]` the identity.
-                mesh: crate::mesh::build_ranges(map, Some(1), ranges),
+                mesh,
                 placed: slots()
                     .filter_map(|(slot, s)| match s {
                         Slot::Object(Entity::InstancePlaced {
@@ -638,6 +758,7 @@ impl Model {
                             hidden,
                             layer,
                             is_group,
+                            more,
                             ..
                         }) => Some(PlacedInstance {
                             pid: *pid,
@@ -648,6 +769,10 @@ impl Model {
                             hidden: *hidden,
                             layer: *layer,
                             is_group: *is_group,
+                            guid: hex16(&more.guid),
+                            casts_shadows: more.casts_shadows,
+                            receives_shadows: more.receives_shadows,
+                            locked: more.locked,
                         }),
                         _ => None,
                     })
@@ -661,11 +786,13 @@ impl Model {
                 active_section: None, // set below for the root run (§4l); definition tails undecoded
                 sections: slots()
                     .filter_map(|(_, s)| match s {
-                        Slot::Object(Entity::SectionPlane { pid, plane, hidden }) => {
+                        Slot::Object(Entity::SectionPlane { pid, plane, drawn }) => {
                             Some(SectionPlane {
                                 pid: *pid,
                                 plane: *plane,
-                                hidden: *hidden,
+                                hidden: drawn.hidden,
+                                layer: drawn.layer,
+                                material: (drawn.material != 0).then_some(drawn.material),
                                 name: String::new(),
                                 symbol: String::new(),
                             })
@@ -673,17 +800,20 @@ impl Model {
                         _ => None,
                     })
                     .collect(),
-                curves: curves_of(map, ranges),
+                curves,
                 guide_points: slots()
                     .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::ConstructionPoint {
                             pid,
-                            point_in,
-                            anchor_in,
+                            points_in,
+                            drawn,
                         }) => Some(crate::GuidePoint {
                             pid: *pid,
-                            point_m: point_in.map(|x| x / INCH),
-                            anchor_m: anchor_in.map(|x| x / INCH),
+                            point_m: points_in[0].map(|x| x / INCH),
+                            anchor_m: points_in[1].map(|x| x / INCH),
+                            layer: drawn.layer,
+                            material: (drawn.material != 0).then_some(drawn.material),
+                            hidden: drawn.hidden,
                         }),
                         _ => None,
                     })
@@ -804,12 +934,12 @@ impl Model {
                 pid,
                 defref,
                 transform,
-                name,
                 tf_at,
                 is_group,
                 material,
                 hidden,
                 layer,
+                more,
                 ..
             }) = entry
             {
@@ -831,11 +961,15 @@ impl Model {
                         round5(transform[11] / INCH),
                     ],
                     transform: **transform,
-                    name: Some(name.clone()),
+                    name: Some(more.name.clone()),
                     is_group: Some(*is_group),
                     material: Some(*material),
                     hidden: Some(*hidden),
                     layer: Some(*layer),
+                    guid: hex16(&more.guid),
+                    casts_shadows: Some(more.casts_shadows),
+                    receives_shadows: Some(more.receives_shadows),
+                    locked: Some(more.locked),
                 });
             }
         }
@@ -873,6 +1007,54 @@ impl Model {
             for dm in &mut s17.dimensions {
                 dm.def_index = owner(dm.pid);
             }
+            // Texts and dimensions own dictionaries by their place in the
+            // model's lists, which is the map's order.
+            let mut own = owners.borrow_mut();
+            let (mut ti, mut di) = (0, 0);
+            for (slot, e) in map.iter().enumerate() {
+                match e {
+                    Slot::Object(Entity::Text { .. }) => {
+                        own.insert(slot, crate::Owner::Text(ti));
+                        ti += 1;
+                    }
+                    Slot::Object(Entity::Dimension { .. }) => {
+                        own.insert(slot, crate::Owner::Dimension(di));
+                        di += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Definitions, materials and layers by their slots.
+        {
+            let mut own = owners.borrow_mut();
+            for (k, ds) in cw.defs.iter().enumerate() {
+                own.insert(ds.slot, crate::Owner::Definition(k));
+            }
+            for (k, &slot) in cw.layer_slots.iter().enumerate() {
+                own.insert(slot, crate::Owner::Layer(k));
+            }
+            if let Some(t) = typed.as_ref() {
+                for &(slot, index) in &t.material_links {
+                    own.insert(slot as usize, crate::Owner::Material(index));
+                }
+            }
+        }
+        let owners = owners.into_inner();
+        let mut dictionaries: Vec<crate::Attributes> = Vec::new();
+        if let Some(t) = typed.as_mut() {
+            let model_own = std::mem::take(&mut t.model_dictionaries);
+            if !model_own.is_empty() {
+                dictionaries.push(crate::Attributes {
+                    owner: crate::Owner::Model,
+                    dictionaries: model_own,
+                });
+            }
+            for (slot, dicts) in std::mem::take(&mut t.dictionaries) {
+                if let Some(&owner) = owners.get(&slot) {
+                    dictionaries.push(crate::Attributes { owner, dictionaries: dicts });
+                }
+            }
         }
         // Everything below reads the file, not the map: free it first.
         drop(owned_map);
@@ -904,6 +1086,10 @@ impl Model {
                 }),
         );
 
+        let active_layer = typed
+            .as_ref()
+            .and_then(|t| t.active_layer)
+            .and_then(|slot| cw.layer_slots.iter().position(|s| *s == slot));
         let attributes = match typed.as_mut() {
             Some(t) => std::mem::take(&mut t.attributes),
             None => extract::attributes(d),
@@ -924,10 +1110,16 @@ impl Model {
             geometry,
             materials,
             layers,
+            active_layer,
             scenes: s17.scenes,
+            selected_scene: s17.selected_scene,
             guides: guides17.into_inner(),
             attributes,
+            dictionaries,
+            classifications: typed.as_mut().map(|t| std::mem::take(&mut t.classifications)).unwrap_or_default(),
             images,
+            thumbnail: typed.as_mut().and_then(|t| t.thumbnail.take()),
+            preview: typed.as_mut().and_then(|t| t.preview.take()),
             camera: s17.camera,
             rendering: s17.rendering,
             shadows: s17.shadows,
@@ -1124,6 +1316,12 @@ impl Model {
             j.m_usize("timestamp", def.timestamp as usize);
             j.key("behaviour");
             behaviour_json(j, &def.behaviour);
+            j.key("thumbnail");
+            match &def.thumbnail {
+                Some(b) => j.raw_usize(b.len()),
+                None => j.raw_null(),
+            }
+            j.m_bool("flag", def.flag);
             j.end_obj();
         });
 
@@ -1143,6 +1341,24 @@ impl Model {
             match inst.is_group {
                 Some(b) => j.raw_bool(b),
                 None => j.raw_null(),
+            }
+            j.key("name");
+            match &inst.name {
+                Some(s) => j.raw_str(s),
+                None => j.raw_null(),
+            }
+            j.m_str("guid", &inst.guid);
+            for (key, flag) in [
+                ("hidden", inst.hidden),
+                ("casts_shadows", inst.casts_shadows),
+                ("receives_shadows", inst.receives_shadows),
+                ("locked", inst.locked),
+            ] {
+                j.key(key);
+                match flag {
+                    Some(b) => j.raw_bool(b),
+                    None => j.raw_null(),
+                }
             }
             j.end_obj();
         });
@@ -1219,6 +1435,7 @@ impl Model {
                 name,
                 rgba,
                 opacity,
+                colorize_type,
             } => {
                 j.begin_obj();
                 j.m_str("name", name);
@@ -1226,6 +1443,9 @@ impl Model {
                 j.key("rgba");
                 j.u8_arr(rgba);
                 j.m_f64("opacity", *opacity);
+                if *colorize_type != 0 {
+                    j.m_usize("colorize_type", *colorize_type as usize);
+                }
                 j.end_obj();
             }
             Material::Textured {
@@ -1242,6 +1462,7 @@ impl Model {
                 colorized: _,
                 texture_avg_rgba: _,
                 opacity: _,
+            colorize_type: _,
             } => {
                 j.begin_obj();
                 j.m_str("name", name);
@@ -1270,6 +1491,9 @@ impl Model {
             j.u8_arr(&l.rgba);
             j.end_obj();
         });
+
+        j.key("active_layer");
+        opt_index(&mut j, self.active_layer);
 
         j.key("scenes");
         j.arr(&self.scenes, scene_json);
@@ -1311,6 +1535,49 @@ impl Model {
                 }
             }
             j.end_arr();
+        });
+
+        j.key("classifications");
+        j.arr(&self.classifications, |j, c| {
+            j.begin_obj();
+            j.m_str("name", &c.name);
+            j.m_str("source_path", &c.source_path);
+            j.m_usize("bytes", c.data.len());
+            j.end_obj();
+        });
+        j.key("thumbnails");
+        j.begin_obj();
+        for (k, v) in [("model", &self.thumbnail), ("preview", &self.preview)] {
+            j.key(k);
+            match v {
+                Some(b) => j.raw_usize(b.len()),
+                None => j.raw_null(),
+            }
+        }
+        j.end_obj();
+
+        j.key("dictionaries");
+        j.arr(&self.dictionaries, |j, a: &crate::Attributes| {
+            j.begin_obj();
+            j.key("owner");
+            owner_json(j, a.owner);
+            j.key("dictionaries");
+            j.arr(&a.dictionaries, |j, d| {
+                j.begin_obj();
+                j.m_str("name", &d.name);
+                j.m_usize("flag", d.flag as usize);
+                j.key("entries");
+                j.arr(&d.entries, |j, (k, v)| {
+                    j.begin_arr();
+                    j.comma();
+                    j.raw_str(k);
+                    j.comma();
+                    value_json(j, v);
+                    j.end_arr();
+                });
+                j.end_obj();
+            });
+            j.end_obj();
         });
 
         j.key("images");
@@ -1876,6 +2143,92 @@ fn geo_located(attrs: &[Attribute]) -> bool {
     })
 }
 
+/// An owner as `[kind, index]` or `[kind, run, index]`.
+fn owner_json(j: &mut Json, o: crate::Owner) {
+    use crate::Owner;
+    let (kind, at): (&str, &[usize]) = match o {
+        Owner::Model => ("model", &[]),
+        Owner::Definition(i) => ("definition", &[i]),
+        Owner::Material(i) => ("material", &[i]),
+        Owner::Layer(i) => ("layer", &[i]),
+        Owner::Face(r, i) => ("face", &[r, i]),
+        Owner::Edge(r, i) => ("edge", &[r, i]),
+        Owner::Curve(r, i) => ("curve", &[r, i]),
+        Owner::Instance(r, i) => ("instance", &[r, i]),
+        Owner::Image(r, i) => ("image", &[r, i]),
+        Owner::SectionPlane(r, i) => ("section_plane", &[r, i]),
+        Owner::GuidePoint(r, i) => ("guide_point", &[r, i]),
+        Owner::Guide(i) => ("guide", &[i]),
+        Owner::Text(i) => ("text", &[i]),
+        Owner::Dimension(i) => ("dimension", &[i]),
+    };
+    j.begin_arr();
+    j.comma();
+    j.raw_str(kind);
+    for &i in at {
+        j.comma();
+        j.raw_usize(i);
+    }
+    j.end_arr();
+}
+
+/// A dictionary value as `[type, value]`; an array's value is a list of
+/// them, a vector's its three numbers, eight bytes a list of numbers.
+fn value_json(j: &mut Json, v: &crate::Value) {
+    use crate::Value;
+    j.begin_arr();
+    j.comma();
+    match v {
+        Value::Nil => j.raw_str("nil"),
+        Value::Int(x) => {
+            j.raw_str("int");
+            j.comma();
+            j.raw_i64(*x as i64);
+        }
+        Value::Float(x) => {
+            j.raw_str("float");
+            j.comma();
+            j.raw_f64(rounded(*x as f64, 6));
+        }
+        Value::Double(x) => {
+            j.raw_str("double");
+            j.comma();
+            j.raw_f64(rounded(*x, 9));
+        }
+        Value::Bool(b) => {
+            j.raw_str("bool");
+            j.comma();
+            j.raw_bool(*b);
+        }
+        Value::Text(s) => {
+            j.raw_str("text");
+            j.comma();
+            j.raw_str(s);
+        }
+        Value::Array(items) => {
+            j.raw_str("array");
+            j.comma();
+            j.begin_arr();
+            for i in items {
+                j.comma();
+                value_json(j, i);
+            }
+            j.end_arr();
+        }
+        Value::Bytes8(b) => {
+            j.raw_str("bytes");
+            j.comma();
+            j.u8_arr(b);
+        }
+        Value::Vector(p) => {
+            j.raw_str("vector");
+            j.comma();
+            j.f64_arr(p);
+        }
+    }
+    j.end_arr();
+}
+
 fn opt_index(j: &mut Json, i: Option<usize>) {
     match i {
         Some(i) => j.raw_usize(i),
@@ -1994,6 +2347,23 @@ fn style_json(j: &mut Json, s: &Style) {
     rendering_json(j, &s.settings);
     j.key("watermarks");
     j.arr(&s.watermarks, watermark_json);
+    j.key("strokes");
+    match &s.strokes {
+        Some(st) => {
+            j.begin_obj();
+            j.key("lengths");
+            j.begin_arr();
+            for l in &st.lengths {
+                j.comma();
+                j.raw_usize(*l as usize);
+            }
+            j.end_arr();
+            j.m_usize("variants", st.variants as usize);
+            j.m_usize("images", st.images.len());
+            j.end_obj();
+        }
+        None => j.raw_null(),
+    }
     j.end_obj();
 }
 
@@ -2037,6 +2407,24 @@ fn scene_json(j: &mut Json, s: &Scene) {
     j.key("hidden_layers");
     j.arr(&s.hidden_layers, |j, i| j.raw_usize(*i));
     j.m_bool("in_animation", s.in_animation);
+    j.key("thumbnail");
+    match &s.thumbnail {
+        Some(b) => j.raw_usize(b.len()),
+        None => j.raw_null(),
+    }
+    j.key("match_photo");
+    match &s.match_photo {
+        Some(p) => {
+            j.begin_obj();
+            j.m_str("path", &p.path);
+            j.m_usize("width", p.width as usize);
+            j.m_usize("height", p.height as usize);
+            j.m_usize("image", p.image.len());
+            j.m_usize("points", p.points.len());
+            j.end_obj();
+        }
+        None => j.raw_null(),
+    }
     j.end_obj();
 }
 
@@ -2415,6 +2803,7 @@ mod tests {
             name: "M".into(),
             rgba: [0, 0, 0, 0],
             opacity: 1.0,
+            colorize_type: 0,
         }];
         // A shared-texture back-ref naming a dib slot no material owns
         // (the sole material has no inline dib to begin with).

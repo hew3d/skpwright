@@ -14,7 +14,7 @@ fn sketchup_2017_resaves_read_equivalent_to_what_openskp_wrote() {
     let Some(dir) = std::env::var_os("OPENSKP_RESAVE17_PAIRS") else {
         return;
     };
-    common::STYLES_IN_ANY_ORDER.store(true, std::sync::atomic::Ordering::Relaxed);
+    common::SAVED_BY_SKETCHUP.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut pairs = Vec::new();
     for e in std::fs::read_dir(&dir).expect("OPENSKP_RESAVE17_PAIRS directory") {
         let p = e.unwrap().path();

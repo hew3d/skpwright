@@ -89,12 +89,80 @@ fn drawing(
     Record::kids(0x07D0, kids)
 }
 
+/// The header of a drawing element that holds a layer, a material and a
+/// hidden flag and casts and receives shadows.
+fn drawn(
+    id: u64,
+    layer: u16,
+    material: Option<u16>,
+    hidden: bool,
+    owner: Option<crate::Owner>,
+    t: &mut Tables,
+) -> Record {
+    let attrs = owner.and_then(|o| t.attributes(o, None));
+    drawing(
+        id,
+        material.and_then(|m| t.material_of_slot.get(&m).copied()),
+        t.layer_of_slot.get(&layer).copied().flatten(),
+        SHADOW_FLAGS | hidden as u8,
+        attrs,
+    )
+}
+
 fn v3_in(m: [f64; 3]) -> Vec<f64> {
     vec![m[0] / M_PER_INCH, m[1] / M_PER_INCH, m[2] / M_PER_INCH]
 }
 
 fn rgba(tag: u16, c: [u8; 4]) -> Record {
     Record::leaf(tag, c.to_vec())
+}
+
+/// A dictionary of the model (§16.8).
+fn dictionary_record(d: &crate::Dictionary, lost: &mut usize) -> Record {
+    let mut kv = Vec::with_capacity(d.entries.len() * 2);
+    for (k, v) in &d.entries {
+        match model_value(v, lost) {
+            Some(r) => {
+                kv.push(Record::string(0x36B6, k));
+                kv.push(r);
+            }
+            None => *lost += 1,
+        }
+    }
+    Record::kids(
+        0x36B3,
+        vec![
+            Record::empty(0x36B0),
+            Record::string(0x36B4, &d.name),
+            Record::kids(0x36B5, kv),
+            Record::u32(0x36B7, d.flag),
+        ],
+    )
+}
+
+/// A value of the model as a typed value record: none for a value of a
+/// type the container is not known to hold.
+fn model_value(v: &crate::Value, lost: &mut usize) -> Option<Record> {
+    use crate::Value;
+    let one = |r: Record| Some(Record::kids(0x38A4, vec![r]));
+    match v {
+        Value::Nil => Some(Record::empty(0x38A4)),
+        Value::Int(i) => one(Record::leaf(0x38A7, i.to_le_bytes().to_vec())),
+        Value::Double(f) => one(Record::f64(0x38A9, *f)),
+        Value::Bool(b) => one(Record::u8(0x38AA, *b as u8)),
+        Value::Text(s) => one(Record::string(0x38AD, s)),
+        Value::Array(items) => {
+            let mut inner = Vec::with_capacity(items.len());
+            for i in items {
+                match model_value(i, lost) {
+                    Some(r) => inner.push(r),
+                    None => *lost += 1,
+                }
+            }
+            one(Record::kids(0x38AE, inner))
+        }
+        Value::Float(_) | Value::Bytes8(_) | Value::Vector(_) => None,
+    }
 }
 
 /// A typed attribute value (§16.8).
@@ -458,7 +526,7 @@ fn line_styles(ids: &mut Ids) -> Record {
 /// Windows forbids become `_`, the two dot names become `_`, and names
 /// already taken (compared without case, since SketchUp extracts entries
 /// onto file systems that may fold it) get a numeric suffix.
-fn folder_name(name: &str, taken: &mut HashSet<String>) -> String {
+pub(crate) fn folder_name(name: &str, taken: &mut HashSet<String>) -> String {
     let base: String = name
         .chars()
         .map(|c| match c {
@@ -527,9 +595,32 @@ struct Tables {
     vertex_of_pid: HashMap<u32, u64>,
     /// Instance ids by persistent id, for anchor instance paths.
     instance_of_pid: HashMap<u32, u64>,
+    /// The model's dictionaries, by owner.
+    dicts: HashMap<crate::Owner, Vec<crate::Dictionary>>,
+    /// Dictionary values of a type the 2026 container is not known to
+    /// hold, left out.
+    lost_values: usize,
 }
 
 impl Tables {
+    /// The attribute record of an owner (§16.8): its dictionaries, and
+    /// `more` (a face's texture placement); none when there is nothing.
+    fn attributes(&mut self, owner: crate::Owner, more: Option<Record>) -> Option<Record> {
+        let dicts = self.dicts.get(&owner).cloned().unwrap_or_default();
+        if dicts.is_empty() && more.is_none() {
+            return None;
+        }
+        let mut set: Vec<Record> = dicts
+            .iter()
+            .map(|d| dictionary_record(d, &mut self.lost_values))
+            .collect();
+        set.extend(more);
+        Some(Record::kids(
+            0x05DD,
+            vec![Record::kids(0x36B1, vec![Record::kids(0x36B2, set)])],
+        ))
+    }
+
     fn note(&mut self, pid: u32, id: u64, is_root: bool) {
         if pid == 0 {
             return;
@@ -554,6 +645,9 @@ fn container(
     container_id: u64,
 ) -> Record {
     let m = &run.mesh;
+    // The run's place in the model, which its dictionaries are keyed by;
+    // a definition without a run has none.
+    let ri = model.geometry.iter().position(|r| std::ptr::eq(r, run));
     let mut kids = Vec::new();
     if is_root {
         // The model's own container has no id of its own (§16.4).
@@ -620,12 +714,13 @@ fn container(
         .iter()
         .map(|list| chain_edges(list, &m.edges).into_iter().map(|i| eids[i]).collect())
         .collect();
-    let curve_record = |i: usize, c: &crate::Curve| {
+    let mut curve_record = |i: usize, c: &crate::Curve| {
         let list = &members[i];
+        let attrs = ri.and_then(|r| t.attributes(crate::Owner::Curve(r, i), None));
         Record::kids(
             0x4A38,
             vec![
-                entity(cids[i]),
+                entity_with(cids[i], attrs),
                 Record::u32(0x4A39, if list.is_empty() { c.members } else { list.len() as u32 }),
                 Record::u8(0x4A3A, 0),
                 Record::narrow(0x4A3B, list.first().copied().unwrap_or(0)),
@@ -679,7 +774,8 @@ fn container(
         .edges
         .iter()
         .zip(&eids)
-        .map(|(e, &id)| {
+        .enumerate()
+        .map(|(k, (e, &id))| {
             let mut flags = SHADOW_FLAGS;
             if e.hidden {
                 flags |= 0x01;
@@ -690,8 +786,15 @@ fn container(
             if e.smooth {
                 flags |= 0x10;
             }
+            let attrs = ri.and_then(|r| t.attributes(crate::Owner::Edge(r, k), None));
             let mut k = vec![
-                drawing(id, None, t.layer_of_slot.get(&e.layer).copied().flatten(), flags, None),
+                drawing(
+                    id,
+                    e.material.and_then(|m| t.material_of_slot.get(&m).copied()),
+                    t.layer_of_slot.get(&e.layer).copied().flatten(),
+                    flags,
+                    attrs,
+                ),
                 Record::narrow(0x0BB9, vids[e.v0 as usize]),
                 Record::narrow(0x0BBA, vids[e.v1 as usize]),
             ];
@@ -710,11 +813,11 @@ fn container(
     // Faces.
     let mut faces = Vec::with_capacity(m.faces.len());
     let mut fids = Vec::with_capacity(m.faces.len());
-    for f in &m.faces {
+    for (k, f) in m.faces.iter().enumerate() {
         let id = ids.keep(f.pid);
         t.note(f.pid, id, is_root);
         fids.push(id);
-        faces.push(face_record(f, id, m, &edge_of_ends, &eids, t));
+        faces.push(face_record(f, id, m, &edge_of_ends, &eids, t, ri.map(|r| crate::Owner::Face(r, k))));
     }
     if !faces.is_empty() {
         kids.push(Record::kids(0x138B, faces));
@@ -727,6 +830,8 @@ fn container(
                         material: u16,
                         hidden: bool,
                         layer: u16,
+                        owner: Option<crate::Owner>,
+                        own: Option<(bool, bool, bool, &str)>,
                         ids: &mut Ids,
                         t: &mut Tables|
      -> (u64, Record) {
@@ -739,11 +844,19 @@ fn container(
                 t.instance_of_pid.entry(pid).or_insert(id);
             }
         }
-        let mut flags = SHADOW_FLAGS;
+        // A placed image receives shadows and casts none (§16.4, as
+        // the 2017 drawbase of §5.2).
+        let mut flags = match own {
+            Some((casts, receives, locked, _)) => {
+                (casts as u8) << 1 | (receives as u8) << 2 | (locked as u8) << 5
+            }
+            None => 0x04,
+        };
         if hidden {
             flags |= 0x01;
         }
         let def_id = t.container_of_defref.get(&defref).copied().unwrap_or(0);
+        let attrs = owner.and_then(|o| t.attributes(o, None));
         let rec = Record::kids(
             0x1964,
             vec![
@@ -752,12 +865,17 @@ fn container(
                     t.material_of_slot.get(&material).copied(),
                     t.layer_of_slot.get(&layer).copied().flatten(),
                     flags,
-                    None,
+                    attrs,
                 ),
                 Record::string(0x1965, t.instance_names.get(&pid).map(String::as_str).unwrap_or("")),
                 Record::f64s_of(0x1966, transform),
                 Record::narrow(0x1967, def_id),
-                Record::leaf(0x1968, random_guid(seed).to_vec()),
+                Record::leaf(
+                    0x1968,
+                    own.and_then(|(_, _, _, g)| guid_bytes(g))
+                        .unwrap_or_else(|| random_guid(seed))
+                        .to_vec(),
+                ),
             ],
         );
         (id, rec)
@@ -766,8 +884,11 @@ fn container(
     let mut groups = Vec::new();
     let mut comp_ids = Vec::new();
     let mut group_ids = Vec::new();
-    for p in &run.placed {
-        let (id, rec) = instance(p.pid, p.defref, &p.transform, p.material, p.hidden, p.layer, ids, t);
+    for (k, p) in run.placed.iter().enumerate() {
+        let owner = ri.map(|r| crate::Owner::Instance(r, k));
+        let own = Some((p.casts_shadows, p.receives_shadows, p.locked, p.guid.as_str()));
+        let (id, rec) =
+            instance(p.pid, p.defref, &p.transform, p.material, p.hidden, p.layer, owner, own, ids, t);
         if p.is_group {
             group_ids.push(id);
             groups.push(Record::kids(0x1D4C, vec![rec]));
@@ -781,7 +902,9 @@ fn container(
         .images
         .iter()
         .map(|im| {
-            let (id, rec) = instance(im.pid, im.defref, &im.transform, 0, im.hidden, im.layer, ids, t);
+            let owner = ri.map(|r| crate::Owner::Image(r, image_ids.len()));
+            let (id, rec) =
+                instance(im.pid, im.defref, &im.transform, 0, im.hidden, im.layer, owner, None, ids, t);
             image_ids.push(id);
             Record::kids(0x1F40, vec![rec])
         })
@@ -806,8 +929,9 @@ fn container(
     let guides: Vec<Record> = model
         .guides
         .iter()
-        .filter(|g| owns(g.def_index))
-        .map(|g| {
+        .enumerate()
+        .filter(|(_, g)| owns(g.def_index))
+        .map(|(gi, g)| {
             let id = ids.keep(g.pid);
             t.note(g.pid, id, is_root);
             guide_ids.push(id);
@@ -817,7 +941,10 @@ fn container(
             Record::kids(
                 0x4269,
                 vec![
-                    Record::kids(0x4268, vec![drawing(id, None, None, SHADOW_FLAGS, None)]),
+                    Record::kids(
+                        0x4268,
+                        vec![drawn(id, g.layer, g.material, g.hidden, Some(crate::Owner::Guide(gi)), t)],
+                    ),
                     Record::f64s_of(0x426A, &v),
                     Record::u16(0x426B, 0xFFFF),
                 ],
@@ -831,14 +958,18 @@ fn container(
     let points: Vec<Record> = run
         .guide_points
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(k, p)| {
             let id = ids.keep(p.pid);
             t.note(p.pid, id, is_root);
             point_ids.push(id);
             Record::kids(
                 0x426C,
                 vec![
-                    Record::kids(0x4268, vec![drawing(id, None, None, SHADOW_FLAGS, None)]),
+                    Record::kids(
+                        0x4268,
+                        vec![drawn(id, p.layer, p.material, p.hidden, ri.map(|r| crate::Owner::GuidePoint(r, k)), t)],
+                    ),
                     Record::f64s_of(0x426D, &v3_in(p.point_m)),
                     Record::f64s_of(0x426E, &v3_in(p.anchor_m)),
                     Record::u8(0x426F, 1),
@@ -860,10 +991,6 @@ fn container(
             let id = ids.keep(s.pid);
             t.note(s.pid, id, is_root);
             section_ids.push(id);
-            let mut flags = SHADOW_FLAGS;
-            if s.hidden {
-                flags |= 0x01;
-            }
             let name = if s.name.is_empty() {
                 format!("Section {}", i + 1)
             } else {
@@ -877,7 +1004,7 @@ fn container(
             Record::kids(
                 0x445C,
                 vec![
-                    drawing(id, None, None, flags, None),
+                    drawn(id, s.layer, s.material, s.hidden, ri.map(|r| crate::Owner::SectionPlane(r, i)), t),
                     Record::f64s_of(0x445D, &s.plane),
                     Record::string(0x445E, &name),
                     Record::string(0x445F, &symbol),
@@ -896,12 +1023,13 @@ fn container(
         let texts: Vec<Record> = model
             .texts
             .iter()
-            .filter(|x| owns(x.def_index))
-            .map(|x| {
+            .enumerate()
+            .filter(|(_, x)| owns(x.def_index))
+            .map(|(xi, x)| {
                 let id = ids.keep(x.pid);
                 t.note(x.pid, id, is_root);
                 text_ids.push(id);
-                text_record(x, id, t, model)
+                text_record(x, id, xi, t, model)
             })
             .collect();
         if !texts.is_empty() {
@@ -910,12 +1038,13 @@ fn container(
         let dims: Vec<Record> = model
             .dimensions
             .iter()
-            .filter(|d| owns(d.def_index))
-            .map(|d| {
+            .enumerate()
+            .filter(|(_, d)| owns(d.def_index))
+            .map(|(di, d)| {
                 let id = ids.keep(d.pid);
                 t.note(d.pid, id, is_root);
                 dim_ids.push(id);
-                dimension_record(d, id, t, model)
+                dimension_record(d, id, di, t, model)
             })
             .collect();
         if !dims.is_empty() {
@@ -1024,13 +1153,14 @@ fn face_record(
     m: &crate::Mesh,
     edge_of_ends: &HashMap<(u32, u32), usize>,
     eids: &[u64],
-    t: &Tables,
+    t: &mut Tables,
+    owner: Option<crate::Owner>,
 ) -> Record {
     let mut flags = SHADOW_FLAGS;
     if f.hidden {
         flags |= 0x01;
     }
-    let attrs = f.texture.as_ref().map(|tx| {
+    let texture = f.texture.as_ref().map(|tx| {
         let side = |k: &[f64; 9], extra: &[f64; 3], pins: &[[f64; 4]], fl: u32| {
             let pins: Vec<Record> = pins
                 .iter()
@@ -1059,29 +1189,31 @@ fn face_record(
             )
         };
         Record::kids(
-            0x05DD,
-            vec![Record::kids(
-                0x36B1,
-                vec![Record::kids(
-                    0x36B2,
-                    vec![Record::kids(
-                        0x2710,
-                        vec![
-                            Record::empty(0x36B0),
-                            Record::kids(
-                                0x2711,
-                                vec![side(&tx.front, &tx.front_extra, &tx.front_pins, tx.flags[0])],
-                            ),
-                            Record::kids(
-                                0x2712,
-                                vec![side(&tx.back, &tx.back_extra, &tx.back_pins, tx.flags[1])],
-                            ),
-                        ],
-                    )],
-                )],
-            )],
+            0x2710,
+            vec![
+                Record::empty(0x36B0),
+                Record::kids(
+                    0x2711,
+                    vec![side(&tx.front, &tx.front_extra, &tx.front_pins, tx.flags[0])],
+                ),
+                Record::kids(
+                    0x2712,
+                    vec![side(&tx.back, &tx.back_extra, &tx.back_pins, tx.flags[1])],
+                ),
+            ],
         )
     });
+    // The texture placement sits in the attribute set with the
+    // dictionaries.
+    let attrs = match owner {
+        Some(o) => t.attributes(o, texture),
+        None => texture.map(|tx| {
+            Record::kids(
+                0x05DD,
+                vec![Record::kids(0x36B1, vec![Record::kids(0x36B2, vec![tx])])],
+            )
+        }),
+    };
     let mut kids = vec![drawing(
         id,
         f.front_material.and_then(|s| t.material_of_slot.get(&s).copied()),
@@ -1272,7 +1404,7 @@ fn font_id(t: &Tables, font: Option<usize>) -> u64 {
     font.and_then(|i| t.font_ids.get(i).copied()).unwrap_or(t.default_font)
 }
 
-fn text_record(x: &crate::Text, id: u64, t: &Tables, model: &Model) -> Record {
+fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &Model) -> Record {
     let leader = match x.leader {
         crate::Leader::None => 0,
         crate::Leader::ViewBased => 1,
@@ -1286,7 +1418,7 @@ fn text_record(x: &crate::Text, id: u64, t: &Tables, model: &Model) -> Record {
     Record::kids(
         0x55F0,
         vec![
-            drawing(id, None, None, SHADOW_FLAGS, None),
+            drawn(id, x.layer, x.material, x.hidden, Some(crate::Owner::Text(index)), t),
             Record::string(0x55F1, &x.content),
             Record::empty(0x55FF),
             Record::f64(0x55F2, x.screen_position[0]),
@@ -1294,37 +1426,43 @@ fn text_record(x: &crate::Text, id: u64, t: &Tables, model: &Model) -> Record {
             anchor_record(0x55F4, &x.anchor, t, model),
             Record::f64s_of(0x55F5, &offset),
             Record::u8(0x55F6, 1),
-            Record::f64s_of(0x55F7, &[0.0, 0.0, -1.0]),
+            Record::f64s_of(0x55F7, &x.view_direction),
             Record::u8(0x55F8, 0),
             Record::narrow(0x55F9, font_id(t, x.font)),
             Record::u32(0x55FA, x.arrow),
             Record::u32(0x55FB, 1),
-            Record::u8(0x55FC, (leader != 0) as u8),
+            Record::u8(0x55FC, 1),
             Record::u32(0x55FD, leader),
             Record::u32(0x55FE, 0),
         ],
     )
 }
 
-fn dimension_record(d: &crate::Dimension, id: u64, t: &Tables, model: &Model) -> Record {
+fn dimension_record(
+    d: &crate::Dimension,
+    id: u64,
+    index: usize,
+    t: &mut Tables,
+    model: &Model,
+) -> Record {
     Record::kids(
         0x5BCC,
         vec![
             Record::kids(
                 0x59D8,
                 vec![
-                    drawing(id, None, None, SHADOW_FLAGS, None),
+                    drawn(id, d.layer, d.material, d.hidden, Some(crate::Owner::Dimension(index)), t),
                     Record::string(0x59D9, &d.text_override),
                     Record::narrow(0x59DA, font_id(t, d.font)),
                     Record::u8(0x59DB, d.aligned as u8),
-                    Record::u32(0x59DC, 1),
+                    Record::u32(0x59DC, d.arrow),
                 ],
             ),
             anchor_record(0x5BCD, &d.start, t, model),
             anchor_record(0x5BCE, &d.end, t, model),
             Record::f64s_of(0x5BCF, &d.normal),
             Record::f64s_of(0x5BD0, &d.x_axis),
-            Record::u32(0x5BD1, 1),
+            Record::u32(0x5BD1, d.variant),
             Record::f64(0x5BD3, 0.0),
             Record::f64(0x5BD2, d.offset_m / M_PER_INCH),
             Record::u32(0x5BD4, d.text_position),
@@ -1531,6 +1669,17 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         id_of_pid: HashMap::new(),
         vertex_of_pid: HashMap::new(),
         instance_of_pid: HashMap::new(),
+        dicts: {
+            let mut by_owner: HashMap<crate::Owner, Vec<crate::Dictionary>> = HashMap::new();
+            for a in &model.dictionaries {
+                by_owner
+                    .entry(a.owner)
+                    .or_default()
+                    .extend(a.dictionaries.iter().cloned());
+            }
+            by_owner
+        },
+        lost_values: 0,
     };
 
     // ---- materials: records, XML, image entries
@@ -1546,16 +1695,21 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         };
         let folder = folder_name(name, &mut taken);
         let mut rec = vec![
-            entity(id),
+            entity_with(id, tables.attributes(crate::Owner::Material(material_ids.len() - 1), None)),
             Record::string(0x32CC, &folder),
             Record::u8(0x32CA, 0),
             Record::empty(0x32CB),
         ];
         match mat {
-            Material::Solid { rgba, opacity, .. } => {
+            Material::Solid {
+                rgba,
+                opacity,
+                colorize_type,
+                ..
+            } => {
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
-                    xml26::solid_material_xml(name, [rgba[0], rgba[1], rgba[2]], *opacity)
+                    xml26::solid_material_xml(name, [rgba[0], rgba[1], rgba[2]], *opacity, *colorize_type)
                         .into_bytes(),
                 );
             }
@@ -1567,6 +1721,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 avg_rgba,
                 colorized,
                 texture_avg_rgba,
+                colorize_type,
                 opacity,
                 ..
             } => {
@@ -1616,6 +1771,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                         *colorized,
                         applied_size_in.unwrap_or((1.0, 1.0)),
                         *opacity,
+                        *colorize_type,
                     )
                     .into_bytes(),
                 );
@@ -1654,14 +1810,15 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         let folder = folder_name(&folder, &mut taken);
         doc.set_entry(
             &format!("materials/{folder}/material.xml"),
-            xml26::solid_material_xml(&format!("Layer_{}", l.name), [l.rgba[0], l.rgba[1], l.rgba[2]], 0.0)
+            xml26::solid_material_xml(&format!("Layer_{}", l.name), [l.rgba[0], l.rgba[1], l.rgba[2]], 0.0, 0)
                 .replace("trans=\"0\" useTrans=\"1\"", "trans=\"0\" useTrans=\"0\"")
                 .into_bytes(),
         );
+        let layer_attrs = tables.attributes(crate::Owner::Layer(layer_ids.len() - 1), None);
         layer_records.push(Record::kids(
             0x3C8C,
             vec![
-                entity(id),
+                entity_with(id, layer_attrs),
                 Record::string(0x3C8D, &l.name),
                 Record::u8(0x3C8E, (!l.visible) as u8),
                 Record::kids(
@@ -1742,6 +1899,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             guid: String::new(),
             settings: model.rendering.clone().unwrap_or_default(),
             watermarks: model.watermarks.clone(),
+            strokes: None,
         });
     }
     // A style keeps one identifier: the current settings name the active
@@ -1770,7 +1928,31 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     };
 
     // ---- entity containers
-    let geo_attrs = geo_reference(model);
+    // The model's own dictionaries: `ModelProperties` under the model
+    // record, the rest with the root entity container (§16.8), as a
+    // 2017 file keeps them apart. A model without them takes a
+    // `GeoReference` built from its settings and the properties of a
+    // new document.
+    let own = tables.dicts.remove(&crate::Owner::Model).unwrap_or_default();
+    let (properties, mut rest): (Vec<_>, Vec<_>) =
+        own.into_iter().partition(|d| d.name == "ModelProperties");
+    // A model built without dictionaries takes a `GeoReference` from its
+    // geo-location settings; one read from a file holds its own.
+    if model.dictionaries.is_empty() {
+        rest.extend(geo_reference(model));
+    }
+    let geo_attrs = if rest.is_empty() {
+        None
+    } else {
+        tables.dicts.insert(crate::Owner::Model, rest);
+        tables.attributes(crate::Owner::Model, None)
+    };
+    let mut thumbnail_names_taken = HashSet::new();
+    let mut previews_left_out = 0usize;
+    let model_own: Vec<Record> = properties
+        .iter()
+        .map(|d| dictionary_record(d, &mut tables.lost_values))
+        .collect();
     let mut def_records = Vec::with_capacity(model.definitions.len());
     for (i, d) in model.definitions.iter().enumerate() {
         let run = model
@@ -1796,6 +1978,35 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         };
         let run = run.unwrap_or(&empty);
         let container_id = tables.container_of_def[i];
+        let def_attrs = tables.attributes(crate::Owner::Definition(i), None);
+        // The preview image: an entry named after the definition
+        // (§16.5), a PNG or a JPEG, named in the record; a name unsafe
+        // as a path, or one taken, gets another. Every definition takes
+        // a name, preview or not, so that a reader can assign the names
+        // the same way when the record is missing.
+        let name = folder_name(&d.name, &mut thumbnail_names_taken);
+        let mut thumbnail_kids = vec![Record::kids(
+            0x251D,
+            vec![camera_record(
+                d.thumbnail_camera.as_ref().unwrap_or(&thumbnail_camera()),
+            )],
+        )];
+        match &d.thumbnail {
+            Some(bytes) if matches!(xml26::image_type(bytes), 1 | 4) => {
+                let path = format!("thumbnails/{name}.{}", xml26::image_ext(bytes));
+                doc.set_entry(&path, bytes.clone());
+                let mut image = vec![
+                    Record::u32(0x2329, xml26::image_type(bytes)),
+                    Record::string(0x232A, &path),
+                ];
+                if xml26::image_type(bytes) == 1 {
+                    image.push(Record::u32(0x232C, 70));
+                }
+                thumbnail_kids.push(Record::kids(0x251E, vec![Record::kids(0x2328, image)]));
+            }
+            Some(_) => previews_left_out += 1,
+            None => {}
+        }
         let cont = container(
             run,
             model,
@@ -1803,7 +2014,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             &mut ids,
             &mut seed,
             false,
-            None,
+            def_attrs,
             container_id,
         );
         let guid = guid_bytes(&d.guid).unwrap_or_else(|| random_guid(&mut seed));
@@ -1816,7 +2027,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 Record::string(0x157E, &d.name),
                 Record::string(0x157F, &d.description),
                 Record::string(0x1580, &d.source_path),
-                Record::u8(0x1582, 1),
+                Record::u8(0x1582, d.flag as u8),
                 Record::u32(
                     0x1583,
                     match d.kind {
@@ -1827,13 +2038,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 ),
                 Record::u32(0x1581, d.timestamp),
                 behaviour_record(b),
-                Record::kids(
-                    0x1585,
-                    vec![Record::kids(
-                        0x251C,
-                        vec![Record::kids(0x251D, vec![camera_record(&thumbnail_camera())])],
-                    )],
-                ),
+                Record::kids(0x1585, vec![Record::kids(0x251C, thumbnail_kids)]),
             ],
         ));
     }
@@ -2028,6 +2233,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     );
 
     // ---- scenes
+    let mut scene_thumbnail_names_taken = HashSet::new();
     let scene_records: Vec<Record> = model
         .scenes
         .iter()
@@ -2111,13 +2317,30 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             kids.push(Record::f64(0x7154, -1.0));
             kids.push(Record::f64(0x7155, -1.0));
             kids.push(Record::empty(0x715C));
-            kids.push(Record::u8(0x7157, 0));
+            match &s.thumbnail {
+                Some(bytes) if bytes.starts_with(b"\x89PNG") => {
+                    let name = folder_name(&s.name, &mut scene_thumbnail_names_taken);
+                    let path = format!("scene_thumbnails/{name}.png");
+                    doc.set_entry(&path, bytes.clone());
+                    kids.push(Record::u8(0x7157, 1));
+                    kids.push(Record::kids(0x7158, vec![Record::string(0x2134, &path)]));
+                }
+                Some(_) => {
+                    previews_left_out += 1;
+                    kids.push(Record::u8(0x7157, 0));
+                }
+                None => kids.push(Record::u8(0x7157, 0)),
+            }
             Record::kids(0x7148, kids)
         })
         .collect();
     let mut scene_kids = vec![Record::kids(0x6D61, scene_records)];
-    if let Some(&first) = scene_ids.first() {
-        scene_kids.push(Record::narrow(0x6D62, first));
+    if let Some(&selected) = model
+        .selected_scene
+        .and_then(|i| scene_ids.get(i))
+        .or(scene_ids.last())
+    {
+        scene_kids.push(Record::narrow(0x6D62, selected));
     }
     let scene_section = Record::kids(0x0207, vec![Record::kids(0x6D60, scene_kids)]);
 
@@ -2176,16 +2399,20 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             0x36B1,
             vec![Record::kids(
                 0x36B2,
-                vec![dictionary(
-                    "ModelProperties",
-                    vec![
-                        ("Description", string_value("")),
-                        ("IsClassified", value(&AttrValue::Bool(false))),
-                        ("IsDynamic", value(&AttrValue::Bool(false))),
-                        ("IsLive", value(&AttrValue::Bool(false))),
-                        ("Name", string_value("")),
-                    ],
-                )],
+                if model_own.is_empty() {
+                    vec![dictionary(
+                        "ModelProperties",
+                        vec![
+                            ("Description", string_value("")),
+                            ("IsClassified", value(&AttrValue::Bool(false))),
+                            ("IsDynamic", value(&AttrValue::Bool(false))),
+                            ("IsLive", value(&AttrValue::Bool(false))),
+                            ("Name", string_value("")),
+                        ],
+                    )]
+                } else {
+                    model_own
+                },
             )],
         )],
     );
@@ -2293,7 +2520,13 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                     0x3A98,
                     vec![
                         Record::kids(0x3A99, layer_records),
-                        Record::narrow(0x3A9A, layer_ids[0]),
+                        Record::narrow(
+                            0x3A9A,
+                            model
+                                .active_layer
+                                .and_then(|i| layer_ids.get(i).copied())
+                                .unwrap_or(layer_ids[0]),
+                        ),
                         Record::kids(
                             0x3A9B,
                             vec![Record::kids(
@@ -2343,6 +2576,27 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             Record::kids(0x0210, vec![Record::kids(0x7918, vec![Record::empty(0x7919)])]),
             Record::kids(0x0213, vec![Record::kids(0x7D64, vec![Record::empty(0x7D65)])]),
             scene_section,
+            Record::kids(
+                0x0205,
+                model
+                    .classifications
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let entry = format!("classifications/{}.skc", folder_name(&c.name, &mut taken));
+                        let _ = i;
+                        doc.set_entry(&entry, c.data.clone());
+                        Record::kids(
+                            0x6784,
+                            vec![
+                                Record::string(0x6785, &c.source_path),
+                                Record::string(0x6786, &c.name),
+                                Record::string(0x6787, &entry),
+                            ],
+                        )
+                    })
+                    .collect(),
+            ),
             Record::kids(0x020E, vec![behaviour_record(&Default::default())]),
             Record::u32(0x020F, 0),
         ],
@@ -2362,9 +2616,18 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         4 => "Meters",
         _ => "Inches",
     };
-    let png = xml26::flat_png(128, 96, [0xF0, 0xF0, 0xF0]);
-    doc.set_entry("meta/model_thumbnail.png", png.clone());
-    doc.set_entry("meta/preview_thumbnail.png", png);
+    // The model's previews as it carries them, else flat images.
+    let flat = xml26::flat_png(128, 96, [0xF0, 0xF0, 0xF0]);
+    let mut png_or_flat = |b: &Option<Vec<u8>>| match b {
+        Some(bytes) if bytes.starts_with(b"\x89PNG") => bytes.clone(),
+        Some(_) => {
+            previews_left_out += 1;
+            flat.clone()
+        }
+        None => flat.clone(),
+    };
+    doc.set_entry("meta/model_thumbnail.png", png_or_flat(&model.thumbnail));
+    doc.set_entry("meta/preview_thumbnail.png", png_or_flat(&model.preview));
     let guid = random_guid(&mut seed);
     let temp: String = guid.iter().map(|b| format!("{b:02x}")).collect();
     doc.set_entry(
@@ -2372,6 +2635,29 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         xml26::meta_dat(&guid, unit_name, &temp, xml26::now_secs()),
     );
     doc.set_tree(&top);
+    if previews_left_out > 0 {
+        doc.notes.push(format!(
+            "{previews_left_out} previews are not PNGs and are left out: a 2026 file holds PNG previews"
+        ));
+    }
+    let strokes = model.styles.iter().filter(|s| s.strokes.is_some()).count();
+    if strokes > 0 {
+        doc.notes.push(format!(
+            "{strokes} sketchy-edge styles' strokes are left out: how a 2026 file stores them is not known"
+        ));
+    }
+    let photos = model.scenes.iter().filter(|s| s.match_photo.is_some()).count();
+    if photos > 0 {
+        doc.notes.push(format!(
+            "{photos} scenes' matched photos are left out: how a 2026 file stores them is not known"
+        ));
+    }
+    if tables.lost_values > 0 {
+        doc.notes.push(format!(
+            "{} dictionary values are of types the 2026 container is not known to hold and are left out",
+            tables.lost_values
+        ));
+    }
     doc.reorder_entries();
     Ok(doc)
 }
@@ -2407,7 +2693,10 @@ fn thumbnail_camera() -> Camera {
 
 /// The root container's `GeoReference` dictionary, from the model's
 /// attributes when it carries a geo-location.
-fn geo_reference(model: &Model) -> Option<Record> {
+/// The `GeoReference` dictionary the model's settings give (§16.8): the
+/// geo-location keys among its attributes, with the flag; none for a
+/// model without any.
+fn geo_reference(model: &Model) -> Option<crate::Dictionary> {
     let keys = [
         "GeoReferenceNorthAngle",
         "Latitude",
@@ -2416,30 +2705,32 @@ fn geo_reference(model: &Model) -> Option<Record> {
         "ModelTranslationY",
         "UsesGeoReferencing",
     ];
-    let pairs: Vec<(&str, Record)> = keys
+    let mut entries: Vec<(String, crate::Value)> = keys
         .iter()
         .filter_map(|k| {
-            model
-                .attributes
-                .iter()
-                .find(|a| a.key == *k)
-                .map(|a| (*k, value(&a.value)))
+            model.attributes.iter().find(|a| a.key == *k).map(|a| {
+                (
+                    k.to_string(),
+                    match &a.value {
+                        AttrValue::Int(i) => crate::Value::Int(*i),
+                        AttrValue::F64(f) => crate::Value::Double(*f),
+                        AttrValue::Bool(b) => crate::Value::Bool(*b),
+                    },
+                )
+            })
         })
         .collect();
-    if pairs.is_empty() && !model.geo_located {
+    if entries.is_empty() && !model.geo_located {
         return None;
     }
-    let mut pairs = pairs;
-    if !pairs.iter().any(|(k, _)| *k == "UsesGeoReferencing") {
-        pairs.push(("UsesGeoReferencing", value(&AttrValue::Bool(model.geo_located))));
+    if !entries.iter().any(|(k, _)| k == "UsesGeoReferencing") {
+        entries.push(("UsesGeoReferencing".into(), crate::Value::Bool(model.geo_located)));
     }
-    Some(Record::kids(
-        0x05DD,
-        vec![Record::kids(
-            0x36B1,
-            vec![Record::kids(0x36B2, vec![dictionary("GeoReference", pairs)])],
-        )],
-    ))
+    Some(crate::Dictionary {
+        name: "GeoReference".into(),
+        entries,
+        flag: 0,
+    })
 }
 
 

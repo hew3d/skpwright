@@ -68,6 +68,10 @@ fn cube_survives_a_definition_full_of_unknowns() {
             // definition), not a group.
             is_group: false,
             slot: outer.placed[0].slot,
+            guid: outer.placed[0].guid.clone(),
+            casts_shadows: true,
+            receives_shadows: true,
+            locked: false,
         }],
         "the nested instance places the 0.5 box definition (declared idx 22)"
     );

@@ -66,6 +66,12 @@ pub fn mat_name(m: &Model, slot: Option<u16>) -> Option<String> {
     })
 }
 
+/// The layer, the material and the hidden flag of a drawing element, by
+/// name.
+pub fn drawn(m: &Model, layer: u16, material: Option<u16>, hidden: bool) -> (String, Option<String>, bool) {
+    (layer_name(m, layer), mat_name(m, material), hidden)
+}
+
 pub fn layer_name(m: &Model, slot: u16) -> String {
     m.layer_of(slot).map(|l| l.name.clone()).unwrap_or_default()
 }
@@ -236,10 +242,23 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         // 3. The composed scene: every placed leaf's definition, world
         //    matrix, inherited material, layer and hidden flag.
         fn leaves(m: &Model, n: &openskp::Node, out: &mut Vec<String>) {
+            let turns = SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed)
+                && m.definitions.iter().any(|d| {
+                    Some(&d.name) == n.definition.as_ref() && d.behaviour.always_faces_camera
+                });
+            let mut world = n.world;
+            if turns {
+                // The place alone: the last column of the first three rows.
+                for (i, x) in world.iter_mut().enumerate() {
+                    if i < 12 && i % 4 != 3 {
+                        *x = 0.0;
+                    }
+                }
+            }
             out.push(format!(
                 "{:?} {:?} {:?} {} {} {:?}",
                 n.definition,
-                n.world.map(k6),
+                world.map(k6),
                 mat_name(m, Some(n.material)),
                 layer_name(m, n.layer),
                 n.hidden,
@@ -291,7 +310,12 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 for e in &r.mesh.edges {
                     let mut ends = [v(e.v0), v(e.v1)];
                     ends.sort();
-                    out.push(format!("E {:?} {}", ends, layer_name(m, e.layer)));
+                    out.push(format!(
+                        "E {:?} {} {:?}",
+                        ends,
+                        layer_name(m, e.layer),
+                        mat_name(m, e.material)
+                    ));
                 }
             }
             multiset(out)
@@ -313,7 +337,8 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                         name,
                         rgba,
                         opacity,
-                    } => format!("S {name} {:?} {}", &rgba[..3], k6(*opacity)),
+                        colorize_type,
+                    } => format!("S {name} {:?} {} {colorize_type}", &rgba[..3], k6(*opacity)),
                     Material::Textured {
                         name,
                         applied_size_in,
@@ -321,9 +346,10 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                         avg_rgba,
                         colorized,
                         opacity,
+                        colorize_type,
                         ..
                     } => format!(
-                        "T {name} {colorized} {:?} {:?} {avg_rgba:?} {}",
+                        "T {name} {colorized} {:?} {:?} {avg_rgba:?} {} {colorize_type}",
                         // The 2017 path rounds applied sizes to 3 decimals.
                         applied_size_in
                             .map(|(w, h)| ((w * 1e3).round() as i64, (h * 1e3).round() as i64)),
@@ -342,6 +368,14 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             )
         };
         assert_eq!(layers(&a), layers(&b), "{what}: layers");
+        // The active layer, by name; a reader that does not know it
+        // stands for the default layer.
+        let active = |m: &Model| {
+            m.layers
+                .get(m.active_layer.unwrap_or(0))
+                .map(|l| l.name.clone())
+        };
+        assert_eq!(active(&a), active(&b), "{what}: active layer");
 
         // 6. Document-level lists.
         let scene_names = |m: &openskp::Model| -> Vec<String> {
@@ -357,8 +391,114 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             }))
         };
         assert_eq!(guides(&a), guides(&b), "{what}: guides");
-        let defs = |m: &Model| multiset(m.definitions.iter().map(|d| d.name.clone()));
-        assert_eq!(defs(&a), defs(&b), "{what}: definition names");
+        // The definition flag is SketchUp's own state: its conversion
+        // keeps it in one file and sets it in another.
+        let same_container = a.container == b.container;
+        let defs = |m: &Model| {
+            multiset(m.definitions.iter().map(|d| (d.name.clone(), d.flag && same_container)))
+        };
+        assert_eq!(defs(&a), defs(&b), "{what}: definition names and flags");
+        // Every placement's GUID and flags, by the definition it places.
+        let placements = |m: &Model| {
+            multiset(m.geometry.iter().flat_map(|r| {
+                r.placed.iter().map(|p| {
+                    let def = m
+                        .definition_links
+                        .iter()
+                        .find(|(dr, _)| *dr == p.defref)
+                        .map(|(_, k)| m.definitions[*k].name.clone());
+                    (def, p.guid.clone(), p.casts_shadows, p.receives_shadows, p.locked)
+                })
+            }))
+        };
+        assert_eq!(placements(&a), placements(&b), "{what}: placement GUIDs and flags");
+        // Classification schemas: the same archives, in order.
+        let schemas = |m: &Model| -> Vec<(String, usize)> {
+            m.classifications
+                .iter()
+                .map(|c| (c.name.clone(), c.data.len()))
+                .collect()
+        };
+        assert_eq!(schemas(&a), schemas(&b), "{what}: classifications");
+        // Previews: SketchUp renders them anew whenever it saves, so they
+        // are held byte for byte only between files it did not write in
+        // the same container.
+        if a.container == b.container && !SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed) {
+            let previews = |m: &Model| -> Vec<(String, Option<usize>, bool)> {
+                let mut v: Vec<_> = m
+                    .definitions
+                    .iter()
+                    .map(|d| (d.name.clone(), d.thumbnail.as_ref().map(|b| b.len()), d.thumbnail_camera.is_some()))
+                    .collect();
+                v.sort();
+                v
+            };
+            assert_eq!(previews(&a), previews(&b), "{what}: definition previews");
+            assert_eq!(a.thumbnail, b.thumbnail, "{what}: model thumbnail");
+            assert_eq!(a.preview, b.preview, "{what}: model preview");
+            let scene_previews = |m: &Model| -> Vec<Option<usize>> {
+                m.scenes.iter().map(|s| s.thumbnail.as_ref().map(|b| b.len())).collect()
+            };
+            assert_eq!(scene_previews(&a), scene_previews(&b), "{what}: scene previews");
+        }
+        // Attribute dictionaries, by the kind of owner. SketchUp's 2026
+        // conversion drops an entry whose value is nil, adds `IsLive` to
+        // the model's properties and the `SU_DefinitionSet` and
+        // `SU_InstanceSet` dictionaries of its own, so those are compared
+        // only between files of one container.
+        let dictionaries = |m: &Model| {
+            multiset(m.dictionaries.iter().flat_map(|x| {
+                let kind = match x.owner {
+                    openskp::Owner::Model => "model",
+                    openskp::Owner::Definition(_) => "definition",
+                    openskp::Owner::Material(_) => "material",
+                    openskp::Owner::Layer(_) => "layer",
+                    openskp::Owner::Face(..) => "face",
+                    openskp::Owner::Edge(..) => "edge",
+                    openskp::Owner::Curve(..) => "curve",
+                    openskp::Owner::Instance(..) => "instance",
+                    openskp::Owner::Image(..) => "image",
+                    openskp::Owner::SectionPlane(..) => "section plane",
+                    openskp::Owner::GuidePoint(..) => "guide point",
+                    openskp::Owner::Guide(_) => "guide",
+                    openskp::Owner::Text(_) => "text",
+                    openskp::Owner::Dimension(_) => "dimension",
+                };
+                x.dictionaries
+                    .iter()
+                    .filter(move |d| {
+                        same_container || !(d.name.starts_with("SU_") && d.name.ends_with("Set"))
+                    })
+                    .map(move |d| {
+                        let entries: Vec<String> = d
+                            .entries
+                            .iter()
+                            .filter(|(k, v)| {
+                                same_container
+                                    || !(matches!(v, openskp::Value::Nil)
+                                        || (d.name == "ModelProperties" && k == "IsLive"))
+                            })
+                            .map(|(k, v)| format!("{k}={v:?}"))
+                            .collect();
+                        format!("{kind} {:?} {}", d.name, entries.join("; "))
+                    })
+            }))
+        };
+        let (da, db) = (dictionaries(&a), dictionaries(&b));
+        if da != db {
+            let only = |x: &BTreeMap<String, usize>, y: &BTreeMap<String, usize>| -> Vec<String> {
+                x.iter()
+                    .filter(|(k, n)| y.get(*k) != Some(n))
+                    .map(|(k, n)| format!("{n}x {}", k.chars().take(160).collect::<String>()))
+                    .take(5)
+                    .collect()
+            };
+            panic!(
+                "{what}: dictionaries differ\n  a only: {:#?}\n  b only: {:#?}",
+                only(&da, &db),
+                only(&db, &da)
+            );
+        }
         let insts = |m: &Model| {
             multiset(m.instances.iter().map(|i| {
                 (
@@ -379,18 +519,21 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
 
 /// Settings, styles, scenes, annotations and definitions of `b` equal those
 /// of `a`.
-/// Set by a test of files SketchUp saved: SketchUp writes the styles of
+/// Set by a test of files SketchUp saved. SketchUp writes the styles of
 /// a document in an order of its own (its save of a file it wrote
-/// itself moves them), so the styles of such a pair are matched by name.
+/// itself moves them), so the styles of such a pair are matched by name;
+/// and it turns an instance of a component that always faces the camera
+/// towards the camera as it saves, so such an instance is compared by
+/// where it stands.
 #[allow(dead_code)]
-pub static STYLES_IN_ANY_ORDER: std::sync::atomic::AtomicBool =
+pub static SAVED_BY_SKETCHUP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// For each style of `a`, the index of the style of `b` it is compared
 /// with: the same index, or by name (the nth of a name with the nth).
 fn style_order(a: &Model, b: &Model, what: &str) -> Vec<usize> {
     let names = |m: &Model| -> Vec<String> { m.styles.iter().map(|s| s.name.clone()).collect() };
-    if !STYLES_IN_ANY_ORDER.load(std::sync::atomic::Ordering::Relaxed) {
+    if !SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed) {
         assert_eq!(names(&a), names(&b), "{what}: style names");
         return (0..a.styles.len()).collect();
     }
@@ -431,15 +574,25 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             what,
         );
 
-        // Units: the post-2017 file adds area and volume keys, and the 2017
-        // engineering format (2) converts to decimal feet (§16.12).
+        // Units: a 2026 file always holds area and volume keys, a 2017
+        // file only when a later SketchUp saved it, and SketchUp 2017
+        // drops them on save (§16.12). So a source without them is not
+        // compared on them, nor is a SketchUp 2017 re-save; everywhere
+        // else they must match. The 2017 engineering format (2)
+        // converts to decimal feet.
         let mut ua = a.units.clone();
         let mut ub = b.units.clone();
+        let sketchup_2017_resave = b.container == openskp::Container::Carchive2017
+            && SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed);
+        if ua.area_unit.is_none() || sketchup_2017_resave {
+            (ua.area_unit, ub.area_unit) = (None, None);
+            (ua.area_precision, ub.area_precision) = (None, None);
+        }
+        if ua.volume_unit.is_none() || sketchup_2017_resave {
+            (ua.volume_unit, ub.volume_unit) = (None, None);
+            (ua.volume_precision, ub.volume_precision) = (None, None);
+        }
         if a_is_2017 {
-            ub.area_unit = None;
-            ub.volume_unit = None;
-            ub.area_precision = a.units.area_precision;
-            ub.volume_precision = a.units.volume_precision;
             // Only a 2026 conversion turns the format; a 2017 file
             // written from the model keeps it.
             if ua.length_format == 2 && b.container == openskp::Container::Zip {
@@ -645,7 +798,16 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             );
             assert_eq!(x.leader, y.leader, "{what}: leader");
             assert_eq!(x.arrow, y.arrow, "{what}: arrow");
+            assert!(
+                close3(x.view_direction, y.view_direction, 1e-9),
+                "{what}: view direction"
+            );
             assert_eq!(font_of(&a, x.font), font_of(&b, y.font), "{what}: font");
+            assert_eq!(
+                drawn(&a, x.layer, x.material, x.hidden),
+                drawn(&b, y.layer, y.material, y.hidden),
+                "{what}: layer, material, hidden"
+            );
         }
         let dims = |m: &Model| -> BTreeMap<i64, openskp::Dimension> {
             m.dimensions
@@ -674,15 +836,27 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             assert_eq!(x.text_position, y.text_position, "{what}: text position");
             assert_eq!(x.aligned, y.aligned, "{what}: aligned");
             assert_eq!(font_of(&a, x.font), font_of(&b, y.font), "{what}: font");
+            assert_eq!(x.arrow, y.arrow, "{what}: arrow");
+            assert_eq!(x.variant, y.variant, "{what}: variant");
+            assert_eq!(
+                drawn(&a, x.layer, x.material, x.hidden),
+                drawn(&b, y.layer, y.material, y.hidden),
+                "{what}: layer, material, hidden"
+            );
         }
 
         // Section planes: the same planes, in the same local frames.
-        let planes = |m: &Model| -> Vec<[i64; 4]> {
-            let mut v: Vec<[i64; 4]> = m
+        let planes = |m: &Model| {
+            let mut v: Vec<_> = m
                 .geometry
                 .iter()
                 .flat_map(|r| r.sections.iter())
-                .map(|s| s.plane.map(|x| (x * 1e6).round() as i64))
+                .map(|s| {
+                    (
+                        s.plane.map(|x| (x * 1e6).round() as i64),
+                        drawn(m, s.layer, s.material, s.hidden),
+                    )
+                })
                 .collect();
             v.sort();
             v
@@ -764,9 +938,13 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
         assert!(membership(&a) == membership(&b), "{what}: edge curve membership differs");
         let points = |m: &Model| {
             multiset(m.geometry.iter().flat_map(|r| {
-                r.guide_points
-                    .iter()
-                    .map(|p| (p.point_m.map(k6), p.anchor_m.map(k6)))
+                r.guide_points.iter().map(|p| {
+                    (
+                        p.point_m.map(k6),
+                        p.anchor_m.map(k6),
+                        drawn(m, p.layer, p.material, p.hidden),
+                    )
+                })
             }))
         };
         assert_eq!(points(&a), points(&b), "{what}: guide points");
@@ -776,6 +954,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
                     g.point_m.map(|x| (x * 1e4).round() as i64),
                     g.direction.map(k6),
                     g.bounds.map(|x| x.clamp(-1e30, 1e30) as i64),
+                    drawn(m, g.layer, g.material, g.hidden),
                 )
             }))
         };

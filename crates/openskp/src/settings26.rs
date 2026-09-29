@@ -171,6 +171,10 @@ fn screen_images(xml: &str) -> Vec<(Watermark, Option<String>)> {
                 blend: f("alphaScale"),
                 scale: f("scale"),
                 image_bytes: None,
+                time: a
+                    .get("info_time")
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0),
             }, image_path));
         }
         rest = &rest[i + 13..];
@@ -263,6 +267,7 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
                     .unwrap_or_default(),
                 settings,
                 watermarks,
+                strokes: None,
             });
         }
     }
@@ -288,12 +293,18 @@ pub(crate) fn scenes(
     top: &Node<'_>,
     style_names: &HashMap<u32, String>,
     layer_index: &HashMap<u32, usize>,
-) -> Result<Vec<Scene>, Error> {
+    zip: &dyn crate::zip::Entries,
+) -> Result<(Vec<Scene>, Option<usize>), Error> {
     let mut out = Vec::new();
     let Some(sec) = top.node(0x0207)? else {
-        return Ok(out);
+        return Ok((out, None));
     };
-    for pg in sec.need(0x6D60)?.need(0x6D61)?.nodes(0x7148)? {
+    let list = sec.need(0x6D60)?;
+    // The selected scene, by the id of its record (§16.10).
+    let selected = uint(list.get(0x6D62));
+    let mut scene_ids = Vec::new();
+    for pg in list.need(0x6D61)?.nodes(0x7148)? {
+        scene_ids.push(entity_id(&pg.need(0x6F54)?).ok());
         let base = pg.need(0x6F54)?;
         let saved = SceneProperties(uint(pg.get(0x7149)).unwrap_or(0));
         let camera = match pg.node(0x714A)? {
@@ -328,9 +339,17 @@ pub(crate) fn scenes(
                 .filter_map(|id| layer_index.get(id).copied())
                 .collect(),
             in_animation: flag(pg.get(0x7152)),
+            // The preview: an entry the record names (§16.10).
+            thumbnail: pg
+                .node(0x7158)?
+                .map(|t| text(t.get(0x2134)))
+                .filter(|p| !p.is_empty())
+                .and_then(|p| zip.read(&p).ok().flatten()),
+            match_photo: None,
         });
     }
-    Ok(out)
+    let selected = selected.and_then(|id| scene_ids.iter().position(|x| *x == Some(id as u32)));
+    Ok((out, selected))
 }
 
 /// The fonts of `0x01fd` (§16.13) and their id → index map.
@@ -389,7 +408,8 @@ pub(crate) fn texts(
     container: &Node<'_>,
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
-) -> Result<Vec<Text>, Error> {
+    slots: &crate::read26::Slots,
+) -> Result<Vec<(Text, Vec<crate::Dictionary>)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1398)? else {
         return Ok(out);
@@ -401,7 +421,12 @@ pub(crate) fn texts(
             _ => Leader::None,
         };
         let off = f64s::<3>(t.get(0x55F5), t.at)?;
-        out.push(Text {
+        let (layer, material, hidden) = slots.drawn(&t)?;
+        let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&t));
+        out.push((Text {
+            layer,
+            material,
+            hidden,
             def_index,
             pid: entity_id(&t.need(0x07D0)?)?,
             content: text(t.get(0x55F1)),
@@ -416,9 +441,10 @@ pub(crate) fn texts(
                 off
             },
             leader,
+            view_direction: f64s::<3>(t.get(0x55F7), t.at).unwrap_or([0.0, 0.0, -1.0]),
             arrow: uint(t.get(0x55FA)).unwrap_or(0),
             font: uint(t.get(0x55F9)).and_then(|id| fonts.get(&id).copied()),
-        });
+        }, dicts));
     }
     Ok(out)
 }
@@ -428,14 +454,21 @@ pub(crate) fn dimensions(
     container: &Node<'_>,
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
-) -> Result<Vec<Dimension>, Error> {
+    slots: &crate::read26::Slots,
+) -> Result<Vec<(Dimension, Vec<crate::Dictionary>)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1399)? else {
         return Ok(out);
     };
     for d in list.nodes(0x5BCC)? {
         let base = d.need(0x59D8)?;
-        out.push(Dimension {
+        let (layer, material, hidden) = slots.drawn(&base)?;
+        let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&base));
+        out.push((Dimension {
+            layer,
+            material,
+            hidden,
+            arrow: uint(base.get(0x59DC)).unwrap_or(0),
             def_index,
             pid: entity_id(&base.need(0x07D0)?)?,
             text_override: text(base.get(0x59D9)),
@@ -445,9 +478,10 @@ pub(crate) fn dimensions(
             x_axis: f64s::<3>(d.get(0x5BD0), d.at)?,
             offset_m: f64_at(d.get(0x5BD2)).unwrap_or(0.0) / INCH,
             text_position: uint(d.get(0x5BD4)).unwrap_or(0),
+            variant: uint(d.get(0x5BD1)).unwrap_or(1),
             aligned: flag(base.get(0x59DB)),
             font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
-        });
+        }, dicts));
     }
     Ok(out)
 }

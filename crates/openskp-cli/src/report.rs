@@ -147,6 +147,7 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
                     name,
                     rgba,
                     opacity,
+                    ..
                 } => {
                     outln!(out, "  {name:?} solid rgba={rgba:?} opacity={opacity}");
                 }

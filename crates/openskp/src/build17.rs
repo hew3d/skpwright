@@ -10,9 +10,8 @@
 //! first scene that names it. Definitions are written before the
 //! definitions that place them, as SketchUp writes them.
 //!
-//! What a `Model` does not carry is not written: per-entity attribute
-//! dictionaries, classification schemas, matched photos and the stroke
-//! images of sketchy-edge styles (`docs/WRITING.md` lists every gap).
+//! What a `Model` does not carry is not written (`docs/WRITING.md` lists
+//! every gap).
 
 use std::collections::{HashMap, HashSet};
 
@@ -271,6 +270,8 @@ struct Builder<'m> {
     runs: Vec<RunTable>,
     /// Images already written, by content.
     dib_of_image: HashMap<Vec<u8>, u32>,
+    /// The model's dictionaries, by owner.
+    dicts: HashMap<crate::Owner, Vec<crate::Dictionary>>,
 }
 
 /// The stored value `x` (inches) the reader turns into `m` (metres) by
@@ -453,10 +454,11 @@ fn shadow(s: &crate::ShadowInfo) -> Shadow17 {
     }
 }
 
-/// The axes (§10.10); `one` is 1 on a scene's and 0 on the model's.
-fn axes(a: Option<&crate::Axes>, one: u8) -> Axes17 {
+/// The axes (§10.10); `shown` is whether a scene displays them, and 0
+/// on the model's.
+fn axes(a: Option<&crate::Axes>, shown: u8) -> Axes17 {
     let mut out = Axes17 {
-        one,
+        shown,
         ..Default::default()
     };
     if let Some(a) = a {
@@ -475,13 +477,60 @@ fn entry(key: &str, value: AttrVal) -> Entry {
     }
 }
 
-fn attr(v: &AttrValue) -> AttrVal {
-    match v {
-        AttrValue::Int(i) => AttrVal::I32(*i),
-        AttrValue::F64(f) => AttrVal::F64(*f),
-        AttrValue::Bool(b) => AttrVal::Bool(*b as u8),
+/// A dictionary as the 2017 record.
+/// A dictionary as the 2017 record. An entry the record cannot hold, an
+/// empty key or a value nested deeper than eight arrays, is left out and
+/// counted.
+fn named(d: &crate::Dictionary, lost: &mut usize) -> AttrNamed {
+    AttrNamed {
+        name: S16::new(&d.name),
+        entries: d
+            .entries
+            .iter()
+            .filter_map(|(k, v)| {
+                if k.is_empty() || depth(v) > 8 {
+                    *lost += 1;
+                    return None;
+                }
+                Some(entry(k, value17(v)))
+            })
+            .collect(),
+        tail: d.flag,
+        ..Default::default()
     }
 }
+
+/// How deep a value nests arrays.
+fn depth(v: &crate::Value) -> usize {
+    match v {
+        crate::Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn value17(v: &crate::Value) -> AttrVal {
+    use crate::Value;
+    match v {
+        Value::Nil => AttrVal::Nil,
+        Value::Int(x) => AttrVal::I32(*x),
+        Value::Float(x) => AttrVal::F32(*x),
+        Value::Double(x) => AttrVal::F64(*x),
+        Value::Bool(b) => AttrVal::Bool(*b as u8),
+        Value::Text(s) => AttrVal::Str(S16::new(s)),
+        Value::Array(items) => AttrVal::Array(items.iter().map(value17).collect()),
+        Value::Bytes8(b) => AttrVal::Raw8(*b),
+        Value::Vector(p) => AttrVal::Vec3(*p),
+    }
+}
+
+fn value_of(v: &AttrValue) -> crate::Value {
+    match v {
+        AttrValue::Int(i) => crate::Value::Int(*i),
+        AttrValue::F64(f) => crate::Value::Double(*f),
+        AttrValue::Bool(b) => crate::Value::Bool(*b),
+    }
+}
+
 
 /// A font (§10.1).
 fn font(f: &crate::Font) -> Font17 {
@@ -672,6 +721,37 @@ impl<'m> Builder<'m> {
         crate::build26::guid_bytes(hex).unwrap_or_else(|| crate::build26::random_guid(&mut self.seed))
     }
 
+    /// The attribute container of an owner (§10.5): its dictionaries and
+    /// `more` (a face's texture placement); null when there is nothing.
+    fn container(&mut self, owner: crate::Owner, more: Vec<Ptr>) -> Ptr {
+        let dicts = self.dicts.get(&owner).cloned().unwrap_or_default();
+        if dicts.is_empty() && more.is_empty() {
+            return Ptr::Null;
+        }
+        let mut lost = 0;
+        let mut children: Vec<Ptr> = dicts
+            .iter()
+            .map(|d| {
+                let id = self.id();
+                Ptr::new(id, Body::AttrNamed(named(d, &mut lost)))
+            })
+            .collect();
+        if lost > 0 {
+            self.notes.push(format!(
+                "{lost} dictionary entries with an empty key or arrays nested past eight are left out"
+            ));
+        }
+        children.extend(more);
+        let id = self.id();
+        Ptr::new(
+            id,
+            Body::AttrContainer(AttrContainer {
+                pre: Pre::default(),
+                dictionaries: children,
+            }),
+        )
+    }
+
     fn material_ptr(&self, slot: u16) -> Ptr {
         match self.material_of_slot.get(&slot) {
             Some(&id) if slot != 0 => Ptr::Ref(id),
@@ -763,13 +843,26 @@ impl<'m> Builder<'m> {
         None
     }
 
-    /// An image object, written once per distinct content.
+    /// An image object, written once per distinct content: a material's
+    /// texture, which materials share (§8.1).
     fn dib(&mut self, bytes: &[u8], quality: Option<u32>) -> Ptr {
         if let Some(&id) = self.dib_of_image.get(bytes) {
             return Ptr::Ref(id);
         }
         let id = self.id();
         self.dib_of_image.insert(bytes.to_vec(), id);
+        self.own_dib(id, bytes, quality)
+    }
+
+    /// An image object of its own, shared with nothing: a preview, a
+    /// stroke or a photo. SketchUp frees such an image with its owner,
+    /// and one owned twice is freed twice.
+    fn dib_alone(&mut self, bytes: &[u8]) -> Ptr {
+        let id = self.id();
+        self.own_dib(id, bytes, None)
+    }
+
+    fn own_dib(&mut self, id: u32, bytes: &[u8], quality: Option<u32>) -> Ptr {
         let subtype = crate::xml26::image_type(bytes);
         Ptr::new(
             id,
@@ -831,8 +924,10 @@ impl<'m> Builder<'m> {
                     name,
                     rgba,
                     opacity,
+                    colorize_type,
                 } => {
                     m.rgba = [rgba[0], rgba[1], rgba[2], 0xFF];
+                    m.colorize = *colorize_type;
                     (name, *opacity)
                 }
                 Material::Textured {
@@ -844,8 +939,10 @@ impl<'m> Builder<'m> {
                     avg_rgba,
                     colorized,
                     texture_avg_rgba,
+                    colorize_type,
                     opacity,
                 } => {
+                    m.colorize = *colorize_type;
                     let avg = avg_rgba.unwrap_or([128, 128, 128, 255]);
                     let image_avg = texture_avg_rgba.unwrap_or(avg);
                     match image_bytes {
@@ -875,6 +972,7 @@ impl<'m> Builder<'m> {
                 }
             };
             m.name = S16::new(name);
+            m.pre.attrs = self.container(crate::Owner::Material(index), Vec::new());
             // The slider keeps its value; the flag says whether it applies.
             m.use_opacity = (opacity < 1.0) as u8;
             m.opacity = opacity.clamp(0.0, 1.0);
@@ -916,10 +1014,11 @@ impl<'m> Builder<'m> {
             layers.push(default_layer());
         }
         let mut out = Vec::with_capacity(layers.len());
-        for l in &layers {
+        for (index, l) in layers.iter().enumerate() {
             let id = self.id();
             self.layer_ids.push(id);
-            let body = self.layer(l);
+            let mut body = self.layer(l);
+            body.pre.attrs = self.container(crate::Owner::Layer(index), Vec::new());
             out.push(Ptr::new(id, Body::Layer(Box::new(body))));
         }
         for (slot, index) in &model.layer_links {
@@ -941,8 +1040,9 @@ impl<'m> Builder<'m> {
         }
     }
 
-    /// The face's texture placement, in its attribute container (§9).
-    fn face_attrs(&mut self, t: &crate::FaceTexture) -> Ptr {
+    /// The face's texture placement, a child of its attribute container
+    /// (§9).
+    fn face_texture(&mut self, t: &crate::FaceTexture) -> Ptr {
         let mut k = [0.0f64; 24];
         k[..9].copy_from_slice(&t.front);
         k[9..12].copy_from_slice(&t.front_extra);
@@ -956,14 +1056,8 @@ impl<'m> Builder<'m> {
             back_pins: t.back_pins.iter().take(4).copied().collect(),
             flags: t.flags,
         };
-        let (container, child) = (self.id(), self.id());
-        Ptr::new(
-            container,
-            Body::AttrContainer(AttrContainer {
-                pre: Pre::default(),
-                dictionaries: vec![Ptr::new(child, Body::Ftc(Box::new(ftc)))],
-            }),
-        )
+        let child = self.id();
+        Ptr::new(child, Body::Ftc(Box::new(ftc)))
     }
 
     /// An anchor (§10.1) of an annotation in run `owner`; `None` when it
@@ -1014,9 +1108,12 @@ impl<'m> Builder<'m> {
             }
         }
         let mut curves: Vec<Once> = Vec::with_capacity(run.curves.len());
-        for (c, n) in run.curves.iter().zip(&members) {
+        for (ci, (c, n)) in run.curves.iter().zip(&members).enumerate() {
             let pre = Pre {
-                attrs: Ptr::Null,
+                attrs: match ri {
+                    Some(r) => self.container(crate::Owner::Curve(r, ci), Vec::new()),
+                    None => Ptr::Null,
+                },
                 pid: self.pids.keep(c.pid),
             };
             let count = if *n == 0 { c.members } else { *n };
@@ -1094,14 +1191,17 @@ impl<'m> Builder<'m> {
                 Some(c) => c.ptr(),
                 None => Ptr::Null,
             };
-            let mut drawbase = self.drawbase(0, e.hidden, e.layer);
+            let mut drawbase = self.drawbase(e.material.unwrap_or(0), e.hidden, e.layer);
             drawbase.soft = e.soft as u8;
             drawbase.smooth = e.smooth as u8;
             out.push(Ptr::new(
                 id,
                 Body::Edge(Box::new(Edge17 {
                     pre: Pre {
-                        attrs: Ptr::Null,
+                        attrs: match ri {
+                            Some(r) => self.container(crate::Owner::Edge(r, i), Vec::new()),
+                            None => Ptr::Null,
+                        },
                         pid,
                     },
                     drawbase,
@@ -1116,13 +1216,29 @@ impl<'m> Builder<'m> {
         // direction byte is 0 and against it when 1; the uses follow the
         // loop, counter-clockwise about the normal on the outer loop and
         // clockwise on a hole.
-        for f in &m.faces {
+        for (fi, f) in m.faces.iter().enumerate() {
             let id = self.id();
             let pid = self.pids.keep(f.pid);
             self.note_pid(f.pid, id, is_root, ri);
-            let attrs = match &f.texture {
-                Some(t) => self.face_attrs(t),
-                None => Ptr::Null,
+            let ftc = match &f.texture {
+                Some(t) => vec![self.face_texture(t)],
+                None => Vec::new(),
+            };
+            let attrs = match ri {
+                Some(r) => self.container(crate::Owner::Face(r, fi), ftc),
+                None => {
+                    let id = self.id();
+                    match ftc.is_empty() {
+                        true => Ptr::Null,
+                        false => Ptr::new(
+                            id,
+                            Body::AttrContainer(AttrContainer {
+                                pre: Pre::default(),
+                                dictionaries: ftc,
+                            }),
+                        ),
+                    }
+                }
             };
             let n = f.normal;
             let d = crate::build26::plane_offset(f, m, |x| inch_v(x));
@@ -1172,6 +1288,8 @@ impl<'m> Builder<'m> {
         }
 
         // Instances: components, groups, images.
+        // (class, pid, defref, transform, material, hidden, layer, the
+        // placement's own flags and GUID)
         let placements = run
             .placed
             .iter()
@@ -1181,7 +1299,16 @@ impl<'m> Builder<'m> {
                 } else {
                     InstanceClass::Component
                 };
-                (class, p.pid, p.defref, p.transform, p.material, p.hidden, p.layer)
+                (
+                    class,
+                    p.pid,
+                    p.defref,
+                    p.transform,
+                    p.material,
+                    p.hidden,
+                    p.layer,
+                    Some((p.casts_shadows, p.receives_shadows, p.locked, p.guid.as_str())),
+                )
             })
             .chain(run.images.iter().map(|im| {
                 (
@@ -1192,9 +1319,12 @@ impl<'m> Builder<'m> {
                     0,
                     im.hidden,
                     im.layer,
+                    None,
                 )
             }));
-        for (class, model_pid, defref, transform, material, hidden, layer) in placements {
+        for (k, (class, model_pid, defref, transform, material, hidden, layer, own)) in
+            placements.enumerate()
+        {
             let def = model
                 .definition_links
                 .binary_search_by_key(&defref, |l| l.0)
@@ -1216,15 +1346,31 @@ impl<'m> Builder<'m> {
             }
             let mut drawbase = self.drawbase(material, hidden, layer);
             if class == InstanceClass::Image {
-                drawbase.c = [0, 1];
+                drawbase.casts_shadows = 0;
             }
-            let guid = crate::build26::random_guid(&mut self.seed);
+            if let Some((casts, receives, locked, _)) = own {
+                drawbase.casts_shadows = casts as u8;
+                drawbase.receives_shadows = receives as u8;
+                drawbase.locked = locked as u8;
+            }
+            let guid = own
+                .and_then(|(_, _, _, g)| crate::build26::guid_bytes(g))
+                .unwrap_or_else(|| crate::build26::random_guid(&mut self.seed));
             out.push(Ptr::new(
                 id,
                 Body::Instance(Box::new(Instance17 {
                     class,
                     pre: Pre {
-                        attrs: Ptr::Null,
+                        attrs: match ri {
+                            Some(r) if k < run.placed.len() => {
+                                self.container(crate::Owner::Instance(r, k), Vec::new())
+                            }
+                            Some(r) => self.container(
+                                crate::Owner::Image(r, k - run.placed.len()),
+                                Vec::new(),
+                            ),
+                            None => Ptr::Null,
+                        },
                         pid,
                     },
                     drawbase,
@@ -1245,7 +1391,12 @@ impl<'m> Builder<'m> {
         let owns = |def_index: Option<usize>| {
             (is_root || run.def_index.is_some()) && def_index == run.def_index
         };
-        for g in model.guides.iter().filter(|g| owns(g.def_index)) {
+        for (gi, g) in model
+            .guides
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| owns(g.def_index))
+        {
             let id = self.id();
             let pid = self.pids.keep(g.pid);
             self.note_pid(g.pid, id, is_root, ri);
@@ -1257,16 +1408,16 @@ impl<'m> Builder<'m> {
                 id,
                 Body::GuideLine(Box::new(GuideLine17 {
                     pre: Pre {
-                        attrs: Ptr::Null,
+                        attrs: self.container(crate::Owner::Guide(gi), Vec::new()),
                         pid,
                     },
-                    drawbase: Drawbase::default(),
+                    drawbase: self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer),
                     params,
                     tail: [0; 4],
                 })),
             ));
         }
-        for g in &run.guide_points {
+        for (k, g) in run.guide_points.iter().enumerate() {
             let id = self.id();
             let pid = self.pids.keep(g.pid);
             self.note_pid(g.pid, id, is_root, ri);
@@ -1274,10 +1425,13 @@ impl<'m> Builder<'m> {
                 id,
                 Body::GuidePoint(Box::new(GuidePoint17 {
                     pre: Pre {
-                        attrs: Ptr::Null,
+                        attrs: match ri {
+                            Some(r) => self.container(crate::Owner::GuidePoint(r, k), Vec::new()),
+                            None => Ptr::Null,
+                        },
                         pid,
                     },
-                    drawbase: Drawbase::default(),
+                    drawbase: self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer),
                     point: inches(g.point_m),
                     anchor: inches(g.anchor_m),
                     b: 1,
@@ -1285,7 +1439,7 @@ impl<'m> Builder<'m> {
             ));
         }
         let mut active = Ptr::Null;
-        for s in &run.sections {
+        for (k, s) in run.sections.iter().enumerate() {
             let id = self.id();
             let pid = self.pids.keep(s.pid);
             self.note_pid(s.pid, id, is_root, ri);
@@ -1296,18 +1450,23 @@ impl<'m> Builder<'m> {
                 id,
                 Body::SectionPlane(Box::new(SectionPlane17 {
                     pre: Pre {
-                        attrs: Ptr::Null,
+                        attrs: match ri {
+                            Some(r) => self.container(crate::Owner::SectionPlane(r, k), Vec::new()),
+                            None => Ptr::Null,
+                        },
                         pid,
                     },
-                    drawbase: Drawbase {
-                        hidden: s.hidden as u8,
-                        ..Default::default()
-                    },
+                    drawbase: self.drawbase(s.material.unwrap_or(0), s.hidden, s.layer),
                     plane: s.plane,
                 })),
             ));
         }
-        for x in model.texts.iter().filter(|x| owns(x.def_index)) {
+        for (xi, x) in model
+            .texts
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| owns(x.def_index))
+        {
             let Some(anchor) = self.anchor(&x.anchor, ri) else {
                 self.notes.push(format!(
                     "text {:?} is anchored to an entity the file does not hold and is left out",
@@ -1332,15 +1491,15 @@ impl<'m> Builder<'m> {
                 id,
                 Body::Text(Box::new(Text17 {
                     pre: Pre {
-                        attrs: Ptr::Null,
+                        attrs: self.container(crate::Owner::Text(xi), Vec::new()),
                         pid,
                     },
-                    drawbase: Drawbase::default(),
+                    drawbase: self.drawbase(x.material.unwrap_or(0), x.hidden, x.layer),
                     font: self.font_ptr(x.font),
                     screen: x.screen_position,
                     anchor,
                     leader_offset,
-                    view_direction: [0.0, 0.0, -1.0],
+                    view_direction: x.view_direction,
                     leader,
                     one: 1,
                     a: 1,
@@ -1352,7 +1511,12 @@ impl<'m> Builder<'m> {
                 })),
             ));
         }
-        for d in model.dimensions.iter().filter(|d| owns(d.def_index)) {
+        for (di, d) in model
+            .dimensions
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| owns(d.def_index))
+        {
             let (Some(start), Some(end)) = (self.anchor(&d.start, ri), self.anchor(&d.end, ri)) else {
                 self.notes.push(format!(
                     "dimension {} is anchored to an entity the file does not hold and is left out",
@@ -1367,19 +1531,19 @@ impl<'m> Builder<'m> {
                 id,
                 Body::Dimension(Box::new(Dimension17 {
                     pre: Pre {
-                        attrs: Ptr::Null,
+                        attrs: self.container(crate::Owner::Dimension(di), Vec::new()),
                         pid,
                     },
-                    drawbase: Drawbase::default(),
+                    drawbase: self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer),
                     text: S16::new(&d.text_override),
                     font: self.font_ptr(d.font),
                     aligned: d.aligned as u8,
-                    arrow: 1,
+                    arrow: d.arrow,
                     start,
                     end,
                     normal: d.normal,
                     x_axis: d.x_axis,
-                    u: 1,
+                    u: d.variant,
                     offset: inch(d.offset_m),
                     zero: 0.0,
                     text_position: d.text_position,
@@ -1400,7 +1564,7 @@ impl<'m> Builder<'m> {
         let run = run_of(model, d.map_index).unwrap_or(&empty);
         let (entities, active_section) = self.entities(run, false);
         let mut mid = [0u8; 43];
-        mid[0] = 1;
+        mid[0] = d.flag as u8;
         let b = &d.behaviour;
         mid[28] = b.glues_to_surface as u8;
         mid[29] = b.cuts_opening as u8;
@@ -1416,13 +1580,26 @@ impl<'m> Builder<'m> {
             }
             .to_le_bytes(),
         );
-        // No thumbnail image is stored, which every group's definition
-        // and some components' do; the camera is the one such
-        // definitions hold.
+        // The preview the model carries; else no image, which every
+        // group's definition and some components' store, and the camera
+        // such definitions hold.
         let (thumb, cam) = (self.id(), self.id());
-        let (image, thumb_camera) = (Ptr::Null, empty_camera());
+        let image = match &d.thumbnail {
+            Some(bytes) => self.dib_alone(bytes),
+            None => Ptr::Null,
+        };
+        let thumb_camera = d
+            .thumbnail_camera
+            .as_ref()
+            .map(camera)
+            .unwrap_or_else(empty_camera);
+        let attrs = self.container(crate::Owner::Definition(index), Vec::new());
         let body = Def17 {
             space: Space {
+                pre: Pre {
+                    attrs,
+                    pid: 0,
+                },
                 layers: vec![Ptr::new(layer_id, Body::Layer(Box::new(layer)))],
                 active_layer: Ptr::Ref(layer_id),
                 entities,
@@ -1490,6 +1667,26 @@ impl<'m> Builder<'m> {
             };
             items.push(StyleItem { id: *id, values, strokes: None });
         }
+        // The strokes of a sketchy-edge style, item 1013, among the items
+        // in the order of their ids.
+        if let Some(st) = &s.strokes {
+            let images = st.images.iter().map(|b| self.dib_alone(b)).collect();
+            let item = StyleItem {
+                id: crate::file17::ITEM_STROKES,
+                values: Vec::new(),
+                strokes: Some(Box::new(crate::file17::Strokes17 {
+                    numbers: st.numbers,
+                    a: st.settings.0,
+                    b: st.settings.1,
+                    c: st.settings.2,
+                    variants: st.variants,
+                    lengths: st.lengths.clone(),
+                    images,
+                })),
+            };
+            let at = items.partition_point(|i| i.id < item.id);
+            items.insert(at, item);
+        }
         let body = Style17 {
             guid: self.guid(&s.guid),
             name: S16::new(&s.name),
@@ -1536,7 +1733,7 @@ impl<'m> Builder<'m> {
                     pre: Pre::default(),
                     zero: 0,
                     path: S16::new(&w.source_file),
-                    time: crate::xml26::now_secs(),
+                    time: crate::xml26::watermark_time(w),
                     position: w.position,
                     tiled: w.tiled as u8,
                     stretched: w.stretched as u8,
@@ -1572,8 +1769,14 @@ impl<'m> Builder<'m> {
 
     fn scene(&mut self, s: &Scene, style: Ptr, scene_id: u32) -> Ptr {
         let model = self.model;
-        // A 2017 scene saves the seven properties of bits 1 to 64.
-        let flags = s.saved.0 & 0x7F;
+        // A 2017 scene's flags are its own; a 2026 scene's bits past 64
+        // mean other things there (§16.10), so only the seven properties
+        // of bits 1 to 64 carry over from one.
+        let flags = if model.container == crate::Container::Carchive2017 {
+            s.saved.0
+        } else {
+            s.saved.0 & 0x7F
+        };
         let has = |bit: u32| flags & bit != 0;
         let mut body = Scene17 {
             name: S16::new(&s.name),
@@ -1581,9 +1784,32 @@ impl<'m> Builder<'m> {
             flags,
             in_animation: s.in_animation as u8,
             f: [-1.0, -1.0],
-            thumb_flags: [1, 0],
+            thumb_flags: if s.thumbnail.is_some() { [1, 1] } else { [1, 0] },
+            thumb_kind: s.thumbnail.is_some() as u8,
+            thumb: Blob(s.thumbnail.clone().unwrap_or_default()),
             ..Default::default()
         };
+        if let Some(p) = &s.match_photo {
+            let image = if p.image.is_empty() {
+                Ptr::Null
+            } else {
+                self.dib_alone(&p.image)
+            };
+            let id = self.id();
+            body.photo = Ptr::new(
+                id,
+                Body::BackgroundImage(Box::new(crate::file17::BackgroundImage17 {
+                    path: S16::new(&p.path),
+                    image,
+                    width: p.width,
+                    height: p.height,
+                    time: p.time,
+                    scale: p.scale,
+                    points: p.points.clone(),
+                    ..Default::default()
+                })),
+            );
+        }
         if has(SceneProperties::CAMERA) {
             let c = s
                 .camera
@@ -1604,7 +1830,15 @@ impl<'m> Builder<'m> {
             body.shadow = shadow(shadows.unwrap_or(&default_shadows()));
         }
         if has(SceneProperties::AXES) {
-            body.axes = axes(s.axes.as_ref().or(model.axes.as_ref()), 1);
+            // SketchUp turns a scene's axes on when this byte is set
+            // whatever the rendering options say (§10.10): the byte is
+            // the axes' visibility as the scene shows them.
+            let shown = has(SceneProperties::STYLE_AND_FOG)
+                .then_some(s.rendering.as_ref())
+                .flatten()
+                .or(model.rendering.as_ref())
+                .is_none_or(|r| r.model_axes);
+            body.axes = axes(s.axes.as_ref().or(model.axes.as_ref()), shown as u8);
         }
         let refs = |b: &mut Builder, pids: &[u32], what: &str| -> Vec<Ptr> {
             pids.iter()
@@ -1657,7 +1891,10 @@ impl<'m> Builder<'m> {
                     .collect(),
             ),
         );
-        f.thumbnail = self.png(128, 128);
+        f.thumbnail = match &model.thumbnail {
+            Some(bytes) => self.dib_alone(bytes),
+            None => self.png(128, 128),
+        };
         let (u, a) = (&model.units, &model.animation);
         f.option_sets = vec![
             OptionSet {
@@ -1697,27 +1934,69 @@ impl<'m> Builder<'m> {
                 ],
             },
         ];
-        let (container, dictionary) = (self.id(), self.id());
-        f.properties = Ptr::new(
-            container,
-            Body::AttrContainer(AttrContainer {
-                pre: Pre::default(),
-                dictionaries: vec![Ptr::new(
-                    dictionary,
-                    Body::AttrNamed(AttrNamed {
-                        name: "ModelProperties".into(),
-                        entries: vec![
-                            entry("Description", AttrVal::Str(S16::default())),
-                            entry("IsClassified", AttrVal::Bool(0)),
-                            entry("IsDynamic", AttrVal::Bool(0)),
-                            entry("Name", AttrVal::Str(S16::default())),
-                        ],
-                        ..Default::default()
-                    }),
-                )],
-            }),
-        );
-        f.preview = self.png(128, 128);
+        // Area and volume units, which a 2017 file holds when a later
+        // SketchUp saved it, after the entries every file has; SketchUp
+        // 2017 ignores them (§16.12).
+        let units = &mut f.option_sets.last_mut().expect("units options").entries;
+        for (key, v) in [
+            ("AreaUnit", u.area_unit),
+            ("VolumeUnit", u.volume_unit),
+            ("AreaPrecision", u.area_precision),
+            ("VolumePrecision", u.volume_precision),
+        ] {
+            if let Some(v) = v {
+                units.push(entry(key, AttrVal::I32(v as i32)));
+            }
+        }
+        // The model's own dictionaries: `ModelProperties` in the
+        // properties container, the rest with the model's space. A
+        // model without them takes the properties of a new document and
+        // a `GeoReference` built from its settings.
+        let own = self.dicts.remove(&crate::Owner::Model).unwrap_or_default();
+        let (properties, rest): (Vec<_>, Vec<_>) =
+            own.into_iter().partition(|d| d.name == "ModelProperties");
+        f.properties = if properties.is_empty() {
+            let (container, dictionary) = (self.id(), self.id());
+            Ptr::new(
+                container,
+                Body::AttrContainer(AttrContainer {
+                    pre: Pre::default(),
+                    dictionaries: vec![Ptr::new(
+                        dictionary,
+                        Body::AttrNamed(AttrNamed {
+                            name: "ModelProperties".into(),
+                            entries: vec![
+                                entry("Description", AttrVal::Str(S16::default())),
+                                entry("IsClassified", AttrVal::Bool(0)),
+                                entry("IsDynamic", AttrVal::Bool(0)),
+                                entry("Name", AttrVal::Str(S16::default())),
+                            ],
+                            ..Default::default()
+                        }),
+                    )],
+                }),
+            )
+        } else {
+            self.dicts.insert(crate::Owner::Model, properties);
+            self.container(crate::Owner::Model, Vec::new())
+        };
+        // A model built without dictionaries takes a `GeoReference` from
+        // its geo-location settings; one read from a file holds its own,
+        // and its flat attributes may name another object's location.
+        let mut rest = rest;
+        if model.dictionaries.is_empty() {
+            rest.extend(self.geo_reference_dictionary());
+        }
+        let space_attrs = if rest.is_empty() {
+            Ptr::Null
+        } else {
+            self.dicts.insert(crate::Owner::Model, rest);
+            self.container(crate::Owner::Model, Vec::new())
+        };
+        f.preview = match &model.preview {
+            Some(bytes) => self.dib_alone(bytes),
+            None => self.png(128, 128),
+        };
         let shadows = model.shadows.clone().unwrap_or_else(default_shadows);
         f.camera = Ptr::new(
             self.id(),
@@ -1728,10 +2007,14 @@ impl<'m> Builder<'m> {
         f.rendering = rendering(model.rendering.as_ref(), shadows.displayed);
 
         // ---- the model
-        f.space.pre.attrs = self.geo_reference();
+        f.space.pre.attrs = space_attrs;
         f.space.materials = self.materials();
         f.space.layers = self.layers();
-        f.space.active_layer = Ptr::Ref(self.layer_ids[0]);
+        let active = model
+            .active_layer
+            .and_then(|i| self.layer_ids.get(i).copied())
+            .unwrap_or(self.layer_ids[0]);
+        f.space.active_layer = Ptr::Ref(active);
         for index in definition_order(model)? {
             let d = self.definition(index);
             f.space.definitions.push(d);
@@ -1771,6 +2054,7 @@ impl<'m> Builder<'m> {
                 guid: String::new(),
                 settings: model.rendering.clone().unwrap_or_default(),
                 watermarks: model.watermarks.clone(),
+                strokes: None,
             });
         }
         // A style keeps one identifier: the current settings name the
@@ -1823,7 +2107,12 @@ impl<'m> Builder<'m> {
             let scene = self.scene(s, style, scene_ids[k]);
             f.scenes.push(scene);
         }
-        f.selected_scene = scene_ids.last().map(|&id| Ptr::Ref(id)).unwrap_or(Ptr::Null);
+        f.selected_scene = model
+            .selected_scene
+            .and_then(|i| scene_ids.get(i))
+            .or(scene_ids.last())
+            .map(|&id| Ptr::Ref(id))
+            .unwrap_or(Ptr::Null);
         f.axes = axes(model.axes.as_ref(), 0);
 
         let dd = model.dimension_defaults.clone();
@@ -1864,6 +2153,21 @@ impl<'m> Builder<'m> {
                 .unwrap_or(false)) as u32;
         f.watermarks = current_watermarks;
         f.anti_aliased_textures = model.anti_aliased_textures.unwrap_or(true) as u8;
+        f.schemas = model
+            .classifications
+            .iter()
+            .map(|c| {
+                let id = self.id();
+                Ptr::new(
+                    id,
+                    Body::SchemaZip(SchemaZip {
+                        path: S16::new(&c.source_path),
+                        name: S16::new(&c.name),
+                        data: Blob(c.data.clone()),
+                    }),
+                )
+            })
+            .collect();
         // The next persistent id to give out.
         f.root[3] = self.pids.max.saturating_add(1);
         Ok(Built {
@@ -1874,7 +2178,10 @@ impl<'m> Builder<'m> {
 
     /// The model's attribute container: the `GeoReference` dictionary
     /// when the model carries a geographic location.
-    fn geo_reference(&mut self) -> Ptr {
+    /// The `GeoReference` dictionary the model's settings give: the
+    /// geo-location keys among its attributes, with the flag; none for
+    /// a model without any.
+    fn geo_reference_dictionary(&self) -> Option<crate::Dictionary> {
         let model = self.model;
         const KEYS: [&str; 6] = [
             "GeoReferenceNorthAngle",
@@ -1884,40 +2191,30 @@ impl<'m> Builder<'m> {
             "ModelTranslationY",
             "UsesGeoReferencing",
         ];
-        let mut entries: Vec<Entry> = KEYS
+        let mut entries: Vec<(String, crate::Value)> = KEYS
             .iter()
             .filter_map(|k| {
                 model
                     .attributes
                     .iter()
                     .find(|a| a.key == *k)
-                    .map(|a| entry(k, attr(&a.value)))
+                    .map(|a| (k.to_string(), value_of(&a.value)))
             })
             .collect();
         if entries.is_empty() && !model.geo_located {
-            return Ptr::Null;
+            return None;
         }
-        if !entries.iter().any(|e| e.key.text() == "UsesGeoReferencing") {
-            entries.push(entry(
-                "UsesGeoReferencing",
-                AttrVal::Bool(model.geo_located as u8),
+        if !entries.iter().any(|(k, _)| k == "UsesGeoReferencing") {
+            entries.push((
+                "UsesGeoReferencing".into(),
+                crate::Value::Bool(model.geo_located),
             ));
         }
-        let (container, dictionary) = (self.id(), self.id());
-        Ptr::new(
-            container,
-            Body::AttrContainer(AttrContainer {
-                pre: Pre::default(),
-                dictionaries: vec![Ptr::new(
-                    dictionary,
-                    Body::AttrNamed(AttrNamed {
-                        name: "GeoReference".into(),
-                        entries,
-                        ..Default::default()
-                    }),
-                )],
-            }),
-        )
+        Some(crate::Dictionary {
+            name: "GeoReference".into(),
+            entries,
+            flag: 0,
+        })
     }
 }
 
@@ -2008,6 +2305,16 @@ pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
         obj_of_pid: HashMap::new(),
         runs: model.geometry.iter().map(|_| RunTable::default()).collect(),
         dib_of_image: HashMap::new(),
+        dicts: {
+            let mut by_owner: HashMap<crate::Owner, Vec<crate::Dictionary>> = HashMap::new();
+            for a in &model.dictionaries {
+                by_owner
+                    .entry(a.owner)
+                    .or_default()
+                    .extend(a.dictionaries.iter().cloned());
+            }
+            by_owner
+        },
     };
     for f in &fonts {
         let id = b.id();
@@ -2033,6 +2340,7 @@ mod tests {
             smooth: false,
             hidden: false,
             layer: 0,
+            material: None,
             curve,
         }
     }
@@ -2204,5 +2512,56 @@ mod tests {
         // No line of sight at all.
         let u = crate::build26::upright(&cam([1.0; 3], [1.0; 3], [0.0, 0.0, 3.0]));
         assert_eq!(u, [0.0, 0.0, 1.0]);
+    }
+
+    /// A scene's axes byte follows its rendering options (§10.10): the
+    /// file's model axes stay 0, a scene showing the axes writes 1, a
+    /// scene hiding them 0, and a scene without options of its own
+    /// follows the model's.
+    #[test]
+    fn a_scenes_axes_byte_follows_its_rendering_options() {
+        use crate::{RenderingOptions, Scene, SceneProperties};
+        let mut m = Model::default();
+        m.rendering = Some(RenderingOptions {
+            model_axes: false,
+            ..Default::default()
+        });
+        let scene = |name: &str, saved: u32, axes: Option<bool>| Scene {
+            name: name.into(),
+            saved: SceneProperties(saved),
+            rendering: axes.map(|model_axes| RenderingOptions {
+                model_axes,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        m.scenes = vec![
+            scene("shown", SceneProperties::STYLE_AND_FOG | SceneProperties::AXES, Some(true)),
+            scene("hidden", SceneProperties::STYLE_AND_FOG | SceneProperties::AXES, Some(false)),
+            scene("inherits", SceneProperties::STYLE_AND_FOG | SceneProperties::AXES, None),
+            scene("no rendering", SceneProperties::AXES, None),
+        ];
+        let f = from_model(&m).unwrap().file;
+        assert_eq!(f.axes.shown, 0, "the model's axes");
+        let bytes: Vec<u8> = f
+            .scenes
+            .iter()
+            .map(|p| match &p.obj().unwrap().body {
+                Body::Scene(s) => s.axes.shown,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(bytes, [1, 0, 0, 0]);
+        m.rendering.as_mut().unwrap().model_axes = true;
+        let f = from_model(&m).unwrap().file;
+        let bytes: Vec<u8> = f
+            .scenes
+            .iter()
+            .map(|p| match &p.obj().unwrap().body {
+                Body::Scene(s) => s.axes.shown,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(bytes, [1, 0, 1, 1]);
     }
 }

@@ -87,11 +87,14 @@ pub(crate) struct Pre {
 pub(crate) struct Drawbase {
     pub material: Ptr,
     pub hidden: u8,
-    /// `01 01` in every observed element.
-    pub c: [u8; 2],
+    /// 1 on every element but a placed image.
+    pub casts_shadows: u8,
+    /// 1 on every observed element.
+    pub receives_shadows: u8,
     pub soft: u8,
     pub smooth: u8,
-    pub unknown: u8,
+    /// Instances and groups; 0 elsewhere.
+    pub locked: u8,
     pub layer: Ptr,
 }
 
@@ -100,10 +103,11 @@ impl Default for Drawbase {
         Drawbase {
             material: Ptr::Null,
             hidden: 0,
-            c: [1, 1],
+            casts_shadows: 1,
+            receives_shadows: 1,
             soft: 0,
             smooth: 0,
-            unknown: 0,
+            locked: 0,
             layer: Ptr::Null,
         }
     }
@@ -519,7 +523,9 @@ pub(crate) struct Axes17 {
     pub x: [f64; 3],
     pub y: [f64; 3],
     pub z: [f64; 3],
-    pub one: u8,
+    /// Whether the axes are displayed: a scene's rendering `model_axes`,
+    /// which SketchUp resets from this byte; 0 on the model's axes.
+    pub shown: u8,
 }
 
 impl Default for Axes17 {
@@ -531,7 +537,7 @@ impl Default for Axes17 {
             x: [1.0, 0.0, 0.0],
             y: [0.0, 1.0, 0.0],
             z: [0.0, 0.0, 1.0],
-            one: 1,
+            shown: 1,
         }
     }
 }
@@ -792,6 +798,41 @@ const CLASSES: &[&str] = &[
 ];
 
 impl Body {
+    /// The entity preamble of an object that has one.
+    pub fn pre(&self) -> Option<&Pre> {
+        Some(match self {
+            Body::Thumbnail(v) => &v.pre,
+            Body::AttrContainer(v) => &v.pre,
+            Body::AttrNamed(v) => &v.pre,
+            Body::Material(v) => &v.pre,
+            Body::Layer(v) => &v.pre,
+            Body::Def(v) => &v.space.pre,
+            Body::Vertex(v) => &v.pre,
+            Body::Edge(v) => &v.pre,
+            Body::EdgeUse(v) => &v.pre,
+            Body::Loop(v) => &v.pre,
+            Body::Face(v) => &v.pre,
+            Body::ArcCurve(v) => &v.pre,
+            Body::Curve(v) => &v.pre,
+            Body::Instance(v) => &v.pre,
+            Body::Relationship(v) => &v.pre,
+            Body::Ftc(v) => &v.pre,
+            Body::Font(v) => &v.pre,
+            Body::Dimension(v) => &v.pre,
+            Body::Text(v) => &v.pre,
+            Body::SectionPlane(v) => &v.pre,
+            Body::GuidePoint(v) => &v.pre,
+            Body::GuideLine(v) => &v.pre,
+            Body::Scene(v) => &v.pre,
+            Body::Style(v) => &v.pre,
+            Body::Watermark(v) => &v.pre,
+            Body::BackgroundImage(v) => &v.pre,
+            Body::VersionMap(_) | Body::Dib(_) | Body::Camera(_) | Body::SchemaZip(_) => {
+                return None
+            }
+        })
+    }
+
     /// The interned class name, when a layout exists for it.
     pub fn static_name(name: &str) -> Option<&'static str> {
         CLASSES.iter().copied().find(|c| *c == name)
@@ -902,10 +943,11 @@ fn drawbase(ar: &mut Ar, v: &mut Drawbase) -> R {
     ar.mark(0);
     ar.ptr_to(&mut v.material, MATERIAL)?;
     ar.u8(&mut v.hidden)?;
-    ar.bytes(&mut v.c)?;
+    ar.u8(&mut v.casts_shadows)?;
+    ar.u8(&mut v.receives_shadows)?;
     ar.u8(&mut v.soft)?;
     ar.u8(&mut v.smooth)?;
-    ar.u8(&mut v.unknown)?;
+    ar.u8(&mut v.locked)?;
     ar.ptr_to(&mut v.layer, LAYER)
 }
 
@@ -1132,7 +1174,7 @@ fn axes(ar: &mut Ar, v: &mut Axes17) -> R {
     ar.f64s(&mut v.x)?;
     ar.f64s(&mut v.y)?;
     ar.f64s(&mut v.z)?;
-    ar.u8(&mut v.one)
+    ar.u8(&mut v.shown)
 }
 
 fn rendering(ar: &mut Ar, v: &mut Rendering17) -> R {

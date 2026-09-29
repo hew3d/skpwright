@@ -143,6 +143,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 name,
                 rgba,
                 opacity,
+                colorize_type: u32le(d, e + 14).unwrap_or(0),
             });
         } else if d.get(e..e + 6) == Some(b"\x01\x00\x00\x00\x03\x80") {
             // textured: name flag + CDib(0x8003) + image + applied size + filename.
@@ -222,6 +223,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 avg_rgba,
                 colorized,
                 texture_avg_rgba,
+                colorize_type: ce.and_then(|ce| u32le(d, ce + 17)).unwrap_or(0),
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),
             });
         } else if d.get(e..e + 4) == Some(b"\x01\x00\x00\x00")
@@ -264,6 +266,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 avg_rgba,
                 colorized: ce.map_or(false, |ce| textured_kind(d, ce).0),
                 texture_avg_rgba: ce.and_then(|ce| textured_kind(d, ce).1),
+                colorize_type: ce.and_then(|ce| u32le(d, ce + 17)).unwrap_or(0),
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),
             });
         }
@@ -423,6 +426,10 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
                             f64le(d, p + 48).unwrap_or(-1e30),
                             f64le(d, p + 56).unwrap_or(1e30),
                         ],
+                        // The drawing base before the point.
+                        layer: u16le(d, p - 2).unwrap_or(0),
+                        material: u16le(d, p - 10).filter(|m| *m != 0),
+                        hidden: d.get(p - 8).is_some_and(|b| *b != 0),
                     });
                 }
             }
@@ -702,6 +709,9 @@ pub fn component_tree(
             behaviour: Default::default(),
             timestamp: 0,
             map_index: None, // byte-scan path: the global slot is unknown
+            thumbnail: None,
+            thumbnail_camera: None,
+            flag: true,
         })
         .collect();
     let instances = insts
@@ -719,6 +729,10 @@ pub fn component_tree(
             material: None, // byte-scan path: the drawbase is unread
             hidden: None,
             layer: None,
+            guid: String::new(),
+            casts_shadows: None,
+            receives_shadows: None,
+            locked: None,
         })
         .collect();
     let mut definition_links: Vec<(u32, usize)> =

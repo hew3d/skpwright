@@ -34,9 +34,7 @@ fn cube(size: f64, material: Option<u16>) -> Mesh {
             v1,
             soft: false,
             smooth: false,
-            hidden: false,
-            layer: 0,
-            curve: None,
+            ..Default::default()
         })
         .collect();
     let rings: [([u32; 4], [f64; 3]); 6] = [
@@ -77,6 +75,7 @@ fn built() -> Model {
         name: "Red".into(),
         rgba: [200, 30, 30, 255],
         opacity: 1.0,
+        colorize_type: 0,
     }];
     m.material_links = vec![(1, 0)];
     m.layers = vec![
@@ -98,9 +97,8 @@ fn built() -> Model {
         kind: DefinitionKind::Component,
         description: "A half-metre box".into(),
         source_path: String::new(),
-        behaviour: Default::default(),
-        timestamp: 0,
         map_index: Some(1),
+        ..Default::default()
     }];
     m.definition_links = vec![(1, 0)];
     let place = |x: f64| PlacedInstance {
@@ -113,7 +111,9 @@ fn built() -> Model {
         material: 0,
         hidden: false,
         layer: 1,
-        slot: None,
+        casts_shadows: true,
+        receives_shadows: true,
+        ..Default::default()
     };
     m.geometry = vec![
         GeometryRun {
