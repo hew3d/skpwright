@@ -61,7 +61,7 @@ pub struct Model {
     /// (top-level and in-list) resolve through this.
     pub definition_links: Vec<(u32, usize)>,
     /// Layer linkage (Phase 3.4): `(layer archive slot, index into
-    /// layers)`. Slot 0 is the default layer (layers[0]); nonzero slots
+    /// layers)`. Slot 0 is the default layer (`layers[0]`); nonzero slots
     /// suffix-zip against layers[1..] — the same documented relative-order
     /// rule as materials (SKP_FORMAT §4q).
     pub layer_links: Vec<(u16, usize)>,

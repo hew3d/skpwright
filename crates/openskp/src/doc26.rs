@@ -223,6 +223,94 @@ impl Document {
         std::fs::write(path, self.write()?).map_err(|e| Error(e.to_string()))
     }
 
+    /// Check the document against `file`, the bytes it was opened from:
+    /// the header and the archive must write back as the file, and
+    /// `model.dat` must read as a record tree (§16.2) that serializes to
+    /// the entry it was read from, with every container tiling as
+    /// records. An error names the first thing that does not fit.
+    pub fn verify(&self, file: &[u8]) -> Result<(), Error> {
+        let written = self.write()?;
+        if written != file {
+            let at = written
+                .iter()
+                .zip(file)
+                .position(|(a, b)| a != b)
+                .unwrap_or(written.len().min(file.len()));
+            return Err(Error(format!(
+                "the file does not reproduce from its archive: first difference at {at:#x}"
+            )));
+        }
+        let dat = self
+            .entry("model.dat")
+            .ok_or_else(|| Error("2026 container without model.dat".into()))?;
+        let mut notes = Vec::new();
+        let tree = Record::parse_model_dat(dat, &mut notes)?;
+        if let Some(note) = notes.first() {
+            return Err(Error(note.clone()));
+        }
+        let back = tree.to_bytes();
+        if back != dat {
+            let at = back
+                .iter()
+                .zip(dat)
+                .position(|(a, b)| a != b)
+                .unwrap_or(back.len().min(dat.len()));
+            return Err(Error(format!(
+                "model.dat does not reproduce from its records: first difference at {at:#x}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The entries whose compressed stream is not the one this encoder
+    /// gives for their content: none in a file SketchUp saved. Such an
+    /// entry reads the same; [`repack`](Self::repack) changes its bytes.
+    pub fn foreign_streams(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .filter(|e| match &e.raw {
+                Some(raw) => *raw != crate::deflate::compress(&e.content, level_of(e.flags)),
+                None => false,
+            })
+            .map(|e| e.name.as_str())
+            .collect()
+    }
+
+    /// The file as text: the archive's entries, then the records of
+    /// `model.dat` in stream order, children indented under their
+    /// container. The analysis view of the container, for reading a file
+    /// SketchUp wrote next to one written here. A short value is shown
+    /// as its bytes, a long one by its length.
+    pub fn records(&self) -> Result<String, Error> {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let _ = writeln!(out, "header {}: {} bytes", self.version, self.header.len());
+        for e in &self.entries {
+            let stream = match &e.raw {
+                Some(raw) => format!("{} bytes compressed", raw.len()),
+                None => "stored".to_string(),
+            };
+            let _ = writeln!(
+                out,
+                "entry {:?}: {} bytes, flags {:#x}, {stream}",
+                e.name,
+                e.content.len(),
+                e.flags
+            );
+        }
+        let dat = self
+            .entry("model.dat")
+            .ok_or_else(|| Error("2026 container without model.dat".into()))?;
+        let mut notes = Vec::new();
+        let tree = Record::parse_model_dat(dat, &mut notes)?;
+        let _ = writeln!(out, "model.dat:");
+        tree.describe_into(&mut out, 1);
+        for n in notes {
+            let _ = writeln!(out, "note: {n}");
+        }
+        Ok(out)
+    }
+
     /// The document as a [`Model`] — the same decode as [`Model::parse`].
     pub fn model(&self) -> Result<Model, Error> {
         crate::read26::parse_entries(self, self.version.clone())

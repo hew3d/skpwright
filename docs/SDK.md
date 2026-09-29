@@ -271,7 +271,12 @@ SketchUp's own 2017 files byte for byte. `Document17::notes()` lists
 what the model held that the file could not take (an annotation
 anchored to an entity the model does not hold, a watermark without its
 image). `Document17::verify()` holds any 2017 file to the whole
-grammar, and `Document17::records()` prints its records. What a 2017
+grammar, `Document17::records()` prints its records, and
+`Document17::repack()` writes the file anew from them.
+`Document::verify(file)` and `Document::records()` do the same for a
+2026 file, held to its archive and to the record tree of `model.dat`;
+`openskp::verify(bytes)` and `openskp::records(bytes)` take a file of
+either container. What a 2017
 file written from a model carries and leaves behind is listed in
 `docs/WRITING.md`, with what SketchUp Make 2017 was found to accept.
 
@@ -285,20 +290,47 @@ shares. A `Document` edit keeps all of them.
 ## The command-line tool
 
 ```sh
-cargo run -p openskp-cli --release -- <command> <file.skp>
+cargo run -p openskp-cli --release -- <command> [options] <file>...
 ```
+
+```
+openskp [global options] <command> [options] <file>...
+```
+
+Global options come before the command and apply to every command; a
+command's own options come after it; the files come last. An option
+after a file is refused, and `--` ends the options for a file whose name
+starts with a dash.
 
 | command | output |
 |---|---|
-| `openskp id <file>` | version, model GUID (2013–2017), container class count |
-| `openskp model <file>` | human-readable summary: definitions, geometry, materials, layers, diagnostics |
+| `openskp convert [--to 2017\|2026] [--force] <in> [<out>]` | the file in the other container: a 2026 file as 2017 (for SketchUp 2017 and later), a 2017 file as 2026; `<out>` defaults to `<name>-2017.skp` or `<name>-2026.skp` beside the input |
+| `openskp model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
+| `openskp id <file>` | version, model GUID (2013–2017), container |
 | `openskp json <file>` | the full model as JSON on stdout |
 | `openskp mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
-| `openskp convert <in> [<out>] [--to 2017\|2026]` | write the file in the other container: a 2026 file as 2017 (for SketchUp 2017 and later), a 2017 file as 2026; `<out>` defaults to `<name>-2017.skp` or `<name>-2026.skp` beside the input |
-| `openskp write <in> <out>` | write the model as a 2026 file (a 2017 input is converted) |
-| `openskp write <in> <out> --2017` | write the model as a 2017 file (a 2026 input is converted) |
-| `openskp verify <file> [--records]` | hold a 2017 file to the whole-file grammar; `--records` prints every record |
-| `openskp copy <in> <out> [--repack]` | the lossless 2026 round trip: the same bytes back; `--repack` re-encodes every entry |
+| `openskp verify [--records] <file>` | hold a file of either container to everything known of its format; `--records` prints every record |
+| `openskp copy [--repack] [--force] <in> <out>` | the same bytes back, for either container (a 2017 file is written as it stands); `--repack` writes the file anew from its content |
+
+| global option | |
+|---|---|
+| `-q`, `--quiet` | errors only: no notes, no status lines |
+| `-h`, `--help` | the help page; after a command, that command's page |
+| `-V`, `--version` | the version |
+
+Results go to stdout, notes and errors to stderr. A help page that was
+asked for is output and exits 0; a command line that was not understood
+prints what was wrong and the page to stderr. `convert` and `copy`
+refuse to replace a file unless `--force` is given.
+
+| exit status | |
+|---|---|
+| 0 | the command ran |
+| 1 | a file could not be read, converted, verified or written |
+| 2 | the command line was not understood |
+
+The commands are the `openskp_cli` library's (`openskp_cli::run`), which
+the binary calls with its arguments.
 
 ## The C ABI
 

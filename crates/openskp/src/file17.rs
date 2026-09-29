@@ -1801,7 +1801,7 @@ mod tests {
         let flat = || {
             Blob(crate::xml26::flat_png(128, 128, [0xF0, 0xF0, 0xF0]))
         };
-        let mut save = |name: &str, f: &File17| {
+        let save = |name: &str, f: &File17| {
             let bytes = f.write().unwrap();
             assert!(File17::read(&bytes).unwrap().write().unwrap() == bytes, "{name}");
             let m = crate::Model::parse(&bytes).unwrap();

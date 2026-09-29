@@ -476,13 +476,10 @@ model.write_2017("out.skp")?;                        // the same, in one call
 ```
 
 The CLI has `openskp convert <in> [<out>]` (a file of either container
-written in the other, or in the one `--to` names),
-`openskp write <in> <out>` (any input, 2026 output — which
-is also the 2017→2026 conversion), `openskp write <in> <out> --2017`
-(any input, 2017 output — the 2026→2017 conversion), `openskp copy <in>
-<out>` (the lossless 2026 round trip, re-encoding every entry) and
-`openskp verify <file> [--records]` (the 2017 grammar, and the file's
-records as text). The C ABI has `openskp_write(model, path)` and
+written in the other, or in the one `--to` names), `openskp copy <in>
+<out>` (the lossless 2026 round trip, re-encoding every entry under
+`--repack`) and `openskp verify <file>` (the 2017 grammar, and with
+`--records` the file's records as text). The C ABI has `openskp_write(model, path)` and
 `openskp_write_2017(model, path)`.
 
 A model built by another program starts from `Model::default()`; ids
@@ -530,7 +527,7 @@ for SketchUp's own conversion.
 2. **Lossless `Document`** — tree, entries, `open`/`write`/`model`, the
    round-trip tests, `openskp copy`. Done.
 3. **Authoring** — `Document::from_model`, XML and PNG writers, the
-   `Model` additions, `openskp write`, the equivalence tests over the
+   `Model` additions, `openskp convert`, the equivalence tests over the
    whole corpus, SketchUp acceptance of a set of written files. Done.
 4. **Surgical edits** — typed setters over the tree with the
    one-field-changes-one-record tests. Done.

@@ -2106,24 +2106,27 @@ mod tests {
         assert_eq!((last.v0.max(last.v1), last.v0.min(last.v1)), (7, 0));
     }
 
-    /// Two half circles, the second stored against the arc.
+    /// Three quarters of a circle in two members, both stored against
+    /// the arc and listed last first: the member of half a turn, whose
+    /// ends say the same either way round, comes first.
     #[test]
     fn a_member_of_half_a_turn_sorts_by_its_ends() {
-        let (vertices, mut curve) = circle(2);
+        let (_, mut curve) = circle(2);
         curve.members = 2;
+        if let Some(arc) = curve.arc.as_mut() {
+            arc.end_rad = 1.5 * std::f64::consts::PI;
+        }
         let run = GeometryRun {
             mesh: Mesh {
-                vertices,
+                vertices: vec![[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],
                 vertex_pids: vec![],
                 faces: vec![],
-                edges: vec![edge(0, 1, Some(0)), edge(0, 1, Some(0))],
+                edges: vec![edge(2, 1, Some(0)), edge(1, 0, Some(0))],
             },
             curves: vec![curve],
             ..Default::default()
         };
-        // Both members have their middle a quarter turn from an end; the
-        // order is the model's and the sort does not fail on the tie.
-        assert_eq!(arc_order(&run).len(), 2);
+        assert_eq!(arc_order(&run), [1, 0]);
     }
 
     /// A face that is flat only nearly: the plane lies midway between its

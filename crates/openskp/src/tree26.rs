@@ -114,6 +114,38 @@ impl Record {
         }
     }
 
+    /// This record and those under it as text, one a line, indented by
+    /// depth: the tag, then the children's count or the value. A value
+    /// of at most 32 bytes is shown in hexadecimal, a longer one by its
+    /// length.
+    pub(crate) fn describe_into(&self, out: &mut String, depth: usize) {
+        use std::fmt::Write;
+        // Iterative, so that the depth of a tree costs no stack.
+        let mut pending: Vec<(&Record, usize)> = vec![(self, depth)];
+        while let Some((rec, depth)) = pending.pop() {
+            let _ = write!(out, "{:width$}{:#06x}", "", rec.tag, width = depth * 2);
+            match &rec.body {
+                Body::Kids(kids) => {
+                    let _ = writeln!(out, " {{{} records}}", kids.len());
+                    pending.extend(kids.iter().rev().map(|k| (k, depth + 1)));
+                }
+                Body::Leaf(bytes) if bytes.is_empty() => {
+                    let _ = writeln!(out, " empty");
+                }
+                Body::Leaf(bytes) if bytes.len() <= 32 => {
+                    out.push(' ');
+                    for b in bytes {
+                        let _ = write!(out, "{b:02x}");
+                    }
+                    out.push('\n');
+                }
+                Body::Leaf(bytes) => {
+                    let _ = writeln!(out, " [{} bytes]", bytes.len());
+                }
+            }
+        }
+    }
+
     /// Parse a whole `model.dat`: exactly one top-level record.
     pub fn parse_model_dat(dat: &[u8], notes: &mut Vec<String>) -> Result<Record, Error> {
         let parts = Self::split(dat)

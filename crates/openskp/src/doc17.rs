@@ -30,6 +30,54 @@ enum Site {
     Instance { drawbase: usize, transform: usize },
 }
 
+/// The file written anew from its records, by the whole grammar alone:
+/// the in-place setters' walk of the file has no part in it.
+pub(crate) fn repacked(d: &[u8]) -> Result<Vec<u8>, Error> {
+    grammar(d)?.write()
+}
+
+/// The file by the whole grammar, which is that of release 17: a file
+/// of another release in the same container (2013 to 2016, 2018 to
+/// 2020) has other layouts, and is named as such rather than reported
+/// as damaged.
+fn grammar(d: &[u8]) -> Result<crate::file17::File17, Error> {
+    if let Some((version, _)) = crate::header_info(d) {
+        let release = version
+            .trim_start_matches('{')
+            .split('.')
+            .next()
+            .and_then(|n| n.parse::<u32>().ok());
+        if let Some(n) = release.filter(|n| *n != 17) {
+            return Err(Error(format!(
+                "a file of release {n} ({version}) is read as a model, but its records are \
+                 not: the grammar is that of release 17"
+            )));
+        }
+    }
+    crate::file17::File17::read(d)
+}
+
+/// [`Document17::verify`] of a file's bytes.
+pub(crate) fn verify(d: &[u8]) -> Result<(), Error> {
+    let written = repacked(d)?;
+    if written == d {
+        return Ok(());
+    }
+    let at = written
+        .iter()
+        .zip(d)
+        .position(|(a, b)| a != b)
+        .unwrap_or(written.len().min(d.len()));
+    Err(Error(format!(
+        "the file does not reproduce from its records: first difference at {at:#x}"
+    )))
+}
+
+/// [`Document17::records`] of a file's bytes.
+pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
+    grammar(d).map(|f| crate::file17::describe(&f))
+}
+
 /// A SketchUp 2017 file, byte for byte, with in-place setters.
 #[derive(Debug, Clone)]
 pub struct Document17 {
@@ -125,18 +173,23 @@ impl Document17 {
     /// first structure that does not fit, or an undecoded one
     /// (`SKP_FORMAT.md` §15).
     pub fn verify(&self) -> Result<(), Error> {
-        let written = crate::file17::File17::read(&self.bytes)?.write()?;
-        if written == self.bytes {
-            return Ok(());
+        verify(&self.bytes)
+    }
+
+    /// Write the file anew from its records: what [`verify`](Self::verify)
+    /// compares with the file becomes the document. Refused for a file
+    /// that holds an undecoded structure (`SKP_FORMAT.md` §15), which is
+    /// named.
+    pub fn repack(&mut self) -> Result<(), Error> {
+        let written = repacked(&self.bytes)?;
+        if written != self.bytes {
+            // The document changes only once the new one stands.
+            let mut doc = Document17::open(&written)
+                .map_err(|e| Error(format!("the written file does not read back: {e}")))?;
+            doc.notes = std::mem::take(&mut self.notes);
+            *self = doc;
         }
-        let at = written
-            .iter()
-            .zip(&self.bytes)
-            .position(|(a, b)| a != b)
-            .unwrap_or(written.len().min(self.bytes.len()));
-        Err(Error(format!(
-            "the file does not reproduce from its records: first difference at {at:#x}"
-        )))
+        Ok(())
     }
 
     /// The file's records as text, one structure after another in stream
@@ -144,7 +197,7 @@ impl Document17 {
     /// SketchUp wrote next to one written here. Image and schema payloads
     /// are shown by length.
     pub fn records(&self) -> Result<String, Error> {
-        crate::file17::File17::read(&self.bytes).map(|f| crate::file17::describe(&f))
+        records(&self.bytes)
     }
 
     /// What the model held that the written file does not: entities left

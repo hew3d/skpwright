@@ -1353,8 +1353,30 @@ fn written_units(model: &Model) -> crate::settings::Units {
 /// every definition index a definition. A `Model` the readers produce
 /// passes; one assembled by another program is checked here rather than
 /// written with dangling references or indexed out of bounds.
+///
+/// A model of a 2017 file read by the run-based path
+/// (`Diagnostic::ContinuousFallback`) is refused: there that path is
+/// the fallback, which finds geometry and leaves out what it cannot
+/// place, and what it reads of the document's settings is not the
+/// file's, so a file written from it would not be the model. A file of
+/// 2013 to 2016 has no other reader and is written as read.
 pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     let bad = |msg: String| Err(Error(format!("model cannot be written: {msg}")));
+    let release: u32 = model
+        .version
+        .trim_start_matches('{')
+        .split('.')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    for d in model.diagnostics.iter().filter(|_| release >= 17) {
+        if let crate::Diagnostic::ContinuousFallback { stage, at, .. } = d {
+            return bad(format!(
+                "the file it was read from was read in part only (the walk of the whole \
+                 file stopped in {stage} at {at:#x})"
+            ));
+        }
+    }
     for (ri, r) in model.geometry.iter().enumerate() {
         let m = &r.mesh;
         let nv = m.vertices.len();

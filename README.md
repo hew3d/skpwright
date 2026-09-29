@@ -17,8 +17,9 @@ one model:
   materials, UVs, hierarchy, layers, scenes, attributes, and the
   document's settings (camera, rendering options, shadows, units,
   styles, watermarks, and text/dimension annotations).
-- **A CLI and a C ABI** — `openskp id|model|json|mesh`, and `libopenskp`
-  with a plain-C header for every other language.
+- **A CLI and a C ABI** — `openskp`, which converts a file between the
+  two formats, summarises it and prints it as JSON (`openskp --help`),
+  and `libopenskp` with a plain-C header for every other language.
 - **An evidence corpus** — [`corpus/`](corpus/), the authored minimal
   pairs and ground-truth exports behind every format claim, doubling as
   the test suite's oracle.

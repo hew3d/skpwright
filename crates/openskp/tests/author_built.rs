@@ -287,3 +287,26 @@ fn a_tinted_texture_keeps_its_tint() {
         false
     );
 }
+
+/// A model the run-based path read is a part of its file: it is not
+/// written as if it were the whole.
+#[test]
+fn a_model_read_in_part_is_not_written() {
+    let mut m = Model::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/box.skp"),
+    )
+    .unwrap();
+    assert!(Document17::from_model(&m).is_ok());
+    m.diagnostics.push(openskp::Diagnostic::ContinuousFallback {
+        stage: "definitions".into(),
+        at: 0x9c84,
+        detail: "CComponentDefinition".into(),
+    });
+    for e in [
+        Document17::from_model(&m).err().map(|e| e.to_string()),
+        Document::from_model(&m).err().map(|e| e.to_string()),
+    ] {
+        let e = e.expect("refused");
+        assert!(e.contains("read in part only") && e.contains("0x9c84"), "{e}");
+    }
+}

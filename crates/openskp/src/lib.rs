@@ -51,6 +51,44 @@ pub use settings::{
 /// tooling can always say WHAT a file is before refusing it. The model GUID
 /// is a per-model identifier the 2013–2017 header carries (SKP_FORMAT §3);
 /// it is `None` for any other container, whose header has no such field.
+/// Check a file of either container against everything known of its
+/// format: [`Document::verify`] for a 2026 file, [`Document17::verify`]
+/// for a 2017 one. A file that passes is understood completely. A 2017
+/// file is held to the grammar alone, so one that [`Document17::open`]
+/// refuses for its in-place setters can still pass.
+pub fn verify(d: &[u8]) -> Result<(), Error> {
+    match detect_container(d) {
+        Container::Zip => Document::open(d)?.verify(d),
+        Container::Carchive2017 => doc17::verify(d),
+        Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
+    }
+}
+
+/// The records of a file of either container as text:
+/// [`Document::records`] or [`Document17::records`].
+pub fn records(d: &[u8]) -> Result<String, Error> {
+    match detect_container(d) {
+        Container::Zip => Document::open(d)?.records(),
+        Container::Carchive2017 => doc17::records(d),
+        Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
+    }
+}
+
+/// A file of either container written anew from its content: every
+/// archive entry of a 2026 file encoded again, a 2017 file written from
+/// its records. The bytes are the file's own for a file SketchUp saved.
+pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
+    match detect_container(d) {
+        Container::Zip => {
+            let mut doc = Document::open(d)?;
+            doc.repack();
+            doc.write()
+        }
+        Container::Carchive2017 => doc17::repacked(d),
+        Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
+    }
+}
+
 pub fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
     let h = header::parse_header(d)?;
     let guid = (detect_container(d) == Container::Carchive2017).then_some(h.model_guid);
