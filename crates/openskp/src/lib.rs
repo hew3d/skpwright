@@ -21,6 +21,7 @@ mod header;
 mod matwalk;
 mod mesh;
 mod model;
+mod read17;
 mod read26;
 mod resolve;
 mod settings;
@@ -471,6 +472,17 @@ pub enum Diagnostic {
     /// fallback is the previously validated behavior, but it is positional,
     /// not structural.
     HeuristicLinkage { definitions: usize },
+    /// The file was read whole by its grammar (SKP_FORMAT §2–§10): every
+    /// record from the header to the last byte, each in the place the
+    /// format gives it. Nothing of the model was searched for.
+    /// Informational — the path marker of the release 17 reader; a
+    /// `ContinuousWalk` with the count of the slots before the model
+    /// comes with it.
+    WholeFile,
+    /// The grammar did not read this release 17 file, for the reason
+    /// given — a structure that is not decoded (§15) among them — and
+    /// the walk served it. Informational.
+    WholeFileRefused { detail: String },
     /// The CONTINUOUS single-archive walk (SKP_FORMAT §4s) parsed this file:
     /// `base` pre-model slots were calibrated, and the model section walked
     /// with zero desyncs (a continuous attempt either completes exactly or
@@ -529,6 +541,8 @@ impl Diagnostic {
                 | Diagnostic::HeuristicFraming { .. }
                 | Diagnostic::HeuristicLinkage { .. }
                 | Diagnostic::HeuristicAnchor { .. }
+                | Diagnostic::WholeFile
+                | Diagnostic::WholeFileRefused { .. }
                 | Diagnostic::ContinuousWalk { .. }
                 | Diagnostic::ContinuousFallback { .. }
                 | Diagnostic::PadSlotBound { .. }

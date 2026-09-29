@@ -56,6 +56,12 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
     // Which walk served the file (SKP_FORMAT §4s) — never silent.
     for d in &m.diagnostics {
         match d {
+            openskp::Diagnostic::WholeFile => {
+                outln!(out, "read: whole file, record by record");
+            }
+            openskp::Diagnostic::WholeFileRefused { detail } => {
+                outln!(out, "read: not by the grammar ({detail})");
+            }
             openskp::Diagnostic::ContinuousWalk { base } => {
                 outln!(out, "walk: continuous single-archive (base {base} pre-model slots)");
             }

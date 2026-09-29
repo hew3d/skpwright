@@ -40,6 +40,9 @@ pub struct DefSpan {
     pub slot: usize,
     pub start: usize,
     pub end: usize,
+    /// The slot ranges of the definition's own objects, when the reader
+    /// knows them; empty for the range up to the next definition.
+    pub members: Vec<(usize, usize)>,
 }
 
 /// A completed continuous walk: the ONE global store map plus the section
@@ -65,6 +68,9 @@ pub struct Continuous {
     /// root list's ACTIVE section plane (§4l), `None` when the pointer is
     /// null or an inline object.
     pub root_active_slot: Option<usize>,
+    /// The slot ranges of the root list's objects, when the reader knows
+    /// them; empty for the range from `root_slot_floor` to the end.
+    pub root_members: Vec<(usize, usize)>,
     /// Context-directed pad-slot bindings taken (slot, class) — §4s
     /// calibration evidence, surfaced as diagnostics.
     pub bound: Vec<(usize, String)>,
@@ -214,6 +220,7 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
                     slot: i,
                     start,
                     end: ar.pos,
+                    members: Vec::new(),
                 });
             }
             Ok(_) => {} // purged slot (null tag / stray back-ref)
@@ -243,6 +250,7 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
                     slot: i,
                     start,
                     end: ar.pos,
+                    members: Vec::new(),
                 });
             }
             Ok(_) => {
@@ -301,6 +309,7 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
         root_slot_floor,
         end: ar.pos,
         root_active_slot,
+        root_members: Vec::new(),
         bound,
     })
 }

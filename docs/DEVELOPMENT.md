@@ -59,8 +59,13 @@ continue-past-unknown parsing has to be architected, not patched in.
   - `read26.rs`, `settings26.rs`, `zip.rs` — the 2026 container: the ZIP
     reader and the tagged record tree; the path every current SketchUp
     file takes.
+  - `ar17.rs`, `file17.rs`, `read17.rs` — the 2017 container: the
+    symmetric codec, the grammar of the whole file, and the reader that
+    builds the model from it; the path for every release 17 file, and
+    the one the 2017 writer writes by.
   - `walk2.rs` — the continuous single-archive walk with deterministic
-    slot-base calibration; the path for every 2017 file.
+    slot-base calibration; serves a release 17 file the grammar
+    refuses (one holding a structure that is not decoded).
   - `walk.rs` / `resolve.rs` — the legacy run-based walk and modal-base
     back-reference voting; frozen, serves 2013–2016 degraded reads.
   - `entity.rs` — per-class body readers in a `(class, schema range)`
@@ -109,8 +114,9 @@ continue-past-unknown parsing has to be architected, not patched in.
 The current test suite is the acceptance record
 (`cargo test --workspace --release` + `scripts/verify.sh`):
 
-- Every 2017-era corpus file parses on the continuous path with zero
-  desync diagnostics; the legacy fallback serves 2013–2016 only.
+- Every 2017-era corpus file reads whole by the grammar, and reads the
+  same by the continuous walk with zero desync diagnostics; the legacy
+  fallback serves 2013–2016 only.
 - `house.skp` ≡ `house.dae` in world space (vertices, face rings,
   materials, UVs, node tree); `house-plus.skp` ≡ `house.skp` with its
   annotations surfacing as data only.
@@ -134,8 +140,7 @@ corpus. Point `OPENSKP_EXTERNAL_MODELS` at a local directory of them —
 OPENSKP_EXTERNAL_MODELS=/path/to/models cargo test --workspace --release
 ```
 
-— and every 2017 file there must read on the continuous walk with no
-desync, and every `<name> (2026).skp` next to a `<name>.skp` must read
+— and every 2017 file there must read exactly, with no desync, and every `<name> (2026).skp` next to a `<name>.skp` must read
 equivalent to it. Unset (the default), the test passes vacuously.
 
 The writer has the same kind of check on `OPENSKP_WRITE_MODELS`, a
@@ -153,15 +158,11 @@ the files they were saved from.
 
 Roughly in order of likely value:
 
-- **The 2017 reader on the whole-file grammar.** `file17.rs` reads every
-  byte of a 2017 file; the model reader still reaches the model section
-  by calibration and the settings by signature. Building the `Model`
-  from the grammar would retire both, and with them the attribute
-  dictionaries, edge materials and relationships a `Model` does not
-  carry today.
-- **The undecoded structures.** Style item 1013 and `CBackgroundImage`
-  (`SKP_FORMAT.md` §15): each needs a handful of authored files that
-  vary one setting.
+- **Corpus files for what only local models hold.** The strokes of a
+  sketchy-edge style, a scene's matched photo and the image formats
+  other than JPEG and PNG have layouts read from production models
+  that cannot be redistributed (`SKP_FORMAT.md` §8.2, §10.8, §10.10):
+  each needs an authored file that varies one setting.
 - **Releases 2018–2025.** Unobserved. `detect_container` reads any file
   whose header strings are followed by a ZIP archive as a 2026 file, and
   the 2026 reader reports record tags it does not know at the top level

@@ -595,10 +595,30 @@ pub(crate) enum StyleVal {
 pub(crate) struct StyleItem {
     pub id: u32,
     pub values: Vec<StyleVal>,
+    /// Item 1013 holds this in place of values.
+    pub strokes: Option<Box<Strokes17>>,
 }
 
-/// The style item of a sketchy-edge style's strokes: images and tables
-/// in a layout of its own, not decoded (SKP_FORMAT §15).
+/// The strokes of a sketchy-edge style (§10.8): the images edges are
+/// drawn with, one for each stroke length and variant.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Strokes17 {
+    /// Two numbers, 0.0–0.02 and 1.0–2.1 observed.
+    pub numbers: [f64; 2],
+    /// 8, 12, 16 and 24 observed; the height of the images in most
+    /// styles.
+    pub a: u32,
+    pub b: u8,
+    pub c: u32,
+    /// The images stored for each length.
+    pub variants: u32,
+    /// The stroke lengths, in pixels: the widths of the images.
+    pub lengths: Vec<u32>,
+    /// `CDib` objects, the variants of the first length first.
+    pub images: Vec<Ptr>,
+}
+
+/// The style item of a sketchy-edge style's strokes.
 pub(crate) const ITEM_STROKES: u32 = 1013;
 
 /// How the message of an error starts when a file holds a structure that
@@ -651,6 +671,47 @@ pub(crate) struct Watermark17 {
     pub image: Ptr,
 }
 
+/// A scene's matched photo (§10.10): the image Match Photo was set on,
+/// and the points of its perspective bars.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BackgroundImage17 {
+    pub pre: Pre,
+    /// Where the image was loaded from.
+    pub path: S16,
+    pub zero: u32,
+    pub image: Ptr,
+    pub width: u32,
+    pub height: u32,
+    pub zero2: u32,
+    /// UNIX seconds.
+    pub time: u32,
+    pub one: u8,
+    pub scale: f64,
+    /// Points in the image, each x and y in 0..1 from its corner and a
+    /// zero: twelve in the one file observed.
+    pub points: Vec<[f64; 3]>,
+    pub tail: [u8; 36],
+}
+
+impl Default for BackgroundImage17 {
+    fn default() -> Self {
+        BackgroundImage17 {
+            pre: Pre::default(),
+            path: S16::default(),
+            zero: 0,
+            image: Ptr::Null,
+            width: 0,
+            height: 0,
+            zero2: 0,
+            time: 0,
+            one: 1,
+            scale: 1.0,
+            points: Vec::new(),
+            tail: [0; 36],
+        }
+    }
+}
+
 /// A classification schema stored with the model.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct SchemaZip {
@@ -690,6 +751,7 @@ pub(crate) enum Body {
     Scene(Box<Scene17>),
     Style(Box<Style17>),
     Watermark(Box<Watermark17>),
+    BackgroundImage(Box<BackgroundImage17>),
     SchemaZip(SchemaZip),
 }
 
@@ -725,6 +787,7 @@ const CLASSES: &[&str] = &[
     "CViewPage",
     "CSkpStyle",
     "CWatermark",
+    "CBackgroundImage",
     "CSchemaZipFile",
 ];
 
@@ -773,6 +836,7 @@ impl Body {
             "CViewPage" => Body::Scene(Default::default()),
             "CSkpStyle" => Body::Style(Default::default()),
             "CWatermark" => Body::Watermark(Default::default()),
+            "CBackgroundImage" => Body::BackgroundImage(Default::default()),
             "CSchemaZipFile" => Body::SchemaZip(Default::default()),
             _ => return None,
         })
@@ -812,6 +876,7 @@ impl Body {
             Body::Scene(_) => "CViewPage",
             Body::Style(_) => "CSkpStyle",
             Body::Watermark(_) => "CWatermark",
+            Body::BackgroundImage(_) => "CBackgroundImage",
             Body::SchemaZip(_) => "CSchemaZipFile",
         }
     }
@@ -834,6 +899,7 @@ fn pre(ar: &mut Ar, v: &mut Pre) -> R {
 }
 
 fn drawbase(ar: &mut Ar, v: &mut Drawbase) -> R {
+    ar.mark(0);
     ar.ptr_to(&mut v.material, MATERIAL)?;
     ar.u8(&mut v.hidden)?;
     ar.bytes(&mut v.c)?;
@@ -927,6 +993,7 @@ fn entries(ar: &mut Ar, v: &mut Vec<Entry>) -> R {
 
 fn dib(ar: &mut Ar, v: &mut Dib) -> R {
     ar.u32(&mut v.subtype)?;
+    ar.mark(0);
     ar.blob(&mut v.data.0)?;
     if v.subtype == 1 {
         ar.u32(&mut v.quality)?;
@@ -1001,7 +1068,10 @@ fn space(ar: &mut Ar, v: &mut Space) -> R {
     ar.ptrs(&mut v.layers)?;
     ar.ptr_to(&mut v.active_layer, LAYER)?;
     ar.ptrs(&mut v.definitions)?;
+    ar.mark(1);
+    ar.mark_entities(true);
     ar.ptrs(&mut v.entities)?;
+    ar.mark_entities(false);
     ar.ptrs(&mut v.relationships)?;
     ar.ptr_to(&mut v.active_section, &["CSectionPlane"])
 }
@@ -1100,7 +1170,7 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
     }
     ar.u8(&mut v.in_animation)?;
     ar.f64s(&mut v.f)?;
-    ar.ptr(&mut v.photo)?;
+    ar.ptr_to(&mut v.photo, &["CBackgroundImage"])?;
     ar.bytes(&mut v.thumb_flags)?;
     if v.thumb_flags == [1, 1] {
         ar.u8(&mut v.thumb_kind)?;
@@ -1129,9 +1199,8 @@ fn style(ar: &mut Ar, v: &mut Style17) -> R {
         let item = &mut v.items[i];
         ar.u32(&mut item.id)?;
         if item.id == ITEM_STROKES {
-            return Err(Error(format!(
-                "{UNSUPPORTED}: sketchy-edge stroke data (style item {ITEM_STROKES})"
-            )));
+            strokes(ar, item)?;
+            continue;
         }
         let n = ar.count(item.values.len())?;
         if ar.reading() {
@@ -1181,6 +1250,51 @@ fn style(ar: &mut Ar, v: &mut Style17) -> R {
                 style_value(ar, value)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Item 1013: the count of its two numbers, the numbers without a type,
+/// then the stroke settings, the lengths and the images.
+fn strokes(ar: &mut Ar, item: &mut StyleItem) -> R {
+    let at = ar.pos();
+    if ar.reading() {
+        item.strokes = Some(Default::default());
+    }
+    let Some(v) = item.strokes.as_deref_mut() else {
+        return Err(Error(format!("style item {ITEM_STROKES} holds no strokes")));
+    };
+    let mut two = 2u32;
+    ar.u32(&mut two)?;
+    if two != 2 {
+        return Err(Error(format!("{two} numbers in the strokes at {at:#x}")));
+    }
+    ar.f64s(&mut v.numbers)?;
+    ar.u32(&mut v.a)?;
+    ar.u8(&mut v.b)?;
+    ar.u32(&mut v.c)?;
+    ar.u32(&mut v.variants)?;
+    let n = ar.count(v.lengths.len())?;
+    if ar.reading() {
+        if n > 64 {
+            return Err(Error(format!("{n} stroke lengths at {at:#x}")));
+        }
+        v.lengths.clear();
+        v.lengths.resize(n, 0);
+    }
+    for l in v.lengths.iter_mut() {
+        ar.u32(l)?;
+    }
+    let n = ar.count(v.images.len())?;
+    if ar.reading() {
+        if n > 4096 {
+            return Err(Error(format!("{n} stroke images at {at:#x}")));
+        }
+        v.images.clear();
+        v.images.resize(n, Ptr::Null);
+    }
+    for p in v.images.iter_mut() {
+        ar.ptr_to(p, DIB)?;
     }
     Ok(())
 }
@@ -1261,6 +1375,7 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
         Body::Def(v) => definition(ar, v),
         Body::Vertex(v) => {
             pre(ar, &mut v.pre)?;
+            ar.mark(0);
             ar.f64s(&mut v.p)
         }
         Body::Edge(v) => {
@@ -1302,6 +1417,7 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             pre(ar, &mut v.pre)?;
             drawbase(ar, &mut v.drawbase)?;
             ar.ptr_to(&mut v.definition, DEFINITION)?;
+            ar.mark(1);
             ar.f64s(&mut v.transform)?;
             ar.str(&mut v.name)?;
             ar.bytes(&mut v.guid)
@@ -1379,6 +1495,30 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
         Body::Scene(v) => scene(ar, v),
         Body::Style(v) => style(ar, v),
         Body::Watermark(v) => watermark(ar, v),
+        Body::BackgroundImage(v) => {
+            pre(ar, &mut v.pre)?;
+            ar.str(&mut v.path)?;
+            ar.u32(&mut v.zero)?;
+            ar.ptr_to(&mut v.image, DIB)?;
+            ar.u32(&mut v.width)?;
+            ar.u32(&mut v.height)?;
+            ar.u32(&mut v.zero2)?;
+            ar.u32(&mut v.time)?;
+            ar.u8(&mut v.one)?;
+            ar.f64(&mut v.scale)?;
+            let n = ar.count(v.points.len())?;
+            if ar.reading() {
+                if n > 64 {
+                    return Err(Error(format!("{n} points on a matched photo")));
+                }
+                v.points.clear();
+                v.points.resize(n, [0.0; 3]);
+            }
+            for p in v.points.iter_mut() {
+                ar.f64s(p)?;
+            }
+            ar.bytes(&mut v.tail)
+        }
         Body::SchemaZip(v) => {
             ar.str(&mut v.path)?;
             ar.str(&mut v.name)?;
@@ -1557,25 +1697,43 @@ impl File17 {
     /// a reference that names no object, or bytes left after the last
     /// record are errors.
     pub fn read(d: &[u8]) -> R<File17> {
+        Self::read_with(d, Ar::reader(d, 0)).map(|(f, _)| f)
+    }
+
+    /// Read a 2017 file for the model it holds: the fields between the
+    /// objects as a `File17` whose every pointer is a reference, and the
+    /// objects as they were collected.
+    pub fn collect(d: &[u8]) -> R<(File17, crate::ar17::Collected)> {
+        let (f, ar) = Self::read_with(d, Ar::collector(d, 0))?;
+        let collected = ar
+            .into_collected()
+            .ok_or_else(|| Error("the reader collected nothing".into()))?;
+        Ok((f, collected))
+    }
+
+    fn read_with<'a>(d: &'a [u8], mut ar: Ar<'a>) -> R<(File17, Ar<'a>)> {
         if crate::detect_container(d) != crate::Container::Carchive2017 {
             return Err(Error("not a 2017 .skp container".into()));
         }
         let mut f = File17::default();
-        let mut ar = Ar::reader(d, 0);
         ar.str(&mut f.doc_type)?;
         ar.str(&mut f.version)?;
         ar.bytes(&mut f.guid)?;
         ar.str(&mut f.doc_name)?;
         ar.u32(&mut f.seed)?;
         archive(&mut ar, &mut f)?;
-        let map = f.schemas()?;
-        f.declared = ar
-            .declared()
-            .into_iter()
-            .filter(|(class, schema)| {
-                class != "CVersionMap" && !map.iter().any(|(c, s)| c == class && s == schema)
-            })
-            .collect();
+        // A collector holds the version map apart, and writes nothing;
+        // any other reader has it here, or the file has none.
+        if !ar.collecting() {
+            let map = f.schemas()?;
+            f.declared = ar
+                .declared()
+                .into_iter()
+                .filter(|(class, schema)| {
+                    class != "CVersionMap" && !map.iter().any(|(c, s)| c == class && s == schema)
+                })
+                .collect();
+        }
         if ar.remaining() != 0 {
             return Err(Error(format!(
                 "{} bytes follow the last record, at {:#x}",
@@ -1583,7 +1741,7 @@ impl File17 {
                 ar.pos()
             )));
         }
-        Ok(f)
+        Ok((f, ar))
     }
 
     /// The class schemas of the version map.

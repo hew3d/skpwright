@@ -70,8 +70,11 @@ scripts/verify.sh    Kaitai + reference-parser verification
 - Diff minimal pairs, but byte-diffs only align for same-length in-place
   edits; structural changes shift all later offsets — anchor on typed
   exact coordinates searched as f64 inches instead.
-- Decode new structures in `tools/contwalk.py` first (hexdumps on
-  stall), then port to `crates/openskp` (`walk2.rs` + `entity.rs`). For
+- A 2017 structure is a layout in `crates/openskp/src/file17.rs`: the
+  grammar reads the whole file and writes it back, so a layout is right
+  when every file that holds the structure reproduces byte for byte.
+  The model is built from the grammar (`read17.rs`); `walk2.rs` +
+  `entity.rs` serve only files the grammar refuses. For
   the 2026 container: `tools/skp26.py` (+ `skp26_check.py` against the
   2017 decode), ported in `read26.rs`.
 - `tools/carchive.py` / `skpwalk.py` / `skpparse.py` are FROZEN — they
@@ -90,7 +93,8 @@ file names stable; document each file's purpose in `corpus/2017/README.md`.
 
 ## Acceptance state
 
-Every 2017-era corpus file parses zero-desync on the continuous path;
+Every 2017-era corpus file reads whole by the grammar and reproduces
+byte for byte from it, and parses zero-desync on the continuous path;
 `house.skp` ≡ `house.dae` and `house-plus.skp` ≡ `house.skp` in world
 space; the third-party benchmark matches its export exactly (vertices,
 face rings, materials, all textured faces' UVs); the spec's class
@@ -100,7 +104,7 @@ twin (and theater-2026) reads equivalent to its 2017 original (geometry, scene, 
 UVs, scenes, guides, document settings; `images`/`attributes` differ by
 design), and
 theater-2026 meets the theater
-COLLADA oracle. The continuous walk also reads production-scale 2017
+COLLADA oracle. The 2017 reader also reads production-scale
 models beyond the corpus, checked by the opt-in
 `crates/openskp/tests/external_models.rs` against local third-party
 files. Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.9.

@@ -30,7 +30,7 @@ pub(crate) struct Settings17 {
     pub dimension_defaults: Option<DimensionDefaults>,
     pub anti_aliased_textures: Option<bool>,
     /// Map slot → index into `fonts`, for resolving font references.
-    font_index: std::collections::HashMap<usize, usize>,
+    pub(crate) font_index: std::collections::HashMap<usize, usize>,
 }
 
 pub(crate) fn read(d: &[u8], map: Option<&[Slot]>, layer_slots: &[usize]) -> Settings17 {
@@ -738,7 +738,7 @@ fn m3(v: [f64; 3]) -> [f64; 3] {
 }
 
 /// Fonts, texts and dimensions from the continuous walk's map.
-fn annotations(map: &[Slot], s: &mut Settings17) {
+pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
     let mut font_index = std::collections::HashMap::new();
     for (slot, e) in map.iter().enumerate() {
         if let Slot::Object(Entity::Font {

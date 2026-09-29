@@ -970,7 +970,12 @@ impl<'m> Builder<'m> {
     /// names an entity the file does not hold.
     fn anchor(&mut self, a: &crate::Anchor, owner: Option<usize>) -> Option<Anchor17> {
         let located = a.entity.and_then(|p| self.locate(owner, p, a.kind == 2));
-        if a.kind != 0 && located.is_none() {
+        // An anchor may name no entity and hold a point alone (a
+        // dimension whose ends are free), and an anchor of kind 0 is a
+        // point whatever it names. Any other needs the entity it names,
+        // and a vertex anchor, which stores no point, its vertex.
+        let needs_entity = a.kind == 2 || (a.kind != 0 && a.entity.is_some());
+        if located.is_none() && needs_entity {
             return None;
         }
         let (resolved, path) = match located {
@@ -1483,7 +1488,7 @@ impl<'m> Builder<'m> {
                 (StyleDefault::U32(x), None) => vec![StyleVal::U32(x)],
                 (StyleDefault::F64(x), _) => vec![StyleVal::F64(x)],
             };
-            items.push(StyleItem { id: *id, values });
+            items.push(StyleItem { id: *id, values, strokes: None });
         }
         let body = Style17 {
             guid: self.guid(&s.guid),

@@ -521,7 +521,8 @@ the slots the material list consumes count back from there.
 ### 8.2 CDib (schema 3)
 
 ```
-u32  subtype    1 = JPEG, 4 = PNG (no others observed)
+u32  subtype    the image format: 1 = JPEG, 2 = BMP, 3 = TIFF,
+                4 = PNG, 7 = TGA
 u32  length
 <length bytes>  raw image data
 u32             (JPEG only) the quality setting, 70 or 99 observed
@@ -534,6 +535,12 @@ refers back to another's image has none of its own.
 
 Used for material textures, preview thumbnails, and definition
 thumbnails.
+
+The payload is the image file as it was imported. Subtypes 1 and 4 are
+the corpus's; 2, 3 and 7 are observed on material textures of local
+third-party and production models only (the payloads open with `BM`,
+with `II*\0`, and with a TGA header of no identifier, no colour map
+and true colour), and no corpus file holds one.
 
 ### 8.3 CLayer (schema 2) [§4s]
 
@@ -878,8 +885,27 @@ value            u32 type | payload: 1 → u8, 4 → u32, 5 → RGBA, 7 → f64
 Item ids and value types are the 2026 `<sty:item id>` and
 `<t:variant type>` of the same setting; a colour is a u32 of its RGBA
 bytes (type 4) in the corpus and four bytes (type 5) in styles of older
-origin. Item 1013 holds the strokes of a sketchy-edge style — tables and
-images in a layout of its own, not decoded (§15). The
+origin. Item 1013 holds the strokes of a sketchy-edge style in a
+layout of its own:
+
+```
+u32  1013
+u32  2            the count of the two numbers
+f64, f64          0.0–0.02 and 1.0–2.1 observed; no type before either
+u32               8, 12, 16 or 24; the height of the images in most styles
+u8                0 or 1
+u32               1–10 observed
+u32  variants     the images stored for each length: 1, 2 or 3
+u32  count, count × u32    the stroke lengths in pixels, ascending
+                           (8, 16, 32 … 512)
+u32  count, count × <pointer>   CDib objects (PNG), variants × lengths:
+                           the variants of the first length first, each
+                           as wide as its length
+```
+
+Eleven styles of two local production files hold the item, and no
+corpus file does; what the numbers and the three settings mean is not
+decoded. The
 2026 document adds items 1016, 4007, 7015–7018 and 8100–8107.
 Item 5001 (the watermark list) holds object references instead of typed
 values: each non-null reference is a CWatermark, and a single null
@@ -1008,10 +1034,33 @@ u8               included in animation              [0x7152]
 f64              −1 in every observed file          [0x7154]
 f64              −1 in every observed file          [0x7155]
 <pointer>        the scene's matched photo: null, or a CBackgroundImage
-                 object (Match Photo; undecoded, §15)
+                 object (Match Photo, below)
 u8, u8           has a thumbnail; thumbnail inline  [0x7157]
 if 01 01:  u8 (1) | u32 length | PNG image          [0x7158]
 ```
+
+**CBackgroundImage** (schema 10), the photo of a Match Photo scene:
+
+```
+<preamble>
+<string>         the path the image was loaded from
+u32  0
+<pointer>        CDib: the image
+u32, u32         the image's width and height in pixels
+u32  0
+u32              a time, UNIX seconds
+u8   1
+f64  1.0
+u32  count, count × 3 f64   points in the image: x and y from 0 to 1,
+                 and 0.0; 12 in the file observed (the ends of the
+                 perspective bars and of the horizon among them)
+36 bytes         zero
+```
+
+One local file holds the object and no corpus file does: the layout
+reproduces that file, and its fields are candidates until a second
+one agrees.
+
 
 The flags `01 00` and `00 00` store no image: the five scenes of a
 production model carry `01 00` and nothing after it. (The reference
@@ -1142,16 +1191,14 @@ Every byte of a 2017 file is framed (§4); what follows is framed and
 not understood, or understood and not decoded. None of it blocks reading
 geometry. Anchors refer to the owning section.
 
-Structures that are not decoded. A file that holds one is read by the
-model reader, and refused by the whole-file grammar (`Document17::verify`)
-and so by a lossless rewrite:
+Every structure a file at hand holds has a layout. What is framed and
+not understood inside two of them:
 
-- **Style item 1013**, the strokes of a sketchy-edge style: two f64, a
-  u32, a u8, a table of u32 and a run of images, in two layouts between
-  the two files that hold one (§10.8).
-- **CBackgroundImage** (schema 10), a scene's matched photo: a path, a
-  JPEG, the image size, a time and the vanishing lines of Match Photo
-  (one file; §10.10).
+- **Style item 1013**, the strokes of a sketchy-edge style: the two
+  f64, the u32 and the u8 and u32 after them (§10.8).
+- **CBackgroundImage** (schema 10), a scene's matched photo: which
+  point of the twelve is which, and the 36 bytes after them, zero in
+  the one file that holds the object (§10.10).
 
 Classes the version map lists that no observed file holds as objects:
 CAttribute, CComponent, CComponentBehavior, CConstructionGeometry,
@@ -1187,7 +1234,8 @@ Unknown bytes inside otherwise-exact records:
   candidates marked in §10.1 and §10.2; the anchor's u32 (4); anchor
   kinds other than 0, 2, 5 and 7; what the second entity of an anchor
   is.
-- CDib subtypes other than 1 and 4, if any exist (§8.2).
+- CDib subtypes 0, 5 and 6, if any exist, and the type a 2026 file
+  gives an image that is not a JPEG or a PNG (§8.2, §16.6).
 - CSkpStyle: the empty string and the u32 (3); CWatermark: the u8 (0) —
   constant in every file (§10.8).
 - Rendering options: the undecoded bytes of §10.7's table.
@@ -1827,7 +1875,7 @@ of the stream or of another record; **undecoded** and **unobserved** =
 | CLayerManager | 4 | manager | manager | inline |  |
 | CFontManager | 0 | manager | manager | inline |  |
 | CSkFont | 1 | dimension/text bodies | Full | object | name + fixed tail (§10.1) |
-| CSkpStyle | 1 | scenes, the style list | manager | object | keyed style items; item 1013 undecoded (§10.8) |
+| CSkpStyle | 1 | scenes, the style list | manager | object | keyed style items; item 1013 the strokes (§10.8) |
 | CSkpStyleManager | 2 | manager | manager | inline |  |
 | CTextStyle | 5 | style region | manager | inline |  |
 | CDimensionStyle | 4 | style region | manager | inline |  |
@@ -1837,7 +1885,7 @@ of the stream or of another record; **undecoded** and **unobserved** =
 | CCamera | 5 | views, thumbnails | Full | object | eye/target/up/projection/field of view (§10.6) |
 | CRenderingOptions | 36 | document options | manager | inline |  |
 | CShadowInfo | 7 | document options | manager | inline | the shadow record is §10.9 (**candidate** attribution) |
-| CBackgroundImage | 10 | scenes | manager | undecoded | a scene's matched photo; undecoded (§10.10, §15) |
+| CBackgroundImage | 10 | scenes | manager | object | a scene's matched photo: path, image, size, time, points (§10.10) |
 | CWatermark | 1 | style item 5001 | manager | object | §10.8 |
 | CWatermarkManager | 2 | manager | manager | inline |  |
 | CRelationship | 0 | entity containers | Full | object | preamble + two pointers; listed by count in a container (§7.1) |

@@ -191,16 +191,27 @@ fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     out
 }
 
-/// The curves of the map slots `lo..hi`, serialization order, each arc's
+/// The slots of `ranges`, in order, each range clipped to the map.
+fn slots_of<'a>(
+    map: &'a [crate::carchive::Slot],
+    ranges: &'a [(usize, usize)],
+) -> impl Iterator<Item = (usize, &'a crate::carchive::Slot)> + 'a {
+    ranges.iter().flat_map(move |&(lo, hi)| {
+        let hi = hi.min(map.len());
+        (lo.min(hi)..hi).map(move |i| (i, &map[i]))
+    })
+}
+
+/// The curves of the map slots of `ranges`, serialization order, each arc's
 /// 14-f64 body (§6.4: centre, normal, x axis, start, end, y axis) turned
 /// into an [`Arc`]. An arc's member count is the number of edges naming it.
-fn curves_of(map: &[crate::carchive::Slot], lo: usize, hi: usize) -> Vec<crate::Curve> {
+fn curves_of(map: &[crate::carchive::Slot], ranges: &[(usize, usize)]) -> Vec<crate::Curve> {
     use crate::carchive::{Child, Slot};
     use crate::entity::Entity;
-    let (lo, hi) = (lo.min(map.len()), hi.min(map.len()));
+    let slots = || slots_of(map, ranges);
     let mut out = Vec::new();
     let mut index_of_slot: std::collections::HashMap<usize, usize> = Default::default();
-    for (i, s) in map.iter().enumerate().take(hi).skip(lo) {
+    for (i, s) in slots() {
         match s {
             Slot::Object(Entity::Curve { pid, members }) => {
                 index_of_slot.insert(i, out.len());
@@ -231,7 +242,7 @@ fn curves_of(map: &[crate::carchive::Slot], lo: usize, hi: usize) -> Vec<crate::
             _ => {}
         }
     }
-    for s in map.iter().take(hi).skip(lo) {
+    for (_, s) in slots() {
         if let Slot::Object(Entity::Edge {
             curve: Child::Ref(r) | Child::Obj(r),
             ..
@@ -245,6 +256,16 @@ fn curves_of(map: &[crate::carchive::Slot], lo: usize, hi: usize) -> Vec<crate::
         }
     }
     out
+}
+
+/// What the grammar read beside the entities ([`crate::read17`]): with
+/// it, nothing of the model is searched for in the file's bytes.
+pub(crate) struct Typed {
+    pub materials: Vec<Material>,
+    pub material_links: Vec<(u16, usize)>,
+    pub attributes: Vec<Attribute>,
+    pub images: Vec<crate::Image>,
+    pub settings: crate::settings17::Settings17,
 }
 
 /// A read/parse error.
@@ -288,10 +309,48 @@ impl Model {
             }
         }
         let hdr = header::parse_header(d).ok_or_else(|| Error("malformed .skp header".into()))?;
+        if !hdr.version.starts_with("{17.") {
+            // The grammar is that of release 17.
+            return Self::parse_walk(d, hdr);
+        }
+        match Self::parse_grammar(d, &hdr) {
+            Ok(m) => Ok(m),
+            Err(detail) => {
+                // Which reader served the file is never silent.
+                let mut m = Self::parse_walk(d, hdr)?;
+                m.diagnostics
+                    .insert(0, Diagnostic::WholeFileRefused { detail });
+                Ok(m)
+            }
+        }
+    }
+
+    /// The model by the whole-file grammar ([`crate::read17`]): the
+    /// reader of a release 17 file. An error says why the grammar does
+    /// not read the file — it holds a structure that is not decoded, or
+    /// it is damaged — and the walk then serves it.
+    pub(crate) fn parse_grammar(d: &[u8], hdr: &header::Header) -> Result<Model, String> {
+        let r = crate::read17::read(d).map_err(|e| e.0)?;
+        let typed = Typed {
+            materials: r.materials,
+            material_links: r.material_links,
+            attributes: r.attributes,
+            images: r.images,
+            settings: r.settings,
+        };
+        let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed))
+            .ok_or("an instance names a definition the file does not hold")?;
+        m.diagnostics.insert(0, Diagnostic::WholeFile);
+        Ok(m)
+    }
+
+    /// The model by the continuous walk (§4s), and by the run-based path
+    /// when the walk does not complete.
+    pub(crate) fn parse_walk(d: &[u8], hdr: header::Header) -> Result<Model, Error> {
         match crate::walk2::walk(d) {
             Ok(cw) => {
                 let end = cw.end;
-                match Self::from_continuous(d, &hdr, cw) {
+                match Self::from_continuous(d, &hdr, cw, None) {
                     Some(m) => Ok(m),
                     None => {
                         let mut m = Self::parse_legacy(d, hdr)?;
@@ -431,6 +490,7 @@ impl Model {
         d: &[u8],
         hdr: &header::Header,
         mut cw: crate::walk2::Continuous,
+        mut typed: Option<Typed>,
     ) -> Option<Model> {
         use crate::carchive::Slot;
         use crate::entity::Entity;
@@ -520,13 +580,12 @@ impl Model {
                       top_level: usize,
                       frame: Option<usize>,
                       def_index: Option<usize>,
-                      lo: usize,
-                      hi: usize|
+                      ranges: &[(usize, usize)]|
          -> GeometryRun {
+            let slots = || slots_of(map, ranges);
             guides17.borrow_mut().extend(
-                map[lo.min(map.len())..hi.min(map.len())]
-                    .iter()
-                    .filter_map(|s| match s {
+                slots()
+                    .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::ConstructionLine { pid, params }) => Some(Guide {
                             def_index,
                             point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
@@ -538,12 +597,14 @@ impl Model {
                     }),
             );
             let count = |cls: &str| {
-                map[lo.min(map.len())..hi.min(map.len())]
-                    .iter()
-                    .filter(|s| matches!(s, Slot::Object(e) if e.class_name() == cls))
+                slots()
+                    .filter(|(_, s)| matches!(s, Slot::Object(e) if e.class_name() == cls))
                     .count()
             };
-            let resolved = crate::walk2::resolve_range(map, lo, hi);
+            let resolved = ranges.iter().fold((0, 0), |acc, &(lo, hi)| {
+                let (sat, con) = crate::walk2::resolve_range(map, lo, hi);
+                (acc.0 + sat, acc.1 + con)
+            });
             GeometryRun {
                 start,
                 end,
@@ -566,11 +627,9 @@ impl Model {
                 resolved,
                 // Global map ⇒ a back-ref `r` IS `map[r]`: base 1 makes
                 // mesh::build_range's `map[r - base + 1]` the identity.
-                mesh: crate::mesh::build_range(map, Some(1), lo, hi),
-                placed: map[lo.min(map.len())..hi.min(map.len())]
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(k, s)| match s {
+                mesh: crate::mesh::build_ranges(map, Some(1), ranges),
+                placed: slots()
+                    .filter_map(|(slot, s)| match s {
                         Slot::Object(Entity::InstancePlaced {
                             pid,
                             defref,
@@ -582,7 +641,7 @@ impl Model {
                             ..
                         }) => Some(PlacedInstance {
                             pid: *pid,
-                            slot: Some(lo + k),
+                            slot: Some(slot),
                             defref: *defref,
                             transform: **transform,
                             material: *material,
@@ -593,17 +652,15 @@ impl Model {
                         _ => None,
                     })
                     .collect(),
-                curve_members: map[lo.min(map.len())..hi.min(map.len())]
-                    .iter()
-                    .filter_map(|s| match s {
+                curve_members: slots()
+                    .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::Curve { members, .. }) => Some(*members),
                         _ => None,
                     })
                     .collect(),
                 active_section: None, // set below for the root run (§4l); definition tails undecoded
-                sections: map[lo.min(map.len())..hi.min(map.len())]
-                    .iter()
-                    .filter_map(|s| match s {
+                sections: slots()
+                    .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::SectionPlane { pid, plane, hidden }) => {
                             Some(SectionPlane {
                                 pid: *pid,
@@ -616,10 +673,9 @@ impl Model {
                         _ => None,
                     })
                     .collect(),
-                curves: curves_of(map, lo, hi),
-                guide_points: map[lo.min(map.len())..hi.min(map.len())]
-                    .iter()
-                    .filter_map(|s| match s {
+                curves: curves_of(map, ranges),
+                guide_points: slots()
+                    .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::ConstructionPoint {
                             pid,
                             point_in,
@@ -632,9 +688,8 @@ impl Model {
                         _ => None,
                     })
                     .collect(),
-                images: map[lo.min(map.len())..hi.min(map.len())]
-                    .iter()
-                    .filter_map(|s| match s {
+                images: slots()
+                    .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::Image {
                             pid,
                             defref,
@@ -660,13 +715,25 @@ impl Model {
             }
         };
         let mut geometry = Vec::with_capacity(cw.defs.len() + 1);
+        // A definition's own slots: the ranges the reader gives, else
+        // from its slot to the next definition's.
+        let ranges: Vec<Vec<(usize, usize)>> = cw
+            .defs
+            .iter()
+            .enumerate()
+            .map(|(i, ds)| {
+                if !ds.members.is_empty() {
+                    return ds.members.clone();
+                }
+                let hi = cw
+                    .defs
+                    .get(i + 1)
+                    .map(|n| n.slot)
+                    .unwrap_or(cw.root_slot_floor);
+                vec![(ds.slot + 1, hi)]
+            })
+            .collect();
         for (i, ds) in cw.defs.iter().enumerate() {
-            let lo = ds.slot + 1;
-            let hi = cw
-                .defs
-                .get(i + 1)
-                .map(|n| n.slot)
-                .unwrap_or(cw.root_slot_floor);
             let (top_level, frame) = match &map[ds.slot] {
                 Slot::Object(Entity::ComponentDef {
                     entities, count, ..
@@ -679,8 +746,7 @@ impl Model {
                 top_level,
                 frame,
                 Some(ds.slot),
-                lo,
-                hi,
+                &ranges[i],
             ));
         }
         // The root run's FILE span is deliberately empty (start == end at
@@ -693,8 +759,11 @@ impl Model {
             cw.roots.len(),
             Some(cw.roots.len()),
             None,
-            cw.root_slot_floor,
-            map.len(),
+            &if cw.root_members.is_empty() {
+                vec![(cw.root_slot_floor, map.len())]
+            } else {
+                cw.root_members.clone()
+            },
         );
         // §4l: the root tail's first pointer names the root list's active
         // section plane by map slot; a slot that is not one of the root
@@ -771,7 +840,10 @@ impl Model {
             }
         }
 
-        let mut s17 = crate::settings17::read(d, Some(map), &cw.layer_slots);
+        let mut s17 = match typed.as_mut() {
+            Some(t) => std::mem::take(&mut t.settings),
+            None => crate::settings17::read(d, Some(map), &cw.layer_slots),
+        };
         // Texts and dimensions belong to the definition whose slot range
         // holds them (§4s: each definition's subtree is contiguous).
         {
@@ -781,12 +853,19 @@ impl Model {
                     slot_of_pid.entry(*pid).or_insert(slot);
                 }
             }
+            // Every range with the definition it belongs to, by its
+            // first slot: the ranges do not overlap.
+            let mut owned: Vec<(usize, usize, usize)> = ranges
+                .iter()
+                .zip(&cw.defs)
+                .flat_map(|(r, ds)| r.iter().map(move |&(lo, hi)| (lo, hi, ds.slot)))
+                .collect();
+            owned.sort_unstable();
             let owner = |pid: u32| -> Option<usize> {
                 let slot = *slot_of_pid.get(&pid)?;
-                cw.defs.iter().enumerate().find_map(|(i, ds)| {
-                    let hi = cw.defs.get(i + 1).map(|n| n.slot).unwrap_or(cw.root_slot_floor);
-                    (ds.slot < slot && slot < hi).then_some(ds.slot)
-                })
+                let at = owned.partition_point(|&(lo, _, _)| lo <= slot).checked_sub(1)?;
+                let (_, hi, def) = owned[at];
+                (slot < hi).then_some(def)
             };
             for t in &mut s17.texts {
                 t.def_index = owner(t.pid);
@@ -802,9 +881,19 @@ impl Model {
         // observed matrefs (fallback = the documented §4n suffix zip).
         // The same anchor resolves shared-texture back-refs to their
         // owning material's image bytes.
-        let (mut materials, shared_refs) = extract::materials(d);
-        let (material_links, mut diagnostics) =
-            continuous_material_links(d, &mut materials, &shared_refs, cw.base, &geometry);
+        let (materials, material_links, mut diagnostics) = match typed.as_mut() {
+            Some(t) => (
+                std::mem::take(&mut t.materials),
+                std::mem::take(&mut t.material_links),
+                Vec::new(),
+            ),
+            None => {
+                let (mut materials, shared_refs) = extract::materials(d);
+                let (links, diagnostics) =
+                    continuous_material_links(d, &mut materials, &shared_refs, cw.base, &geometry);
+                (materials, links, diagnostics)
+            }
+        };
         diagnostics.insert(0, Diagnostic::ContinuousWalk { base: cw.base });
         diagnostics.extend(
             cw.bound
@@ -815,7 +904,14 @@ impl Model {
                 }),
         );
 
-        let attributes = extract::attributes(d);
+        let attributes = match typed.as_mut() {
+            Some(t) => std::mem::take(&mut t.attributes),
+            None => extract::attributes(d),
+        };
+        let images = match typed.as_mut() {
+            Some(t) => std::mem::take(&mut t.images),
+            None => extract::images(d),
+        };
         let units = Units::from_attributes(&attributes);
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
@@ -831,7 +927,7 @@ impl Model {
             scenes: s17.scenes,
             guides: guides17.into_inner(),
             attributes,
-            images: extract::images(d),
+            images,
             camera: s17.camera,
             rendering: s17.rendering,
             shadows: s17.shadows,
@@ -1352,6 +1448,11 @@ impl Model {
                         // above — serialized here only for match completeness.
                         j.m_str("kind", "heuristic_linkage");
                         j.m_usize("definitions", *definitions);
+                    }
+                    Diagnostic::WholeFile => j.m_str("kind", "whole_file"),
+                    Diagnostic::WholeFileRefused { detail } => {
+                        j.m_str("kind", "whole_file_refused");
+                        j.m_str("detail", detail);
                     }
                     Diagnostic::ContinuousWalk { base } => {
                         // Informational; excluded by the is_desync filter

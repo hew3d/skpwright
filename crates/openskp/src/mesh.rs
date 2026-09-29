@@ -185,16 +185,23 @@ pub struct MeshEdge {
 /// Build the mesh from a run's object pool. `base` is the resolver's voted
 /// back-ref base: a back-ref `r` targets `map[r - base + 1]`.
 pub(crate) fn build(map: &[Slot], base: Option<i64>) -> Mesh {
-    build_range(map, base, 0, map.len())
+    build_ranges(map, base, &[(0, map.len())])
 }
 
-/// [`build`] restricted to the map slots `lo..hi` — the continuous walk's
+/// [`build`] restricted to the map slots of `ranges` — the continuous walk's
 /// per-definition materialization (SKP_FORMAT §4s: ONE global map, each
 /// definition's subtree occupying a contiguous slot range). Back-refs still
 /// dereference against the WHOLE map (with the continuous path's `base = 1`
 /// a back-ref `r` IS `map[r]`), but only in-range vertices/edges/faces
 /// enter the mesh.
-pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize) -> Mesh {
+pub(crate) fn build_ranges(map: &[Slot], base: Option<i64>, ranges: &[(usize, usize)]) -> Mesh {
+    // The slots of the ranges, in order, each clipped to the map.
+    let slots = || {
+        ranges.iter().flat_map(|&(lo, hi)| {
+            let hi = hi.min(map.len());
+            (lo.min(hi)..hi).map(|i| (i, &map[i]))
+        })
+    };
     let deref = |c: &Child| -> Option<usize> {
         match c {
             // Bounds-checked so every `map[deref(..)?]` below is panic-free
@@ -208,13 +215,10 @@ pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize)
             Child::Null => None,
         }
     };
-    let hi = hi.min(map.len());
-    let lo = lo.min(hi);
-
     // Vertices, in pool order.
     let mut mesh = Mesh::default();
     let mut vert_of_slot: std::collections::HashMap<usize, u32> = Default::default();
-    for (i, slot) in map.iter().enumerate().take(hi).skip(lo) {
+    for (i, slot) in slots() {
         if let Slot::Object(Entity::Vertex { pid, x, y, z, .. }) = slot {
             vert_of_slot.insert(i, mesh.vertices.len() as u32);
             mesh.vertex_pids.push(*pid);
@@ -229,7 +233,7 @@ pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize)
 
     // Curves, in pool order: the index each member edge carries.
     let mut curve_of_slot: std::collections::HashMap<usize, u32> = Default::default();
-    for (i, slot) in map.iter().enumerate().take(hi).skip(lo) {
+    for (i, slot) in slots() {
         if matches!(
             slot,
             Slot::Object(Entity::Curve { .. }) | Slot::Object(Entity::ArcCurve { .. })
@@ -239,7 +243,7 @@ pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize)
         }
     }
     // Edges, in pool order.
-    for slot in map.iter().take(hi).skip(lo) {
+    for (_, slot) in slots() {
         if let Slot::Object(Entity::Edge {
             pid,
             soft,
@@ -334,7 +338,7 @@ pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize)
         })
     };
 
-    for slot in map.iter().take(hi).skip(lo) {
+    for (_, slot) in slots() {
         let Slot::Object(Entity::Face {
             pid,
             front_material,

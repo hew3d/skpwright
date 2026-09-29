@@ -72,8 +72,8 @@ for run in &model.geometry {
 ```
 
 Each `Instance`/`PlacedInstance` carries the placing object's persistent
-id (`pid`) — the join key into `Scene::hidden_entities` — and, on the
-2017 continuous walk, its global store-map `slot`; `slot` is `None` on
+id (`pid`) — the join key into `Scene::hidden_entities` — and, on a
+2017 file read exactly, its global store-map `slot`; `slot` is `None` on
 the 2017 byte-scan fallback and on 2026 files, and `pid` is `0` on
 the legacy path. `GeometryRun` also carries `sections: Vec<SectionPlane>`
 — the section planes placed directly in that run, in the run's LOCAL
@@ -169,9 +169,13 @@ entity's persistent id when one is stored — and a `font` index into
 cuts-opening, camera-facing, shadow flags) and `timestamp` (the
 definition's last-edit time, UNIX seconds, 0 when unavailable).
 
-The 2017 **legacy byte-scan path** — used only when the continuous walk
-fails and recorded as a diagnostic when it triggers — cannot resolve
-these as fully as the continuous path: it leaves `texts`, `dimensions`,
+A release 17 file is read whole by its grammar (`Diagnostic::WholeFile`):
+every record in the place the format gives it, nothing searched for. A
+file the grammar refuses — one holding a structure that is not decoded,
+named in `Diagnostic::WholeFileRefused` — is served by the continuous
+walk. The 2017 **legacy byte-scan path** — used only when both fail, and
+for files of 2013 to 2016, and recorded as a diagnostic when it
+triggers — cannot resolve these as fully: it leaves `texts`, `dimensions`,
 and `fonts` empty, and scene entity-id lists (`hidden_entities`,
 `active_section_planes`, `hidden_layers`) empty. Instances and placed
 components on this path carry `pid = 0` and `slot = None`, since it
@@ -415,8 +419,8 @@ world-space assembly in any language.
   re-saves of converted corpus files read equivalent to the written
   files. 2017: every corpus file reproduces byte for byte from its
   records through a store map assigned anew; every corpus model of
-  either container writes as a 2017 file that reads back equivalent
-  on the continuous walk; a file takes same-length in-place edits.
+  either container writes as a 2017 file that reads back equivalent;
+  a file takes same-length in-place edits.
   SketchUp Make 2017 opens the written files, and its saves of them
   read equivalent to what was written (`docs/WRITING.md`).
 - Some record contents remain unknown but are skipped with exact extents

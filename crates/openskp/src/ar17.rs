@@ -56,9 +56,51 @@ impl From<&str> for S16 {
     }
 }
 
+/// Where an object lies in the file it is read from, kept while it is
+/// being read.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Frame {
+    pub id: u32,
+    /// The offset of the object's tag.
+    pub at: usize,
+    /// The offset past its last byte.
+    pub end: usize,
+    /// The last slot assigned while it was read: its own, or that of the
+    /// last object inside it.
+    pub last: u32,
+    /// Offsets the layouts mark ([`Ar::mark`]). The first: the
+    /// coordinates of a vertex, the drawing base of an element, the
+    /// length of an image. The second: the transform of an instance,
+    /// the entity list of a definition.
+    pub marks: [usize; 2],
+    /// The last slot assigned before the entity list of a definition
+    /// (or of the model), and the last one assigned inside the list.
+    pub entities: (u32, u32),
+}
+
+/// What a reader that collects ([`Ar::collector`]) holds when the file
+/// is read: every object as the entity the model is built from, by
+/// slot, and the records of the classes the settings are read from.
+#[derive(Default)]
+pub(crate) struct Collected {
+    /// The store map: slot 0 a sentinel, a class or an object at every
+    /// other.
+    pub map: Vec<crate::carchive::Slot>,
+    /// The definitions, as they ended.
+    pub definitions: Vec<Frame>,
+    /// The marks set outside any object: by the model's own space.
+    pub file: Frame,
+    pub records: HashMap<u32, Body>,
+}
+
 /// The codec. `Ar::reader` reads, `Ar::writer` writes; every field method
 /// takes `&mut` to the value and does the one or the other.
 pub(crate) struct Ar<'a> {
+    /// Reading: the objects are collected, and every pointer read is a
+    /// reference to one.
+    collected: Option<Collected>,
+    /// Reading: the objects being read, outermost first.
+    open: Vec<Frame>,
     rd: Option<&'a [u8]>,
     pos: usize,
     out: Vec<u8>,
@@ -83,8 +125,61 @@ fn err<T>(msg: String) -> R<T> {
 }
 
 impl<'a> Ar<'a> {
+    /// A reader that keeps no tree of objects: each is handed over as
+    /// it is read ([`Collected`]), and the pointer to it reads as a
+    /// reference.
+    pub fn collector(d: &'a [u8], pos: usize) -> Ar<'a> {
+        let mut ar = Ar::reader(d, pos);
+        ar.collected = Some(Collected {
+            map: vec![crate::carchive::Slot::Sentinel],
+            ..Default::default()
+        });
+        ar
+    }
+
+    /// Reading, with the objects collected.
+    pub fn collecting(&self) -> bool {
+        self.collected.is_some()
+    }
+
+    /// What a collector read.
+    pub fn into_collected(self) -> Option<Collected> {
+        self.collected
+    }
+
+    fn frame(&mut self) -> Option<&mut Frame> {
+        let c = self.collected.as_mut()?;
+        Some(match self.open.last_mut() {
+            Some(f) => f,
+            None => &mut c.file,
+        })
+    }
+
+    /// Collecting: note the offset as mark `k` of the object being read
+    /// (of the file, outside any object).
+    pub fn mark(&mut self, k: usize) {
+        let pos = self.pos;
+        if let Some(f) = self.frame() {
+            f.marks[k] = pos;
+        }
+    }
+
+    /// Collecting: an entity list begins (`true`) or has ended.
+    pub fn mark_entities(&mut self, begins: bool) {
+        let slots = self.slots;
+        if let Some(f) = self.frame() {
+            if begins {
+                f.entities = (slots, slots);
+            } else {
+                f.entities.1 = slots;
+            }
+        }
+    }
+
     pub fn reader(d: &'a [u8], pos: usize) -> Ar<'a> {
         Ar {
+            collected: None,
+            open: Vec::new(),
             rd: Some(d),
             pos,
             out: Vec::new(),
@@ -100,6 +195,8 @@ impl<'a> Ar<'a> {
 
     pub fn writer() -> Ar<'static> {
         Ar {
+            collected: None,
+            open: Vec::new(),
             rd: None,
             pos: 0,
             out: Vec::new(),
@@ -405,6 +502,9 @@ impl<'a> Ar<'a> {
                 }
                 self.slots += 1;
                 self.class_at.insert(self.slots, class);
+                if let Some(c) = self.collected.as_mut() {
+                    c.map.push(crate::carchive::Slot::Class(class.to_string()));
+                }
                 class
             }
             W_BIG => {
@@ -423,9 +523,37 @@ impl<'a> Ar<'a> {
         self.object_at.insert(id, class);
         let mut body = Body::new(class)
             .ok_or_else(|| Error(format!("no layout for class {class} at {at:#x}")))?;
-        crate::file17::layout(self, &mut body)
-            .map_err(|e| Error(format!("{class} at {at:#x}: {}", e.0)))?;
-        Ok(Ptr::New(Box::new(Obj { id, body })))
+        if let Some(c) = self.collected.as_mut() {
+            // The slot is taken before the body is read: the objects
+            // inside it take the slots that follow.
+            c.map
+                .try_reserve(1)
+                .map_err(|_| Error(crate::carchive::OUT_OF_MEMORY.into()))?;
+            c.map.push(crate::carchive::Slot::Object(
+                crate::entity::Entity::Other(class.to_string()),
+            ));
+            self.open.push(Frame {
+                id,
+                at,
+                ..Default::default()
+            });
+        }
+        let read = crate::file17::layout(self, &mut body)
+            .map_err(|e| Error(format!("{class} at {at:#x}: {}", e.0)));
+        let frame = self.open.pop();
+        read?;
+        let (Some(c), Some(mut frame)) = (self.collected.as_mut(), frame) else {
+            return Ok(Ptr::New(Box::new(Obj { id, body })));
+        };
+        (frame.end, frame.last) = (self.pos, self.slots);
+        c.map[id as usize] = crate::carchive::Slot::Object(crate::read17::entity(&body, &frame));
+        if matches!(body, Body::Def(_)) {
+            c.definitions.push(frame);
+        }
+        if crate::read17::kept(&body) {
+            c.records.insert(id, body);
+        }
+        Ok(Ptr::Ref(id))
     }
 
     fn class_ref(&self, slot: u32, at: usize) -> R<&'static str> {

@@ -364,21 +364,42 @@ fn adler32(data: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-/// The image type a `0x2329` record carries: 4 for PNG, 1 for JPEG.
-pub(crate) fn image_type(bytes: &[u8]) -> u32 {
+/// The format of an image, as its first bytes tell it: the type a 2017
+/// image object and a `0x2329` record carry (§8.2) and the extension of
+/// a file of the format. The types are 1 JPEG, 2 BMP, 3 TIFF, 4 PNG and
+/// 7 TGA, which has no signature and is known by its header's fields.
+/// An image of no known format is taken for a JPEG, as before.
+pub(crate) fn image_format(bytes: &[u8]) -> (u32, &'static str) {
+    let tga = || {
+        // No identifier, no colour map, true colour (plain or packed),
+        // 24 or 32 bits a pixel.
+        bytes.len() > 18
+            && bytes[0] == 0
+            && bytes[1] == 0
+            && matches!(bytes[2], 2 | 10)
+            && matches!(bytes[16], 24 | 32)
+    };
     if bytes.starts_with(b"\x89PNG") {
-        4
+        (4, "png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        (1, "jpg")
+    } else if bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*") {
+        (3, "tif")
+    } else if bytes.starts_with(b"BM") {
+        (2, "bmp")
+    } else if tga() {
+        (7, "tga")
     } else {
-        1
+        (1, "jpg")
     }
 }
 
+pub(crate) fn image_type(bytes: &[u8]) -> u32 {
+    image_format(bytes).0
+}
+
 pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(b"\x89PNG") {
-        "png"
-    } else {
-        "jpg"
-    }
+    image_format(bytes).1
 }
 
 // ---------------------------------------------------------------- meta.dat

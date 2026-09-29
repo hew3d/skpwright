@@ -95,19 +95,26 @@ pub struct Document17 {
 }
 
 impl Document17 {
-    /// Open a 2017 file. Requires the continuous walk (§4s) to read it
-    /// exactly; a file it cannot walk is refused, since no field offset
-    /// would be trustworthy.
+    /// Open a 2017 file. It must read exactly, by the grammar or by the
+    /// continuous walk (§4s); a file that does not is refused, since no
+    /// field offset would be trustworthy.
     pub fn open(d: &[u8]) -> Result<Document17, Error> {
         if crate::detect_container(d) != crate::Container::Carchive2017 {
             return Err(Error("not a 2017 .skp container".into()));
         }
-        let cw = crate::walk2::walk(d).map_err(|f| {
-            Error(format!(
-                "the continuous walk cannot read this file ({} at {:#x}: {}); in-place edits need it",
-                f.stage, f.at, f.detail
-            ))
-        })?;
+        // The entities and where each lies: by the grammar, which reads
+        // a release 17 file whole, else by the walk.
+        let map = match crate::read17::read(d) {
+            Ok(r) => r.walk.map,
+            Err(refused) => crate::walk2::walk(d)
+                .map_err(|f| {
+                    Error(format!(
+                        "the file cannot be read for editing: {}; the walk stops in {} at {:#x} ({})",
+                        refused.0, f.stage, f.at, f.detail
+                    ))
+                })?
+                .map,
+        };
         let mut sites: HashMap<u32, Site> = HashMap::new();
         let mut ambiguous: HashSet<u32> = HashSet::new();
         let mut note = |pid: u32, site: Site| {
@@ -118,7 +125,7 @@ impl Document17 {
                 ambiguous.insert(pid);
             }
         };
-        for s in &cw.map {
+        for s in &map {
             match s {
                 Slot::Object(Entity::Vertex { pid, at, .. }) => note(*pid, Site::Vertex(*at as usize)),
                 Slot::Object(Entity::Edge { pid, at, .. })
