@@ -1,0 +1,2370 @@
+//! Authoring a 2026 document from a [`Model`] (`docs/WRITING.md`): every
+//! top-level section of SKP_FORMAT §16.3 in the order SketchUp writes it,
+//! decoded fields from the model and every undecoded field at the value
+//! the corpus shows, plus the archive entries the records refer to
+//! (material and style documents, texture and watermark images, the
+//! thumbnails `meta/meta.dat` names).
+//!
+//! Ids: an entity keeps its persistent id when the model has one and it
+//! is unused so far; everything else (materials, layers, fonts, styles,
+//! scenes, vertices, definition containers) is numbered after the
+//! highest persistent id. Scenes refer to entities by those ids, so the
+//! model's `hidden_entities` and `active_section_planes` resolve.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::doc26::Document;
+use crate::model::Error;
+use crate::settings::{Camera, RenderingOptions, RoKind, RoValue, ShadowInfo, Watermark, RO_FIELDS};
+use crate::tree26::Record;
+use crate::xml26;
+use crate::{
+    AttrValue, DefinitionKind, GeometryRun, Material, MeshFace, Model, Scene, SceneProperties,
+    INCH,
+};
+
+const M_PER_INCH: f64 = 0.0254;
+
+/// Shadow flags every observed drawing element carries (casts + receives).
+const SHADOW_FLAGS: u8 = 0x06;
+
+struct Ids {
+    next: u64,
+    used: HashSet<u64>,
+}
+
+impl Ids {
+    fn fresh(&mut self) -> u64 {
+        while self.used.contains(&self.next) {
+            self.next += 1;
+        }
+        let id = self.next;
+        self.used.insert(id);
+        id
+    }
+    /// The model's persistent id when it is nonzero and still free, else
+    /// a fresh one.
+    fn keep(&mut self, pid: u32) -> u64 {
+        let pid = pid as u64;
+        if pid != 0 && self.used.insert(pid) {
+            pid
+        } else {
+            self.fresh()
+        }
+    }
+}
+
+// ---------------------------------------------------------------- records
+
+fn entity(id: u64) -> Record {
+    Record::kids(0x05DC, vec![Record::narrow(0x05DE, id)])
+}
+
+fn entity_with(id: u64, attrs: Option<Record>) -> Record {
+    let mut kids = vec![Record::narrow(0x05DE, id)];
+    if let Some(a) = attrs {
+        kids.push(a);
+    }
+    Record::kids(0x05DC, kids)
+}
+
+/// A drawing-element header (§16.4 `0x07d0`).
+fn drawing(
+    id: u64,
+    material: Option<u64>,
+    layer: Option<u64>,
+    flags: u8,
+    attrs: Option<Record>,
+) -> Record {
+    let mut kids = vec![entity_with(id, attrs)];
+    if let Some(m) = material {
+        kids.push(Record::narrow(0x07D1, m));
+    }
+    if let Some(l) = layer {
+        kids.push(Record::narrow(0x07D2, l));
+    }
+    if flags != 0 {
+        kids.push(Record::u8(0x07D3, flags));
+    }
+    Record::kids(0x07D0, kids)
+}
+
+fn v3_in(m: [f64; 3]) -> Vec<f64> {
+    vec![m[0] / M_PER_INCH, m[1] / M_PER_INCH, m[2] / M_PER_INCH]
+}
+
+fn rgba(tag: u16, c: [u8; 4]) -> Record {
+    Record::leaf(tag, c.to_vec())
+}
+
+/// A typed attribute value (§16.8).
+fn value(v: &AttrValue) -> Record {
+    Record::kids(
+        0x38A4,
+        vec![match v {
+            AttrValue::Int(i) => Record::leaf(0x38A7, i.to_le_bytes().to_vec()),
+            AttrValue::F64(f) => Record::f64(0x38A9, *f),
+            AttrValue::Bool(b) => Record::u8(0x38AA, *b as u8),
+        }],
+    )
+}
+
+fn string_value(s: &str) -> Record {
+    Record::kids(0x38A4, vec![Record::string(0x38AD, s)])
+}
+
+/// An attribute dictionary (`0x36b3`).
+fn dictionary(name: &str, pairs: Vec<(&str, Record)>) -> Record {
+    let mut kv = Vec::with_capacity(pairs.len() * 2);
+    for (k, v) in pairs {
+        kv.push(Record::string(0x36B6, k));
+        kv.push(v);
+    }
+    Record::kids(
+        0x36B3,
+        vec![
+            Record::empty(0x36B0),
+            Record::string(0x36B4, name),
+            Record::kids(0x36B5, kv),
+            Record::u32(0x36B7, 0),
+        ],
+    )
+}
+
+/// An option set (`0x61aa`).
+fn option_set(name: &str, pairs: Vec<(&str, Record)>) -> Record {
+    let mut kv = Vec::with_capacity(pairs.len() * 2);
+    for (k, v) in pairs {
+        kv.push(Record::string(0x61AD, k));
+        kv.push(v);
+    }
+    Record::kids(0x61AA, vec![Record::string(0x61AB, name), Record::kids(0x61AC, kv)])
+}
+
+// ---------------------------------------------------------------- settings
+
+/// A camera record (§16.9).
+fn camera_record(c: &Camera) -> Record {
+    Record::kids(
+        0x34BC,
+        vec![
+            Record::f64s_of(0x34BD, &v3_in(c.eye_m)),
+            Record::f64s_of(0x34BE, &v3_in(c.target_m)),
+            Record::f64s_of(0x34BF, &c.up),
+            Record::f64(0x34C0, 1.0),
+            Record::f64(0x34C1, 1000.0),
+            Record::u8(0x34C2, c.perspective as u8),
+            Record::f64(0x34C4, c.fov_deg),
+            Record::f64(0x34C3, c.parallel_height_m / M_PER_INCH),
+            Record::f64(0x34C5, 0.0),
+            Record::u8(0x34C6, 1),
+            Record::u8(0x34C7, 0),
+            Record::empty(0x34C8),
+            Record::f64(0x34C9, 0.0),
+            Record::u8(0x34CA, c.two_point_perspective as u8),
+            Record::f64(0x34CB, 1.0),
+            Record::f64(0x34CC, 0.0),
+            Record::f64(0x34CD, 0.0),
+            Record::u8(0x34CE, 0),
+        ],
+    )
+}
+
+fn default_camera() -> Camera {
+    Camera {
+        eye_m: [-4.0, -6.0, 3.5],
+        target_m: [0.0, 0.0, 0.5],
+        up: [0.0, 0.0, 1.0],
+        perspective: true,
+        fov_deg: 35.0,
+        parallel_height_m: 133.0 * M_PER_INCH,
+        two_point_perspective: false,
+        description: String::new(),
+    }
+}
+
+/// The rendering-options record (§16.10) in its observed order: the
+/// decoded fields from `ro` over the constants every corpus file shares
+/// (the values of the default template's style).
+fn rendering_record(ro: &RenderingOptions) -> Record {
+    // (tag, default bytes) in record order.
+    let u8v = |t: u16, v: u8| (t, vec![v]);
+    let u32v = |t: u16, v: u32| (t, v.to_le_bytes().to_vec());
+    let f64v = |t: u16, v: f64| (t, v.to_le_bytes().to_vec());
+    let f32v = |t: u16, v: f32| (t, v.to_le_bytes().to_vec());
+    let col = |t: u16, c: [u8; 4]| (t, c.to_vec());
+    let mut fields: Vec<(u16, Vec<u8>)> = vec![
+        u32v(0x733D, 2),
+        u8v(0x733E, 0),
+        u8v(0x733F, 1),
+        u8v(0x7340, 1),
+        u32v(0x7341, 1),
+        u32v(0x7342, 0),
+        u8v(0x7343, 1),
+        u8v(0x7344, 1),
+        u8v(0x7345, 1),
+        u8v(0x7346, 0),
+        u8v(0x7347, 0),
+        u32v(0x7348, 1),
+        u8v(0x7349, 0),
+        u8v(0x7380, 0),
+        u8v(0x7381, 0),
+        u8v(0x734B, 0),
+        u8v(0x734C, 1),
+        u8v(0x734D, 0),
+        u32v(0x734E, 2),
+        u8v(0x734F, 1),
+        u32v(0x7350, 2),
+        u8v(0x7351, 0),
+        u32v(0x7352, 4),
+        u8v(0x7353, 0),
+        u32v(0x7354, 7),
+        u8v(0x7355, 0),
+        u8v(0x7356, 0),
+        col(0x7357, [0xCC, 0xCC, 0xC9, 0xFF]),
+        col(0x7358, [0, 0, 0, 0xFF]),
+        col(0x7359, [0, 1, 0xFF, 0xFF]),
+        col(0x735A, [0xFF, 0, 0, 0xFF]),
+        col(0x735B, [0, 0, 0, 0xFF]),
+        col(0x735C, [0xFF, 0xFF, 0xFF, 0xFF]),
+        col(0x735D, [0xA4, 0xB2, 0xBB, 0xFF]),
+        u8v(0x735E, 1),
+        u8v(0x735F, 0),
+        col(0x7360, [0, 0, 0, 0]),
+        u8v(0x7361, 1),
+        f64v(0x7362, -1.0),
+        f64v(0x7363, -1.0),
+        u32v(0x7364, 1),
+        col(0x7365, [0xC6, 0xCD, 0xD0, 0xFF]),
+        u32v(0x7366, 0),
+        col(0x7367, [0xD2, 0xD0, 0xB9, 0xFF]),
+        u8v(0x7368, 1),
+        u8v(0x7369, 0),
+        u8v(0x736A, 1),
+        u32v(0x736B, 50),
+        f64v(0x736C, 0.25),
+        f64v(0x736D, 0.5),
+        u8v(0x736E, 0),
+        u8v(0x736F, 0),
+        col(0x7370, [0xFF, 0x87, 0, 0xFF]),
+        col(0x7371, [0x70, 0x69, 0x61, 0xFF]),
+        col(0x7372, [0, 0, 0, 0xFF]),
+        col(0x7373, [0, 0, 0, 0xFF]),
+        u32v(0x7374, 3),
+        u32v(0x7375, 2),
+        u8v(0x7376, 0),
+        u32v(0x7377, 0),
+        f64v(0x7378, 0.65),
+        u8v(0x7379, 1),
+        f64v(0x737A, 0.3490658503988659),
+        u8v(0x737B, 1),
+        u8v(0x737C, 1),
+        f64v(0x737D, 1.0),
+        u8v(0x737E, 1),
+        f64v(0x737F, 0.8),
+        u8v(0x7382, 0),
+        u8v(0x7383, 0),
+        f32v(0x7385, 10.0),
+        u32v(0x7386, 0),
+        u8v(0x738B, 0),
+        f32v(0x7389, 1.0),
+        col(0x738A, [0, 0, 0, 0xFF]),
+    ];
+    for (field, (_, v)) in RO_FIELDS.iter().zip(ro.values()) {
+        let Some(v) = v else { continue };
+        // Encoded by the record's kind: a bool-typed setting can live in a
+        // u32 record (`edges`), so the value's variant is not the width.
+        // Distances are metres in the model and inches in the file; a
+        // negative value means unset and stays as it is.
+        let v = match v {
+            RoValue::F64(f) if field.name.ends_with("_m") && f >= 0.0 => RoValue::F64(f * INCH),
+            v => v,
+        };
+        let bytes = ro_bytes(field.kind, v);
+        if let Some(slot) = fields.iter_mut().find(|(t, _)| *t == field.tag) {
+            slot.1 = bytes;
+        }
+    }
+    Record::kids(
+        0x733C,
+        fields
+            .into_iter()
+            .map(|(t, b)| Record::leaf(t, b))
+            .collect(),
+    )
+}
+
+/// The bytes of a rendering-option value in a record of `kind`.
+fn ro_bytes(kind: RoKind, v: RoValue) -> Vec<u8> {
+    let n = match v {
+        RoValue::Bool(b) => b as u32,
+        RoValue::U32(x) => x,
+        RoValue::Rgba(c) => u32::from_le_bytes(c),
+        RoValue::F64(f) => f as u32,
+    };
+    match (kind, v) {
+        (RoKind::Bool, _) => vec![(n != 0) as u8],
+        (RoKind::U32, _) | (RoKind::Rgba, _) => n.to_le_bytes().to_vec(),
+        (RoKind::F64, RoValue::F64(f)) => f.to_le_bytes().to_vec(),
+        (RoKind::F64, _) => (n as f64).to_le_bytes().to_vec(),
+    }
+}
+
+/// A shadow-info record (§16.11).
+fn shadow_record(s: &ShadowInfo) -> Record {
+    Record::kids(
+        0x6590,
+        vec![
+            Record::u32(0x6591, s.time),
+            Record::u8(0x6592, 0),
+            Record::string(0x6593, &s.city),
+            Record::string(0x6594, &s.country),
+            Record::f64(0x6595, s.longitude),
+            Record::f64(0x6596, s.latitude),
+            Record::f64(0x6597, s.tz_offset_h),
+            Record::f64s_of(0x6598, &[0.0, 1.0, 0.0]),
+            Record::u8(0x6599, s.displayed as u8),
+            Record::u8(0x659A, 0),
+            Record::u8(0x659B, s.on_faces as u8),
+            Record::u8(0x659C, s.on_ground as u8),
+            Record::u8(0x659D, s.from_edges as u8),
+            Record::u32(0x659E, s.light),
+            Record::u32(0x659F, s.dark),
+            Record::u8(0x65A0, s.use_sun_for_shading as u8),
+        ],
+    )
+}
+
+fn default_shadows() -> ShadowInfo {
+    ShadowInfo {
+        time: 1794144600,
+        city: "Boulder (CO)".into(),
+        country: "USA".into(),
+        longitude: -105.24213888888889,
+        latitude: 40.018308333333336,
+        tz_offset_h: -7.0,
+        displayed: false,
+        on_faces: true,
+        on_ground: true,
+        from_edges: false,
+        light: 80,
+        dark: 45,
+        use_sun_for_shading: false,
+    }
+}
+
+/// An axes record (§16.3 `0x4650`).
+fn axes_record(a: Option<&crate::Axes>) -> Record {
+    let (o, x, y, z) = match a {
+        Some(a) => (v3_in(a.origin_m), a.x.to_vec(), a.y.to_vec(), a.z.to_vec()),
+        None => (
+            vec![0.0; 3],
+            vec![1.0, 0.0, 0.0],
+            vec![0.0, 1.0, 0.0],
+            vec![0.0, 0.0, 1.0],
+        ),
+    };
+    Record::kids(
+        0x4650,
+        vec![
+            Record::kids(0x07D0, vec![Record::u8(0x07D3, SHADOW_FLAGS)]),
+            Record::f64s_of(0x4651, &o),
+            Record::f64s_of(0x4652, &x),
+            Record::f64s_of(0x4653, &y),
+            Record::f64s_of(0x4654, &z),
+        ],
+    )
+}
+
+/// The twelve stock line styles of every file (§16.14).
+fn line_styles(ids: &mut Ids) -> Record {
+    const STOCK: [(&str, &str); 12] = [
+        ("Solid Basic", "16.0"),
+        ("Short dash", "6.0, -6.0"),
+        ("Dash", "12.0, -6.0"),
+        ("Dot", "1.0, -6.0"),
+        ("Dash dot", "12.0, -6.0, 1.0, -6.0"),
+        ("Dash double-dot", "12.0, -6.0, 1.0, -6.0, 1.0, -6.0"),
+        ("Dash triple-dot", "12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0"),
+        ("Double-dash dot", "12.0, -6.0, 12.0, -6.0, 1.0, -6.0"),
+        ("Double-dash double-dot", "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0"),
+        (
+            "Double-dash triple-dot",
+            "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
+        ),
+        ("Long-dash dash", "36.0, -10.0, 12.0, -10.0"),
+        ("Long-dash double-dash", "36.0, -10.0, 12.0, -10.0, 12.0, -10.0"),
+    ];
+    let styles = STOCK
+        .iter()
+        .map(|(name, pattern)| {
+            Record::kids(
+                0x4076,
+                vec![
+                    entity(ids.fresh()),
+                    Record::string(0x4077, name),
+                    Record::string(0x4078, pattern),
+                    Record::f64(0x407A, 1.0),
+                    Record::f64(0x4079, 1.0),
+                    rgba(0x407B, [0, 0, 0, 0xFF]),
+                    Record::u8(0x407C, 0),
+                ],
+            )
+        })
+        .collect();
+    Record::kids(0x0208, vec![Record::kids(0x4074, vec![Record::kids(0x4075, styles)])])
+}
+
+/// The archive folder SketchUp derives from a material name: `* < > :`
+/// (and path separators) become `_`; a name already taken gets a numeric
+/// suffix.
+/// A folder name for an entry path: path separators and the characters
+/// Windows forbids become `_`, the two dot names become `_`, and names
+/// already taken (compared without case, since SketchUp extracts entries
+/// onto file systems that may fold it) get a numeric suffix.
+fn folder_name(name: &str, taken: &mut HashSet<String>) -> String {
+    let base: String = name
+        .chars()
+        .map(|c| match c {
+            '*' | '<' | '>' | ':' | '/' | '\\' | '?' | '"' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let base = if base.is_empty() || base == "." || base == ".." {
+        "_".to_string()
+    } else {
+        base
+    };
+    let mut candidate = base.clone();
+    let mut n = 1;
+    while !taken.insert(candidate.to_lowercase()) {
+        candidate = format!("{base}{n}");
+        n += 1;
+    }
+    candidate
+}
+
+fn guid_bytes(hex: &str) -> Option<[u8; 16]> {
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn random_guid(seed: &mut u64) -> [u8; 16] {
+    let mut g = [0u8; 16];
+    for chunk in g.chunks_mut(4) {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let r = ((*seed >> 33) as u32) ^ u32::from_le_bytes(crate::doc26::random_bytes());
+        chunk.copy_from_slice(&r.to_le_bytes());
+    }
+    g
+}
+
+// ---------------------------------------------------------------- the build
+
+/// What the model-level tables resolve to in the new file.
+struct Tables {
+    /// Material slot → material id (None for the default material).
+    material_of_slot: HashMap<u16, u64>,
+    /// Layer slot → layer id, `None` for the default layer.
+    layer_of_slot: HashMap<u16, Option<u64>>,
+    /// Definition ref (`defref`) → definition container id.
+    container_of_defref: HashMap<u32, u64>,
+    /// Definition index → definition container id.
+    container_of_def: Vec<u64>,
+    font_ids: Vec<u64>,
+    default_font: u64,
+    /// Instance name by persistent id.
+    instance_names: HashMap<u32, String>,
+    /// Entity ids by persistent id, for scene references and anchors. A
+    /// 2017 file can reuse a persistent id across definitions; scenes name
+    /// the model's own entities, so the root container's entry wins.
+    id_of_pid: HashMap<u32, u64>,
+    /// Vertex ids by persistent id (texts and dimensions anchor to them),
+    /// kept apart so a vertex never satisfies a scene reference.
+    vertex_of_pid: HashMap<u32, u64>,
+    /// Instance ids by persistent id, for anchor instance paths.
+    instance_of_pid: HashMap<u32, u64>,
+}
+
+impl Tables {
+    fn note(&mut self, pid: u32, id: u64, is_root: bool) {
+        if pid == 0 {
+            return;
+        }
+        if is_root {
+            self.id_of_pid.insert(pid, id);
+        } else {
+            self.id_of_pid.entry(pid).or_insert(id);
+        }
+    }
+}
+
+/// Everything an entity container (§16.4) produces.
+fn container(
+    run: &GeometryRun,
+    model: &Model,
+    t: &mut Tables,
+    ids: &mut Ids,
+    seed: &mut u64,
+    is_root: bool,
+    root_attrs: Option<Record>,
+    container_id: u64,
+) -> Record {
+    let m = &run.mesh;
+    let mut kids = Vec::new();
+    if is_root {
+        // The model's own container has no id of its own (§16.4).
+        let mut base = Vec::new();
+        if let Some(a) = root_attrs {
+            base.push(a);
+        }
+        kids.push(Record::kids(
+            0x07D0,
+            vec![Record::kids(0x05DC, base), Record::u8(0x07D3, SHADOW_FLAGS)],
+        ));
+    } else {
+        kids.push(drawing(container_id, None, None, SHADOW_FLAGS, root_attrs));
+    }
+
+    // Vertices keep their ids: anchors name them.
+    let vids: Vec<u64> = (0..m.vertices.len())
+        .map(|i| {
+            let pid = m.vertex_pids.get(i).copied().unwrap_or(0);
+            let id = ids.keep(pid);
+            if pid != 0 {
+                if is_root {
+                    t.vertex_of_pid.insert(pid, id);
+                } else {
+                    t.vertex_of_pid.entry(pid).or_insert(id);
+                }
+            }
+            id
+        })
+        .collect();
+    let vertices: Vec<Record> = m
+        .vertices
+        .iter()
+        .zip(&vids)
+        .map(|(v, &id)| {
+            Record::kids(
+                0x09C4,
+                vec![entity(id), Record::f64s_of(0x09C5, &v3_in(*v))],
+            )
+        })
+        .collect();
+    if !vertices.is_empty() {
+        kids.push(Record::kids(0x1389, vertices));
+    }
+
+    // Edges get their ids first (curves name their first/last member).
+    let eids: Vec<u64> = m.edges.iter().map(|e| ids.keep(e.pid)).collect();
+    for (e, &id) in m.edges.iter().zip(&eids) {
+        t.note(e.pid, id, is_root);
+    }
+    let cids: Vec<u64> = run.curves.iter().map(|c| ids.keep(c.pid)).collect();
+    // Member edges per curve, in chain order: a curve record names its
+    // first and last edge along the chain (§16.4), which SketchUp checks
+    // — a curve whose ends do not match is dropped on load.
+    let mut member_idx: Vec<Vec<usize>> = vec![Vec::new(); run.curves.len()];
+    for (i, e) in m.edges.iter().enumerate() {
+        if let Some(c) = e.curve {
+            if let Some(list) = member_idx.get_mut(c as usize) {
+                list.push(i);
+            }
+        }
+    }
+    let members: Vec<Vec<u64>> = member_idx
+        .iter()
+        .map(|list| chain_edges(list, &m.edges).into_iter().map(|i| eids[i]).collect())
+        .collect();
+    let curve_record = |i: usize, c: &crate::Curve| {
+        let list = &members[i];
+        Record::kids(
+            0x4A38,
+            vec![
+                entity(cids[i]),
+                Record::u32(0x4A39, if list.is_empty() { c.members } else { list.len() as u32 }),
+                Record::u8(0x4A3A, 0),
+                Record::narrow(0x4A3B, list.first().copied().unwrap_or(0)),
+                Record::narrow(0x4A3C, list.last().copied().unwrap_or(0)),
+            ],
+        )
+    };
+    let plain: Vec<Record> = run
+        .curves
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.arc.is_none())
+        .map(|(i, c)| curve_record(i, c))
+        .collect();
+    if !plain.is_empty() {
+        kids.push(Record::kids(0x1396, plain));
+    }
+    let arcs: Vec<Record> = run
+        .curves
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.arc.as_ref().map(|a| (i, c, a)))
+        .map(|(i, c, a)| {
+            let center = v3_in(a.center_m);
+            let x = v3_in(a.x_axis_m);
+            let y = v3_in(a.y_axis_m);
+            let n = a.normal;
+            let offset = -(n[0] * center[0] + n[1] * center[1] + n[2] * center[2]);
+            let mut frame = Vec::with_capacity(16);
+            frame.extend(center);
+            frame.extend(n);
+            frame.push(offset);
+            frame.extend(x);
+            frame.extend(y);
+            frame.push(a.radius_m / M_PER_INCH);
+            frame.push(a.start_rad);
+            frame.push(a.end_rad);
+            Record::kids(0x4C2C, vec![curve_record(i, c), Record::f64s_of(0x4C2D, &frame)])
+        })
+        .collect();
+    if !arcs.is_empty() {
+        kids.push(Record::kids(0x1397, arcs));
+    }
+
+    // Edges.
+    let mut edge_of_ends: HashMap<(u32, u32), usize> = HashMap::new();
+    for (i, e) in m.edges.iter().enumerate() {
+        edge_of_ends.entry((e.v0.min(e.v1), e.v0.max(e.v1))).or_insert(i);
+    }
+    let edges: Vec<Record> = m
+        .edges
+        .iter()
+        .zip(&eids)
+        .map(|(e, &id)| {
+            let mut flags = SHADOW_FLAGS;
+            if e.hidden {
+                flags |= 0x01;
+            }
+            if e.soft {
+                flags |= 0x08;
+            }
+            if e.smooth {
+                flags |= 0x10;
+            }
+            let mut k = vec![
+                drawing(id, None, t.layer_of_slot.get(&e.layer).copied().flatten(), flags, None),
+                Record::narrow(0x0BB9, vids[e.v0 as usize]),
+                Record::narrow(0x0BBA, vids[e.v1 as usize]),
+            ];
+            if let Some(c) = e.curve {
+                if let Some(&cid) = cids.get(c as usize) {
+                    k.push(Record::narrow(0x0BBB, cid));
+                }
+            }
+            Record::kids(0x0BB8, k)
+        })
+        .collect();
+    if !edges.is_empty() {
+        kids.push(Record::kids(0x138A, edges));
+    }
+
+    // Faces.
+    let mut faces = Vec::with_capacity(m.faces.len());
+    let mut fids = Vec::with_capacity(m.faces.len());
+    for f in &m.faces {
+        let id = ids.keep(f.pid);
+        t.note(f.pid, id, is_root);
+        fids.push(id);
+        faces.push(face_record(f, id, m, &edge_of_ends, &eids, t));
+    }
+    if !faces.is_empty() {
+        kids.push(Record::kids(0x138B, faces));
+    }
+
+    // Instances: components, groups, images.
+    let mut instance = |pid: u32,
+                        defref: u32,
+                        transform: &[f64; 13],
+                        material: u16,
+                        hidden: bool,
+                        layer: u16,
+                        ids: &mut Ids,
+                        t: &mut Tables|
+     -> (u64, Record) {
+        let id = ids.keep(pid);
+        t.note(pid, id, is_root);
+        if pid != 0 {
+            if is_root {
+                t.instance_of_pid.insert(pid, id);
+            } else {
+                t.instance_of_pid.entry(pid).or_insert(id);
+            }
+        }
+        let mut flags = SHADOW_FLAGS;
+        if hidden {
+            flags |= 0x01;
+        }
+        let def_id = t.container_of_defref.get(&defref).copied().unwrap_or(0);
+        let rec = Record::kids(
+            0x1964,
+            vec![
+                drawing(
+                    id,
+                    t.material_of_slot.get(&material).copied(),
+                    t.layer_of_slot.get(&layer).copied().flatten(),
+                    flags,
+                    None,
+                ),
+                Record::string(0x1965, t.instance_names.get(&pid).map(String::as_str).unwrap_or("")),
+                Record::f64s_of(0x1966, transform),
+                Record::narrow(0x1967, def_id),
+                Record::leaf(0x1968, random_guid(seed).to_vec()),
+            ],
+        );
+        (id, rec)
+    };
+    let mut components = Vec::new();
+    let mut groups = Vec::new();
+    let mut comp_ids = Vec::new();
+    let mut group_ids = Vec::new();
+    for p in &run.placed {
+        let (id, rec) = instance(p.pid, p.defref, &p.transform, p.material, p.hidden, p.layer, ids, t);
+        if p.is_group {
+            group_ids.push(id);
+            groups.push(Record::kids(0x1D4C, vec![rec]));
+        } else {
+            comp_ids.push(id);
+            components.push(rec);
+        }
+    }
+    let mut image_ids = Vec::new();
+    let images: Vec<Record> = run
+        .images
+        .iter()
+        .map(|im| {
+            let (id, rec) = instance(im.pid, im.defref, &im.transform, 0, im.hidden, im.layer, ids, t);
+            image_ids.push(id);
+            Record::kids(0x1F40, vec![rec])
+        })
+        .collect();
+    if !components.is_empty() {
+        kids.push(Record::kids(0x138C, components));
+    }
+    if !groups.is_empty() {
+        kids.push(Record::kids(0x138D, groups));
+    }
+    if !images.is_empty() {
+        kids.push(Record::kids(0x1390, images));
+    }
+
+    // Annotations belong to the container whose definition index they
+    // carry; a definition without a geometry run has none (its stand-in
+    // run carries `None`, which names the model).
+    let owns = |def_index: Option<usize>| (is_root || run.def_index.is_some()) && def_index == run.def_index;
+
+    // Guide lines and points.
+    let mut guide_ids = Vec::new();
+    let guides: Vec<Record> = model
+        .guides
+        .iter()
+        .filter(|g| owns(g.def_index))
+        .map(|g| {
+            let id = ids.keep(g.pid);
+            t.note(g.pid, id, is_root);
+            guide_ids.push(id);
+            let mut v = v3_in(g.point_m);
+            v.extend(g.direction);
+            v.extend(g.bounds);
+            Record::kids(
+                0x4269,
+                vec![
+                    Record::kids(0x4268, vec![drawing(id, None, None, SHADOW_FLAGS, None)]),
+                    Record::f64s_of(0x426A, &v),
+                    Record::u16(0x426B, 0xFFFF),
+                ],
+            )
+        })
+        .collect();
+    if !guides.is_empty() {
+        kids.push(Record::kids(0x1391, guides));
+    }
+    let mut point_ids = Vec::new();
+    let points: Vec<Record> = run
+        .guide_points
+        .iter()
+        .map(|p| {
+            let id = ids.keep(p.pid);
+            t.note(p.pid, id, is_root);
+            point_ids.push(id);
+            Record::kids(
+                0x426C,
+                vec![
+                    Record::kids(0x4268, vec![drawing(id, None, None, SHADOW_FLAGS, None)]),
+                    Record::f64s_of(0x426D, &v3_in(p.point_m)),
+                    Record::f64s_of(0x426E, &v3_in(p.anchor_m)),
+                    Record::u8(0x426F, 1),
+                ],
+            )
+        })
+        .collect();
+    if !points.is_empty() {
+        kids.push(Record::kids(0x1392, points));
+    }
+
+    // Section planes.
+    let mut section_ids = Vec::new();
+    let sections: Vec<Record> = run
+        .sections
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let id = ids.keep(s.pid);
+            t.note(s.pid, id, is_root);
+            section_ids.push(id);
+            let mut flags = SHADOW_FLAGS;
+            if s.hidden {
+                flags |= 0x01;
+            }
+            let name = if s.name.is_empty() {
+                format!("Section {}", i + 1)
+            } else {
+                s.name.clone()
+            };
+            let symbol = if s.symbol.is_empty() {
+                (i + 1).to_string()
+            } else {
+                s.symbol.clone()
+            };
+            Record::kids(
+                0x445C,
+                vec![
+                    drawing(id, None, None, flags, None),
+                    Record::f64s_of(0x445D, &s.plane),
+                    Record::string(0x445E, &name),
+                    Record::string(0x445F, &symbol),
+                ],
+            )
+        })
+        .collect();
+    if !sections.is_empty() {
+        kids.push(Record::kids(0x1393, sections));
+    }
+
+    // Texts and dimensions of this container.
+    let mut text_ids = Vec::new();
+    let mut dim_ids = Vec::new();
+    {
+        let texts: Vec<Record> = model
+            .texts
+            .iter()
+            .filter(|x| owns(x.def_index))
+            .map(|x| {
+                let id = ids.keep(x.pid);
+                t.note(x.pid, id, is_root);
+                text_ids.push(id);
+                text_record(x, id, t, model)
+            })
+            .collect();
+        if !texts.is_empty() {
+            kids.push(Record::kids(0x1398, texts));
+        }
+        let dims: Vec<Record> = model
+            .dimensions
+            .iter()
+            .filter(|d| owns(d.def_index))
+            .map(|d| {
+                let id = ids.keep(d.pid);
+                t.note(d.pid, id, is_root);
+                dim_ids.push(id);
+                dimension_record(d, id, t, model)
+            })
+            .collect();
+        if !dims.is_empty() {
+            kids.push(Record::kids(0x1399, dims));
+        }
+    }
+
+    kids.push(Record::empty(0x139E));
+    let mut order: Vec<u64> = Vec::new();
+    order.extend(&eids);
+    order.extend(&fids);
+    order.extend(&comp_ids);
+    order.extend(&group_ids);
+    order.extend(&image_ids);
+    order.extend(&guide_ids);
+    order.extend(&point_ids);
+    order.extend(&section_ids);
+    order.extend(&text_ids);
+    order.extend(&dim_ids);
+    kids.push(Record::id_list(0x138E, &order));
+    if let Some(active) = run.active_section {
+        if let Some(&id) = t.id_of_pid.get(&active) {
+            if section_ids.contains(&id) {
+                kids.push(Record::narrow(0x1394, id));
+            }
+        }
+    }
+    kids.push(Record::kids(
+        0x139B,
+        vec![Record::kids(0x639F, vec![Record::empty(0x63A0)])],
+    ));
+    kids.push(Record::u8(0x139F, is_root as u8));
+    if !m.vertices.is_empty() {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for v in &m.vertices {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v[k] / M_PER_INCH);
+                hi[k] = hi[k].max(v[k] / M_PER_INCH);
+            }
+        }
+        kids.push(Record::f64s_of(0x13A0, &[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]));
+    }
+    Record::kids(0x1388, kids)
+}
+
+/// Order a curve's member edges along the chain they form, in the edges'
+/// own start-to-end direction (§16.4: a curve names its first and last
+/// edge, and SketchUp drops a curve whose chain does not run that way):
+/// the chain starts at the edge whose start vertex is a chain end, and
+/// each next edge is the one starting where the previous ended. A closed
+/// chain starts at the first member; edges that do not connect keep
+/// their order at the end.
+fn chain_edges(members: &[usize], edges: &[crate::MeshEdge]) -> Vec<usize> {
+    if members.len() < 2 {
+        return members.to_vec();
+    }
+    let mut degree: HashMap<u32, usize> = HashMap::new();
+    for &i in members {
+        *degree.entry(edges[i].v0).or_default() += 1;
+        *degree.entry(edges[i].v1).or_default() += 1;
+    }
+    let start = members
+        .iter()
+        .copied()
+        .find(|&i| degree[&edges[i].v0] == 1)
+        .or_else(|| members.iter().copied().find(|&i| degree[&edges[i].v1] == 1))
+        .unwrap_or(members[0]);
+    let mut used = vec![false; edges.len()];
+    let mut out = Vec::with_capacity(members.len());
+    let mut cur = start;
+    let mut at = if degree[&edges[start].v0] == 1 || degree[&edges[start].v1] != 1 {
+        edges[start].v0
+    } else {
+        edges[start].v1
+    };
+    loop {
+        used[cur] = true;
+        out.push(cur);
+        let e = &edges[cur];
+        at = if e.v0 == at { e.v1 } else { e.v0 };
+        // Prefer the edge that starts here; accept one that ends here.
+        let next = members
+            .iter()
+            .copied()
+            .find(|&i| !used[i] && edges[i].v0 == at)
+            .or_else(|| members.iter().copied().find(|&i| !used[i] && edges[i].v1 == at));
+        match next {
+            Some(n) => cur = n,
+            None => break,
+        }
+    }
+    for &i in members {
+        if !used[i] {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// A face (§16.4): plane, loops rebuilt from the rings, materials, and
+/// the texture placement in its attribute set.
+fn face_record(
+    f: &MeshFace,
+    id: u64,
+    m: &crate::Mesh,
+    edge_of_ends: &HashMap<(u32, u32), usize>,
+    eids: &[u64],
+    t: &Tables,
+) -> Record {
+    let mut flags = SHADOW_FLAGS;
+    if f.hidden {
+        flags |= 0x01;
+    }
+    let attrs = f.texture.as_ref().map(|tx| {
+        let side = |k: &[f64; 9], extra: &[f64; 3], pins: &[[f64; 4]], fl: u32| {
+            let pins: Vec<Record> = pins
+                .iter()
+                .map(|p| {
+                    Record::kids(
+                        0x2718,
+                        vec![
+                            Record::f64s_of(0x2719, &p[..2]),
+                            Record::f64s_of(0x271A, &p[2..]),
+                        ],
+                    )
+                })
+                .collect();
+            Record::kids(
+                0x2713,
+                vec![
+                    Record::u32(0x2714, fl),
+                    Record::f64s_of(0x2715, k),
+                    Record::f64s_of(0x2716, extra),
+                    if pins.is_empty() {
+                        Record::empty(0x2717)
+                    } else {
+                        Record::kids(0x2717, pins)
+                    },
+                ],
+            )
+        };
+        Record::kids(
+            0x05DD,
+            vec![Record::kids(
+                0x36B1,
+                vec![Record::kids(
+                    0x36B2,
+                    vec![Record::kids(
+                        0x2710,
+                        vec![
+                            Record::empty(0x36B0),
+                            Record::kids(
+                                0x2711,
+                                vec![side(&tx.front, &tx.front_extra, &tx.front_pins, tx.flags[0])],
+                            ),
+                            Record::kids(
+                                0x2712,
+                                vec![side(&tx.back, &tx.back_extra, &tx.back_pins, tx.flags[1])],
+                            ),
+                        ],
+                    )],
+                )],
+            )],
+        )
+    });
+    let mut kids = vec![drawing(
+        id,
+        f.front_material.and_then(|s| t.material_of_slot.get(&s).copied()),
+        t.layer_of_slot.get(&f.layer).copied().flatten(),
+        flags,
+        attrs,
+    )];
+    if let Some(b) = f.back_material.and_then(|s| t.material_of_slot.get(&s).copied()) {
+        kids.push(Record::narrow(0x0DAF, b));
+    }
+    let n = f.normal;
+    let p = f
+        .outer
+        .first()
+        .map(|&i| v3_in(m.vertices[i as usize]))
+        .unwrap_or(vec![0.0; 3]);
+    let d = -(n[0] * p[0] + n[1] * p[1] + n[2] * p[2]);
+    kids.push(Record::f64s_of(0x0DAD, &[n[0], n[1], n[2], d]));
+    // Use `k` names the edge that arrives at ring[k] from ring[k-1], and
+    // is forward when that edge's start vertex is ring[k] — the storage
+    // rule the reader inverts (§16.4: a use contributes its start vertex
+    // when forward, else its end vertex).
+    let loop_of = |ring: &[u32]| -> Record {
+        let uses: Vec<Record> = (0..ring.len())
+            .filter_map(|k| {
+                let (a, b) = (ring[(k + ring.len() - 1) % ring.len()], ring[k]);
+                let ei = *edge_of_ends.get(&(a.min(b), a.max(b)))?;
+                let forward = m.edges[ei].v0 == b;
+                Some(Record::kids(
+                    0x0FA0,
+                    vec![Record::narrow(0x0FA1, eids[ei]), Record::u8(0x0FA2, forward as u8)],
+                ))
+            })
+            .collect();
+        Record::kids(0x1194, vec![Record::kids(0x1195, uses)])
+    };
+    let mut loops = vec![loop_of(&f.outer)];
+    for h in &f.holes {
+        // The reader reverses inner loops into its hole convention;
+        // storage order is the opposite.
+        let mut r = h.clone();
+        r.reverse();
+        loops.push(loop_of(&r));
+    }
+    kids.push(Record::kids(0x0DAE, loops));
+    Record::kids(0x0DAC, kids)
+}
+
+/// An anchor (§16.13 `0x5208`).
+/// The persistent ids of the instances leading from the model to the
+/// definition holding the entity `pid` (empty when it is a model entity
+/// or cannot be found); the first placement wins when a definition is
+/// placed more than once.
+fn instance_path(model: &Model, pid: u32) -> Vec<u32> {
+    let holds = |r: &GeometryRun| {
+        r.mesh.vertex_pids.contains(&pid)
+            || r.mesh.edges.iter().any(|e| e.pid == pid)
+            || r.mesh.faces.iter().any(|f| f.pid == pid)
+            || r.placed.iter().any(|p| p.pid == pid)
+    };
+    // A model entity needs no path; the root is checked first because a
+    // 2017 file can reuse its persistent id inside a definition.
+    if model
+        .geometry
+        .iter()
+        .any(|r| r.def_index.is_none() && holds(r))
+    {
+        return Vec::new();
+    }
+    let Some(target) = model
+        .geometry
+        .iter()
+        .find(|r| r.def_index.is_some() && holds(r))
+        .and_then(|r| r.def_index)
+    else {
+        return Vec::new();
+    };
+    let run_of_def = |d: usize| {
+        model
+            .geometry
+            .iter()
+            .find(|r| r.def_index == Some(d))
+    };
+    let def_of_ref = |defref: u32| -> Option<usize> {
+        model
+            .definition_links
+            .binary_search_by_key(&defref, |l| l.0)
+            .ok()
+            .and_then(|i| model.definitions[model.definition_links[i].1].map_index)
+    };
+    fn dfs<'m>(
+        run: &'m GeometryRun,
+        target: usize,
+        run_of_def: &dyn Fn(usize) -> Option<&'m GeometryRun>,
+        def_of_ref: &dyn Fn(u32) -> Option<usize>,
+        path: &mut Vec<u32>,
+        depth: usize,
+    ) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        for p in &run.placed {
+            let Some(d) = def_of_ref(p.defref) else { continue };
+            path.push(p.pid);
+            if d == target {
+                return true;
+            }
+            if let Some(child) = run_of_def(d) {
+                if dfs(child, target, run_of_def, def_of_ref, path, depth + 1) {
+                    return true;
+                }
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    if let Some(root) = model.geometry.iter().find(|r| r.def_index.is_none()) {
+        if dfs(root, target, &run_of_def, &def_of_ref, &mut path, 0) {
+            return path;
+        }
+    }
+    Vec::new()
+}
+
+fn anchor_record(tag: u16, a: &crate::Anchor, t: &Tables, model: &Model) -> Record {
+    let point = if a.kind == 5 {
+        vec![a.point_m[0], a.point_m[1] / M_PER_INCH, a.point_m[2] / M_PER_INCH]
+    } else {
+        v3_in(a.point_m)
+    };
+    let mut target = Vec::new();
+    // The instance path: the model's, else derived from the placement tree
+    // (an entity inside a definition needs the instances leading to it).
+    let pids: Vec<u32> = if !a.path.is_empty() {
+        a.path.clone()
+    } else {
+        a.entity.map(|p| instance_path(model, p)).unwrap_or_default()
+    };
+    let path: Vec<u64> = pids
+        .iter()
+        .filter_map(|p| t.instance_of_pid.get(p).copied())
+        .collect();
+    let resolved = a.entity.and_then(|p| {
+        let general = t.id_of_pid.get(&p).copied();
+        if a.kind == 2 {
+            t.vertex_of_pid.get(&p).copied().or(general)
+        } else {
+            general.or_else(|| t.vertex_of_pid.get(&p).copied())
+        }
+    });
+    if let Some(e) = resolved {
+        target.push(Record::narrow(0x53FD, e));
+    }
+    target.push(Record::id_list(0x53FE, &path));
+    Record::kids(
+        tag,
+        vec![Record::kids(
+            0x5208,
+            vec![
+                Record::u32(0x5209, a.kind),
+                Record::f64s_of(0x520A, &point),
+                Record::kids(0x520B, vec![Record::kids(0x53FC, target)]),
+                Record::kids(0x520C, vec![Record::kids(0x53FC, vec![Record::empty(0x53FE)])]),
+            ],
+        )],
+    )
+}
+
+fn font_id(t: &Tables, font: Option<usize>) -> u64 {
+    font.and_then(|i| t.font_ids.get(i).copied()).unwrap_or(t.default_font)
+}
+
+fn text_record(x: &crate::Text, id: u64, t: &Tables, model: &Model) -> Record {
+    let leader = match x.leader {
+        crate::Leader::None => 0,
+        crate::Leader::ViewBased => 1,
+        crate::Leader::Pushpin => 2,
+    };
+    let offset = if x.leader == crate::Leader::Pushpin {
+        v3_in(x.leader_offset)
+    } else {
+        x.leader_offset.to_vec()
+    };
+    Record::kids(
+        0x55F0,
+        vec![
+            drawing(id, None, None, SHADOW_FLAGS, None),
+            Record::string(0x55F1, &x.content),
+            Record::empty(0x55FF),
+            Record::f64(0x55F2, x.screen_position[0]),
+            Record::f64(0x55F3, x.screen_position[1]),
+            anchor_record(0x55F4, &x.anchor, t, model),
+            Record::f64s_of(0x55F5, &offset),
+            Record::u8(0x55F6, 1),
+            Record::f64s_of(0x55F7, &[0.0, 0.0, -1.0]),
+            Record::u8(0x55F8, 0),
+            Record::narrow(0x55F9, font_id(t, x.font)),
+            Record::u32(0x55FA, x.arrow),
+            Record::u32(0x55FB, 1),
+            Record::u8(0x55FC, (leader != 0) as u8),
+            Record::u32(0x55FD, leader),
+            Record::u32(0x55FE, 0),
+        ],
+    )
+}
+
+fn dimension_record(d: &crate::Dimension, id: u64, t: &Tables, model: &Model) -> Record {
+    Record::kids(
+        0x5BCC,
+        vec![
+            Record::kids(
+                0x59D8,
+                vec![
+                    drawing(id, None, None, SHADOW_FLAGS, None),
+                    Record::string(0x59D9, &d.text_override),
+                    Record::narrow(0x59DA, font_id(t, d.font)),
+                    Record::u8(0x59DB, d.aligned as u8),
+                    Record::u32(0x59DC, 1),
+                ],
+            ),
+            anchor_record(0x5BCD, &d.start, t, model),
+            anchor_record(0x5BCE, &d.end, t, model),
+            Record::f64s_of(0x5BCF, &d.normal),
+            Record::f64s_of(0x5BD0, &d.x_axis),
+            Record::u32(0x5BD1, 1),
+            Record::f64(0x5BD3, 0.0),
+            Record::f64(0x5BD2, d.offset_m / M_PER_INCH),
+            Record::u32(0x5BD4, d.text_position),
+        ],
+    )
+}
+
+/// Build a 2026 document from `model`.
+/// The units as written (§16.12): engineering length format (2) exists
+/// only in 2017 files, and SketchUp's conversion writes decimal feet for
+/// it, so the option record and `meta.dat` both carry that.
+fn written_units(model: &Model) -> crate::settings::Units {
+    let mut units = model.units.clone();
+    if units.length_format == 2 {
+        units.length_format = 0;
+        units.length_unit = 1;
+    }
+    units
+}
+
+/// Refuse a model whose indices do not fit together: every edge and ring
+/// index must name a vertex of its run, every ring must be closed by
+/// edges of its run (each consecutive pair, including the last to the
+/// first, must be an edge — SketchUp reads a face as loops of edge uses),
+/// every curve index a curve, every placement a linked definition, and
+/// every definition index a definition. A `Model` the readers produce
+/// passes; one assembled by another program is checked here rather than
+/// written with dangling references or indexed out of bounds.
+fn validate(model: &Model) -> Result<(), Error> {
+    let bad = |msg: String| Err(Error(format!("model cannot be written: {msg}")));
+    for (ri, r) in model.geometry.iter().enumerate() {
+        let m = &r.mesh;
+        let nv = m.vertices.len();
+        let mut ends: HashSet<(u32, u32)> = HashSet::with_capacity(m.edges.len());
+        for (ei, e) in m.edges.iter().enumerate() {
+            if e.v0 as usize >= nv || e.v1 as usize >= nv {
+                return bad(format!(
+                    "run {ri}: edge {ei} (id {}) refers to vertex {}/{} of {nv}",
+                    e.pid,
+                    e.v0,
+                    e.v1
+                ));
+            }
+            if let Some(c) = e.curve {
+                if c as usize >= r.curves.len() {
+                    return bad(format!(
+                        "run {ri}: edge {ei} (id {}) refers to curve {c} of {}",
+                        e.pid,
+                        r.curves.len()
+                    ));
+                }
+            }
+            ends.insert((e.v0.min(e.v1), e.v0.max(e.v1)));
+        }
+        for (fi, f) in m.faces.iter().enumerate() {
+            for (which, ring) in std::iter::once(&f.outer).chain(&f.holes).enumerate() {
+                let what = if which == 0 {
+                    "outer loop".to_string()
+                } else {
+                    format!("hole {which}")
+                };
+                if ring.len() < 3 {
+                    return bad(format!(
+                        "run {ri}: face {fi} (id {}) {what} has {} vertices",
+                        f.pid,
+                        ring.len()
+                    ));
+                }
+                for &i in ring {
+                    if i as usize >= nv {
+                        return bad(format!(
+                            "run {ri}: face {fi} (id {}) {what} refers to vertex {i} of {nv}",
+                            f.pid
+                        ));
+                    }
+                }
+                for k in 0..ring.len() {
+                    let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                    if a == b || !ends.contains(&(a.min(b), a.max(b))) {
+                        return bad(format!(
+                            "run {ri}: face {fi} (id {}) {what} has no edge between vertices {a} and {b}",
+                            f.pid
+                        ));
+                    }
+                }
+            }
+        }
+        for p in &r.placed {
+            if model
+                .definition_links
+                .binary_search_by_key(&p.defref, |l| l.0)
+                .is_err()
+            {
+                return bad(format!(
+                    "run {ri}: instance {} places definition ref {} which no definition link resolves",
+                    p.pid, p.defref
+                ));
+            }
+        }
+    }
+    let nd = model.definitions.len();
+    for l in &model.definition_links {
+        if l.1 >= nd {
+            return bad(format!("definition link {} refers to definition {} of {nd}", l.0, l.1));
+        }
+    }
+    // An annotation names its owner by the definition's map index; one
+    // that names no definition would be written nowhere.
+    let owners = model
+        .texts
+        .iter()
+        .map(|x| ("text", x.pid, x.def_index))
+        .chain(model.dimensions.iter().map(|d| ("dimension", d.pid, d.def_index)))
+        .chain(model.guides.iter().map(|g| ("guide", g.pid, g.def_index)));
+    for (kind, pid, def_index) in owners {
+        if let Some(d) = def_index {
+            if !model.definitions.iter().any(|x| x.map_index == Some(d)) {
+                return bad(format!(
+                    "{kind} {pid} belongs to definition map index {d}, which no definition has"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
+    validate(model)?;
+    let version = if model.version.starts_with("{26.") {
+        model.version.clone()
+    } else {
+        "{26.2.0}".to_string()
+    };
+    let mut doc = Document::blank(&version);
+    let mut seed: u64 = u32::from_le_bytes(crate::doc26::random_bytes()) as u64 | 1;
+
+    // Ids start past every persistent id the model carries.
+    let max_pid = model
+        .geometry
+        .iter()
+        .flat_map(|r| {
+            r.mesh
+                .vertex_pids
+                .iter()
+                .copied()
+                .chain(r.mesh.edges.iter().map(|e| e.pid))
+                .chain(r.mesh.faces.iter().map(|f| f.pid))
+                .chain(r.placed.iter().map(|p| p.pid))
+                .chain(r.sections.iter().map(|s| s.pid))
+                .chain(r.curves.iter().map(|c| c.pid))
+                .chain(r.guide_points.iter().map(|g| g.pid))
+                .chain(r.images.iter().map(|i| i.pid))
+        })
+        .chain(model.texts.iter().map(|x| x.pid))
+        .chain(model.dimensions.iter().map(|d| d.pid))
+        .chain(model.guides.iter().map(|g| g.pid))
+        .max()
+        .unwrap_or(0);
+    let mut ids = Ids {
+        next: max_pid as u64 + 1,
+        used: HashSet::new(),
+    };
+    let mut tables = Tables {
+        material_of_slot: HashMap::new(),
+        layer_of_slot: HashMap::new(),
+        container_of_defref: HashMap::new(),
+        container_of_def: Vec::new(),
+        font_ids: Vec::new(),
+        default_font: 0,
+        instance_names: model
+            .instances
+            .iter()
+            .filter_map(|i| i.name.clone().map(|n| (i.pid, n)))
+            .collect(),
+        id_of_pid: HashMap::new(),
+        vertex_of_pid: HashMap::new(),
+        instance_of_pid: HashMap::new(),
+    };
+
+    // ---- materials: records, XML, image entries
+    let mut taken = HashSet::new();
+    let mut material_ids = Vec::with_capacity(model.materials.len());
+    let mut material_records = Vec::with_capacity(model.materials.len());
+    let mut image_owner: HashMap<Vec<u8>, String> = HashMap::new();
+    for mat in &model.materials {
+        let id = ids.fresh();
+        material_ids.push(id);
+        let name = match mat {
+            Material::Solid { name, .. } | Material::Textured { name, .. } => name.as_str(),
+        };
+        let folder = folder_name(name, &mut taken);
+        let mut rec = vec![
+            entity(id),
+            Record::string(0x32CC, &folder),
+            Record::u8(0x32CA, 0),
+            Record::empty(0x32CB),
+        ];
+        match mat {
+            Material::Solid { rgba, opacity, .. } => {
+                doc.set_entry(
+                    &format!("materials/{folder}/material.xml"),
+                    xml26::solid_material_xml(name, [rgba[0], rgba[1], rgba[2]], *opacity)
+                        .into_bytes(),
+                );
+            }
+            Material::Textured {
+                texture,
+                applied_size_in,
+                jpeg_quality,
+                image_bytes,
+                avg_rgba,
+                opacity,
+                ..
+            } => {
+                let ext = image_bytes
+                    .as_deref()
+                    .map(xml26::image_ext)
+                    .unwrap_or("jpg");
+                // The texture name can be the full path the image was
+                // loaded from (2017 files keep it); the archive entry is
+                // its basename, as SketchUp's conversion writes it.
+                let texture_name = texture.clone().filter(|s| !s.is_empty());
+                let file_name = texture_name
+                    .as_deref()
+                    .and_then(|t| t.rsplit(['/', '\\']).next())
+                    .filter(|b| !b.is_empty())
+                    .map(|b| b.replace([':', '*', '?', '"', '<', '>', '|'], "_"))
+                    .unwrap_or_else(|| format!("{folder}.{ext}"));
+                let path = match image_bytes {
+                    Some(b) => match image_owner.get(b) {
+                        Some(p) => p.clone(),
+                        None => {
+                            let p = format!("materials/{folder}/{file_name}");
+                            doc.set_entry(&p, b.clone());
+                            image_owner.insert(b.clone(), p.clone());
+                            p
+                        }
+                    },
+                    None => format!("materials/{folder}/{file_name}"),
+                };
+                let avg = avg_rgba.unwrap_or([128, 128, 128, 255]);
+                doc.set_entry(
+                    &format!("materials/{folder}/material.xml"),
+                    xml26::textured_material_xml(
+                        name,
+                        &folder,
+                        texture_name.as_deref().unwrap_or(&file_name),
+                        &file_name,
+                        &path,
+                        [avg[0], avg[1], avg[2]],
+                        avg,
+                        applied_size_in.unwrap_or((1.0, 1.0)),
+                        *opacity,
+                    )
+                    .into_bytes(),
+                );
+                if let Some(q) = jpeg_quality {
+                    rec.push(Record::u32(0x32CD, *q));
+                } else if ext == "jpg" {
+                    rec.push(Record::u32(0x32CD, 70));
+                }
+            }
+        }
+        material_records.push(Record::kids(0x32C8, rec));
+    }
+    for (slot, index) in &model.material_links {
+        if let Some(&id) = material_ids.get(*index) {
+            tables.material_of_slot.insert(*slot, id);
+        }
+    }
+
+    // ---- layers
+    let mut layer_ids = Vec::with_capacity(model.layers.len());
+    let mut layer_records = Vec::with_capacity(model.layers.len());
+    let mut layer_names_taken = HashSet::new();
+    let mut layers: Vec<crate::Layer> = model.layers.clone();
+    if layers.is_empty() {
+        layers.push(crate::Layer {
+            name: "Layer0".into(),
+            visible: true,
+            rgba: [255, 84, 84, 255],
+        });
+    }
+    for l in &layers {
+        let id = ids.fresh();
+        let colour_id = ids.fresh();
+        layer_ids.push(id);
+        let folder = folder_name(&format!("Layer_{}", l.name), &mut layer_names_taken);
+        let folder = folder_name(&folder, &mut taken);
+        doc.set_entry(
+            &format!("materials/{folder}/material.xml"),
+            xml26::solid_material_xml(&format!("Layer_{}", l.name), [l.rgba[0], l.rgba[1], l.rgba[2]], 0.0)
+                .replace("trans=\"0\" useTrans=\"1\"", "trans=\"0\" useTrans=\"0\"")
+                .into_bytes(),
+        );
+        layer_records.push(Record::kids(
+            0x3C8C,
+            vec![
+                entity(id),
+                Record::string(0x3C8D, &l.name),
+                Record::u8(0x3C8E, (!l.visible) as u8),
+                Record::kids(
+                    0x3C8F,
+                    vec![Record::kids(
+                        0x32C8,
+                        vec![
+                            entity(colour_id),
+                            Record::string(0x32CC, &folder),
+                            Record::u8(0x32CA, 1),
+                            Record::empty(0x32CB),
+                        ],
+                    )],
+                ),
+                Record::u32(0x3C90, 0),
+            ],
+        ));
+    }
+    tables.layer_of_slot.insert(0, None);
+    for (slot, index) in &model.layer_links {
+        tables
+            .layer_of_slot
+            .insert(*slot, if *index == 0 { None } else { layer_ids.get(*index).copied() });
+    }
+
+    // ---- fonts
+    let mut fonts = model.fonts.clone();
+    if fonts.is_empty() {
+        fonts.push(crate::Font {
+            family: "Tahoma".into(),
+            bold: false,
+            italic: false,
+            size_pt: 12,
+        });
+    }
+    let font_records: Vec<Record> = fonts
+        .iter()
+        .map(|f| {
+            let id = ids.fresh();
+            tables.font_ids.push(id);
+            Record::kids(
+                0x5014,
+                vec![
+                    entity(id),
+                    Record::string(0x5015, &f.family),
+                    Record::u8(0x5016, f.bold as u8),
+                    Record::u8(0x5017, f.italic as u8),
+                    Record::u32(0x5018, f.size_pt),
+                    Record::u8(0x5019, 0),
+                    Record::f64(0x501A, 10.0),
+                ],
+            )
+        })
+        .collect();
+    tables.default_font = tables.font_ids[0];
+
+    // ---- definitions: container ids first, so instances anywhere link
+    for d in &model.definitions {
+        let cid = ids.fresh();
+        tables.container_of_def.push(cid);
+        if let Some(mi) = d.map_index {
+            tables.container_of_defref.insert(mi as u32, cid);
+        }
+    }
+    for (defref, index) in &model.definition_links {
+        if let Some(&cid) = tables.container_of_def.get(*index) {
+            tables.container_of_defref.entry(*defref).or_insert(cid);
+        }
+    }
+
+    // ---- styles and scenes get ids now (scenes refer to styles, styles
+    // list their scenes).
+    let mut styles: Vec<crate::Style> = model.styles.clone();
+    if styles.is_empty() {
+        styles.push(crate::Style {
+            name: "[Default Style]".into(),
+            description: String::new(),
+            guid: String::new(),
+            settings: model.rendering.clone().unwrap_or_default(),
+            watermarks: model.watermarks.clone(),
+        });
+    }
+    let style_ids: Vec<u64> = styles.iter().map(|_| ids.fresh()).collect();
+    let active_style = model.active_style.filter(|&i| i < styles.len()).unwrap_or(0);
+    let scene_ids: Vec<u64> = model.scenes.iter().map(|_| ids.fresh()).collect();
+    let style_index_of_name: HashMap<&str, usize> = styles
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.name.as_str(), i))
+        .collect();
+    let scene_style = |s: &Scene| -> usize {
+        s.style
+            .as_deref()
+            .and_then(|n| style_index_of_name.get(n).copied())
+            .unwrap_or(active_style)
+    };
+
+    // ---- entity containers
+    let geo_attrs = geo_reference(model);
+    let mut def_records = Vec::with_capacity(model.definitions.len());
+    for (i, d) in model.definitions.iter().enumerate() {
+        let run = model
+            .geometry
+            .iter()
+            .find(|r| r.def_index.is_some() && r.def_index == d.map_index);
+        let empty = GeometryRun {
+            start: 0,
+            end: 0,
+            top_level: 0,
+            frame: None,
+            def_index: d.map_index,
+            topology: Default::default(),
+            resolved: (0, 0),
+            mesh: Default::default(),
+            placed: vec![],
+            curve_members: vec![],
+            sections: vec![],
+            curves: vec![],
+            guide_points: vec![],
+            images: vec![],
+            active_section: None,
+        };
+        let run = run.unwrap_or(&empty);
+        let container_id = tables.container_of_def[i];
+        let cont = container(
+            run,
+            model,
+            &mut tables,
+            &mut ids,
+            &mut seed,
+            false,
+            None,
+            container_id,
+        );
+        let guid = guid_bytes(&d.guid).unwrap_or_else(|| random_guid(&mut seed));
+        let b = &d.behaviour;
+        def_records.push(Record::kids(
+            0x157C,
+            vec![
+                cont,
+                Record::leaf(0x157D, guid.to_vec()),
+                Record::string(0x157E, &d.name),
+                Record::string(0x157F, &d.description),
+                Record::string(0x1580, &d.source_path),
+                Record::u8(0x1582, 1),
+                Record::u32(
+                    0x1583,
+                    match d.kind {
+                        DefinitionKind::Component => 0,
+                        DefinitionKind::Group => 1,
+                        DefinitionKind::Image => 2,
+                    },
+                ),
+                Record::u32(0x1581, d.timestamp),
+                behaviour_record(b),
+                Record::kids(
+                    0x1585,
+                    vec![Record::kids(
+                        0x251C,
+                        vec![Record::kids(0x251D, vec![camera_record(&thumbnail_camera())])],
+                    )],
+                ),
+            ],
+        ));
+    }
+    let root_run = model.geometry.iter().find(|r| r.def_index.is_none());
+    let empty_root = GeometryRun {
+        start: 0,
+        end: 0,
+        top_level: 0,
+        frame: None,
+        def_index: None,
+        topology: Default::default(),
+        resolved: (0, 0),
+        mesh: Default::default(),
+        placed: vec![],
+        curve_members: vec![],
+        sections: vec![],
+        curves: vec![],
+        guide_points: vec![],
+        images: vec![],
+        active_section: None,
+    };
+    let root_id = ids.fresh();
+    let root = container(
+        root_run.unwrap_or(&empty_root),
+        model,
+        &mut tables,
+        &mut ids,
+        &mut seed,
+        true,
+        geo_attrs,
+        root_id,
+    );
+
+    // ---- styles: records and documents. Each distinct watermark (by
+    // name and image) gets one image entry, one `0x2ee0` record and one
+    // id; a style record lists its watermarks' ids in `0x6b70`.
+    let mut wm_entries: HashMap<(String, u32), (String, u64)> = HashMap::new(); // (name, image crc) -> (path, id)
+    let mut wm_taken: HashSet<String> = HashSet::new();
+    let mut watermark_paths = |doc: &mut Document,
+                               ids: &mut Ids,
+                               ws: &[Watermark]|
+     -> Vec<(Watermark, String, u64)> {
+        ws.iter()
+            .filter_map(|w| {
+                let bytes = w.image_bytes.as_ref()?;
+                let (path, id) = wm_entries
+                    .entry((w.name.clone(), crate::zip::crc32(bytes)))
+                    .or_insert_with(|| {
+                        let base = folder_name(&w.name, &mut wm_taken);
+                        let p = format!("watermarks/{base}.{}", xml26::image_ext(bytes));
+                        doc.set_entry(&p, bytes.clone());
+                        (p, ids.fresh())
+                    })
+                    .clone();
+                Some((w.clone(), path, id))
+            })
+            .collect()
+    };
+    let mut style_records = Vec::with_capacity(styles.len());
+    let mut style_folders = HashSet::new();
+    for (i, s) in styles.iter().enumerate() {
+        let guid = guid_bytes(&s.guid).unwrap_or_else(|| random_guid(&mut seed));
+        let wms = watermark_paths(&mut doc, &mut ids, &s.watermarks);
+        let wm_ids: Vec<u64> = wms.iter().map(|w| w.2).collect();
+        let wms: Vec<(Watermark, String)> = wms.into_iter().map(|w| (w.0, w.1)).collect();
+        let folder = folder_name(&s.name, &mut style_folders);
+        // The active style carries the document's current settings, as
+        // SketchUp's own conversion writes it (§16.14).
+        let settings = if i == active_style {
+            model.rendering.as_ref().unwrap_or(&s.settings)
+        } else {
+            &s.settings
+        };
+        doc.set_entry(
+            &format!("styles/{folder}/style.xml"),
+            xml26::style_xml(&s.name, &s.description, settings, &wms).into_bytes(),
+        );
+        style_records.push(Record::kids(
+            0x6B6C,
+            vec![
+                entity(style_ids[i]),
+                Record::leaf(0x6B6D, guid.to_vec()),
+                Record::string(0x6B6E, &s.description),
+                Record::string(0x6B6F, &folder),
+                Record::id_list(0x6B70, &wm_ids),
+            ],
+        ));
+    }
+    // The current settings: the active style's identity with `_1`.
+    let current = &styles[active_style];
+    let current_name = format!("{}_1", current.name);
+    let current_guid = guid_bytes(&current.guid).unwrap_or_else(|| random_guid(&mut seed));
+    let current_wms: Vec<(Watermark, String)> = watermark_paths(&mut doc, &mut ids, &model.watermarks)
+        .into_iter()
+        .map(|w| (w.0, w.1))
+        .collect();
+    let current_folder = folder_name(&current_name, &mut style_folders);
+    // The current-settings document carries the style's own name: in every
+    // observed file it is byte-identical to the active style's document,
+    // only its folder ends in `_1`.
+    doc.set_entry(
+        &format!("styles/{current_folder}/style.xml"),
+        xml26::style_xml(
+            &current.name,
+            &current.description,
+            model.rendering.as_ref().unwrap_or(&current.settings),
+            &current_wms,
+        )
+        .into_bytes(),
+    );
+    let style_section = Record::kids(
+        0x0206,
+        vec![Record::kids(
+            0x6978,
+            vec![
+                Record::kids(0x6979, style_records),
+                Record::narrow(0x697A, style_ids[active_style]),
+                Record::kids(
+                    0x697B,
+                    vec![Record::kids(
+                        0x6B6C,
+                        vec![
+                            Record::leaf(0x6B6D, current_guid.to_vec()),
+                            Record::string(0x6B6E, &current.description),
+                            Record::string(0x6B6F, &current_folder),
+                        ],
+                    )],
+                ),
+                Record::u8(0x697C, 0),
+            ],
+        )],
+    );
+
+    // Every watermark record (`0x0203`): the styles' and the current
+    // view's, one per distinct watermark (name and image), in first-use
+    // order.
+    let mut all_wms: Vec<(Watermark, String, u64)> = Vec::new();
+    for w in styles
+        .iter()
+        .flat_map(|s| s.watermarks.iter())
+        .chain(model.watermarks.iter())
+    {
+        let Some(bytes) = w.image_bytes.as_ref() else { continue };
+        if let Some((path, id)) = wm_entries.get(&(w.name.clone(), crate::zip::crc32(bytes))) {
+            if !all_wms.iter().any(|(_, _, x)| x == id) {
+                all_wms.push((w.clone(), path.clone(), *id));
+            }
+        }
+    }
+    let mut wm_records = Vec::new();
+    for (w, path, wm_id) in &all_wms {
+        let (fitting, stretch) = xml26::fitting_of(w);
+        let bytes = w.image_bytes.as_deref().unwrap_or(&[]);
+        let wm_id = *wm_id;
+        wm_records.push(Record::kids(
+            0x2EE0,
+            vec![
+                entity(wm_id),
+                Record::string(0x2EE1, &w.source_file),
+                Record::u8(0x2EE2, 0),
+                Record::u32(0x2EE3, xml26::watermark_time(w)),
+                Record::string(0x2EE4, &w.name),
+                Record::u32(0x2EE5, w.position),
+                Record::kids(
+                    0x2EE6,
+                    vec![Record::kids(
+                        0x2328,
+                        vec![
+                            Record::u32(0x2329, xml26::image_type(bytes)),
+                            Record::string(0x232A, path),
+                        ],
+                    )],
+                ),
+                Record::u8(0x2EE7, w.tiled as u8),
+                Record::u8(0x2EE8, w.stretched as u8),
+                Record::u8(0x2EE9, w.keep_aspect_ratio as u8),
+                Record::u32(0x2EEE, fitting),
+                Record::u32(0x2EEF, stretch),
+                Record::u8(0x2EEA, w.background as u8),
+                Record::f64(0x2EEB, w.scale),
+                Record::u8(0x2EEC, w.mask as u8),
+                Record::f64(0x2EED, w.blend),
+            ],
+        ));
+    }
+    let watermark_section = Record::kids(
+        0x0203,
+        vec![Record::kids(
+            0x2CEC,
+            vec![Record::kids(0x2CED, wm_records), Record::u32(0x2CEE, 0)],
+        )],
+    );
+
+    // ---- scenes
+    let scene_records: Vec<Record> = model
+        .scenes
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let mut bits = s.saved.0 | 512;
+            if s.saved.has(SceneProperties::HIDDEN_GEOMETRY) {
+                bits |= SceneProperties::HIDDEN_GEOMETRY_2 | SceneProperties::HIDDEN_OBJECTS;
+            }
+            let mut kids = vec![
+                Record::kids(
+                    0x6F54,
+                    vec![
+                        entity(scene_ids[k]),
+                        Record::string(0x6F55, &s.name),
+                        Record::string(0x6F56, &s.description),
+                    ],
+                ),
+                Record::u32(0x7149, bits),
+            ];
+            if let Some(c) = &s.camera {
+                kids.push(Record::kids(0x714A, vec![camera_record(c)]));
+            }
+            if bits & (SceneProperties::HIDDEN_GEOMETRY | SceneProperties::HIDDEN_GEOMETRY_2 | SceneProperties::HIDDEN_OBJECTS) != 0 {
+                let hidden: Vec<u64> = s
+                    .hidden_entities
+                    .iter()
+                    .filter_map(|p| tables.id_of_pid.get(p).copied())
+                    .collect();
+                kids.push(Record::id_list(0x714B, &hidden));
+            }
+            kids.push(Record::narrow(0x714C, style_ids[scene_style(s)]));
+            if let Some(r) = &s.rendering {
+                kids.push(Record::kids(0x714D, vec![rendering_record(r)]));
+            }
+            if let Some(sh) = &s.shadows {
+                kids.push(Record::kids(0x714E, vec![shadow_record(sh)]));
+            }
+            kids.push(Record::kids(
+                0x715B,
+                vec![
+                    Record::u8(0x7B0F, 0),
+                    Record::u8(0x7B10, 0),
+                    Record::u32(0x7B11, 0),
+                    Record::f32(0x7B12, 1.0),
+                    Record::f32(0x7B13, 1.0),
+                    Record::u8(0x7B14, 0),
+                    Record::u32(0x7B15, 0),
+                    Record::u32(0x7B16, 0),
+                ],
+            ));
+            if let Some(a) = &s.axes {
+                kids.push(Record::kids(0x714F, vec![axes_record(Some(a))]));
+            }
+            if s.saved.has(SceneProperties::VISIBLE_LAYERS) {
+                let hidden: Vec<u64> = s
+                    .hidden_layers
+                    .iter()
+                    .filter_map(|&i| layer_ids.get(i).copied())
+                    .collect();
+                kids.push(Record::id_list(0x7150, &hidden));
+                kids.push(Record::empty(0x7159));
+            }
+            if s.saved.has(SceneProperties::ACTIVE_SECTION_PLANES) {
+                let active: Vec<u64> = s
+                    .active_section_planes
+                    .iter()
+                    .filter_map(|p| tables.id_of_pid.get(p).copied())
+                    .collect();
+                kids.push(Record::id_list(0x7151, &active));
+            }
+            kids.push(Record::u8(0x7152, s.in_animation as u8));
+            kids.push(Record::string(
+                0x7153,
+                &if s.in_animation {
+                    s.name.clone()
+                } else {
+                    format!("({})", s.name)
+                },
+            ));
+            kids.push(Record::f64(0x7154, -1.0));
+            kids.push(Record::f64(0x7155, -1.0));
+            kids.push(Record::empty(0x715C));
+            kids.push(Record::u8(0x7157, 0));
+            Record::kids(0x7148, kids)
+        })
+        .collect();
+    let mut scene_kids = vec![Record::kids(0x6D61, scene_records)];
+    if let Some(&first) = scene_ids.first() {
+        scene_kids.push(Record::narrow(0x6D62, first));
+    }
+    let scene_section = Record::kids(0x0207, vec![Record::kids(0x6D60, scene_kids)]);
+
+    // ---- option sets and the model attribute dictionaries
+    let units = written_units(model);
+    let u = &units;
+    let a = &model.animation;
+    let options = Record::kids(
+        0x0200,
+        vec![Record::kids(
+            0x61A8,
+            vec![Record::kids(
+                0x61A9,
+                vec![
+                    option_set(
+                        "PageOptions",
+                        vec![
+                            ("ShowTransition", value(&AttrValue::Bool(a.transitions))),
+                            ("TransitionTime", value(&AttrValue::F64(a.transition_s))),
+                        ],
+                    ),
+                    option_set("NamedOptions", vec![]),
+                    option_set(
+                        "SlideshowOptions",
+                        vec![
+                            ("LoopSlideshow", value(&AttrValue::Bool(a.loop_slideshow))),
+                            ("SlideTime", value(&AttrValue::F64(a.delay_s))),
+                        ],
+                    ),
+                    option_set(
+                        "UnitsOptions",
+                        vec![
+                            ("LengthPrecision", value(&AttrValue::Int(u.length_precision as i32))),
+                            ("LengthFormat", value(&AttrValue::Int(u.length_format as i32))),
+                            ("LengthUnit", value(&AttrValue::Int(u.length_unit as i32))),
+                            ("LengthSnapEnabled", value(&AttrValue::Bool(u.length_snap))),
+                            ("LengthSnapLength", value(&AttrValue::F64(u.length_snap_length))),
+                            ("AnglePrecision", value(&AttrValue::Int(u.angle_precision as i32))),
+                            ("AngleSnapEnabled", value(&AttrValue::Bool(u.angle_snap))),
+                            ("SnapAngle", value(&AttrValue::F64(u.snap_angle))),
+                            ("SuppressUnitsDisplay", value(&AttrValue::Bool(u.suppress_units_display))),
+                            ("ForceInchDisplay", value(&AttrValue::Bool(u.force_inch_display))),
+                            ("AreaUnit", value(&AttrValue::Int(u.area_unit.unwrap_or(0) as i32))),
+                            ("VolumeUnit", value(&AttrValue::Int(u.volume_unit.unwrap_or(0) as i32))),
+                            ("AreaPrecision", value(&AttrValue::Int(u.area_precision.unwrap_or(2) as i32))),
+                            ("VolumePrecision", value(&AttrValue::Int(u.volume_precision.unwrap_or(2) as i32))),
+                        ],
+                    ),
+                ],
+            )],
+        )],
+    );
+    let model_attrs = Record::kids(
+        0x0209,
+        vec![Record::kids(
+            0x36B1,
+            vec![Record::kids(
+                0x36B2,
+                vec![dictionary(
+                    "ModelProperties",
+                    vec![
+                        ("Description", string_value("")),
+                        ("IsClassified", value(&AttrValue::Bool(false))),
+                        ("IsDynamic", value(&AttrValue::Bool(false))),
+                        ("IsLive", value(&AttrValue::Bool(false))),
+                        ("Name", string_value("")),
+                    ],
+                )],
+            )],
+        )],
+    );
+
+    // ---- defaults for texts and dimensions
+    let td = model.text_defaults.clone().unwrap_or(crate::TextDefaults {
+        font: None,
+        screen_font: None,
+        arrow: 3,
+        leader_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
+        screen_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
+    });
+    let dd = model
+        .dimension_defaults
+        .clone()
+        .unwrap_or(crate::DimensionDefaults {
+            font: None,
+            aligned: false,
+            arrow: 1,
+            text_position: 3,
+            color: [0x3F, 0x3F, 0x3F, 0xFF],
+        });
+    let text_defaults = Record::kids(
+        0x01FE,
+        vec![Record::kids(
+            0x57E4,
+            vec![
+                Record::narrow(0x57E5, font_id(&tables, td.font)),
+                Record::narrow(0x57E6, font_id(&tables, td.screen_font)),
+                Record::u32(0x57E7, td.arrow),
+                Record::u32(0x57E8, 1),
+                Record::u8(0x57E9, 0),
+                Record::u32(0x57EA, 2),
+                Record::u8(0x57EB, 1),
+                rgba(0x57EC, td.leader_text_color),
+                rgba(0x57ED, td.screen_text_color),
+            ],
+        )],
+    );
+    let dimension_defaults = Record::kids(
+        0x01FF,
+        vec![Record::kids(
+            0x5FB4,
+            vec![
+                Record::narrow(0x5FB5, font_id(&tables, dd.font)),
+                Record::u8(0x5FB6, dd.aligned as u8),
+                Record::u8(0x5FB7, 1),
+                Record::u32(0x5FB8, 5),
+                Record::u32(0x5FB9, 10),
+                Record::u32(0x5FBA, 1),
+                Record::u32(0x5FBB, dd.arrow),
+                Record::u32(0x5FBC, 10),
+                Record::u8(0x5FBD, 0),
+                rgba(0x5FBE, [0xFF, 0, 0, 0xFF]),
+                Record::u8(0x5FBF, 1),
+                Record::u8(0x5FC0, 0),
+                Record::f64(0x5FC1, 0.6),
+                Record::u8(0x5FC2, 0),
+                Record::f64(0x5FC3, 10.0),
+                rgba(0x5FC4, dd.color),
+                rgba(0x5FC5, [0, 0, 0, 0xFF]),
+                Record::u32(0x5FC6, dd.text_position),
+            ],
+        )],
+    );
+
+    // ---- assemble model.dat
+    let next_id = ids.fresh();
+    let default_ro = RenderingOptions::default();
+    let top = Record::kids(
+        0x01F4,
+        vec![
+            Record::u32(0x0063, 0),
+            Record::string(0x020A, "meta/meta.dat"),
+            model_attrs,
+            options,
+            Record::kids(
+                0x01F5,
+                vec![Record::kids(0x03E8, vec![Record::narrow(0x03E9, next_id)])],
+            ),
+            Record::kids(
+                0x01FA,
+                vec![camera_record(model.camera.as_ref().unwrap_or(&default_camera()))],
+            ),
+            Record::kids(
+                0x01FB,
+                vec![rendering_record(model.rendering.as_ref().unwrap_or(&default_ro))],
+            ),
+            Record::kids(
+                0x0204,
+                vec![shadow_record(model.shadows.as_ref().unwrap_or(&default_shadows()))],
+            ),
+            Record::kids(0x01FC, vec![axes_record(model.axes.as_ref())]),
+            line_styles(&mut ids),
+            Record::kids(
+                0x01F7,
+                vec![Record::kids(
+                    0x30D4,
+                    vec![Record::kids(0x30D5, material_records)],
+                )],
+            ),
+            Record::kids(
+                0x01F8,
+                vec![Record::kids(
+                    0x3A98,
+                    vec![
+                        Record::kids(0x3A99, layer_records),
+                        Record::narrow(0x3A9A, layer_ids[0]),
+                        Record::kids(
+                            0x3A9B,
+                            vec![Record::kids(
+                                0x3E80,
+                                vec![
+                                    Record::empty(0x3E81),
+                                    Record::empty(0x3E83),
+                                    Record::empty(0x3E84),
+                                    Record::u8(0x3E82, 0),
+                                    Record::u8(0x3E85, 0),
+                                ],
+                            )],
+                        ),
+                    ],
+                )],
+            ),
+            Record::kids(
+                0x01FD,
+                vec![Record::kids(0x4E20, vec![Record::kids(0x4E21, font_records)])],
+            ),
+            text_defaults,
+            dimension_defaults,
+            Record::empty(0x0201),
+            watermark_section,
+            Record::kids(
+                0x01F9,
+                vec![
+                    Record::u32(0x0063, 0),
+                    Record::kids(
+                        0x1770,
+                        vec![
+                            Record::u32(0x0063, 0),
+                            Record::kids(0x1771, {
+                                let mut v = vec![Record::u32(0x0063, 0)];
+                                v.extend(def_records);
+                                v
+                            }),
+                        ],
+                    ),
+                ],
+            ),
+            Record::kids(0x01F6, vec![root]),
+            Record::u8(0x020C, model.anti_aliased_textures.unwrap_or(true) as u8),
+            Record::u8(0x0214, 0),
+            Record::u32(0x020D, 1),
+            style_section,
+            Record::kids(0x0210, vec![Record::kids(0x7918, vec![Record::empty(0x7919)])]),
+            Record::kids(0x0213, vec![Record::kids(0x7D64, vec![Record::empty(0x7D65)])]),
+            scene_section,
+            Record::kids(0x020E, vec![behaviour_record(&Default::default())]),
+            Record::u32(0x020F, 0),
+        ],
+    );
+    // `0x03e9` is the next id to allocate: past the line styles too.
+    let mut top = top;
+    let last = ids.fresh();
+    if let Some(r) = top.path_mut(&[0x01F5, 0x03E8, 0x03E9]) {
+        *r = Record::narrow(0x03E9, last);
+    }
+
+    // ---- entries the model refers to
+    let unit_name = match written_units(model).length_unit {
+        1 => "Feet",
+        2 => "Millimeters",
+        3 => "Centimeters",
+        4 => "Meters",
+        _ => "Inches",
+    };
+    let png = xml26::flat_png(128, 96, [0xF0, 0xF0, 0xF0]);
+    doc.set_entry("meta/model_thumbnail.png", png.clone());
+    doc.set_entry("meta/preview_thumbnail.png", png);
+    let guid = random_guid(&mut seed);
+    let temp: String = guid.iter().map(|b| format!("{b:02x}")).collect();
+    doc.set_entry(
+        "meta/meta.dat",
+        xml26::meta_dat(&guid, unit_name, &temp, xml26::now_secs()),
+    );
+    doc.set_tree(&top);
+    doc.reorder_entries();
+    Ok(doc)
+}
+
+fn behaviour_record(b: &crate::Behaviour) -> Record {
+    Record::kids(
+        0x1B58,
+        vec![
+            Record::u32(0x1B59, b.glue_plane),
+            Record::u32(0x1B5A, 0),
+            Record::u8(0x1B5B, b.glues_to_surface as u8),
+            Record::u8(0x1B5C, b.cuts_opening as u8),
+            Record::u8(0x1B5D, b.always_faces_camera as u8),
+            Record::u8(0x1B5E, b.shadows_face_sun as u8),
+        ],
+    )
+}
+
+/// The camera every definition thumbnail record carries when no image
+/// is stored.
+fn thumbnail_camera() -> Camera {
+    Camera {
+        eye_m: [0.0, 1.0 * M_PER_INCH, 0.0],
+        target_m: [0.0, 187.42544670603 * M_PER_INCH, 0.0],
+        up: [0.0, 0.0, 1.0],
+        perspective: true,
+        fov_deg: 35.0,
+        parallel_height_m: 133.0 * M_PER_INCH,
+        two_point_perspective: false,
+        description: String::new(),
+    }
+}
+
+/// The root container's `GeoReference` dictionary, from the model's
+/// attributes when it carries a geo-location.
+fn geo_reference(model: &Model) -> Option<Record> {
+    let keys = [
+        "GeoReferenceNorthAngle",
+        "Latitude",
+        "Longitude",
+        "ModelTranslationX",
+        "ModelTranslationY",
+        "UsesGeoReferencing",
+    ];
+    let pairs: Vec<(&str, Record)> = keys
+        .iter()
+        .filter_map(|k| {
+            model
+                .attributes
+                .iter()
+                .find(|a| a.key == *k)
+                .map(|a| (*k, value(&a.value)))
+        })
+        .collect();
+    if pairs.is_empty() && !model.geo_located {
+        return None;
+    }
+    let mut pairs = pairs;
+    if !pairs.iter().any(|(k, _)| *k == "UsesGeoReferencing") {
+        pairs.push(("UsesGeoReferencing", value(&AttrValue::Bool(model.geo_located))));
+    }
+    Some(Record::kids(
+        0x05DD,
+        vec![Record::kids(
+            0x36B1,
+            vec![Record::kids(0x36B2, vec![dictionary("GeoReference", pairs)])],
+        )],
+    ))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_are_safe_and_distinct() {
+        let mut taken = HashSet::new();
+        assert_eq!(folder_name(".", &mut taken), "_");
+        assert_eq!(folder_name("..", &mut taken), "_1");
+        assert_eq!(folder_name("a/b:c", &mut taken), "a_b_c");
+        assert_eq!(folder_name("Wall", &mut taken), "Wall");
+        assert_eq!(folder_name("wall", &mut taken), "wall1");
+        assert_eq!(folder_name("x\u{1}y", &mut taken), "x_y");
+    }
+
+    #[test]
+    fn guid_bytes_takes_only_32_hex_digits() {
+        assert_eq!(
+            guid_bytes("000102030405060708090a0b0c0d0e0f"),
+            Some([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+        );
+        assert_eq!(guid_bytes(&format!("{}ab", "€".repeat(10))), None);
+        assert_eq!(guid_bytes("+f0102030405060708090a0b0c0d0e0f"), None);
+        assert_eq!(guid_bytes("abc"), None);
+    }
+}

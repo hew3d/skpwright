@@ -149,6 +149,62 @@ fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     out
 }
 
+/// The curves of the map slots `lo..hi`, serialization order, each arc's
+/// 14-f64 body (§6.4: centre, normal, x axis, start, end, y axis) turned
+/// into an [`Arc`]. An arc's member count is the number of edges naming it.
+fn curves_of(map: &[crate::carchive::Slot], lo: usize, hi: usize) -> Vec<crate::Curve> {
+    use crate::carchive::{Child, Slot};
+    use crate::entity::Entity;
+    let (lo, hi) = (lo.min(map.len()), hi.min(map.len()));
+    let mut out = Vec::new();
+    let mut index_of_slot: std::collections::HashMap<usize, usize> = Default::default();
+    for (i, s) in map.iter().enumerate().take(hi).skip(lo) {
+        match s {
+            Slot::Object(Entity::Curve { pid, members }) => {
+                index_of_slot.insert(i, out.len());
+                out.push(crate::Curve {
+                    pid: *pid,
+                    members: *members,
+                    arc: None,
+                });
+            }
+            Slot::Object(Entity::ArcCurve { pid, params: p }) => {
+                index_of_slot.insert(i, out.len());
+                let m = |v: [f64; 3]| v.map(|x| x / INCH);
+                let x = [p[6], p[7], p[8]];
+                out.push(crate::Curve {
+                    pid: *pid,
+                    members: 0,
+                    arc: Some(crate::Arc {
+                        center_m: m([p[0], p[1], p[2]]),
+                        normal: [p[3], p[4], p[5]],
+                        x_axis_m: m(x),
+                        y_axis_m: m([p[11], p[12], p[13]]),
+                        radius_m: (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() / INCH,
+                        start_rad: p[9],
+                        end_rad: crate::read26::full_circle_end(p[9], p[10]),
+                    }),
+                });
+            }
+            _ => {}
+        }
+    }
+    for s in map.iter().take(hi).skip(lo) {
+        if let Slot::Object(Entity::Edge {
+            curve: Child::Ref(r) | Child::Obj(r),
+            ..
+        }) = s
+        {
+            if let Some(&i) = index_of_slot.get(r) {
+                if out[i].arc.is_some() {
+                    out[i].members += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A read/parse error.
 #[derive(Debug, Clone)]
 pub struct Error(pub String);
@@ -402,6 +458,9 @@ impl Model {
             definitions.push(Definition {
                 name: name.clone(),
                 guid: guid.clone(),
+                kind: crate::DefinitionKind::Component, // groups marked below
+                description: meta.desc.clone(),
+                source_path: meta.source.clone(),
                 behaviour: behaviour.clone(),
                 timestamp: *timestamp,
                 map_index: Some(ds.slot),
@@ -427,7 +486,7 @@ impl Model {
                 map[lo.min(map.len())..hi.min(map.len())]
                     .iter()
                     .filter_map(|s| match s {
-                        Slot::Object(Entity::ConstructionLine { params, .. }) => Some(Guide {
+                        Slot::Object(Entity::ConstructionLine { pid, params }) => Some(Guide {
                             def_index,
                             point_m: [
                                 r5(params[0] / INCH),
@@ -435,6 +494,8 @@ impl Model {
                                 r5(params[2] / INCH),
                             ],
                             direction: [r5(params[3]), r5(params[4]), r5(params[5])],
+                            pid: *pid,
+                            bounds: [params[6], params[7]],
                         }),
                         _ => None,
                     }),
@@ -511,6 +572,49 @@ impl Model {
                                 pid: *pid,
                                 plane: *plane,
                                 hidden: *hidden,
+                                name: String::new(),
+                                symbol: String::new(),
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                curves: curves_of(map, lo, hi),
+                guide_points: map[lo.min(map.len())..hi.min(map.len())]
+                    .iter()
+                    .filter_map(|s| match s {
+                        Slot::Object(Entity::ConstructionPoint {
+                            pid,
+                            point_in,
+                            anchor_in,
+                        }) => Some(crate::GuidePoint {
+                            pid: *pid,
+                            point_m: point_in.map(|x| x / INCH),
+                            anchor_m: anchor_in.map(|x| x / INCH),
+                        }),
+                        _ => None,
+                    })
+                    .collect(),
+                images: map[lo.min(map.len())..hi.min(map.len())]
+                    .iter()
+                    .filter_map(|s| match s {
+                        Slot::Object(Entity::Image {
+                            pid,
+                            defref,
+                            transform,
+                            hidden,
+                            layer,
+                        }) if matches!(
+                            map.get(*defref as usize),
+                            Some(Slot::Object(Entity::ComponentDef { .. }))
+                        ) =>
+                        {
+                            Some(crate::ImagePlacement {
+                                pid: *pid,
+                                defref: *defref,
+                                transform: **transform,
+                                hidden: *hidden,
+                                layer: *layer,
                             })
                         }
                         _ => None,
@@ -567,6 +671,24 @@ impl Model {
             .filter(|pid| root.sections.iter().any(|s| s.pid == *pid));
         geometry.push(root);
 
+        // A definition placed by a CGroup is a group's, one placed by a
+        // CImage an image's (§7.2, §10.4).
+        for slot in map.iter() {
+            let (defref, kind) = match slot {
+                Slot::Object(Entity::InstancePlaced {
+                    defref,
+                    is_group: true,
+                    ..
+                }) => (*defref, crate::DefinitionKind::Group),
+                Slot::Object(Entity::Image { defref, .. }) => {
+                    (*defref, crate::DefinitionKind::Image)
+                }
+                _ => continue,
+            };
+            if let Ok(i) = definition_links.binary_search_by_key(&defref, |l| l.0) {
+                definitions[definition_links[i].1].kind = kind;
+            }
+        }
         // Instances: every CGroup/CComponentInstance in the map, in
         // serialization order, linked by the def-ref = global slot.
         let round5 = |x: f64| (x * 1e5).round() / 1e5;
@@ -612,7 +734,30 @@ impl Model {
             }
         }
 
-        let s17 = crate::settings17::read(d, Some(map), &cw.layer_slots);
+        let mut s17 = crate::settings17::read(d, Some(map), &cw.layer_slots);
+        // Texts and dimensions belong to the definition whose slot range
+        // holds them (§4s: each definition's subtree is contiguous).
+        {
+            let mut slot_of_pid: std::collections::HashMap<u32, usize> = Default::default();
+            for (slot, e) in map.iter().enumerate() {
+                if let Slot::Object(Entity::Text { pid, .. } | Entity::Dimension { pid, .. }) = e {
+                    slot_of_pid.entry(*pid).or_insert(slot);
+                }
+            }
+            let owner = |pid: u32| -> Option<usize> {
+                let slot = *slot_of_pid.get(&pid)?;
+                cw.defs.iter().enumerate().find_map(|(i, ds)| {
+                    let hi = cw.defs.get(i + 1).map(|n| n.slot).unwrap_or(cw.root_slot_floor);
+                    (ds.slot < slot && slot < hi).then_some(ds.slot)
+                })
+            };
+            for t in &mut s17.texts {
+                t.def_index = owner(t.pid);
+            }
+            for dm in &mut s17.dimensions {
+                dm.def_index = owner(dm.pid);
+            }
+        }
         // Everything below reads the file, not the map: free it first.
         drop(owned_map);
         // Materials: content still comes from the byte-scan extractor;
@@ -799,6 +944,12 @@ impl Model {
     }
 
     /// Read and parse a `.skp` file from disk.
+    /// Write the model as a 2026 `.skp` file (`docs/WRITING.md`): the
+    /// same as `Document::from_model(self)?.write_to(path)`.
+    pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
+        crate::Document::from_model(self)?.write_to(path)
+    }
+
     pub fn read(path: impl AsRef<std::path::Path>) -> Result<Model, Error> {
         let d = std::fs::read(path).map_err(|e| Error(e.to_string()))?;
         Model::parse(&d)
@@ -944,6 +1095,7 @@ impl Model {
                 // tools/skpwalk.py is frozen — never a place for new
                 // capability — so this field can never join the comparison).
                 image_bytes: _,
+                jpeg_quality: _,
                 avg_rgba: _,
                 opacity: _,
             } => {
@@ -1987,6 +2139,7 @@ mod tests {
             resolved: (0, 0),
             mesh: crate::mesh::Mesh {
                 vertices: vec![],
+                vertex_pids: vec![],
                 faces: vec![crate::mesh::MeshFace {
                     pid: 0,
                     outer: vec![],
@@ -2003,6 +2156,9 @@ mod tests {
             placed: vec![],
             curve_members: vec![],
             sections: vec![],
+            curves: vec![],
+            guide_points: vec![],
+            images: vec![],
             active_section: None,
         }];
         let mut materials: Vec<Material> = Vec::new();
@@ -2068,6 +2224,7 @@ mod tests {
             resolved: (0, 0),
             mesh: crate::mesh::Mesh {
                 vertices: vec![],
+                vertex_pids: vec![],
                 faces: vec![crate::mesh::MeshFace {
                     pid: 0,
                     outer: vec![],
@@ -2084,6 +2241,9 @@ mod tests {
             placed: vec![],
             curve_members: vec![],
             sections: vec![],
+            curves: vec![],
+            guide_points: vec![],
+            images: vec![],
             active_section: None,
         }];
         // One solid material (no inline dib) placed at slot 1 by the

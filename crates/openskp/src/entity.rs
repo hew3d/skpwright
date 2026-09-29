@@ -32,9 +32,14 @@ pub enum Entity {
         x: f64,
         y: f64,
         z: f64,
+        /// File offset of the three coordinates (u32: the map slot must
+        /// stay at 64 bytes, and no 2017 file approaches 4 GiB).
+        at: u32,
     },
     Edge {
         pid: u32,
+        /// File offset of the drawbase (§4q), u32 as `Vertex::at`.
+        at: u32,
         soft: bool,
         smooth: bool,
         hidden: bool,
@@ -45,6 +50,8 @@ pub enum Entity {
     },
     Face {
         pid: u32,
+        /// File offset of the drawbase (§4q), u32 as `Vertex::at`.
+        at: u32,
         front_material: u16,
         back_material: u16,
         hidden: bool,
@@ -107,6 +114,8 @@ pub enum Entity {
         name: String,
         /// File offset of the 13-f64 transform block (top-level detection).
         tf_at: usize,
+        /// File offset of the drawbase (§4q).
+        drawbase_at: usize,
         hidden: bool,
         layer: u16,
         /// Drawbase matref (§4q, same slot as a face's): a material painted
@@ -125,6 +134,8 @@ pub enum Entity {
     ConstructionPoint {
         pid: u32,
         point_in: [f64; 3],
+        /// The tape-measure anchor the point was measured from, inches.
+        anchor_in: [f64; 3],
     },
     /// A tape-measure guide LINE — schema 1 (guide.skp root list, §4l
     /// single-instance rules): preamble + drawbase + point (inches) +
@@ -136,9 +147,15 @@ pub enum Entity {
         /// point (3), unit direction (3), line-parameter bounds (2); boxed.
         params: Box<[f64; 8]>,
     },
-    /// A placed image entity (exact extent — SKP_FORMAT §4l, §10.4).
+    /// A placed image (SKP_FORMAT §10.4): the instance layout (§7.2) —
+    /// drawbase, a pointer to the image's definition, the 13-f64
+    /// transform, a name and a GUID.
     Image {
         pid: u32,
+        defref: u32,
+        transform: Box<[f64; 13]>,
+        hidden: bool,
+        layer: u16,
     },
     VersionMap {
         entries: Vec<(String, u32)>,
@@ -245,6 +262,8 @@ pub enum Entity {
 pub struct DefMeta {
     pub name: String,
     pub desc: String,
+    /// Library provenance path (empty when none).
+    pub source: String,
     pub guid: String,
     pub timestamp: u32,
     /// Component behaviour (§7.1), decoded from the bytes after the
@@ -534,14 +553,16 @@ fn r_cversionmap(ar: &mut CArchive) -> Result<Entity, Stall> {
 
 fn r_cvertex(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
+    let at = ar.pos as u32;
     let x = ar.f8()?;
     let y = ar.f8()?;
     let z = ar.f8()?;
-    Ok(Entity::Vertex { pid, x, y, z })
+    Ok(Entity::Vertex { pid, x, y, z, at })
 }
 
 fn r_cedge(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
+    let at = ar.pos as u32;
     let drawbase = ar.take(10)?; // CDrawingElement base (SKP_FORMAT §4q)
     let soft = drawbase[5] != 0;
     let smooth = drawbase[6] != 0;
@@ -552,6 +573,7 @@ fn r_cedge(ar: &mut CArchive) -> Result<Entity, Stall> {
     let curve = ar.read_object()?; // associated CCurve (null for a straight edge)
     Ok(Entity::Edge {
         pid,
+        at,
         soft,
         smooth,
         hidden,
@@ -585,6 +607,7 @@ fn r_cloop(ar: &mut CArchive) -> Result<Entity, Stall> {
 
 fn r_cface(ar: &mut CArchive) -> Result<Entity, Stall> {
     let (pid, attrs) = entity_preamble_with_attrs(ar)?;
+    let at = ar.pos as u32;
     let drawbase = ar.take(10)?; // SKP_FORMAT §4q
     let front_material = u16::from_le_bytes([drawbase[0], drawbase[1]]); // 0 = none
     let hidden = drawbase[2] != 0;
@@ -606,6 +629,7 @@ fn r_cface(ar: &mut CArchive) -> Result<Entity, Stall> {
     let back_material = ar.u2()?; // back-face material u16 (0 = none)
     Ok(Entity::Face {
         pid,
+        at,
         front_material,
         back_material,
         hidden,
@@ -811,9 +835,16 @@ fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
     for slot in point_in.iter_mut() {
         *slot = ar.f8()?;
     }
-    ar.take(24)?; // reference point 3×f64 (the tape-measure anchor)
+    let mut anchor_in = [0.0f64; 3]; // the tape-measure anchor
+    for slot in anchor_in.iter_mut() {
+        *slot = ar.f8()?;
+    }
     ar.take(1)?; // u8 flag (1 in the corpus instance, 0 mid-definition)
-    Ok(Entity::ConstructionPoint { pid, point_in })
+    Ok(Entity::ConstructionPoint {
+        pid,
+        point_in,
+        anchor_in,
+    })
 }
 
 /// `CImage` schema 1 (SKP_FORMAT §4l, revised on guest-house): preamble,
@@ -831,12 +862,27 @@ fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// is NOT inline (it lives with the embedded CDibs).
 fn r_cimage(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    ar.take(10)?; // drawbase
-    let _layer = ar.read_object()?; // layer pointer (escalates on big maps)
-    ar.take(104)?; // 13×f64 placement block
-    let _path = ar.utf16()?;
+    let drawbase = ar.take(10)?; // §4q
+    let hidden = drawbase[2] != 0;
+    let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
+    // The image definition's object pointer, as an instance's (§4o).
+    let defref = match ar.read_object()? {
+        Child::Obj(i) | Child::Ref(i) => u32::try_from(i).unwrap_or(u32::MAX),
+        Child::Null => 0,
+    };
+    let mut transform = [0.0f64; 13];
+    for slot in transform.iter_mut() {
+        *slot = ar.f8()?;
+    }
+    let _name = ar.utf16()?;
     ar.take(16)?; // GUID
-    Ok(Entity::Image { pid })
+    Ok(Entity::Image {
+        pid,
+        defref,
+        transform: Box::new(transform),
+        hidden,
+        layer,
+    })
 }
 
 /// `CComponentInstance` schema 5 (SKP_FORMAT §4o): preamble + drawbase +
@@ -857,6 +903,7 @@ fn r_cgroup(ar: &mut CArchive) -> Result<Entity, Stall> {
 
 fn r_instance_like(ar: &mut CArchive, is_group: bool) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
+    let drawbase_at = ar.pos;
     let drawbase = ar.take(10)?; // SKP_FORMAT §4q
     let material = u16::from_le_bytes([drawbase[0], drawbase[1]]); // 0 = none
     let hidden = drawbase[2] != 0;
@@ -882,6 +929,7 @@ fn r_instance_like(ar: &mut CArchive, is_group: bool) -> Result<Entity, Stall> {
         transform: Box::new(transform),
         name,
         tf_at,
+        drawbase_at,
         hidden,
         layer,
         material,
@@ -1001,7 +1049,7 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
     let guid: String = guid_bytes.iter().map(|b| format!("{b:02x}")).collect();
     let name = ar.utf16()?;
     let desc = ar.utf16()?;
-    ar.utf16()?; // source path (library provenance)
+    let source = ar.utf16()?; // library provenance path
     let timestamp = ar.u4()?;
     // Behaviour (§7.1): after the timestamp come a u32 and 24 bytes, then
     // u8 glues, u8 cuts, u32 plane, u8 bits (1 faces the camera, 2 shadows
@@ -1045,6 +1093,7 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
         meta: Box::new(DefMeta {
             name,
             desc,
+            source,
             guid,
             timestamp,
             behaviour,

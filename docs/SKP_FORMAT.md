@@ -689,12 +689,15 @@ directly by the definition tail.
 
 ### 10.4 CImage (schema 1) [§4l]
 
-Preamble + drawbase + layer object pointer (a back-ref word; the `7F FF`
-+ u32 escape on large maps) + 13 × f64 placement block (inch-per-pixel
-scale plus pose, instance-transform-shaped) + utf16 source path + 16-byte
+The instance layout of §7.2: preamble + drawbase + an object pointer
+to the image's definition (a back-ref word; the `7F FF` + u32 escape on
+large maps) + the 13 × f64 transform + utf16 name (empty) + 16-byte
 GUID, nothing after: in house-plus.skp the next root entity's new-class
-record starts immediately behind the GUID. The pixel data lives in the
-document's embedded `CDib` pool, not inline; the linkage is undecoded.
+record starts immediately behind the GUID. The pointer resolves to the
+`CComponentDefinition` holding the image's face (feature-pack.skp's
+"Image"), whose 2026 twin is the definition of kind 2 the `0x1f40`
+placement refers to (§16.4, §16.5); the GUID is the placement's, equal
+to the twin's `0x1968`.
 
 ### 10.5 Attribute dictionaries [§4s, §4t]
 
@@ -1088,8 +1091,7 @@ Unknown bytes inside otherwise-exact records:
   annotation defaults (§10.11).
 
 CSectionPlane and CImage extents are pinned by a directly following
-record (feature-pack.skp, house-plus.skp); the CImage → `CDib` linkage
-remains undecoded (§10.3, §10.4).
+record (feature-pack.skp, house-plus.skp).
 
 Never observed as entity-list elements: CDimensionRadial, CPolyline3d,
 CComponentBehavior, CComponent, and the pre-model manager records
@@ -1177,7 +1179,7 @@ tags known to be containers.
 |---|---|
 | `0x0209` | model attribute dictionaries (§16.8) |
 | `0x0200` | option sets (§16.12) |
-| `0x01f5` | `0x03e8 > 0x03e9`: the next persistent id to allocate |
+| `0x01f5` | `0x03e8 > 0x03e9`: the next persistent id to allocate (above every id in the file; ids need only be unique — a written file with fresh ids past the model's opens) |
 | `0x01fa` | camera `0x34bc` (§16.9) |
 | `0x01fb` | rendering options `0x733c` (§16.10) |
 | `0x0204` | shadow info `0x6590` (§16.11) |
@@ -1233,8 +1235,8 @@ drawing-element header (its id is the id instances refer to) and pools:
 | `0x1392` guide points | `0x426c` | base `0x4268`, point `0x426d`, tape-measure anchor `0x426e` |
 | `0x1393` section planes | `0x445c` | drawing element, plane `0x445d` (4 f64), name `0x445e`, symbol `0x445f` |
 | `0x1394` | — | id of the active section plane (present only while one is active; read as `GeometryRun::active_section`) |
-| `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), … |
-| `0x1397` arc curves | `0x4c2c` | curve `0x4a38`, arc frame `0x4c2d` (16 f64) |
+| `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), `0x4a3a` u8 0, first and last member edge `0x4a3b` / `0x4a3c` in chain order: the members run in the edges' own start-to-end direction from the edge whose start vertex is a chain end (a closed chain from its first edge). SketchUp drops a curve whose ends do not match its chain (a written file re-saved, `docs/WRITING.md`) |
+| `0x1397` arc curves | `0x4c2c` | curve `0x4a38`, arc frame `0x4c2d` (16 f64): centre, unit normal, plane offset (−normal·centre), the radius-scaled x axis, the y axis (normal × x), the radius, and the start and end angles from the x axis (radians; a full circle ends at 0 or 2π). The 2017 body (§6.4) holds centre, normal, x, start, end, y |
 | `0x1398` texts | `0x55f0` | §16.13 |
 | `0x1399` dimensions | `0x5bcc` | §16.13 |
 | `0x138e` | — | id list of the container's top-level entities, in order |
@@ -1246,7 +1248,12 @@ A face's loops: `0x0dae > 0x1194` (loop) `> 0x1195 > 0x0fa0` (edge use:
 edge id `0x0fa1`, forward flag `0x0fa2`). The first loop is the outer
 boundary. Each use contributes its edge's start vertex when forward,
 else its end vertex; outer rings then match the 2017 mesh (and COLLADA)
-winding exactly, and inner loops run opposite to it.
+winding exactly, and inner loops run opposite to it. Equivalently, use
+*k* names the edge from ring[k−1] to ring[k] and is forward when that
+edge's start vertex is ring[k]; SketchUp refuses a file whose loops
+break this ("not a SketchUp model", `docs/WRITING.md`). The model's
+own container carries no `0x05de` id in its entity base; every
+definition's does.
 
 ### 16.5 Definitions and instances
 
@@ -1282,8 +1289,11 @@ paint, inherited as in §9.4), name `0x1965`, transform `0x1966` (13 f64,
 ### 16.6 Materials and layers
 
 A material record `0x32c8`: entity base (the id faces refer to), name
-`0x32cc` — the archive folder name, which turns 2017's unnamed `*N` into
-`_N` — and:
+`0x32cc` — the archive folder name: the material name with `* < > :`
+and path separators replaced by `_` (2017's unnamed `*N` becomes `_N`,
+`<Beige>` `_Beige_`) and a numeric suffix on a collision (`[Wood Floor
+Light]1`); the texture image is stored under the basename of
+`textureFilename`, which keeps the path a 2017 file recorded — and:
 
 | tag | meaning |
 |---|---|
@@ -1511,8 +1521,11 @@ creates a new font record.
 An anchor `0x5208`: kind `0x5209` (0 none, 2 a vertex, 5 a point on an
 edge), point or parameter `0x520a` (3 f64; for kind 5 the first is the
 edge parameter), and the anchored entity `0x520b > 0x53fc` {entity id
-`0x53fd`, instance path `0x53fe` (an id list, §16.2)}; `0x520c` has the
-same shape and was empty in every observed anchor.
+`0x53fd`, instance path `0x53fe` (an id list, §16.2: the placing
+instances from the model down to the entity's definition, empty for a
+model entity; SketchUp drops a text or dimension anchored inside a
+group without it)}; `0x520c` has the same shape and was empty in every
+observed anchor.
 
 A text `0x55f0`:
 
@@ -1562,8 +1575,9 @@ position, converted by the web app.
 ### 16.14 Styles, line styles and watermarks
 
 Styles `0x6978` (`0x0206`): `0x6979` lists style records `0x6b6c`
-{entity base, GUID `0x6b6d`, description `0x6b6e`, name `0x6b6f`,
-scene id list `0x6b70`}; `0x697a` is the active style id, `0x697b` a
+{entity base, GUID `0x6b6d`, description `0x6b6e`, name `0x6b6f`, the
+ids of the style's watermark records `0x6b70` (`box`: its one `0x2ee0`
+record's id)}; `0x697a` is the active style id, `0x697b` a
 style record for the active style's current settings (`<name>_1`),
 and `0x697c` a u8. That u8 is 0 in every file, including the
 conversions of 2017 files whose unsaved-changes flag is set. Reading
@@ -1630,7 +1644,9 @@ geometry and visible-layer properties, converted by the web app.
 
 - The 13 header bytes after the version string: `VFF`, u16 8, u16 1,
   u16 17 in every observed file, then a u32 that differs per file and is
-  not the CRC-32 of the archive, of any entry, or of the header.
+  not the CRC-32, CRC-32C, Adler-32, FNV, Murmur3 or xxHash32 of the
+  archive, of any entry, of the central directory, of the GUID or of the
+  header; SketchUp opens a file with it replaced (`docs/WRITING.md`).
 - Top level: `0x020d` (varies 1–3) and the constant sections listed in
   §16.3; the model-axes reading of `0x01fc` (never moved).
 - Containers: the meaning of `0x139f`'s bits; `0x139b`, `0x139e`.
@@ -1684,7 +1700,7 @@ This table is machine-checked against `CVersionMap` by
 | CDimensionRadial | 2 | entity lists (expected) | Resync | not in corpus |
 | CText | 9 | entity lists | Full | both variants; exact extent (§10.2) |
 | CSectionPlane | 2 | entity lists | Full | plane equation in the list's local frame; exact extent (§10.3) |
-| CImage | 1 | entity lists | Skip | exact extent; pixel linkage undecoded (§10.4) |
+| CImage | 1 | entity lists | Full | instance layout: definition pointer + transform (§10.4) |
 | CConstructionLine | 1 | entity lists | Full | guides (§10.3) |
 | CConstructionPoint | 0 | entity lists | Full | typed-dimension proven (§10.3) |
 | CConstructionGeometry | 0 | (base class) | Resync | never observed standalone |

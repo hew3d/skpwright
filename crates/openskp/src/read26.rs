@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::model::{Error, Model};
-use crate::zip::Archive;
+use crate::zip::{Archive, Entries};
 use crate::{
     AttrValue, Attribute, Definition, Diagnostic, FaceTexture, GeometryRun, Guide, Image, Instance,
     Layer, Material, Mesh, MeshEdge, MeshFace, PlacedInstance, SectionPlane, Topology, INCH,
@@ -257,10 +257,20 @@ const LOOP_USES: u16 = 0x1195;
 const EDGE_USE: u16 = 0x0FA0;
 const EDGE_USE_EDGE: u16 = 0x0FA1;
 const EDGE_USE_FORWARD: u16 = 0x0FA2;
+const EDGE_CURVE: u16 = 0x0BBB; // the owning curve, when a member
 const CURVE: u16 = 0x4A38;
 const CURVE_MEMBERS: u16 = 0x4A39;
+const ARC_CURVE: u16 = 0x4C2C; // wraps a curve + the arc frame
+const ARC_FRAME: u16 = 0x4C2D; // 16 f64: centre, normal, offset, x, y, radius, start, end
+const GUIDE_BASE: u16 = 0x4268; // guide line / point base: a drawing element
 const GUIDE_LINE: u16 = 0x4269;
 const GUIDE_LINE_GEOMETRY: u16 = 0x426A; // point, direction, bounds
+const GUIDE_POINT: u16 = 0x426C;
+const GUIDE_POINT_POINT: u16 = 0x426D;
+const GUIDE_POINT_ANCHOR: u16 = 0x426E;
+const IMAGE_PLACEMENT: u16 = 0x1F40; // wraps one instance of an image definition
+const SECTION_PLANE_NAME: u16 = 0x445E;
+const SECTION_PLANE_SYMBOL: u16 = 0x445F;
                                          // Instances.
 const GROUP: u16 = 0x1D4C;
 const INSTANCE: u16 = 0x1964;
@@ -299,6 +309,17 @@ const MATERIALS: u16 = 0x01F7;
 const LAYERS: u16 = 0x01F8;
 const DEFINITIONS: u16 = 0x01F9;
 const ROOT: u16 = 0x01F6;
+
+/// A full circle is stored with equal start and end angles by 2017 and
+/// by some 2026 saves, and as start + 2π by others; both readers report
+/// the latter.
+pub(crate) fn full_circle_end(start: f64, end: f64) -> f64 {
+    if end == start {
+        start + std::f64::consts::TAU
+    } else {
+        end
+    }
+}
 
 pub(crate) fn entity_id(n: &Node<'_>) -> Result<u32, Error> {
     let e = n.need(ENTITY)?;
@@ -396,7 +417,7 @@ pub(crate) fn unescape(s: &str) -> String {
 /// A missing XML (the material then reads as unnamed-colour black) or a
 /// missing texture image is recorded in `diags`, never silent.
 fn material(
-    zip: &Archive<'_>,
+    zip: &dyn Entries,
     rec: &Node<'_>,
     diags: &mut Vec<Diagnostic>,
 ) -> Result<(u32, Material), Error> {
@@ -457,6 +478,7 @@ fn material(
                 name,
                 texture: t.get("textureFilename").cloned(),
                 applied_size_in: size("xScale").zip(size("yScale")),
+                jpeg_quality: uint(rec.get(0x32CD)),
                 image_bytes,
                 avg_rgba,
                 opacity,
@@ -555,13 +577,53 @@ fn container(
     // Vertices, keyed by persistent id.
     let mut vindex: HashMap<u32, u32> = HashMap::new();
     let mut vertices = Vec::new();
+    let mut vertex_pids = Vec::new();
     if let Some(pool) = pool(n, VERTICES, diags) {
         for v in pool.nodes(VERTEX)? {
             let p: [f64; 3] = f64s(v.get(VERTEX_POINT), v.at)?;
             vindex.insert(entity_id(&v)?, vertices.len() as u32);
+            vertex_pids.push(entity_id(&v)?);
             // Same conversion as the 2017 mesh (× 0.0254), so both readers
             // produce bit-identical coordinates.
             vertices.push(p.map(|x| x * M_PER_INCH));
+        }
+    }
+    // Curves: the plain pool, then the arc pool (§16.4), indexed by id so
+    // edges can name theirs.
+    let mut curves = Vec::new();
+    let mut curve_index: HashMap<u32, u32> = HashMap::new();
+    let mut curve_members = Vec::new();
+    if let Some(pool) = pool(n, PLAIN_CURVES, diags) {
+        for c in pool.nodes(CURVE)? {
+            let members = uint(c.get(CURVE_MEMBERS)).unwrap_or(0);
+            curve_index.insert(entity_id(&c)?, curves.len() as u32);
+            curve_members.push(members);
+            curves.push(crate::Curve {
+                pid: entity_id(&c)?,
+                members,
+                arc: None,
+            });
+        }
+    }
+    if let Some(pool) = pool(n, ARC_CURVES, diags) {
+        for a in pool.nodes(ARC_CURVE)? {
+            let c = a.need(CURVE)?;
+            let p: [f64; 16] = f64s(a.get(ARC_FRAME), a.at)?;
+            let m = |v: [f64; 3]| v.map(|x| x * M_PER_INCH);
+            curve_index.insert(entity_id(&c)?, curves.len() as u32);
+            curves.push(crate::Curve {
+                pid: entity_id(&c)?,
+                members: uint(c.get(CURVE_MEMBERS)).unwrap_or(0),
+                arc: Some(crate::Arc {
+                    center_m: m([p[0], p[1], p[2]]),
+                    normal: [p[3], p[4], p[5]],
+                    x_axis_m: m([p[7], p[8], p[9]]),
+                    y_axis_m: m([p[10], p[11], p[12]]),
+                    radius_m: p[13] * M_PER_INCH,
+                    start_rad: p[14],
+                    end_rad: full_circle_end(p[14], p[15]),
+                }),
+            });
         }
     }
     let (mut con, mut sat) = (0usize, 0usize);
@@ -594,6 +656,7 @@ fn container(
                 smooth: h.flags & 0x10 != 0,
                 hidden: h.flags & 0x01 != 0,
                 layer: s.layer(h.layer),
+                curve: uint(e.get(EDGE_CURVE)).and_then(|c| curve_index.get(&c).copied()),
             });
         }
     }
@@ -606,6 +669,8 @@ fn container(
                 pid: h.id,
                 plane: f64s(sp.get(SECTION_PLANE_EQ), sp.at)?,
                 hidden: h.flags & 0x01 != 0,
+                name: text(sp.get(SECTION_PLANE_NAME)),
+                symbol: text(sp.get(SECTION_PLANE_SYMBOL)),
             });
         }
     }
@@ -722,6 +787,35 @@ fn container(
                 def_index: def.map(|d| d as usize),
                 point_m: [r5(v[0] / INCH), r5(v[1] / INCH), r5(v[2] / INCH)],
                 direction: [r5(v[3]), r5(v[4]), r5(v[5])],
+                pid: drawing(&g.need(GUIDE_BASE)?)?.id,
+                bounds: [v[6], v[7]],
+            });
+        }
+    }
+    let mut guide_points = Vec::new();
+    if let Some(pool) = pool(n, GUIDE_POINTS, diags) {
+        for g in pool.nodes(GUIDE_POINT)? {
+            let p: [f64; 3] = f64s(g.get(GUIDE_POINT_POINT), g.at)?;
+            let a: [f64; 3] = f64s(g.get(GUIDE_POINT_ANCHOR), g.at)?;
+            guide_points.push(crate::GuidePoint {
+                pid: drawing(&g.need(GUIDE_BASE)?)?.id,
+                point_m: p.map(|x| x * M_PER_INCH),
+                anchor_m: a.map(|x| x * M_PER_INCH),
+            });
+        }
+    }
+    let mut images = Vec::new();
+    if let Some(pool) = pool(n, IMAGES, diags) {
+        for im in pool.nodes(IMAGE_PLACEMENT)? {
+            let x = im.need(INSTANCE)?;
+            let h = drawing(&x)?;
+            images.push(crate::ImagePlacement {
+                pid: h.id,
+                defref: uint(x.get(INSTANCE_DEFINITION))
+                    .ok_or_else(|| err(x.at, "image placement without a definition"))?,
+                transform: f64s(x.get(INSTANCE_TRANSFORM), x.at)?,
+                hidden: h.flags & 0x01 != 0,
+                layer: s.layer(h.layer),
             });
         }
     }
@@ -730,12 +824,6 @@ fn container(
             .map(|r| Node::of_lenient(r).0.kids.len())
             .unwrap_or(0))
     };
-    let mut curve_members = Vec::new();
-    if let Some(pool) = pool(n, PLAIN_CURVES, diags) {
-        for c in pool.nodes(CURVE)? {
-            curve_members.push(uint(c.get(CURVE_MEMBERS)).unwrap_or(0));
-        }
-    }
     let top = n.get(ORDER).map(|r| id_list(r.data)).unwrap_or(0);
     Ok(Built {
         run: GeometryRun {
@@ -762,11 +850,15 @@ fn container(
             resolved: (sat, con),
             mesh: Mesh {
                 vertices,
+                vertex_pids,
                 faces,
                 edges,
             },
             placed,
             curve_members,
+            curves,
+            guide_points,
+            images,
         },
         instances,
         guides,
@@ -855,6 +947,12 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
     let start =
         crate::ctx::zip_start(d).ok_or_else(|| Error("no ZIP archive after the header".into()))?;
     let zip = Archive::open(d, start).map_err(Error)?;
+    parse_entries(&zip, version)
+}
+
+/// Parse a 2026 model from its archive entries — a file's ZIP, or a
+/// [`crate::Document`] in memory.
+pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     let dat = zip
         .read("model.dat")
         .map_err(Error)?
@@ -895,7 +993,7 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
     // default material. Both are recorded.
     if let Some(list) = section(&top, MATERIALS, &[0x30D4, 0x30D5], &mut diagnostics) {
         for r in list.all(0x32C8) {
-            let Ok((id, m)) = Node::of(r).and_then(|rec| material(&zip, &rec, &mut diagnostics))
+            let Ok((id, m)) = Node::of(r).and_then(|rec| material(zip, &rec, &mut diagnostics))
             else {
                 diagnostics.push(Diagnostic::Skipped {
                     class: "material".into(),
@@ -920,7 +1018,7 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
                 // 0x3c8f embeds the layer's colour material, Layer_<name>.
                 let rgba = match l.get(0x3C8F) {
                     Some(r) => match Node::of(r)?.node(0x32C8)? {
-                        Some(m) => match material(&zip, &m, &mut diagnostics)?.1 {
+                        Some(m) => match material(zip, &m, &mut diagnostics)?.1 {
                             Material::Solid { rgba, .. } => [rgba[0], rgba[1], rgba[2], 255],
                             Material::Textured { .. } => [0, 0, 0, 255],
                         },
@@ -1014,6 +1112,12 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
                     }
                 };
                 let timestamp = uint(d.get(0x1581)).unwrap_or(0);
+                let kind = match uint(d.get(0x1583)) {
+                    Some(1) => crate::DefinitionKind::Group,
+                    Some(2) => crate::DefinitionKind::Image,
+                    _ => crate::DefinitionKind::Component,
+                };
+                let provenance = (kind, text(d.get(0x157F)), text(d.get(0x1580)));
                 defs.push((
                     id,
                     text(d.get(DEFINITION_NAME)),
@@ -1022,6 +1126,7 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
                     rec,
                     behaviour,
                     timestamp,
+                    provenance,
                 ));
             }
         }
@@ -1069,11 +1174,14 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
     };
     let mut texts = Vec::new();
     let mut dimensions = Vec::new();
-    for (id, name, guid, ents, rec, behaviour, timestamp) in &defs {
+    for (id, name, guid, ents, rec, behaviour, timestamp, provenance) in &defs {
         definition_links.push((*id, definitions.len()));
         definitions.push(Definition {
             name: name.clone(),
             guid: guid.clone(),
+            kind: provenance.0,
+            description: provenance.1.clone(),
+            source_path: provenance.2.clone(),
             behaviour: behaviour.clone(),
             timestamp: *timestamp,
             map_index: Some(*id as usize),
@@ -1088,8 +1196,8 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
             })
         };
         match (
-            crate::settings26::texts(ents, &font_ids),
-            crate::settings26::dimensions(ents, &font_ids),
+            crate::settings26::texts(ents, &font_ids, Some(*id as usize)),
+            crate::settings26::dimensions(ents, &font_ids, Some(*id as usize)),
         ) {
             (Ok(t), Ok(dm)) => {
                 texts.extend(t);
@@ -1138,8 +1246,8 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
         }
 
         match (
-            crate::settings26::texts(&root, &font_ids),
-            crate::settings26::dimensions(&root, &font_ids),
+            crate::settings26::texts(&root, &font_ids, None),
+            crate::settings26::dimensions(&root, &font_ids, None),
         ) {
             (Ok(t), Ok(dm)) => {
                 texts.extend(t);
@@ -1202,7 +1310,7 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
             None
         }
     };
-    let st = match crate::settings26::styles(&top, &zip) {
+    let st = match crate::settings26::styles(&top, zip) {
         Ok(st) => st,
         Err(_) => {
             lenient("styles", 0x0206, false);
@@ -1256,9 +1364,8 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
 
     // Embedded images: every PNG/JPEG in the archive (thumbnails, textures).
     let mut images = Vec::new();
-    for e in &zip.entries {
-        let kind = match e
-            .name
+    for (name, size) in zip.list() {
+        let kind = match name
             .rsplit('.')
             .next()
             .map(str::to_ascii_lowercase)
@@ -1270,7 +1377,7 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
         };
         images.push(Image {
             kind: kind.into(),
-            bytes: e.size,
+            bytes: size,
         });
     }
 

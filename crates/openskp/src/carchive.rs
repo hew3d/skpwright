@@ -662,7 +662,7 @@ mod pid_width_tests {
         let child = ar.read_object()?;
         match child {
             Child::Obj(idx) => match &ar.map[idx] {
-                Slot::Object(Entity::Vertex { pid, x, y, z }) => Ok((*pid, *x, *y, *z)),
+                Slot::Object(Entity::Vertex { pid, x, y, z, .. }) => Ok((*pid, *x, *y, *z)),
                 _ => panic!("expected a Vertex in the map"),
             },
             other => panic!("expected Obj, got {other:?}"),
@@ -753,7 +753,7 @@ mod skip_tests {
         // The next object decodes normally — the stream stayed in sync.
         match ar.read_object_outcome().expect("vertex decodes") {
             ReadOutcome::Decoded(Child::Obj(idx)) => match &ar.map[idx] {
-                Slot::Object(Entity::Vertex { pid, x, y, z }) => {
+                Slot::Object(Entity::Vertex { pid, x, y, z, .. }) => {
                     assert_eq!((*pid, *x, *y, *z), (7, 1.0, 2.0, 3.0));
                 }
                 _ => panic!("expected a Vertex in the map"),

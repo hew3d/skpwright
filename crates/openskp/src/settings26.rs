@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::model::Error;
 use crate::read26::{entity_id, f64s, text, uint, xml_attrs, Node, Rec};
 use crate::settings::*;
-use crate::zip::Archive;
+use crate::zip::Entries;
 use crate::INCH;
 
 fn m3(v: [f64; 3]) -> [f64; 3] {
@@ -84,7 +84,7 @@ pub(crate) fn shadow(n: &Node<'_>) -> Result<ShadowInfo, Error> {
 
 /// The items of a `style.xml`: `(item id, variant type, text)` for the
 /// scalar items, and the watermarks of item 5001.
-fn style_document(xml: &str) -> (Vec<(u32, u32, String)>, Vec<Watermark>) {
+fn style_document(xml: &str) -> (Vec<(u32, u32, String)>, Vec<(Watermark, Option<String>)>) {
     let mut items = Vec::new();
     let mut watermarks = Vec::new();
     let mut rest = xml;
@@ -120,7 +120,7 @@ fn style_document(xml: &str) -> (Vec<(u32, u32, String)>, Vec<Watermark>) {
 
 /// The `<screenimage>` entries of a watermark list, in order, without the
 /// `<MODEL SPACE>` separator (§16.14).
-fn screen_images(xml: &str) -> Vec<Watermark> {
+fn screen_images(xml: &str) -> Vec<(Watermark, Option<String>)> {
     let mut out = Vec::new();
     let mut rest = xml;
     let mut background = true;
@@ -138,7 +138,25 @@ fn screen_images(xml: &str) -> Vec<Watermark> {
                     .and_then(|v| v.trim().parse::<f64>().ok())
                     .unwrap_or(0.0)
             };
-            out.push(Watermark {
+            // The image entry: `<n0:image path="watermarks/<file>">`,
+            // looked for inside this entry only — up to the next
+            // screenimage tag — and not at all when the tag is
+            // self-closing.
+            let entry = &rest[i..];
+            let entry_end = entry[13..]
+                .find(":screenimage ")
+                .map(|j| j + 13)
+                .unwrap_or(entry.len());
+            let self_closing = entry
+                .find('>')
+                .map(|e| entry[..e].ends_with('/'))
+                .unwrap_or(true);
+            let image_path = if self_closing {
+                None
+            } else {
+                xml_attrs(&entry[..entry_end], ":image ").and_then(|im| im.get("path").cloned())
+            };
+            out.push((Watermark {
                 name,
                 source_file: a.get("info_filename").cloned().unwrap_or_default(),
                 background,
@@ -152,7 +170,8 @@ fn screen_images(xml: &str) -> Vec<Watermark> {
                 mask: b("intensForAlpha"),
                 blend: f("alphaScale"),
                 scale: f("scale"),
-            });
+                image_bytes: None,
+            }, image_path));
         }
         rest = &rest[i + 13..];
     }
@@ -160,13 +179,20 @@ fn screen_images(xml: &str) -> Vec<Watermark> {
 }
 
 /// A style's settings from its `styles/<name>/style.xml`.
-fn style_settings(zip: &Archive<'_>, name: &str) -> (RenderingOptions, Vec<Watermark>) {
+fn style_settings(zip: &dyn Entries, name: &str) -> (RenderingOptions, Vec<Watermark>) {
     let mut ro = RenderingOptions::default();
     let Ok(Some(xml)) = zip.read(&format!("styles/{name}/style.xml")) else {
         return (ro, Vec::new());
     };
     let xml = String::from_utf8_lossy(&xml);
     let (items, watermarks) = style_document(&xml);
+    let watermarks: Vec<Watermark> = watermarks
+        .into_iter()
+        .map(|(mut w, path)| {
+            w.image_bytes = path.and_then(|p| zip.read(&p).ok().flatten());
+            w
+        })
+        .collect();
     for (id, ty, value) in items {
         let kind = match ty {
             1 => RoKind::Bool,
@@ -199,7 +225,7 @@ pub(crate) struct Styles26 {
     pub current_watermarks: Vec<Watermark>,
 }
 
-pub(crate) fn styles(top: &Node<'_>, zip: &Archive<'_>) -> Result<Styles26, Error> {
+pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Error> {
     let mut out = Vec::new();
     let mut by_id = HashMap::new();
     let mut active = None;
@@ -332,18 +358,19 @@ fn anchor(n: Option<Node<'_>>, at: usize) -> Result<Anchor, Error> {
             kind: 0,
             point_m: [0.0; 3],
             entity: None,
+            path: Vec::new(),
         });
     };
     let a = a.need(0x5208)?;
     let kind = uint(a.get(0x5209)).unwrap_or(0);
     let p = f64s::<3>(a.get(0x520A), at)?;
     // `0x520b > 0x53fc` names the anchored entity (§16.13).
-    let entity = match a.node(0x520B)? {
+    let (entity, path) = match a.node(0x520B)? {
         Some(e) => match e.node(0x53FC)? {
-            Some(t) => uint(t.get(0x53FD)),
-            None => None,
+            Some(t) => (uint(t.get(0x53FD)), ids(t.get(0x53FE))),
+            None => (None, Vec::new()),
         },
-        None => None,
+        None => (None, Vec::new()),
     };
     Ok(Anchor {
         kind,
@@ -353,11 +380,16 @@ fn anchor(n: Option<Node<'_>>, at: usize) -> Result<Anchor, Error> {
             m3(p)
         },
         entity,
+        path,
     })
 }
 
 /// The texts of an entity container (§16.13).
-pub(crate) fn texts(container: &Node<'_>, fonts: &HashMap<u32, usize>) -> Result<Vec<Text>, Error> {
+pub(crate) fn texts(
+    container: &Node<'_>,
+    fonts: &HashMap<u32, usize>,
+    def_index: Option<usize>,
+) -> Result<Vec<Text>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1398)? else {
         return Ok(out);
@@ -370,6 +402,7 @@ pub(crate) fn texts(container: &Node<'_>, fonts: &HashMap<u32, usize>) -> Result
         };
         let off = f64s::<3>(t.get(0x55F5), t.at)?;
         out.push(Text {
+            def_index,
             pid: entity_id(&t.need(0x07D0)?)?,
             content: text(t.get(0x55F1)),
             screen_position: [
@@ -394,6 +427,7 @@ pub(crate) fn texts(container: &Node<'_>, fonts: &HashMap<u32, usize>) -> Result
 pub(crate) fn dimensions(
     container: &Node<'_>,
     fonts: &HashMap<u32, usize>,
+    def_index: Option<usize>,
 ) -> Result<Vec<Dimension>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1399)? else {
@@ -402,6 +436,7 @@ pub(crate) fn dimensions(
     for d in list.nodes(0x5BCC)? {
         let base = d.need(0x59D8)?;
         out.push(Dimension {
+            def_index,
             pid: entity_id(&base.need(0x07D0)?)?,
             text_override: text(base.get(0x59D9)),
             start: anchor(d.node(0x5BCD)?, d.at)?,
@@ -477,4 +512,30 @@ pub(crate) fn dimension_defaults(
             .and_then(|q| q.data.try_into().ok())
             .unwrap_or([0, 0, 0, 255]),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screen_image_paths_stay_with_their_own_entry() {
+        let xml = concat!(
+            "<n0:screenimage name=\"A\" info_filename=\"a.png\" tiled=\"0\"/>",
+            "<n0:screenimage name=\"B\" info_filename=\"b.png\" tiled=\"1\">",
+            "<n0:images><n0:image path=\"watermarks/b.png\"/></n0:images>",
+            "</n0:screenimage>",
+            "<n0:screenimage name=\"C\" info_filename=\"c.png\"><n0:images/></n0:screenimage>",
+        );
+        let out = screen_images(xml);
+        let paths: Vec<(String, Option<String>)> = out.into_iter().map(|(w, p)| (w.name, p)).collect();
+        assert_eq!(
+            paths,
+            vec![
+                ("A".to_string(), None),
+                ("B".to_string(), Some("watermarks/b.png".to_string())),
+                ("C".to_string(), None),
+            ]
+        );
+    }
 }

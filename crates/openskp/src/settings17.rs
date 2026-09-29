@@ -323,10 +323,12 @@ fn watermark_at(d: &[u8], i: usize, background: bool) -> Option<(Watermark, usiz
     let name = mfc_str_at(d, j + 29)?;
     let k = mfc_str_end_at(d, j + 29)?;
     let (new, body) = object_ref(d, k)?;
-    let end = if new {
-        body + 8 + u32le(d, body + 4)? as usize
+    // An inline CDib (§8.2): subtype u32, length u32, payload.
+    let (end, image_bytes) = if new {
+        let len = u32le(d, body + 4)? as usize;
+        (body + 8 + len, d.get(body + 8..body + 8 + len).map(<[u8]>::to_vec))
     } else {
-        body
+        (body, None)
     };
     // The 2017 record keeps the aspect-ratio byte set while the wizard
     // hides the control; the flag only means anything for a stretched
@@ -344,6 +346,7 @@ fn watermark_at(d: &[u8], i: usize, background: bool) -> Option<(Watermark, usiz
             mask: b[4] != 0,
             blend,
             scale,
+            image_bytes,
         },
         end,
     ))
@@ -734,6 +737,7 @@ fn annotations(map: &[Slot], s: &mut Settings17) {
         _ => None,
     };
     let anchor = |kind: u32, p: [f64; 3], entity: &Child| Anchor {
+        path: Vec::new(), // the 2017 text body's instance path is not decoded
         kind,
         point_m: if kind == 5 {
             [p[0], p[1] / INCH, p[2] / INCH]
@@ -758,6 +762,7 @@ fn annotations(map: &[Slot], s: &mut Settings17) {
                 };
                 s.texts.push(Text {
                     pid: *pid,
+                    def_index: None, // set by the caller from the map slot
                     content: t.content.clone(),
                     screen_position: t.screen_position,
                     anchor: anchor(t.anchor_kind, t.anchor_point, &t.anchor_entity),
@@ -774,6 +779,7 @@ fn annotations(map: &[Slot], s: &mut Settings17) {
             Slot::Object(Entity::Dimension { pid, body: dm }) => {
                 s.dimensions.push(Dimension {
                     pid: *pid,
+                    def_index: None, // set by the caller from the map slot
                     text_override: dm.text_override.clone(),
                     start: anchor(dm.anchors[0].0, dm.anchors[0].1, &dm.anchors[0].2),
                     end: anchor(dm.anchors[1].0, dm.anchors[1].1, &dm.anchors[1].2),

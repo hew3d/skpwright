@@ -21,6 +21,7 @@ fn material_json(m: &openskp::Material) -> Value {
             applied_size_in,
             image_bytes,
             avg_rgba,
+            jpeg_quality: _,
             opacity,
         } => json!({
             "name": name, "kind": "textured", "texture": texture,

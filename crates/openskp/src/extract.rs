@@ -209,6 +209,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 name,
                 texture: tex,
                 applied_size_in: asize,
+                jpeg_quality: None,
                 image_bytes,
                 avg_rgba,
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),
@@ -248,6 +249,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 name,
                 texture: tex,
                 applied_size_in: asize,
+                jpeg_quality: None,
                 image_bytes: None, // shared: bytes live on the referenced material
                 avg_rgba,
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),
@@ -396,11 +398,40 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
                             round_to(pt[2] / INCH, 5),
                         ],
                         direction: [round_to(dr[0], 5), round_to(dr[1], 5), round_to(dr[2], 5)],
+                        pid: 0,
+                        bounds: [
+                            f64le(d, p + 48).unwrap_or(-1e30),
+                            f64le(d, p + 56).unwrap_or(1e30),
+                        ],
                     });
                 }
             }
         }
         i += 1;
+    }
+    out
+}
+
+/// The solid materials of a 2017 file as `(name, file offset of the RGBA
+/// bytes)`: the opacity f64 follows at +16 and its use flag at +24 (§8.1).
+/// The detection is the one `materials` applies to the solid shape.
+pub(crate) fn solid_material_sites(d: &[u8]) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for (_start, len, end) in str_markers(d) {
+        if len == 0 {
+            continue;
+        }
+        let Some(name) = marker_name(d, len, end) else {
+            continue;
+        };
+        if !is_printable(&name) {
+            continue;
+        }
+        let e = end + len * 2;
+        if d.get(e..e + 2) == Some(b"\x00\x00") && d.get(e + 6..e + 10) == Some(b"\xff\xfe\xff\x00")
+        {
+            out.push((name, e + 2));
+        }
     }
     out
 }
@@ -645,6 +676,9 @@ pub fn component_tree(
         .map(|x| Definition {
             name: x.name.clone(),
             guid: x.guid.clone(),
+            kind: Default::default(),
+            description: String::new(),
+            source_path: String::new(),
             behaviour: Default::default(),
             timestamp: 0,
             map_index: None, // byte-scan path: the global slot is unknown

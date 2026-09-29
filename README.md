@@ -120,8 +120,15 @@ cargo test --workspace --release     # the acceptance suite
   strings are followed by a ZIP archive is read as a 2026 file.
 - **Identified but degraded:** 2013–2016 saves parse header-level with
   loud diagnostics.
-- **Read-only:** writing `.skp` is a parked milestone
-  ([`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)).
+- **Writing 2026 files.** A 2026 file round-trips byte for byte through
+  the lossless `Document` (its DEFLATE streams re-encoded exactly), any
+  `Model` — read from either container or built by another program —
+  writes as a 2026 file that SketchUp opens and that reads back
+  equivalent, and a `Document` takes surgical edits (a colour, a
+  transform, a coordinate) that change one record and nothing else
+  ([`docs/WRITING.md`](docs/WRITING.md)). A 2017 file takes the same
+  in-place edits byte for byte; authoring the 2017 format is not
+  supported.
 
 ## Repository layout
 

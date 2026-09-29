@@ -12,21 +12,37 @@ const LOCAL_SIG: u32 = 0x0403_4b50;
 /// input without constraining real models.
 const MAX_ENTRY: usize = 1 << 30;
 /// Largest accepted inflate ratio. The most compressible entry in the
-/// corpus is 5.9:1 (style XML; `model.dat` compresses less), so 100:1 is
-/// ample for real files while bounding a crafted DEFLATE stream (which can
-/// reach ~1032:1) to 100× its own size.
-const MAX_DEFLATE_RATIO: usize = 100;
+/// corpus is 5.9:1 (style XML; `model.dat` compresses less). The bound is
+/// DEFLATE's own ceiling (a 258-byte match in one bit pair is ~1032:1), so
+/// no stream that inflates cleanly is refused — a `model.dat` of repeated
+/// records written at level 1 can pass 100:1 — while a crafted declared
+/// size is still capped relative to the file.
+const MAX_DEFLATE_RATIO: usize = 1032;
 
 /// One central-directory entry.
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub name: String,
+    /// General-purpose bit flags of the local header (bits 1–2 record the
+    /// compression level SketchUp used: `0x6` = fastest, `0x0` = normal).
+    flags: u16,
     method: u16,
     crc32: u32,
     compressed: usize,
     pub size: usize,
     /// Absolute offset of the entry's local file header in the file.
     local: usize,
+}
+
+impl Entry {
+    pub fn flags(&self) -> u16 {
+        self.flags
+    }
+
+    /// Compression method: 8 (DEFLATE) or 0 (stored).
+    pub fn method(&self) -> u16 {
+        self.method
+    }
 }
 
 /// A ZIP archive embedded somewhere inside `data` (the `.skp` header
@@ -105,8 +121,11 @@ impl<'a> Archive<'a> {
             if flags & 1 != 0 {
                 return Err("encrypted ZIP entries are not supported".into());
             }
+            let name = String::from_utf8(name.to_vec())
+                .map_err(|_| format!("entry name at {o:#x} is not UTF-8"))?;
             entries.push(Entry {
-                name: String::from_utf8_lossy(name).into_owned(),
+                name,
+                flags,
                 method,
                 crc32,
                 compressed,
@@ -120,6 +139,15 @@ impl<'a> Archive<'a> {
 
     pub fn entry(&self, name: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.name == name)
+    }
+
+    /// The entry's compressed bytes exactly as stored in the archive.
+    pub(crate) fn raw(&self, e: &Entry) -> &'a [u8] {
+        let d = self.data;
+        let nlen = u16_at(d, e.local + 26).unwrap_or(0) as usize;
+        let xlen = u16_at(d, e.local + 28).unwrap_or(0) as usize;
+        let start = e.local + 30 + nlen + xlen;
+        d.get(start..start + e.compressed).unwrap_or(&[])
     }
 
     /// The uncompressed bytes of `e`, CRC-checked.
@@ -183,6 +211,118 @@ impl<'a> Archive<'a> {
     }
 }
 
+/// A source of named entries: the ZIP archive of a file on disk, or a
+/// [`crate::Document`] being edited in memory. The 2026 reader reads
+/// through this so both produce one `Model`.
+pub(crate) trait Entries {
+    /// The entry's decoded bytes; `Ok(None)` when absent.
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String>;
+    /// Every entry's name and decoded size, in archive order.
+    fn list(&self) -> Vec<(String, usize)>;
+}
+
+impl Entries for Archive<'_> {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        Archive::read(self, name)
+    }
+    fn list(&self) -> Vec<(String, usize)> {
+        self.entries.iter().map(|e| (e.name.clone(), e.size)).collect()
+    }
+}
+
+/// One entry to write: its name, general-purpose flags, CRC-32 and size of
+/// the decoded content, and the already-compressed DEFLATE stream.
+#[derive(Clone)]
+pub(crate) struct OutEntry<'a> {
+    pub name: &'a str,
+    pub flags: u16,
+    pub crc32: u32,
+    pub size: usize,
+    pub compressed: &'a [u8],
+}
+
+/// Serialize an archive exactly as SketchUp 2026 writes one
+/// (`docs/WRITING.md`): per entry a local header with version 45, method
+/// 8, time 0, date 0x0020, and a 20-byte all-zero ZIP64 extra field; a
+/// central directory with version-made-by 0, version-needed 20, no extra
+/// field, no comment, internal attribute 1 on `.xml` entries and no external
+/// attributes; a plain end-of-central-directory
+/// record. Offsets count from the archive's first byte.
+///
+/// The layout is plain ZIP32 (the ZIP64 extra field is empty), so an
+/// archive past 4 GiB, an entry past 4 GiB, more than 65,535 entries or a
+/// name past 65,535 bytes is refused rather than written with wrapped
+/// fields.
+pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String> {
+    if entries.len() > u16::MAX as usize {
+        return Err(format!("{} entries exceed the ZIP32 limit of 65535", entries.len()));
+    }
+    let too_big = |what: &str, name: &str, n: usize| -> Result<u32, String> {
+        u32::try_from(n).map_err(|_| format!("{name}: {what} {n} exceeds the ZIP32 limit"))
+    };
+    for e in entries {
+        too_big("size", e.name, e.size)?;
+        too_big("compressed size", e.name, e.compressed.len())?;
+        if e.name.len() > u16::MAX as usize {
+            return Err(format!("entry name of {} bytes exceeds the ZIP32 limit", e.name.len()));
+        }
+    }
+    let mut z = Vec::new();
+    let mut locals = Vec::with_capacity(entries.len());
+    for e in entries {
+        locals.push(too_big("offset", e.name, z.len())?);
+        z.extend(LOCAL_SIG.to_le_bytes());
+        z.extend(45u16.to_le_bytes());
+        z.extend(e.flags.to_le_bytes());
+        z.extend(8u16.to_le_bytes());
+        z.extend(0u16.to_le_bytes()); // time
+        z.extend(0x0020u16.to_le_bytes()); // date
+        z.extend(e.crc32.to_le_bytes());
+        z.extend((e.compressed.len() as u32).to_le_bytes());
+        z.extend((e.size as u32).to_le_bytes());
+        z.extend((e.name.len() as u16).to_le_bytes());
+        z.extend(20u16.to_le_bytes());
+        z.extend(e.name.as_bytes());
+        z.extend([0x01, 0x00, 0x10, 0x00]);
+        z.extend([0u8; 16]);
+        z.extend(e.compressed);
+    }
+    let cd = z.len();
+    too_big("central directory offset", "archive", cd)?;
+    for (e, &local) in entries.iter().zip(&locals) {
+        z.extend(CDIR_SIG.to_le_bytes());
+        z.extend(0u16.to_le_bytes()); // version made by
+        z.extend(20u16.to_le_bytes()); // version needed
+        z.extend(e.flags.to_le_bytes());
+        z.extend(8u16.to_le_bytes());
+        z.extend(0u16.to_le_bytes());
+        z.extend(0x0020u16.to_le_bytes());
+        z.extend(e.crc32.to_le_bytes());
+        z.extend((e.compressed.len() as u32).to_le_bytes());
+        z.extend((e.size as u32).to_le_bytes());
+        z.extend((e.name.len() as u16).to_le_bytes());
+        z.extend(0u16.to_le_bytes()); // extra
+        z.extend(0u16.to_le_bytes()); // comment
+        z.extend(0u16.to_le_bytes()); // disk
+        // Internal attributes: 1 (text) on `.xml` entries only, in every
+        // corpus file (`.dat` entries are level 1 but not flagged text).
+        z.extend(u16::from(e.name.to_ascii_lowercase().ends_with(".xml")).to_le_bytes());
+        z.extend(0u32.to_le_bytes()); // external attributes
+        z.extend(local.to_le_bytes());
+        z.extend(e.name.as_bytes());
+    }
+    let cd_len = (z.len() - cd) as u32;
+    z.extend(EOCD_SIG.to_le_bytes());
+    z.extend(0u16.to_le_bytes());
+    z.extend(0u16.to_le_bytes());
+    z.extend((entries.len() as u16).to_le_bytes());
+    z.extend((entries.len() as u16).to_le_bytes());
+    z.extend(cd_len.to_le_bytes());
+    z.extend((cd as u32).to_le_bytes());
+    z.extend(0u16.to_le_bytes());
+    Ok(z)
+}
+
 /// CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320), as ZIP stores it.
 pub fn crc32(data: &[u8]) -> u32 {
     static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
@@ -207,7 +347,7 @@ pub fn crc32(data: &[u8]) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -218,6 +358,12 @@ mod tests {
 
     /// A minimal one-entry archive with `comment` appended to its EOCD.
     fn archive(name: &str, body: &[u8], comment: &[u8]) -> Vec<u8> {
+        stored_archive(name.as_bytes(), body, comment)
+    }
+
+    /// A one-entry archive whose entry is stored (method 0), with the raw
+    /// `name` bytes and `comment` appended to its EOCD.
+    pub(crate) fn stored_archive(name: &[u8], body: &[u8], comment: &[u8]) -> Vec<u8> {
         let mut z = Vec::new();
         let crc = crc32(body).to_le_bytes();
         let (n, l) = (
@@ -230,7 +376,7 @@ mod tests {
         z.extend(l);
         z.extend(n);
         z.extend([0, 0]);
-        z.extend(name.as_bytes());
+        z.extend(name);
         z.extend(body);
         let cd = z.len();
         z.extend([0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -240,7 +386,7 @@ mod tests {
         z.extend(n);
         z.extend([0; 12]);
         z.extend(0u32.to_le_bytes());
-        z.extend(name.as_bytes());
+        z.extend(name);
         let cd_len = (z.len() - cd) as u32;
         z.extend([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 1, 0, 1, 0]);
         z.extend(cd_len.to_le_bytes());
@@ -316,5 +462,27 @@ mod tests {
                     .unwrap_or_else(|err| panic!("{}: {err}", p.display()));
             }
         }
+    }
+
+    #[test]
+    fn entry_names_must_be_utf8() {
+        let z = stored_archive(b"model\xff.dat", b"x", b"");
+        let err = Archive::open(&z, 0).err().unwrap();
+        assert!(err.contains("not UTF-8"), "{err}");
+    }
+
+    #[test]
+    fn write_archive_refuses_zip32_overflows() {
+        let one = OutEntry {
+            name: "a",
+            flags: 0,
+            crc32: 0,
+            size: 0,
+            compressed: &[3, 0],
+        };
+        assert!(write_archive(&[one.clone()]).is_ok());
+        let many = vec![one; u16::MAX as usize + 1];
+        let err = write_archive(&many).err().unwrap();
+        assert!(err.contains("65535"), "{err}");
     }
 }

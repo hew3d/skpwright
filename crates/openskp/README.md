@@ -48,7 +48,11 @@ followed by a ZIP archive is read as a 2026 file. Production-scale
 models read on both paths (a 464 MB 2017 house in 12 s and 2 GB); a
 process too small to hold a model gets a named out-of-memory error
 instead of aborting, and a damaged record is skipped and reported rather
-than failing the file. Writing `.skp` is not supported.
+than failing the file. Writing is supported for the 2026 container:
+`Document` round-trips a file byte for byte and takes surgical edits,
+and `Model::write` / `Document::from_model` author a 2026 file from any
+model, including one read from a 2017 file; `Document17` takes in-place
+edits on a 2017 file.
 
 See [`docs/SDK.md`](https://github.com/hew3d/openskp/blob/main/docs/SDK.md)
 for the full guide, and the companion crates

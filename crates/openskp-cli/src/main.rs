@@ -4,16 +4,28 @@
 //!   openskp model <file>   human-readable decode summary
 //!   openskp json  <file>   full model as JSON (stdout)
 //!   openskp mesh  <file>   concrete mesh + composed scene as JSON (stdout)
+//!   openskp write <in> <out>
+//!                          write the model as a 2026 file (a 2017 input
+//!                          is converted)
+//!   openskp copy  <in> <out> [--repack]
+//!                          lossless 2026 round trip: the same bytes back;
+//!                          --repack re-encodes every archive entry
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: openskp <id|model|json|mesh> <file.skp>");
+        eprintln!("usage: openskp <id|model|json|mesh> <file.skp> | openskp write <in> <out> | openskp copy <in> <out> [--repack]");
         return ExitCode::FAILURE;
     }
     let (cmd, path) = (args[1].as_str(), args[2].as_str());
+    if cmd == "copy" {
+        return copy(path, &args[3..]);
+    }
+    if cmd == "write" {
+        return write(path, &args[3..]);
+    }
     let data = match std::fs::read(path) {
         Ok(d) => d,
         Err(e) => {
@@ -55,7 +67,61 @@ fn main() -> ExitCode {
             }
         },
         other => {
-            eprintln!("openskp: unknown command {other:?} (id|model|json|mesh)");
+            eprintln!("openskp: unknown command {other:?} (id|model|json|mesh|write|copy)");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `write <in> <out>`: read any supported file and write it as a 2026
+/// file from its Model.
+fn write(input: &str, rest: &[String]) -> ExitCode {
+    let Some(output) = rest.first() else {
+        eprintln!("usage: openskp write <in.skp> <out.skp>");
+        return ExitCode::FAILURE;
+    };
+    let model = match openskp::Model::read(input) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("openskp: {input}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match model.write(output) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("openskp: cannot write {output}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `copy <in> <out> [--repack]`: open the 2026 document losslessly and
+/// write it back — byte-identical, with every entry re-encoded from its
+/// content under `--repack`.
+fn copy(input: &str, rest: &[String]) -> ExitCode {
+    let Some(output) = rest.first() else {
+        eprintln!("usage: openskp copy <in.skp> <out.skp> [--repack]");
+        return ExitCode::FAILURE;
+    };
+    let repack = rest.iter().skip(1).any(|a| a == "--repack");
+    let mut doc = match openskp::Document::read(input) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("openskp: {input}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if repack {
+        doc.repack();
+    }
+    for n in doc.notes() {
+        eprintln!("openskp: note: {n}");
+    }
+    match doc.write_to(output) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("openskp: cannot write {output}: {e}");
             ExitCode::FAILURE
         }
     }
@@ -198,6 +264,7 @@ fn summary(path: &str, m: &openskp::Model, data: &[u8]) {
                     texture,
                     image_bytes: _,
                     avg_rgba: _,
+                    jpeg_quality: _,
                     applied_size_in,
                     opacity,
                 } => {

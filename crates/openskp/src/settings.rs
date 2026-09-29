@@ -449,6 +449,9 @@ pub struct Watermark {
     pub blend: f64,
     /// Scale, 0–1.
     pub scale: f64,
+    /// The watermark's image (PNG or JPEG bytes), when the reader could
+    /// reach it.
+    pub image_bytes: Option<Vec<u8>>,
 }
 
 /// A saved style (§10.8, §16.14): its display settings and watermarks.
@@ -536,6 +539,11 @@ pub struct Anchor {
     pub point_m: [f64; 3],
     /// Persistent id of the anchored entity, when one is stored.
     pub entity: Option<u32>,
+    /// The instance path to that entity when it lives inside a group or
+    /// component: the persistent ids of the placing instances from the
+    /// model down (§16.13 `0x53fe`). Empty for an entity among the
+    /// model's own, and on the 2017 path, which does not decode it.
+    pub path: Vec<u32>,
 }
 
 /// How a text is led to its anchor.
@@ -550,6 +558,9 @@ pub enum Leader {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Text {
     pub pid: u32,
+    /// The owning definition's `Definition::map_index`; `None` for a text
+    /// among the model's own entities.
+    pub def_index: Option<usize>,
     pub content: String,
     /// Screen position as fractions of the view (screen text).
     pub screen_position: [f64; 2],
@@ -568,6 +579,9 @@ pub struct Text {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dimension {
     pub pid: u32,
+    /// The owning definition's `Definition::map_index`; `None` for a
+    /// dimension among the model's own entities.
+    pub def_index: Option<usize>,
     /// Empty for the automatic measurement text.
     pub text_override: String,
     pub start: Anchor,

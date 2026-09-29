@@ -16,6 +16,9 @@ const METERS_PER_INCH: f64 = 0.0254;
 #[derive(Debug, Clone, Default)]
 pub struct Mesh {
     pub vertices: Vec<[f64; 3]>,
+    /// Each vertex's persistent id (§4i), parallel to `vertices`; 0 when
+    /// unknown. Texts and dimensions anchor to vertices by this id.
+    pub vertex_pids: Vec<u32>,
     pub faces: Vec<MeshFace>,
     pub edges: Vec<MeshEdge>,
 }
@@ -175,6 +178,8 @@ pub struct MeshEdge {
     pub hidden: bool,
     /// Layer archive slot (0 = default layer); link via `Model::layer_of`.
     pub layer: u16,
+    /// Index into the run's `curves` when the edge belongs to a curve.
+    pub curve: Option<u32>,
 }
 
 /// Build the mesh from a run's object pool. `base` is the resolver's voted
@@ -210,8 +215,9 @@ pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize)
     let mut mesh = Mesh::default();
     let mut vert_of_slot: std::collections::HashMap<usize, u32> = Default::default();
     for (i, slot) in map.iter().enumerate().take(hi).skip(lo) {
-        if let Slot::Object(Entity::Vertex { x, y, z, .. }) = slot {
+        if let Slot::Object(Entity::Vertex { pid, x, y, z, .. }) = slot {
             vert_of_slot.insert(i, mesh.vertices.len() as u32);
+            mesh.vertex_pids.push(*pid);
             mesh.vertices.push([
                 x * METERS_PER_INCH,
                 y * METERS_PER_INCH,
@@ -221,6 +227,17 @@ pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize)
     }
     let vert_of_child = |c: &Child| -> Option<u32> { vert_of_slot.get(&deref(c)?).copied() };
 
+    // Curves, in pool order: the index each member edge carries.
+    let mut curve_of_slot: std::collections::HashMap<usize, u32> = Default::default();
+    for (i, slot) in map.iter().enumerate().take(hi).skip(lo) {
+        if matches!(
+            slot,
+            Slot::Object(Entity::Curve { .. }) | Slot::Object(Entity::ArcCurve { .. })
+        ) {
+            let n = curve_of_slot.len() as u32;
+            curve_of_slot.insert(i, n);
+        }
+    }
     // Edges, in pool order.
     for slot in map.iter().take(hi).skip(lo) {
         if let Slot::Object(Entity::Edge {
@@ -231,6 +248,7 @@ pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize)
             layer,
             v0,
             v1,
+            curve,
             ..
         }) = slot
         {
@@ -243,6 +261,7 @@ pub(crate) fn build_range(map: &[Slot], base: Option<i64>, lo: usize, hi: usize)
                     smooth: *smooth,
                     hidden: *hidden,
                     layer: *layer,
+                    curve: deref(curve).and_then(|s| curve_of_slot.get(&s).copied()),
                 });
             }
         }

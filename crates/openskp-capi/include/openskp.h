@@ -42,6 +42,10 @@ const char *openskp_model_json(openskp_model *m);
  * + inherited material slot) for world-space assembly. NULL if m is NULL. */
 const char *openskp_mesh_json(openskp_model *m);
 
+/* Write the model as a SketchUp 2026 .skp file (a 2017 model is converted).
+ * 0 on success, nonzero on error. */
+int openskp_write(const openskp_model *m, const char *path);
+
 /* Number of component/group definitions. 0 if m is NULL. */
 size_t openskp_definition_count(const openskp_model *m);
 

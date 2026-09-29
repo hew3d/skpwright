@@ -72,6 +72,12 @@ continue-past-unknown parsing has to be architected, not patched in.
   - `mesh.rs` / `model.rs` — mesh materialization (ring chaining,
     plane-oriented winding, UV transforms) and model assembly with JSON
     writers.
+  - `doc26.rs`, `tree26.rs`, `deflate.rs`, `zip.rs` (writer half) — the
+    lossless 2026 document: the owned record tree, the zlib-exact DEFLATE
+    encoder and the archive writer (`docs/WRITING.md`).
+  - `build26.rs`, `xml26.rs`, `edit26.rs` — authoring a 2026 document
+    from a `Model`, the material/style documents and thumbnails it
+    needs, and the surgical setters.
   - Diagnostics are load-bearing: anomalies are recorded, never silent,
     and "zero desync diagnostics on every 2017 corpus file" is a standing
     regression test.
@@ -95,6 +101,7 @@ continue-past-unknown parsing has to be architected, not patched in.
 | 4 | UVs: the `CFaceTextureCoords` body, pin lists, and the projective UV formula |
 | 5 | Hardening: persistent-id bitmask, big-tag escapes, version degradation for 2013–2016, stress-scale walks |
 | 6 | The single-archive model: the continuous walk, whole-model COLLADA equivalence, the third-party benchmark, and the C ABI mesh surface |
+| 7 | Writing: the lossless 2026 document, the zlib-exact encoder, authoring from a `Model`, surgical edits, SketchUp acceptance |
 
 ## Acceptance state
 
@@ -131,10 +138,12 @@ equivalent to it. Unset (the default), the test passes vacuously.
 
 Roughly in order of likely value:
 
-- **Write support.** Staged plan: same-length in-place edits first
-  (material color is known to round-trip byte-exactly), then full
-  `CArchive` authoring with save-noise reproduction (doc id, re-rendered
-  thumbnails). A distinct, larger effort than reading.
+- **Writing the 2017 format.** 2026 writing is complete
+  (`docs/WRITING.md`). The 2017 container needs every object written
+  through one slot-assigning `CArchive` writer, which means framing the
+  pre-model region and the document tail object by object first; the
+  design and the local SketchUp 2017 acceptance loop are in
+  `docs/WRITING.md`.
 - **Releases 2018–2025.** Unobserved. `detect_container` reads any file
   whose header strings are followed by a ZIP archive as a 2026 file, and
   the 2026 reader reports record tags it does not know at the top level

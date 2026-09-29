@@ -1,0 +1,502 @@
+//! The side files of a 2026 archive that the authoring path writes
+//! (`docs/WRITING.md`): `materials/<folder>/material.xml`,
+//! `styles/<name>/style.xml`, the two `meta/` thumbnail PNGs and
+//! `meta/meta.dat`. Every element, attribute and constant below is the
+//! one the corpus files carry (SKP_FORMAT §16.6, §16.14, §16.1).
+
+use crate::settings::{RenderingOptions, RoKind, RoValue, Watermark, RO_FIELDS};
+use crate::tree26::Record;
+
+/// XML attribute/text escaping.
+pub(crate) fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            // XML 1.0 has no way to carry other control characters.
+            c if c.is_control() && !matches!(c, '\t' | '\n' | '\r') => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// C's `%.17g`, which is how the style document prints its decimals
+/// (`0.65000000000000002`, `1`, `0.80000000000000004`).
+pub(crate) fn g17(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    if v.is_nan() {
+        return "nan".into();
+    }
+    if v.is_infinite() {
+        return if v < 0.0 { "-inf" } else { "inf" }.into();
+    }
+    // 17 significant digits in scientific form, then choose %g's style.
+    let sci = format!("{:.16e}", v); // d.dddddddddddddddde±x
+    let (mant, exp) = sci.split_once('e').unwrap();
+    let exp: i32 = exp.parse().unwrap();
+    let neg = mant.starts_with('-');
+    let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    if !(-4..17).contains(&exp) {
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push_str(&format!("e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs()));
+        return out;
+    }
+    if exp < 0 {
+        out.push_str("0.");
+        for _ in 0..(-exp - 1) {
+            out.push('0');
+        }
+        out.push_str(digits);
+    } else {
+        let int_len = exp as usize + 1;
+        if digits.len() <= int_len {
+            out.push_str(digits);
+            for _ in digits.len()..int_len {
+                out.push('0');
+            }
+        } else {
+            out.push_str(&digits[..int_len]);
+            out.push('.');
+            out.push_str(&digits[int_len..]);
+        }
+    }
+    out
+}
+
+/// The constant `<mat:pbrMR>` block every observed material carries.
+fn pbr(x: &str, y: &str) -> String {
+    format!(
+        "    <mat:pbrMR xScale=\"{x}\" yScale=\"{y}\">\n\
+         \x20     <mat:enable_metalness>0</mat:enable_metalness>\n\
+         \x20     <mat:enable_roughness>0</mat:enable_roughness>\n\
+         \x20     <mat:roughness_texture_invert>0</mat:roughness_texture_invert>\n\
+         \x20     <mat:enable_normal>0</mat:enable_normal>\n\
+         \x20     <mat:enable_occlusion>0</mat:enable_occlusion>\n\
+         \x20     <mat:metallicFactor>1</mat:metallicFactor>\n\
+         \x20     <mat:roughnessFactor>1</mat:roughnessFactor>\n\
+         \x20     <mat:normalMapStyle>1</mat:normalMapStyle>\n\
+         \x20     <mat:normalScale>1</mat:normalScale>\n\
+         \x20     <mat:occlusionStrength>1</mat:occlusionStrength>\n\
+         \x20     <mat:baseColorFactor>4294967295</mat:baseColorFactor>\n\
+         \x20   </mat:pbrMR>\n"
+    )
+}
+
+const MATERIAL_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n\
+<materialDocument xmlns=\"http://sketchup.google.com/schemas/sketchup/1.0/material\" xmlns:mat=\"http://sketchup.google.com/schemas/sketchup/1.0/material\">\n";
+
+/// A solid material's document (§16.6). `opacity` 1 writes `trans="1"
+/// useTrans="0"`, as every opaque corpus material does; anything else
+/// writes the value with `useTrans="1"`. `owned` marks a layer colour
+/// (`pbrPromoState` stays 0, as the converted files have it).
+pub(crate) fn solid_material_xml(name: &str, rgb: [u8; 3], opacity: f64) -> String {
+    let (trans, use_trans) = if opacity >= 1.0 {
+        ("1".to_string(), 0)
+    } else {
+        (g17(opacity), 1)
+    };
+    format!(
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"0\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"0\">\n{}  </mat:material>\n</materialDocument>\n",
+        esc(name),
+        rgb[0],
+        rgb[1],
+        rgb[2],
+        pbr("1", "1")
+    )
+}
+
+/// A textured material's document. `texture_name` is the texture's name
+/// as the model carries it (a 2017 file keeps the path the image was
+/// loaded from), `file_name` the archive file name; `image_path` is the archive path of
+/// the image, written folder-relative (`./<file>`) when it lives in this
+/// material's folder and archive-rooted otherwise (a shared image).
+/// `avg_rgba` is the texture's average colour; the material colour
+/// attributes carry its RGB.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn textured_material_xml(
+    name: &str,
+    folder: &str,
+    texture_name: &str,
+    file_name: &str,
+    image_path: &str,
+    rgb: [u8; 3],
+    avg_rgba: [u8; 4],
+    size_in: (f64, f64),
+    opacity: f64,
+) -> String {
+    let (trans, use_trans) = if opacity >= 1.0 {
+        ("1".to_string(), 0)
+    } else {
+        (g17(opacity), 1)
+    };
+    let own = format!("materials/{folder}/");
+    let path = match image_path.strip_prefix(&own) {
+        Some(rest) => format!("./{rest}"),
+        None => image_path.to_string(),
+    };
+    let (x, y) = (g17(size_in.0), g17(size_in.1));
+    format!(
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"1\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"0\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"1\">\n\
+         \x20   <mat:texture textureFilename=\"{}\" xScale=\"{x}\" yScale=\"{y}\" avgColor=\"{}\">\n\
+         \x20     <mat:images>\n\
+         \x20       <mat:image id=\"1\" path=\"{}\" file_name=\"{}\"/>\n\
+         \x20     </mat:images>\n\
+         \x20   </mat:texture>\n{}  </mat:material>\n</materialDocument>\n",
+        esc(name),
+        rgb[0],
+        rgb[1],
+        rgb[2],
+        esc(texture_name),
+        u32::from_le_bytes(avg_rgba),
+        esc(&path),
+        esc(file_name),
+        pbr(&x, &y)
+    )
+}
+
+/// A style document (§16.14, §16.10): one `<sty:item>` per setting in
+/// ascending id, the watermark list as item 5001, and the items the 2026
+/// document adds beyond the rendering-option table at their constant
+/// values.
+pub(crate) fn style_xml(
+    name: &str,
+    desc: &str,
+    ro: &RenderingOptions,
+    watermarks: &[(Watermark, String)],
+) -> String {
+    // (id, variant type, text)
+    let mut items: Vec<(u32, u32, String)> = Vec::new();
+    for (field, value) in RO_FIELDS.iter().zip(ro.values()) {
+        let (Some(id), Some(v)) = (field.item, value.1) else {
+            continue;
+        };
+        // The variant type follows the field's kind (a bool setting in a
+        // u32 record is item type 4), as the reader maps it back.
+        let as_u32 = |v: RoValue| match v {
+            RoValue::Bool(b) => b as u32,
+            RoValue::U32(x) => x,
+            RoValue::Rgba(c) => u32::from_le_bytes(c),
+            RoValue::F64(f) => f as u32,
+        };
+        let (ty, text) = match field.kind {
+            RoKind::Bool => (1, ((as_u32(v) != 0) as u8).to_string()),
+            RoKind::U32 | RoKind::Rgba => (4, (as_u32(v) as i32).to_string()),
+            RoKind::F64 => (
+                7,
+                match v {
+                    RoValue::F64(f) => g17(f),
+                    other => g17(as_u32(other) as f64),
+                },
+            ),
+        };
+        items.push((id, ty, text));
+    }
+    // Items with no rendering-option field, constant in every file.
+    for (id, ty, text) in [
+        (1016, 1, "1"),
+        (4007, 4, "0"),
+        (8100, 1, "0"),
+        (8102, 6, "10"),
+        (8103, 6, "0"),
+        (8105, 1, "0"),
+        (8106, 4, "-16777216"),
+        (8107, 6, "1"),
+    ] {
+        if !items.iter().any(|i| i.0 == id) {
+            items.push((id, ty, text.to_string()));
+        }
+    }
+    items.sort_by_key(|i| i.0);
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n");
+    out.push_str("<styleDocument xmlns=\"http://sketchup.google.com/schemas/sketchup/1.0/style\" xmlns:sty=\"http://sketchup.google.com/schemas/sketchup/1.0/style\">\n");
+    out.push_str(&format!(
+        "  <sty:style xmlns:t=\"http://sketchup.google.com/schemas/1.0/types\" name=\"{}\" desc=\"{}\">\n",
+        esc(name),
+        esc(desc)
+    ));
+    let mut wrote_5001 = false;
+    for (id, ty, text) in &items {
+        if *id > 5001 && !wrote_5001 {
+            out.push_str(&watermark_item(watermarks));
+            wrote_5001 = true;
+        }
+        out.push_str(&format!(
+            "    <sty:item id=\"{id}\">\n      <t:variant type=\"{ty}\">{text}</t:variant>\n    </sty:item>\n"
+        ));
+    }
+    if !wrote_5001 {
+        out.push_str(&watermark_item(watermarks));
+    }
+    out.push_str("  </sty:style>\n</styleDocument>\n");
+    out
+}
+
+/// Item 5001: the watermark list, backgrounds before the `<MODEL SPACE>`
+/// separator and overlays after it. Each watermark comes with its archive
+/// image path.
+fn watermark_item(watermarks: &[(Watermark, String)]) -> String {
+    let mut s = String::new();
+    s.push_str("    <sty:item id=\"5001\">\n      <t:variant type=\"13\" xmlns:n0=\"http://sketchup.google.com/schemas/sketchup/1.0/wmlist\">\n");
+    s.push_str(&format!(
+        "        <n0:wmlist count=\"{}\">\n          <n0:screenimages>\n",
+        watermarks.len() + 1
+    ));
+    let image = |w: &Watermark, path: &str| {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let (fitting, stretch) = fitting_of(w);
+        format!(
+            "            <n0:screenimage name=\"{}\" info_found=\"0\" info_filename=\"{}\" info_time=\"{}\" position=\"{}\" tiled=\"{}\" stretched=\"{}\" maintainAR=\"{}\" fittingType=\"{fitting}\" stretchType=\"{stretch}\" background=\"{}\" intensForAlpha=\"{}\" alphaScale=\"{}\" scale=\"{}\">\n\
+             \x20             <n0:images>\n\
+             \x20               <n0:image id=\"1\" path=\"{}\" file_name=\"{}\"/>\n\
+             \x20             </n0:images>\n\
+             \x20           </n0:screenimage>\n",
+            esc(&w.name),
+            esc(&w.source_file),
+            watermark_time(w),
+            w.position,
+            w.tiled as u8,
+            w.stretched as u8,
+            w.keep_aspect_ratio as u8,
+            w.background as u8,
+            w.mask as u8,
+            g17(w.blend),
+            g17(w.scale),
+            esc(path),
+            esc(file)
+        )
+    };
+    for (w, p) in watermarks.iter().filter(|(w, _)| w.background) {
+        s.push_str(&image(w, p));
+    }
+    s.push_str("            <n0:screenimage name=\"&lt;MODEL SPACE&gt;\"/>\n");
+    for (w, p) in watermarks.iter().filter(|(w, _)| !w.background) {
+        s.push_str(&image(w, p));
+    }
+    s.push_str("          </n0:screenimages>\n        </n0:wmlist>\n      </t:variant>\n    </sty:item>\n");
+    s
+}
+
+/// The 2026 fitting type (0 tiled, 1 stretched, 2 positioned) and stretch
+/// type (1 = stretched with its aspect ratio kept) of a watermark
+/// (§16.14).
+pub(crate) fn fitting_of(w: &Watermark) -> (u32, u32) {
+    let fitting = if w.tiled {
+        0
+    } else if w.stretched {
+        1
+    } else {
+        2
+    };
+    (fitting, w.keep_aspect_ratio as u32)
+}
+
+/// The file time a watermark record carries; the model carries none, so
+/// the write time is used.
+pub(crate) fn watermark_time(_w: &Watermark) -> u32 {
+    now_secs()
+}
+
+pub(crate) fn now_secs() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- PNG
+
+/// A small opaque PNG (`w`×`h`, one flat RGB colour): a CRC-32 and a
+/// zlib-wrapped stored DEFLATE stream, both already here. Stands in for
+/// the thumbnails SketchUp renders.
+pub(crate) fn flat_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
+    for _ in 0..h {
+        raw.push(0); // filter: none
+        for _ in 0..w {
+            raw.extend(rgb);
+        }
+    }
+    let deflate = crate::deflate::compress(&raw, 0);
+    let mut idat = vec![0x78, 0x01];
+    idat.extend(deflate);
+    idat.extend(adler32(&raw).to_be_bytes());
+    let mut ihdr = Vec::new();
+    ihdr.extend(w.to_be_bytes());
+    ihdr.extend(h.to_be_bytes());
+    ihdr.extend([8, 2, 0, 0, 0]); // 8-bit RGB, no interlace
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, body) in [(b"IHDR", &ihdr[..]), (b"IDAT", &idat[..]), (b"IEND", &[][..])] {
+        png.extend((body.len() as u32).to_be_bytes());
+        let mut chunk = kind.to_vec();
+        chunk.extend_from_slice(body);
+        png.extend_from_slice(&chunk);
+        png.extend(crate::zip::crc32(&chunk).to_be_bytes());
+    }
+    png
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in data {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+/// The image type a `0x2329` record carries: 4 for PNG, 1 for JPEG.
+pub(crate) fn image_type(bytes: &[u8]) -> u32 {
+    if bytes.starts_with(b"\x89PNG") {
+        4
+    } else {
+        1
+    }
+}
+
+pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        "png"
+    } else {
+        "jpg"
+    }
+}
+
+// ---------------------------------------------------------------- meta.dat
+
+/// `meta/meta.dat` (§16.1): the version fields, a fresh model GUID, the
+/// two thumbnail image records, the constant flags, the display unit
+/// name, a temporary path of the observed shape, and the save-history
+/// table with the write time.
+pub(crate) fn meta_dat(guid: &[u8; 16], unit_name: &str, temp_name: &str, when: u32) -> Vec<u8> {
+    let image = |tag: u16, path: &str| {
+        Record::kids(
+            tag,
+            vec![Record::kids(
+                0x2328,
+                vec![Record::u32(0x2329, 4), Record::string(0x232A, path)],
+            )],
+        )
+    };
+    let history = |name: &str, when: u32, tail: u64| {
+        Record::kids(
+            0x00CA,
+            vec![
+                Record::string(0x00CB, name),
+                Record::u32(0x00CC, when),
+                Record::leaf(0x00CD, tail.to_le_bytes().to_vec()),
+            ],
+        )
+    };
+    let top = Record::kids(
+        0x0064,
+        vec![
+            Record::string(0x0075, "26.2.0"),
+            Record::u16(0x0076, 26),
+            Record::u16(0x0077, 1),
+            Record::u16(0x0073, 1),
+            Record::u16(0x0074, 17),
+            Record::leaf(0x0066, guid.to_vec()),
+            image(0x0067, "meta/model_thumbnail.png"),
+            image(0x0068, "meta/preview_thumbnail.png"),
+            Record::u8(0x0069, 1),
+            Record::empty(0x006A),
+            Record::empty(0x006B),
+            Record::empty(0x006C),
+            Record::empty(0x006E),
+            Record::u8(0x0071, 0),
+            Record::u8(0x0079, 0),
+            Record::u8(0x0072, 0),
+            Record::string(0x006D, unit_name),
+            Record::u8(0x0070, 1),
+            Record::string(0x006F, &format!("/tmp/{temp_name}.skp")),
+            Record::kids(
+                0x0078,
+                vec![Record::kids(
+                    0x00C8,
+                    vec![Record::kids(
+                        0x00C9,
+                        vec![
+                            history("Pre SU 2021", when, 0x6bef0ae6),
+                            history("SketchUp Web", when, 0x06ac60d8),
+                        ],
+                    )],
+                )],
+            ),
+        ],
+    );
+    top.to_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g17_matches_c() {
+        assert_eq!(g17(0.65), "0.65000000000000002");
+        assert_eq!(g17(1.0), "1");
+        assert_eq!(g17(0.8), "0.80000000000000004");
+        assert_eq!(g17(0.1845), "0.1845");
+        assert_eq!(g17(120.0), "120");
+        assert_eq!(g17(0.0), "0");
+        assert_eq!(g17(-7.0), "-7");
+        assert_eq!(g17(1e-5), "1.0000000000000001e-05");
+        assert_eq!(g17(f64::NAN), "nan");
+        assert_eq!(g17(f64::INFINITY), "inf");
+        assert_eq!(g17(f64::NEG_INFINITY), "-inf");
+    }
+
+    #[test]
+    fn esc_keeps_xml_well_formed() {
+        assert_eq!(esc("a<b>&\"c\"'d'"), "a&lt;b&gt;&amp;&quot;c&quot;&apos;d&apos;");
+        // Control characters XML 1.0 cannot carry are dropped; the three
+        // whitespace controls stay.
+        assert_eq!(esc("x\u{1}y\u{7f}\tz\n"), "xy\tz\n");
+    }
+
+    #[test]
+    fn png_is_well_formed() {
+        let p = flat_png(4, 3, [200, 200, 200]);
+        assert!(p.starts_with(b"\x89PNG"));
+        assert!(p.ends_with(&[0xAE, 0x42, 0x60, 0x82])); // IEND crc
+        // The IDAT inflates back to the raw scanlines.
+        let idat_at = p.windows(4).position(|w| w == b"IDAT").unwrap();
+        let len = u32::from_be_bytes(p[idat_at - 4..idat_at].try_into().unwrap()) as usize;
+        let z = &p[idat_at + 4..idat_at + 4 + len];
+        let mut out = vec![0u8; 4 * 3 * 3 + 3];
+        let n = miniz_oxide::inflate::decompress_slice_iter_to_slice(
+            &mut out,
+            std::iter::once(&z[2..z.len() - 4]),
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(n, 3 * (1 + 12));
+    }
+
+    #[test]
+    fn meta_dat_parses_as_records() {
+        let m = meta_dat(&[7u8; 16], "Inches", "x", 1);
+        let mut notes = Vec::new();
+        let r = Record::parse_model_dat(&m, &mut notes).unwrap();
+        assert_eq!(r.tag, 0x64);
+    }
+}

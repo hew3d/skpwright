@@ -5,8 +5,13 @@
 //! their COLLADA exports — no Trimble SDK. See `docs/SKP_FORMAT.md` for the
 //! format and `docs/SDK.md` for how to use this crate.
 
+mod build26;
 mod carchive;
 pub mod ctx;
+mod deflate;
+mod doc17;
+mod doc26;
+mod edit26;
 mod entity;
 mod extract;
 mod header;
@@ -18,13 +23,19 @@ mod resolve;
 mod settings;
 mod settings17;
 mod settings26;
+mod tree26;
 mod walk;
 mod walk2;
+mod xml26;
 mod zip;
 
 pub use carchive::{mfc_strlen, Stall};
 pub use ctx::{detect_container, Container, Ctx};
+pub use doc17::Document17;
+pub use doc26::Document;
+pub use tree26::{Body, Record};
 pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
+// `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
 pub use model::{Error, Model, Node};
 pub use settings::{
     Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,
@@ -46,11 +57,25 @@ pub fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
 /// 1 metre in inches; `.skp` stores coordinates as f64 inches.
 pub const INCH: f64 = 39.37007874015748;
 
+/// What a definition is (§16.5 `0x1583`): a component, a group's
+/// anonymous definition, or an imported image's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum DefinitionKind {
+    #[default]
+    Component,
+    Group,
+    Image,
+}
+
 /// A component or group definition: `{ name, guid }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
     pub name: String,
     pub guid: String,
+    pub kind: DefinitionKind,
+    pub description: String,
+    /// The library path the definition was loaded from (empty when none).
+    pub source_path: String,
     /// Component behaviour (§7.1, §16.5).
     pub behaviour: Behaviour,
     /// UNIX time of the definition's last edit; 0 when the reader could
@@ -116,6 +141,9 @@ pub enum Material {
         name: String,
         texture: Option<String>,
         applied_size_in: Option<(f64, f64)>,
+        /// JPEG quality setting, 0–100 (§8.1, §16.6); `None` on PNG
+        /// textures and when the container does not carry it.
+        jpeg_quality: Option<u32>,
         /// The material's embedded image, byte-for-byte (Phase 3.5): the
         /// inline CDib payload (PNG or JPEG).
         image_bytes: Option<Vec<u8>>,
@@ -153,6 +181,58 @@ pub struct SectionPlane {
     pub pid: u32,
     pub plane: [f64; 4],
     pub hidden: bool,
+    /// Name and symbol (§16.4); empty on the 2017 path, which does not
+    /// decode them.
+    pub name: String,
+    pub symbol: String,
+}
+
+/// A curve (`CCurve` / `CArcCurve`, §6.4; §16.4 `0x1396` / `0x1397`): a
+/// welded run of edges, with the arc's geometry when it is an arc. Edges
+/// name their curve through [`MeshEdge::curve`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Curve {
+    pub pid: u32,
+    /// Declared member-edge count.
+    pub members: u32,
+    pub arc: Option<Arc>,
+}
+
+/// An arc's geometry, in metres and radians: centre, unit normal, the
+/// radius-scaled x and y axes of its plane (`y = normal × x`), the radius,
+/// and the start and end angles from the x axis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arc {
+    pub center_m: [f64; 3],
+    pub normal: [f64; 3],
+    pub x_axis_m: [f64; 3],
+    pub y_axis_m: [f64; 3],
+    pub radius_m: f64,
+    pub start_rad: f64,
+    pub end_rad: f64,
+}
+
+/// A tape-measure guide point (`CConstructionPoint`, §10.3; §16.4
+/// `0x1392`): the point and the anchor it was measured from, metres, in
+/// the owning run's local frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuidePoint {
+    pub pid: u32,
+    pub point_m: [f64; 3],
+    pub anchor_m: [f64; 3],
+}
+
+/// A placed image (§16.4 `0x1390`): an instance of an image definition
+/// ([`DefinitionKind::Image`]). Read on 2026 files only; the 2017 `CImage`
+/// body is not decoded past its extent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImagePlacement {
+    pub pid: u32,
+    /// The image definition's `Definition::map_index`.
+    pub defref: u32,
+    pub transform: [f64; 13],
+    pub hidden: bool,
+    pub layer: u16,
 }
 
 /// A construction line (guide): a point + unit direction, point in metres.
@@ -165,6 +245,10 @@ pub struct Guide {
     pub def_index: Option<usize>,
     pub point_m: [f64; 3],
     pub direction: [f64; 3],
+    /// Persistent id; 0 on the legacy byte-scan path.
+    pub pid: u32,
+    /// Line-parameter bounds along `direction`, inches; ±1e30 = infinite.
+    pub bounds: [f64; 2],
 }
 
 /// A typed attribute-dictionary value.
@@ -221,7 +305,7 @@ pub struct PlacedInstance {
 }
 
 /// Resolved concrete topology of one geometry run (a box → 8/12/6).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Topology {
     pub vertices: usize,
     pub edges: usize,
@@ -275,6 +359,14 @@ pub struct GeometryRun {
     /// Section planes placed in the run, serialization order (§10.3), in
     /// the run's local frame. Continuous-path only.
     pub sections: Vec<SectionPlane>,
+    /// The run's curves (plain and arc), serialization order; edges point
+    /// at them through [`MeshEdge::curve`]. Continuous-path and 2026 only.
+    pub curves: Vec<Curve>,
+    /// Tape-measure guide points placed in the run, local frame.
+    pub guide_points: Vec<GuidePoint>,
+    /// Placed images (2026 only; a 2017 file's are counted in
+    /// `Topology::images_placed` but not decoded).
+    pub images: Vec<ImagePlacement>,
     /// Persistent id of the run's ACTIVE section plane — the one cutting
     /// its entity list — when one is active. 2026: every container records
     /// it (§16.4, `0x1394`, present only while a plane is active). 2017:
@@ -495,6 +587,9 @@ pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagno
                 .collect(),
             curve_members: Vec::new(), // legacy walk never decodes CCurve
             sections: Vec::new(),
+            curves: Vec::new(),
+            guide_points: Vec::new(),
+            images: Vec::new(),
             active_section: None,
         });
     }
