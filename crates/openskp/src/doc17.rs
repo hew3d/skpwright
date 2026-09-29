@@ -6,8 +6,9 @@
 //! the store map, class tags and back-references are untouched because
 //! no record changes size.
 //!
-//! Authoring a 2017 file from scratch is not supported: the regions the
-//! walk does not decode object by object (§4) cannot be regenerated.
+//! [`Document17::from_model`] authors a 2017 file from a [`Model`]: the
+//! whole file is written object by object through the archive writer
+//! (`docs/WRITING.md`), and the result takes the same in-place edits.
 
 use std::collections::{HashMap, HashSet};
 
@@ -41,6 +42,8 @@ pub struct Document17 {
     ambiguous: HashSet<u32>,
     /// Solid materials: name → file offset of the RGBA bytes.
     materials: HashMap<String, usize>,
+    /// What [`from_model`](Self::from_model) could not write.
+    notes: Vec<String>,
 }
 
 impl Document17 {
@@ -97,7 +100,57 @@ impl Document17 {
             sites,
             ambiguous,
             materials,
+            notes: Vec::new(),
         })
+    }
+
+    /// A new 2017 document from a model (`docs/WRITING.md`). The model
+    /// may come from either container or from another program. Whatever
+    /// the model holds that a 2017 file cannot take from it is listed in
+    /// [`notes`](Self::notes).
+    pub fn from_model(model: &Model) -> Result<Document17, Error> {
+        let built = crate::build17::from_model(model)?;
+        let bytes = built.file.write()?;
+        let mut doc = Document17::open(&bytes).map_err(|e| {
+            Error(format!("the written file does not read back: {e}"))
+        })?;
+        doc.notes = built.notes;
+        Ok(doc)
+    }
+
+    /// Check the file against the whole grammar (`docs/WRITING.md`):
+    /// every object and every field between them is read, from the
+    /// header to the last byte, and written back through a store map
+    /// assigned anew; the result must be the file. An error names the
+    /// first structure that does not fit, or an undecoded one
+    /// (`SKP_FORMAT.md` §15).
+    pub fn verify(&self) -> Result<(), Error> {
+        let written = crate::file17::File17::read(&self.bytes)?.write()?;
+        if written == self.bytes {
+            return Ok(());
+        }
+        let at = written
+            .iter()
+            .zip(&self.bytes)
+            .position(|(a, b)| a != b)
+            .unwrap_or(written.len().min(self.bytes.len()));
+        Err(Error(format!(
+            "the file does not reproduce from its records: first difference at {at:#x}"
+        )))
+    }
+
+    /// The file's records as text, one structure after another in stream
+    /// order: the analysis view of the whole grammar, for reading a file
+    /// SketchUp wrote next to one written here. Image and schema payloads
+    /// are shown by length.
+    pub fn records(&self) -> Result<String, Error> {
+        crate::file17::File17::read(&self.bytes).map(|f| crate::file17::describe(&f))
+    }
+
+    /// What the model held that the written file does not: entities left
+    /// out, with the reason. Empty for a document that was opened.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
     }
 
     /// [`open`](Self::open) from a path.

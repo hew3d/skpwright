@@ -49,18 +49,22 @@ Layout (offsets from `empty.skp`; all 2017 files match):
 ```
 0x00  FF FE FF 0E + "SketchUp Model" (UTF-16LE)   document-type string record
 0x20  FF FE FF 0A + "{17.3.116}"    (UTF-16LE)   version string record
-0x3A  16 bytes                                    model GUID (per model)
+0x38  16 bytes                                    model GUID (per model)
+0x48  FF FE FF 00                                 string record, empty in every file
 0x4C  u32                                         doc id / save seed (per-save noise)
 0x50  …                                           MFC CArchive object stream
 ```
 
-- The 16-byte value at 0x3A identifies the MODEL, not the format: it is
+The offsets follow from the version string's length: a `{17.0.1}` file
+has its stream at 0x4C.
+
+- The 16-byte value at 0x38 identifies the MODEL, not the format: it is
   kept across re-saves of one model (`empty.skp`/`empty-2.skp` share
   `b9a4f057…`; `box.skp` and all four `corpus/legacy` boxes share
   `c5777fc7…`) and differs between models. SketchUp 2026's web-app
   conversion does not carry it into the 2026 container (`corpus/2026`).
 - The first new-class record in the stream is always `CVersionMap`
-  (at 0x56 in minimal files).
+  (at 0x50 in a `{17.3.116}` file).
 
 ### 2.1 String records
 
@@ -116,20 +120,21 @@ Consequences:
   serialization order, so the same class gets different tags in different
   files. A parser must learn tags from each file's own stream, never
   hardcode them.
-- **The pre-model slot base must be calibrated per file.** The number of
-  slots consumed before the model section varies (thumbnails, managers,
-  materials, imported images). Two structural anchors make calibration
-  deterministic: the definition-list header opens with an object pointer
-  to the **default layer**, which always sits in the slot directly after
-  the `CLayer` class slot (single-layer files: `base = pointer − 2`); in
-  multi-layer files the second list layer's class-ref gives the `CLayer`
-  class slot directly. A reader should cross-check the calibrated base
-  (e.g. that instance definition-references land on definition objects)
-  and fail loudly on disagreement.
-- Declared indexes can be stale: a definition's prelude (§5.3) may
-  declare a writer-side index that differs from the read-side slot when
-  purged definition-list slots shifted the numbering. **The read-side
-  slot is authoritative** — instance references carry it.
+- **A reader that starts at the model section must calibrate the slot
+  base per file.** The number of slots consumed before the model
+  section varies (thumbnails, attribute dictionaries, materials,
+  imported images). Two structural anchors make calibration
+  deterministic: the layer list is followed by an object pointer to the
+  **active layer**, which on every observed file is the default layer
+  in the slot directly after the `CLayer` class slot (single-layer
+  files: `base = pointer − 2`); in multi-layer files the second list
+  layer's class-ref gives the `CLayer` class slot directly. A reader
+  that walks the stream from 0x50 (§4) counts the slots and needs no
+  calibration.
+- A writer assigns the map: a class is declared where an object of it is
+  first written, every object takes the next slot, and a reference is
+  the slot its target received. Nothing in a file names a slot that was
+  not assigned this way.
 
 ### 3.3 The class inventory: CVersionMap
 
@@ -140,50 +145,89 @@ SketchUp releases (e.g. `CArcCurve` declares schema 2 in 2013/14 but 3 in
 2017), so body readers must be keyed by `(class, schema range)` and
 degrade safely on an unexpected schema.
 
+The schema a new-class record declares is the version map's, with one
+observed exception: files of release 17.0 (`{17.0.1}`, as the 3D
+Warehouse serves them) declare `CComponentDefinition` with schema 11
+against the map's 10. The body is the one of §7.1.
+
 ## 4. Document layout [§4s]
 
-Stream order of the archive:
+The archive is read from 0x50 to the last byte of the file as the
+records below, in this order. Nothing lies between them: every 2017
+corpus file reproduces byte for byte when these records are read and
+written back through a store map assigned anew (`Document17::verify`),
+and so do the production models of the opt-in test
+(`docs/DEVELOPMENT.md`).
 
 ```
-CVersionMap
-CSketchUpModel root header:  5 × u32  (2, 1200, 6, <max pid>, 0)
-preview thumbnails (CDib), document attribute dictionaries,
-camera / styles / options managers            (extent varies per file)
-material manager: u32 count + count × CMaterial       [§4n]
-model section:
-  <u32 26> <u8 0> <count:u32>   layer list (count × CLayer)
-  <u16 0x20> <count:u32>        definition list (count × CComponentDefinition;
-                                purged slots serialize as null tags, and may
-                                leave one stray object back-ref word)
-  CComponentDefinition × N      trailing definitions, back-to-back
-  <count:u32>                   THE ROOT ENTITY LIST (the model's own
-                                entities: groups, instances, loose geometry)
-root tail: u32 + <pointer> + <pointer> + 00 + u32 + 00 +
-           geo-location strings (city, country) + latitude/longitude f64  [§4l]
-page list: CViewPage × N (the scenes, §10.6) — after the root record,
-           not in the pre-model manager region
+CVersionMap                 object (§3.3)
+5 × u32                     2, 1200, 6, the next persistent id to give out, 0
+<pointer>                   CDib: a thumbnail (PNG)
+15 bytes                    01 00 00 00, then zeros
+option sets                 utf16 (empty), u32 2, u32 count, count × set:
+                            utf16 name, then keys and values as an attribute
+                            dictionary's (§10.5), ended by an empty key
+<pointer>                   CAttributeContainer holding `ModelProperties`
+<pointer>                   CDib: the preview image (PNG)
+<pointer>                   CCamera: the current view (§10.6)
+display settings            an entity preamble, then the 206 bytes of §10.7
+8 bytes                     00 00 00 00 01 00 00 00
+THE MODEL                   an entity container (below)
+shadow settings             §10.9
+u16                         0
+u32 count, count × <pointer>   the scenes: CViewPage objects (§10.10)
+<pointer>                   the selected scene
+the axes                    §10.10, 110 bytes
+70 bytes                    zeros
+<pointer>                   CSkFont: the default dimension font
+61 bytes                    dimension defaults (§10.11)
+<pointer>                   CSkFont: the default leader-text font
+22 bytes                    text defaults (§10.11)
+<pointer>                   CSkFont: the default screen-text font
+3 bytes, u32 count, count × <pointer>   the fonts
+5 bytes                     zeros
+u32 count, count × <pointer>   the styles: CSkpStyle objects (§10.8)
+<pointer>                   the active style
+<pointer>                   CSkpStyle: the current settings
+u32                         1 while the current settings differ from the active style
+u32 count, count × <pointer>   the current view's watermarks, laid out as
+                            style item 5001 (§10.8)
+u32                         0
+u8                          anti-aliased textures (§10.11)
+u32 count, count × <pointer>   classification schemas: CSchemaZipFile objects
 ```
 
-The exact composition of the pre-model region is not specified — a reader
-reaches the model section via the calibration anchors of §3.2 rather than
-by decoding every manager. The root list ends exactly where the root tail
-begins on every 2017 corpus file: a u32 (0 in every corpus file, 1 in a
-third-party house), two nullable object pointers (the first is the root
-list's ACTIVE section plane, a back-reference to its map slot: null in
-every file without one, the lone plane's slot in the three corpus files
-holding a plane, and in section-plane-deactivated.skp — two planes, the
-older one deactivated — the newer plane's slot; in that house it is a
-new `CRelationship` object (§7.1) written inline; the second is null in
-every observed file), a zero byte, a u32 (`58 79 F0 6A` in every authored file,
-`58 BC CB 3D` in theater-2017; meaning undecoded), a zero byte, then the
-utf16 city string (`FF FE FF` at +14). The walk reads a counted list, so
-a mis-sized body can still "complete" it on misread elements without a
-stall; the reference reader therefore requires this shape exactly at the
-list end and otherwise abandons the continuous walk with a recorded
-fallback.
+An **entity container** is what the model and every definition (§7.1)
+share:
 
-In minimal files the root entity-list count sits directly after the
-preview thumbnail's PNG `IEND` chunk [§4j].
+```
+entity preamble             §5.1; the model's attribute pointer holds its
+                            dictionaries (`GeoReference`, …)
+drawing-element base        §5.2
+3 bytes                     zeros
+u32 count, count × <pointer>   materials: CMaterial objects (§8.1); none in a
+                            definition
+<pointer>                   the current material (null in a definition)
+3 bytes                     zeros
+u32 count, count × <pointer>   layers: CLayer objects (§8.3); a definition holds
+                            one, its own copy of the default layer
+<pointer>                   the active layer
+u32 count, count × <pointer>   definitions: CComponentDefinition objects;
+                            none in a definition
+u32 count, count × <pointer>   THE ENTITY LIST
+u32 count, count × <pointer>   CRelationship objects (§7.1)
+<pointer>                   the list's active section plane (§10.3)
+```
+
+Every definition of the file is in the model's definition list, written
+after the definitions it places, so an instance always refers back to
+its definition. A `CSchemaZipFile` (schema 1) is a utf16 path, a utf16
+name (`IFC 2x3` in every file SketchUp Make 2017 saves) and a u32 length
+with that many bytes of a ZIP archive.
+
+A reader that starts at the model section finds it by the `CLayer`
+new-class record and calibrates the slot base (§3.2); the entity list
+ends where the relationship count begins.
 
 ## 5. Entity structure
 
@@ -218,18 +262,24 @@ Drawable entities (edges, faces, instances, groups, dimensions, …) follow
 the preamble with a fixed 10-byte block:
 
 ```
-[0..2)   u16  material store-map slot (0 = none)          [§4n]
-[2]      u8   hidden flag (1 = entity hidden)
-[3..5)        01 01 (constant; semantics unconfirmed)
-[5]      u8   soft flag (edges)
-[6]      u8   smooth flag (edges)
-[7]      u8   unknown (0 in all observed files)
-[8..10)  u16  layer store-map slot (0 = the default layer)
+<pointer>     the material: a CMaterial object (null = none)      [§4n]
+u8            hidden flag (1 = entity hidden)
+u8, u8        01 01 on every element but a placed image (00 01)
+              (**candidate**: casts shadows, receives shadows — the
+              2026 flags, §16.4)
+u8            soft flag (edges)
+u8            smooth flag (edges)
+u8            unknown (0 in all observed files)
+<pointer>     the layer: a CLayer object (null = the default layer)
 ```
 
-Material and layer references are **global map slots** (§3.2). On
-instances and groups, the material slot is a material painted on the
-instance, which default-material faces beneath it inherit (§9.4).
+The two pointers are object pointers (§3.1): ten bytes while both
+targets sit below slot 0x7FFF, which materials and layers do in every
+observed file, since they are written before the entities. On instances
+and groups, the material is a material painted on the instance, which
+default-material faces beneath it inherit (§9.4). Edges, texts and
+dimensions carry a material too (an edge's colour under "colour by
+material"; feature-pack.skp's annotations).
 
 ### 5.3 Entity-list framing [§4h]
 
@@ -239,16 +289,16 @@ immediately preceded by a `u32` count of its **top-level** elements
 objects, not list elements). A 1 m box list declares 18 = 12 edges + 6
 faces; a file of 2,703 boxes declares exactly 48,654.
 
-A **definition's** list carries a longer prelude:
+A **definition's** list is preceded by the fields of its entity
+container (§4): the pointer to the definition's active layer — its own
+copy of the default layer, one slot after the definition when the
+definition carries no attribute dictionaries, null on some definitions
+of third-party models — and the u32 count of its definition list, 0.
+(An earlier reading took the pointer for a declared map index.)
 
-```
-<decl:u16, 0x7FFF escalates to u32> <u32 0> <count:u32> <list…>
-```
-
-`decl − 1` is the owning definition's writer-side map index — normally
-equal to the read-side slot, but stale when purged slots shifted the
-numbering (§3.2), and `0` (no index declared) on some definitions of
-third-party models; the list and tail behind such a prelude read exactly.
+An element of a list is an object pointer: an object written there, or
+a reference to one written earlier — an edge that a face of the list
+already holds in one of its edge uses.
 
 ## 6. Geometry kernel [§4c–§4f]
 
@@ -269,8 +319,8 @@ preamble (§5.1)
 
 ```
 preamble + drawbase (soft/smooth in the flag bytes)
+<endpoint pointer> ×2 CVertex objects, start then end (inline or back-ref)
 <curve pointer>       null | CCurve | CArcCurve object pointer
-<endpoint pointer> ×2 CVertex objects (inline or back-ref)
 ```
 
 ### 6.3 CFace (schema 3)
@@ -283,83 +333,81 @@ drawbase        ([0..2) = front material slot)
 4 × f64         plane [A, B, C, D] — unit normal + offset
 u32             loop count (1 + number of holes)
 CLoop × count   outer loop first, then inner (hole) loops
-(push/pulled faces: a trailing list of edge back-ref words, redundant
-with the loops' edge-uses)
-u16             back material slot (0 = none)
+<pointer>       the back material: a CMaterial object (null = none)
 ```
 
-`CLoop` (schema 1): preamble + null-terminated list of `CEdgeUse`
-objects. `CEdgeUse` (schema 1): edge object pointer + direction byte
-(traversal sense) + parent-loop back-ref. Every edge-use's parent
-reference names its loop's true global slot, which makes loops
-self-checking alignment oracles for a walking parser.
+`CLoop` (schema 1): preamble, u8 (1 on the outer loop, 0 on a hole), u8
+(1 on a convex loop; 0 on every loop with a reflex or straight corner),
+then a null-terminated list of `CEdgeUse` objects. `CEdgeUse` (schema
+1): preamble, edge object pointer, direction byte, parent-loop
+back-reference.
 
-Face rings are recovered by chaining a loop's edge-uses through shared
-endpoints; ring orientation should be normalized to the decoded plane
-normal (the plane is stored data; the derived ring order is not
-authoritative).
+The uses follow the loop: each use starts where the one before it ended.
+A use runs along its edge, from the edge's start vertex to its end
+vertex, when its direction byte is 0, and against it when the byte is 1.
+The outer loop runs counter-clockwise about the plane normal and a hole
+clockwise (15,729 loops of box, house, feature-pack, face-with-hole and
+theater-2017, none otherwise).
 
 ### 6.4 Curve records
 
-- **CArcCurve** (schema 3): preamble + 5-byte header + 14 × f64 — the arc
-  frame (center, axes, radius, sweep angle). An arc or circle is a set of
-  straight edges whose curve pointers share one `CArcCurve`; the first
-  member edge defines it inline.
 - **CCurve** (schema 4, freehand/welded curves): preamble + u8 + u32
   member-edge count. It owns no children — member edges are ordinary list
-  elements that back-reference it.
+  elements that refer to it; the first edge written holds it.
+- **CArcCurve** (schema 3): the CCurve fields (preamble, u8, u32
+  member-edge count) + 14 × f64 — centre, normal, x axis, start angle,
+  end angle, y axis (§16.4 gives the 2026 frame). An arc or circle is a
+  set of straight edges whose curve pointers share one `CArcCurve`.
+
+The member edges of a curve need not be adjacent in the list, nor in
+chain order (249 of the 1,516 curves of box, house, feature-pack and the
+arc and curve corpus files are neither).
 
 ## 7. Components, groups, and instances
 
 ### 7.1 CComponentDefinition (schema 10) [§4s]
 
 ```
-preamble        (attribute pointer may be non-null: attribute dictionaries
-                 on e.g. 3D-Warehouse components)
-22 bytes        base: 00 00 00 01 01 then zeros in all 752 theater
-                definitions (undecoded)
-u32             layer count, then that many CLayer objects (each definition
-                 carries its own copy of the default layer)
-list prelude    (§5.3) + entity list
-tail:
-  u32           (0 with no relationships, 1 otherwise; semantics unconfirmed)
-  <pointer>     nullable object pointer: the head of a CRelationship chain  [§4t]
-  16 bytes      GUID
-  utf16         name
-  utf16         description
-  utf16         source path (library provenance; empty on authored files)
-  u32           UNIX timestamp (publish/save date) [0x1581]
-  u32           [0x1582]: 0 or 1 in the converted models, where it
-                equals 0x1582; 0x301 was also observed
-  24 bytes      zero, except an f32 at +9 in 41 of 892 definitions
-                (no 2026 counterpart found; undecoded)
-  u8            glues to a surface          [0x1b5b]
-  u8            cuts an opening             [0x1b5c]
-  u32           glue plane                  [0x1b59]
-  u8            bits: 1 always faces the camera, 2 shadows face the sun
-                                            [0x1b5d, 0x1b5e]
-  u32           [0x1b5a]
-  3–8 bytes     (undecoded; zero)
-  CThumbnail    object
+entity container  (§4): preamble (the attribute pointer may be non-null:
+                  attribute dictionaries on e.g. 3D-Warehouse components),
+                  drawbase, an empty material list, one layer (the
+                  definition's copy of the default layer), an empty
+                  definition list, the entity list, the relationships and
+                  the active section plane
+16 bytes          GUID
+utf16             name
+utf16             description
+utf16             source path (library provenance; empty on authored files)
+u32               UNIX timestamp (publish/save date) [0x1581]
+u8                0 or 1                     [0x1582]
+27 bytes          zero in the corpus, except an f32 at +12 in 41 of 892
+                  definitions; production models hold values in the
+                  first three bytes too (no 2026 counterpart found;
+                  undecoded)
+u8                glues to a surface          [0x1b5b]
+u8                cuts an opening             [0x1b5c]
+u32               glue plane                  [0x1b59]
+u8                bits: 1 always faces the camera, 2 shadows face the sun
+                                              [0x1b5d, 0x1b5e]
+u32               [0x1b5a]
+u32               kind: 0 component, 1 group, 2 image   [0x1583]
+CThumbnail        object (§10.6)
 ```
 
-`CRelationship` (schema 0) is a chain node: preamble + two object
-pointers + a nullable pointer to the next relationship. Every authored
-file's node has a null next pointer; a third-party apartment model chains
-two. The provenance block (GUID through timestamp) belongs to the
-definition tail and always follows the head pointer — an earlier reading
-placed it inside the relationship record and made the definition's own
-block "optional", which was this layout read out of phase.
+The 43 bytes between the timestamp and the thumbnail have this length
+in all 3,872 definitions of the corpus and the production models.
+
+`CRelationship` (schema 0): preamble + two object pointers. A
+container lists its relationships by count: none on nearly every
+definition, one on a few, two on a definition of a third-party
+apartment model. (Earlier readings took the count for a flag and the
+container's last pointer, the active section plane, for a link to the
+next relationship.)
 
 The component behaviour (brackets: the 2026 record, §16.5) is
 pinned by SketchUp Make 2017 pairs editing the stock figure's
 behaviour (Components ▸ Edit), and decodes to the 2026 values for
 all 191 component definitions of the corpus models.
-
-An instance whose definition has not yet been serialized **inlines the
-definition at the reference position** — definition lists are not
-exhaustive; definitions can appear nested inside other definitions'
-entity lists.
 
 ### 7.2 CComponentInstance (schema 5) and CGroup (schema 1) [§4o]
 
@@ -368,9 +416,10 @@ anonymous definition:
 
 ```
 preamble + drawbase   (drawbase material = instance-painted material, §9.4)
-<definition ref>      MFC object pointer to the CComponentDefinition
-                      (u16 back-ref word; big-tag escape on large maps;
-                      may inline the definition, §7.1)
+<definition ref>      MFC object pointer to the CComponentDefinition: a
+                      back-reference on every observed instance (u16;
+                      big-tag escape on large maps), since the model's
+                      definition list precedes every placement (§4)
 13 × f64              transform
 utf16                 instance name (often empty)
 16 bytes              GUID
@@ -436,16 +485,19 @@ u8                         (0 observed)
                            sharing a texture (house.skp: "[Wood Floor
                            Light]1" refs 23, the slot after "[Wood Floor
                            Light]" at 22) [§4s]
-(JPEG payloads only) u32   JPEG quality (the 2026 `0x32cd`, §16.6)
 f64 × 2                    applied texture size: width, height in inches
                            [texture xScale, yScale]
 utf16                      texture filename        [textureFilename]
 4 bytes                    colour RGBA (what exporters emit as the
                            material's diffuse colour) [colorRed/Green/Blue]
-1 byte                     (0 observed)
+1 byte                     1 on the material of a placed image (§10.4),
+                           0 on every other
 4 bytes                    the texture's average colour RGBA [texture avgColor]
 utf16                      empty in every observed file
-u32                        type: 1 textured        [type]
+u32                        type: 1 textured, 2 a colourised texture,
+                           whose two colours above both hold the tint
+                           (SketchUp Make 2017 takes the second for the
+                           material's colour)               [type]
 u32                        colorize type           [colorizeType]
 f64                        opacity 0..1, as for solids [trans]
 1 byte                     use-opacity flag, as for solids (house.skp's
@@ -472,7 +524,13 @@ the slots the material list consumes count back from there.
 u32  subtype    1 = JPEG, 4 = PNG (no others observed)
 u32  length
 <length bytes>  raw image data
+u32             (JPEG only) the quality setting, 70 or 99 observed
+                (the 2026 `0x32cd`, §16.6)
 ```
+
+The quality belongs to the image object: a definition thumbnail stored
+as a JPEG carries it as a material's texture does, and a material that
+refers back to another's image has none of its own.
 
 Used for material textures, preview thumbnails, and definition
 thumbnails.
@@ -614,11 +672,11 @@ CDimensionLinear:
 <anchor>:
   u32                   kind (2 = a vertex)                      [0x5209]
   u32                   4 in every observed anchor
-  3 f64                 point                                    [0x520a]
+  3 f64                 point (zero on a vertex anchor)          [0x520a]
   object reference      the anchored entity                      [0x53fd]
-  u16                   0 in every observed anchor
-  u32 n, n references   instance path                            [0x53fe]
-  u32                   0 in every observed anchor               [0x520c] (candidate)
+  object reference      a second entity; null on a vertex anchor
+  u32 n, n references   instance path to the entity              [0x53fe]
+  u32 n, n references   instance path to the second entity       [0x520c]
 
 CSkFont:
   preamble (mask 0 on authored files; third-party dimension fonts carry pids)
@@ -629,7 +687,9 @@ CSkFont:
   f64                   10.0                                     [0x501a]
 ```
 
-The references in anchors and instance paths are object references
+An anchor of kind 9 (dimensions of a production model) names two
+entities, each with a path of three instances. The
+references in anchors and instance paths are object references
 (§3.1) and escalate to `7F FF` + u32 on large store maps (§11). The
 fields observed with only one value (arrow, alignment, bold, italic)
 are paired by order and are **candidates**. Dimensions attach to model
@@ -656,9 +716,9 @@ utf16             the text content                               [0x55f1]
 5 bytes           zeros (u32 hidden-leader flag [0x55fe] and a u8, candidate)
 ```
 
-The 11 bytes before the string (`01 00 00 00 01 00 03 00 00 00 01`)
-were constant in every observed text, and the Rust reader still locates
-the string by them.
+The 11 bytes before the string are `01 00 00 00 01 00 03 00 00 00 01`
+on every text with the default arrow; they hold the arrow, so a reader
+walks the fields rather than searching for them.
 
 ### 10.3 Construction geometry [§4l, §4w]
 
@@ -706,7 +766,8 @@ tag. **CAttributeNamed** (schema 1): preamble + 4 bytes + utf16
 dictionary name + entries `[utf16 key + type:u8 + value]` terminated by
 an empty-string key, + u32.
 
-Value types: `0x00` nil (no bytes), `0x04` i32, `0x06` f64, `0x07` bool
+Value types: `0x00` nil (no bytes), `0x04` i32, `0x05` f32 (the
+`Print.*` keys of a model's print settings), `0x06` f64, `0x07` bool
 (u8), `0x0A` utf16 string, `0x0B` typed array (u32 count, then per
 element a type u8 + value, recursive), `0x0C` an 8-byte scalar, `0x11` a
 3 × f64 point/vector (a plugin dictionary on a third-party house).
@@ -716,9 +777,12 @@ and dynamic-component parameters.
 
 ### 10.6 View records
 
-**CThumbnail** (schema 1): preamble + CCamera object + nullable CDib
-(the preview image); the document's first CThumbnail is the preview and
-its camera is the **saved view** (it matches the COLLADA export's
+**CThumbnail** (schema 1): preamble + CCamera object + nullable CDib.
+Every definition ends with one (§7.1): a component's holds a PNG or
+JPEG and the camera it was rendered with; a group's or an image's — and
+some components' — holds no image and the camera of an empty view (at
+(0, 0, 1) looking along +Z, up +Y, 30° field of view). The document's
+own camera (§4) is the **saved view** (it matches the COLLADA export's
 "Last_Saved_SketchUp_View" camera). **CCamera** (schema 5): no preamble — 137 raw bytes,
 u16 (1), utf16 description, 33-byte tail. Each field is the 2026
 camera record in brackets (§16.9):
@@ -739,15 +803,16 @@ SketchUp Make 2017 pairs switching to parallel projection and to
 two-point perspective pin `+88`, `+97` and tail `+8`; the document
 camera of every corpus model decodes to its 2026 conversion's
 values field for field. Scene records (`CViewPage`) are in §10.10.
-**CRelationship** (schema 0): see §7.1 — a chain node in definition
-tails [§4t].
+**CRelationship** (schema 0): see §7.1.
 
 ### 10.7 Rendering options
 
 The document's display settings (the `CRenderingOptions` object,
 **candidate** attribution) follow its current-view CCamera (§10.6):
-after the camera's 33-byte tail come 3 bytes (`00 00 00` in every
-observed file) and then fixed fields at these offsets from that point
+after the camera's 33-byte tail comes an entity preamble (§5.1:
+`00 00 00` on every authored file; a release-17.0 component carries a
+renderer plugin's dictionary there) and then fixed fields at these
+offsets from that point
 (+0). Each field is the 2026 rendering-option record in brackets
 (§16.10), which gives its meaning:
 
@@ -799,19 +864,22 @@ A **CSkpStyle** (schema 1) body is a keyed item list, the 2017 form of
 the 2026 style document (§16.14):
 
 ```
-3 bytes          00 00 00 in every observed file
+preamble         §5.1, `00 00 00` in every observed file
 16 bytes         GUID (carried over as 0x6b6d)
 utf16            empty in every observed file
 u32              3 in every observed file
 utf16            name
 utf16            description
-u32 N            item count (47 in every observed style)
+u32 N            item count (47 in every corpus style)
 N × item         u32 item id | u32 value count | value × count
-value            u32 type | payload: 1 → u8, 4 → u32, 7 → f64
+value            u32 type | payload: 1 → u8, 4 → u32, 5 → RGBA, 7 → f64
 ```
 
 Item ids and value types are the 2026 `<sty:item id>` and
-`<t:variant type>` of the same setting; colours are RGBA bytes. The
+`<t:variant type>` of the same setting; a colour is a u32 of its RGBA
+bytes (type 4) in the corpus and four bytes (type 5) in styles of older
+origin. Item 1013 holds the strokes of a sketchy-edge style — tables and
+images in a layout of its own, not decoded (§15). The
 2026 document adds items 1016, 4007, 7015–7018 and 8100–8107.
 Item 5001 (the watermark list) holds object references instead of typed
 values: each non-null reference is a CWatermark, and a single null
@@ -821,7 +889,7 @@ includes the null, and it is 0 when the style has no watermarks. The
 2026 list (`<wmlist>`, type 13) keeps the same order and writes
 the null as `<screenimage name="<MODEL SPACE>"/>`.
 
-The style manager stores, in order:
+The style manager stores, in order (§4):
 
 - a u32 style count and that many CSkpStyle records;
 - a reference to the active style;
@@ -829,17 +897,22 @@ The style manager stores, in order:
   active style's, and it becomes the 2026 `0x697b` (`<name>_1`);
 - a u32 that is 1 while the current settings differ from the saved
   active style (an edit or an added watermark) and 0 once the style is
-  updated.
+  updated;
+- the current view's watermark list: a u32 count and that many
+  references, laid out as item 5001.
 
 A style that a scene (`CViewPage`) references first appears inline in
 that scene record (`feature-pack`, `house-plus`), and the manager list
-refers back to it.
+refers back to it. A watermark is written in the first style that
+lists it; a watermark whose image another already holds refers back to
+that image.
 
 A **CWatermark** (schema 1) body; brackets give the 2026
 `<screenimage>` attribute and `0x2ee0` record (§16.14):
 
 ```
-u32              0 in every observed file
+preamble         §5.1; a persistent id on a third-party component
+u8               0 in every observed file
 utf16            source file path          [info_filename, 0x2ee1]
 u32              UNIX time the image was loaded [info_time, 0x2ee3]
 u32              position: 3×3 grid, row-major from top left, 4 = centre [position, 0x2ee5]
@@ -919,12 +992,12 @@ A scene (**CViewPage**, schema 12) body stores only the properties the
 scene saves. The u32 flags select them:
 
 ```
-3 bytes          00 00 00 in every observed file
+preamble         §5.1, `00 00 00` on authored files
 utf16            name                               [0x6f55]
 utf16            description                        [0x6f56]
 u32              properties saved                   [0x7149] (bits as §16.15)
 if bit 1:  CCamera object (§10.6)                   [0x714a]
-if bit 2:  3 bytes | the 206 rendering fields at §10.7's +0…+205 [0x714d]
+if bit 2:  preamble | the 206 rendering fields at §10.7's +0…+205 [0x714d]
            | CSkpStyle reference (§10.8)            [0x714c]
 if bit 4:  shadow info (§10.9)                      [0x714e]
 if bit 8:  axes, 110 bytes                          [0x714f]
@@ -934,17 +1007,21 @@ if bit 64: u32 n | n object references             [0x7151]
 u8               included in animation              [0x7152]
 f64              −1 in every observed file          [0x7154]
 f64              −1 in every observed file          [0x7155]
-u8, u8           0 in every observed file
+<pointer>        the scene's matched photo: null, or a CBackgroundImage
+                 object (Match Photo; undecoded, §15)
 u8, u8           has a thumbnail; thumbnail inline  [0x7157]
 if 01 01:  u8 (1) | u32 length | PNG image          [0x7158]
-if 01 00:  object pointer to a thumbnail stored earlier (a third-party
-           house; big-tag back-references)
 ```
+
+The flags `01 00` and `00 00` store no image: the five scenes of a
+production model carry `01 00` and nothing after it. (The reference
+that follows the last scene is the document's selected scene, §4; an
+earlier reading took it for a shared thumbnail.)
 
 The axes are a drawing element: a preamble with a null attribute
 pointer and pid mask 0, then a drawbase (§5.2). Next come the origin and
 the x, y and z axis directions (4 × 3 f64, `0x4651`–`0x4654`), and a u8
-that is 1 in every file. Bits 128 and above add no fields. The three
+that is 1 on a scene's axes and 0 on the model's. Bits 128 and above add no fields. The three
 lists match the 2026 id lists in length. The bit-16 list holds the
 hidden entities (**candidate**), the bit-32 list the hidden layers
 (references to CLayer objects: 1, 3, 3 and 4 in a third-party bathroom
@@ -969,7 +1046,7 @@ section-plane lists.
 The document's shadow record (§10.9) is followed by a u16 (0 in every
 observed file), the u32 scene count and the scene records (§10.10).
 After them — or directly after the count when the model has none — the
-document continues:
+document continues (§4 lists the whole tail):
 
 ```
 object ref       the selected scene (null when there is none)
@@ -980,12 +1057,15 @@ object           CSkFont: the default dimension font                [0x5fb5]
 object ref       CSkFont: the default leader-text font              [0x57e5]
 22 bytes         text defaults                                      [0x57e4]
 object ref       CSkFont: the default screen-text font              [0x57e6]
+3 bytes          0 in every observed file
+u32 n, n refs    the fonts (one, the dimension font, in every corpus file)
+5 bytes          0 in every observed file
 ```
 
 The font objects are the usual archive objects: an inline CSkFont on
-first appearance, a back-reference afterwards, or null. A file that never
-held a text carries null text-font references; the conversion points
-them at the dimension font. Within the fixed blocks:
+first appearance (inside the first text or dimension of the file that
+uses it), a back-reference afterwards, or null. Within the fixed
+blocks:
 
 | block | offset | type | field |
 |---|---|---|---|
@@ -997,10 +1077,11 @@ them at the dimension font. Within the fixed blocks:
 | | +14 | RGBA | leader text colour [`0x57ec`] |
 | | +18 | RGBA | screen text colour [`0x57ed`] |
 
-The other bytes of both blocks are undecoded. Separately, the byte 12
-after the end of the style manager (§10.8: its unsaved-changes flag,
-eight zero bytes, then this one) is Model Info ▸ Rendering's
-anti-aliased textures [`0x020c`]. Model Info ▸ Animation and
+The other bytes of both blocks are undecoded. After the style
+manager's watermark list (§10.8) come a u32 (0) and the byte of Model
+Info ▸ Rendering's anti-aliased textures [`0x020c`] — byte 12 after
+the current settings' style record in a file without watermarks. The
+classification schemas close the file (§4). Model Info ▸ Animation and
 Geo-location write attribute dictionaries (§10.5): `ShowTransition`,
 `TransitionTime`, `SlideTime`, `LoopSlideshow`, and `UsesGeoReferencing`
 with `Latitude` and `Longitude` in degrees (§16.12).
@@ -1018,8 +1099,8 @@ Behaviors that only appear once the store map or pid space grows:
 
 - Object/class references to slots ≥ 0x7FFF use the `FF 7F` big-tag
   escape + u32 (§3.1).
-- The definition-list prelude's `decl` field is u16 with `0x7FFF`
-  escalating to u32 (§5.3).
+- So does the pointer to a definition's active layer, which earlier
+  readings took for a u16 field with its own escalation (§5.3).
 - String records escalate their length field at 255 characters (§2.1).
 - Pids beyond 0xFFFF store three or four bytes under the presence mask
   (§5.1).
@@ -1057,46 +1138,66 @@ guarantees it.
 
 ## 15. Known unknowns
 
-None of these block reading geometry — each is either positionally
-skipped with exact extent or lies outside the walk. Anchors refer to the
-owning section.
+Every byte of a 2017 file is framed (§4); what follows is framed and
+not understood, or understood and not decoded. None of it blocks reading
+geometry. Anchors refer to the owning section.
+
+Structures that are not decoded. A file that holds one is read by the
+model reader, and refused by the whole-file grammar (`Document17::verify`)
+and so by a lossless rewrite:
+
+- **Style item 1013**, the strokes of a sketchy-edge style: two f64, a
+  u32, a u8, a table of u32 and a run of images, in two layouts between
+  the two files that hold one (§10.8).
+- **CBackgroundImage** (schema 10), a scene's matched photo: a path, a
+  JPEG, the image size, a time and the vanishing lines of Match Photo
+  (one file; §10.10).
+
+Classes the version map lists that no observed file holds as objects:
+CAttribute, CComponent, CComponentBehavior, CConstructionGeometry,
+CDefinitionList, CDimension, CDimensionRadial, CDimensionStyle,
+CDrawingElement, CEntity, CFontManager, CLayerManager,
+CMaterialManager, CPageList, CPolyline3d, CRelationshipMap,
+CRenderingOptions, CSchemaFile, CSchemaFilterFile, CShadowInfo,
+CSketchCS, CSketchUpModel, CSketchUpPage, CSkpStyleManager, CTextStyle,
+CTexture, CWatermarkManager. Most are base classes and managers whose
+fields the stream holds inline (§4); `CDimensionRadial` and
+`CPolyline3d` are entities no corpus file or production model contains,
+so a radial dimension or a 3D polyline is unread and unwritten.
 
 Unknown bytes inside otherwise-exact records:
 
+- The root header's u32 1200 and 6, the 15 bytes after the first
+  thumbnail and the 8 bytes after the display settings (§4).
 - CFaceTextureCoords: the leading u32; the per-side trailing f64 triples;
   the two flag u32s (§9.1).
-- CComponentDefinition: the 22-byte base; the u32 before the
-  relationship pointer; the f32 after the tail timestamp and the bytes
-  after the behaviour (§7.1).
+- CComponentDefinition: the byte and the 27 bytes after the timestamp,
+  and the u32 after the behaviour (§7.1).
+- CMaterial: the colorize type; the texture's attribute-container
+  pointer beyond the one plugin dictionary observed (§8.1).
 - CCamera: body bytes 105–136 and the fields marked undecoded in §16.9
   (§10.6).
 - CLayer: the two bytes after the internal name; the second pid field's
-  role (§8.3).
-- Drawbase bytes [3..5) and [7] (§5.2).
+  role; the colour opacity, which the flag never applies (§8.3).
+- Drawbase: the two bytes after the hidden flag (shadow flags,
+  candidate) and the byte after the smooth flag (§5.2).
 - CCurve's u8; CRelationship's two object pointers (§6.4, §7.1).
 - CConstructionLine's 4-byte tail; CConstructionPoint's u8 (§10.3).
 - CDimensionLinear and CText: the constant fields and single-valued
-  candidates marked in §10.1 and §10.2; the anchor's u32 (4) and u16.
-- Materials: the byte between the two textured colours and the empty
-  string; the texture's attribute-container pointer beyond the one
-  plugin dictionary observed (§8.1).
+  candidates marked in §10.1 and §10.2; the anchor's u32 (4); anchor
+  kinds other than 0, 2, 5 and 7; what the second entity of an anchor
+  is.
 - CDib subtypes other than 1 and 4, if any exist (§8.2).
-- CSkpStyle: the 3 leading bytes, the empty string and the u32 (3);
-  CWatermark: the leading u32 (0) — constant in every file (§10.8).
+- CSkpStyle: the empty string and the u32 (3); CWatermark: the u8 (0) —
+  constant in every file (§10.8).
 - Rendering options: the undecoded bytes of §10.7's table.
 - Shadow info: the fields that are constant in every file (§10.9).
-- CViewPage: the leading 3 bytes, the two u8 before the thumbnail flags,
-  the u8 after them, the axes' trailing u8, and the two f64 (§10.10).
-- The document tail: the 70 zero bytes and the undecoded bytes of the
-  annotation defaults (§10.11).
+- CViewPage: the two f64 (§10.10).
+- The document tail: the 70 zero bytes, the bytes around the font list
+  and the undecoded bytes of the annotation defaults (§10.11).
 
 CSectionPlane and CImage extents are pinned by a directly following
 record (feature-pack.skp, house-plus.skp).
-
-Never observed as entity-list elements: CDimensionRadial, CPolyline3d,
-CComponentBehavior, CComponent, and the pre-model manager records
-(CRenderingOptions, CShadowInfo, style and page managers) — scene records
-and option dictionaries are recoverable by signature scans without them.
 
 Narrow-oracle semantics: the horizontal-face frame rule (§9.2) is
 validated on exact ±Z normals; behavior within ~1e-9 of ±Z is untested.
@@ -1681,69 +1782,74 @@ slot bookkeeping; **Skip** = exact-extent consumption, contents not
 modeled; **Resync** = no body knowledge (scan to the next plausible
 header); **manager** = pre-model document/manager record the entity walk
 never meets (signature-based extractors recover any needed content).
-This table is machine-checked against `CVersionMap` by
+*Whole file* is the class's place in the whole-file grammar that reads
+and writes every byte (§4, `Document17::verify`): **object** = an
+archive object with a layout, read and written; **inline** = a base
+class or manager that no file holds as an object, its fields being part
+of the stream or of another record; **undecoded** and **unobserved** =
+§15. This table is machine-checked against `CVersionMap` by
 `crates/openskp/tests/class_tiers.rs`.
 
-| class | schema | where it lives | coverage | notes |
-|---|---|---|---|---|
-| CVertex | 0 | inline in CEdge bodies | Full | 3 × f64 inches (§6.1) |
-| CEdge | 2 | entity lists | Full | soft/smooth flags decoded (§6.2) |
-| CEdgeUse | 1 | inline in CLoop | Full | the half-edge (§6.3) |
-| CLoop | 1 | inline in CFace | Full | null-terminated edge-use list (§6.3) |
-| CFace | 3 | entity lists | Full | plane + loops + front/back materials (§6.3) |
-| CCurve | 4 | referenced by edges | Full | member count only; owns no children (§6.4) |
-| CArcCurve | 3 | referenced by arc edges | Full | 14-f64 arc frame; schema 3 only (§6.4) |
-| CComponentInstance | 5 | entity lists | Full | def pointer + 13-f64 transform (§7.2) |
-| CGroup | 1 | entity lists | Full | byte-identical to CComponentInstance (§7.2) |
-| CDimension | 1 | (base class) | Resync | never observed standalone |
-| CDimensionLinear | 6 | entity lists | Full | exact extent; tail fields undecoded (§10.1) |
-| CDimensionRadial | 2 | entity lists (expected) | Resync | not in corpus |
-| CText | 9 | entity lists | Full | both variants; exact extent (§10.2) |
-| CSectionPlane | 2 | entity lists | Full | plane equation in the list's local frame; exact extent (§10.3) |
-| CImage | 1 | entity lists | Full | instance layout: definition pointer + transform (§10.4) |
-| CConstructionLine | 1 | entity lists | Full | guides (§10.3) |
-| CConstructionPoint | 0 | entity lists | Full | typed-dimension proven (§10.3) |
-| CConstructionGeometry | 0 | (base class) | Resync | never observed standalone |
-| CPolyline3d | 0 | entity lists (expected) | Resync | drawn polylines store plain edges |
-| CFaceTextureCoords | 4 | face attribute containers | Full | matrices + pins (§9) |
-| CAttribute | 0 | (base class) | Resync | never observed standalone |
-| CAttributeNamed | 1 | attribute containers | Full | typed key/values (§10.5) |
-| CAttributeContainer | 0 | entity preambles, document | Full | children until null (§10.5) |
-| CComponentDefinition | 10 | definition list + nested | Full | §7.1 |
-| CComponentBehavior | 5 | definition records | manager | |
-| CComponent | 11 | definition-record family | manager | |
-| CDefinitionList | 0 | manager | manager | |
-| CMaterial | 12 | material manager | Full | archive-walked list record (§8.1) |
-| CMaterialManager | 4 | manager | manager | count-prefixed list (§8.4) |
-| CTexture | 6 | inside materials | manager | applied size decoded (§8.1) |
-| CDib | 3 | textures, thumbnails | Full | subtype + length + payload (§8.2) |
-| CLayer | 2 | layer list + definitions | Full | §8.3 |
-| CLayerManager | 4 | manager | manager | |
-| CFontManager | 0 | manager | manager | |
-| CSkFont | 1 | dimension/text bodies | Full | name + fixed tail (§10.1) |
-| CSkpStyle | 1 | style region | manager | keyed style items (§10.8) |
-| CSkpStyleManager | 2 | manager | manager | |
-| CTextStyle | 5 | style region | manager | |
-| CDimensionStyle | 4 | style region | manager | |
-| CPageList | 1 | manager | manager | scene names by signature (§10.6) |
-| CSketchUpPage | 1 | pages | manager | never observed; scenes are CViewPage (§10.10) |
-| CViewPage | 12 | pages | manager | scenes (§10.10) |
-| CCamera | 5 | views, thumbnails | Full | eye/target/up/projection/field of view (§10.6) |
-| CRenderingOptions | 36 | document options | manager | |
-| CShadowInfo | 7 | document options | manager | the shadow record is §10.9 (**candidate** attribution) |
-| CBackgroundImage | 10 | document/style | manager | |
-| CWatermark | 1 | style region | manager | §10.8 |
-| CWatermarkManager | 2 | manager | manager | |
-| CRelationship | 0 | definition tails | Full | chain node: two pointers + next (§7.1) |
-| CRelationshipMap | 0 | manager | manager | |
-| CSketchCS | 0 | document | manager | never observed |
-| CSketchUpModel | 26 | document root | manager | root list found structurally (§4) |
-| CThumbnail | 1 | previews, definition tails | Full | camera + nullable dib (§10.6) |
-| CSchemaFile | 1 | schema plumbing | manager | |
-| CSchemaFilterFile | 0 | schema plumbing | manager | |
-| CSchemaZipFile | 1 | schema plumbing | manager | |
-| CEntity | 5 | (base of everything) | Resync | the §5.1 preamble is its footprint |
-| CDrawingElement | 9 | (base of drawables) | Resync | the 10-byte drawbase (§5.2) |
+| class | schema | where it lives | coverage | whole file | notes |
+|---|---|---|---|---|---|
+| CVertex | 0 | inline in CEdge bodies | Full | object | 3 × f64 inches (§6.1) |
+| CEdge | 2 | entity lists | Full | object | soft/smooth flags decoded (§6.2) |
+| CEdgeUse | 1 | inline in CLoop | Full | object | the half-edge (§6.3) |
+| CLoop | 1 | inline in CFace | Full | object | outer and convex flags + null-terminated edge-use list (§6.3) |
+| CFace | 3 | entity lists | Full | object | plane + loops + front/back materials (§6.3) |
+| CCurve | 4 | referenced by edges | Full | object | member count only; owns no children (§6.4) |
+| CArcCurve | 3 | referenced by arc edges | Full | object | CCurve fields + 14-f64 arc frame; schema 3 only (§6.4) |
+| CComponentInstance | 5 | entity lists | Full | object | def pointer + 13-f64 transform (§7.2) |
+| CGroup | 1 | entity lists | Full | object | byte-identical to CComponentInstance (§7.2) |
+| CDimension | 1 | (base class) | Resync | inline | never observed standalone |
+| CDimensionLinear | 6 | entity lists | Full | object | exact layout; two-entity anchors (§10.1) |
+| CDimensionRadial | 2 | entity lists (expected) | Resync | unobserved | not in the corpus or the production models (§15) |
+| CText | 9 | entity lists | Full | object | both variants; exact layout (§10.2) |
+| CSectionPlane | 2 | entity lists | Full | object | plane equation in the list's local frame; exact extent (§10.3) |
+| CImage | 1 | entity lists | Full | object | instance layout: definition pointer + transform (§10.4) |
+| CConstructionLine | 1 | entity lists | Full | object | guides (§10.3) |
+| CConstructionPoint | 0 | entity lists | Full | object | typed-dimension proven (§10.3) |
+| CConstructionGeometry | 0 | (base class) | Resync | inline | never observed standalone |
+| CPolyline3d | 0 | entity lists (expected) | Resync | unobserved | not observed: drawn polylines store plain edges (§15) |
+| CFaceTextureCoords | 4 | face attribute containers | Full | object | matrices + pins (§9) |
+| CAttribute | 0 | (base class) | Resync | inline | never observed standalone |
+| CAttributeNamed | 1 | attribute containers | Full | object | typed key/values (§10.5) |
+| CAttributeContainer | 0 | entity preambles, document | Full | object | children until null (§10.5) |
+| CComponentDefinition | 10 | the model's definition list | Full | object | an entity container + provenance, behaviour, kind, thumbnail (§7.1) |
+| CComponentBehavior | 5 | definition records | manager | inline |  |
+| CComponent | 11 | definition-record family | manager | inline |  |
+| CDefinitionList | 0 | manager | manager | inline |  |
+| CMaterial | 12 | material manager | Full | object | archive-walked list record (§8.1) |
+| CMaterialManager | 4 | manager | manager | inline | count-prefixed list (§8.4) |
+| CTexture | 6 | inside materials | manager | inline | applied size decoded (§8.1) |
+| CDib | 3 | textures, thumbnails | Full | object | subtype + length + payload, + quality after a JPEG (§8.2) |
+| CLayer | 2 | layer list + definitions | Full | object | §8.3 |
+| CLayerManager | 4 | manager | manager | inline |  |
+| CFontManager | 0 | manager | manager | inline |  |
+| CSkFont | 1 | dimension/text bodies | Full | object | name + fixed tail (§10.1) |
+| CSkpStyle | 1 | scenes, the style list | manager | object | keyed style items; item 1013 undecoded (§10.8) |
+| CSkpStyleManager | 2 | manager | manager | inline |  |
+| CTextStyle | 5 | style region | manager | inline |  |
+| CDimensionStyle | 4 | style region | manager | inline |  |
+| CPageList | 1 | manager | manager | inline | scene names by signature (§10.6) |
+| CSketchUpPage | 1 | pages | manager | inline | never observed; scenes are CViewPage (§10.10) |
+| CViewPage | 12 | the scene list | manager | object | scenes (§10.10) |
+| CCamera | 5 | views, thumbnails | Full | object | eye/target/up/projection/field of view (§10.6) |
+| CRenderingOptions | 36 | document options | manager | inline |  |
+| CShadowInfo | 7 | document options | manager | inline | the shadow record is §10.9 (**candidate** attribution) |
+| CBackgroundImage | 10 | scenes | manager | undecoded | a scene's matched photo; undecoded (§10.10, §15) |
+| CWatermark | 1 | style item 5001 | manager | object | §10.8 |
+| CWatermarkManager | 2 | manager | manager | inline |  |
+| CRelationship | 0 | entity containers | Full | object | preamble + two pointers; listed by count in a container (§7.1) |
+| CRelationshipMap | 0 | manager | manager | inline |  |
+| CSketchCS | 0 | document | manager | inline | never observed |
+| CSketchUpModel | 26 | document root | manager | inline | root list found structurally (§4) |
+| CThumbnail | 1 | previews, definition tails | Full | object | camera + nullable dib (§10.6) |
+| CSchemaFile | 1 | schema plumbing | manager | inline |  |
+| CSchemaFilterFile | 0 | schema plumbing | manager | inline |  |
+| CSchemaZipFile | 1 | the end of the file | manager | object | a classification schema: path, name, ZIP bytes (§4) |
+| CEntity | 5 | (base of everything) | Resync | inline | the §5.1 preamble is its footprint |
+| CDrawingElement | 9 | (base of drawables) | Resync | inline | the 10-byte drawbase (§5.2) |
 
 ## Appendix B. Anchor index
 

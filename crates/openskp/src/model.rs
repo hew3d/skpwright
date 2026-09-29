@@ -77,6 +77,48 @@ pub struct Model {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+impl Default for Model {
+    /// An empty model, for a program that builds one to write
+    /// (`docs/WRITING.md`): no entities, and every setting left for the
+    /// writer to fill with a default document's.
+    fn default() -> Model {
+        Model {
+            version: String::new(),
+            container: Container::Unknown,
+            model_guid: None,
+            definitions: Vec::new(),
+            instances: Vec::new(),
+            geometry: Vec::new(),
+            materials: Vec::new(),
+            layers: Vec::new(),
+            scenes: Vec::new(),
+            guides: Vec::new(),
+            attributes: Vec::new(),
+            images: Vec::new(),
+            camera: None,
+            rendering: None,
+            shadows: None,
+            units: Units::default(),
+            styles: Vec::new(),
+            active_style: None,
+            watermarks: Vec::new(),
+            fonts: Vec::new(),
+            texts: Vec::new(),
+            dimensions: Vec::new(),
+            axes: None,
+            text_defaults: None,
+            dimension_defaults: None,
+            anti_aliased_textures: None,
+            animation: Animation::default(),
+            geo_located: false,
+            definition_links: Vec::new(),
+            layer_links: Vec::new(),
+            material_links: Vec::new(),
+            diagnostics: Vec::new(),
+        }
+    }
+}
+
 /// One node of the composed scene hierarchy (Phase 3.3).
 #[derive(Debug, Clone)]
 pub struct Node {
@@ -481,19 +523,14 @@ impl Model {
                       lo: usize,
                       hi: usize|
          -> GeometryRun {
-            let r5 = |x: f64| (x * 1e5).round() / 1e5;
             guides17.borrow_mut().extend(
                 map[lo.min(map.len())..hi.min(map.len())]
                     .iter()
                     .filter_map(|s| match s {
                         Slot::Object(Entity::ConstructionLine { pid, params }) => Some(Guide {
                             def_index,
-                            point_m: [
-                                r5(params[0] / INCH),
-                                r5(params[1] / INCH),
-                                r5(params[2] / INCH),
-                            ],
-                            direction: [r5(params[3]), r5(params[4]), r5(params[5])],
+                            point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
+                            direction: [params[3], params[4], params[5]],
                             pid: *pid,
                             bounds: [params[6], params[7]],
                         }),
@@ -950,6 +987,15 @@ impl Model {
         crate::Document::from_model(self)?.write_to(path)
     }
 
+    /// Write the model as a 2017 `.skp` file, the format SketchUp 2017
+    /// and every later release open (`docs/WRITING.md`): the same as
+    /// `Document17::from_model(self)?.write_to(path)`.
+    pub fn write_2017(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
+        crate::Document17::from_model(self)?
+            .write_to(path)
+            .map_err(|e| Error(e.to_string()))
+    }
+
     pub fn read(path: impl AsRef<std::path::Path>) -> Result<Model, Error> {
         let d = std::fs::read(path).map_err(|e| Error(e.to_string()))?;
         Model::parse(&d)
@@ -1097,6 +1143,8 @@ impl Model {
                 image_bytes: _,
                 jpeg_quality: _,
                 avg_rgba: _,
+                colorized: _,
+                texture_avg_rgba: _,
                 opacity: _,
             } => {
                 j.begin_obj();
@@ -1107,9 +1155,10 @@ impl Model {
                     Some(s) => j.raw_str(s),
                     None => j.raw_null(),
                 }
+                // Three decimals, as the reference parser prints it.
                 j.key("applied_size_in");
                 match applied_size_in {
-                    Some((w, h)) => j.f64_arr(&[*w, *h]),
+                    Some((w, h)) => j.f64_arr(&[rounded(*w, 3), rounded(*h, 3)]),
                     None => j.raw_null(),
                 }
                 j.end_obj();
@@ -1134,10 +1183,11 @@ impl Model {
             j.begin_obj();
             j.key("def_index");
             opt_index(j, g.def_index);
+            // Five decimals, as the reference parser prints them.
             j.key("point_m");
-            j.f64_arr(&g.point_m);
+            j.f64_arr(&g.point_m.map(|x| rounded(x, 5)));
             j.key("direction");
-            j.f64_arr(&g.direction);
+            j.f64_arr(&g.direction.map(|x| rounded(x, 5)));
             j.end_obj();
         });
 
@@ -1156,7 +1206,7 @@ impl Model {
                 AttrValue::F64(v) => {
                     j.raw_str("f64");
                     j.comma();
-                    j.raw_f64(*v);
+                    j.raw_f64(rounded(*v, 6));
                 }
                 AttrValue::Bool(b) => {
                     j.raw_str("bool");
@@ -2066,6 +2116,17 @@ impl Json {
             each(self, it);
         }
         self.end_arr();
+    }
+}
+
+/// `x` to `digits` decimals: the JSON keeps the reference parser's
+/// precision where the model holds the file's exact value.
+fn rounded(x: f64, digits: i32) -> f64 {
+    let scaled = x * 10f64.powi(digits);
+    if scaled.is_finite() {
+        scaled.round() / 10f64.powi(digits)
+    } else {
+        x
     }
 }
 

@@ -126,9 +126,14 @@ cargo test --workspace --release     # the acceptance suite
   writes as a 2026 file that SketchUp opens and that reads back
   equivalent, and a `Document` takes surgical edits (a colour, a
   transform, a coordinate) that change one record and nothing else
-  ([`docs/WRITING.md`](docs/WRITING.md)). A 2017 file takes the same
-  in-place edits byte for byte; authoring the 2017 format is not
-  supported.
+  ([`docs/WRITING.md`](docs/WRITING.md)).
+- **Writing 2017 files.** Every byte of a 2017 file is read as records
+  and written back identical through a store map assigned anew, so any
+  `Model` also writes as a 2017 file — the format SketchUp 2017 and
+  every later release open — and reads back equivalent. A 2017 file
+  takes in-place edits byte for byte. What a written file carries, what
+  it leaves behind and what is unknown is inventoried in
+  [`docs/WRITING.md`](docs/WRITING.md).
 
 ## Repository layout
 

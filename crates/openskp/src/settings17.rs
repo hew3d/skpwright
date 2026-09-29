@@ -53,11 +53,14 @@ pub(crate) fn read(d: &[u8], map: Option<&[Slot]>, layer_slots: &[usize]) -> Set
             sh.displayed = displayed;
             sh
         });
-    // The byte after the style manager's unsaved-changes flag and eight
-    // zero bytes: anti-aliased textures (Model Info ▸ Rendering).
+    // After the current settings' style record (§10.11): the
+    // unsaved-changes flag, the current view's watermark list (a count
+    // and that many references), a u32, then anti-aliased textures
+    // (Model Info ▸ Rendering).
     s.anti_aliased_textures = style_recs
         .last()
-        .and_then(|r| d.get(r.end + 12))
+        .and_then(|r| ref_slots(d, r.end + 4))
+        .and_then(|(_, end)| d.get(end + 4))
         .map(|&b| b != 0);
     let found = scenes(d, &style_recs, &s.styles, displayed, map, layer_slots);
     let last_scene_end = found.last().map(|(_, end)| *end);
@@ -299,6 +302,19 @@ fn watermark_bodies(d: &[u8]) -> Vec<(usize, Watermark)> {
         }
         i += 1;
     }
+    // Watermarks of the same image share one image object (§10.8): a
+    // watermark that refers back takes the bytes of the watermark before
+    // it that was loaded from the same file.
+    for k in 0..out.len() {
+        if out[k].1.image_bytes.is_none() {
+            let source = out[k].1.source_file.clone();
+            out[k].1.image_bytes = out[..k]
+                .iter()
+                .rev()
+                .filter(|(_, w)| w.source_file == source)
+                .find_map(|(_, w)| w.image_bytes.clone());
+        }
+    }
     out
 }
 
@@ -425,6 +441,7 @@ fn style_at(d: &[u8], i: usize) -> Option<StyleRec> {
             let (kind, size) = match ty {
                 1 => (RoKind::Bool, 1),
                 4 => (RoKind::U32, 4),
+                5 => (RoKind::Rgba, 4),
                 7 => (RoKind::F64, 8),
                 _ => return None,
             };
@@ -472,7 +489,18 @@ fn styles_of(
         let mut out = Vec::new();
         for e in &r.list {
             match e {
-                WmEntry::Inline(w) => out.push(w.clone()),
+                WmEntry::Inline(w) => {
+                    // A watermark sharing its image with another holds a
+                    // reference; the bodies carry the resolved bytes.
+                    let mut w = w.clone();
+                    if w.image_bytes.is_none() {
+                        w.image_bytes = bodies
+                            .iter()
+                            .find(|(_, b)| b.name == w.name && b.source_file == w.source_file)
+                            .and_then(|(_, b)| b.image_bytes.clone());
+                    }
+                    out.push(w)
+                }
                 WmEntry::Model => background = false,
                 WmEntry::Back => {
                     if let Some(w) = others.get(k) {
@@ -677,16 +705,14 @@ fn scene_at(
     if anim > 1 {
         return None;
     }
-    // Thumbnail (§10.10): `00 00` none; `01 01` then u8 (1), the PNG
-    // length and the PNG; `01 00` then an object pointer to a thumbnail
-    // stored earlier (a third-party house).
-    let has_thumb = *d.get(j + 19)?;
+    // After the two f64 (§10.10): a nullable pointer to the scene's
+    // matched photo, then the thumbnail flags: `01 01` is followed by a
+    // u8 (1), the PNG length and the PNG; `01 00` and `00 00` by nothing
+    // (the reference that follows the last scene is the document's
+    // selected scene, not a thumbnail).
     let mut end = j + 21;
-    if has_thumb == 1 {
-        end = match *d.get(j + 20)? {
-            1 => j + 26 + u32le(d, j + 22)? as usize,
-            _ => object_ref(d, j + 21)?.1,
-        };
+    if d.get(j + 19..j + 21)? == [1, 1] {
+        end = j + 26 + u32le(d, j + 22)? as usize;
     }
     Some((
         Scene {

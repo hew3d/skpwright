@@ -689,15 +689,17 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
         ar.take(4)?; // u32(4)
         let point = [ar.f8()?, ar.f8()?, ar.f8()?];
         let entity = ar.read_object()?; // anchor entity pointer
-        ar.take(2)?; // u16
-        let n = ar.u4()? as usize;
-        if n > 64 {
-            return Err(Stall::new("<dim anchor refs>", ar.pos, ar.map.len()));
+        ar.read_object()?; // a second entity (null on a vertex anchor)
+        for _ in 0..2 {
+            // the instance paths to the two entities
+            let n = ar.u4()? as usize;
+            if n > 64 {
+                return Err(Stall::new("<dim anchor refs>", ar.pos, ar.map.len()));
+            }
+            for _ in 0..n {
+                ar.read_object()?;
+            }
         }
-        for _ in 0..n {
-            ar.read_object()?; // instance path
-        }
-        ar.take(4)?; // trailing u32 (0)
         *a = (kind, point, entity);
     }
     let normal = [ar.f8()?, ar.f8()?, ar.f8()?];
@@ -721,72 +723,47 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
     })
 }
 
-/// `CText` schema 9 (SKP_FORMAT §4k): preamble + 10-byte drawbase + font
-/// object + a VARIANT-length middle (leader text carries anchor coords, a
-/// leader vector and an anchor back-ref word; screen text carries screen
-/// fractions — text.skp holds one of each), then the content string and a
-/// 5-byte tail. Both variants end the middle with the same 11-byte block
-/// immediately before the string marker — the reader scans (bounded) for
-/// that signature, so consumption is exact without decoding the variant
-/// fields; a miss stalls loudly rather than guessing.
+/// `CText` schema 9 (SKP_FORMAT §10.2): preamble + 10-byte drawbase + font
+/// object, then 2 f64 screen position, the anchor (u32 kind, u32, 3 f64
+/// point, two entity references, two counted instance paths), 3 f64
+/// leader offset, 3 f64 view direction, u32 leader, u32, u8, u8, u32
+/// arrow, u8, the content string and a 5-byte tail. The layout is walked
+/// as it stands; the string marker it must end on is the check. (An
+/// earlier reading located the string by the 11 bytes before it, which
+/// hold the arrow and so only matched texts with the default one.)
 fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
-    const PRE_STRING: [u8; 11] = [1, 0, 0, 0, 1, 0, 3, 0, 0, 0, 1];
     let pid = entity_preamble(ar)?;
     ar.take(10)?; // drawbase
     let font = ar.read_object()?;
     let start = ar.pos;
-    let end = ar.d.len().min(start + 512).saturating_sub(14);
-    let Some(p) = (start..end)
-        .find(|&p| ar.d[p..p + 11] == PRE_STRING && ar.d[p + 11..p + 14] == [0xff, 0xfe, 0xff])
-    else {
-        let mapindex = ar.map.len();
-        ar.pos = start;
-        return Err(Stall::new("<ctext middle unbounded>", start, mapindex));
-    };
-    // The middle (§10.2): 2 f64 screen position, anchor (u32 kind, u32 4,
-    // 3 f64 point, entity reference, u16, u32 n + n references, u32), 3 f64
-    // leader offset, 3 f64 view direction, u32 leader, u32, u8, u8, u32
-    // arrow, u8 — decoded by walking it, and kept only when the walk
-    // lands exactly on the string marker.
-    ar.pos = start;
-    let mut mid = None;
-    let walk = |ar: &mut CArchive| -> Result<_, Stall> {
-        let screen = [ar.f8()?, ar.f8()?];
-        let kind = ar.u4()?;
-        ar.take(4)?;
-        let point = [ar.f8()?, ar.f8()?, ar.f8()?];
-        let entity = ar.read_object()?;
-        ar.take(2)?;
+    let screen_position = [ar.f8()?, ar.f8()?];
+    let anchor_kind = ar.u4()?;
+    ar.take(4)?;
+    let anchor_point = [ar.f8()?, ar.f8()?, ar.f8()?];
+    let anchor_entity = ar.read_object()?;
+    ar.read_object()?; // a second entity (null on every corpus text)
+    for _ in 0..2 {
         let n = ar.u4()? as usize;
         if n > 64 {
             return Err(Stall::new("<text anchor refs>", ar.pos, ar.map.len()));
         }
         for _ in 0..n {
-            ar.read_object()?;
-        }
-        ar.take(4)?;
-        let offset = [ar.f8()?, ar.f8()?, ar.f8()?];
-        ar.take(24)?; // view direction
-        let leader = ar.u4()?;
-        ar.take(6)?; // u32, u8, u8
-        let arrow = ar.u4()?;
-        ar.take(1)?;
-        Ok((screen, kind, point, entity, offset, leader, arrow))
-    };
-    let saved = ar.map.len();
-    if let Ok(m) = walk(ar) {
-        if ar.pos == p + 11 {
-            mid = Some(m);
+            ar.read_object()?; // instance path
         }
     }
-    if mid.is_none() {
-        ar.map.truncate(saved);
+    let leader_offset = [ar.f8()?, ar.f8()?, ar.f8()?];
+    ar.take(24)?; // view direction
+    let leader = ar.u4()?;
+    ar.take(6)?; // u32, u8, u8
+    let arrow = ar.u4()?;
+    ar.take(1)?;
+    if ar.d.get(ar.pos..ar.pos + 3) != Some(&[0xff, 0xfe, 0xff][..]) {
+        let mapindex = ar.map.len();
+        ar.pos = start;
+        return Err(Stall::new("<ctext middle unbounded>", start, mapindex));
     }
-    ar.pos = p + 11;
     let content = ar.utf16()?;
     ar.take(5)?;
-    let (screen_position, anchor_kind, anchor_point, anchor_entity, leader_offset, leader, arrow) =
-        mid.unwrap_or(([0.0; 2], 0, [0.0; 3], Child::Null, [0.0; 3], 0, 0));
     Ok(Entity::Text {
         pid,
         body: Box::new(TextBody {

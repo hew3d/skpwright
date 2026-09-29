@@ -4,7 +4,9 @@
 //!   openskp model <file>   human-readable decode summary
 //!   openskp json  <file>   full model as JSON (stdout)
 //!   openskp mesh  <file>   concrete mesh + composed scene as JSON (stdout)
-//!   openskp write <in> <out>
+//!   openskp convert <in> [<out>] [--to 2017|2026]
+//!   openskp write <in> <out> [--2017]
+//!   openskp verify <file.skp> [--records]
 //!                          write the model as a 2026 file (a 2017 input
 //!                          is converted)
 //!   openskp copy  <in> <out> [--repack]
@@ -16,12 +18,18 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: openskp <id|model|json|mesh> <file.skp> | openskp write <in> <out> | openskp copy <in> <out> [--repack]");
+        eprintln!("usage: openskp <id|model|json|mesh> <file.skp> | openskp convert <in> [<out>] [--to 2017|2026] | openskp write <in> <out> [--2017] | openskp copy <in> <out> [--repack] | openskp verify <file.skp> [--records]");
         return ExitCode::FAILURE;
     }
     let (cmd, path) = (args[1].as_str(), args[2].as_str());
     if cmd == "copy" {
         return copy(path, &args[3..]);
+    }
+    if cmd == "convert" {
+        return convert(path, &args[3..]);
+    }
+    if cmd == "verify" {
+        return verify(path, &args[3..]);
     }
     if cmd == "write" {
         return write(path, &args[3..]);
@@ -67,19 +75,41 @@ fn main() -> ExitCode {
             }
         },
         other => {
-            eprintln!("openskp: unknown command {other:?} (id|model|json|mesh|write|copy)");
+            eprintln!("openskp: unknown command {other:?} (id|model|json|mesh|convert|write|copy|verify)");
             ExitCode::FAILURE
         }
     }
 }
 
-/// `write <in> <out>`: read any supported file and write it as a 2026
-/// file from its Model.
-fn write(input: &str, rest: &[String]) -> ExitCode {
-    let Some(output) = rest.first() else {
-        eprintln!("usage: openskp write <in.skp> <out.skp>");
-        return ExitCode::FAILURE;
-    };
+/// `convert <in> [<out>] [--to 2017|2026]`: write the file in the other
+/// container — a 2026 file as a 2017 file, which SketchUp 2017 and later
+/// open, and a 2017 file as a 2026 file — or in the one `--to` names.
+/// Without `<out>` the result goes next to the input as
+/// `<name>-2017.skp` or `<name>-2026.skp`.
+fn convert(input: &str, rest: &[String]) -> ExitCode {
+    const USAGE: &str = "usage: openskp convert <in.skp> [<out.skp>] [--to 2017|2026]";
+    let (mut to, mut output) = (None, None);
+    let mut args = rest.iter().map(String::as_str);
+    while let Some(a) = args.next() {
+        let value = match a.strip_prefix("--to") {
+            Some("") => args.next(),
+            Some(v) => v.strip_prefix('='),
+            None if a.starts_with("--") => None,
+            None if output.is_none() => {
+                output = Some(a.to_string());
+                continue;
+            }
+            None => None,
+        };
+        match value {
+            Some("2017") if to.is_none() => to = Some(true),
+            Some("2026") if to.is_none() => to = Some(false),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     let model = match openskp::Model::read(input) {
         Ok(m) => m,
         Err(e) => {
@@ -87,7 +117,125 @@ fn write(input: &str, rest: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match model.write(output) {
+    let from = match model.container {
+        openskp::Container::Zip => "2026",
+        openskp::Container::Carchive2017 => "2017",
+        openskp::Container::Unknown => "unknown",
+    };
+    let to_2017 = to.unwrap_or(model.container == openskp::Container::Zip);
+    let target = if to_2017 { "2017" } else { "2026" };
+    let output = output.unwrap_or_else(|| {
+        let p = std::path::Path::new(input);
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+        p.with_file_name(format!("{stem}-{target}.skp"))
+            .to_string_lossy()
+            .into_owned()
+    });
+    let same = |a: &str, b: &str| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if same(input, &output) {
+        eprintln!("openskp: {output} is the input; name another output");
+        return ExitCode::FAILURE;
+    }
+    let written = if to_2017 {
+        openskp::Document17::from_model(&model).and_then(|doc| {
+            for n in doc.notes() {
+                eprintln!("openskp: note: {n}");
+            }
+            doc.write_to(&output)
+                .map_err(|e| openskp::Error(e.to_string()))
+        })
+    } else {
+        model.write(&output)
+    };
+    match written {
+        Ok(()) => {
+            eprintln!("openskp: {input} ({from}) written as {output} ({target})");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("openskp: cannot write {output}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The one path and the flags among `rest`, in any order; `None` when a
+/// flag is not one of `known`, or the path is missing or given twice.
+fn arguments<'a>(rest: &'a [String], known: &[&str]) -> Option<(&'a str, Vec<&'a str>)> {
+    let (flags, paths): (Vec<&str>, Vec<&str>) =
+        rest.iter().map(String::as_str).partition(|a| a.starts_with("--"));
+    if flags.iter().any(|f| !known.contains(f)) || paths.len() != 1 {
+        return None;
+    }
+    Some((paths[0], flags))
+}
+
+/// `verify <file> [--records]`: hold a 2017 file to the whole grammar —
+/// every record from the header to the last byte, reproduced through a
+/// store map assigned anew — and, with `--records`, print the records.
+fn verify(input: &str, rest: &[String]) -> ExitCode {
+    let doc = match openskp::Document17::read(input) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("openskp: {input}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if rest.iter().any(|a| a != "--records") {
+        eprintln!("usage: openskp verify <file.skp> [--records]");
+        return ExitCode::FAILURE;
+    }
+    if !rest.is_empty() {
+        match doc.records() {
+            Ok(text) => print!("{text}"),
+            Err(e) => {
+                eprintln!("openskp: {input}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    match doc.verify() {
+        Ok(()) => {
+            eprintln!("openskp: {input}: every record reads and reproduces");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("openskp: {input}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `write <in> <out> [--2017]`: read any supported file and write it
+/// from its Model, as a 2026 file or, with `--2017`, as a 2017 file.
+fn write(input: &str, rest: &[String]) -> ExitCode {
+    let Some((output, flags)) = arguments(rest, &["--2017"]) else {
+        eprintln!("usage: openskp write <in.skp> <out.skp> [--2017]");
+        return ExitCode::FAILURE;
+    };
+    let as_2017 = !flags.is_empty();
+    let model = match openskp::Model::read(input) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("openskp: {input}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let written = if as_2017 {
+        openskp::Document17::from_model(&model).and_then(|doc| {
+            for n in doc.notes() {
+                eprintln!("openskp: note: {n}");
+            }
+            doc.write_to(output)
+                .map_err(|e| openskp::Error(e.to_string()))
+        })
+    } else {
+        model.write(output)
+    };
+    match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("openskp: cannot write {output}: {e}");
@@ -100,11 +248,11 @@ fn write(input: &str, rest: &[String]) -> ExitCode {
 /// write it back — byte-identical, with every entry re-encoded from its
 /// content under `--repack`.
 fn copy(input: &str, rest: &[String]) -> ExitCode {
-    let Some(output) = rest.first() else {
+    let Some((output, flags)) = arguments(rest, &["--repack"]) else {
         eprintln!("usage: openskp copy <in.skp> <out.skp> [--repack]");
         return ExitCode::FAILURE;
     };
-    let repack = rest.iter().skip(1).any(|a| a == "--repack");
+    let repack = !flags.is_empty();
     let mut doc = match openskp::Document::read(input) {
         Ok(d) => d,
         Err(e) => {
@@ -267,6 +415,7 @@ fn summary(path: &str, m: &openskp::Model, data: &[u8]) {
                     jpeg_quality: _,
                     applied_size_in,
                     opacity,
+                    ..
                 } => {
                     println!(
                         "  {name:?} textured texture={texture:?} size={applied_size_in:?} \

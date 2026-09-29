@@ -46,6 +46,11 @@ const char *openskp_mesh_json(openskp_model *m);
  * 0 on success, nonzero on error. */
 int openskp_write(const openskp_model *m, const char *path);
 
+/* Write the model as a SketchUp 2017 .skp file, which SketchUp 2017 and
+ * every later release open (a 2026 model is converted). 0 on success,
+ * nonzero on error. */
+int openskp_write_2017(const openskp_model *m, const char *path);
+
 /* Number of component/group definitions. 0 if m is NULL. */
 size_t openskp_definition_count(const openskp_model *m);
 

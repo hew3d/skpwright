@@ -138,9 +138,11 @@ pub(crate) fn textured_material_xml(
     image_path: &str,
     rgb: [u8; 3],
     avg_rgba: [u8; 4],
+    colorized: bool,
     size_in: (f64, f64),
     opacity: f64,
 ) -> String {
+    let kind = if colorized { 2 } else { 1 };
     let (trans, use_trans) = if opacity >= 1.0 {
         ("1".to_string(), 0)
     } else {
@@ -153,7 +155,7 @@ pub(crate) fn textured_material_xml(
     };
     let (x, y) = (g17(size_in.0), g17(size_in.1));
     format!(
-        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"1\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"0\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"1\">\n\
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"0\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"1\">\n\
          \x20   <mat:texture textureFilename=\"{}\" xScale=\"{x}\" yScale=\"{y}\" avgColor=\"{}\">\n\
          \x20     <mat:images>\n\
          \x20       <mat:image id=\"1\" path=\"{}\" file_name=\"{}\"/>\n\
@@ -324,8 +326,8 @@ pub(crate) fn now_secs() -> u32 {
 // ---------------------------------------------------------------- PNG
 
 /// A small opaque PNG (`w`×`h`, one flat RGB colour): a CRC-32 and a
-/// zlib-wrapped stored DEFLATE stream, both already here. Stands in for
-/// the thumbnails SketchUp renders.
+/// zlib-wrapped DEFLATE stream, both already here. Stands in for the
+/// thumbnails SketchUp renders.
 pub(crate) fn flat_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
     for _ in 0..h {
@@ -334,7 +336,7 @@ pub(crate) fn flat_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
             raw.extend(rgb);
         }
     }
-    let deflate = crate::deflate::compress(&raw, 0);
+    let deflate = crate::deflate::compress(&raw, 1);
     let mut idat = vec![0x78, 0x01];
     idat.extend(deflate);
     idat.extend(adler32(&raw).to_be_bytes());

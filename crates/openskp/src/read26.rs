@@ -451,12 +451,15 @@ fn material(
         (true, Some(t)) => {
             // The displayed colour: the texture's average (avgColor, packed
             // 0xAABBGGRR), or the tint for a colourised texture (type 2).
-            let avg_rgba = if a.get("type").map(String::as_str) == Some("2") {
+            let colorized = a.get("type").map(String::as_str) == Some("2");
+            let texture_avg_rgba = t
+                .get("avgColor")
+                .and_then(|v| v.parse::<u32>().ok())
+                .map(|c| c.to_le_bytes());
+            let avg_rgba = if colorized {
                 Some([rgb[0], rgb[1], rgb[2], 255])
             } else {
-                t.get("avgColor")
-                    .and_then(|v| v.parse::<u32>().ok())
-                    .map(|c| c.to_le_bytes())
+                texture_avg_rgba
             };
             // The image path is folder-relative ("./x.jpg"), or rooted
             // ("materials/<other>/x.jpg") when another material owns it.
@@ -481,6 +484,8 @@ fn material(
                 jpeg_quality: uint(rec.get(0x32CD)),
                 image_bytes,
                 avg_rgba,
+                colorized,
+                texture_avg_rgba,
                 opacity,
             }
         }
@@ -781,12 +786,10 @@ fn container(
     if let Some(pool) = pool(n, GUIDE_LINES, diags) {
         for g in pool.nodes(GUIDE_LINE)? {
             let v: [f64; 8] = f64s(g.get(GUIDE_LINE_GEOMETRY), g.at)?;
-            // Rounded like the 2017 path's guides.
-            let r5 = |x: f64| (x * 1e5).round() / 1e5;
             guides.push(Guide {
                 def_index: def.map(|d| d as usize),
-                point_m: [r5(v[0] / INCH), r5(v[1] / INCH), r5(v[2] / INCH)],
-                direction: [r5(v[3]), r5(v[4]), r5(v[5])],
+                point_m: [v[0] / INCH, v[1] / INCH, v[2] / INCH],
+                direction: [v[3], v[4], v[5]],
                 pid: drawing(&g.need(GUIDE_BASE)?)?.id,
                 bounds: [v[6], v[7]],
             });

@@ -1,0 +1,2200 @@
+//! Authoring a 2017 file from a [`Model`] (`docs/WRITING.md`): the typed
+//! document of [`crate::file17`] filled from the model, every decoded
+//! field from the model's value and every undecoded field at the value
+//! SketchUp writes in a default document (`corpus/2017/empty.skp`).
+//!
+//! The document is built in stream order, because an object is written
+//! where it is first mentioned and referred back to afterwards: a texture
+//! image inside the first material that uses it, a vertex inside its
+//! first edge, a font inside the first annotation, a style inside the
+//! first scene that names it. Definitions are written before the
+//! definitions that place them, as SketchUp writes them.
+//!
+//! What a `Model` does not carry is not written: per-entity attribute
+//! dictionaries, classification schemas, matched photos and the stroke
+//! images of sketchy-edge styles (`docs/WRITING.md` lists every gap).
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ar17::S16;
+use crate::file17::*;
+use crate::model::Error;
+use crate::settings::{RenderingOptions, RoKind, RoValue, RO_FIELDS};
+use crate::{
+    AttrValue, DefinitionKind, GeometryRun, Material, Model, Scene, SceneProperties, INCH,
+};
+
+const M_PER_INCH: f64 = 0.0254;
+
+/// The classes of release 17.3 with their schemas (§3.3, Appendix A), in
+/// the order every file lists them.
+const VERSION_MAP: &[(&str, u32)] = &[
+    ("CArcCurve", 3),
+    ("CAttribute", 0),
+    ("CAttributeContainer", 0),
+    ("CAttributeNamed", 1),
+    ("CBackgroundImage", 10),
+    ("CCamera", 5),
+    ("CComponent", 11),
+    ("CComponentBehavior", 5),
+    ("CComponentDefinition", 10),
+    ("CComponentInstance", 5),
+    ("CConstructionGeometry", 0),
+    ("CConstructionLine", 1),
+    ("CConstructionPoint", 0),
+    ("CCurve", 4),
+    ("CDefinitionList", 0),
+    ("CDib", 3),
+    ("CDimension", 1),
+    ("CDimensionLinear", 6),
+    ("CDimensionRadial", 2),
+    ("CDimensionStyle", 4),
+    ("CDrawingElement", 9),
+    ("CEdge", 2),
+    ("CEdgeUse", 1),
+    ("CEntity", 5),
+    ("CFace", 3),
+    ("CFaceTextureCoords", 4),
+    ("CFontManager", 0),
+    ("CGroup", 1),
+    ("CImage", 1),
+    ("CLayer", 2),
+    ("CLayerManager", 4),
+    ("CLoop", 1),
+    ("CMaterial", 12),
+    ("CMaterialManager", 4),
+    ("CPageList", 1),
+    ("CPolyline3d", 0),
+    ("CRelationship", 0),
+    ("CRelationshipMap", 0),
+    ("CRenderingOptions", 36),
+    ("CSchemaFile", 1),
+    ("CSchemaFilterFile", 0),
+    ("CSchemaZipFile", 1),
+    ("CSectionPlane", 2),
+    ("CShadowInfo", 7),
+    ("CSkFont", 1),
+    ("CSketchCS", 0),
+    ("CSketchUpModel", 26),
+    ("CSketchUpPage", 1),
+    ("CSkpStyle", 1),
+    ("CSkpStyleManager", 2),
+    ("CText", 9),
+    ("CTextStyle", 5),
+    ("CTexture", 6),
+    ("CThumbnail", 1),
+    ("CVertex", 0),
+    ("CViewPage", 12),
+    ("CWatermark", 1),
+    ("CWatermarkManager", 2),
+    (END_OF_VERSION_MAP, 0),
+];
+
+/// The display settings block of a default document (§10.7).
+const RENDERING: [u8; RENDERING_LEN] = [
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0xcc, 0xcc, 0xc9, 0xff, 0x00,
+    0x00, 0x00, 0xff, 0x00, 0x01, 0xff, 0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+    0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff,
+    0xff, 0xa4, 0xb2, 0xbb, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xd0, 0x3f, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xe0, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xf0, 0xbf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0xbf, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x00, 0xc6, 0xcd, 0xd0, 0xff, 0x00, 0x00, 0x00,
+    0x00, 0xd2, 0xd0, 0xb9, 0xff, 0x01, 0x00, 0x01, 0x32, 0x00, 0x00, 0x00, 0xff, 0x87, 0x00, 0xff,
+    0x70, 0x69, 0x61, 0xff, 0x00, 0x00, 0x00, 0xff, 0x03, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x01, 0x88, 0x44, 0xe7, 0x4a, 0x18, 0x57, 0xd6, 0x3f, 0x01, 0xff, 0x00,
+    0x00, 0xff, 0x01, 0xcd, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xe4, 0x3f, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xf0, 0x3f, 0x01, 0x9a, 0x99, 0x99, 0x99, 0x99, 0x99, 0xe9, 0x3f,
+];
+
+/// Rendering offset of "shadows displayed" (§10.7), which lives in the
+/// display settings and not in the shadow record.
+const SHADOWS_DISPLAYED: usize = 27;
+
+/// The dimension defaults of a default document (§10.11).
+const DIMENSION_DEFAULTS: [u8; 61] = [
+    0, 1, 5, 0, 0, 0, 10, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 10, 0, 0, 0, 0, 255, 0, 0, 255, 1, 0,
+    51, 51, 51, 51, 51, 51, 227, 63, 0, 0, 0, 0, 0, 0, 0, 36, 64, 63, 63, 63, 255, 0, 0, 0, 255,
+    3, 0, 0, 0, 0, 0, 0,
+];
+
+/// The text defaults of a default document (§10.11).
+const TEXT_DEFAULTS: [u8; 22] = [
+    2, 0, 0, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 1, 63, 63, 63, 255, 63, 63, 63, 255,
+];
+
+/// The items of a style (§10.8) with the values of the default style, in
+/// the order every style lists them. Colours are u32 values.
+const STYLE_ITEMS: &[(u32, StyleDefault)] = &[
+    (1000, StyleDefault::U32(1)),
+    (1001, StyleDefault::U32(0)),
+    (1002, StyleDefault::U32(1)),
+    (1004, StyleDefault::U8(0)),
+    (1005, StyleDefault::U32(2)),
+    (1006, StyleDefault::U8(1)),
+    (1007, StyleDefault::U32(2)),
+    (1008, StyleDefault::U8(0)),
+    (1009, StyleDefault::U32(4)),
+    (1010, StyleDefault::U8(0)),
+    (1011, StyleDefault::U32(7)),
+    (1012, StyleDefault::U8(0)),
+    (1014, StyleDefault::U32(0xFF00_0000)),
+    (1015, StyleDefault::U8(0)),
+    (2001, StyleDefault::U32(2)),
+    (2002, StyleDefault::U32(0xFFFF_FFFF)),
+    (2003, StyleDefault::U32(0xFFBB_B2A4)),
+    (2004, StyleDefault::U8(0)),
+    (2005, StyleDefault::U8(1)),
+    (2006, StyleDefault::U32(0)),
+    (2007, StyleDefault::U8(1)),
+    (2008, StyleDefault::F64(0.65)),
+    (4000, StyleDefault::U32(0xFFC9_CCCC)),
+    (4001, StyleDefault::U32(0xFFD0_CDC6)),
+    (4002, StyleDefault::U8(1)),
+    (4003, StyleDefault::U32(0xFFB9_D0D2)),
+    (4004, StyleDefault::U8(0)),
+    (4005, StyleDefault::U32(50)),
+    (4006, StyleDefault::U8(1)),
+    (5000, StyleDefault::U8(1)),
+    (ITEM_WATERMARKS, StyleDefault::Watermarks),
+    (7000, StyleDefault::U32(0xFFFF_0100)),
+    (7001, StyleDefault::U32(0xFF00_00FF)),
+    (7002, StyleDefault::U32(0xFF00_0000)),
+    (7003, StyleDefault::U32(0xFF00_87FF)),
+    (7004, StyleDefault::U32(0xFF61_6970)),
+    (7005, StyleDefault::U32(0xFF00_0000)),
+    (7008, StyleDefault::U8(1)),
+    (7010, StyleDefault::U8(0)),
+    (7011, StyleDefault::U8(0)),
+    (7012, StyleDefault::U8(0)),
+    (7013, StyleDefault::U32(2)),
+    (7014, StyleDefault::U32(3)),
+    (8000, StyleDefault::U8(1)),
+    (8001, StyleDefault::F64(1.0)),
+    (8002, StyleDefault::U8(1)),
+    (8003, StyleDefault::F64(0.8)),
+];
+
+#[derive(Clone, Copy)]
+enum StyleDefault {
+    U8(u8),
+    U32(u32),
+    F64(f64),
+    Watermarks,
+}
+
+/// What the model could not give the file, for the caller to see.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Built {
+    pub file: File17,
+    pub notes: Vec<String>,
+}
+
+/// What makes two watermarks one object: the name, the file, the image
+/// and every setting.
+type WatermarkKey = (String, String, u32, [u64; 8]);
+
+/// An object written where it is first mentioned.
+struct Once {
+    id: u32,
+    body: Option<Body>,
+}
+
+impl Once {
+    fn ptr(&mut self) -> Ptr {
+        match self.body.take() {
+            Some(b) => Ptr::new(self.id, b),
+            None => Ptr::Ref(self.id),
+        }
+    }
+}
+
+/// The objects of one run, by the persistent id the model gives them.
+#[derive(Default)]
+struct RunTable {
+    entities: HashMap<u32, u32>,
+    vertices: HashMap<u32, u32>,
+    instances: HashMap<u32, u32>,
+}
+
+/// Persistent ids: an entity keeps the model's when it is nonzero and
+/// free, else it takes the next unused one.
+struct Pids {
+    next: u32,
+    used: HashSet<u32>,
+    max: u32,
+}
+
+impl Pids {
+    fn fresh(&mut self) -> u32 {
+        while self.used.contains(&self.next) {
+            self.next += 1;
+        }
+        let pid = self.next;
+        self.used.insert(pid);
+        self.max = self.max.max(pid);
+        pid
+    }
+    fn keep(&mut self, pid: u32) -> u32 {
+        if pid != 0 && self.used.insert(pid) {
+            self.max = self.max.max(pid);
+            pid
+        } else {
+            self.fresh()
+        }
+    }
+}
+
+struct Builder<'m> {
+    model: &'m Model,
+    next_id: u32,
+    pids: Pids,
+    seed: u64,
+    notes: Vec<String>,
+    /// Material slot → object id.
+    material_of_slot: HashMap<u16, u32>,
+    /// Layer slot → object id (the default layer has none).
+    layer_of_slot: HashMap<u16, u32>,
+    /// Layer index → object id.
+    layer_ids: Vec<u32>,
+    /// Definition index → object id, once written.
+    def_ids: Vec<Option<u32>>,
+    fonts: Vec<Once>,
+    styles: Vec<Once>,
+    instance_names: HashMap<u32, String>,
+    /// Objects by persistent id, for scenes; the model's own entity wins
+    /// over one inside a definition.
+    obj_of_pid: HashMap<u32, u32>,
+    /// Objects by persistent id per run of the model, for anchors: a
+    /// 2017 file can reuse an id across definitions, so an anchor is
+    /// resolved in the run that holds it.
+    runs: Vec<RunTable>,
+    /// Images already written, by content.
+    dib_of_image: HashMap<Vec<u8>, u32>,
+}
+
+/// The stored value `x` (inches) the reader turns into `m` (metres) by
+/// `read`: the quotient, or a neighbour of it when the quotient misses
+/// by the last bit. A value that came from a file is written back as the
+/// very bits the file held.
+fn unread(m: f64, guess: f64, read: impl Fn(f64) -> f64) -> f64 {
+    if !guess.is_finite() || read(guess) == m {
+        return guess;
+    }
+    let bits = guess.to_bits();
+    for d in 1u64..=4 {
+        for c in [bits.wrapping_add(d), bits.wrapping_sub(d)] {
+            let x = f64::from_bits(c);
+            if x.is_finite() && read(x) == m {
+                return x;
+            }
+        }
+    }
+    guess
+}
+
+/// Inches of a length the reader multiplies by 0.0254: vertices.
+fn inch_v(m: f64) -> f64 {
+    unread(m, m / M_PER_INCH, |x| x * M_PER_INCH)
+}
+
+/// Inches of a length the reader divides by [`INCH`]: every other
+/// length.
+fn inch(m: f64) -> f64 {
+    unread(m, m * INCH, |x| x / INCH)
+}
+
+fn inches(m: [f64; 3]) -> [f64; 3] {
+    m.map(inch)
+}
+
+fn put(dst: &mut [u8], at: usize, src: &[u8]) {
+    dst[at..at + src.len()].copy_from_slice(src);
+}
+
+/// A camera (§10.6).
+fn camera(c: &crate::Camera) -> Camera17 {
+    let mut cam = Camera17::default();
+    let b = &mut cam.body;
+    let up = crate::build26::upright(c);
+    for (k, v) in inches(c.eye_m)
+        .iter()
+        .chain(&inches(c.target_m))
+        .chain(&up)
+        .enumerate()
+    {
+        put(b, k * 8, &v.to_le_bytes());
+    }
+    put(b, 72, &1.0f64.to_le_bytes());
+    put(b, 80, &1000.0f64.to_le_bytes());
+    b[88] = c.perspective as u8;
+    put(b, 89, &c.fov_deg.to_le_bytes());
+    put(b, 97, &inch(c.parallel_height_m).to_le_bytes());
+    cam.description = S16::new(&c.description);
+    cam.tail[8] = c.two_point_perspective as u8;
+    put(&mut cam.tail, 9, &1.0f64.to_le_bytes());
+    cam
+}
+
+fn default_camera() -> crate::Camera {
+    crate::Camera {
+        eye_m: [-4.0, -6.0, 3.5],
+        target_m: [0.0, 0.0, 0.5],
+        up: [0.0, 0.0, 1.0],
+        perspective: true,
+        fov_deg: 35.0,
+        parallel_height_m: 133.0 * M_PER_INCH,
+        two_point_perspective: false,
+        description: String::new(),
+    }
+}
+
+/// The camera of a definition that stores no thumbnail image: at
+/// (0, 0, 1) looking along +Z, 30° field of view, as every group's
+/// definition holds it.
+fn empty_camera() -> Camera17 {
+    let mut cam = Camera17::default();
+    let b = &mut cam.body;
+    for (k, v) in [0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0].iter().enumerate() {
+        put(b, k * 8, &f64::to_le_bytes(*v));
+    }
+    b[88] = 1;
+    put(b, 89, &30.0f64.to_le_bytes());
+    put(b, 97, &1.0f64.to_le_bytes());
+    put(&mut cam.tail, 9, &1.0f64.to_le_bytes());
+    cam
+}
+
+/// One rendering value as the bytes of a field of `kind`.
+fn ro_bytes(kind: RoKind, v: RoValue) -> Vec<u8> {
+    let n = match v {
+        RoValue::Bool(b) => b as u32,
+        RoValue::U32(x) => x,
+        RoValue::Rgba(c) => u32::from_le_bytes(c),
+        RoValue::F64(f) => f as u32,
+    };
+    match (kind, v) {
+        (RoKind::Bool, _) => vec![(n != 0) as u8],
+        (RoKind::U32, _) | (RoKind::Rgba, _) => n.to_le_bytes().to_vec(),
+        (RoKind::F64, RoValue::F64(f)) => f.to_le_bytes().to_vec(),
+        (RoKind::F64, _) => (n as f64).to_le_bytes().to_vec(),
+    }
+}
+
+/// A distance of the model (metres, negative for unset) as the file
+/// stores it (inches).
+fn stored(name: &str, v: RoValue) -> RoValue {
+    match v {
+        RoValue::F64(f) if name.ends_with("_m") && f >= 0.0 => RoValue::F64(inch(f)),
+        v => v,
+    }
+}
+
+/// The display settings block (§10.7) over the default document's.
+fn rendering(ro: Option<&RenderingOptions>, shadows_displayed: bool) -> Rendering17 {
+    let mut fields = RENDERING.to_vec();
+    if let Some(ro) = ro {
+        for (f, (_, v)) in RO_FIELDS.iter().zip(ro.values()) {
+            // `hidden_objects` shares its byte with `hidden_geometry`,
+            // which is the setting a 2017 file has.
+            if f.name == "hidden_objects" {
+                continue;
+            }
+            if let (Some(off), Some(v)) = (f.off17, v) {
+                put(&mut fields, off, &ro_bytes(f.kind, stored(f.name, v)));
+            }
+        }
+    }
+    fields[SHADOWS_DISPLAYED] = shadows_displayed as u8;
+    Rendering17 {
+        pre: Pre::default(),
+        fields: Blob(fields),
+    }
+}
+
+fn default_shadows() -> crate::ShadowInfo {
+    crate::ShadowInfo {
+        time: 1794144600,
+        city: "Boulder (CO)".into(),
+        country: "USA".into(),
+        longitude: -105.242139,
+        latitude: 40.018309,
+        tz_offset_h: -7.0,
+        displayed: false,
+        on_faces: true,
+        on_ground: true,
+        from_edges: false,
+        light: 80,
+        dark: 45,
+        use_sun_for_shading: false,
+    }
+}
+
+/// A shadow record (§10.9).
+fn shadow(s: &crate::ShadowInfo) -> Shadow17 {
+    let mut tail = [0u8; 14];
+    tail[1] = s.on_faces as u8;
+    tail[2] = s.on_ground as u8;
+    tail[3] = s.from_edges as u8;
+    put(&mut tail, 4, &s.light.to_le_bytes());
+    put(&mut tail, 8, &s.dark.to_le_bytes());
+    tail[12] = s.use_sun_for_shading as u8;
+    Shadow17 {
+        pre: Pre::default(),
+        time: s.time,
+        a: 0,
+        city: S16::new(&s.city),
+        country: S16::new(&s.country),
+        longitude: s.longitude,
+        latitude: s.latitude,
+        tz_offset: s.tz_offset_h,
+        north: [0.0, 1.0, 0.0],
+        tail,
+    }
+}
+
+/// The axes (§10.10); `one` is 1 on a scene's and 0 on the model's.
+fn axes(a: Option<&crate::Axes>, one: u8) -> Axes17 {
+    let mut out = Axes17 {
+        one,
+        ..Default::default()
+    };
+    if let Some(a) = a {
+        out.origin = inches(a.origin_m);
+        out.x = a.x;
+        out.y = a.y;
+        out.z = a.z;
+    }
+    out
+}
+
+fn entry(key: &str, value: AttrVal) -> Entry {
+    Entry {
+        key: S16::new(key),
+        value,
+    }
+}
+
+fn attr(v: &AttrValue) -> AttrVal {
+    match v {
+        AttrValue::Int(i) => AttrVal::I32(*i),
+        AttrValue::F64(f) => AttrVal::F64(*f),
+        AttrValue::Bool(b) => AttrVal::Bool(*b as u8),
+    }
+}
+
+/// A font (§10.1).
+fn font(f: &crate::Font) -> Font17 {
+    let mut tail = [0u8; 15];
+    tail[0] = f.bold as u8;
+    tail[1] = f.italic as u8;
+    put(&mut tail, 2, &f.size_pt.to_le_bytes());
+    put(&mut tail, 7, &10.0f64.to_le_bytes());
+    Font17 {
+        pre: Pre::default(),
+        name: S16::new(&f.family),
+        tail,
+    }
+}
+
+/// The definitions in the order they can be written: each after the
+/// definitions it places.
+fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
+    let n = model.definitions.len();
+    let index_of_ref = |defref: u32| -> Option<usize> {
+        model
+            .definition_links
+            .binary_search_by_key(&defref, |l| l.0)
+            .ok()
+            .map(|i| model.definition_links[i].1)
+    };
+    let mut needs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, d) in model.definitions.iter().enumerate() {
+        let Some(run) = run_of(model, d.map_index) else { continue };
+        for defref in run
+            .placed
+            .iter()
+            .map(|p| p.defref)
+            .chain(run.images.iter().map(|im| im.defref))
+        {
+            if let Some(j) = index_of_ref(defref) {
+                if j != i {
+                    needs[i].push(j);
+                }
+            }
+        }
+    }
+    // Depth-first, iteratively: a definition is placed after all it needs.
+    let mut state = vec![0u8; n]; // 0 new, 1 open, 2 done
+    let mut order = Vec::with_capacity(n);
+    for root in 0..n {
+        if state[root] != 0 {
+            continue;
+        }
+        let mut stack = vec![(root, 0usize)];
+        state[root] = 1;
+        while let Some((i, k)) = stack.pop() {
+            if let Some(&j) = needs[i].get(k) {
+                stack.push((i, k + 1));
+                match state[j] {
+                    0 => {
+                        state[j] = 1;
+                        stack.push((j, 0));
+                    }
+                    1 => {
+                        return Err(Error(format!(
+                            "model cannot be written: definitions {:?} and {:?} place each other",
+                            model.definitions[i].name, model.definitions[j].name
+                        )))
+                    }
+                    _ => {}
+                }
+            } else {
+                state[i] = 2;
+                order.push(i);
+            }
+        }
+    }
+    Ok(order)
+}
+
+fn run_of(model: &Model, map_index: Option<usize>) -> Option<&GeometryRun> {
+    map_index?;
+    model.geometry.iter().find(|r| r.def_index == map_index)
+}
+
+/// The Newell normal of a ring of vertices.
+fn newell(ring: &[u32], vertices: &[[f64; 3]]) -> [f64; 3] {
+    let mut n = [0.0f64; 3];
+    for k in 0..ring.len() {
+        let a = vertices[ring[k] as usize];
+        let b = vertices[ring[(k + 1) % ring.len()] as usize];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    n
+}
+
+/// The order the edges of a run are written in: the model's, except
+/// that the member edges of an arc take the places they hold in the
+/// order of their angle from the arc's start. SketchUp takes the start
+/// vertex of the first member it reads for the arc's start and turns the
+/// frame of an arc whose first member lies elsewhere.
+fn arc_order(run: &GeometryRun) -> Vec<usize> {
+    let m = &run.mesh;
+    let mut order: Vec<usize> = (0..m.edges.len()).collect();
+    for (ci, c) in run.curves.iter().enumerate() {
+        let Some(arc) = &c.arc else { continue };
+        let places: Vec<usize> = (0..m.edges.len())
+            .filter(|&i| m.edges[i].curve == Some(ci as u32))
+            .collect();
+        if places.len() < 2 {
+            continue;
+        }
+        let angle = |v: u32| -> f64 {
+            let p = m.vertices[v as usize];
+            let d = [
+                p[0] - arc.center_m[0],
+                p[1] - arc.center_m[1],
+                p[2] - arc.center_m[2],
+            ];
+            let dot = |a: [f64; 3]| d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
+            dot(arc.y_axis_m).atan2(dot(arc.x_axis_m))
+        };
+        let turn = std::f64::consts::TAU;
+        // An edge by the angle of its middle, counted from the start.
+        // The ends are taken as a pair, so an edge stored against the
+        // arc sorts where the same edge stored along it does; the last
+        // member of a full circle, whose ends lie either side of the
+        // start, has its middle on the far side of them.
+        let from_start = |v: u32| (angle(v) - arc.start_rad).rem_euclid(turn);
+        let key = |i: usize| -> f64 {
+            let (a, b) = (from_start(m.edges[i].v0), from_start(m.edges[i].v1));
+            let middle = (a + b) / 2.0;
+            if (a - b).abs() > turn / 2.0 + 1e-9 {
+                (middle + turn / 2.0).rem_euclid(turn)
+            } else {
+                middle
+            }
+        };
+        let mut members: Vec<(f64, usize)> = places.iter().map(|&i| (key(i), i)).collect();
+        if members.iter().any(|(k, _)| !k.is_finite()) {
+            continue;
+        }
+        members.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (place, (_, i)) in places.iter().zip(members) {
+            order[*place] = i;
+        }
+    }
+    order
+}
+
+/// Whether a ring turns the same way at every corner, by a clear margin:
+/// what the loop's convexity byte says (§6.3). A loop with a straight or
+/// reflex corner is written as not convex, the general case.
+fn convex(ring: &[u32], vertices: &[[f64; 3]], normal: [f64; 3]) -> bool {
+    let n = ring.len();
+    let mut sign = 0.0f64;
+    for k in 0..n {
+        let (a, b, c) = (
+            vertices[ring[k] as usize],
+            vertices[ring[(k + 1) % n] as usize],
+            vertices[ring[(k + 2) % n] as usize],
+        );
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let w = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
+        let cross = [
+            u[1] * w[2] - u[2] * w[1],
+            u[2] * w[0] - u[0] * w[2],
+            u[0] * w[1] - u[1] * w[0],
+        ];
+        let len = (u.iter().map(|x| x * x).sum::<f64>() * w.iter().map(|x| x * x).sum::<f64>()).sqrt();
+        if len == 0.0 {
+            return false;
+        }
+        let turn = (cross[0] * normal[0] + cross[1] * normal[1] + cross[2] * normal[2]) / len;
+        if turn.abs() < 1e-6 || (sign != 0.0 && turn.signum() != sign) {
+            return false;
+        }
+        sign = turn.signum();
+    }
+    n >= 3
+}
+
+impl<'m> Builder<'m> {
+    fn id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn guid(&mut self, hex: &str) -> [u8; 16] {
+        crate::build26::guid_bytes(hex).unwrap_or_else(|| crate::build26::random_guid(&mut self.seed))
+    }
+
+    fn material_ptr(&self, slot: u16) -> Ptr {
+        match self.material_of_slot.get(&slot) {
+            Some(&id) if slot != 0 => Ptr::Ref(id),
+            _ => Ptr::Null,
+        }
+    }
+
+    fn layer_ptr(&self, slot: u16) -> Ptr {
+        match self.layer_of_slot.get(&slot) {
+            Some(&id) if slot != 0 => Ptr::Ref(id),
+            _ => Ptr::Null,
+        }
+    }
+
+    fn note_pid(&mut self, pid: u32, id: u32, is_root: bool, run: Option<usize>) {
+        if pid == 0 {
+            return;
+        }
+        if is_root {
+            self.obj_of_pid.insert(pid, id);
+        } else {
+            self.obj_of_pid.entry(pid).or_insert(id);
+        }
+        if let Some(t) = run.and_then(|r| self.runs.get_mut(r)) {
+            t.entities.entry(pid).or_insert(id);
+        }
+    }
+
+    /// The object an anchor of an annotation in run `owner` names, and
+    /// the instances leading to it from that run: the run itself first,
+    /// then the definitions it places, depth first.
+    fn locate(&self, owner: Option<usize>, pid: u32, vertex: bool) -> Option<(u32, Vec<u32>)> {
+        let model = self.model;
+        let find = |r: usize| -> Option<u32> {
+            let t = self.runs.get(r)?;
+            let (first, second) = if vertex {
+                (&t.vertices, &t.entities)
+            } else {
+                (&t.entities, &t.vertices)
+            };
+            first.get(&pid).or_else(|| second.get(&pid)).copied()
+        };
+        let run_of_ref = |defref: u32| -> Option<usize> {
+            let i = model
+                .definition_links
+                .binary_search_by_key(&defref, |l| l.0)
+                .ok()?;
+            let map_index = model.definitions[model.definition_links[i].1].map_index?;
+            model
+                .geometry
+                .iter()
+                .position(|r| r.def_index == Some(map_index))
+        };
+        fn dfs(
+            b: &Builder,
+            r: usize,
+            find: &dyn Fn(usize) -> Option<u32>,
+            run_of_ref: &dyn Fn(u32) -> Option<usize>,
+            path: &mut Vec<u32>,
+            depth: usize,
+        ) -> Option<u32> {
+            if let Some(id) = find(r) {
+                return Some(id);
+            }
+            if depth > 64 {
+                return None;
+            }
+            for p in &b.model.geometry[r].placed {
+                let (Some(child), Some(&inst)) = (
+                    run_of_ref(p.defref),
+                    b.runs.get(r).and_then(|t| t.instances.get(&p.pid)),
+                ) else {
+                    continue;
+                };
+                path.push(inst);
+                if let Some(id) = dfs(b, child, find, run_of_ref, path, depth + 1) {
+                    return Some(id);
+                }
+                path.pop();
+            }
+            None
+        }
+        let mut path = Vec::new();
+        if let Some(r) = owner {
+            if let Some(id) = dfs(self, r, &find, &run_of_ref, &mut path, 0) {
+                return Some((id, path));
+            }
+        }
+        None
+    }
+
+    /// An image object, written once per distinct content.
+    fn dib(&mut self, bytes: &[u8], quality: Option<u32>) -> Ptr {
+        if let Some(&id) = self.dib_of_image.get(bytes) {
+            return Ptr::Ref(id);
+        }
+        let id = self.id();
+        self.dib_of_image.insert(bytes.to_vec(), id);
+        let subtype = crate::xml26::image_type(bytes);
+        Ptr::new(
+            id,
+            Body::Dib(Dib {
+                subtype,
+                data: Blob(bytes.to_vec()),
+                quality: if subtype == 1 { quality.unwrap_or(70) } else { 0 },
+            }),
+        )
+    }
+
+    /// A fresh image object that is not shared (thumbnails).
+    fn png(&mut self, w: u32, h: u32) -> Ptr {
+        let id = self.id();
+        Ptr::new(
+            id,
+            Body::Dib(Dib {
+                subtype: 4,
+                data: Blob(crate::xml26::flat_png(w, h, [0xF0, 0xF0, 0xF0])),
+                quality: 0,
+            }),
+        )
+    }
+
+    fn font_ptr(&mut self, index: Option<usize>) -> Ptr {
+        let i = index.filter(|&i| i < self.fonts.len()).unwrap_or(0);
+        self.fonts[i].ptr()
+    }
+
+    fn materials(&mut self) -> Vec<Ptr> {
+        let model = self.model;
+        // The material of a placed image is marked as the image's own.
+        let image_materials: HashSet<usize> = model
+            .definitions
+            .iter()
+            .filter(|d| d.kind == DefinitionKind::Image)
+            .filter_map(|d| run_of(model, d.map_index))
+            .flat_map(|r| r.mesh.faces.iter())
+            .filter_map(|f| f.front_material)
+            .filter_map(|slot| {
+                model
+                    .material_links
+                    .iter()
+                    .find(|l| l.0 == slot)
+                    .map(|l| l.1)
+            })
+            .collect();
+        let mut ids = Vec::with_capacity(model.materials.len());
+        let mut out = Vec::with_capacity(model.materials.len());
+        for (index, mat) in model.materials.iter().enumerate() {
+            let id = self.id();
+            ids.push(id);
+            let mut m = Material17 {
+                opacity: 1.0,
+                ..Default::default()
+            };
+            let (name, opacity) = match mat {
+                Material::Solid {
+                    name,
+                    rgba,
+                    opacity,
+                } => {
+                    m.rgba = [rgba[0], rgba[1], rgba[2], 0xFF];
+                    (name, *opacity)
+                }
+                Material::Textured {
+                    name,
+                    texture,
+                    applied_size_in,
+                    jpeg_quality,
+                    image_bytes,
+                    avg_rgba,
+                    colorized,
+                    texture_avg_rgba,
+                    opacity,
+                } => {
+                    let avg = avg_rgba.unwrap_or([128, 128, 128, 255]);
+                    let image_avg = texture_avg_rgba.unwrap_or(avg);
+                    match image_bytes {
+                        Some(bytes) => {
+                            let size = applied_size_in.unwrap_or((10.0, 10.0));
+                            m.texture = Some(Texture17 {
+                                attrs: Ptr::Null,
+                                b: 0,
+                                image: self.dib(bytes, *jpeg_quality),
+                                size_in: [size.0, size.1],
+                                file_name: S16::new(texture.as_deref().unwrap_or("")),
+                                color: avg,
+                                c: image_materials.contains(&index) as u8,
+                            });
+                            m.kind = if *colorized { 2 } else { 1 };
+                        }
+                        None => self.notes.push(format!(
+                            "material {name:?} has no image and is written as its average colour"
+                        )),
+                    }
+                    // A colourised texture holds its tint in both colours
+                    // (SketchUp takes the second for the material's); any
+                    // other holds the image's average there.
+                    let second = if *colorized { avg } else { image_avg };
+                    m.rgba = [second[0], second[1], second[2], 0xFF];
+                    (name, *opacity)
+                }
+            };
+            m.name = S16::new(name);
+            // The slider keeps its value; the flag says whether it applies.
+            m.use_opacity = (opacity < 1.0) as u8;
+            m.opacity = opacity.clamp(0.0, 1.0);
+            out.push(Ptr::new(id, Body::Material(Box::new(m))));
+        }
+        for (slot, index) in &model.material_links {
+            if let Some(&id) = ids.get(*index) {
+                self.material_of_slot.insert(*slot, id);
+            }
+        }
+        out
+    }
+
+    fn layer(&mut self, l: &crate::Layer) -> Layer17 {
+        Layer17 {
+            pre: Pre::default(),
+            name: S16::new(&l.name),
+            hidden: (!l.visible) as u8,
+            zero: 0,
+            pid2: 0,
+            internal: S16::new(&format!("Layer_{}", l.name)),
+            two: [0, 1],
+            rgba: l.rgba,
+            empty: S16::default(),
+            kind: 0,
+            colorize: 0,
+            // Unused while the flag is clear; SketchUp stores 0.5 on the
+            // layers a user adds.
+            opacity: if l.name == "Layer0" { 0.0 } else { 0.5 },
+            use_opacity: 0,
+            tail: 0,
+        }
+    }
+
+    fn layers(&mut self) -> Vec<Ptr> {
+        let model = self.model;
+        let mut layers = model.layers.clone();
+        if layers.is_empty() {
+            layers.push(default_layer());
+        }
+        let mut out = Vec::with_capacity(layers.len());
+        for l in &layers {
+            let id = self.id();
+            self.layer_ids.push(id);
+            let body = self.layer(l);
+            out.push(Ptr::new(id, Body::Layer(Box::new(body))));
+        }
+        for (slot, index) in &model.layer_links {
+            if *index != 0 {
+                if let Some(&id) = self.layer_ids.get(*index) {
+                    self.layer_of_slot.insert(*slot, id);
+                }
+            }
+        }
+        out
+    }
+
+    fn drawbase(&self, material: u16, hidden: bool, layer: u16) -> Drawbase {
+        Drawbase {
+            material: self.material_ptr(material),
+            hidden: hidden as u8,
+            layer: self.layer_ptr(layer),
+            ..Default::default()
+        }
+    }
+
+    /// The face's texture placement, in its attribute container (§9).
+    fn face_attrs(&mut self, t: &crate::FaceTexture) -> Ptr {
+        let mut k = [0.0f64; 24];
+        k[..9].copy_from_slice(&t.front);
+        k[9..12].copy_from_slice(&t.front_extra);
+        k[12..21].copy_from_slice(&t.back);
+        k[21..].copy_from_slice(&t.back_extra);
+        let ftc = Ftc17 {
+            pre: Pre::default(),
+            zero: 0,
+            k,
+            front_pins: t.front_pins.iter().take(4).copied().collect(),
+            back_pins: t.back_pins.iter().take(4).copied().collect(),
+            flags: t.flags,
+        };
+        let (container, child) = (self.id(), self.id());
+        Ptr::new(
+            container,
+            Body::AttrContainer(AttrContainer {
+                pre: Pre::default(),
+                dictionaries: vec![Ptr::new(child, Body::Ftc(Box::new(ftc)))],
+            }),
+        )
+    }
+
+    /// An anchor (§10.1) of an annotation in run `owner`; `None` when it
+    /// names an entity the file does not hold.
+    fn anchor(&mut self, a: &crate::Anchor, owner: Option<usize>) -> Option<Anchor17> {
+        let located = a.entity.and_then(|p| self.locate(owner, p, a.kind == 2));
+        if a.kind != 0 && located.is_none() {
+            return None;
+        }
+        let (resolved, path) = match located {
+            Some((id, path)) => (Some(id), path),
+            None => (None, Vec::new()),
+        };
+        // A vertex anchor stores no point: the vertex gives it.
+        let point = match a.kind {
+            2 => [0.0; 3],
+            5 => [a.point_m[0], inch(a.point_m[1]), inch(a.point_m[2])],
+            _ => inches(a.point_m),
+        };
+        Some(Anchor17 {
+            kind: a.kind,
+            four: 4,
+            point,
+            entity: resolved.map(Ptr::Ref).unwrap_or(Ptr::Null),
+            second: Ptr::Null,
+            path: path.into_iter().map(Ptr::Ref).collect(),
+            second_path: Vec::new(),
+        })
+    }
+
+    /// The entity list of one run, and its active section plane.
+    fn entities(&mut self, run: &GeometryRun, is_root: bool) -> (Vec<Ptr>, Ptr) {
+        let model = self.model;
+        let m = &run.mesh;
+        let mut out: Vec<Ptr> = Vec::new();
+        let ri = model.geometry.iter().position(|r| std::ptr::eq(r, run));
+
+        // Curves, written inside their first member edge.
+        let mut members = vec![0u32; run.curves.len()];
+        for e in &m.edges {
+            if let Some(n) = e.curve.and_then(|c| members.get_mut(c as usize)) {
+                *n += 1;
+            }
+        }
+        let mut curves: Vec<Once> = Vec::with_capacity(run.curves.len());
+        for (c, n) in run.curves.iter().zip(&members) {
+            let pre = Pre {
+                attrs: Ptr::Null,
+                pid: self.pids.keep(c.pid),
+            };
+            let count = if *n == 0 { c.members } else { *n };
+            let body = match &c.arc {
+                None => Body::Curve(Curve17 {
+                    pre,
+                    b: 0,
+                    members: count,
+                }),
+                Some(a) => {
+                    // §6.4: centre, normal, x axis, start, end, y axis.
+                    let mut p = [0.0f64; 14];
+                    p[..3].copy_from_slice(&inches(a.center_m));
+                    p[3..6].copy_from_slice(&a.normal);
+                    p[6..9].copy_from_slice(&inches(a.x_axis_m));
+                    p[9] = a.start_rad;
+                    p[10] = a.end_rad;
+                    p[11..].copy_from_slice(&inches(a.y_axis_m));
+                    let mut head = [0u8; 5];
+                    put(&mut head, 1, &count.to_le_bytes());
+                    Body::ArcCurve(Box::new(ArcCurve17 {
+                        pre,
+                        head,
+                        params: p,
+                    }))
+                }
+            };
+            curves.push(Once {
+                id: self.id(),
+                body: Some(body),
+            });
+        }
+
+        // Edges, each holding its vertices where they first appear.
+        let mut vertex_ids: Vec<Option<u32>> = vec![None; m.vertices.len()];
+        let mut edge_ids = Vec::with_capacity(m.edges.len());
+        let mut edge_of_ends: HashMap<(u32, u32), usize> = HashMap::new();
+        for (i, e) in m.edges.iter().enumerate() {
+            edge_of_ends
+                .entry((e.v0.min(e.v1), e.v0.max(e.v1)))
+                .or_insert(i);
+            edge_ids.push(self.id());
+        }
+        for i in arc_order(run) {
+            let e = &m.edges[i];
+            let id = edge_ids[i];
+            let pid = self.pids.keep(e.pid);
+            self.note_pid(e.pid, id, is_root, ri);
+            let mut vertex = |b: &mut Builder, v: u32| -> Ptr {
+                if let Some(id) = vertex_ids[v as usize] {
+                    return Ptr::Ref(id);
+                }
+                let id = b.id();
+                vertex_ids[v as usize] = Some(id);
+                let model_pid = m.vertex_pids.get(v as usize).copied().unwrap_or(0);
+                if model_pid != 0 {
+                    if let Some(t) = ri.and_then(|r| b.runs.get_mut(r)) {
+                        t.vertices.entry(model_pid).or_insert(id);
+                    }
+                }
+                Ptr::new(
+                    id,
+                    Body::Vertex(Vertex17 {
+                        pre: Pre {
+                            attrs: Ptr::Null,
+                            pid: b.pids.keep(model_pid),
+                        },
+                        p: m.vertices[v as usize].map(inch_v),
+                    }),
+                )
+            };
+            let v0 = vertex(self, e.v0);
+            let v1 = vertex(self, e.v1);
+            let curve = match e.curve.and_then(|c| curves.get_mut(c as usize)) {
+                Some(c) => c.ptr(),
+                None => Ptr::Null,
+            };
+            let mut drawbase = self.drawbase(0, e.hidden, e.layer);
+            drawbase.soft = e.soft as u8;
+            drawbase.smooth = e.smooth as u8;
+            out.push(Ptr::new(
+                id,
+                Body::Edge(Box::new(Edge17 {
+                    pre: Pre {
+                        attrs: Ptr::Null,
+                        pid,
+                    },
+                    drawbase,
+                    v0,
+                    v1,
+                    curve,
+                })),
+            ));
+        }
+
+        // Faces: loops of edge uses. A use runs along its edge when its
+        // direction byte is 0 and against it when 1; the uses follow the
+        // loop, counter-clockwise about the normal on the outer loop and
+        // clockwise on a hole.
+        for f in &m.faces {
+            let id = self.id();
+            let pid = self.pids.keep(f.pid);
+            self.note_pid(f.pid, id, is_root, ri);
+            let attrs = match &f.texture {
+                Some(t) => self.face_attrs(t),
+                None => Ptr::Null,
+            };
+            let n = f.normal;
+            let d = crate::build26::plane_offset(f, m, |x| inch_v(x));
+            let mut loops = Vec::with_capacity(1 + f.holes.len());
+            for (k, ring) in std::iter::once(&f.outer).chain(&f.holes).enumerate() {
+                let mut ring = ring.clone();
+                let w = newell(&ring, &m.vertices);
+                let ccw = w[0] * n[0] + w[1] * n[1] + w[2] * n[2] > 0.0;
+                if ccw != (k == 0) {
+                    ring.reverse();
+                }
+                let loop_id = self.id();
+                let mut uses = Vec::with_capacity(ring.len());
+                for j in 0..ring.len() {
+                    let (a, b) = (ring[j], ring[(j + 1) % ring.len()]);
+                    // `validate` has checked that the edge exists.
+                    let Some(&ei) = edge_of_ends.get(&(a.min(b), a.max(b))) else { continue };
+                    uses.push(Ptr::new(
+                        self.id(),
+                        Body::EdgeUse(EdgeUse17 {
+                            pre: Pre::default(),
+                            edge: Ptr::Ref(edge_ids[ei]),
+                            dir: (m.edges[ei].v0 != a) as u8,
+                            parent: Ptr::Ref(loop_id),
+                        }),
+                    ));
+                }
+                loops.push(Ptr::new(
+                    loop_id,
+                    Body::Loop(Loop17 {
+                        pre: Pre::default(),
+                        c: [(k == 0) as u8, convex(&ring, &m.vertices, n) as u8],
+                        uses,
+                    }),
+                ));
+            }
+            out.push(Ptr::new(
+                id,
+                Body::Face(Box::new(Face17 {
+                    pre: Pre { attrs, pid },
+                    drawbase: self.drawbase(f.front_material.unwrap_or(0), f.hidden, f.layer),
+                    plane: [n[0], n[1], n[2], d],
+                    loops,
+                    back_material: self.material_ptr(f.back_material.unwrap_or(0)),
+                })),
+            ));
+        }
+
+        // Instances: components, groups, images.
+        let placements = run
+            .placed
+            .iter()
+            .map(|p| {
+                let class = if p.is_group {
+                    InstanceClass::Group
+                } else {
+                    InstanceClass::Component
+                };
+                (class, p.pid, p.defref, p.transform, p.material, p.hidden, p.layer)
+            })
+            .chain(run.images.iter().map(|im| {
+                (
+                    InstanceClass::Image,
+                    im.pid,
+                    im.defref,
+                    im.transform,
+                    0,
+                    im.hidden,
+                    im.layer,
+                )
+            }));
+        for (class, model_pid, defref, transform, material, hidden, layer) in placements {
+            let def = model
+                .definition_links
+                .binary_search_by_key(&defref, |l| l.0)
+                .ok()
+                .and_then(|i| self.def_ids.get(model.definition_links[i].1).copied().flatten());
+            let Some(def) = def else {
+                self.notes.push(format!(
+                    "instance {model_pid} places a definition that is not written and is left out"
+                ));
+                continue;
+            };
+            let id = self.id();
+            let pid = self.pids.keep(model_pid);
+            self.note_pid(model_pid, id, is_root, ri);
+            if model_pid != 0 {
+                if let Some(t) = ri.and_then(|r| self.runs.get_mut(r)) {
+                    t.instances.entry(model_pid).or_insert(id);
+                }
+            }
+            let mut drawbase = self.drawbase(material, hidden, layer);
+            if class == InstanceClass::Image {
+                drawbase.c = [0, 1];
+            }
+            let guid = crate::build26::random_guid(&mut self.seed);
+            out.push(Ptr::new(
+                id,
+                Body::Instance(Box::new(Instance17 {
+                    class,
+                    pre: Pre {
+                        attrs: Ptr::Null,
+                        pid,
+                    },
+                    drawbase,
+                    definition: Ptr::Ref(def),
+                    transform,
+                    name: S16::new(
+                        self.instance_names
+                            .get(&model_pid)
+                            .map(String::as_str)
+                            .unwrap_or(""),
+                    ),
+                    guid,
+                })),
+            ));
+        }
+
+        // Annotations belong to the run whose definition index they carry.
+        let owns = |def_index: Option<usize>| {
+            (is_root || run.def_index.is_some()) && def_index == run.def_index
+        };
+        for g in model.guides.iter().filter(|g| owns(g.def_index)) {
+            let id = self.id();
+            let pid = self.pids.keep(g.pid);
+            self.note_pid(g.pid, id, is_root, ri);
+            let mut params = [0.0f64; 8];
+            params[..3].copy_from_slice(&inches(g.point_m));
+            params[3..6].copy_from_slice(&g.direction);
+            params[6..].copy_from_slice(&g.bounds);
+            out.push(Ptr::new(
+                id,
+                Body::GuideLine(Box::new(GuideLine17 {
+                    pre: Pre {
+                        attrs: Ptr::Null,
+                        pid,
+                    },
+                    drawbase: Drawbase::default(),
+                    params,
+                    tail: [0; 4],
+                })),
+            ));
+        }
+        for g in &run.guide_points {
+            let id = self.id();
+            let pid = self.pids.keep(g.pid);
+            self.note_pid(g.pid, id, is_root, ri);
+            out.push(Ptr::new(
+                id,
+                Body::GuidePoint(Box::new(GuidePoint17 {
+                    pre: Pre {
+                        attrs: Ptr::Null,
+                        pid,
+                    },
+                    drawbase: Drawbase::default(),
+                    point: inches(g.point_m),
+                    anchor: inches(g.anchor_m),
+                    b: 1,
+                })),
+            ));
+        }
+        let mut active = Ptr::Null;
+        for s in &run.sections {
+            let id = self.id();
+            let pid = self.pids.keep(s.pid);
+            self.note_pid(s.pid, id, is_root, ri);
+            if s.pid != 0 && run.active_section == Some(s.pid) {
+                active = Ptr::Ref(id);
+            }
+            out.push(Ptr::new(
+                id,
+                Body::SectionPlane(Box::new(SectionPlane17 {
+                    pre: Pre {
+                        attrs: Ptr::Null,
+                        pid,
+                    },
+                    drawbase: Drawbase {
+                        hidden: s.hidden as u8,
+                        ..Default::default()
+                    },
+                    plane: s.plane,
+                })),
+            ));
+        }
+        for x in model.texts.iter().filter(|x| owns(x.def_index)) {
+            let Some(anchor) = self.anchor(&x.anchor, ri) else {
+                self.notes.push(format!(
+                    "text {:?} is anchored to an entity the file does not hold and is left out",
+                    x.content
+                ));
+                continue;
+            };
+            let id = self.id();
+            let pid = self.pids.keep(x.pid);
+            self.note_pid(x.pid, id, is_root, ri);
+            let leader = match x.leader {
+                crate::Leader::None => 0,
+                crate::Leader::ViewBased => 1,
+                crate::Leader::Pushpin => 2,
+            };
+            let leader_offset = if x.leader == crate::Leader::Pushpin {
+                inches(x.leader_offset)
+            } else {
+                x.leader_offset
+            };
+            out.push(Ptr::new(
+                id,
+                Body::Text(Box::new(Text17 {
+                    pre: Pre {
+                        attrs: Ptr::Null,
+                        pid,
+                    },
+                    drawbase: Drawbase::default(),
+                    font: self.font_ptr(x.font),
+                    screen: x.screen_position,
+                    anchor,
+                    leader_offset,
+                    view_direction: [0.0, 0.0, -1.0],
+                    leader,
+                    one: 1,
+                    a: 1,
+                    b: 0,
+                    arrow: x.arrow,
+                    leader_shown: 1,
+                    content: S16::new(&x.content),
+                    tail: [0; 5],
+                })),
+            ));
+        }
+        for d in model.dimensions.iter().filter(|d| owns(d.def_index)) {
+            let (Some(start), Some(end)) = (self.anchor(&d.start, ri), self.anchor(&d.end, ri)) else {
+                self.notes.push(format!(
+                    "dimension {} is anchored to an entity the file does not hold and is left out",
+                    d.pid
+                ));
+                continue;
+            };
+            let id = self.id();
+            let pid = self.pids.keep(d.pid);
+            self.note_pid(d.pid, id, is_root, ri);
+            out.push(Ptr::new(
+                id,
+                Body::Dimension(Box::new(Dimension17 {
+                    pre: Pre {
+                        attrs: Ptr::Null,
+                        pid,
+                    },
+                    drawbase: Drawbase::default(),
+                    text: S16::new(&d.text_override),
+                    font: self.font_ptr(d.font),
+                    aligned: d.aligned as u8,
+                    arrow: 1,
+                    start,
+                    end,
+                    normal: d.normal,
+                    x_axis: d.x_axis,
+                    u: 1,
+                    offset: inch(d.offset_m),
+                    zero: 0.0,
+                    text_position: d.text_position,
+                })),
+            ));
+        }
+        (out, active)
+    }
+
+    /// A definition (§7.1), with its own copy of the default layer.
+    fn definition(&mut self, index: usize) -> Ptr {
+        let model = self.model;
+        let d = &model.definitions[index];
+        let id = self.id();
+        let layer_id = self.id();
+        let layer = self.layer(model.layers.first().unwrap_or(&default_layer()));
+        let empty = empty_run(d.map_index);
+        let run = run_of(model, d.map_index).unwrap_or(&empty);
+        let (entities, active_section) = self.entities(run, false);
+        let mut mid = [0u8; 43];
+        mid[0] = 1;
+        let b = &d.behaviour;
+        mid[28] = b.glues_to_surface as u8;
+        mid[29] = b.cuts_opening as u8;
+        put(&mut mid, 30, &b.glue_plane.to_le_bytes());
+        mid[34] = (b.always_faces_camera as u8) | ((b.shadows_face_sun as u8) << 1);
+        put(
+            &mut mid,
+            39,
+            &match d.kind {
+                DefinitionKind::Component => 0u32,
+                DefinitionKind::Group => 1,
+                DefinitionKind::Image => 2,
+            }
+            .to_le_bytes(),
+        );
+        // No thumbnail image is stored, which every group's definition
+        // and some components' do; the camera is the one such
+        // definitions hold.
+        let (thumb, cam) = (self.id(), self.id());
+        let (image, thumb_camera) = (Ptr::Null, empty_camera());
+        let body = Def17 {
+            space: Space {
+                layers: vec![Ptr::new(layer_id, Body::Layer(Box::new(layer)))],
+                active_layer: Ptr::Ref(layer_id),
+                entities,
+                active_section,
+                ..Default::default()
+            },
+            guid: self.guid(&d.guid),
+            name: S16::new(&d.name),
+            description: S16::new(&d.description),
+            source: S16::new(&d.source_path),
+            timestamp: d.timestamp,
+            mid,
+            thumbnail: Ptr::new(
+                thumb,
+                Body::Thumbnail(Thumbnail {
+                    pre: Pre::default(),
+                    camera: Ptr::new(cam, Body::Camera(Box::new(thumb_camera))),
+                    image,
+                }),
+            ),
+        };
+        self.def_ids[index] = Some(id);
+        Ptr::new(id, Body::Def(Box::new(body)))
+    }
+
+    /// A style (§10.8): the settings a style holds over the default
+    /// style's, and its watermarks.
+    fn style(
+        &mut self,
+        s: &crate::Style,
+        settings: &RenderingOptions,
+        watermarks: &[crate::Watermark],
+        written: &mut HashMap<WatermarkKey, u32>,
+    ) -> (Style17, Vec<Ptr>) {
+        let list = self.watermark_list(watermarks, written);
+        let refs = list
+            .iter()
+            .map(|p| p.id().map(Ptr::Ref).unwrap_or(Ptr::Null))
+            .collect();
+        let mut items = Vec::with_capacity(STYLE_ITEMS.len());
+        let values = settings.values();
+        let mut list = Some(list);
+        for (id, default) in STYLE_ITEMS {
+            let set = RO_FIELDS
+                .iter()
+                .zip(&values)
+                .find(|(f, _)| f.item == Some(*id) && f.name != "hidden_objects")
+                .and_then(|(f, (_, v))| v.map(|v| stored(f.name, v)));
+            let values = match (*default, set) {
+                (StyleDefault::Watermarks, _) => list
+                    .take()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(StyleVal::Ptr)
+                    .collect(),
+                (StyleDefault::U8(_), Some(v)) => vec![StyleVal::U8(ro_bytes(RoKind::Bool, v)[0])],
+                (StyleDefault::U32(_), Some(v)) => {
+                    let b = ro_bytes(RoKind::U32, v);
+                    vec![StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))]
+                }
+                (StyleDefault::F64(_), Some(RoValue::F64(f))) => vec![StyleVal::F64(f)],
+                (StyleDefault::U8(x), None) => vec![StyleVal::U8(x)],
+                (StyleDefault::U32(x), None) => vec![StyleVal::U32(x)],
+                (StyleDefault::F64(x), _) => vec![StyleVal::F64(x)],
+            };
+            items.push(StyleItem { id: *id, values });
+        }
+        let body = Style17 {
+            guid: self.guid(&s.guid),
+            name: S16::new(&s.name),
+            description: S16::new(&s.description),
+            items,
+            ..Default::default()
+        };
+        (body, refs)
+    }
+
+    /// A watermark list as item 5001 holds it: the background watermarks,
+    /// a null for the model, the overlays; empty without watermarks.
+    fn watermark_list(
+        &mut self,
+        watermarks: &[crate::Watermark],
+        written: &mut HashMap<WatermarkKey, u32>,
+    ) -> Vec<Ptr> {
+        let mut one = |b: &mut Builder, w: &crate::Watermark| -> Option<Ptr> {
+            let bytes = w.image_bytes.as_ref()?;
+            let key: WatermarkKey = (
+                w.name.clone(),
+                w.source_file.clone(),
+                crate::zip::crc32(bytes),
+                [
+                    w.position as u64,
+                    w.tiled as u64,
+                    w.stretched as u64,
+                    w.keep_aspect_ratio as u64,
+                    w.background as u64,
+                    w.mask as u64,
+                    w.blend.to_bits(),
+                    w.scale.to_bits(),
+                ],
+            );
+            if let Some(&id) = written.get(&key) {
+                return Some(Ptr::Ref(id));
+            }
+            let id = b.id();
+            written.insert(key, id);
+            let image = b.dib(bytes, None);
+            Some(Ptr::new(
+                id,
+                Body::Watermark(Box::new(Watermark17 {
+                    pre: Pre::default(),
+                    zero: 0,
+                    path: S16::new(&w.source_file),
+                    time: crate::xml26::now_secs(),
+                    position: w.position,
+                    tiled: w.tiled as u8,
+                    stretched: w.stretched as u8,
+                    keep_aspect: w.keep_aspect_ratio as u8,
+                    background: w.background as u8,
+                    mask: w.mask as u8,
+                    blend: w.blend,
+                    scale: w.scale,
+                    name: S16::new(&w.name),
+                    image,
+                })),
+            ))
+        };
+        let mut background = Vec::new();
+        let mut overlay = Vec::new();
+        for w in watermarks {
+            match one(self, w) {
+                Some(p) if w.background => background.push(p),
+                Some(p) => overlay.push(p),
+                None => self.notes.push(format!(
+                    "watermark {:?} has no image and is left out",
+                    w.name
+                )),
+            }
+        }
+        if background.is_empty() && overlay.is_empty() {
+            return Vec::new();
+        }
+        background.push(Ptr::Null);
+        background.extend(overlay);
+        background
+    }
+
+    fn scene(&mut self, s: &Scene, style: Ptr, scene_id: u32) -> Ptr {
+        let model = self.model;
+        // A 2017 scene saves the seven properties of bits 1 to 64.
+        let flags = s.saved.0 & 0x7F;
+        let has = |bit: u32| flags & bit != 0;
+        let mut body = Scene17 {
+            name: S16::new(&s.name),
+            description: S16::new(&s.description),
+            flags,
+            in_animation: s.in_animation as u8,
+            f: [-1.0, -1.0],
+            thumb_flags: [1, 0],
+            ..Default::default()
+        };
+        if has(SceneProperties::CAMERA) {
+            let c = s
+                .camera
+                .clone()
+                .or_else(|| model.camera.clone())
+                .unwrap_or_else(default_camera);
+            body.camera = Ptr::new(self.id(), Body::Camera(Box::new(camera(&c))));
+        }
+        let shadows = s.shadows.as_ref().or(model.shadows.as_ref());
+        if has(SceneProperties::STYLE_AND_FOG) {
+            body.rendering = rendering(
+                s.rendering.as_ref().or(model.rendering.as_ref()),
+                shadows.map(|x| x.displayed).unwrap_or(false),
+            );
+            body.style = style;
+        }
+        if has(SceneProperties::SHADOWS) {
+            body.shadow = shadow(shadows.unwrap_or(&default_shadows()));
+        }
+        if has(SceneProperties::AXES) {
+            body.axes = axes(s.axes.as_ref().or(model.axes.as_ref()), 1);
+        }
+        let refs = |b: &mut Builder, pids: &[u32], what: &str| -> Vec<Ptr> {
+            pids.iter()
+                .filter_map(|p| match b.obj_of_pid.get(p) {
+                    Some(&id) => Some(Ptr::Ref(id)),
+                    None => {
+                        b.notes.push(format!(
+                            "scene {:?} names {what} {p}, which the file does not hold",
+                            s.name
+                        ));
+                        None
+                    }
+                })
+                .collect()
+        };
+        if has(SceneProperties::HIDDEN_GEOMETRY) {
+            body.hidden_entities = refs(self, &s.hidden_entities, "hidden entity");
+        }
+        if has(SceneProperties::VISIBLE_LAYERS) {
+            body.hidden_layers = s
+                .hidden_layers
+                .iter()
+                .filter_map(|&i| self.layer_ids.get(i).map(|&id| Ptr::Ref(id)))
+                .collect();
+        }
+        if has(SceneProperties::ACTIVE_SECTION_PLANES) {
+            body.section_planes = refs(self, &s.active_section_planes, "section plane");
+        }
+        Ptr::new(scene_id, Body::Scene(Box::new(body)))
+    }
+
+    fn build(mut self) -> Result<Built, Error> {
+        let model = self.model;
+        let mut f = File17 {
+            seed: u32::from_le_bytes(crate::doc26::random_bytes()),
+            ..Default::default()
+        };
+        f.guid = self.guid(model.model_guid.as_deref().unwrap_or(""));
+        if model.container == crate::Container::Carchive2017 && model.version.starts_with("{17.") {
+            f.version = S16::new(&model.version);
+        }
+
+        // ---- before the model
+        f.version_map = Ptr::new(
+            self.id(),
+            Body::VersionMap(
+                VERSION_MAP
+                    .iter()
+                    .map(|(n, s)| (S16::new(n), *s))
+                    .collect(),
+            ),
+        );
+        f.thumbnail = self.png(128, 128);
+        let (u, a) = (&model.units, &model.animation);
+        f.option_sets = vec![
+            OptionSet {
+                name: "NamedOptions".into(),
+                entries: vec![],
+            },
+            OptionSet {
+                name: "PageOptions".into(),
+                entries: vec![
+                    entry("ShowTransition", AttrVal::Bool(a.transitions as u8)),
+                    entry("TransitionTime", AttrVal::F64(a.transition_s)),
+                ],
+            },
+            OptionSet {
+                name: "SlideshowOptions".into(),
+                entries: vec![
+                    entry("LoopSlideshow", AttrVal::Bool(a.loop_slideshow as u8)),
+                    entry("SlideTime", AttrVal::F64(a.delay_s)),
+                ],
+            },
+            OptionSet {
+                name: "UnitsOptions".into(),
+                entries: vec![
+                    entry("LengthPrecision", AttrVal::I32(u.length_precision as i32)),
+                    entry("LengthFormat", AttrVal::I32(u.length_format as i32)),
+                    entry("LengthUnit", AttrVal::I32(u.length_unit as i32)),
+                    entry("LengthSnapEnabled", AttrVal::Bool(u.length_snap as u8)),
+                    entry("LengthSnapLength", AttrVal::F64(u.length_snap_length)),
+                    entry("AnglePrecision", AttrVal::I32(u.angle_precision as i32)),
+                    entry("AngleSnapEnabled", AttrVal::Bool(u.angle_snap as u8)),
+                    entry("SnapAngle", AttrVal::F64(u.snap_angle)),
+                    entry(
+                        "SuppressUnitsDisplay",
+                        AttrVal::Bool(u.suppress_units_display as u8),
+                    ),
+                    entry("ForceInchDisplay", AttrVal::Bool(u.force_inch_display as u8)),
+                ],
+            },
+        ];
+        let (container, dictionary) = (self.id(), self.id());
+        f.properties = Ptr::new(
+            container,
+            Body::AttrContainer(AttrContainer {
+                pre: Pre::default(),
+                dictionaries: vec![Ptr::new(
+                    dictionary,
+                    Body::AttrNamed(AttrNamed {
+                        name: "ModelProperties".into(),
+                        entries: vec![
+                            entry("Description", AttrVal::Str(S16::default())),
+                            entry("IsClassified", AttrVal::Bool(0)),
+                            entry("IsDynamic", AttrVal::Bool(0)),
+                            entry("Name", AttrVal::Str(S16::default())),
+                        ],
+                        ..Default::default()
+                    }),
+                )],
+            }),
+        );
+        f.preview = self.png(128, 128);
+        let shadows = model.shadows.clone().unwrap_or_else(default_shadows);
+        f.camera = Ptr::new(
+            self.id(),
+            Body::Camera(Box::new(camera(
+                model.camera.as_ref().unwrap_or(&default_camera()),
+            ))),
+        );
+        f.rendering = rendering(model.rendering.as_ref(), shadows.displayed);
+
+        // ---- the model
+        f.space.pre.attrs = self.geo_reference();
+        f.space.materials = self.materials();
+        f.space.layers = self.layers();
+        f.space.active_layer = Ptr::Ref(self.layer_ids[0]);
+        for index in definition_order(model)? {
+            let d = self.definition(index);
+            f.space.definitions.push(d);
+        }
+        for r in &model.geometry {
+            let owned = match r.def_index {
+                None => true,
+                some => model.definitions.iter().any(|d| d.map_index == some),
+            };
+            if !owned {
+                self.notes.push(format!(
+                    "a run of {} edges and {} faces belongs to definition map index {:?}, which no definition has, and is left out",
+                    r.mesh.edges.len(),
+                    r.mesh.faces.len(),
+                    r.def_index
+                ));
+            }
+        }
+        let empty = empty_run(None);
+        let root = model
+            .geometry
+            .iter()
+            .find(|r| r.def_index.is_none())
+            .unwrap_or(&empty);
+        let (entities, active) = self.entities(root, true);
+        f.space.entities = entities;
+        f.space.active_section = active;
+
+        // ---- after the model
+        f.shadow = shadow(&shadows);
+        let mut written = HashMap::new();
+        let mut styles: Vec<crate::Style> = model.styles.clone();
+        if styles.is_empty() {
+            styles.push(crate::Style {
+                name: "[Default Style]".into(),
+                description: String::new(),
+                guid: String::new(),
+                settings: model.rendering.clone().unwrap_or_default(),
+                watermarks: model.watermarks.clone(),
+            });
+        }
+        // A style keeps one identifier: the current settings name the
+        // active style by it.
+        for s in styles.iter_mut() {
+            if crate::build26::guid_bytes(&s.guid).is_none() {
+                s.guid = crate::build26::random_guid(&mut self.seed)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+            }
+        }
+        let active_style = model.active_style.filter(|&i| i < styles.len()).unwrap_or(0);
+        // Styles are written where a scene first names them, so their
+        // watermarks are made in that order too: scenes first.
+        let scene_style: Vec<Option<usize>> = model
+            .scenes
+            .iter()
+            .map(|s| {
+                (s.saved.0 & SceneProperties::STYLE_AND_FOG != 0).then(|| {
+                    s.style
+                        .as_deref()
+                        .and_then(|n| styles.iter().position(|x| x.name == n))
+                        .unwrap_or(active_style)
+                })
+            })
+            .collect();
+        let mut order: Vec<usize> = Vec::new();
+        for i in scene_style.iter().flatten().copied().chain(0..styles.len()) {
+            if !order.contains(&i) {
+                order.push(i);
+            }
+        }
+        let mut bodies: Vec<Option<Once>> = (0..styles.len()).map(|_| None).collect();
+        for &i in &order {
+            let s = styles[i].clone();
+            let (body, _) = self.style(&s, &s.settings, &s.watermarks, &mut written);
+            bodies[i] = Some(Once {
+                id: self.id(),
+                body: Some(Body::Style(Box::new(body))),
+            });
+        }
+        self.styles = bodies.into_iter().flatten().collect();
+        let scene_ids: Vec<u32> = model.scenes.iter().map(|_| self.id()).collect();
+        for (k, s) in model.scenes.iter().enumerate() {
+            let style = match scene_style[k] {
+                Some(i) => self.styles[i].ptr(),
+                None => Ptr::Null,
+            };
+            let scene = self.scene(s, style, scene_ids[k]);
+            f.scenes.push(scene);
+        }
+        f.selected_scene = scene_ids.last().map(|&id| Ptr::Ref(id)).unwrap_or(Ptr::Null);
+        f.axes = axes(model.axes.as_ref(), 0);
+
+        let dd = model.dimension_defaults.clone();
+        let td = model.text_defaults.clone();
+        f.dimension_font = self.font_ptr(dd.as_ref().and_then(|d| d.font));
+        f.dimension_defaults = DIMENSION_DEFAULTS;
+        if let Some(d) = &dd {
+            f.dimension_defaults[0] = d.aligned as u8;
+            put(&mut f.dimension_defaults, 14, &d.arrow.to_le_bytes());
+            put(&mut f.dimension_defaults, 46, &d.color);
+            put(&mut f.dimension_defaults, 54, &d.text_position.to_le_bytes());
+        }
+        f.text_font = self.font_ptr(td.as_ref().and_then(|t| t.font));
+        f.text_defaults = TEXT_DEFAULTS;
+        if let Some(t) = &td {
+            put(&mut f.text_defaults, 9, &t.arrow.to_le_bytes());
+            put(&mut f.text_defaults, 14, &t.leader_text_color);
+            put(&mut f.text_defaults, 18, &t.screen_text_color);
+        }
+        f.screen_font = self.font_ptr(td.as_ref().and_then(|t| t.screen_font));
+        f.fonts = (0..self.fonts.len()).map(|i| self.fonts[i].ptr()).collect();
+
+        f.styles = (0..self.styles.len()).map(|i| self.styles[i].ptr()).collect();
+        f.active_style = Ptr::Ref(self.styles[active_style].id);
+        let current = styles[active_style].clone();
+        let (body, current_watermarks) = self.style(
+            &current,
+            model.rendering.as_ref().unwrap_or(&current.settings),
+            &model.watermarks,
+            &mut written,
+        );
+        f.current_style = Ptr::new(self.id(), Body::Style(Box::new(body)));
+        f.style_changed = (model.watermarks != current.watermarks
+            || model
+                .rendering
+                .as_ref()
+                .map(|r| r.style_view() != current.settings.style_view())
+                .unwrap_or(false)) as u32;
+        f.watermarks = current_watermarks;
+        f.anti_aliased_textures = model.anti_aliased_textures.unwrap_or(true) as u8;
+        // The next persistent id to give out.
+        f.root[3] = self.pids.max.saturating_add(1);
+        Ok(Built {
+            file: f,
+            notes: self.notes,
+        })
+    }
+
+    /// The model's attribute container: the `GeoReference` dictionary
+    /// when the model carries a geographic location.
+    fn geo_reference(&mut self) -> Ptr {
+        let model = self.model;
+        const KEYS: [&str; 6] = [
+            "GeoReferenceNorthAngle",
+            "Latitude",
+            "Longitude",
+            "ModelTranslationX",
+            "ModelTranslationY",
+            "UsesGeoReferencing",
+        ];
+        let mut entries: Vec<Entry> = KEYS
+            .iter()
+            .filter_map(|k| {
+                model
+                    .attributes
+                    .iter()
+                    .find(|a| a.key == *k)
+                    .map(|a| entry(k, attr(&a.value)))
+            })
+            .collect();
+        if entries.is_empty() && !model.geo_located {
+            return Ptr::Null;
+        }
+        if !entries.iter().any(|e| e.key.text() == "UsesGeoReferencing") {
+            entries.push(entry(
+                "UsesGeoReferencing",
+                AttrVal::Bool(model.geo_located as u8),
+            ));
+        }
+        let (container, dictionary) = (self.id(), self.id());
+        Ptr::new(
+            container,
+            Body::AttrContainer(AttrContainer {
+                pre: Pre::default(),
+                dictionaries: vec![Ptr::new(
+                    dictionary,
+                    Body::AttrNamed(AttrNamed {
+                        name: "GeoReference".into(),
+                        entries,
+                        ..Default::default()
+                    }),
+                )],
+            }),
+        )
+    }
+}
+
+fn default_layer() -> crate::Layer {
+    crate::Layer {
+        name: "Layer0".into(),
+        visible: true,
+        rgba: [255, 84, 84, 255],
+    }
+}
+
+fn empty_run(def_index: Option<usize>) -> GeometryRun {
+    GeometryRun {
+        start: 0,
+        end: 0,
+        top_level: 0,
+        frame: None,
+        def_index,
+        topology: Default::default(),
+        resolved: (0, 0),
+        mesh: Default::default(),
+        placed: vec![],
+        curve_members: vec![],
+        sections: vec![],
+        curves: vec![],
+        guide_points: vec![],
+        images: vec![],
+        active_section: None,
+    }
+}
+
+/// Build the 2017 document of `model`.
+pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
+    crate::build26::validate(model)?;
+    let max_pid = model
+        .geometry
+        .iter()
+        .flat_map(|r| {
+            r.mesh
+                .vertex_pids
+                .iter()
+                .copied()
+                .chain(r.mesh.edges.iter().map(|e| e.pid))
+                .chain(r.mesh.faces.iter().map(|f| f.pid))
+                .chain(r.placed.iter().map(|p| p.pid))
+                .chain(r.sections.iter().map(|s| s.pid))
+                .chain(r.curves.iter().map(|c| c.pid))
+                .chain(r.guide_points.iter().map(|g| g.pid))
+                .chain(r.images.iter().map(|i| i.pid))
+        })
+        .chain(model.texts.iter().map(|x| x.pid))
+        .chain(model.dimensions.iter().map(|d| d.pid))
+        .chain(model.guides.iter().map(|g| g.pid))
+        .max()
+        .unwrap_or(0);
+    let mut fonts = model.fonts.clone();
+    if fonts.is_empty() {
+        fonts.push(crate::Font {
+            family: "Tahoma".into(),
+            bold: false,
+            italic: false,
+            size_pt: 12,
+        });
+    }
+    let mut b = Builder {
+        model,
+        next_id: 0,
+        pids: Pids {
+            next: max_pid.saturating_add(1).max(1),
+            used: HashSet::new(),
+            max: 0,
+        },
+        seed: u32::from_le_bytes(crate::doc26::random_bytes()) as u64 | 1,
+        notes: Vec::new(),
+        material_of_slot: HashMap::new(),
+        layer_of_slot: HashMap::new(),
+        layer_ids: Vec::new(),
+        def_ids: vec![None; model.definitions.len()],
+        fonts: Vec::new(),
+        styles: Vec::new(),
+        instance_names: model
+            .instances
+            .iter()
+            // An instance without an id cannot be told from another.
+            .filter(|i| i.pid != 0)
+            .filter_map(|i| i.name.clone().map(|n| (i.pid, n)))
+            .collect(),
+        obj_of_pid: HashMap::new(),
+        runs: model.geometry.iter().map(|_| RunTable::default()).collect(),
+        dib_of_image: HashMap::new(),
+    };
+    for f in &fonts {
+        let id = b.id();
+        b.fonts.push(Once {
+            id,
+            body: Some(Body::Font(font(f))),
+        });
+    }
+    b.build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Arc, Curve, Mesh, MeshEdge, MeshFace};
+
+    fn edge(v0: u32, v1: u32, curve: Option<u32>) -> MeshEdge {
+        MeshEdge {
+            pid: 0,
+            v0,
+            v1,
+            soft: false,
+            smooth: false,
+            hidden: false,
+            layer: 0,
+            curve,
+        }
+    }
+
+    /// A circle of `n` vertices of radius 1 m about the origin, flat on
+    /// the ground, vertex `k` at the angle `k` n-ths of a turn.
+    fn circle(n: u32) -> (Vec<[f64; 3]>, Curve) {
+        let vertices = (0..n)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                [a.cos(), a.sin(), 0.0]
+            })
+            .collect();
+        let arc = Arc {
+            center_m: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            x_axis_m: [1.0, 0.0, 0.0],
+            y_axis_m: [0.0, 1.0, 0.0],
+            radius_m: 1.0,
+            start_rad: 0.0,
+            end_rad: std::f64::consts::TAU,
+        };
+        (
+            vertices,
+            Curve {
+                pid: 0,
+                members: n,
+                arc: Some(arc),
+            },
+        )
+    }
+
+    /// The members of an arc are written from the arc's start, whatever
+    /// order the model lists them in and whichever way each is stored;
+    /// edges that are no member keep their places.
+    #[test]
+    fn arc_members_are_written_from_the_arcs_start() {
+        let (mut vertices, curve) = circle(8);
+        vertices.push([5.0, 5.0, 0.0]);
+        vertices.push([6.0, 5.0, 0.0]);
+        // Members from vertex k to k + 1, listed from the fourth on, the
+        // odd ones stored against the arc, with a plain edge among them.
+        let mut edges = Vec::new();
+        for j in 0..8u32 {
+            let k = (j + 3) % 8;
+            let (a, b) = (k, (k + 1) % 8);
+            edges.push(if k % 2 == 1 {
+                edge(b, a, Some(0))
+            } else {
+                edge(a, b, Some(0))
+            });
+            if j == 2 {
+                edges.push(edge(8, 9, None));
+            }
+        }
+        let run = GeometryRun {
+            mesh: Mesh {
+                vertices,
+                vertex_pids: vec![],
+                faces: vec![],
+                edges,
+            },
+            curves: vec![curve],
+            ..Default::default()
+        };
+        let order = arc_order(&run);
+        assert_eq!(order[3], 3, "the plain edge keeps its place");
+        let starts: Vec<u32> = order
+            .iter()
+            .filter(|&&i| run.mesh.edges[i].curve.is_some())
+            .map(|&i| run.mesh.edges[i].v0.min(run.mesh.edges[i].v1))
+            .collect();
+        // The last member joins vertex 7 to vertex 0.
+        assert_eq!(starts, [0, 1, 2, 3, 4, 5, 6, 0]);
+        let last = &run.mesh.edges[*order.last().unwrap()];
+        assert_eq!((last.v0.max(last.v1), last.v0.min(last.v1)), (7, 0));
+    }
+
+    /// Two half circles, the second stored against the arc.
+    #[test]
+    fn a_member_of_half_a_turn_sorts_by_its_ends() {
+        let (vertices, mut curve) = circle(2);
+        curve.members = 2;
+        let run = GeometryRun {
+            mesh: Mesh {
+                vertices,
+                vertex_pids: vec![],
+                faces: vec![],
+                edges: vec![edge(0, 1, Some(0)), edge(0, 1, Some(0))],
+            },
+            curves: vec![curve],
+            ..Default::default()
+        };
+        // Both members have their middle a quarter turn from an end; the
+        // order is the model's and the sort does not fail on the tie.
+        assert_eq!(arc_order(&run).len(), 2);
+    }
+
+    /// A face that is flat only nearly: the plane lies midway between its
+    /// vertices, not through the first.
+    #[test]
+    fn a_plane_lies_midway_between_the_vertices() {
+        let m = Mesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0254e-3],
+                [0.0, 1.0, 0.0],
+            ],
+            vertex_pids: vec![],
+            faces: vec![],
+            edges: vec![],
+        };
+        let f = MeshFace {
+            pid: 0,
+            outer: vec![0, 1, 2, 3],
+            holes: vec![],
+            normal: [0.0, 0.0, 1.0],
+            front_material: None,
+            back_material: None,
+            hidden: false,
+            layer: 0,
+            texture: None,
+        };
+        // The vertices stand 0 and 0.001 inches up the normal.
+        let d = crate::build26::plane_offset(&f, &m, |x| x / M_PER_INCH);
+        assert!((d + 0.0005).abs() < 1e-12, "{d}");
+    }
+
+    #[test]
+    fn a_camera_is_stored_upright() {
+        let cam = |eye: [f64; 3], target: [f64; 3], up: [f64; 3]| crate::Camera {
+            eye_m: eye,
+            target_m: target,
+            up,
+            perspective: true,
+            fov_deg: 35.0,
+            parallel_height_m: 1.0,
+            two_point_perspective: false,
+            description: String::new(),
+        };
+        let check = |c: &crate::Camera| {
+            let u = crate::build26::upright(c);
+            let d = [
+                c.target_m[0] - c.eye_m[0],
+                c.target_m[1] - c.eye_m[1],
+                c.target_m[2] - c.eye_m[2],
+            ];
+            let dot = u[0] * d[0] + u[1] * d[1] + u[2] * d[2];
+            let len = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+            assert!(dot.abs() < 1e-9, "{u:?} is not across {d:?}");
+            assert!((len - 1.0).abs() < 1e-12, "{u:?} is not a unit vector");
+            u
+        };
+        // Looking down at an angle with the world's up.
+        let u = check(&cam([-4.0, -6.0, 3.5], [0.0, 0.0, 0.5], [0.0, 0.0, 1.0]));
+        assert!(u[2] > 0.5);
+        // Across already, but too long.
+        assert_eq!(check(&cam([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 2.0])), [0.0, 0.0, 1.0]);
+        // Up along the line of sight, and straight down.
+        check(&cam([0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        check(&cam([0.0, 0.0, 5.0], [0.0; 3], [0.0, 0.0, 1.0]));
+        // Upright as it stands: unchanged to the bit.
+        let kept = [0.6, 0.0, 0.8];
+        assert_eq!(crate::build26::upright(&cam([0.0; 3], [0.8, 0.0, -0.6], kept)), kept);
+        // No line of sight at all.
+        let u = crate::build26::upright(&cam([1.0; 3], [1.0; 3], [0.0, 0.0, 3.0]));
+        assert_eq!(u, [0.0, 0.0, 1.0]);
+    }
+}

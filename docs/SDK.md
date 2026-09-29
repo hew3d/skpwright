@@ -237,9 +237,12 @@ doc.rename_definition("Chair", "Stool")?;
 doc.set_camera(&camera)?;
 doc.write_to("edited.skp")?;                           // every other byte unchanged
 
-// 2. Authoring from a Model: a 2017 file converts, a built Model writes.
+// 2. Authoring from a Model, to either container: a file converts, a
+//    Model built in code (from Model::default()) writes.
 let model = openskp::Model::read("old-2017.skp")?;
 model.write("new-2026.skp")?;                          // == Document::from_model(&model)?.write_to(..)
+let model = openskp::Model::read("warehouse-2026.skp")?;
+model.write_2017("for-make-2017.skp")?;                // == Document17::from_model(&model)?.write_to(..)
 
 // 3. The record tree, for anything the setters do not cover.
 let mut root = doc.tree()?;                            // openskp::Record
@@ -260,7 +263,17 @@ file byte for byte and offers the same setters for vertex coordinates,
 instance transforms, the hidden flag and a solid material's colour and
 opacity (each changes only the bytes of that field). An id the file
 reuses across definitions is refused, since the setter could not tell
-which entity is meant. Authoring a 2017 file is not supported.
+which entity is meant.
+
+`Document17::from_model` authors a 2017 file: every object of the
+archive written through one store map, by the layouts that reproduce
+SketchUp's own 2017 files byte for byte. `Document17::notes()` lists
+what the model held that the file could not take (an annotation
+anchored to an entity the model does not hold, a watermark without its
+image). `Document17::verify()` holds any 2017 file to the whole
+grammar, and `Document17::records()` prints its records. What a 2017
+file written from a model carries and leaves behind is listed in
+`docs/WRITING.md`, with what SketchUp Make 2017 was found to accept.
 
 What `Model::write` does not carry: thumbnails (the two `meta/` images are
 written as flat PNGs, definition and scene thumbnails are omitted), the
@@ -281,7 +294,10 @@ cargo run -p openskp-cli --release -- <command> <file.skp>
 | `openskp model <file>` | human-readable summary: definitions, geometry, materials, layers, diagnostics |
 | `openskp json <file>` | the full model as JSON on stdout |
 | `openskp mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
+| `openskp convert <in> [<out>] [--to 2017\|2026]` | write the file in the other container: a 2026 file as 2017 (for SketchUp 2017 and later), a 2017 file as 2026; `<out>` defaults to `<name>-2017.skp` or `<name>-2026.skp` beside the input |
 | `openskp write <in> <out>` | write the model as a 2026 file (a 2017 input is converted) |
+| `openskp write <in> <out> --2017` | write the model as a 2017 file (a 2026 input is converted) |
+| `openskp verify <file> [--records]` | hold a 2017 file to the whole-file grammar; `--records` prints every record |
 | `openskp copy <in> <out> [--repack]` | the lossless 2026 round trip: the same bytes back; `--repack` re-encodes every entry |
 
 ## The C ABI
@@ -297,6 +313,7 @@ if (m) {
     const char *json = openskp_model_json(m);     /* owned by m */
     const char *mesh = openskp_mesh_json(m);      /* meshes + composed scene */
     openskp_write(m, "copy-2026.skp");             /* 0 on success */
+    openskp_write_2017(m, "copy-2017.skp");        /* 0 on success */
     /* ... */
     openskp_free(m);
 }
@@ -356,14 +373,19 @@ world-space assembly in any language.
   image) and `attributes` (explicitly typed in 2026, a byte scan in 2017)
   legitimately differ between the two, as does the conversion's own
   added watermark (see `docs/SKP_FORMAT.md` §16.14). ZIP entries over
-  1 GiB, or claiming over 100:1 compression, are refused. 2018–2025 are
+  1 GiB, or claiming more compression than DEFLATE can reach, are
+  refused. 2018–2025 are
   unobserved; 2013–2016 degrade loudly.
-- **Writing.** 2026 files only. `Document::open(b).write() == b` for
-  every corpus file, with and without re-encoding every entry; every
-  corpus model writes and reads back equivalent under the same harness
-  that holds the two readers to each other; and SketchUp's re-saves of
-  converted corpus files read equivalent to the written files. A 2017
-  file takes same-length in-place edits (`Document17`); authoring the
-  2017 format is not supported.
+- **Writing.** Both containers. 2026: `Document::open(b).write() == b`
+  for every corpus file, with and without re-encoding every entry;
+  every corpus model writes and reads back equivalent under the same
+  harness that holds the two readers to each other; and SketchUp's
+  re-saves of converted corpus files read equivalent to the written
+  files. 2017: every corpus file reproduces byte for byte from its
+  records through a store map assigned anew; every corpus model of
+  either container writes as a 2017 file that reads back equivalent
+  on the continuous walk; a file takes same-length in-place edits.
+  SketchUp Make 2017 opens the written files, and its saves of them
+  read equivalent to what was written (`docs/WRITING.md`).
 - Some record contents remain unknown but are skipped with exact extents
   — see `docs/SKP_FORMAT.md` §15 and §16.9 for the inventory.

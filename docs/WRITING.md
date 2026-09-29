@@ -20,8 +20,10 @@ and the contract its tests enforce.
    file that OpenSKP reads back equivalent, and that SketchUp opens.
 3. **Surgical edits.** A file can be changed in one place (a colour, a
    transform, a name, a coordinate) with every other byte untouched.
-4. **2017 support.** The same three goals for the 2017 container, with the
-   honest limits its undecoded regions impose (below).
+4. **2017 support.** The same three goals for the 2017 container: the
+   format SketchUp 2017 and every later release open, so a 2026 file or
+   a model built by another program can be finished in SketchUp Make
+   2017.
 
 A `.skp` written by OpenSKP must be indistinguishable, to SketchUp, from
 one SketchUp saved. The clean-room rule holds for writing exactly as for
@@ -37,8 +39,8 @@ from `Model` alone, and the writer is built in two layers:
 
 | layer | type | what it holds | guarantee |
 |---|---|---|---|
-| document | `Document` (2026), `Document17` | the whole file, losslessly: header bytes, every archive entry (raw stream and decoded content), the full `model.dat` record tree | `Document::open(b).write() == b` |
-| model | `Model` | the decoded meaning | `Model::parse(Document::from_model(m).write()) ≡ m` |
+| document | `Document` (2026), `Document17` | the whole file, losslessly: header bytes, every archive entry (raw stream and decoded content), the full `model.dat` record tree; for 2017 every object of the archive | `Document::open(b).write() == b` |
+| model | `Model` | the decoded meaning | `Model::parse(Document::from_model(m).write()) ≡ m`, and the same through `Document17::from_model` |
 
 The document layer is the substrate. Reading stays as it is: `Model::parse`
 is unchanged, and `Document::model()` produces the same `Model` from the
@@ -220,57 +222,211 @@ such.
 
 ## The 2017 container
 
-One MFC `CArchive` stream with a single global store map (§3). The walk
-decodes the model section exactly, but the pre-model region (thumbnails,
-attribute dictionaries, view and option managers, the material manager)
-and the document tail (shadow record, scenes, axes, annotation defaults,
-the style manager with its watermark images) are read by signature
-scans, not walked object by object. Two consequences shape the design:
+One MFC `CArchive` stream with a single store map (`SKP_FORMAT.md` §3):
+classes are declared where an object of them is first written, every
+object takes the next slot, and every reference is a slot number. A
+region of such a file cannot be copied into another file, because the
+slots its references name belong to the file it came from. Writing a
+2017 file therefore means writing every object of it through one writer
+that assigns the map — which in turn means knowing every byte of the
+format, not only the model section the reader walks.
 
-- A verbatim region can be copied but not edited structurally: its
-  objects consume store-map slots, and every back-reference after it is
-  an absolute slot number.
-- Authoring therefore requires writing **every** object in the file
-  through one slot-assigning archive writer, so that every reference is
-  computed rather than copied.
+### The whole-file grammar
 
-### Tier 1: lossless copy and in-place edits (done)
+`SKP_FORMAT.md` §4 lists the file from the header to its last byte as
+records. The implementation holds that grammar once:
 
-`Document17::open` keeps the bytes and the walk's field offsets (the
-walk records each entity's coordinate and drawbase offsets); `write()`
-returns the bytes unchanged. Same-length edits are typed setters on
-fields whose layout is exact: vertex coordinates, instance transforms,
-the hidden flag, and a solid material's colour and opacity. Entities are
-addressed by persistent id; a 2017 file can reuse an id inside
-definitions (§10.10), and such an id is refused rather than resolved to
-one of its entities. Each setter is verified by writing the file and
-reading it back on the continuous walk with zero desync
+- **The codec** (`ar17.rs`) reads and writes with the same calls. A
+  field method takes `&mut` to a value and fills it from the stream or
+  emits it, so a record layout is one function and the two directions
+  cannot disagree. The codec owns what records share: the slot counter,
+  class declaration at first use, back-references, the big-tag escape
+  past slot 0x7FFF, string length escalation, the presence-masked
+  persistent id.
+- **The typed document** (`file17.rs`) is every class that occurs as an
+  object, and the document-level fields between objects, as structs.
+  Decoded fields are typed; fields that are not understood are kept as
+  the bytes they hold. A pointer is null, a new object, or a reference
+  to an object by identity — a slot only when written.
+
+`File17::read` refuses a class without a layout, a reference that names
+no object, a field it cannot frame, and bytes left after the last
+record. `File17::write` assigns the store map anew. Reading a file and
+writing it back reproduces it byte for byte: every 2017 corpus file, a
+test of every build. Measured once on files that are not part of the
+repository (the opt-in run of the same test, `docs/DEVELOPMENT.md`):
+320 of 323 further 2017 files, from one-change SketchUp Make 2017
+saves to a 464 MB model of 13.5 million slots. The three that do not
+read hold a structure that is not decoded (below), and are refused
+rather than misread. `Document17::verify` runs this check on any file.
+
+That identity is what makes the grammar trustworthy as a writer: the
+layouts that write an authored file are the ones that reproduce
+SketchUp's own files.
+
+### Tier 1: lossless copy and in-place edits
+
+`Document17::open` keeps the bytes and the continuous walk's field
+offsets; `write()` returns the bytes unchanged. Same-length edits are
+typed setters on fields whose layout is exact: vertex coordinates,
+instance transforms, the hidden flag, and a solid material's colour and
+opacity. Entities are addressed by persistent id; a 2017 file can reuse
+an id inside definitions (§10.10), and such an id is refused rather
+than resolved to one of its entities. Each setter is verified by writing
+the file and reading it back on the continuous walk with zero desync
 (`tests/write17.rs`), and SketchUp Make 2017 opens an edited file.
 
-### Tier 2: authoring (not started)
+### Tier 2: authoring from a `Model`
 
-Every object type the file needs is written by the archive writer
-(`carchive` gains a `Writer`: class declarations on first use, class
-refs, back-refs, the `7F FF` big-tag escape, string escalation, one
-running slot counter). The model section is fully decoded (§5–§10) and
-writes directly from a `Model`. The regions outside it are written from
-their decoded layouts (§4, §10.6–§10.11: root header, CThumbnail with
-CCamera and CDib, attribute dictionaries, CCamera + rendering options
-block, shadow record, material manager, root tail, CViewPage records,
-axes, annotation defaults with CSkFont, CSkpStyle items and CWatermark),
-with every undecoded byte at the constant the evidence shows.
+`Document17::from_model` builds the typed document from a `Model`
+(`build17.rs`) and writes it. The document is built in stream order,
+because an object is written where it is first mentioned:
 
-The pre-model region of the smallest corpus file (`empty.skp`, 7.5 KB
-before the model section, mostly thumbnail PNG) is framed object by
-object as part of this work, and any object whose extent or slot use
-cannot be established is a blocking finding, recorded in
-`SKP_FORMAT.md` §15, not a byte copy.
+| object | written | referred back to by |
+|---|---|---|
+| texture image | inside the first material that uses it | materials and watermarks sharing the image |
+| definition | in the model's definition list, after the definitions it places | every instance |
+| vertex | inside the first edge that ends on it | later edges |
+| curve, arc | inside its first member edge | later member edges |
+| edge | as an element of its entity list | the edge uses of faces |
+| loop, edge use | inside their face | each other (a use names its loop) |
+| font | inside the first text or dimension that uses it | later annotations, the document's defaults and font list |
+| style | inside the first scene that names it, else in the style list | later scenes, the style list, the active-style pointer |
+| watermark | inside the first style that lists it | the current view's list |
 
-Acceptance is local: SketchUp 2017 is installed on the development
-machine and the evidence repository's AppleScript drivers open a file,
-detect its error sheet, and export COLLADA. A file OpenSKP writes must
-open without a dialog and export the same geometry, materials and UVs
-as the original's `.dae`.
+Conventions the builder follows, each measured on SketchUp's files:
+
+- A face's outer loop runs counter-clockwise about the plane normal, a
+  hole clockwise; a use's direction byte is 0 along its edge and 1
+  against it; a loop is flagged convex only when every corner turns the
+  same way by a clear margin (§6.3).
+- Every definition carries its own copy of the default layer and names
+  it as its active layer.
+- A definition stores no thumbnail image and the camera of an empty
+  view, as every group's definition and some components' do.
+- Persistent ids are kept where the model has them and they are free;
+  the root header holds the next id after the highest.
+- A length is written as the very inches the reader turns into the
+  model's metres: the quotient, or the neighbouring value when the
+  quotient misses by the last bit.
+
+Every field the model does not carry takes the value SketchUp writes in
+a default document (`corpus/2017/empty.skp`): the display settings
+block, the annotation default blocks, the option sets, the style items.
+
+### What a 2017 file holds, and what is written
+
+The inventory below is the contract of the writer: what a file written
+from a `Model` carries, what it leaves behind, and what is not known.
+
+**Written from the model.** Geometry: vertices, edges with their soft,
+smooth and hidden flags and layers, faces with holes, front and back
+materials, layers and texture placement (both projective matrices, the
+pins and flags), welded curves and arcs with their frames. Structure:
+component, group and image definitions with name, description, source
+path, GUID, timestamp, behaviour and kind; instances with transform,
+name, painted material, layer and hidden flag; placed images. Helpers:
+guide lines, guide points, section planes and each list's active one.
+Annotations: leader and screen texts, linear dimensions, with anchors
+to vertices, edges and faces and the instance paths leading to them;
+fonts. Appearance: solid and textured materials with image, applied
+size, colour, opacity and JPEG quality; shared images stored once;
+layers with colour and visibility. Document: camera, display settings
+(every field of `RenderingOptions`), shadow settings, units, animation,
+geo-location, axes, annotation defaults, anti-aliased textures; styles
+with their settings and watermarks, the active style, the current
+settings and their watermarks; scenes with each saved property
+(camera, style and display settings, shadows, axes, hidden entities,
+hidden layers, active section planes).
+
+**In the format, read by the grammar, not carried by a `Model`.** A
+file written from a model leaves these out or writes the default; a
+lossless rewrite of a file (`File17`) keeps them:
+
+| what | written as |
+|---|---|
+| attribute dictionaries on entities, definitions and materials (dynamic components, plugin data, classifications, contributor records) | none |
+| the model's dictionaries other than `GeoReference`; string values in it (`LocationSource`) | left out |
+| material on an edge, a text or a dimension | none |
+| whether an instance casts or receives shadows; a locked instance | casts and receives; not locked |
+| relationships between entities of a list | none |
+| the view direction a text was placed from | straight down |
+| the colorize type; an opacity slider position the flag does not apply | 0; the effective opacity |
+| the current material | none |
+| thumbnails: the document's two, a definition's, a scene's | flat placeholders; none; none |
+| classification schemas (the `IFC 2x3` archive every SketchUp save embeds) | none |
+| instance and image GUIDs | fresh |
+| a face's stored plane offset | the offset midway between the face's vertices |
+| which scene is selected | the last |
+| the time a watermark image was loaded | the time of writing |
+
+Two precision limits come from the 2017 reader, which the writer
+inherits when its model was read from a 2017 file: a vertex or camera
+coordinate can come back as the neighbouring f64 of the one stored (two
+stored values share a metre value), and a solid material's colour alpha
+is derived from its opacity.
+
+**In a 2026 file, without a 2017 counterpart.** Dropped when a 2026
+model is written as 2017: area and volume units, section fill and its
+colour, the split of hidden geometry from hidden objects (one setting
+in 2017), scene property bits past 64, line styles, tag folders, and
+the records `SKP_FORMAT.md` §16.16 lists as undecoded.
+
+**Not decoded** (`SKP_FORMAT.md` §15). A file holding one reads into a
+`Model` without it and is refused by the grammar; a model never
+produces one:
+
+- the strokes of a sketchy-edge style (style item 1013);
+- a scene's matched photo (`CBackgroundImage`);
+- the undecoded bytes inside decoded records, which are written at the
+  values of a default document.
+
+**Never observed.** What the format may hold that no file at hand
+does, and that is therefore neither read nor written:
+
+- `CDimensionRadial` and `CPolyline3d`, the two entity classes of the
+  version map that no corpus file or production model contains;
+- attribute value types other than the nine of §10.5, image subtypes
+  other than JPEG and PNG, anchor kinds other than those of §10.1;
+- whatever SketchUp writes for features the corpus does not exercise.
+  A feature is exercised when a corpus file or evidence pair isolates
+  it; `corpus/2017/README.md` is the list.
+
+### What SketchUp Make 2017 accepts
+
+Established by opening files in SketchUp Make 2017, saving each again
+from SketchUp and comparing the save with the file that was written,
+under the reader's equivalence harness (`tests/resave17.rs`, opt-in
+through `OPENSKP_RESAVE17_PAIRS`). SketchUp's save of one of its own
+files reads equivalent to that file (feature-pack, theater-2017), so
+the comparison is a sound oracle: a difference is the writer's.
+
+Each choice the writer makes that no SketchUp save does was tried
+alone, in a file SketchUp saved with that one choice applied
+(`OPENSKP_VARIANTS_DIR=<dir> cargo test -p openskp --release --lib
+variants` writes them, with a control). SketchUp opens every one
+without a dialog:
+
+- no classification schema (SketchUp's own save of such a file stores
+  none either);
+- flat placeholder images as the document's two thumbnails;
+- no thumbnail image on a component definition;
+- scenes that store no thumbnail (flags `01 00`);
+- a model and definitions without attribute dictionaries;
+- texts and dimensions without a material;
+- entity lists that hold every edge before the first face.
+
+One requirement was found. SketchUp takes the start vertex of the first
+member edge it reads for an arc's start: a circle whose first member
+lies elsewhere is opened with its frame turned to that edge (the same
+circle, another x axis). The writer therefore gives the member edges of
+an arc the places they hold in the order of their angle from the arc's
+start.
+
+Files written from corpus models of both containers — among them
+feature-pack, house, house-plus and the theater benchmark converted
+from its 2026 file — open, and SketchUp's save of each reads equivalent
+to the written file.
 
 ## Verification
 
@@ -282,9 +438,13 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `doc26.rs` unit tests | `Document::open(b).write() == b` for every 2026 file, twice: with the original streams, and after invalidating every entry so it re-encodes from decoded content; the tree serializes back to `model.dat` after being fully parsed; a stored (method 0) entry is re-encoded rather than copied |
 | `tests/write26.rs` | `Model::parse(Document::from_model(&Model::parse(f)).write())` is equivalent to `Model::parse(f)` under the `read26.rs` harness, for every 2017 and 2026 corpus file and theater; written files read with zero diagnostics; a model with dangling indices or an unclosed face ring is refused with a message |
 | `tests/edit26.rs` | one-field edits change only the intended record; the rest of `model.dat` and every other entry are byte-identical |
-| `tests/write17.rs` | tier 1: copies are identical; each setter round-trips on the continuous walk with zero desync and converts to 2026 with the edit; an id the file reuses across definitions is refused |
+| `tests/write17.rs` | 2017 tier 1: copies are identical; each setter round-trips on the continuous walk with zero desync and converts to 2026 with the edit; an id the file reuses across definitions is refused |
+| `file17.rs` unit tests | the whole-file grammar: every 2017 corpus file reads to its last byte and writes back identical through a store map assigned anew; with `OPENSKP_WRITE_MODELS`, every local 2017 file too, a file with an undecoded structure counted and named |
+| `tests/author17.rs` | 2017 tier 2: `Document17::from_model` of every 2017 and 2026 corpus model and both theater files reads on the continuous walk with zero desync and no fallback, equivalent to its source under the reader's harness; opt-in, every local model writes, passes the grammar and reads back with the same shape |
+| `tests/author_built.rs` | a model built in code, with no ids and no file behind it, writes to both containers and reads back; so does an empty model |
 | `tests/resave26.rs` (opt-in) | SketchUp's re-save of a written file reads equivalent to it, through the same harness |
-| acceptance (SketchUp) | 2017: SketchUp Make 2017 driven locally through the accessibility API. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file OpenSKP wrote |
+| `tests/resave17.rs` (opt-in) | SketchUp Make 2017's save of a written 2017 file reads equivalent to it and passes the whole-file grammar |
+| acceptance (SketchUp) | 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file OpenSKP wrote |
 
 Fuzz-shaped hardening carries over from the reader: the document layer
 refuses what the reader refuses (unframeable `model.dat`, bad CRCs,
@@ -307,13 +467,27 @@ model.write("out.skp")?;                             // the same, in one call
 // 2017
 let mut d17 = openskp::Document17::open(&bytes)?;
 d17.set_vertex(pid, [x, y, z])?;                     // same-length edit
+d17.verify()?;                                       // the whole-file grammar
 let out = d17.write();
+
+let d17 = openskp::Document17::from_model(&model)?;  // authoring
+for note in d17.notes() { /* what the file could not take */ }
+model.write_2017("out.skp")?;                        // the same, in one call
 ```
 
-The CLI gains `openskp write <in> <out>` (any input, 2026 output — which
-is also the 2017→2026 conversion) and `openskp copy <in> <out>` (the
-lossless document round trip, re-encoding every entry). The C ABI gains
-`openskp_write(model, path)`.
+The CLI has `openskp convert <in> [<out>]` (a file of either container
+written in the other, or in the one `--to` names),
+`openskp write <in> <out>` (any input, 2026 output — which
+is also the 2017→2026 conversion), `openskp write <in> <out> --2017`
+(any input, 2017 output — the 2026→2017 conversion), `openskp copy <in>
+<out>` (the lossless 2026 round trip, re-encoding every entry) and
+`openskp verify <file> [--records]` (the 2017 grammar, and the file's
+records as text). The C ABI has `openskp_write(model, path)` and
+`openskp_write_2017(model, path)`.
+
+A model built by another program starts from `Model::default()`; ids
+may be left 0 and are assigned. `validate` refuses a model whose
+indices do not fit together before either writer runs.
 
 ## What SketchUp accepts
 
@@ -361,9 +535,9 @@ for SketchUp's own conversion.
 4. **Surgical edits** — typed setters over the tree with the
    one-field-changes-one-record tests. Done.
 5. **2017 tier 1** — `Document17` copy and setters. Done.
-6. **2017 tier 2** — the archive writer, region by region, against
-   SketchUp 2017 locally. Not started; the prerequisite is framing the
-   pre-model region and the document tail object by object (§4).
+6. **2017 tier 2** — the whole-file grammar with its byte-identical
+   round trip, authoring from a `Model`, `openskp convert`, acceptance
+   by SketchUp Make 2017. Done.
 
 Each phase ends with the full gate (`cargo test --workspace --release`,
 `scripts/verify.sh`) and an adversarial review before the next begins.

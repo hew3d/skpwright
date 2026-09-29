@@ -191,15 +191,19 @@ pub fn own_watermarks(w: &[openskp::Watermark]) -> Vec<openskp::Watermark> {
 pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: bool) {
     // Every geometry check applies to both containers.
     let _ = a_is_2017;
-        assert_eq!(b.version, "{26.2.0}", "{what}");
-        // The conversion writes a fresh model GUID into meta/meta.dat.
-        let guid = b.model_guid.as_deref().expect("2026 model GUID");
-        assert!(
-            guid.len() == 32 && guid.chars().all(|c| c.is_ascii_hexdigit()),
-            "{what}"
-        );
-        assert_ne!(b.model_guid, a.model_guid, "{what}");
-        assert_eq!(b.diagnostics, Vec::new(), "{what}");
+        if b.container == openskp::Container::Zip {
+            assert_eq!(b.version, "{26.2.0}", "{what}");
+            // The conversion writes a fresh model GUID into meta/meta.dat.
+            let guid = b.model_guid.as_deref().expect("2026 model GUID");
+            assert!(
+                guid.len() == 32 && guid.chars().all(|c| c.is_ascii_hexdigit()),
+                "{what}"
+            );
+            assert_ne!(b.model_guid, a.model_guid, "{what}");
+            assert_eq!(b.diagnostics, Vec::new(), "{what}");
+        } else {
+            assert!(b.diagnostics.iter().all(|d| !d.is_desync()), "{what}");
+        }
 
         // 1. Every definition's (and the root's) geometry, by content.
         let sigs = |m: &Model| {
@@ -315,10 +319,11 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                         applied_size_in,
                         image_bytes,
                         avg_rgba,
+                        colorized,
                         opacity,
                         ..
                     } => format!(
-                        "T {name} {:?} {:?} {avg_rgba:?} {}",
+                        "T {name} {colorized} {:?} {:?} {avg_rgba:?} {}",
                         // The 2017 path rounds applied sizes to 3 decimals.
                         applied_size_in
                             .map(|(w, h)| ((w * 1e3).round() as i64, (h * 1e3).round() as i64)),
@@ -374,12 +379,42 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
 
 /// Settings, styles, scenes, annotations and definitions of `b` equal those
 /// of `a`.
+/// Set by a test of files SketchUp saved: SketchUp writes the styles of
+/// a document in an order of its own (its save of a file it wrote
+/// itself moves them), so the styles of such a pair are matched by name.
+#[allow(dead_code)]
+pub static STYLES_IN_ANY_ORDER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// For each style of `a`, the index of the style of `b` it is compared
+/// with: the same index, or by name (the nth of a name with the nth).
+fn style_order(a: &Model, b: &Model, what: &str) -> Vec<usize> {
+    let names = |m: &Model| -> Vec<String> { m.styles.iter().map(|s| s.name.clone()).collect() };
+    if !STYLES_IN_ANY_ORDER.load(std::sync::atomic::Ordering::Relaxed) {
+        assert_eq!(names(&a), names(&b), "{what}: style names");
+        return (0..a.styles.len()).collect();
+    }
+    let (mut x, mut y) = (names(a), names(b));
+    x.sort();
+    y.sort();
+    assert_eq!(x, y, "{what}: style names");
+    let mut taken = vec![false; b.styles.len()];
+    a.styles
+        .iter()
+        .map(|s| {
+            let i = (0..b.styles.len())
+                .find(|&i| !taken[i] && b.styles[i].name == s.name)
+                .expect("a style of the name");
+            taken[i] = true;
+            i
+        })
+        .collect()
+}
+
 pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: bool) {
         if a_is_2017 {
             assert_eq!(a.container, openskp::Container::Carchive2017, "{what}");
         }
-        assert_eq!(b.container, openskp::Container::Zip, "{what}");
-
         same_camera(
             a.camera.as_ref().expect("2017 camera"),
             b.camera.as_ref().expect("2026 camera"),
@@ -405,7 +440,9 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             ub.volume_unit = None;
             ub.area_precision = a.units.area_precision;
             ub.volume_precision = a.units.volume_precision;
-            if ua.length_format == 2 {
+            // Only a 2026 conversion turns the format; a 2017 file
+            // written from the model keeps it.
+            if ua.length_format == 2 && b.container == openskp::Container::Zip {
                 ua.length_format = 0;
                 ua.length_unit = 1;
             }
@@ -473,16 +510,36 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         // Styles: same names; the conversion writes the current settings
         // into the active style, so that style reads as the 2017 document
         // settings; the current watermarks match apart from the added one.
-        let names =
-            |m: &Model| -> Vec<String> { m.styles.iter().map(|s| s.name.clone()).collect() };
-        assert_eq!(names(&a), names(&b), "{what}: style names");
-        assert_eq!(a.active_style, b.active_style, "{what}: active style");
-        let active = b.active_style.expect("active style");
-        same_rendering(
-            &a.rendering.as_ref().unwrap().style_view(),
-            &b.styles[active].settings.style_view(),
-            &format!("{what}: active style"),
+        let order = style_order(a, b, what);
+        assert_eq!(
+            a.active_style.map(|i| order[i]),
+            b.active_style,
+            "{what}: active style"
         );
+        let active = b.active_style.expect("active style");
+        if b.container == openskp::Container::Zip {
+            same_rendering(
+                &a.rendering.as_ref().unwrap().style_view(),
+                &b.styles[active].settings.style_view(),
+                &format!("{what}: active style"),
+            );
+        } else {
+            // A 2017 file keeps the saved style apart from the current
+            // settings.
+            for (x, y) in a.styles.iter().zip(order.iter().map(|&i| &b.styles[i])) {
+                same_rendering(
+                    &x.settings.style_view(),
+                    &y.settings.style_view(),
+                    &format!("{what}: style {:?}", x.name),
+                );
+                assert_eq!(
+                    own_watermarks(&x.watermarks),
+                    own_watermarks(&y.watermarks),
+                    "{what}: watermarks of style {:?}",
+                    x.name
+                );
+            }
+        }
         assert_eq!(
             own_watermarks(&a.watermarks),
             own_watermarks(&b.watermarks),

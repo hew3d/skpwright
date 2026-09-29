@@ -102,6 +102,7 @@ continue-past-unknown parsing has to be architected, not patched in.
 | 5 | Hardening: persistent-id bitmask, big-tag escapes, version degradation for 2013–2016, stress-scale walks |
 | 6 | The single-archive model: the continuous walk, whole-model COLLADA equivalence, the third-party benchmark, and the C ABI mesh surface |
 | 7 | Writing: the lossless 2026 document, the zlib-exact encoder, authoring from a `Model`, surgical edits, SketchUp acceptance |
+| 8 | Writing 2017: the whole-file grammar on a symmetric codec, its byte-identical round trip, authoring from a `Model` |
 
 ## Acceptance state
 
@@ -120,6 +121,9 @@ The current test suite is the acceptance record
   format's own `CVersionMap` inventory.
 - Every remaining unknown byte range is catalogued in `SKP_FORMAT.md`
   §15.
+- Every 2017 corpus file reproduces byte for byte through the
+  whole-file grammar, and every corpus model of either container
+  writes as a 2017 and as a 2026 file that reads back equivalent.
 
 Beyond the corpus, `crates/openskp/tests/external_models.rs` is an
 opt-in check against production-scale third-party `.skp` files that
@@ -134,16 +138,30 @@ OPENSKP_EXTERNAL_MODELS=/path/to/models cargo test --workspace --release
 desync, and every `<name> (2026).skp` next to a `<name>.skp` must read
 equivalent to it. Unset (the default), the test passes vacuously.
 
+The writer has the same kind of check on `OPENSKP_WRITE_MODELS`, a
+list of directories (separated as `PATH` is), each searched one level
+deep: every 2017 file there must reproduce byte for byte through the
+whole-file grammar, a file with an undecoded structure being named and
+counted, and every model must write as a 2017 file that passes the
+grammar and reads back. `OPENSKP_WRITE_MAX_BYTES` bounds the size of
+the files read. `OPENSKP_VARIANTS_DIR` writes the files of the
+SketchUp acceptance procedure (`docs/WRITING.md`) into a directory,
+and `OPENSKP_RESAVE17_PAIRS` compares SketchUp Make 2017's saves with
+the files they were saved from.
+
 ## Parked / future work
 
 Roughly in order of likely value:
 
-- **Writing the 2017 format.** 2026 writing is complete
-  (`docs/WRITING.md`). The 2017 container needs every object written
-  through one slot-assigning `CArchive` writer, which means framing the
-  pre-model region and the document tail object by object first; the
-  design and the local SketchUp 2017 acceptance loop are in
-  `docs/WRITING.md`.
+- **The 2017 reader on the whole-file grammar.** `file17.rs` reads every
+  byte of a 2017 file; the model reader still reaches the model section
+  by calibration and the settings by signature. Building the `Model`
+  from the grammar would retire both, and with them the attribute
+  dictionaries, edge materials and relationships a `Model` does not
+  carry today.
+- **The undecoded structures.** Style item 1013 and `CBackgroundImage`
+  (`SKP_FORMAT.md` §15): each needs a handful of authored files that
+  vary one setting.
 - **Releases 2018–2025.** Unobserved. `detect_container` reads any file
   whose header strings are followed by a ZIP archive as a 2026 file, and
   the 2026 reader reports record tags it does not know at the top level

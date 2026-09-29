@@ -5,6 +5,8 @@
 //! their COLLADA exports — no Trimble SDK. See `docs/SKP_FORMAT.md` for the
 //! format and `docs/SDK.md` for how to use this crate.
 
+mod ar17;
+mod build17;
 mod build26;
 mod carchive;
 pub mod ctx;
@@ -14,6 +16,7 @@ mod doc26;
 mod edit26;
 mod entity;
 mod extract;
+mod file17;
 mod header;
 mod matwalk;
 mod mesh;
@@ -147,11 +150,21 @@ pub enum Material {
         /// The material's embedded image, byte-for-byte (Phase 3.5): the
         /// inline CDib payload (PNG or JPEG).
         image_bytes: Option<Vec<u8>>,
-        /// Average texture colour (§4v: the RGBA right after the texture
-        /// filename) — what `.dae` exports emit as the material's diffuse.
-        /// API-level only, like `image_bytes` (the frozen-oracle JSON
-        /// predates it).
+        /// The material's colour (§8.1: the RGBA right after the texture
+        /// filename) — what `.dae` exports emit as the material's diffuse:
+        /// the image's average colour, or the tint of a colourised
+        /// texture. API-level only, like `image_bytes` (the frozen-oracle
+        /// JSON predates it).
         avg_rgba: Option<[u8; 4]>,
+        /// The texture is colourised (material type 2, §8.1): it is drawn
+        /// tinted with `avg_rgba`, which then differs from the image's
+        /// own average.
+        colorized: bool,
+        /// The average colour of the image itself, as the file stores it.
+        /// A 2017 file has no place for it beside a tint: a colourised
+        /// texture holds the tint in both of its colours (§8.1) and
+        /// reads back with the tint here.
+        texture_avg_rgba: Option<[u8; 4]>,
         /// Effective opacity 0..1 — same stored-slider semantics as
         /// solids: the record's f64 applies only when the use-opacity
         /// flag byte is set, else 1.0 (house.skp's "[Translucent Glass
@@ -324,7 +337,7 @@ pub struct Topology {
 }
 
 /// One user-geometry run (a top-level drawing, or one component definition).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GeometryRun {
     /// File offset where the run's entity stream begins.
     pub start: usize,

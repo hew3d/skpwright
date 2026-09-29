@@ -180,7 +180,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                     je += 4;
                 }
                 match (f64le(d, je), f64le(d, je + 8)) {
-                    (Some(w), Some(h)) => Some((round_to(w, 3), round_to(h, 3))),
+                    (Some(w), Some(h)) => Some((w, h)),
                     _ => None,
                 }
             });
@@ -205,13 +205,23 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
             // §4v: the average RGBA sits right after the filename record —
             // the colour .dae exports use as the material's diffuse.
             let avg_rgba = ce.and_then(|ce| d.get(ce..ce + 4).map(|b| [b[0], b[1], b[2], b[3]]));
+            // §8.2: the u32 after a JPEG payload is its quality setting.
+            let jpeg_quality = u32le(d, e + 10).and_then(|ln| {
+                (u32le(d, e + 6) == Some(1))
+                    .then(|| u32le(d, e + 14 + ln as usize))
+                    .flatten()
+                    .filter(|q| *q <= 100)
+            });
+            let (colorized, texture_avg_rgba) = ce.map_or((false, None), |ce| textured_kind(d, ce));
             out.push(Material::Textured {
                 name,
                 texture: tex,
                 applied_size_in: asize,
-                jpeg_quality: None,
+                jpeg_quality,
                 image_bytes,
                 avg_rgba,
+                colorized,
+                texture_avg_rgba,
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),
             });
         } else if d.get(e..e + 4) == Some(b"\x01\x00\x00\x00")
@@ -224,7 +234,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
             // f64 width + f64 height + filename + avg RGBA.
             let asize = match (f64le(d, e + 6), f64le(d, e + 14)) {
                 (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => {
-                    Some((round_to(w, 3), round_to(h, 3)))
+                    Some((w, h))
                 }
                 _ => continue,
             };
@@ -252,11 +262,25 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 jpeg_quality: None,
                 image_bytes: None, // shared: bytes live on the referenced material
                 avg_rgba,
+                colorized: ce.map_or(false, |ce| textured_kind(d, ce).0),
+                texture_avg_rgba: ce.and_then(|ce| textured_kind(d, ce).1),
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),
             });
         }
     }
     (out, shared_refs)
+}
+
+/// Whether a textured record is colourised (type 2) and the average
+/// colour of its image (§8.1), `ce` = the end of the texture-filename
+/// record: the material's colour, a byte, the image's average colour,
+/// the empty string, then the type.
+fn textured_kind(d: &[u8], ce: usize) -> (bool, Option<[u8; 4]>) {
+    if d.get(ce + 9..ce + 13) != Some(b"\xff\xfe\xff\x00") {
+        return (false, None);
+    }
+    let average = d.get(ce + 5..ce + 9).map(|b| [b[0], b[1], b[2], b[3]]);
+    (u32le(d, ce + 13) == Some(2), average)
 }
 
 /// Opacity from a textured record's rich tail (§8.1), `ce` = the end of
@@ -392,12 +416,8 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
                 if pt.iter().all(|x| x.abs() < 1e5) && (mag - 1.0).abs() < 1e-6 {
                     out.push(Guide {
                         def_index: None,
-                        point_m: [
-                            round_to(pt[0] / INCH, 5),
-                            round_to(pt[1] / INCH, 5),
-                            round_to(pt[2] / INCH, 5),
-                        ],
-                        direction: [round_to(dr[0], 5), round_to(dr[1], 5), round_to(dr[2], 5)],
+                        point_m: [pt[0] / INCH, pt[1] / INCH, pt[2] / INCH],
+                        direction: dr,
                         pid: 0,
                         bounds: [
                             f64le(d, p + 48).unwrap_or(-1e30),
@@ -475,7 +495,7 @@ pub fn attributes(d: &[u8]) -> Vec<Attribute> {
                     if !v.is_nan() && v.abs() < 1e6 {
                         out.push(Attribute {
                             key,
-                            value: AttrValue::F64(round_to(v, 6)),
+                            value: AttrValue::F64(v),
                         });
                     }
                 }

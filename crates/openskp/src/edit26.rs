@@ -174,8 +174,9 @@ impl Document {
             if !same3(c, 0x34BE, camera.target_m, true) {
                 put(c, Record::f64s_of(0x34BE, &v3(camera.target_m)))?;
             }
-            if !same3(c, 0x34BF, camera.up, false) {
-                put(c, Record::f64s_of(0x34BF, &camera.up))?;
+            let up = crate::build26::upright(camera);
+            if !same3(c, 0x34BF, up, false) {
+                put(c, Record::f64s_of(0x34BF, &up))?;
             }
             let flag = |c: &Record, tag: u16| c.get(tag).and_then(|f| f.uint()).unwrap_or(0) != 0;
             if flag(c, 0x34C2) != camera.perspective {

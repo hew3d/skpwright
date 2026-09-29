@@ -78,7 +78,12 @@ fn every_root_annotation_is_read() {
 
         assert_eq!(m.guides.len(), 1, "{rel}: the tape-measure guide line");
         let g = &m.guides[0];
-        assert_eq!(g.point_m[1], 1.0, "{rel}: 1 m off the red axis");
+        // The file stores the offset the tape measure snapped to, a
+        // last-place short of 1 m.
+        assert!(
+            (g.point_m[1] - 1.0).abs() < 1e-12,
+            "{rel}: 1 m off the red axis"
+        );
         assert_eq!(g.point_m[2], 0.0, "{rel}");
         assert_eq!(g.direction, [1.0, 0.0, 0.0], "{rel}: runs along +X");
 

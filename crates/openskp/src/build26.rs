@@ -144,13 +144,49 @@ fn option_set(name: &str, pairs: Vec<(&str, Record)>) -> Record {
 // ---------------------------------------------------------------- settings
 
 /// A camera record (§16.9).
+/// The camera's up vector at a right angle to its line of sight, unit
+/// length: what SketchUp stores, and makes of any other on opening.
+pub(crate) fn upright(c: &Camera) -> [f64; 3] {
+    let d = [
+        c.target_m[0] - c.eye_m[0],
+        c.target_m[1] - c.eye_m[1],
+        c.target_m[2] - c.eye_m[2],
+    ];
+    let len = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let unit = |v: [f64; 3]| {
+        let l = len(v);
+        (l.is_finite() && l > 1e-9).then(|| v.map(|x| x / l))
+    };
+    let Some(d) = unit(d) else {
+        // No line of sight to be upright to.
+        return unit(c.up).unwrap_or([0.0, 0.0, 1.0]);
+    };
+    let across = |up: [f64; 3]| {
+        let along = up[0] * d[0] + up[1] * d[1] + up[2] * d[2];
+        unit([up[0] - along * d[0], up[1] - along * d[1], up[2] - along * d[2]])
+    };
+    let already = c.up[0] * d[0] + c.up[1] * d[1] + c.up[2] * d[2];
+    if already.abs() < 1e-12 && (len(c.up) - 1.0).abs() < 1e-12 {
+        // Upright as it stands: the bits of the file are kept.
+        return c.up;
+    }
+    // An up vector along the line of sight says nothing: the world's up
+    // stands in, and the world's north for a camera looking straight up
+    // or down.
+    across(c.up)
+        .or_else(|| across([0.0, 0.0, 1.0]))
+        .or_else(|| across([0.0, 1.0, 0.0]))
+        .unwrap_or([0.0, 0.0, 1.0])
+}
+
 fn camera_record(c: &Camera) -> Record {
+    let up = upright(c);
     Record::kids(
         0x34BC,
         vec![
             Record::f64s_of(0x34BD, &v3_in(c.eye_m)),
             Record::f64s_of(0x34BE, &v3_in(c.target_m)),
-            Record::f64s_of(0x34BF, &c.up),
+            Record::f64s_of(0x34BF, &up),
             Record::f64(0x34C0, 1.0),
             Record::f64(0x34C1, 1000.0),
             Record::u8(0x34C2, c.perspective as u8),
@@ -445,7 +481,7 @@ fn folder_name(name: &str, taken: &mut HashSet<String>) -> String {
     candidate
 }
 
-fn guid_bytes(hex: &str) -> Option<[u8; 16]> {
+pub(crate) fn guid_bytes(hex: &str) -> Option<[u8; 16]> {
     if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -456,7 +492,7 @@ fn guid_bytes(hex: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-fn random_guid(seed: &mut u64) -> [u8; 16] {
+pub(crate) fn random_guid(seed: &mut u64) -> [u8; 16] {
     let mut g = [0u8; 16];
     for chunk in g.chunks_mut(4) {
         *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -1057,12 +1093,7 @@ fn face_record(
         kids.push(Record::narrow(0x0DAF, b));
     }
     let n = f.normal;
-    let p = f
-        .outer
-        .first()
-        .map(|&i| v3_in(m.vertices[i as usize]))
-        .unwrap_or(vec![0.0; 3]);
-    let d = -(n[0] * p[0] + n[1] * p[1] + n[2] * p[2]);
+    let d = plane_offset(f, m, |x| x / M_PER_INCH);
     kids.push(Record::f64s_of(0x0DAD, &[n[0], n[1], n[2], d]));
     // Use `k` names the edge that arrives at ring[k] from ring[k-1], and
     // is forward when that edge's start vertex is ring[k] — the storage
@@ -1094,12 +1125,34 @@ fn face_record(
     Record::kids(0x0DAC, kids)
 }
 
+/// The offset D of a face's plane `[A, B, C, D]`, inches: the one that
+/// puts the plane midway between the face's vertices along its normal.
+/// On a flat face that is the offset of any vertex; on a face that is
+/// flat only within SketchUp's tolerance it halves the distance of the
+/// farthest vertex, where the offset of one vertex can put the others
+/// past the tolerance and have SketchUp split the face.
+pub(crate) fn plane_offset(f: &MeshFace, m: &crate::Mesh, inches: impl Fn(f64) -> f64) -> f64 {
+    let n = f.normal;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &i in f.outer.iter().chain(f.holes.iter().flatten()) {
+        let Some(p) = m.vertices.get(i as usize) else { continue };
+        let h = n[0] * inches(p[0]) + n[1] * inches(p[1]) + n[2] * inches(p[2]);
+        lo = lo.min(h);
+        hi = hi.max(h);
+    }
+    if lo.is_finite() && hi.is_finite() {
+        -(lo + hi) / 2.0
+    } else {
+        0.0
+    }
+}
+
 /// An anchor (§16.13 `0x5208`).
 /// The persistent ids of the instances leading from the model to the
 /// definition holding the entity `pid` (empty when it is a model entity
 /// or cannot be found); the first placement wins when a definition is
 /// placed more than once.
-fn instance_path(model: &Model, pid: u32) -> Vec<u32> {
+pub(crate) fn instance_path(model: &Model, pid: u32) -> Vec<u32> {
     let holds = |r: &GeometryRun| {
         r.mesh.vertex_pids.contains(&pid)
             || r.mesh.edges.iter().any(|e| e.pid == pid)
@@ -1300,7 +1353,7 @@ fn written_units(model: &Model) -> crate::settings::Units {
 /// every definition index a definition. A `Model` the readers produce
 /// passes; one assembled by another program is checked here rather than
 /// written with dangling references or indexed out of bounds.
-fn validate(model: &Model) -> Result<(), Error> {
+pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     let bad = |msg: String| Err(Error(format!("model cannot be written: {msg}")));
     for (ri, r) in model.geometry.iter().enumerate() {
         let m = &r.mesh;
@@ -1327,6 +1380,13 @@ fn validate(model: &Model) -> Result<(), Error> {
             ends.insert((e.v0.min(e.v1), e.v0.max(e.v1)));
         }
         for (fi, f) in m.faces.iter().enumerate() {
+            let length = f.normal.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if !length.is_finite() || (length - 1.0).abs() > 1e-6 {
+                return bad(format!(
+                    "run {ri}: face {fi} (id {}) has the normal {:?}, which is not a unit vector",
+                    f.pid, f.normal
+                ));
+            }
             for (which, ring) in std::iter::once(&f.outer).chain(&f.holes).enumerate() {
                 let what = if which == 0 {
                     "outer loop".to_string()
@@ -1483,6 +1543,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 jpeg_quality,
                 image_bytes,
                 avg_rgba,
+                colorized,
+                texture_avg_rgba,
                 opacity,
                 ..
             } => {
@@ -1522,7 +1584,14 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                         &file_name,
                         &path,
                         [avg[0], avg[1], avg[2]],
-                        avg,
+                        // The reader takes the average for the colour
+                        // of a texture that is not colourised.
+                        if *colorized {
+                            texture_avg_rgba.unwrap_or(avg)
+                        } else {
+                            avg
+                        },
+                        *colorized,
                         applied_size_in.unwrap_or((1.0, 1.0)),
                         *opacity,
                     )
@@ -1652,6 +1721,16 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             settings: model.rendering.clone().unwrap_or_default(),
             watermarks: model.watermarks.clone(),
         });
+    }
+    // A style keeps one identifier: the current settings name the active
+    // style by it.
+    for s in styles.iter_mut() {
+        if guid_bytes(&s.guid).is_none() {
+            s.guid = random_guid(&mut seed)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+        }
     }
     let style_ids: Vec<u64> = styles.iter().map(|_| ids.fresh()).collect();
     let active_style = model.active_style.filter(|&i| i < styles.len()).unwrap_or(0);

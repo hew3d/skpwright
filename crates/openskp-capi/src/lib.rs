@@ -80,6 +80,29 @@ pub unsafe extern "C" fn openskp_write(m: *const OpenSkpModel, path: *const c_ch
     }
 }
 
+/// Write the model as a SketchUp 2017 `.skp` file at `path`
+/// (NUL-terminated UTF-8), the format SketchUp 2017 and every later
+/// release open. A model read from a 2026 file is converted. Returns 0 on
+/// success, nonzero on error (bad path, unwritable file, a model that
+/// cannot be written).
+///
+/// # Safety
+/// `m` must be a handle returned by `openskp_open`/`openskp_parse` and not
+/// yet freed; `path` must be a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn openskp_write_2017(m: *const OpenSkpModel, path: *const c_char) -> i32 {
+    let (Some(handle), false) = (m.as_ref(), path.is_null()) else {
+        return 1;
+    };
+    let Ok(path) = CStr::from_ptr(path).to_str() else {
+        return 1;
+    };
+    match handle.model.write_2017(path) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
+}
+
 /// The whole model as a NUL-terminated UTF-8 JSON string, owned by `m` (valid
 /// until `openskp_free`). Returns NULL if `m` is NULL.
 ///
