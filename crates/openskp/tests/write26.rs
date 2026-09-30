@@ -163,3 +163,68 @@ fn a_definition_without_a_run_takes_no_annotations() {
     assert_eq!(again.texts.len(), m.texts.len());
     assert!(again.texts.iter().all(|t| t.def_index.is_none()));
 }
+
+/// Every container's flag byte and cached bounds (§16.4 `0x139f`,
+/// `0x13a0`) come out as SketchUp's own, on every 2026 corpus file and
+/// the theater benchmark: bit 0 marks the root and the definitions placed
+/// from it, and the bounds count vertices, polylines, guides, leader ends,
+/// dimension lines and placed children. Bounds are compared to 1e-6
+/// inch: composed placement transforms differ in the last few bits.
+/// Containers are matched by definition name, the root by place.
+#[test]
+fn every_container_flag_and_bound_matches_sketchup() {
+    use openskp::Record;
+    fn containers(bytes: &[u8]) -> BTreeMap<String, Vec<(Vec<u8>, Option<Vec<i64>>)>> {
+        let t = Document::open(bytes).unwrap().tree().unwrap();
+        let top = t.get(0x01F4).unwrap_or(&t);
+        let sig = |c: &Record| {
+            let flag = c.get(0x139F).and_then(|r| r.bytes()).unwrap_or(&[]).to_vec();
+            let bounds = c.get(0x13A0).and_then(|r| r.bytes()).map(|b| {
+                b.chunks_exact(8)
+                    .map(|x| (f64::from_le_bytes(x.try_into().unwrap()) * 1e6).round() as i64)
+                    .collect()
+            });
+            (flag, bounds)
+        };
+        let mut out: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        if let Some(root) = top.path(&[0x01F6, 0x1388]) {
+            out.entry(String::new()).or_default().push(sig(root));
+        }
+        if let Some(list) = top.path(&[0x01F9, 0x1770, 0x1771]) {
+            for d in list.all(0x157C) {
+                let name = d
+                    .get(0x157E)
+                    .and_then(|r| r.bytes())
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+                    .unwrap_or_default();
+                if let Some(c) = d.get(0x1388) {
+                    out.entry(format!("def {name}")).or_default().push(sig(c));
+                }
+            }
+        }
+        for v in out.values_mut() {
+            v.sort();
+        }
+        out
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(corpus().join("2026"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "skp"))
+        .collect();
+    files.push(corpus().join("third-party/theater-2026.skp"));
+    files.sort();
+    let mut checked = 0;
+    for f in files {
+        let original = std::fs::read(&f).unwrap();
+        let written = Document::from_model(&Model::parse(&original).unwrap())
+            .unwrap()
+            .write()
+            .unwrap();
+        let (a, b) = (containers(&original), containers(&written));
+        assert_eq!(a, b, "{}", f.display());
+        checked += a.values().map(Vec::len).sum::<usize>();
+    }
+    assert!(checked > 1400, "{checked} containers");
+}

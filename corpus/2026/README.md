@@ -92,6 +92,22 @@ two by their coordinates. No separate `.dae` is kept here.
 | `two-lines.skp` | [`../2017/two-lines.skp`](../2017/two-lines.skp) | Two lines sharing an endpoint |
 | `two-scenes.skp` | [`../2017/two-scenes.skp`](../2017/two-scenes.skp) | Two saved scenes |
 | `uv-quad.skp` | [`../2017/uv-quad.skp`](../2017/uv-quad.skp) | A 1 m textured quad at default position |
+| `component-axes-moved.skp` | [`../2017/component-axes-moved.skp`](../2017/component-axes-moved.skp) | Change Axes on a component: the moved definition geometry; no counterpart of the 2017 definition point (§16.5). |
+| `guide-point-tape.skp` | [`../2017/guide-point-tape.skp`](../2017/guide-point-tape.skp) | A Tape Measure guide point: `0x426f` 1 (§16.4). |
+| `camera-two-point-pan.skp` | [`../2017/camera-two-point-pan.skp`](../2017/camera-two-point-pan.skp) | The 2D pan: `0x34cc`, `0x34cd` (§16.9). |
+| `camera-two-point-zoom.skp` | [`../2017/camera-two-point-zoom.skp`](../2017/camera-two-point-zoom.skp) | The 2D zoom: `0x34cb` (§16.9). |
+| `text-leader-hidden.skp` | [`../2017/text-leader-hidden.skp`](../2017/text-leader-hidden.skp) | A hidden leader: `0x55fc` 0, `0x55fe` 1 (§16.13). |
+| `text-font-height-3in.skp` | [`../2017/text-font-height-3in.skp`](../2017/text-font-height-3in.skp) | A 3-inch model-height font: `0x501a` 3.0 (§16.13). |
+| `text-font-height.skp` | [`../2017/text-font-height.skp`](../2017/text-font-height.skp) | A model-height font: `0x5019` 1, `0x501a` (§16.13). |
+| `dimension-defaults-outside.skp` | [`../2017/dimension-defaults-outside.skp`](../2017/dimension-defaults-outside.skp) | Dimension defaults aligned, position Outside: `0x5fb6` 1, `0x5fc6` 3 (§16.13). |
+| `dimension-defaults-above.skp` | [`../2017/dimension-defaults-above.skp`](../2017/dimension-defaults-above.skp) | Dimension defaults aligned, position Above: `0x5fc6` 0 (§16.13). |
+| `dimension-radial.skp` | [`../2017/dimension-radial.skp`](../2017/dimension-radial.skp) | A radial dimension on a circle: `0x139a > 0x5dc0`, diameter (§16.13). |
+| `dimension-radial-2.skp` | [`../2017/dimension-radial-2.skp`](../2017/dimension-radial-2.skp) | A second radial dimension: its leader end is a corner of `0x13a0` (§16.4, §16.13). |
+| `dimension-radius-arc.skp` | [`../2017/dimension-radius-arc.skp`](../2017/dimension-radius-arc.skp) | A radial dimension on an arc: `0x139a > 0x5dc0`, radius (§16.13). |
+| `annotation-order.skp` | [`../2017/annotation-order.skp`](../2017/annotation-order.skp) | Every entity list in one container: `0x1395` between `0x1392` and `0x1393`, `0x139a` after `0x1399` (§16.4). |
+| `polyline3d.skp` | [`../2017/polyline3d.skp`](../2017/polyline3d.skp) | A 3D polyline: `0x1395 > 0x4844` (§16.4). |
+| `style-sketchy.skp` | [`../2017/style-sketchy.skp`](../2017/style-sketchy.skp) | Sketchy-edge strokes: style item 1013 and `Stroke_<variant>_<length>.png` beside the style document (§16.14). |
+| `match-photo.skp` | [`../2017/match-photo.skp`](../2017/match-photo.skp) | A matched photo: `0x0201 > 0x2904`, `0x0202`, the scene's `0x7156`, `matched_photos/`, and the camera's `0x34c5` (§16.15). |
 
 The third-party benchmark's conversion is
 [`../third-party/theater-2026.skp`](../third-party/theater-2026.skp).

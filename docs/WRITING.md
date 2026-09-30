@@ -325,18 +325,21 @@ pins and flags), welded curves and arcs with their frames. Structure:
 component, group and image definitions with name, description, source
 path, GUID, timestamp, behaviour and kind; instances with transform,
 name, painted material, layer and hidden flag; placed images. Helpers:
-guide lines, guide points, section planes and each list's active one.
-Annotations: leader and screen texts, linear dimensions, with anchors
-to vertices, edges and faces and the instance paths leading to them;
-fonts. Appearance: solid and textured materials with image, applied
+guide lines, guide points, section planes and each list's active one;
+3D polylines. Annotations: leader and screen texts (a hidden leader
+too), linear dimensions, with anchors to vertices, edges and faces and
+the instance paths leading to them; radial dimensions on an edge of
+their arc or circle; fonts, sized in points or in model units. Appearance: solid and textured materials with image, applied
 size, colour, opacity and JPEG quality; shared images stored once;
-layers with colour and visibility. Document: camera, display settings
+layers with colour and visibility. Document: camera (with the 2D pan and zoom of two-point perspective
+and the aspect ratio Match Photo holds it to), display settings
 (every field of `RenderingOptions`), shadow settings, units, animation,
 geo-location, axes, annotation defaults, anti-aliased textures; styles
 with their settings and watermarks, the active style, the current
-settings and their watermarks; scenes with each saved property
-(camera, style and display settings, shadows, axes, hidden entities,
-hidden layers, active section planes).
+settings and their watermarks, a sketchy style's strokes; scenes with
+each saved property (camera, style and display settings, shadows,
+axes, hidden entities, hidden layers, active section planes) and a
+Match Photo scene's photo.
 
 **Carried by a `Model` as well.** Attribute dictionaries of the model,
 of its display settings and of every kind of object; the layer, material and visibility of
@@ -345,9 +348,10 @@ placement's GUID and whether it is locked; the colorize type; the view direction
 a text was placed from; the previews of the document, the definitions
 and the scenes; the classification schemas; which scene is selected,
 which layer is active and which material is the current paint; the
-relationships between entities of a list; the time a watermark image was loaded; a
-scene's matched photo and a sketchy style's strokes (2017 only:
-`Document::from_model` leaves these two out and says so in its notes).
+relationships between entities of a list; the time a watermark image
+was loaded; a 2017 definition's undecoded point (`Definition::point_m`,
+which a 2026 file has no place for); a guide point's undecoded byte; the
+2026 top-level `0x020d` (`Model::app_session_count`).
 
 **In the format, read by the grammar, not carried by a `Model`.** A
 file written from a model leaves these out or writes the default; a
@@ -368,10 +372,8 @@ is why a `Model` does not carry them:
 | the option-set format version | 2, a default document's |
 | the flag set when the current settings differ from the active style | computed from the model |
 | a scene with neither a thumbnail nor its flag | the flag set, no thumbnail |
-| a 2026 container's bounds (`0x13a0`), which SketchUp caches with placed children included under rules not decoded | the bounds of the container's own vertices |
 | whether the paint tool was active at save time (2026 `0x7382`) | not active |
-| a 2026 top-level counter (`0x020d`), 1–3, which follows the SketchUp session that saved the file (2 on the files converted late in one batch) | 1 |
-| the order of a list's top-level entities: SketchUp interleaves edges, faces and back-references in the order they were made (`0x138e` in 2026) | edges, then faces, then instances, images, guides, sections and annotations |
+| the order of a list's top-level entities: SketchUp interleaves edges, faces and back-references in the order they were made (`0x138e` in 2026) | edges, then faces, then instances, images, guides, polylines, sections and annotations |
 
 Every length is written as the inch value its reader turns back into
 the very metres, and a vertex as the inches the file stored while they
@@ -396,14 +398,11 @@ not know (§10.8, §16.12). A style item whose 2026 value type has no
 **Not decoded** (`SKP_FORMAT.md` §15): the undecoded bytes inside
 decoded records, which are written at the values of a default
 document, and the fields a `Model` carries without knowing their
-meaning (a definition's flag, a dimension's variant, the numbers of a
-style's strokes).
+meaning (a definition's flag and point, a guide point's byte).
 
 **Never observed.** What the format may hold that no file at hand
 does, and that is therefore neither read nor written:
 
-- `CDimensionRadial` and `CPolyline3d`, the two entity classes of the
-  version map that no corpus file or production model contains;
 - attribute value types other than the nine of §10.5, image subtypes
   other than the five of §8.2, anchor kinds other than those of §10.1;
 - whatever SketchUp writes for features the corpus does not exercise.

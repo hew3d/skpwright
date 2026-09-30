@@ -158,11 +158,10 @@ the files they were saved from.
 
 Roughly in order of likely value:
 
-- **Corpus files for what only local models hold.** The strokes of a
-  sketchy-edge style, a scene's matched photo and the image formats
-  other than JPEG and PNG have layouts read from production models
-  that cannot be redistributed (`SKP_FORMAT.md` §8.2, §10.8, §10.10):
-  each needs an authored file that varies one setting.
+- **Corpus files for what only local models hold.** The image formats
+  other than JPEG and PNG have layouts read from production models that
+  cannot be redistributed (`SKP_FORMAT.md` §8.2): each needs an authored
+  file that varies one setting.
 - **Releases 2018–2025.** Unobserved. `detect_container` reads any file
   whose header strings are followed by a ZIP archive as a 2026 file, and
   the 2026 reader reports record tags it does not know at the top level
@@ -177,9 +176,9 @@ Roughly in order of likely value:
   intended landing zone; an evidence corpus per release would be needed.
 - **Remaining record fields.** The unknowns of `SKP_FORMAT.md` §15 —
   camera intrinsics, dimension tail semantics, layer tail fields —
-  plus corpus files for never-observed classes (`CDimensionRadial`,
-  a true `CPolyline3d` instance, a finite guide segment, an
-  arc saved by 2013/14 to widen `CArcCurve`'s schema range).
+  plus corpus files for what no file holds yet (a finite guide
+  segment, an arc saved by 2013/14 to widen `CArcCurve`'s schema
+  range).
 - **Typed C accessors.** The C ABI currently exposes JSON plus counts;
   typed accessors can be added as consumers appear.
 - **Ergonomics.** Publishing the crate to a registry; iterator-style

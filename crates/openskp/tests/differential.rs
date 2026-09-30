@@ -130,6 +130,8 @@ fn matches_python_reference() {
             "thumbnails",
             "texts",
             "dimensions",
+            "radial_dimensions",
+            "app_session_count",
         ] {
             act.as_object_mut().unwrap().remove(k);
         }

@@ -43,8 +43,8 @@ pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
 pub use model::{Error, Model, Node};
 pub use settings::{
     Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,
-    MatchPhoto, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes, Style, StyleItem,
-    StyleValue, Text, TextDefaults, Units, Watermark,
+    MatchPhoto, RadialDimension, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes,
+    Style, StyleItem, StyleValue, Text, TextDefaults, Units, Watermark,
 };
 
 /// Header-only identification: `(version, model_guid)` — works even when the
@@ -134,6 +134,11 @@ pub struct Definition {
     pub thumbnail: Option<Vec<u8>>,
     /// The camera the preview was rendered with.
     pub thumbnail_camera: Option<Camera>,
+    /// A point a 2017 file stores with a definition (§7.1), metres:
+    /// zero in most files, and not the component's axes origin (Change
+    /// Axes leaves it); its meaning is not decoded. A 2026 file has no
+    /// place for it.
+    pub point_m: [f64; 3],
     /// A flag both containers store with a definition (§7.1, `0x1582`),
     /// set on some definitions and clear on others; its meaning is not
     /// decoded, and a new definition takes it set.
@@ -156,6 +161,7 @@ impl Default for Definition {
             thumbnail: None,
             thumbnail_camera: None,
             flag: true,
+            point_m: [0.0; 3],
         }
     }
 }
@@ -348,6 +354,10 @@ pub struct GuidePoint {
     /// Whether it casts and receives shadows (§5.2, §16.4).
     pub casts_shadows: bool,
     pub receives_shadows: bool,
+    /// The byte after the points (§10.3, §16.4 `0x426f`): 1 for a
+    /// point from the Tape Measure, 0 in some third-party components;
+    /// not decoded.
+    pub flag: u8,
 }
 
 impl Default for GuidePoint {
@@ -358,6 +368,42 @@ impl Default for GuidePoint {
             pid: 0,
             point_m: [0.0; 3],
             anchor_m: [0.0; 3],
+            layer: 0,
+            material: None,
+            hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
+            flag: 1,
+        }
+    }
+}
+
+/// A 3D polyline (`CPolyline3d`, §10.13; §16.4 `0x1395`): a chain of
+/// points, metres, in the owning run's local frame. Neither SketchUp nor
+/// its web app draws one with a standard tool; the Freehand tool with
+/// Shift held does in SketchUp Make 2017.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Polyline {
+    pub pid: u32,
+    pub points_m: Vec<[f64; 3]>,
+    /// The layer's archive slot (0 = the default layer); link via
+    /// `Model::layer_of`.
+    pub layer: u16,
+    /// The material's archive slot; link via `Model::material_of`.
+    pub material: Option<u16>,
+    pub hidden: bool,
+    /// Whether it casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
+}
+
+impl Default for Polyline {
+    /// A visible polyline that casts and receives shadows; the rest
+    /// zero.
+    fn default() -> Polyline {
+        Polyline {
+            pid: 0,
+            points_m: Vec::new(),
             layer: 0,
             material: None,
             hidden: false,
@@ -472,12 +518,16 @@ pub enum Owner {
     SectionPlane(usize, usize),
     /// Into the run's `guide_points`.
     GuidePoint(usize, usize),
+    /// Into the run's `polylines`.
+    Polyline(usize, usize),
     /// Index into `Model::guides`.
     Guide(usize),
     /// Index into `Model::texts`.
     Text(usize),
     /// Index into `Model::dimensions`.
     Dimension(usize),
+    /// Index into `Model::radial_dimensions`.
+    RadialDimension(usize),
     /// The document's display settings, `Model::rendering` (§10.7): a
     /// renderer keeps its own settings there.
     RenderingOptions,
@@ -586,12 +636,15 @@ pub struct Topology {
     pub curves: usize,
     /// Non-mesh annotation entities in the run (Phase 6.2: house-plus's
     /// extras surface as counts, never as geometry): linear dimensions,
-    /// texts, section planes, placed images, construction points.
+    /// texts, section planes, placed images, construction points,
+    /// radial dimensions, 3D polylines.
     pub dimensions: usize,
     pub texts: usize,
     pub section_planes: usize,
     pub images_placed: usize,
     pub construction_points: usize,
+    pub radial_dimensions: usize,
+    pub polylines: usize,
 }
 
 /// One user-geometry run (a top-level drawing, or one component definition).
@@ -635,6 +688,8 @@ pub struct GeometryRun {
     pub curves: Vec<Curve>,
     /// Tape-measure guide points placed in the run, local frame.
     pub guide_points: Vec<GuidePoint>,
+    /// 3D polylines drawn in the run, local frame.
+    pub polylines: Vec<Polyline>,
     /// Placed images (2026 only; a 2017 file's are counted in
     /// `Topology::images_placed` but not decoded).
     pub images: Vec<ImagePlacement>,
@@ -651,11 +706,12 @@ pub struct GeometryRun {
     /// observed ones link two group placements of a dynamic component;
     /// what the relationship means is not decoded.
     pub relationships: Vec<[u32; 2]>,
-    /// The 2026 container's flag byte (§16.4 `0x139f`): 1 on most
-    /// containers, 0 on some, and bits 2 and 4 seen set after a text and
-    /// a section plane were first created; it records history rather
-    /// than content, and its meaning is undecoded. `None` from a 2017
-    /// file, which a writer takes for 1.
+    /// The 2026 container's flag byte (§16.4 `0x139f`): bit 0 says the
+    /// container holds entities and is placed from the root (or is the
+    /// root), which is when SketchUp caches its bounds; a writer derives
+    /// it. Bits 1 (2) and 2 (4) were seen set after a text and a section
+    /// plane were first created, recording history rather than content,
+    /// and are written as carried. `None` from a 2017 file.
     pub container_flags: Option<u8>,
 }
 
@@ -851,6 +907,8 @@ pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagno
                 section_planes: run.count("CSectionPlane"),
                 images_placed: run.count("CImage"),
                 construction_points: run.count("CConstructionPoint"),
+                radial_dimensions: run.count("CDimensionRadial"),
+                polylines: run.count("CPolyline3d"),
             },
             resolved: (sat, con),
             mesh: mesh::build(&run.map, res.base),
@@ -889,6 +947,7 @@ pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagno
             sections: Vec::new(),
             curves: Vec::new(),
             guide_points: Vec::new(),
+            polylines: Vec::new(),
             images: Vec::new(),
             active_section: None,
             relationships: vec![],

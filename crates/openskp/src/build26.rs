@@ -274,15 +274,15 @@ fn camera_record(c: &Camera) -> Record {
             Record::u8(0x34C2, c.perspective as u8),
             Record::f64(0x34C4, c.fov_deg),
             Record::f64(0x34C3, inch(c.parallel_height_m)),
-            Record::f64(0x34C5, 0.0),
+            Record::f64(0x34C5, c.aspect_ratio),
             Record::u8(0x34C6, 1),
             Record::u8(0x34C7, 0),
             Record::empty(0x34C8),
             Record::f64(0x34C9, 0.0),
             Record::u8(0x34CA, c.two_point_perspective as u8),
-            Record::f64(0x34CB, 1.0),
-            Record::f64(0x34CC, 0.0),
-            Record::f64(0x34CD, 0.0),
+            Record::f64(0x34CB, c.scale_2d),
+            Record::f64(0x34CC, c.offset_2d[0]),
+            Record::f64(0x34CD, c.offset_2d[1]),
             Record::u8(0x34CE, 0),
         ],
     )
@@ -299,13 +299,18 @@ fn default_camera() -> Camera {
         two_point_perspective: false,
         description: String::new(),
         undecoded: [1.0, 1000.0],
+        aspect_ratio: 0.0,
+        scale_2d: 1.0,
+        offset_2d: [0.0; 2],
     }
 }
 
 /// The rendering-options record (§16.10) in its observed order: the
 /// decoded fields from `ro` over the constants every corpus file shares
-/// (the values of the default template's style).
-fn rendering_record(ro: &RenderingOptions) -> Record {
+/// (the values of the default template's style). `sketchy`: the style
+/// these settings belong to draws its edges with strokes, which sets
+/// `0x7342` (§16.10, `style-sketchy`).
+fn rendering_record(ro: &RenderingOptions, sketchy: bool) -> Record {
     // (tag, default bytes) in record order.
     let u8v = |t: u16, v: u8| (t, vec![v]);
     let u32v = |t: u16, v: u32| (t, v.to_le_bytes().to_vec());
@@ -318,7 +323,7 @@ fn rendering_record(ro: &RenderingOptions) -> Record {
         u8v(0x733F, 1),
         u8v(0x7340, 1),
         u32v(0x7341, 1),
-        u32v(0x7342, 0),
+        u32v(0x7342, sketchy as u32),
         u8v(0x7343, 1),
         u8v(0x7344, 1),
         u8v(0x7345, 1),
@@ -545,6 +550,14 @@ fn line_styles(ids: &mut Ids) -> Record {
 /// Windows forbids become `_`, the two dot names become `_`, and names
 /// already taken (compared without case, since SketchUp extracts entries
 /// onto file systems that may fold it) get a numeric suffix.
+/// A sketchy-edge style's stroke images beside its document (§16.14).
+fn stroke_entries(doc: &mut Document, folder: &str, strokes: Option<&crate::Strokes>) {
+    let Some(st) = strokes else { return };
+    for (k, png) in st.images.iter().enumerate() {
+        doc.set_entry(&format!("styles/{folder}/{}", xml26::stroke_file(st, k)), png.clone());
+    }
+}
+
 pub(crate) fn folder_name(name: &str, taken: &mut HashSet<String>) -> String {
     let base: String = name
         .chars()
@@ -621,6 +634,12 @@ struct Tables {
     lost_values: usize,
     /// Relationships left out: an entity they name is not in their list.
     lost_relationships: usize,
+    /// The runs placed from the root (`live_runs`).
+    live: HashSet<usize>,
+    /// Each run's bounds with its placed children, once computed.
+    bounds: HashMap<usize, Option<[[f64; 3]; 2]>>,
+    /// Radial dimensions whose edge the container does not hold.
+    lost_radial_dimensions: usize,
 }
 
 impl Tables {
@@ -1011,13 +1030,38 @@ fn container(
                     ),
                     Record::f64s_of(0x426D, &v3_in_v(p.point_m)),
                     Record::f64s_of(0x426E, &v3_in_v(p.anchor_m)),
-                    Record::u8(0x426F, 1),
+                    Record::u8(0x426F, p.flag),
                 ],
             )
         })
         .collect();
     if !points.is_empty() {
         kids.push(Record::kids(0x1392, points));
+    }
+
+    // 3D polylines (§16.4 `0x1395`), between the guide points and the
+    // section planes as SketchUp lists them.
+    let mut polyline_ids = Vec::new();
+    let polylines: Vec<Record> = run
+        .polylines
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let id = ids.keep(p.pid);
+            t.note(p.pid, id, is_root);
+            polyline_ids.push(id);
+            let points: Vec<f64> = p.points_m.iter().flat_map(|q| v3_in(*q)).collect();
+            Record::kids(
+                0x4844,
+                vec![
+                    drawn(id, p.layer, p.material, p.hidden, (p.casts_shadows, p.receives_shadows), ri.map(|r| crate::Owner::Polyline(r, k)), t),
+                    Record::f64s_of(0x4845, &points),
+                ],
+            )
+        })
+        .collect();
+    if !polylines.is_empty() {
+        kids.push(Record::kids(0x1395, polylines));
     }
 
     // Section planes.
@@ -1058,6 +1102,7 @@ fn container(
     // Texts and dimensions of this container.
     let mut text_ids = Vec::new();
     let mut dim_ids = Vec::new();
+    let mut radial_ids = Vec::new();
     {
         let texts: Vec<Record> = model
             .texts
@@ -1089,6 +1134,27 @@ fn container(
         if !dims.is_empty() {
             kids.push(Record::kids(0x1399, dims));
         }
+        // Radial dimensions, each naming an edge of this container.
+        let edge_id: HashMap<u32, u64> = m.edges.iter().map(|e| e.pid).zip(eids.iter().copied()).collect();
+        let radials: Vec<Record> = model
+            .radial_dimensions
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| owns(d.def_index))
+            .filter_map(|(di, d)| {
+                let Some(&edge) = d.edge.and_then(|p| edge_id.get(&p)) else {
+                    t.lost_radial_dimensions += 1;
+                    return None;
+                };
+                let id = ids.keep(d.pid);
+                t.note(d.pid, id, is_root);
+                radial_ids.push(id);
+                Some(radial_dimension_record(d, id, di, edge, t))
+            })
+            .collect();
+        if !radials.is_empty() {
+            kids.push(Record::kids(0x139A, radials));
+        }
     }
 
     kids.push(Record::empty(0x139E));
@@ -1100,10 +1166,15 @@ fn container(
     order.extend(&image_ids);
     order.extend(&guide_ids);
     order.extend(&point_ids);
+    order.extend(&polyline_ids);
     order.extend(&section_ids);
     order.extend(&text_ids);
     order.extend(&dim_ids);
-    kids.push(Record::id_list(0x138E, &order));
+    order.extend(&radial_ids);
+    // An empty container lists no entities and holds no `0x138e`.
+    if !order.is_empty() {
+        kids.push(Record::id_list(0x138E, &order));
+    }
     if let Some(active) = run.active_section {
         if let Some(&id) = t.id_of_pid.get(&active) {
             if section_ids.contains(&id) {
@@ -1141,19 +1212,200 @@ fn container(
             }],
         )],
     ));
-    kids.push(Record::u8(0x139F, run.container_flags.unwrap_or(1)));
-    if !m.vertices.is_empty() {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for v in &m.vertices {
-            for k in 0..3 {
-                lo[k] = lo[k].min(v[k] / M_PER_INCH);
-                hi[k] = hi[k].max(v[k] / M_PER_INCH);
-            }
-        }
+    // Bit 0 of the flags: the container is in the model — the root, or a
+    // definition placed from it through placements — and holds entities.
+    // SketchUp caches the bounds of exactly those (§16.4). The other bits
+    // record history and are kept as the model carries them.
+    let live = !order.is_empty() && (is_root || ri.is_some_and(|r| t.live.contains(&r)));
+    kids.push(Record::u8(0x139F, (run.container_flags.unwrap_or(0) & !1) | live as u8));
+    let bounds = match ri {
+        Some(r) if live => run_bounds(model, r, &mut t.bounds, 0),
+        _ => None,
+    };
+    if let Some([lo, hi]) = bounds {
         kids.push(Record::f64s_of(0x13A0, &[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]));
     }
     Record::kids(0x1388, kids)
+}
+
+/// The run a placement's definition ref names.
+fn run_of_ref(model: &Model, defref: u32) -> Option<usize> {
+    let i = model.definition_links.binary_search_by_key(&defref, |l| l.0).ok()?;
+    let map_index = model.definitions[model.definition_links[i].1].map_index?;
+    model.geometry.iter().position(|r| r.def_index == Some(map_index))
+}
+
+/// The runs of the definitions placed from the root, directly or
+/// through other placements (§16.4 `0x139f` bit 0).
+fn live_runs(model: &Model) -> HashSet<usize> {
+    let mut live = HashSet::new();
+    let mut stack: Vec<usize> = model
+        .geometry
+        .iter()
+        .position(|r| r.def_index.is_none())
+        .into_iter()
+        .collect();
+    while let Some(ri) = stack.pop() {
+        let run = &model.geometry[ri];
+        let refs = run.placed.iter().map(|p| p.defref).chain(run.images.iter().map(|i| i.defref));
+        for r in refs.filter_map(|d| run_of_ref(model, d)) {
+            if live.insert(r) {
+                stack.push(r);
+            }
+        }
+    }
+    live
+}
+
+/// A run's bounds with its placed children (§16.4 `0x13a0`): its own
+/// (`bounds_in`) and, for each placed instance, group or image, the
+/// eight corners of the placed definition's bounds under the placement
+/// transform. Memoised by run; a cycle or a depth past 64 counts nothing.
+fn run_bounds(
+    model: &Model,
+    ri: usize,
+    cache: &mut HashMap<usize, Option<[[f64; 3]; 2]>>,
+    depth: usize,
+) -> Option<[[f64; 3]; 2]> {
+    if let Some(b) = cache.get(&ri) {
+        return *b;
+    }
+    if depth > 64 {
+        return None;
+    }
+    cache.insert(ri, None);
+    let run = &model.geometry[ri];
+    let mut b = bounds_in(run, model, &|d| d == run.def_index);
+    let placements = run
+        .placed
+        .iter()
+        .map(|p| (p.defref, p.transform))
+        .chain(run.images.iter().map(|i| (i.defref, i.transform)));
+    for (defref, t) in placements.collect::<Vec<_>>() {
+        let Some(child) = run_of_ref(model, defref).and_then(|c| run_bounds(model, c, cache, depth + 1)) else {
+            continue;
+        };
+        for corner in 0..8 {
+            let p = [0, 1, 2].map(|k| child[(corner >> k) & 1][k]);
+            let w = if t[12] == 0.0 { 1.0 } else { t[12] };
+            let q = [0, 1, 2].map(|r| (t[3 * r] * p[0] + t[3 * r + 1] * p[1] + t[3 * r + 2] * p[2] + t[9 + r]) / w);
+            b = Some(match b {
+                None => [q, q],
+                Some([lo, hi]) => [
+                    std::array::from_fn(|k| lo[k].min(q[k])),
+                    std::array::from_fn(|k| hi[k].max(q[k])),
+                ],
+            });
+        }
+    }
+    cache.insert(ri, b);
+    b
+}
+
+/// A container's own contribution to its cached bounds (§16.4
+/// `0x13a0`), inches: its vertices, its 3D polylines, its guide points
+/// (the point, not the tape anchor), its guide lines' anchor points, the
+/// leader end of each radial dimension and of each pushpin text anchored
+/// to one of its vertices, and both ends of each linear dimension's line,
+/// as SketchUp counts them. Section planes and screen text do not count;
+/// placed children are added by `run_bounds`. `None` when nothing
+/// counts.
+fn bounds_in(run: &GeometryRun, model: &Model, owns: &dyn Fn(Option<usize>) -> bool) -> Option<[[f64; 3]; 2]> {
+    let m = &run.mesh;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut add = |p: [f64; 3]| {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    };
+    let vin = |v: [f64; 3]| v.map(|x| x / M_PER_INCH);
+    for v in &m.vertices {
+        add(vin(*v));
+    }
+    for p in &run.polylines {
+        for q in &p.points_m {
+            add(q.map(inch));
+        }
+    }
+    for g in &run.guide_points {
+        add(g.point_m.map(inch_v));
+    }
+    for g in model.guides.iter().filter(|g| owns(g.def_index)) {
+        add(g.point_m.map(inch));
+    }
+    // A radial dimension's leader ends on the radius at the leader's
+    // angle in the curve's frame, `r − leader[1]` from the centre (§10.12).
+    for d in model.radial_dimensions.iter().filter(|d| owns(d.def_index)) {
+        let arc = d
+            .edge
+            .and_then(|pid| m.edges.iter().find(|e| e.pid == pid))
+            .and_then(|e| e.curve)
+            .and_then(|c| run.curves.get(c as usize))
+            .and_then(|c| c.arc.as_ref());
+        let Some(a) = arc else { continue };
+        if a.radius_m <= 0.0 {
+            continue;
+        }
+        let (c, s) = (d.leader[0].cos(), d.leader[0].sin());
+        let dist = a.radius_m / M_PER_INCH - d.leader[1];
+        let centre = vin(a.center_m);
+        add(std::array::from_fn(|k| {
+            centre[k] + dist * (c * a.x_axis_m[k] + s * a.y_axis_m[k]) / a.radius_m
+        }));
+    }
+    // A linear dimension's line runs through its two anchors moved by the
+    // offset: along normal × x axis when the x axis follows the measured
+    // line (variant 1), along −x axis when the frame is turned a quarter
+    // turn (variant 2) (§16.13).
+    let anchor_at = |a: &crate::Anchor| -> Option<[f64; 3]> {
+        if !a.path.is_empty() {
+            return None;
+        }
+        let vertex = |pid: u32| {
+            m.vertex_pids.iter().position(|&v| v == pid).and_then(|i| m.vertices.get(i)).map(|v| vin(*v))
+        };
+        match a.kind {
+            2 => vertex(a.entity?),
+            5 => {
+                let e = m.edges.iter().find(|e| Some(e.pid) == a.entity)?;
+                let (p, q) = (vin(*m.vertices.get(e.v0 as usize)?), vin(*m.vertices.get(e.v1 as usize)?));
+                let t = a.point_m[0];
+                Some(std::array::from_fn(|k| p[k] + t * (q[k] - p[k])))
+            }
+            _ => Some(a.point_m.map(inch)),
+        }
+    };
+    for d in model.dimensions.iter().filter(|d| owns(d.def_index)) {
+        let (Some(p), Some(q)) = (anchor_at(&d.start), anchor_at(&d.end)) else { continue };
+        let (n, x) = (d.normal, d.x_axis);
+        let dir = if d.variant == 2 {
+            x.map(|v| -v)
+        } else {
+            [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]]
+        };
+        let off = inch(d.offset_m);
+        add(std::array::from_fn(|k| p[k] + off * dir[k]));
+        add(std::array::from_fn(|k| q[k] + off * dir[k]));
+    }
+    // A pushpin text's leader ends at its anchor plus the model-space
+    // leader offset (§16.13).
+    for x in model.texts.iter().filter(|x| owns(x.def_index)) {
+        if x.leader != crate::Leader::Pushpin || x.anchor.kind != 2 || !x.anchor.path.is_empty() {
+            continue;
+        }
+        let at = x
+            .anchor
+            .entity
+            .and_then(|pid| m.vertex_pids.iter().position(|&v| v == pid))
+            .and_then(|i| m.vertices.get(i));
+        if let Some(v) = at {
+            let v = vin(*v);
+            add(std::array::from_fn(|k| v[k] + inch(x.leader_offset[k])));
+        }
+    }
+    lo[0].is_finite().then_some([lo, hi])
 }
 
 /// Order a curve's member edges along the chain they form, in the edges'
@@ -1496,9 +1748,39 @@ fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &M
             Record::narrow(0x55F9, font_id(t, x.font)),
             Record::u32(0x55FA, x.arrow),
             Record::u32(0x55FB, 1),
-            Record::u8(0x55FC, 1),
+            Record::u8(0x55FC, !x.leader_hidden as u8),
             Record::u32(0x55FD, leader),
-            Record::u32(0x55FE, 0),
+            Record::u32(0x55FE, x.leader_hidden as u32),
+        ],
+    )
+}
+
+/// A `0x5dc0` radial dimension (§16.13): the dimension base, then the
+/// measured edge, the two leader numbers and the diameter flag.
+fn radial_dimension_record(
+    d: &crate::RadialDimension,
+    id: u64,
+    index: usize,
+    edge: u64,
+    t: &mut Tables,
+) -> Record {
+    Record::kids(
+        0x5DC0,
+        vec![
+            Record::kids(
+                0x59D8,
+                vec![
+                    drawn(id, d.layer, d.material, d.hidden, (d.casts_shadows, d.receives_shadows), Some(crate::Owner::RadialDimension(index)), t),
+                    Record::string(0x59D9, &d.text_override),
+                    Record::narrow(0x59DA, font_id(t, d.font)),
+                    Record::u8(0x59DB, d.aligned as u8),
+                    Record::u32(0x59DC, d.arrow),
+                ],
+            ),
+            Record::narrow(0x5DC1, edge),
+            Record::f64(0x5DC3, d.leader[0]),
+            Record::f64(0x5DC4, d.leader[1]),
+            Record::u8(0x5DC5, d.diameter as u8),
         ],
     )
 }
@@ -1708,10 +1990,12 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 .chain(r.sections.iter().map(|s| s.pid))
                 .chain(r.curves.iter().map(|c| c.pid))
                 .chain(r.guide_points.iter().map(|g| g.pid))
+                .chain(r.polylines.iter().map(|g| g.pid))
                 .chain(r.images.iter().map(|i| i.pid))
         })
         .chain(model.texts.iter().map(|x| x.pid))
         .chain(model.dimensions.iter().map(|d| d.pid))
+        .chain(model.radial_dimensions.iter().map(|d| d.pid))
         .chain(model.guides.iter().map(|g| g.pid))
         .max()
         .unwrap_or(0);
@@ -1746,6 +2030,9 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         },
         lost_values: 0,
         lost_relationships: 0,
+        live: live_runs(model),
+        bounds: HashMap::new(),
+        lost_radial_dimensions: 0,
     };
 
     // ---- materials: records, XML, image entries
@@ -1920,6 +2207,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             bold: false,
             italic: false,
             size_pt: 12,
+            model_height: false,
+            height_m: crate::Font::DEFAULT_HEIGHT_M,
         });
     }
     let font_records: Vec<Record> = fonts
@@ -1935,8 +2224,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                     Record::u8(0x5016, f.bold as u8),
                     Record::u8(0x5017, f.italic as u8),
                     Record::u32(0x5018, f.size_pt),
-                    Record::u8(0x5019, 0),
-                    Record::f64(0x501A, 10.0),
+                    Record::u8(0x5019, f.model_height as u8),
+                    Record::f64(0x501A, inch(f.height_m)),
                 ],
             )
         })
@@ -2003,8 +2292,20 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     // `GeoReference` built from its settings and the properties of a
     // new document.
     let own = tables.dicts.remove(&crate::Owner::Model).unwrap_or_default();
-    let (properties, mut rest): (Vec<_>, Vec<_>) =
+    let (mut properties, mut rest): (Vec<_>, Vec<_>) =
         own.into_iter().partition(|d| d.name == "ModelProperties");
+    // Every 2026 file's properties say whether the model is live; a 2017
+    // model's lack the entry, which SketchUp adds as false, in key order.
+    for d in &mut properties {
+        if !d.entries.iter().any(|(k, _)| k == "IsLive") {
+            let at = d
+                .entries
+                .iter()
+                .position(|(k, _)| k.as_str() > "IsLive")
+                .unwrap_or(d.entries.len());
+            d.entries.insert(at, ("IsLive".into(), crate::Value::Bool(false)));
+        }
+    }
     // A model built without dictionaries takes a `GeoReference` from its
     // geo-location settings; one read from a file holds its own.
     if model.dictionaries.is_empty() {
@@ -2042,6 +2343,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             sections: vec![],
             curves: vec![],
             guide_points: vec![],
+            polylines: vec![],
             images: vec![],
             active_section: None,
             relationships: vec![],
@@ -2128,6 +2430,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         sections: vec![],
         curves: vec![],
         guide_points: vec![],
+        polylines: vec![],
         images: vec![],
         active_section: None,
         relationships: vec![],
@@ -2187,8 +2490,10 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         };
         doc.set_entry(
             &format!("styles/{folder}/style.xml"),
-            xml26::style_xml(&s.name, &s.description, settings, &wms, &s.items).into_bytes(),
+            xml26::style_xml(&s.name, &s.description, settings, &wms, &s.items, s.strokes.as_ref())
+                .into_bytes(),
         );
+        stroke_entries(&mut doc, &folder, s.strokes.as_ref());
         style_records.push(Record::kids(
             0x6B6C,
             vec![
@@ -2220,9 +2525,11 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             model.rendering.as_ref().unwrap_or(&current.settings),
             &current_wms,
             &current.items,
+            current.strokes.as_ref(),
         )
         .into_bytes(),
     );
+    stroke_entries(&mut doc, &current_folder, current.strokes.as_ref());
     let style_section = Record::kids(
         0x0206,
         vec![Record::kids(
@@ -2308,6 +2615,69 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
 
     // ---- scenes
     let mut scene_thumbnail_names_taken = HashSet::new();
+    // Matched photos (§16.15 `0x0201`): one record per scene that has
+    // one, its image an archive entry, named by the scene's `0x7156`.
+    let mut photo_records = Vec::new();
+    let mut photo_ids: Vec<Option<u64>> = Vec::with_capacity(model.scenes.len());
+    let mut photo_names = HashSet::new();
+    for s in &model.scenes {
+        let Some(p) = &s.match_photo else {
+            photo_ids.push(None);
+            continue;
+        };
+        let id = ids.fresh();
+        photo_ids.push(Some(id));
+        let stem = p
+            .path
+            .rsplit(['/', '\\'])
+            .next()
+            .and_then(|f| f.rsplit_once('.').map(|x| x.0).or(Some(f)))
+            .filter(|f| !f.is_empty())
+            .unwrap_or(&s.name);
+        let mut image = Vec::new();
+        if !p.image.is_empty() {
+            let path = format!(
+                "matched_photos/{}.{}",
+                folder_name(stem, &mut photo_names),
+                xml26::image_ext(&p.image)
+            );
+            doc.set_entry(&path, p.image.clone());
+            image.push(Record::kids(
+                0x2AFB,
+                vec![Record::kids(
+                    0x2328,
+                    vec![
+                        Record::u32(0x2329, xml26::image_type(&p.image)),
+                        Record::string(0x232A, &path),
+                    ],
+                )],
+            ));
+        }
+        let points: Vec<f64> = p.points.iter().flatten().copied().collect();
+        let mut desc = vec![Record::string(0x2AF9, &p.path), Record::u32(0x2AFA, 0)];
+        desc.extend(image);
+        desc.extend([
+            Record::u32(0x2AFC, p.width),
+            Record::u32(0x2AFD, p.height),
+            Record::u32(0x2AFE, 0),
+            Record::u32(0x2AFF, p.time),
+        ]);
+        photo_records.push(Record::kids(
+            0x2904,
+            vec![
+                entity(id),
+                Record::kids(0x2905, vec![Record::kids(0x2AF8, desc)]),
+                Record::u8(0x2906, 1),
+                Record::f64(0x2907, p.scale),
+                Record::f64s_of(0x2908, &points),
+                Record::f64s_of(0x2909, &[0.0; 3]),
+                Record::f64(0x290A, 0.0),
+                Record::u32(0x290B, 0),
+            ],
+        ));
+    }
+    // The document names a photo in `0x0202`: the only one observed.
+    let current_photo = photo_ids.iter().rev().flatten().next().copied();
     let scene_records: Vec<Record> = model
         .scenes
         .iter()
@@ -2339,9 +2709,14 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                     .collect();
                 kids.push(Record::id_list(0x714B, &hidden));
             }
-            kids.push(Record::narrow(0x714C, style_ids[scene_style(s)]));
+            // A scene that saves no style names none, as a Match Photo
+            // scene holds it (§16.15).
+            if s.style.is_some() || s.saved.has(SceneProperties::STYLE_AND_FOG) {
+                kids.push(Record::narrow(0x714C, style_ids[scene_style(s)]));
+            }
             if let Some(r) = &s.rendering {
-                kids.push(Record::kids(0x714D, vec![rendering_record(r)]));
+                let sketchy = styles[scene_style(s)].strokes.is_some();
+                kids.push(Record::kids(0x714D, vec![rendering_record(r, sketchy)]));
             }
             if let Some(sh) = &s.shadows {
                 kids.push(Record::kids(0x714E, vec![shadow_record(sh)]));
@@ -2390,6 +2765,9 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             ));
             kids.push(Record::f64(0x7154, -1.0));
             kids.push(Record::f64(0x7155, -1.0));
+            if let Some(id) = photo_ids[k] {
+                kids.push(Record::narrow(0x7156, id));
+            }
             kids.push(Record::empty(0x715C));
             match &s.thumbnail {
                 Some(bytes) if bytes.starts_with(b"\x89PNG") => {
@@ -2572,7 +2950,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 vec![camera_record(model.camera.as_ref().unwrap_or(&default_camera()))],
             ),
             Record::kids(0x01FB, {
-                let mut ro = rendering_record(model.rendering.as_ref().unwrap_or(&default_ro));
+                let sketchy = styles[active_style].strokes.is_some();
+                let mut ro = rendering_record(model.rendering.as_ref().unwrap_or(&default_ro), sketchy);
                 // The display settings' own dictionaries lead the record in
                 // an entity base without an id (§16.10).
                 if let Some(a) = tables.attributes(crate::Owner::RenderingOptions, None) {
@@ -2634,7 +3013,11 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             ),
             text_defaults,
             dimension_defaults,
-            Record::empty(0x0201),
+            if photo_records.is_empty() {
+                Record::empty(0x0201)
+            } else {
+                Record::kids(0x0201, photo_records)
+            },
             watermark_section,
             Record::kids(
                 0x01F9,
@@ -2656,7 +3039,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             Record::kids(0x01F6, vec![root]),
             Record::u8(0x020C, model.anti_aliased_textures.unwrap_or(true) as u8),
             Record::u8(0x0214, 0),
-            Record::u32(0x020D, 1),
+            Record::u32(0x020D, model.app_session_count.unwrap_or(1)),
             style_section,
             Record::kids(0x0210, vec![Record::kids(0x7918, vec![Record::empty(0x7919)])]),
             Record::kids(0x0213, vec![Record::kids(0x7D64, vec![Record::empty(0x7D65)])]),
@@ -2688,6 +3071,11 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     );
     // `0x03e9` is the next id to allocate: past the line styles too.
     let mut top = top;
+    if let (Some(id), crate::tree26::Body::Kids(kids)) = (current_photo, &mut top.body) {
+        if let Some(at) = kids.iter().position(|r| r.tag == 0x0201) {
+            kids.insert(at + 1, Record::narrow(0x0202, id));
+        }
+    }
     let last = ids.fresh();
     if let Some(r) = top.path_mut(&[0x01F5, 0x03E8, 0x03E9]) {
         *r = Record::narrow(0x03E9, last);
@@ -2725,16 +3113,10 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             "{previews_left_out} previews are not PNGs and are left out: a 2026 file holds PNG previews"
         ));
     }
-    let strokes = model.styles.iter().filter(|s| s.strokes.is_some()).count();
-    if strokes > 0 {
+    if tables.lost_radial_dimensions > 0 {
         doc.notes.push(format!(
-            "{strokes} sketchy-edge styles' strokes are left out: how a 2026 file stores them is not known"
-        ));
-    }
-    let photos = model.scenes.iter().filter(|s| s.match_photo.is_some()).count();
-    if photos > 0 {
-        doc.notes.push(format!(
-            "{photos} scenes' matched photos are left out: how a 2026 file stores them is not known"
+            "{} radial dimensions measure an edge their entity list does not hold and are left out",
+            tables.lost_radial_dimensions
         ));
     }
     if tables.lost_relationships > 0 {
@@ -2780,6 +3162,9 @@ fn thumbnail_camera() -> Camera {
         two_point_perspective: false,
         description: String::new(),
         undecoded: [0.0, 0.0],
+        aspect_ratio: 0.0,
+        scale_2d: 1.0,
+        offset_2d: [0.0; 2],
     }
 }
 

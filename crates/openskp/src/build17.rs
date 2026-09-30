@@ -332,8 +332,11 @@ fn camera(c: &crate::Camera) -> Camera17 {
     put(b, 89, &c.fov_deg.to_le_bytes());
     put(b, 97, &inch(c.parallel_height_m).to_le_bytes());
     cam.description = S16::new(&c.description);
+    put(b, 129, &c.aspect_ratio.to_le_bytes());
     cam.tail[8] = c.two_point_perspective as u8;
-    put(&mut cam.tail, 9, &1.0f64.to_le_bytes());
+    put(&mut cam.tail, 9, &c.scale_2d.to_le_bytes());
+    put(&mut cam.tail, 17, &c.offset_2d[0].to_le_bytes());
+    put(&mut cam.tail, 25, &c.offset_2d[1].to_le_bytes());
     cam
 }
 
@@ -348,6 +351,9 @@ fn default_camera() -> crate::Camera {
         two_point_perspective: false,
         description: String::new(),
         undecoded: [1.0, 1000.0],
+        aspect_ratio: 0.0,
+        scale_2d: 1.0,
+        offset_2d: [0.0; 2],
     }
 }
 
@@ -543,7 +549,8 @@ fn font(f: &crate::Font) -> Font17 {
     tail[0] = f.bold as u8;
     tail[1] = f.italic as u8;
     put(&mut tail, 2, &f.size_pt.to_le_bytes());
-    put(&mut tail, 7, &10.0f64.to_le_bytes());
+    tail[6] = f.model_height as u8;
+    put(&mut tail, 7, &inch(f.height_m).to_le_bytes());
     Font17 {
         pre: Pre::default(),
         name: S16::new(&f.family),
@@ -1482,7 +1489,30 @@ impl<'m> Builder<'m> {
                     },
                     point: inches(g.point_m),
                     anchor: inches(g.anchor_m),
-                    b: 1,
+                    b: g.flag,
+                })),
+            ));
+        }
+        for (k, p) in run.polylines.iter().enumerate() {
+            let id = self.id();
+            let pid = self.pids.keep(p.pid);
+            self.note_pid(p.pid, id, is_root, ri);
+            out.push(Ptr::new(
+                id,
+                Body::Polyline(Box::new(Polyline17 {
+                    pre: Pre {
+                        attrs: match ri {
+                            Some(r) => self.container(crate::Owner::Polyline(r, k), Vec::new()),
+                            None => Ptr::Null,
+                        },
+                        pid,
+                    },
+                    drawbase: Drawbase {
+                        casts_shadows: p.casts_shadows as u8,
+                        receives_shadows: p.receives_shadows as u8,
+                        ..self.drawbase(p.material.unwrap_or(0), p.hidden, p.layer)
+                    },
+                    points: p.points_m.iter().map(|q| inches(*q)).collect(),
                 })),
             ));
         }
@@ -1561,9 +1591,9 @@ impl<'m> Builder<'m> {
                     a: 1,
                     b: 0,
                     arrow: x.arrow,
-                    leader_shown: 1,
+                    leader_shown: !x.leader_hidden as u8,
                     content: S16::new(&x.content),
-                    tail: [0; 5],
+                    tail: [0, x.leader_hidden as u8, 0, 0, 0],
                 })),
             ));
         }
@@ -1610,6 +1640,49 @@ impl<'m> Builder<'m> {
                 })),
             ));
         }
+        for (di, d) in model
+            .radial_dimensions
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| owns(d.def_index))
+        {
+            // The measured edge, in the same entity list.
+            let edge = d
+                .edge
+                .and_then(|p| self.locate(ri, p, false))
+                .filter(|(_, path)| path.is_empty());
+            let Some((edge, _)) = edge else {
+                self.notes.push(format!(
+                    "radial dimension {} measures an edge its entity list does not hold and is left out",
+                    d.pid
+                ));
+                continue;
+            };
+            let id = self.id();
+            let pid = self.pids.keep(d.pid);
+            self.note_pid(d.pid, id, is_root, ri);
+            out.push(Ptr::new(
+                id,
+                Body::RadialDimension(Box::new(RadialDimension17 {
+                    pre: Pre {
+                        attrs: self.container(crate::Owner::RadialDimension(di), Vec::new()),
+                        pid,
+                    },
+                    drawbase: Drawbase {
+                        casts_shadows: d.casts_shadows as u8,
+                        receives_shadows: d.receives_shadows as u8,
+                        ..self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer)
+                    },
+                    text: S16::new(&d.text_override),
+                    font: self.font_ptr(d.font),
+                    aligned: d.aligned as u8,
+                    arrow: d.arrow,
+                    edge: Ptr::Ref(edge),
+                    leader: d.leader,
+                    diameter: d.diameter as u8,
+                })),
+            ));
+        }
         (out, active)
     }
 
@@ -1626,6 +1699,9 @@ impl<'m> Builder<'m> {
         let relationships = self.relationships(run);
         let mut mid = [0u8; 43];
         mid[0] = d.flag as u8;
+        for (k, v) in inches(d.point_m).iter().enumerate() {
+            put(&mut mid, 1 + 8 * k, &v.to_le_bytes());
+        }
         let b = &d.behaviour;
         mid[28] = b.glues_to_surface as u8;
         mid[29] = b.cuts_opening as u8;
@@ -1801,10 +1877,10 @@ impl<'m> Builder<'m> {
                 id: crate::file17::ITEM_STROKES,
                 values: Vec::new(),
                 strokes: Some(Box::new(crate::file17::Strokes17 {
-                    numbers: st.numbers,
-                    a: st.settings.0,
-                    b: st.settings.1,
-                    c: st.settings.2,
+                    numbers: [st.dropout_length, st.fade_factor],
+                    a: st.width,
+                    b: st.halo as u8,
+                    c: st.halo_length,
                     variants: st.variants,
                     lengths: st.lengths.clone(),
                     images,
@@ -2375,6 +2451,7 @@ fn empty_run(def_index: Option<usize>) -> GeometryRun {
         sections: vec![],
         curves: vec![],
         guide_points: vec![],
+        polylines: vec![],
         images: vec![],
         active_section: None,
         relationships: vec![],
@@ -2399,10 +2476,12 @@ pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
                 .chain(r.sections.iter().map(|s| s.pid))
                 .chain(r.curves.iter().map(|c| c.pid))
                 .chain(r.guide_points.iter().map(|g| g.pid))
+                .chain(r.polylines.iter().map(|g| g.pid))
                 .chain(r.images.iter().map(|i| i.pid))
         })
         .chain(model.texts.iter().map(|x| x.pid))
         .chain(model.dimensions.iter().map(|d| d.pid))
+        .chain(model.radial_dimensions.iter().map(|d| d.pid))
         .chain(model.guides.iter().map(|g| g.pid))
         .max()
         .unwrap_or(0);
@@ -2413,6 +2492,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
             bold: false,
             italic: false,
             size_pt: 12,
+            model_height: false,
+            height_m: crate::Font::DEFAULT_HEIGHT_M,
         });
     }
     let mut b = Builder {
@@ -2628,6 +2709,9 @@ mod tests {
             two_point_perspective: false,
             description: String::new(),
             undecoded: [1.0, 1000.0],
+            aspect_ratio: 0.0,
+            scale_2d: 1.0,
+            offset_2d: [0.0; 2],
         };
         let check = |c: &crate::Camera| {
             let u = crate::build26::upright(c);

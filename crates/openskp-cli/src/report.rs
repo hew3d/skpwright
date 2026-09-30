@@ -234,14 +234,19 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
     }
     if !m.fonts.is_empty() || !m.texts.is_empty() || !m.dimensions.is_empty() {
         outln!(out, 
-            "annotations: {} fonts, {} texts, {} dimensions",
+            "annotations: {} fonts, {} texts, {} dimensions, {} radial dimensions",
             m.fonts.len(),
             m.texts.len(),
-            m.dimensions.len()
+            m.dimensions.len(),
+            m.radial_dimensions.len()
         );
     }
     if !m.guides.is_empty() {
         outln!(out, "guides: {}", m.guides.len());
+    }
+    let polylines: usize = m.geometry.iter().map(|r| r.polylines.len()).sum();
+    if polylines > 0 {
+        outln!(out, "3D polylines: {polylines}");
     }
     if !m.attributes.is_empty() {
         outln!(out, "attributes: {} key/values", m.attributes.len());

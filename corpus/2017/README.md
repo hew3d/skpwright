@@ -35,7 +35,7 @@ content as ordinary model content).
 | `arc.skp` | An open arc (radius 0.5 m) — edges grouped under one `CArcCurve` (center/axes/radius/sweep record). |
 | `circle.skp` | A closed circle — a full `CArcCurve` ring that also produces a face. |
 | `curve.skp` | Freehand (`CCurve`) polylines — the member-count curve record, distinct from `CArcCurve`. |
-| `polyline.skp` | A drawn polyline — stored as plain `CEdge`s (`CPolyline3d` is declared but never instantiated). |
+| `polyline.skp` | A polyline drawn with the Line tool — stored as plain `CEdge`s, not as a `CPolyline3d` (for that, see `polyline3d.skp`). |
 
 ## Materials and textures
 
@@ -81,6 +81,7 @@ content as ordinary model content).
 | `instance-scaled.skp` | Non-uniform 2×1×1 scale plus a mirror — proves scale/mirror live in the 3×3 (negative determinant included). |
 | `mixed-definition.skp` | A definition holding both loose geometry and a nested instance — the in-list instance body. |
 | `long-name.skp` | A definition name longer than 255 characters — MFC string-length escalation, and a stale duplicate definition to disambiguate linkage. |
+| `component-axes-moved.skp` | `box-component.skp` with the instance's Change Axes set to the box's far top corner, (38.75, 86.25, 31.3125) inches. SketchUp moves the definition's geometry and compensates the placement; the point after the definition's timestamp stays zero, so it is not the axes origin (§7.1). |
 
 ## Layers, visibility, annotation, document features
 
@@ -114,6 +115,21 @@ content as ordinary model content).
 | `geo-located.skp` | `box.skp` with Model Info ▸ Geo-location ▸ Set Manual Location at latitude 41.5, longitude −100.25 (`UsesGeoReferencing`, `Latitude`, `Longitude`, §10.5). |
 | `attributes.skp` | A dynamic component — attribute containers/dictionaries and every typed value encoding. |
 | `feature-pack.skp` | Box A (one soft+smooth edge, one hidden edge, hidden top face), imported `pin-fixed-distort.skp` and `attributes.skp`, then a guide line, guide point, section plane, leader + screen text, linear dimension and placed image back to back in one root list, plus two scenes — pins every annotation body's exact extent (each is followed by the next one's record). |
+| `guide-point-tape.skp` | `box.skp` plus a guide point from the Tape Measure at (0.5 m, 0, 0): the guide point's u8 is 1, as in `construction-point.skp` (§10.3). |
+| `camera-two-point-pan.skp` | `box.skp` in two-point perspective, panned: the 2D pan at the camera tail's +17 and +25 (§10.6). |
+| `camera-two-point-zoom.skp` | `box.skp` in two-point perspective, zoomed with the mouse wheel: the 2D zoom at the camera tail's +9 (§10.6). |
+| `text-leader-hidden.skp` | `text.skp` with the leader text's leader set to Hidden in Entity Info: the leader-shown byte cleared and the u32 before the end set (§10.2). |
+| `text-font-height-3in.skp` | `text-font-height.skp` with the leader font's model height changed to 3 inches: the font's f64 becomes 3.0, so it is the height (§10.1). |
+| `text-font-height.skp` | `text.skp` with Model Info ▸ Text's leader font set to Andale Mono at a 10-inch model height: a second CSkFont with the model-height byte set (§10.1). |
+| `dimension-defaults-outside.skp` | `box.skp` with Model Info ▸ Dimensions ▸ "Align to dimension line" and the position left at Outside: the aligned byte only, text position 3 (§10.11). |
+| `dimension-defaults-above.skp` | `box.skp` with Model Info ▸ Dimensions ▸ "Align to dimension line" and the position Above: text position 0 (§10.11). |
+| `dimension-radial.skp` | `circle.skp` plus a Dimension-tool dimension on the circle: a CDimensionRadial measuring the diameter (§10.12). |
+| `dimension-radial-2.skp` | `circle.skp` plus a Dimension-tool dimension on the circle's other side, its text to the lower right: a second CDimensionRadial whose leader numbers predict the leader end SketchUp's 2026 conversion counts in the bounds (§10.12). |
+| `dimension-radius-arc.skp` | `arc.skp` plus a Dimension-tool dimension on the arc: a CDimensionRadial measuring the radius (§10.12). |
+| `annotation-order.skp` | `feature-pack.skp` plus a circle, a radial dimension on it and a Freehand-with-Shift 3D polyline, behind the active section plane: every entity list kind in one root list, for the order the 2026 conversion gives them (§16.4). |
+| `polyline3d.skp` | `box.skp` plus a Freehand stroke drawn with Shift held: a CPolyline3d of eight points (§10.13). |
+| `style-sketchy.skp` | `box.skp` with the Sketchy Edges style "Marker Thin" applied: style item 1013, the strokes and their fifteen images (§10.8). |
+| `match-photo.skp` | `box.skp` plus a Match Photo scene on a 640 × 480 PNG (Camera ▸ Match New Photo, accepted as placed): a scene with a CBackgroundImage and a camera held to the image's aspect ratio (§10.6, §10.10). |
 
 ## Scale and stress
 

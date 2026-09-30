@@ -395,10 +395,14 @@ u32               UNIX timestamp (publish/save date) [0x1581]
 u8                0 or 1                     [0x1582]: equal to the
                   2026 field on all 144 definitions of one conversion,
                   set on every definition by another; meaning undecoded
-27 bytes          zero in the corpus, except an f32 at +12 in 41 of 892
-                  definitions; production models hold values in the
-                  first three bytes too (no 2026 counterpart found;
-                  undecoded)
+3 f64             a point, inches: zero on most definitions; (360, 0,
+                  96) on a group of `house`, (59.5, 42, −1.5625) and
+                  (−121, 0, 84) on its window and door components. Not
+                  the axes origin: Change Axes leaves it at zero
+                  (`component-axes-moved`). The 2026 conversion drops
+                  it (no counterpart); meaning undecoded
+                  (`Definition::point_m`)
+3 bytes           zero in every observed definition
 u8                glues to a surface          [0x1b5b]
 u8                cuts an opening             [0x1b5c]
 u32               glue plane                  [0x1b59]
@@ -689,7 +693,7 @@ CDimensionLinear:
   2 × <anchor>          start, end                               [0x5bcd, 0x5bce]
   3 f64                 plane normal                             [0x5bcf]
   3 f64                 x axis                                   [0x5bd0]
-  u32                   1 or 2                                   [0x5bd1]
+  u32                   variant: 1 or 2 (the frame, §16.13)       [0x5bd1]
   f64                   offset of the dimension line, inches     [0x5bd2]
   f64                   0                                        [0x5bd3]
   u32                   text position                            [0x5bd4]
@@ -708,8 +712,8 @@ CSkFont:
   utf16 name ("Tahoma")                                          [0x5015]
   u8, u8                bold, italic (0 in every file)           [0x5016, 0x5017] (candidate order)
   u32                   size in points                           [0x5018]
-  u8                    0                                        [0x5019]
-  f64                   10.0                                     [0x501a]
+  u8                    sized in model units (the font dialog's Height) [0x5019]
+  f64                   that height, inches (10.0 until set)     [0x501a]
 ```
 
 An anchor of kind 9 (dimensions of a production model) names two
@@ -719,6 +723,11 @@ references in anchors and instance paths are object references
 fields observed with only one value (arrow, alignment, bold, italic)
 are paired by order and are **candidates**. Dimensions attach to model
 geometry through their anchors and store no endpoint coordinates.
+`text-font-height` (a SketchUp Make 2017 leader-text font set to a
+model height, left at the 10 inches the dialog offers) holds a second
+font with the u8 set; its twin's `0x5019` is 1 and `0x501a` 10.0.
+`text-font-height-3in` sets that height to 3 inches: the f64 becomes
+3.0 in both containers.
 
 ### 10.2 CText (schema 9) [§4k]
 
@@ -736,21 +745,30 @@ u32               leader: 0 none, 1 view-based, 2 pushpin         [0x55fd]
 u32               1                                              [0x55fb] (candidate)
 u8, u8            1, 0                                           [0x55f6, 0x55f8] (candidate)
 u32               arrow (3 closed in every file)                 [0x55fa] (candidate)
-u8                leader shown (1 in every file)                 [0x55fc] (candidate)
+u8                leader shown: 0 when hidden                    [0x55fc]
 utf16             the text content                               [0x55f1]
-5 bytes           zeros (u32 hidden-leader flag [0x55fe] and a u8, candidate)
+u8                0
+u32               1 when the leader is hidden, else 0            [0x55fe]
 ```
 
+`text-leader-hidden` (Entity Info ▸ Leader ▸ Hidden on the leader text
+of `text.skp`) clears the leader-shown byte and sets the u32; the leader
+kind keeps its value (2, pushpin). Its twin changes `0x55fc` and `0x55fe`
+the same way (`Text::leader_hidden`).
+
 The 11 bytes before the string are `01 00 00 00 01 00 03 00 00 00 01`
-on every text with the default arrow; they hold the arrow, so a reader
-walks the fields rather than searching for them.
+on every text with the default arrow and a shown leader; they hold the
+arrow and the leader-shown byte, so a reader walks the fields rather
+than searching for them.
 
 ### 10.3 Construction geometry [§4l, §4w]
 
 **CConstructionPoint** (schema 0): preamble + drawbase + 3 × f64 position
-+ 3 × f64 reference (tape-measure anchor) point + u8 (`01` in both corpus
-instances; 0 in a third-party bathroom model's mid-definition points,
-whose next entity's class-ref pins the extent). In feature-pack.skp the
++ 3 × f64 reference (tape-measure anchor) point + u8 [`0x426f`] (`01` in
+the corpus instances, `guide-point-tape` among them, a point from the
+Tape Measure; 0 in a third-party bathroom model's mid-definition points,
+whose next entity's class-ref pins the extent; undecoded, carried as
+`GuidePoint::flag`). In feature-pack.skp the
 section plane's new-class record follows the u8 directly;
 construction-point.skp's point is the last root entity, so a u32 reading
 there only swallows root-tail zeros.
@@ -815,19 +833,26 @@ camera record in brackets (§16.9):
 ```
 body +0    3 f64   eye            [0x34bd]      tail +0   f64  [0x34c9]
      +24   3 f64   target         [0x34be]           +8   u8   two-point perspective [0x34ca]
-     +48   3 f64   up             [0x34bf]           +9   f64  [0x34cb] (1.0)
-     +72   f64     [0x34c0] (1.0; 0 in a thumbnail)  +17  f64  [0x34cc]
-     +80   f64     [0x34c1] (1000.0; 0 in a thumbnail) +25  f64  [0x34cd]
+     +48   3 f64   up             [0x34bf]           +9   f64  2D zoom (1.0 unzoomed) [0x34cb]
+     +72   f64     [0x34c0] (1.0; 0 in a thumbnail)  +17  f64  2D pan x [0x34cc]
+     +80   f64     [0x34c1] (1000.0; 0 in a thumbnail) +25  f64  2D pan y [0x34cd]
      +88   u8      perspective    [0x34c2]
      +89   f64     field of view, degrees [0x34c4]
      +97   f64     parallel-projection view height [0x34c3]
-     +105  32 bytes (zero in every observed camera)
+     +105  24 bytes (zero in every observed camera)
+     +129  f64     aspect ratio the view is held to; 0 = the window's [0x34c5]
 ```
 
 SketchUp Make 2017 pairs switching to parallel projection and to
-two-point perspective pin `+88`, `+97` and tail `+8`; the document
-camera of every corpus model decodes to its 2026 conversion's
-values field for field. Scene records (`CViewPage`) are in §10.10.
+two-point perspective pin `+88`, `+97` and tail `+8`. In two-point
+perspective the Pan and Zoom tools move the image in 2D:
+`camera-two-point-pan` stores the pan (−0.1042, −0.0590, fractions of
+the view) at tail `+17`/`+25`, `camera-two-point-zoom` the zoom 0.8182
+at tail `+9`, and their twins the same values in `0x34cc`/`0x34cd` and
+`0x34cb`. Match Photo holds the view to its image's aspect ratio:
+`match-photo` stores 1.3333 (640 × 480) at `+129`, its twin in
+`0x34c5`. The document camera of every corpus model decodes to its
+2026 conversion's values field for field. Scene records (`CViewPage`) are in §10.10.
 **CRelationship** (schema 0): see §7.1.
 
 ### 10.7 Rendering options
@@ -909,11 +934,13 @@ layout of its own:
 ```
 u32  1013
 u32  2            the count of the two numbers
-f64, f64          0.0–0.02 and 1.0–2.1 observed; no type before either
-u32               8, 12, 16 or 24; the height of the images in most styles
-u8                0 or 1
-u32               1–10 observed
-u32  variants     the images stored for each length: 1, 2 or 3
+f64               dropout length (0.0–0.02 observed)   [dropoutLength]
+f64               fade factor (1.0–2.1 observed)       [fadeFactor]
+u32               width: 8, 12, 16 or 24; the height of the images
+                  in most styles                       [width]
+u8                halo on                              [useHalo]
+u32               halo length, 1–10 observed           [haloLength]
+u32  variants     the images stored for each length: 1, 2 or 3 [numProtos]
 u32  count, count × u32    the stroke lengths in pixels, ascending
                            (8, 16, 32 … 512)
 u32  count, count × <pointer>   CDib objects (PNG), variants × lengths:
@@ -921,9 +948,12 @@ u32  count, count × <pointer>   CDib objects (PNG), variants × lengths:
                            as wide as its length
 ```
 
-Eleven styles of two local production files hold the item, and no
-corpus file does; what the numbers and the three settings mean is not
-decoded. The
+Brackets name the attribute of the 2026 style document's `<nprEdge>`
+(§16.14) that holds the same value: `style-sketchy` (the "Marker Thin"
+style of SketchUp Make 2017's Sketchy Edges collection applied to
+`box.skp`) and its twin agree field for field, and the twin stores the
+images as `Stroke_<variant>_<length>.png` in the image order above.
+Eleven styles of two local production files hold the item too. The
 2026 document adds items 1016, 4007, 7015–7018 and 8100–8107. A 2017
 file a later SketchUp saved holds some of them too, in id order among
 the others: 1016 (u8 1) after 1015, and 7015 (u8, section fill) and
@@ -1072,23 +1102,25 @@ if 01 01:  u8 (1) | u32 length | PNG image          [0x7158]
 
 ```
 <preamble>
-<string>         the path the image was loaded from
-u32  0
-<pointer>        CDib: the image
-u32, u32         the image's width and height in pixels
-u32  0
-u32              a time, UNIX seconds
-u8   1
-f64  1.0
+<string>         the path the image was loaded from         [0x2af9]
+u32  0                                                      [0x2afa]
+<pointer>        CDib: the image                            [0x2afb > 0x2328]
+u32, u32         the image's width and height in pixels     [0x2afc, 0x2afd]
+u32  0                                                      [0x2afe]
+u32              a time, UNIX seconds                       [0x2aff]
+u8   1                                                      [0x2906]
+f64  1.0         a scale                                    [0x2907]
 u32  count, count × 3 f64   points in the image: x and y from 0 to 1,
-                 and 0.0; 12 in the file observed (the ends of the
-                 perspective bars and of the horizon among them)
-36 bytes         zero
+                 and 0.0; 12 in the files observed (the ends of the
+                 perspective bars and of the horizon among them) [0x2908]
+36 bytes         zero: 3 f64, f64, u32                      [0x2909, 0x290a, 0x290b]
 ```
 
-One local file holds the object and no corpus file does: the layout
-reproduces that file, and its fields are candidates until a second
-one agrees.
+Brackets give the 2026 record (§16.15). `match-photo` (Camera ▸ Match
+New Photo on `box.skp` with a 640 × 480 PNG, accepted as placed) and
+one local file hold the object; the twin of `match-photo` holds every
+field with the same value. Which point is which, and the constant
+fields, are not decoded.
 
 
 The flags `01 00` and `00 00` store no image: the five scenes of a
@@ -1156,7 +1188,7 @@ blocks:
 | dimension defaults | +0 | u8 | text aligned to the dimension line [`0x5fb6`] |
 | | +14 | u32 | arrow: 0 none, 1 slash, 2 dot, 3 closed, 4 open [`0x5fbb`] |
 | | +46 | RGBA | colour [`0x5fc4`] |
-| | +54 | u32 | text position: 0 above, 1 centred, 3 below [`0x5fc6`] |
+| | +54 | u32 | text position: 0 above, 1 centred, 3 outside [`0x5fc6`] |
 | text defaults | +9 | u32 | arrow, same values [`0x57e7`] |
 | | +14 | RGBA | leader text colour [`0x57ec`] |
 | | +18 | RGBA | screen text colour [`0x57ed`] |
@@ -1171,11 +1203,65 @@ Geo-location write attribute dictionaries (§10.5): `ShowTransition`,
 with `Latitude` and `Longitude` in degrees (§16.12).
 
 Evidence: SketchUp Make 2017 pairs from Model Info's Dimensions (align
-to the line, colour, both endpoints, text above and centred), Text (both
+to the line, colour, both endpoints, text above and centred; aligned with
+the position left at its default, Outside, in `dimension-defaults-outside`,
+and set to Above in `dimension-defaults-above`), Text (both
 endpoints, both colours), Rendering, Components, Animation and
 Geo-location pages, each converted by the web app; every decoded value
 equals its 2026 record. The text endpoint "Closed Arrow" is the
 default (arrow 3), so that pair changes nothing.
+
+### 10.12 CDimensionRadial (schema 2)
+
+The Dimension tool on an arc's or a circle's edge draws a radial
+dimension (`dimension-radius-arc` on `arc.skp`, `dimension-radial` on
+`circle.skp`; brackets: the 2026 record, §16.13):
+
+```
+preamble + drawbase   (the material slot binds the dimension colour)  [0x59d8 > 0x07d0]
+utf16                 text override (empty = automatic text)   [0x59d9]
+<font>                CSkFont object                           [0x59da]
+u8                    text aligned to the line                 [0x59db]
+u32                   arrow                                    [0x59dc]
+object reference      an edge of the measured arc or circle    [0x5dc1]
+f64                   the leader's angle on the curve, radians [0x5dc3]
+f64                   the leader end's offset from the curve   [0x5dc4]
+u8                    1 a diameter (the circle), 0 a radius (the arc) [0x5dc5]
+```
+
+The reference names a `CEdge`, not the curve: the circle's measured
+edge keeps its persistent id 4772 in both containers. The two f64 place
+the leader. The first is an angle `a` in the frame of the edge's arc
+curve, from its x axis towards its y axis (§6.4); the second, `b`, is
+negative outward. The leader end lies on that radius at `r − b` from
+the centre:
+
+```
+end = centre + (r − b) · (cos a · x̂ + sin a · ŷ)
+```
+
+The 2026 conversion counts that point in the container's bounds
+(§16.4). The values are 1.4028 and −76.546 on the circle and 0.7083
+and −92.406 on the arc, whose ends are (−94.876, 16.089) and (−65.446,
+72.919) inches: the circle's end gives the bounds' minimum x, the arc's
+its minimum x and maximum y, as SketchUp wrote them. `dimension-radial-2`,
+authored after the rule was found, reads 4.3711 and −79.211; the rule
+puts its end at (93.191, −33.103), and its twin's bounds reach exactly
+there. A radial dimension lives in the entity list like a linear one;
+each of these files ends its root list with it.
+
+### 10.13 CPolyline3d (schema 0)
+
+The Freehand tool with Shift held draws a 3D polyline, a chain of
+points that is not model geometry (`polyline3d`, a stroke on `box.skp`):
+
+```
+preamble + drawbase                                             [0x4844 > 0x07d0]
+u32 n, n × 3 f64      the points, inches                        [0x4845]
+```
+
+The twin stores the same eight points. (The Line tool's polylines are
+plain edges, `polyline.skp`.)
 
 ## 11. Scale escalations [§4t]
 
@@ -1229,23 +1315,19 @@ geometry. Anchors refer to the owning section.
 Every structure a file at hand holds has a layout. What is framed and
 not understood inside two of them:
 
-- **Style item 1013**, the strokes of a sketchy-edge style: the two
-  f64, the u32 and the u8 and u32 after them (§10.8).
 - **CBackgroundImage** (schema 10), a scene's matched photo: which
-  point of the twelve is which, and the 36 bytes after them, zero in
-  the one file that holds the object (§10.10).
+  point of the twelve is which, the u8 and the 36 bytes after them,
+  constant in both files that hold the object (§10.10).
+- **CConstructionPoint** (schema 0): the u8 after the points (§10.3).
 
 Classes the version map lists that no observed file holds as objects:
 CAttribute, CComponent, CComponentBehavior, CConstructionGeometry,
-CDefinitionList, CDimension, CDimensionRadial, CDimensionStyle,
-CDrawingElement, CEntity, CFontManager, CLayerManager,
-CMaterialManager, CPageList, CPolyline3d, CRelationshipMap,
-CRenderingOptions, CSchemaFile, CSchemaFilterFile, CShadowInfo,
-CSketchCS, CSketchUpModel, CSketchUpPage, CSkpStyleManager, CTextStyle,
-CTexture, CWatermarkManager. Most are base classes and managers whose
-fields the stream holds inline (§4); `CDimensionRadial` and
-`CPolyline3d` are entities no corpus file or production model contains,
-so a radial dimension or a 3D polyline is unread and unwritten.
+CDefinitionList, CDimension, CDimensionStyle, CDrawingElement,
+CEntity, CFontManager, CLayerManager, CMaterialManager, CPageList,
+CRelationshipMap, CRenderingOptions, CSchemaFile, CSchemaFilterFile,
+CShadowInfo, CSketchCS, CSketchUpModel, CSketchUpPage,
+CSkpStyleManager, CTextStyle, CTexture, CWatermarkManager: base classes
+and managers whose fields the stream holds inline (§4).
 
 Unknown bytes inside otherwise-exact records:
 
@@ -1253,16 +1335,16 @@ Unknown bytes inside otherwise-exact records:
   thumbnail and the 8 bytes after the display settings (§4).
 - CFaceTextureCoords: the leading u32; the per-side trailing f64 triples;
   the two flag u32s (§9.1).
-- CComponentDefinition: the byte and the 27 bytes after the timestamp,
-  and the u32 after the behaviour (§7.1).
+- CComponentDefinition: the byte after the timestamp, the point after
+  it, and the u32 after the behaviour (§7.1).
 - CMaterial: the colorize type; the texture's attribute-container
   pointer beyond the one plugin dictionary observed (§8.1).
-- CCamera: body bytes 105–136 and the fields marked undecoded in §16.9
-  (§10.6).
+- CCamera: body bytes 105–128, tail `+0`, and the fields marked
+  undecoded in §16.9 (§10.6).
 - CLayer: the two bytes after the internal name; the second pid field's
   role; the colour opacity, which the flag never applies (§8.3).
 - CCurve's u8; what a CRelationship means (§6.4, §7.1).
-- CConstructionLine's 4-byte tail; CConstructionPoint's u8 (§10.3).
+- CConstructionLine's 4-byte tail (§10.3).
 - CDimensionLinear and CText: the constant fields and single-valued
   candidates marked in §10.1 and §10.2; the anchor's u32 (4); anchor
   kinds other than 0, 2, 5 and 7; what the second entity of an anchor
@@ -1381,8 +1463,10 @@ tags known to be containers.
 | `0x020e` | a behaviour record `0x1b58` for the model itself (all fields 0 in every observed file; §16.5) |
 | `0x020c` | u8: anti-aliased textures (Model Info ▸ Rendering; the 2017 flag is in §10.11) |
 | `0x0214` (u8 0), `0x020f` (u32 0), `0x0210 > 0x7918`, `0x0213 > 0x7d64` | constant in every observed file (undecoded) |
-| `0x020d` | u32: 1 (`box`, `theater`), 2 (`feature-pack`), 3 (`house-plus`); not a style or scene count (undecoded) |
-| `0x0063` (u32 0), `0x0201` (empty), `0x020a` (the string `meta/meta.dat`) | constant in every observed file |
+| `0x020d` | u32: 1 in every file the web app saved right after loading (the thirteen conversions of `corpus/2026` added with `match-photo`, each after a reload), 2 and 3 in corpus files it converted later in one session (`feature-pack`, `house-plus`): state of the app session, not of the model; carried as `Model::app_session_count` |
+| `0x0201` | matched photos `0x2904` ×N (§16.15); empty when there are none |
+| `0x0202` | the id of a matched photo; present only when one exists (`match-photo`: its one photo) |
+| `0x0063` (u32 0), `0x020a` (the string `meta/meta.dat`) | constant in every observed file |
 
 ### 16.4 Entities
 
@@ -1415,17 +1499,26 @@ drawing-element header (its id is the id instances refer to) and pools:
 | `0x138d` groups | `0x1d4c` | wraps one `0x1964` instance |
 | `0x1390` images | `0x1f40` | wraps one `0x1964` placement of an image definition |
 | `0x1391` guide lines | `0x4269` | base `0x4268`, 8 f64 `0x426a` (point, unit direction, parameter bounds) |
-| `0x1392` guide points | `0x426c` | base `0x4268`, point `0x426d`, tape-measure anchor `0x426e` |
+| `0x1392` guide points | `0x426c` | base `0x4268`, point `0x426d`, tape-measure anchor `0x426e`, the 2017 u8 `0x426f` (§10.3) |
 | `0x1393` section planes | `0x445c` | drawing element, plane `0x445d` (4 f64), name `0x445e`, symbol `0x445f` |
 | `0x1394` | — | id of the active section plane (present only while one is active; read as `GeometryRun::active_section`) |
+| `0x1395` 3D polylines | `0x4844` | drawing element, points `0x4845` (n × 3 f64, inches; §10.13) |
 | `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), `0x4a3a` u8 0, first and last member edge `0x4a3b` / `0x4a3c` in chain order: the members run in the edges' own start-to-end direction from the edge whose start vertex is a chain end (a closed chain from its first edge). SketchUp drops a curve whose ends do not match its chain (a written file re-saved, `docs/WRITING.md`) |
 | `0x1397` arc curves | `0x4c2c` | curve `0x4a38`, arc frame `0x4c2d` (16 f64): centre, unit normal, plane offset (−normal·centre), the radius-scaled x axis, the y axis (normal × x), the radius, and the start and end angles from the x axis (radians; a full circle ends at 0 or 2π). The 2017 body (§6.4) holds centre, normal, x, start, end, y |
 | `0x1398` texts | `0x55f0` | §16.13 |
 | `0x1399` dimensions | `0x5bcc` | §16.13 |
-| `0x138e` | — | id list of the container's top-level entities, in order |
-| `0x13a0` | — | the container's bounding box: min and max corners (6 f64, inches) |
-| `0x139f` | — | u8 bit set: 1 on 1,188 of the corpus containers and 0 on 103; bit 1 appeared when a text was first created, bit 2 when a section plane was first created (web-app pairs; `house-plus` holds 5, `feature-pack` 1). It does not follow the container's content, the definition flag or the kind (`feature-pack` holds texts and section planes with 1, a root with neither holds 3), so it records history; meaning **undecoded**, carried as `GeometryRun::container_flags` |
+| `0x139a` radial dimensions | `0x5dc0` | §16.13 |
+| `0x138e` | — | id list of the container's top-level entities, in order; absent from a container with none (`empty`) |
+| `0x13a0` | — | the container's bounding box: min and max corners (6 f64, inches), present exactly when bit 0 of `0x139f` is set. It is the box around the vertices; the 3D polyline points; the guide points (the point, not the tape anchor: `construction-point`) and the guide lines' anchor points (`guide`); the leader end of each radial dimension (§10.12) and of each pushpin text (its anchor plus the leader offset); both ends of each linear dimension's line (the anchors moved by the offset, `0x5bd1`, §16.13); and, for each placed instance, group and image, the eight corners of the placed definition's box under the placement transform. Section planes and screen texts do not count. All 1,481 containers of the 2026 corpus and theater-2026 match this to within 1e-6 inch; where placement transforms are composed, the values differ in the last few bits |
+| `0x139f` | — | u8 bit set. Bit 0: the container holds entities and is in the model — the root, or a definition placed from the root directly or through other placements; SketchUp caches the bounds `0x13a0` of exactly those containers. An unplaced definition, a definition placed only inside unplaced ones, and an empty root have it clear (all 1,481 containers of the 2026 corpus and theater-2026). Values: 1 on 632 of the 728 corpus containers, 0 on 87, 3 on 7, 5 on 2; theater-2026 holds 753 more, 720 with 1 and 33 with 0. Bits 1 and 2 appeared when a text and a section plane were first created (web-app pairs; `house-plus` holds 5, `feature-pack` 1); they do not follow the container's content, the definition flag or the kind (`feature-pack` holds texts and section planes with 1, a root with neither holds 3), so they record history, and their meaning is **undecoded**. Carried as `GeometryRun::container_flags`; a writer derives bit 0 |
 | `0x139b`, `0x139e` | — | `0x139b > 0x639f > 0x63a0`: the container's relationships, `0x639c` ×N {`0x639d`, `0x639e` the two related entities' ids} (§7.1; empty `0x63a0` when there are none); an empty `0x139e`, constant in every observed file |
+
+`annotation-order` holds every list in its root container:
+`0x1395` comes between the guide points `0x1392` and the section
+planes `0x1393`, and `0x139a` after the linear dimensions `0x1399`, as
+the table lists them. `0x138e` follows the order the entities were made
+in (there, edges and faces interleaved, the image after the texts and
+dimensions, the circle, polyline and radial dimension last).
 
 A face's loops: `0x0dae > 0x1194` (loop) `> 0x1195 > 0x0fa0` (edge use:
 edge id `0x0fa1`, forward flag `0x0fa2`). The first loop is the outer
@@ -1538,6 +1631,10 @@ An attribute set `0x36b1 > 0x36b2 > 0x36b3` holds a dictionary: name
 f64, `0x38aa` bool (1 byte), `0x38ad` string, `0x38ae` array. Option
 sets (`0x61ac`) use the same values with key tag `0x61ad`.
 
+The model's `ModelProperties` (`0x0209`) holds `IsLive` in every 2026
+file; a 2017 file's lacks it, and both SketchUp's conversion and a
+web-app save of a file without it add it as false, in key order.
+
 ### 16.9 Camera
 
 `0x34bc` — the model's current view (`0x01fa`), each scene's camera
@@ -1551,14 +1648,18 @@ sets (`0x61ac`) use the same values with key tag `0x61ad`.
 | `0x34c4` | f64 | field of view, degrees (the COLLADA `yfov`) |
 | `0x34ca` | u8 | two-point perspective |
 | `0x34c0` / `0x34c1` | f64 | 1.0 / 1000.0 in a view's or scene's camera, 0 / 0 in a definition thumbnail's (undecoded; `Camera::undecoded`) |
-| `0x34c5`, `0x34c9`, `0x34cc`, `0x34cd` | f64 | 0 (undecoded) |
+| `0x34c5` | f64 | the aspect ratio the view is held to (Match Photo: its image's); 0 = the window's |
+| `0x34cb` | f64 | 2D zoom in two-point perspective (1.0 unzoomed) |
+| `0x34cc` / `0x34cd` | f64 | 2D pan in two-point perspective, fractions of the view |
+| `0x34c9` | f64 | 0 (undecoded) |
 | `0x34c6` / `0x34c7` / `0x34ce` | u8 | 1 / 0 / 0 (undecoded) |
 | `0x34c8` | — | empty (undecoded) |
-| `0x34cb` | f64 | 1.0 (undecoded) |
 
 Evidence: web-app pairs switching to parallel projection (`0x34c2`
 1 → 0, `0x34c3` 133 → 264.96), to two-point perspective and setting the
-field of view (35 → 80).
+field of view (35 → 80); the twins of `camera-two-point-pan`,
+`camera-two-point-zoom` and `match-photo` for the 2D pan, zoom and
+aspect ratio (§10.6).
 
 ### 16.10 Rendering options
 
@@ -1705,9 +1806,9 @@ Both sets carry over from 2017 files unchanged.
 ### 16.13 Text, dimensions and fonts
 
 A font `0x5014` (in `0x01fd`): entity base, family `0x5015`, bold
-`0x5016`, italic `0x5017`, size in points `0x5018` (u32); `0x5019`
-(u8 0) and `0x501a` (f64 10.0) are undecoded. Changing a text's font
-creates a new font record.
+`0x5016`, italic `0x5017`, size in points `0x5018` (u32), sized in model
+units `0x5019` (u8) and that height in inches `0x501a` (f64, 10.0 until
+set; §10.1). Changing a text's font creates a new font record.
 
 An anchor `0x5208`: kind `0x5209` (0 none, 2 a vertex, 5 a point on an
 edge), point or parameter `0x520a` (3 f64; for kind 5 the first is the
@@ -1730,9 +1831,9 @@ A text `0x55f0`:
 | `0x55f7` | 3 f64: the view direction when the text was placed (**candidate**) |
 | `0x55f9` | font id |
 | `0x55fa` | arrow: 0 none, 1 slash, 2 dot, 3 closed, 4 open |
-| `0x55fc` | u8: leader shown |
+| `0x55fc` | u8: leader shown (0 when hidden) |
 | `0x55fd` | leader: 0 none (screen text), 1 view-based, 2 pushpin |
-| `0x55fe` | u32: 1 when the leader is hidden (web app, no alignment chosen), else 0 |
+| `0x55fe` | u32: 1 when the leader is hidden, else 0 (web-app pairs, and the twin of `text-leader-hidden`, §10.2) |
 | `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff` | u8 1, u8 0, u32 1, empty (undecoded) |
 
 A dimension `0x5bcc`:
@@ -1743,9 +1844,20 @@ A dimension `0x5bcc`:
 | `0x5bcd` / `0x5bce` | start / end anchor `0x5208` |
 | `0x5bcf` / `0x5bd0` | 3 f64: plane normal / x axis |
 | `0x5bd2` | f64: offset of the dimension line, inches |
-| `0x5bd4` | u32 text position: 0 above, 1 centred, 3 below (2 not observed) |
-| `0x5bd1` | u32: 1 or 2 — the second `house-plus` dimension stores 2; the 2017 u32 after the basis (§10.1); meaning undecoded |
+| `0x5bd4` | u32 text position: 0 above, 1 centred, 3 outside (2 not observed) |
+| `0x5bd1` | u32: which way the basis lies — 1: the x axis `0x5bd0` runs along the measured line and the dimension line is offset along normal × x axis; 2: the frame is turned a quarter turn, the measured line runs along normal × x axis and the offset is along −x axis. The line's ends, the two anchors moved by the offset, are the dimension's contribution to the container's bounds, which pins the rule (`dimension`, `mixed-definition`, `feature-pack`; the second dimension of `dimension` and of `house-plus` store 2). The 2017 u32 after the basis (§10.1) |
 | `0x5bd3` | f64 0 (undecoded) |
+
+A radial dimension `0x5dc0` (§10.12):
+
+| tag | meaning |
+|---|---|
+| `0x59d8` | base, as a linear dimension's |
+| `0x5dc1` | the id of an edge of the measured arc or circle |
+| `0x5dc3` / `0x5dc4` | f64: the leader's angle on the curve and its end's offset (§10.12) |
+| `0x5dc5` | u8: 1 a diameter, 0 a radius |
+
+No `0x5dc2` is written in either twin.
 
 Defaults for new texts `0x57e4` (`0x01fe`): leader-text and
 screen-text fonts `0x57e5` / `0x57e6`, arrow `0x57e7` (the text values),
@@ -1773,7 +1885,11 @@ style record for the active style's current settings (`<name>_1`),
 and `0x697c` a u8. That u8 is 0 in every file, including the
 conversions of 2017 files whose unsaved-changes flag is set. Reading
 it as that flag (§10.8) is a **candidate**. Each style's settings are
-its `styles/<name>/style.xml` (§16.10).
+its `styles/<name>/style.xml` (§16.10). A sketchy-edge style's strokes
+are item 1013 there, a type-13 variant `<nprEdge dropoutLength
+fadeFactor width useHalo haloLength numProtos>` with its `<lengths>`
+and `<images>` (`<image id path file_name>`, `./Stroke_<variant>_<length>.png`),
+whose files sit beside the document (§10.8; `style-sketchy`).
 
 Line styles (`0x0208 > 0x4074 > 0x4075`) `0x4076` ×N: entity base, name
 `0x4077`, dash pattern `0x4078` (text: comma-separated lengths,
@@ -1816,6 +1932,7 @@ selected scene's id. A scene `0x7148`:
 | `0x7152` | u8: included in animation |
 | `0x7153` | display name: the name, or `(name)` when excluded from animation |
 | `0x7154` / `0x7155` | f64 −1 (**candidate**: per-scene transition time and delay, −1 = model default) |
+| `0x7156` | the id of the scene's matched photo `0x2904` |
 | `0x7157` | u8: 1 when the scene has a thumbnail (`0x7158` present) |
 | `0x7158` | `0x2134`: thumbnail archive path |
 | `0x715b` | `0x7b0f`–`0x7b16`: u8, u8, u32, f32 1.0, f32 1.0, u8, u32, u32 (undecoded) |
@@ -1826,10 +1943,21 @@ The record holds `0x714a` only while bit 1 is set, `0x714c` and
 `0x714f` only while bit 8 is set, and `0x7151` only while bit 64 is
 set. The 2017 record works the same way (§10.10).
 
+A matched photo `0x2904` (in `0x0201`): entity base, then `0x2905 >
+0x2af8` {source path `0x2af9`, `0x2afa` (u32 0), the image `0x2afb >
+0x2328` {type `0x2329`, archive path `0x232a`, `matched_photos/<file>`},
+width `0x2afc`, height `0x2afd`, `0x2afe` (u32 0), time `0x2aff`}, then
+`0x2906` (u8 1), scale `0x2907`, the points `0x2908` (n × 3 f64) and
+`0x2909` (3 f64), `0x290a` (f64) and `0x290b` (u32), zero: the fields
+of the 2017 `CBackgroundImage` in order (§10.10). The Match Photo scene
+of `match-photo` saves the camera and the axes (bits 1, 8 and 512), so
+it holds no style id.
+
 Evidence: web-app pairs toggling each "properties to save" control,
 editing the name and description, and excluding a scene from animation;
 SketchUp Make 2017 pairs adding a scene with and without its hidden
-geometry and visible-layer properties, converted by the web app.
+geometry and visible-layer properties, and a Match Photo scene,
+converted by the web app.
 
 ### 16.16 Known unknowns
 
@@ -1838,22 +1966,24 @@ geometry and visible-layer properties, converted by the web app.
   not the CRC-32, CRC-32C, Adler-32, FNV, Murmur3 or xxHash32 of the
   archive, of any entry, of the central directory, of the GUID or of the
   header; SketchUp opens a file with it replaced (`docs/WRITING.md`).
-- Top level: `0x020d` (1–3; it follows the session that saved the file:
-  2 on the corpus files converted late in one batch, 3 on one) and the
-  constant sections listed in §16.3; the model-axes reading of `0x01fc`
-  (never moved).
-- Containers: the meaning of `0x139f`'s bits; `0x139e`; what a
-  relationship means.
+- Top level: the constant sections listed in §16.3; the model-axes
+  reading of `0x01fc` (never moved); which photo `0x0202` names when a
+  file holds more than one.
+- Containers: the meaning of `0x139f`'s bits 1 and 2; `0x139e`; what a
+  relationship means; whether a placed container whose entities give no
+  extent (only section planes or screen texts) keeps bit 0 and bounds —
+  no file holds one, and the writer sets the bit and writes no bounds.
   Definitions: `0x1582`.
 - Camera fields marked undecoded in §16.9.
 - Rendering options marked undecoded in §16.10, and the candidates
   `0x7342` and `0x7378` (X-ray opacity cannot be changed in SketchUp
   Make 2017).
-- Texts: `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff`, the `0x55f7` reading,
-  a hidden leader in a 2017 file. Dimensions: `0x5bd1`, `0x5bd3`, text
-  position 2. Fonts: `0x5019`, `0x501a` (point versus model-height size
-  is not exposed by the web app). Text defaults `0x57e8`–`0x57eb`;
-  dimension defaults `0x5fb7`–`0x5fba`, `0x5fbc`–`0x5fc3`, `0x5fc5`.
+- Texts: `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff`, the `0x55f7` reading.
+  Dimensions: `0x5bd3`, text position 2. Text defaults `0x57e8`–`0x57eb`; dimension defaults
+  `0x5fb7`–`0x5fba`, `0x5fbc`–`0x5fc3`, `0x5fc5`.
+- Matched photos: `0x2906`, `0x2909`–`0x290b`, which point is which.
+- Guide points: `0x426f`, 1 on every point the Tape Measure made (the
+  2017 u8 of §10.3).
 - Scenes: property bits 16 and 512, `0x7154`/`0x7155`,
   `0x715b`, `0x715c`.
 - Layers `0x3c90` and the layer-folder root (paid-only features).
@@ -1894,14 +2024,14 @@ of the stream or of another record; **undecoded** and **unobserved** =
 | CGroup | 1 | entity lists | Full | object | byte-identical to CComponentInstance (§7.2) |
 | CDimension | 1 | (base class) | Resync | inline | never observed standalone |
 | CDimensionLinear | 6 | entity lists | Full | object | exact layout; two-entity anchors (§10.1) |
-| CDimensionRadial | 2 | entity lists (expected) | Resync | unobserved | not in the corpus or the production models (§15) |
+| CDimensionRadial | 2 | entity lists | Full | object | a curve's radius or diameter, by one of its edges (§10.12) |
 | CText | 9 | entity lists | Full | object | both variants; exact layout (§10.2) |
 | CSectionPlane | 2 | entity lists | Full | object | plane equation in the list's local frame; exact extent (§10.3) |
 | CImage | 1 | entity lists | Full | object | instance layout: definition pointer + transform (§10.4) |
 | CConstructionLine | 1 | entity lists | Full | object | guides (§10.3) |
 | CConstructionPoint | 0 | entity lists | Full | object | typed-dimension proven (§10.3) |
 | CConstructionGeometry | 0 | (base class) | Resync | inline | never observed standalone |
-| CPolyline3d | 0 | entity lists (expected) | Resync | unobserved | not observed: drawn polylines store plain edges (§15) |
+| CPolyline3d | 0 | entity lists | Full | object | a chain of points; the Line tool's polylines are plain edges (§10.13) |
 | CFaceTextureCoords | 4 | face attribute containers | Full | object | matrices + pins (§9) |
 | CAttribute | 0 | (base class) | Resync | inline | never observed standalone |
 | CAttributeNamed | 1 | attribute containers | Full | object | typed key/values (§10.5) |

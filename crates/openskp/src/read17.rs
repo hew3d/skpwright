@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use crate::ar17::{Collected, Frame, S16};
 use crate::carchive::{Child, Slot};
-use crate::entity::{DefMeta, DimensionBody, Entity, Ftc, TextBody};
+use crate::entity::{DefMeta, DimensionBody, Entity, Ftc, RadialDimensionBody, TextBody};
 use crate::file17::{
     AttrVal, Body, Camera17, Entry, File17, InstanceClass, Ptr, Rendering17, Shadow17, Style17,
     StyleVal, Watermark17, Axes17, ITEM_WATERMARKS,
@@ -155,6 +155,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                     extra: u32::from_le_bytes([v.mid[35], v.mid[36], v.mid[37], v.mid[38]]),
                 },
                 flag: v.mid[0] != 0,
+                point_in: [1, 9, 17].map(|o| f64::from_le_bytes(v.mid[o..o + 8].try_into().unwrap())),
             }),
             decl_index: (slot32(&v.space.active_layer) as usize).saturating_sub(1),
             count: v.space.entities.len(),
@@ -256,6 +257,26 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             bold: v.tail[0] != 0,
             italic: v.tail[1] != 0,
             size_pt: u32::from_le_bytes([v.tail[2], v.tail[3], v.tail[4], v.tail[5]]),
+            model_height: v.tail[6] != 0,
+            height_in: f64::from_le_bytes(v.tail[7..15].try_into().unwrap()),
+        },
+        Body::RadialDimension(v) => Entity::RadialDimension {
+            pid: v.pre.pid,
+            body: Box::new(RadialDimensionBody {
+                drawn: drawn(&v.drawbase),
+                arrow: v.arrow,
+                text_override: v.text.text(),
+                font: child(&v.font),
+                aligned: v.aligned != 0,
+                edge: child(&v.edge),
+                leader: v.leader,
+                diameter: v.diameter != 0,
+            }),
+        },
+        Body::Polyline(v) => Entity::Polyline {
+            pid: v.pre.pid,
+            points_in: v.points.clone(),
+            drawn: drawn(&v.drawbase),
         },
         Body::Dimension(v) => Entity::Dimension {
             pid: v.pre.pid,
@@ -290,6 +311,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                 view_direction: v.view_direction,
                 leader: v.leader,
                 arrow: v.arrow,
+                leader_hidden: v.leader_shown == 0,
             }),
         },
         Body::SectionPlane(v) => Entity::SectionPlane {
@@ -301,6 +323,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             pid: v.pre.pid,
             points_in: Box::new([v.point, v.anchor]),
             drawn: drawn(&v.drawbase),
+            flag: v.b,
         },
         Body::GuideLine(v) => Entity::ConstructionLine {
             pid: v.pre.pid,
@@ -727,8 +750,11 @@ fn style(
     for item in &s.items {
         if let Some(st) = item.strokes.as_deref() {
             strokes = Some(Strokes {
-                numbers: st.numbers,
-                settings: (st.a, st.b, st.c),
+                dropout_length: st.numbers[0],
+                fade_factor: st.numbers[1],
+                width: st.a,
+                halo: st.b != 0,
+                halo_length: st.c,
                 variants: st.variants,
                 lengths: st.lengths.clone(),
                 images: st

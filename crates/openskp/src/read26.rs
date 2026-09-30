@@ -61,14 +61,14 @@ pub(crate) fn records(data: &[u8], base: usize) -> Result<Vec<Rec<'_>>, Error> {
 /// list — a newer release's addition — is reported, never dropped silently.
 const KNOWN_TOP: &[u16] = &[
     0x0063, 0x01F5, 0x01F6, 0x01F7, 0x01F8, 0x01F9, 0x01FA, 0x01FB, 0x01FC, 0x01FD, 0x01FE, 0x01FF,
-    0x0200, 0x0201, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0209, 0x020A, 0x020C, 0x020D,
+    0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0209, 0x020A, 0x020C, 0x020D,
     0x020E, 0x020F, 0x0210, 0x0213, 0x0214,
 ];
 
 /// Every child tag of an entity container observed (§16.4).
 const KNOWN_CONTAINER: &[u16] = &[
     0x07D0, 0x1389, 0x138A, 0x138B, 0x138C, 0x138D, 0x138E, 0x1390, 0x1391, 0x1392, 0x1393, 0x1394,
-    0x1396, 0x1397, 0x1398, 0x1399, 0x139B, 0x139E, 0x139F, 0x13A0,
+    0x1395, 0x1396, 0x1397, 0x1398, 0x1399, 0x139A, 0x139B, 0x139E, 0x139F, 0x13A0,
 ];
 
 /// A pool of entities under `n`, read up to the first damaged record; the
@@ -268,6 +268,11 @@ const GUIDE_LINE_GEOMETRY: u16 = 0x426A; // point, direction, bounds
 const GUIDE_POINT: u16 = 0x426C;
 const GUIDE_POINT_POINT: u16 = 0x426D;
 const GUIDE_POINT_ANCHOR: u16 = 0x426E;
+const GUIDE_POINT_FLAG: u16 = 0x426F;
+const POLYLINES: u16 = 0x1395;
+const POLYLINE: u16 = 0x4844;
+const POLYLINE_POINTS: u16 = 0x4845;
+const RADIAL_DIMENSIONS: u16 = 0x139A;
 const IMAGE_PLACEMENT: u16 = 0x1F40; // wraps one instance of an image definition
 const SECTION_PLANE_NAME: u16 = 0x445E;
 const SECTION_PLANE_SYMBOL: u16 = 0x445F;
@@ -600,6 +605,7 @@ enum RunOwner {
     Instance(usize),
     SectionPlane(usize),
     GuidePoint(usize),
+    Polyline(usize),
     Image(usize),
     /// Index into the run's own guides, which the model appends.
     Guide(usize),
@@ -614,6 +620,7 @@ impl RunOwner {
             RunOwner::Instance(k) => crate::Owner::Instance(run, k),
             RunOwner::SectionPlane(k) => crate::Owner::SectionPlane(run, k),
             RunOwner::GuidePoint(k) => crate::Owner::GuidePoint(run, k),
+            RunOwner::Polyline(k) => crate::Owner::Polyline(run, k),
             RunOwner::Image(k) => crate::Owner::Image(run, k),
             RunOwner::Guide(k) => crate::Owner::Guide(first_guide + k),
         }
@@ -980,6 +987,35 @@ fn container(
                 pid: drawing(&g.need(GUIDE_BASE)?)?.id,
                 point_m: p.map(|x| x * M_PER_INCH),
                 anchor_m: a.map(|x| x * M_PER_INCH),
+                flag: uint(g.get(GUIDE_POINT_FLAG)).map_or(1, |v| v as u8),
+            });
+        }
+    }
+    let mut polylines = Vec::new();
+    if let Some(pool) = pool(n, POLYLINES, diags) {
+        for pl in pool.nodes(POLYLINE)? {
+            let data = pl.get(POLYLINE_POINTS).map(|r| r.data).unwrap_or(&[]);
+            if data.len() % 24 != 0 {
+                return Err(err(pl.at, "polyline points are not whole 3-f64 points"));
+            }
+            let points_m = data
+                .chunks_exact(24)
+                .map(|c| {
+                    let f = |k: usize| f64::from_le_bytes(c[k * 8..k * 8 + 8].try_into().unwrap());
+                    [f(0) / INCH, f(1) / INCH, f(2) / INCH]
+                })
+                .collect();
+            let (layer, material, hidden) = s.drawn(&pl)?;
+            let (casts_shadows, receives_shadows) = s.shadows(&pl)?;
+            own(RunOwner::Polyline(polylines.len()), drawing(&pl)?.attrs);
+            polylines.push(crate::Polyline {
+                pid: drawing(&pl)?.id,
+                points_m,
+                layer,
+                material,
+                hidden,
+                casts_shadows,
+                receives_shadows,
             });
         }
     }
@@ -1043,6 +1079,8 @@ fn container(
                 section_planes: count(SECTION_PLANES)?,
                 images_placed: count(IMAGES)?,
                 construction_points: count(GUIDE_POINTS)?,
+                radial_dimensions: count(RADIAL_DIMENSIONS)?,
+                polylines: count(POLYLINES)?,
             },
             resolved: (sat, con),
             mesh: Mesh {
@@ -1056,6 +1094,7 @@ fn container(
             curve_members,
             curves,
             guide_points,
+            polylines,
             images,
         },
         instances,
@@ -1455,6 +1494,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
     };
     let mut texts = Vec::new();
     let mut dimensions = Vec::new();
+    let mut radial_dimensions = Vec::new();
     for (id, name, guid, ents, rec, behaviour, timestamp, provenance, preview, flag) in &defs {
         definition_links.push((*id, definitions.len()));
         if let Ok(h) = drawing(ents) {
@@ -1478,6 +1518,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             thumbnail: preview.0.clone(),
             thumbnail_camera: preview.1.clone(),
             flag: *flag,
+            point_m: [0.0; 3],
         });
         // Annotations and geometry of a damaged container are skipped and
         // recorded, as a 2017 desync is.
@@ -1491,8 +1532,9 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         match (
             crate::settings26::texts(ents, &font_ids, Some(*id as usize), &slots),
             crate::settings26::dimensions(ents, &font_ids, Some(*id as usize), &slots),
+            crate::settings26::radial_dimensions(ents, &font_ids, Some(*id as usize), &slots),
         ) {
-            (Ok(t), Ok(dm)) => {
+            (Ok(t), Ok(dm), Ok(rd)) => {
                 for (x, d) in t {
                     if !d.is_empty() {
                         dictionaries.push(crate::Attributes {
@@ -1510,6 +1552,15 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                         });
                     }
                     dimensions.push(x);
+                }
+                for (x, d) in rd {
+                    if !d.is_empty() {
+                        dictionaries.push(crate::Attributes {
+                            owner: crate::Owner::RadialDimension(radial_dimensions.len()),
+                            dictionaries: d,
+                        });
+                    }
+                    radial_dimensions.push(x);
                 }
             }
             _ => {
@@ -1568,8 +1619,9 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         match (
             crate::settings26::texts(&root, &font_ids, None, &slots),
             crate::settings26::dimensions(&root, &font_ids, None, &slots),
+            crate::settings26::radial_dimensions(&root, &font_ids, None, &slots),
         ) {
-            (Ok(t), Ok(dm)) => {
+            (Ok(t), Ok(dm), Ok(rd)) => {
                 for (x, d) in t {
                     if !d.is_empty() {
                         dictionaries.push(crate::Attributes {
@@ -1587,6 +1639,15 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                         });
                     }
                     dimensions.push(x);
+                }
+                for (x, d) in rd {
+                    if !d.is_empty() {
+                        dictionaries.push(crate::Attributes {
+                            owner: crate::Owner::RadialDimension(radial_dimensions.len()),
+                            dictionaries: d,
+                        });
+                    }
+                    radial_dimensions.push(x);
                 }
             }
             _ => diagnostics.push(Diagnostic::Skipped {
@@ -1704,6 +1765,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         }
     };
     let anti_aliased_textures = uint(top.get(0x020C)).map(|v| v != 0);
+    let app_session_count = uint(top.get(0x020D)).map(|v| v as u32);
 
     let mut attrs = Vec::new();
     for k in &top.kids {
@@ -1795,10 +1857,12 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         fonts,
         texts,
         dimensions,
+        radial_dimensions,
         axes,
         text_defaults,
         dimension_defaults,
         anti_aliased_textures,
+        app_session_count,
         animation,
         geo_located,
         definition_links,

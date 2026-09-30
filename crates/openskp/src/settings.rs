@@ -24,6 +24,15 @@ pub struct Camera {
     /// `0x34c1`): 1.0 and 1000.0 in a view's camera, 0 and 0 in a
     /// definition thumbnail's; meaning undecoded.
     pub undecoded: [f64; 2],
+    /// The width-to-height ratio the view is held to, as Match Photo
+    /// sets it to its image's; 0 when the view follows the window.
+    pub aspect_ratio: f64,
+    /// The 2D zoom of a two-point perspective view (Zoom with the
+    /// camera in two-point perspective): 1 when unzoomed.
+    pub scale_2d: f64,
+    /// The 2D pan of a two-point perspective view, as fractions of the
+    /// view: 0, 0 when unpanned.
+    pub offset_2d: [f64; 2],
 }
 
 impl Camera {
@@ -50,6 +59,9 @@ impl Camera {
             two_point_perspective: *d.get(tail + 8)? != 0,
             description,
             undecoded: [f(body + 72)?, f(body + 80)?],
+            aspect_ratio: f(body + 129)?,
+            scale_2d: f(tail + 9)?,
+            offset_2d: [f(tail + 17)?, f(tail + 25)?],
         })
     }
 }
@@ -499,13 +511,17 @@ pub struct Watermark {
 /// are drawn with, one for each stroke length and variant.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Strokes {
-    /// Two numbers of the style, 0.0–0.02 and 1.0–2.1 observed; not
-    /// decoded.
-    pub numbers: [f64; 2],
-    /// Three settings, not decoded: a u32 (the height of the images in
-    /// most styles), a u8 and a u32.
-    pub settings: (u32, u8, u32),
-    /// The images stored for each length.
+    /// The 2026 style document's `dropoutLength` (0.0–0.02 observed).
+    pub dropout_length: f64,
+    /// `fadeFactor` (1.0–2.1 observed).
+    pub fade_factor: f64,
+    /// `width`: the height of the images in most styles.
+    pub width: u32,
+    /// `useHalo`.
+    pub halo: bool,
+    /// `haloLength`.
+    pub halo_length: u32,
+    /// The images stored for each length (`numProtos`).
     pub variants: u32,
     /// The stroke lengths in pixels, ascending.
     pub lengths: Vec<u32>,
@@ -526,7 +542,8 @@ pub struct MatchPhoto {
     pub time: u32,
     pub scale: f64,
     /// Points in the image, x and y from 0 to 1 and a zero: the ends of
-    /// the perspective bars among them.
+    /// the perspective bars among them; which point is which is not
+    /// decoded (§10.10).
     pub points: Vec<[f64; 3]>,
 }
 
@@ -539,9 +556,7 @@ pub struct Style {
     pub guid: String,
     pub settings: RenderingOptions,
     pub watermarks: Vec<Watermark>,
-    /// The strokes of a sketchy-edge style (§10.8), which a 2017 file
-    /// stores with the style; how a 2026 file stores them is not known,
-    /// so a 2026 file written from the model leaves them out.
+    /// The strokes of a sketchy-edge style (§10.8, §16.14).
     pub strokes: Option<Strokes>,
     /// The style's items that `settings` does not name, as the file
     /// holds them (§10.8, §16.14): both containers list a style's items
@@ -625,9 +640,7 @@ pub struct Scene {
     pub in_animation: bool,
     /// The scene's preview image, a PNG, as the file holds it.
     pub thumbnail: Option<Vec<u8>>,
-    /// The photo of a Match Photo scene (§10.10), which a 2017 file
-    /// stores with the scene; how a 2026 file stores it is not known, so
-    /// a 2026 file written from the model leaves it out.
+    /// The photo of a Match Photo scene (§10.10, §16.15).
     pub match_photo: Option<MatchPhoto>,
 }
 
@@ -663,6 +676,16 @@ pub struct Font {
     pub italic: bool,
     /// Points.
     pub size_pt: u32,
+    /// Sized in model units (the font dialog's Height) rather than in
+    /// points.
+    pub model_height: bool,
+    /// The model-units height, metres: 10 inches until one is set.
+    pub height_m: f64,
+}
+
+impl Font {
+    /// The height a font is stored with until one is set: 10 inches.
+    pub const DEFAULT_HEIGHT_M: f64 = 10.0 / INCH;
 }
 
 /// What a text or dimension is attached to (§16.13 anchor).
@@ -721,6 +744,9 @@ pub struct Text {
     /// The direction the view looked along when the text was placed
     /// (a unit vector; `[0, 0, -1]` when unknown).
     pub view_direction: [f64; 3],
+    /// The leader is hidden (Entity Info ▸ Leader ▸ Hidden); `leader`
+    /// keeps the kind it had.
+    pub leader_hidden: bool,
 }
 
 impl Default for Text {
@@ -743,6 +769,7 @@ impl Default for Text {
             casts_shadows: true,
             receives_shadows: true,
             view_direction: [0.0, 0.0, -1.0],
+            leader_hidden: false,
         }
     }
 }
@@ -762,7 +789,7 @@ pub struct Dimension {
     pub x_axis: [f64; 3],
     /// Offset of the dimension line from the measured points, metres.
     pub offset_m: f64,
-    /// 0 above, 1 centred, 3 below.
+    /// 0 above, 1 centred, 3 outside the dimension line.
     pub text_position: u32,
     /// Text aligned to the dimension line (else to the screen).
     pub aligned: bool,
@@ -779,9 +806,72 @@ pub struct Dimension {
     /// Whether it casts and receives shadows (§5.2, §16.4).
     pub casts_shadows: bool,
     pub receives_shadows: bool,
-    /// A field of the record, 1 or 2, whose meaning is not decoded;
-    /// kept for a round trip (§10.1).
+    /// Which way the basis lies (§16.13 `0x5bd1`): 1 when `x_axis` runs
+    /// along the measured line and the dimension line is offset along
+    /// `normal × x_axis`; 2 when the frame is turned a quarter turn, the
+    /// measured line running along `normal × x_axis` and the offset along
+    /// `−x_axis`.
     pub variant: u32,
+}
+
+/// A radial dimension (§10.12, §16.13): the radius of an arc or the
+/// diameter of a circle, measured on one of its edges.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadialDimension {
+    pub pid: u32,
+    /// The owning definition's `Definition::map_index`; `None` for a
+    /// dimension among the model's own entities.
+    pub def_index: Option<usize>,
+    /// The persistent id of an edge of the measured arc or circle, in
+    /// the same entity list.
+    pub edge: Option<u32>,
+    /// A diameter (else a radius).
+    pub diameter: bool,
+    /// The leader: its angle on the curve, radians, in the frame of the
+    /// edge's arc, and its end's offset from the curve, inches, negative
+    /// outward. The end lies at `radius − leader[1]` from the centre on
+    /// that angle (§10.12).
+    pub leader: [f64; 2],
+    /// Empty for the automatic measurement text.
+    pub text_override: String,
+    /// Index into `Model::fonts`.
+    pub font: Option<usize>,
+    /// Text aligned to the dimension line (else to the screen).
+    pub aligned: bool,
+    /// The arrow at the end: 0 none, 1 slash, 2 dot, 3 closed, 4 open.
+    pub arrow: u32,
+    /// The layer's archive slot (0 = the default layer); link via
+    /// `Model::layer_of`.
+    pub layer: u16,
+    /// The material's archive slot; link via `Model::material_of`.
+    pub material: Option<u16>,
+    pub hidden: bool,
+    /// Whether it casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
+}
+
+impl Default for RadialDimension {
+    /// A visible radius dimension with a closed arrow that casts and
+    /// receives shadows; the rest zero.
+    fn default() -> RadialDimension {
+        RadialDimension {
+            pid: 0,
+            def_index: None,
+            edge: None,
+            diameter: false,
+            leader: [0.0; 2],
+            text_override: String::new(),
+            font: None,
+            aligned: false,
+            arrow: 3,
+            layer: 0,
+            material: None,
+            hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
+        }
+    }
 }
 
 impl Default for Dimension {
@@ -877,7 +967,7 @@ pub struct DimensionDefaults {
     pub aligned: bool,
     /// 0 none, 1 slash, 2 dot, 3 closed, 4 open.
     pub arrow: u32,
-    /// 0 above, 1 centred, 3 below.
+    /// 0 above, 1 centred, 3 outside the dimension line.
     pub text_position: u32,
     pub color: [u8; 4],
 }

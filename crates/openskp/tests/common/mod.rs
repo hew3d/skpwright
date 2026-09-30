@@ -166,6 +166,9 @@ pub fn same_camera(a: &openskp::Camera, b: &openskp::Camera, what: &str) {
         a.two_point_perspective, b.two_point_perspective,
         "{what}: two-point"
     );
+    assert_eq!(a.aspect_ratio, b.aspect_ratio, "{what}: aspect ratio");
+    assert_eq!(a.scale_2d, b.scale_2d, "{what}: 2D scale");
+    assert_eq!(a.offset_2d, b.offset_2d, "{what}: 2D offset");
 }
 
 /// Every rendering-option field the 2017 block carries.
@@ -498,9 +501,11 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                     openskp::Owner::Image(..) => "image",
                     openskp::Owner::SectionPlane(..) => "section plane",
                     openskp::Owner::GuidePoint(..) => "guide point",
+                    openskp::Owner::Polyline(..) => "polyline",
                     openskp::Owner::Guide(_) => "guide",
                     openskp::Owner::Text(_) => "text",
                     openskp::Owner::Dimension(_) => "dimension",
+                    openskp::Owner::RadialDimension(_) => "radial dimension",
                     openskp::Owner::RenderingOptions => "rendering options",
                 };
                 x.dictionaries
@@ -738,6 +743,9 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
                 );
             }
         }
+        for (x, y) in a.styles.iter().zip(order.iter().map(|&i| &b.styles[i])) {
+            assert_eq!(x.strokes, y.strokes, "{what}: strokes of style {:?}", x.name);
+        }
         assert_eq!(
             own_watermarks(&a.watermarks),
             own_watermarks(&b.watermarks),
@@ -786,6 +794,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
                 (None, None) => {}
                 _ => panic!("{what}: axes presence"),
             }
+            assert_eq!(sa.match_photo, sb.match_photo, "{what}: matched photo");
             // house-plus's hidden entities are among the ids the conversion
             // renumbers, so only the count is compared there.
             assert_eq!(
@@ -842,6 +851,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
                 "{what}: leader offset"
             );
             assert_eq!(x.leader, y.leader, "{what}: leader");
+            assert_eq!(x.leader_hidden, y.leader_hidden, "{what}: leader hidden");
             assert_eq!(x.arrow, y.arrow, "{what}: arrow");
             assert!(
                 close3(x.view_direction, y.view_direction, 1e-9),
@@ -853,6 +863,26 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
                 drawn(&b, y.layer, y.material, y.hidden, (y.casts_shadows, y.receives_shadows)),
                 "{what}: layer, material, hidden"
             );
+        }
+        // Radial dimensions, as a multiset of what each one holds.
+        let radials = |m: &Model| {
+            multiset(m.radial_dimensions.iter().map(|d| {
+                (
+                    d.diameter,
+                    d.leader.map(|x| (x * 1e9).round() as i64),
+                    d.text_override.clone(),
+                    d.aligned,
+                    d.arrow,
+                    format!("{:?}", font_of(m, d.font)),
+                    d.edge.is_some(),
+                    drawn(m, d.layer, d.material, d.hidden, (d.casts_shadows, d.receives_shadows)),
+                )
+            }))
+        };
+        assert_eq!(radials(&a), radials(&b), "{what}: radial dimensions");
+        if same_ids {
+            let edges = |m: &Model| multiset(m.radial_dimensions.iter().map(|d| d.edge));
+            assert_eq!(edges(&a), edges(&b), "{what}: radial dimension edges");
         }
         let dims = |m: &Model| -> BTreeMap<i64, openskp::Dimension> {
             m.dimensions
@@ -988,11 +1018,23 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
                         p.point_m.map(k6),
                         p.anchor_m.map(k6),
                         drawn(m, p.layer, p.material, p.hidden, (p.casts_shadows, p.receives_shadows)),
+                        p.flag,
                     )
                 })
             }))
         };
         assert_eq!(points(&a), points(&b), "{what}: guide points");
+        let polylines = |m: &Model| {
+            multiset(m.geometry.iter().flat_map(|r| {
+                r.polylines.iter().map(|p| {
+                    (
+                        p.points_m.iter().map(|q| q.map(k6)).collect::<Vec<_>>(),
+                        drawn(m, p.layer, p.material, p.hidden, (p.casts_shadows, p.receives_shadows)),
+                    )
+                })
+            }))
+        };
+        assert_eq!(polylines(&a), polylines(&b), "{what}: polylines");
         let guides = |m: &Model| {
             multiset(m.guides.iter().map(|g| {
                 (

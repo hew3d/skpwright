@@ -46,12 +46,12 @@ println!("{} ({} definitions, {} materials)",
 | `container` | which file layout the model was read from: `Container::Carchive2017` or `Container::Zip` |
 | `definitions` | component/group definitions (`name`, `guid`, map slot, `behaviour`, `timestamp`) |
 | `instances` | placements: persistent id (`pid`), definition ref, 13-value transform, name, global store-map `slot` |
-| `geometry` | per-definition/root `GeometryRun`s: resolved `Topology` counts, a materialized `Mesh`, child `PlacedInstance`s, placed `SectionPlane`s |
+| `geometry` | per-definition/root `GeometryRun`s: resolved `Topology` counts, a materialized `Mesh`, child `PlacedInstance`s, placed `SectionPlane`s, `GuidePoint`s and 3D `Polyline`s |
 | `materials`, `layers`, `guides`, `attributes`, `images` | appearance and document data |
 | `scenes` | the document's named views, as typed `Scene`s (see below) |
 | `camera`, `rendering`, `shadows`, `units` | the current view and document settings: `Camera`, `RenderingOptions`, `ShadowInfo`, `Units` |
 | `styles`, `active_style`, `watermarks` | saved `Style`s, the index into `styles` of the active one, and the current view's `Watermark`s |
-| `fonts`, `texts`, `dimensions` | annotation entities: `Font`s, and `Text`/`Dimension` entities that index into `fonts` |
+| `fonts`, `texts`, `dimensions`, `radial_dimensions` | annotation entities: `Font`s, and `Text`/`Dimension`/`RadialDimension` entities that index into `fonts` |
 | `diagnostics` | every anomaly the walk recorded — an empty desync set is the clean-parse signal |
 | `scene()` | the composed instance tree as `Node`s with world transforms, inherited materials, visibility |
 | `material_of(slot)`, `layer_of(slot)`, `applied_size_of(slot)` | resolve store-map slot references from meshes/instances |
@@ -110,8 +110,8 @@ for node in model.scene() {
 structs, shared by both readers: `Camera`, `RenderingOptions`,
 `ShadowInfo`, `Units`, `Style`, `Watermark`, `Axes`, `TextDefaults`,
 `DimensionDefaults`, `Animation`, `SceneProperties`, `Scene`, `Font`,
-`Anchor`, `Leader`, `Text`, `Dimension`, and `Behaviour` (a definition's
-component behaviour). Positions are in metres and angles in degrees,
+`Anchor`, `Leader`, `Text`, `Dimension`, `RadialDimension`, `Strokes`,
+`MatchPhoto`, and `Behaviour` (a definition's component behaviour). Positions are in metres and angles in degrees,
 matching the rest of the API; the one value kept in the document's
 display unit is `Units::length_snap_length`.
 
@@ -291,10 +291,9 @@ file written from a model carries and leaves behind is listed in
 
 What `Model::write` does not carry: the undecoded records of
 `docs/SKP_FORMAT.md` §16.16, which are written at the constant values
-every corpus file shares, and, in a 2026 file, a scene's matched photo
-and a sketchy style's strokes, whose 2026 form is not known
-(`Document::notes` says when either was left out). A `Document` edit
-keeps all of them.
+every corpus file shares, and, in a 2026 file, a 2017 definition's
+point (`Definition::point_m`), for which the container has no record.
+A `Document` edit keeps all of them.
 
 Beyond geometry and settings, a model carries what the files store of
 each object: `Model::dictionaries` holds the attribute dictionaries of
@@ -304,12 +303,14 @@ element — text, dimension, guide, guide point, section plane, edge —
 has its `layer`, `material` and `hidden`; every one, faces, edges and
 placed images included, whether it `casts_shadows` and
 `receives_shadows`; a `PlacedInstance` its `guid` and `locked`; a `Definition` its
-`thumbnail`, `thumbnail_camera` and `flag`; a `Scene` its `thumbnail`
-and `match_photo`; a `Style` its `strokes` and the `items` its
-settings do not name; a `Material` its
-`colorize_type`; the model its `thumbnail` and `preview`,
-`classifications`, `active_layer`, `current_material` and
-`selected_scene`. Every one of
+`thumbnail`, `thumbnail_camera`, `flag` and `point_m`; a `Scene` its
+`thumbnail` and `match_photo`; a `Style` its `strokes` and the `items`
+its settings do not name; a `Material` its
+`colorize_type`; a `GuidePoint` its `flag`; a `Text` whether its
+`leader_hidden`; a `Font` its `model_height` and `height_m`; a
+`Camera` its `aspect_ratio`, `scale_2d` and `offset_2d`; the model its
+`thumbnail` and `preview`, `classifications`, `active_layer`,
+`current_material`, `selected_scene` and `app_session_count`. Every one of
 these types has a `Default`, so a program builds one by naming the
 fields it sets.
 

@@ -88,6 +88,18 @@ pub enum Entity {
         /// Boxed: the payload is far larger than a map slot (see `Ftc`).
         body: Box<DimensionBody>,
     },
+    /// A radial dimension — `CDimensionRadial` schema 2 (§10.12).
+    RadialDimension {
+        pid: u32,
+        body: Box<RadialDimensionBody>,
+    },
+    /// A 3D polyline — `CPolyline3d` schema 0 (§10.13): its points,
+    /// inches.
+    Polyline {
+        pid: u32,
+        points_in: Vec<[f64; 3]>,
+        drawn: Drawn,
+    },
     /// A text annotation — leader or screen text (SKP_FORMAT §10.2). The
     /// fields after `content` are decoded only when the middle has the
     /// documented length; otherwise they stay at their defaults.
@@ -102,6 +114,9 @@ pub enum Entity {
         bold: bool,
         italic: bool,
         size_pt: u32,
+        /// Sized in model units, and that height in inches (§10.1).
+        model_height: bool,
+        height_in: f64,
     },
     /// An in-list component/group instance (Phase 3.3, SKP_FORMAT §4o):
     /// the def-ref is the referenced definition's declared map index (on the
@@ -143,6 +158,9 @@ pub enum Entity {
         /// from, inches; boxed.
         points_in: Box<[[f64; 3]; 2]>,
         drawn: Drawn,
+        /// The byte after the points: 1 from the Tape Measure, 0 in some
+        /// third-party components; not decoded.
+        flag: u8,
     },
     /// A tape-measure guide LINE — schema 1 (guide.skp root list, §4l
     /// single-instance rules): preamble + drawbase + point (inches) +
@@ -317,6 +335,8 @@ pub struct DefMeta {
     pub behaviour: crate::settings::Behaviour,
     /// The first byte after the timestamp (§7.1).
     pub flag: bool,
+    /// The three f64 after it, inches (§7.1).
+    pub point_in: [f64; 3],
 }
 
 /// A linear dimension's payload (§10.1), boxed behind
@@ -335,8 +355,24 @@ pub struct DimensionBody {
     pub offset: f64,
     pub text_position: u32,
     pub aligned: bool,
-    /// The u32 after the basis, 1 or 2 (§10.1).
+    /// The u32 after the basis, 1 or 2: which way the basis lies (§16.13).
     pub variant: u32,
+}
+
+/// A radial dimension's payload (§10.12), boxed behind
+/// [`Entity::RadialDimension`].
+#[derive(Debug, Clone)]
+pub struct RadialDimensionBody {
+    pub drawn: Drawn,
+    pub arrow: u32,
+    pub text_override: String,
+    pub font: Child,
+    pub aligned: bool,
+    /// An edge of the measured arc or circle.
+    pub edge: Child,
+    /// The leader's angle on the curve and its end's offset (§10.12).
+    pub leader: [f64; 2],
+    pub diameter: bool,
 }
 
 /// A text annotation's payload (§10.2), boxed behind [`Entity::Text`].
@@ -355,6 +391,8 @@ pub struct TextBody {
     pub view_direction: [f64; 3],
     pub leader: u32,
     pub arrow: u32,
+    /// The leader-shown byte is 0 (§10.2).
+    pub leader_hidden: bool,
 }
 
 /// The per-face texture placement payload (§9), boxed behind
@@ -386,6 +424,8 @@ impl Entity {
             Entity::Face { pid, .. } => Some(*pid),
             Entity::ArcCurve { pid, .. } => Some(*pid),
             Entity::Dimension { pid, .. } => Some(*pid),
+            Entity::RadialDimension { pid, .. } => Some(*pid),
+            Entity::Polyline { pid, .. } => Some(*pid),
             Entity::Text { pid, .. } => Some(*pid),
             Entity::InstancePlaced { pid, .. } => Some(*pid),
             Entity::SectionPlane { pid, .. } => Some(*pid),
@@ -410,6 +450,8 @@ impl Entity {
             Entity::EdgeUse { .. } => "CEdgeUse",
             Entity::ArcCurve { .. } => "CArcCurve",
             Entity::Dimension { .. } => "CDimensionLinear",
+            Entity::RadialDimension { .. } => "CDimensionRadial",
+            Entity::Polyline { .. } => "CPolyline3d",
             Entity::Text { .. } => "CText",
             Entity::Font { .. } => "CSkFont",
             Entity::InstancePlaced { is_group, .. } => {
@@ -556,6 +598,8 @@ const CONT_REGISTRY: &[(&str, std::ops::RangeInclusive<u32>, Reader)] = &[
     ("CRelationship", 0..=0, r_crelationship),
     ("CConstructionLine", 1..=1, r_cconstructionline),
     ("CMaterial", 12..=12, r_cmaterial),
+    ("CDimensionRadial", 2..=2, r_cdimensionradial),
+    ("CPolyline3d", 0..=0, r_cpolyline3d),
 ];
 
 /// Dispatch a class body reader. `Ok(None)` = no reader will run: either the
@@ -721,6 +765,8 @@ fn r_cskfont(ar: &mut CArchive) -> Result<Entity, Stall> {
         bold: t[0] != 0,
         italic: t[1] != 0,
         size_pt: u32::from_le_bytes([t[2], t[3], t[4], t[5]]),
+        model_height: t[6] != 0,
+        height_in: f64::from_le_bytes(t[7..15].try_into().unwrap()),
     })
 }
 
@@ -820,7 +866,7 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
     let leader = ar.u4()?;
     ar.take(6)?; // u32, u8, u8
     let arrow = ar.u4()?;
-    ar.take(1)?;
+    let leader_hidden = ar.take(1)?[0] == 0;
     if ar.d.get(ar.pos..ar.pos + 3) != Some(&[0xff, 0xfe, 0xff][..]) {
         let mapindex = ar.map.len();
         ar.pos = start;
@@ -842,6 +888,7 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
             view_direction,
             leader,
             arrow,
+            leader_hidden,
         }),
     })
 }
@@ -881,12 +928,58 @@ fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
     for slot in anchor_in.iter_mut() {
         *slot = ar.f8()?;
     }
-    ar.take(1)?; // u8 flag (1 in the corpus instance, 0 mid-definition)
+    let flag = ar.take(1)?[0]; // 1 in the corpus instance, 0 mid-definition
     Ok(Entity::ConstructionPoint {
         pid,
         points_in: Box::new([point_in, anchor_in]),
         drawn,
+        flag,
     })
+}
+
+/// `CDimensionRadial` schema 2 (SKP_FORMAT §10.12): preamble + drawbase +
+/// text-override string + font object + u8 aligned + u32 arrow + the
+/// pointer to an edge of the measured arc or circle + 2 f64 (leader
+/// placement) + u8 diameter.
+fn r_cdimensionradial(ar: &mut CArchive) -> Result<Entity, Stall> {
+    let pid = entity_preamble(ar)?;
+    let drawn = Drawn::of(ar.take(10)?);
+    let text_override = ar.utf16()?;
+    let font = ar.read_object()?;
+    let aligned = ar.take(1)?[0] != 0;
+    let arrow = ar.u4()?;
+    let edge = ar.read_object()?;
+    let leader = [ar.f8()?, ar.f8()?];
+    let diameter = ar.take(1)?[0] != 0;
+    Ok(Entity::RadialDimension {
+        pid,
+        body: Box::new(RadialDimensionBody {
+            drawn,
+            arrow,
+            text_override,
+            font,
+            aligned,
+            edge,
+            leader,
+            diameter,
+        }),
+    })
+}
+
+/// `CPolyline3d` schema 0 (SKP_FORMAT §10.13): preamble + drawbase + u32
+/// count + count × 3 f64 points, inches.
+fn r_cpolyline3d(ar: &mut CArchive) -> Result<Entity, Stall> {
+    let pid = entity_preamble(ar)?;
+    let drawn = Drawn::of(ar.take(10)?);
+    let n = ar.u4()? as usize;
+    if n.saturating_mul(24) > ar.d.len().saturating_sub(ar.pos) {
+        return Err(Stall::new("<polyline points>", ar.pos, ar.map.len()));
+    }
+    let mut points_in = Vec::with_capacity(n);
+    for _ in 0..n {
+        points_in.push([ar.f8()?, ar.f8()?, ar.f8()?]);
+    }
+    Ok(Entity::Polyline { pid, points_in, drawn })
 }
 
 /// `CImage` schema 1 (SKP_FORMAT §4l, revised on guest-house): preamble,
@@ -1108,6 +1201,11 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
     // face the sun).
     let p = ar.pos;
     let flag = ar.d.get(p).is_some_and(|b| *b != 0);
+    let f8_at = |o: usize| {
+        ar.d.get(o..o + 8)
+            .map_or(0.0, |b| f64::from_le_bytes(b.try_into().unwrap()))
+    };
+    let point_in = [f8_at(p + 1), f8_at(p + 9), f8_at(p + 17)];
     let behaviour = match ar.d.get(p + 28..p + 39) {
         Some(b) => crate::settings::Behaviour {
             glues_to_surface: b[0] != 0,
@@ -1152,6 +1250,7 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
             timestamp,
             behaviour,
             flag,
+            point_in,
         }),
         decl_index: decl.saturating_sub(1),
         count,

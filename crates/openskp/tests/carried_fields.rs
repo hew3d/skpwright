@@ -116,6 +116,7 @@ fn model() -> Model {
         hidden: true,
         casts_shadows: false,
         receives_shadows: true,
+        flag: 0,
     });
     m.geometry[root].sections.push(SectionPlane {
         pid: 0,
@@ -279,6 +280,7 @@ fn check(m: &Model, b: &Model, what: &str) {
         .find(|p| (p.point_m[0] - 0.4).abs() < 1e-9)
         .expect("the guide point");
     assert_eq!(drawn(b, gp.layer, gp.material, gp.hidden, (gp.casts_shadows, gp.receives_shadows)), want, "{what}: guide point");
+    assert_eq!(gp.flag, 0, "{what}: guide point flag");
     let sp = b.geometry[root]
         .sections
         .iter()
@@ -406,15 +408,16 @@ fn every_carried_field_survives_a_2026_write() {
     check(&m, &b, "2026");
 }
 
-/// What a 2017 file holds that a 2026 file is not known to: strokes and
-/// a matched photo survive a 2017 write, and a 2026 write says it left
-/// them out.
+/// Strokes and a matched photo survive a write of either container.
 #[test]
-fn strokes_and_a_matched_photo_are_2017_only() {
+fn strokes_and_a_matched_photo_survive_both_writes() {
     let mut m = Model::read(corpus("2017/two-scenes.skp")).unwrap();
     m.styles[0].strokes = Some(openskp::Strokes {
-        numbers: [0.01, 2.0],
-        settings: (16, 1, 3),
+        dropout_length: 0.01,
+        fade_factor: 2.0,
+        width: 16,
+        halo: true,
+        halo_length: 3,
         variants: 2,
         lengths: vec![32, 64],
         images: vec![png(5), png(6), png(7), png(8)],
@@ -434,9 +437,10 @@ fn strokes_and_a_matched_photo_are_2017_only() {
     assert_eq!(b.scenes[0].match_photo, m.scenes[0].match_photo, "matched photo");
     let doc = Document::from_model(&m).unwrap();
     let notes = doc.notes().join("\n");
-    assert!(notes.contains("strokes") && notes.contains("matched photo"), "{notes}");
+    assert!(!notes.contains("strokes") && !notes.contains("matched photo"), "{notes}");
     let b = Model::parse(&doc.write().unwrap()).unwrap();
-    assert!(b.styles[0].strokes.is_none() && b.scenes[0].match_photo.is_none());
+    assert_eq!(b.styles[0].strokes, m.styles[0].strokes, "strokes, 2026");
+    assert_eq!(b.scenes[0].match_photo, m.scenes[0].match_photo, "matched photo, 2026");
 }
 
 /// Definition previews are entries named after their definitions; names
@@ -582,4 +586,102 @@ fn behaviour_extra_and_container_flags() {
     let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
     assert_eq!(def(&b).behaviour.extra, 0x7a, "2017");
     assert_eq!(run(&b), None, "2017");
+}
+
+/// The fields decoded from the Make 2017 pairs survive a write of either
+/// container, set to values no corpus file holds: the camera's 2D pan,
+/// zoom and aspect ratio and its undecoded pair, the shadow settings'
+/// daylight saving and north, a model-height font, a hidden leader, a
+/// radial dimension, a 3D polyline; the definition point in 2017 and
+/// `0x020d` in 2026, which the other container has no place for.
+#[test]
+fn decoded_extras_survive_both_writes() {
+    let mut m = Model::read(corpus("2017/circle.skp")).unwrap();
+    let cam = m.camera.as_mut().unwrap();
+    cam.aspect_ratio = 1.5;
+    cam.scale_2d = 0.75;
+    cam.offset_2d = [0.125, -0.25];
+    cam.two_point_perspective = true;
+    cam.undecoded = [2.0, 500.0];
+    let sh = m.shadows.as_mut().unwrap();
+    sh.daylight_saving = true;
+    sh.north = [0.6, 0.8, 0.0];
+    sh.north_displayed = true;
+    m.fonts.push(openskp::Font {
+        family: "Arial".into(),
+        bold: true,
+        italic: false,
+        size_pt: 14,
+        model_height: true,
+        height_m: 0.1,
+    });
+    let font = m.fonts.len() - 1;
+    m.texts.push(openskp::Text {
+        content: "hidden leader".into(),
+        leader: openskp::Leader::ViewBased,
+        leader_hidden: true,
+        font: Some(font),
+        ..Default::default()
+    });
+    let root = m.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+    let edge = m.geometry[root].mesh.edges[3].pid;
+    m.radial_dimensions.push(openskp::RadialDimension {
+        edge: Some(edge),
+        diameter: true,
+        leader: [1.25, -50.0],
+        text_override: "D".into(),
+        font: Some(font),
+        aligned: true,
+        arrow: 2,
+        hidden: true,
+        ..Default::default()
+    });
+    m.geometry[root].polylines.push(openskp::Polyline {
+        points_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.5], [1.0, 1.0, 1.0]],
+        casts_shadows: false,
+        ..Default::default()
+    });
+    m.definitions[0].point_m = [1.0, 2.0, 3.0];
+    m.app_session_count = Some(3);
+
+    let check = |b: &Model, what: &str| {
+        let (x, y) = (m.camera.as_ref().unwrap(), b.camera.as_ref().unwrap());
+        assert_eq!(
+            (y.aspect_ratio, y.scale_2d, y.offset_2d, y.two_point_perspective, y.undecoded),
+            (x.aspect_ratio, x.scale_2d, x.offset_2d, x.two_point_perspective, x.undecoded),
+            "{what}: camera"
+        );
+        let (x, y) = (m.shadows.as_ref().unwrap(), b.shadows.as_ref().unwrap());
+        assert_eq!(
+            (y.daylight_saving, y.north, y.north_displayed),
+            (x.daylight_saving, x.north, x.north_displayed),
+            "{what}: shadows"
+        );
+        let f = b.fonts.iter().find(|f| f.family == "Arial").expect("the font");
+        assert_eq!(f, &m.fonts[font], "{what}: font");
+        let t = b.texts.iter().find(|t| t.content == "hidden leader").expect("the text");
+        assert!(t.leader_hidden && t.leader == openskp::Leader::ViewBased, "{what}: leader");
+        assert_eq!(b.fonts[t.font.unwrap()].family, "Arial", "{what}: text font");
+        assert_eq!(b.radial_dimensions.len(), 1, "{what}: radial dimensions");
+        let (x, y) = (&m.radial_dimensions[0], &b.radial_dimensions[0]);
+        assert_eq!(
+            (y.edge, y.diameter, y.leader, &y.text_override, y.aligned, y.arrow, y.hidden),
+            (x.edge, x.diameter, x.leader, &x.text_override, x.aligned, x.arrow, x.hidden),
+            "{what}: radial dimension"
+        );
+        assert_eq!(b.fonts[y.font.unwrap()].family, "Arial", "{what}: radial font");
+        let root = b.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+        assert_eq!(b.geometry[root].polylines.len(), 1, "{what}: polylines");
+        let p = &b.geometry[root].polylines[0];
+        assert_eq!(p.points_m, m.geometry[root].polylines[0].points_m, "{what}: polyline points");
+        assert!(!p.casts_shadows && p.receives_shadows, "{what}: polyline shadows");
+    };
+    let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
+    check(&b, "2017");
+    assert_eq!(b.definitions[0].point_m, [1.0, 2.0, 3.0], "2017: definition point");
+    assert_eq!(b.app_session_count, None, "2017: no session count");
+    let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
+    check(&b, "2026");
+    assert_eq!(b.definitions[0].point_m, [0.0; 3], "2026: no definition point");
+    assert_eq!(b.app_session_count, Some(3), "2026: session count");
 }

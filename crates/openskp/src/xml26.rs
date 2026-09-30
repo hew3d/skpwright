@@ -198,6 +198,7 @@ pub(crate) fn style_xml(
     ro: &RenderingOptions,
     watermarks: &[(Watermark, String)],
     extra: &[crate::StyleItem],
+    strokes: Option<&crate::Strokes>,
 ) -> String {
     // (id, variant type, text)
     let mut items: Vec<(u32, u32, String)> = Vec::new();
@@ -257,7 +258,12 @@ pub(crate) fn style_xml(
         esc(desc)
     ));
     let mut wrote_5001 = false;
+    let mut wrote_strokes = strokes.is_none();
     for (id, ty, text) in &items {
+        if *id > crate::file17::ITEM_STROKES && !wrote_strokes {
+            out.push_str(&strokes_item(strokes.unwrap()));
+            wrote_strokes = true;
+        }
         if *id > 5001 && !wrote_5001 {
             out.push_str(&watermark_item(watermarks));
             wrote_5001 = true;
@@ -266,11 +272,53 @@ pub(crate) fn style_xml(
             "    <sty:item id=\"{id}\">\n      <t:variant type=\"{ty}\">{text}</t:variant>\n    </sty:item>\n"
         ));
     }
+    if !wrote_strokes {
+        out.push_str(&strokes_item(strokes.unwrap()));
+    }
     if !wrote_5001 {
         out.push_str(&watermark_item(watermarks));
     }
     out.push_str("  </sty:style>\n</styleDocument>\n");
     out
+}
+
+/// The archive file name of a sketchy-edge style's `k`-th stroke image
+/// (§16.14): `Stroke_<variant>_<length>.png`, the variants of the first
+/// length first.
+pub(crate) fn stroke_file(st: &crate::Strokes, k: usize) -> String {
+    let variants = st.variants.max(1) as usize;
+    let length = st.lengths.get(k / variants).copied().unwrap_or(0);
+    format!("Stroke_{}_{length}.png", k % variants)
+}
+
+/// Item 1013: a sketchy-edge style's strokes, `<nprEdge>` with its
+/// lengths and images (§16.14).
+fn strokes_item(st: &crate::Strokes) -> String {
+    let mut s = String::new();
+    s.push_str("    <sty:item id=\"1013\">\n      <t:variant type=\"13\" xmlns:n0=\"http://sketchup.google.com/schemas/sketchup/1.0/npr\">\n");
+    s.push_str(&format!(
+        "        <n0:nprEdge dropoutLength=\"{}\" fadeFactor=\"{}\" width=\"{}\" useHalo=\"{}\" haloLength=\"{}\" numProtos=\"{}\">\n",
+        g17(st.dropout_length),
+        g17(st.fade_factor),
+        st.width,
+        st.halo as u8,
+        st.halo_length,
+        st.variants
+    ));
+    s.push_str("          <n0:lengths>\n");
+    for l in &st.lengths {
+        s.push_str(&format!("            <n0:length>{l}</n0:length>\n"));
+    }
+    s.push_str("          </n0:lengths>\n          <n0:images>\n");
+    for k in 0..st.images.len() {
+        let f = stroke_file(st, k);
+        s.push_str(&format!(
+            "            <n0:image id=\"{}\" path=\"./{f}\" file_name=\"{f}\"/>\n",
+            k + 1
+        ));
+    }
+    s.push_str("          </n0:images>\n        </n0:nprEdge>\n      </t:variant>\n    </sty:item>\n");
+    s
 }
 
 /// Item 5001: the watermark list, backgrounds before the `<MODEL SPACE>`

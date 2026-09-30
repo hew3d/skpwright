@@ -714,6 +714,7 @@ pub fn component_tree(
             thumbnail: None,
             thumbnail_camera: None,
             flag: true,
+            point_m: [0.0; 3],
         })
         .collect();
     let instances = insts

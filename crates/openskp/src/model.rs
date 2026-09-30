@@ -5,7 +5,7 @@
 
 use crate::ctx::Container;
 use crate::settings::{
-    Animation, Axes, Camera, Dimension, DimensionDefaults, Font, RenderingOptions, Scene,
+    Animation, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, RenderingOptions, Scene,
     ShadowInfo, Style, Text, TextDefaults, Units, Watermark,
 };
 use crate::{
@@ -70,12 +70,17 @@ pub struct Model {
     pub fonts: Vec<Font>,
     pub texts: Vec<Text>,
     pub dimensions: Vec<Dimension>,
+    pub radial_dimensions: Vec<RadialDimension>,
     /// The model axes.
     pub axes: Option<Axes>,
     pub text_defaults: Option<TextDefaults>,
     pub dimension_defaults: Option<DimensionDefaults>,
     /// Use anti-aliased textures (Model Info ▸ Rendering).
     pub anti_aliased_textures: Option<bool>,
+    /// The 2026 top-level `0x020d` (§16.16): 1 in a file the web app
+    /// saved right after loading, 2 and 3 in files it saved later in the
+    /// same session; `None` where the file has none (a 2017 file).
+    pub app_session_count: Option<u32>,
     pub animation: Animation,
     /// The model has a geographic location set.
     pub geo_located: bool,
@@ -135,10 +140,12 @@ impl Default for Model {
             fonts: Vec::new(),
             texts: Vec::new(),
             dimensions: Vec::new(),
+            radial_dimensions: Vec::new(),
             axes: None,
             text_defaults: None,
             dimension_defaults: None,
             anti_aliased_textures: None,
+            app_session_count: None,
             animation: Animation::default(),
             geo_located: false,
             definition_links: Vec::new(),
@@ -536,10 +543,12 @@ impl Model {
             fonts: s17.fonts,
             texts: s17.texts,
             dimensions: s17.dimensions,
+            radial_dimensions: s17.radial_dimensions,
             axes: s17.axes,
             text_defaults: s17.text_defaults,
             dimension_defaults: s17.dimension_defaults,
             anti_aliased_textures: s17.anti_aliased_textures,
+            app_session_count: None,
             animation,
             geo_located,
             definition_links,
@@ -644,6 +653,7 @@ impl Model {
                 thumbnail,
                 thumbnail_camera,
                 flag: meta.flag,
+                point_m: meta.point_in.map(|x| x / INCH),
             });
         }
         definition_links.sort_unstable();
@@ -728,6 +738,12 @@ impl Model {
             {
                 own.insert(slot, crate::Owner::GuidePoint(ri, k));
             }
+            for (k, (slot, _)) in slots()
+                .filter(|(_, s)| matches!(s, Slot::Object(Entity::Polyline { .. })))
+                .enumerate()
+            {
+                own.insert(slot, crate::Owner::Polyline(ri, k));
+            }
             drop(own);
             let count = |cls: &str| {
                 slots()
@@ -756,6 +772,8 @@ impl Model {
                     section_planes: count("CSectionPlane"),
                     images_placed: count("CImage"),
                     construction_points: count("CConstructionPoint"),
+                    radial_dimensions: count("CDimensionRadial"),
+                    polylines: count("CPolyline3d"),
                 },
                 resolved,
                 // Global map ⇒ a back-ref `r` IS `map[r]`: base 1 makes
@@ -838,6 +856,7 @@ impl Model {
                             pid,
                             points_in,
                             drawn,
+                            flag,
                         }) => Some(crate::GuidePoint {
                             pid: *pid,
                             point_m: points_in[0].map(|x| x / INCH),
@@ -847,7 +866,24 @@ impl Model {
                             hidden: drawn.hidden,
                             casts_shadows: drawn.casts_shadows,
                             receives_shadows: drawn.receives_shadows,
+                            flag: *flag,
                         }),
+                        _ => None,
+                    })
+                    .collect(),
+                polylines: slots()
+                    .filter_map(|(_, s)| match s {
+                        Slot::Object(Entity::Polyline { pid, points_in, drawn }) => {
+                            Some(crate::Polyline {
+                                pid: *pid,
+                                points_m: points_in.iter().map(|p| p.map(|x| x / INCH)).collect(),
+                                layer: drawn.layer,
+                                material: (drawn.material != 0).then_some(drawn.material),
+                                hidden: drawn.hidden,
+                                casts_shadows: drawn.casts_shadows,
+                                receives_shadows: drawn.receives_shadows,
+                            })
+                        }
                         _ => None,
                     })
                     .collect(),
@@ -1019,7 +1055,12 @@ impl Model {
         {
             let mut slot_of_pid: std::collections::HashMap<u32, usize> = Default::default();
             for (slot, e) in map.iter().enumerate() {
-                if let Slot::Object(Entity::Text { pid, .. } | Entity::Dimension { pid, .. }) = e {
+                if let Slot::Object(
+                    Entity::Text { pid, .. }
+                    | Entity::Dimension { pid, .. }
+                    | Entity::RadialDimension { pid, .. },
+                ) = e
+                {
                     slot_of_pid.entry(*pid).or_insert(slot);
                 }
             }
@@ -1043,10 +1084,13 @@ impl Model {
             for dm in &mut s17.dimensions {
                 dm.def_index = owner(dm.pid);
             }
+            for dm in &mut s17.radial_dimensions {
+                dm.def_index = owner(dm.pid);
+            }
             // Texts and dimensions own dictionaries by their place in the
             // model's lists, which is the map's order.
             let mut own = owners.borrow_mut();
-            let (mut ti, mut di) = (0, 0);
+            let (mut ti, mut di, mut rdi) = (0, 0, 0);
             for (slot, e) in map.iter().enumerate() {
                 match e {
                     Slot::Object(Entity::Text { .. }) => {
@@ -1056,6 +1100,10 @@ impl Model {
                     Slot::Object(Entity::Dimension { .. }) => {
                         own.insert(slot, crate::Owner::Dimension(di));
                         di += 1;
+                    }
+                    Slot::Object(Entity::RadialDimension { .. }) => {
+                        own.insert(slot, crate::Owner::RadialDimension(rdi));
+                        rdi += 1;
                     }
                     _ => {}
                 }
@@ -1177,10 +1225,12 @@ impl Model {
             fonts: s17.fonts,
             texts: s17.texts,
             dimensions: s17.dimensions,
+            radial_dimensions: s17.radial_dimensions,
             axes: s17.axes,
             text_defaults: s17.text_defaults,
             dimension_defaults: s17.dimension_defaults,
             anti_aliased_textures: s17.anti_aliased_textures,
+            app_session_count: None,
             animation,
             geo_located,
             definition_links,
@@ -1369,6 +1419,8 @@ impl Model {
                 None => j.raw_null(),
             }
             j.m_bool("flag", def.flag);
+            j.key("point_m");
+            j.f64_arr(&def.point_m);
             j.end_obj();
         });
 
@@ -1420,6 +1472,19 @@ impl Model {
             j.m_usize("loops", r.topology.loops);
             j.m_usize("edge_uses", r.topology.edge_uses);
             j.m_usize("curves", r.topology.curves);
+            j.key("polylines");
+            j.arr(&r.polylines, |j, p| {
+                j.begin_obj();
+                j.m_usize("pid", p.pid as usize);
+                j.key("points_m");
+                j.begin_arr();
+                for q in &p.points_m {
+                    j.comma();
+                    j.f64_arr(q);
+                }
+                j.end_arr();
+                j.end_obj();
+            });
             j.key("resolved");
             j.begin_arr();
             j.comma();
@@ -1661,12 +1726,36 @@ impl Model {
             j.m_bool("bold", f.bold);
             j.m_bool("italic", f.italic);
             j.m_usize("size_pt", f.size_pt as usize);
+            j.m_bool("model_height", f.model_height);
+            j.m_f64("height_m", f.height_m);
             j.end_obj();
         });
         j.key("texts");
         j.arr(&self.texts, text_json);
         j.key("dimensions");
         j.arr(&self.dimensions, dimension_json);
+        j.key("radial_dimensions");
+        j.arr(&self.radial_dimensions, |j, d| {
+            j.begin_obj();
+            j.m_usize("pid", d.pid as usize);
+            j.key("edge");
+            match d.edge {
+                Some(e) => j.raw_usize(e as usize),
+                None => j.raw_null(),
+            }
+            j.m_bool("diameter", d.diameter);
+            j.key("leader");
+            j.f64_arr(&d.leader);
+            j.m_str("text_override", &d.text_override);
+            j.m_bool("aligned", d.aligned);
+            j.m_usize("arrow", d.arrow as usize);
+            j.key("font");
+            match d.font {
+                Some(i) => j.raw_usize(i),
+                None => j.raw_null(),
+            }
+            j.end_obj();
+        });
         j.key("axes");
         opt(&mut j, self.axes.as_ref(), axes_json);
         j.key("text_defaults");
@@ -1698,6 +1787,11 @@ impl Model {
         j.key("anti_aliased_textures");
         match self.anti_aliased_textures {
             Some(b) => j.raw_bool(b),
+            None => j.raw_null(),
+        }
+        j.key("app_session_count");
+        match self.app_session_count {
+            Some(n) => j.raw_usize(n as usize),
             None => j.raw_null(),
         }
         j.key("animation");
@@ -2211,9 +2305,11 @@ fn owner_json(j: &mut Json, o: crate::Owner) {
         Owner::Image(r, i) => ("image", &[r, i]),
         Owner::SectionPlane(r, i) => ("section_plane", &[r, i]),
         Owner::GuidePoint(r, i) => ("guide_point", &[r, i]),
+        Owner::Polyline(r, i) => ("polyline", &[r, i]),
         Owner::Guide(i) => ("guide", &[i]),
         Owner::Text(i) => ("text", &[i]),
         Owner::Dimension(i) => ("dimension", &[i]),
+        Owner::RadialDimension(i) => ("radial_dimension", &[i]),
         Owner::RenderingOptions => ("rendering_options", &[]),
     };
     j.begin_arr();
@@ -2323,6 +2419,12 @@ fn camera_json(j: &mut Json, c: &Camera) {
     j.m_f64("parallel_height_m", c.parallel_height_m);
     j.m_bool("two_point_perspective", c.two_point_perspective);
     j.m_str("description", &c.description);
+    j.key("undecoded");
+    j.f64_arr(&c.undecoded);
+    j.m_f64("aspect_ratio", c.aspect_ratio);
+    j.m_f64("scale_2d", c.scale_2d);
+    j.key("offset_2d");
+    j.f64_arr(&c.offset_2d);
     j.end_obj();
 }
 
@@ -2362,6 +2464,10 @@ fn shadow_json(j: &mut Json, s: &ShadowInfo) {
     j.m_usize("light", s.light as usize);
     j.m_usize("dark", s.dark as usize);
     j.m_bool("use_sun_for_shading", s.use_sun_for_shading);
+    j.m_bool("daylight_saving", s.daylight_saving);
+    j.key("north");
+    j.f64_arr(&s.north);
+    j.m_bool("north_displayed", s.north_displayed);
     j.end_obj();
 }
 
@@ -2414,6 +2520,11 @@ fn style_json(j: &mut Json, s: &Style) {
             j.end_arr();
             j.m_usize("variants", st.variants as usize);
             j.m_usize("images", st.images.len());
+            j.m_f64("dropout_length", st.dropout_length);
+            j.m_f64("fade_factor", st.fade_factor);
+            j.m_usize("width", st.width as usize);
+            j.m_bool("halo", st.halo);
+            j.m_usize("halo_length", st.halo_length as usize);
             j.end_obj();
         }
         None => j.raw_null(),
@@ -2511,6 +2622,7 @@ fn text_json(j: &mut Json, t: &Text) {
         },
     );
     j.m_usize("arrow", t.arrow as usize);
+    j.m_bool("leader_hidden", t.leader_hidden);
     j.key("font");
     match t.font {
         Some(i) => j.raw_usize(i),
@@ -2724,6 +2836,8 @@ mod tests {
             section_planes: 0,
             images_placed: 0,
             construction_points: 0,
+            radial_dimensions: 0,
+            polylines: 0,
         }
     }
 
@@ -2766,6 +2880,7 @@ mod tests {
             sections: vec![],
             curves: vec![],
             guide_points: vec![],
+            polylines: vec![],
             images: vec![],
             active_section: None,
             relationships: vec![],
@@ -2856,6 +2971,7 @@ mod tests {
             sections: vec![],
             curves: vec![],
             guide_points: vec![],
+            polylines: vec![],
             images: vec![],
             active_section: None,
             relationships: vec![],

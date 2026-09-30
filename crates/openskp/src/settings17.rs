@@ -26,6 +26,7 @@ pub(crate) struct Settings17 {
     pub fonts: Vec<Font>,
     pub texts: Vec<Text>,
     pub dimensions: Vec<Dimension>,
+    pub radial_dimensions: Vec<RadialDimension>,
     pub axes: Option<Axes>,
     pub text_defaults: Option<TextDefaults>,
     pub dimension_defaults: Option<DimensionDefaults>,
@@ -177,6 +178,8 @@ fn font_ref(
         bold: t[0] != 0,
         italic: t[1] != 0,
         size_pt: u32::from_le_bytes([t[2], t[3], t[4], t[5]]),
+        model_height: t[6] != 0,
+        height_m: f64::from_le_bytes(t[7..15].try_into().ok()?) / INCH,
     });
     Some((Some(s.fonts.len() - 1), j + 15))
 }
@@ -265,6 +268,9 @@ struct StyleRec {
     /// The item-5001 entries: an inline watermark, a back-reference, or the
     /// null that separates backgrounds from overlays.
     list: Vec<WmEntry>,
+    /// Item 1013, a sketchy-edge style's strokes: the images written
+    /// inline (a back-reference is not followed).
+    strokes: Option<Strokes>,
 }
 
 enum WmEntry {
@@ -418,10 +424,58 @@ fn style_at(d: &[u8], i: usize) -> Option<StyleRec> {
     j += 4;
     let mut settings = RenderingOptions::default();
     let mut list = Vec::new();
+    let mut strokes = None;
     for _ in 0..n {
         let key = u32le(d, j)?;
         let count = u32le(d, j + 4)? as usize;
         j += 8;
+        if key == crate::file17::ITEM_STROKES {
+            // Two f64 (the count is 2), u32, u8, u32, u32 variants, the
+            // counted lengths, the counted images (§10.8).
+            if count != 2 {
+                return None;
+            }
+            let (dropout_length, fade_factor) = (f64le(d, j)?, f64le(d, j + 8)?);
+            let width = u32le(d, j + 16)?;
+            let halo = *d.get(j + 20)? != 0;
+            let halo_length = u32le(d, j + 21)?;
+            let variants = u32le(d, j + 25)?;
+            let nl = u32le(d, j + 29)? as usize;
+            if nl > 64 {
+                return None;
+            }
+            j += 33;
+            let lengths = (0..nl).map(|k| u32le(d, j + 4 * k)).collect::<Option<Vec<_>>>()?;
+            j += 4 * nl;
+            let ni = u32le(d, j)? as usize;
+            if ni > 4096 {
+                return None;
+            }
+            j += 4;
+            let mut images = Vec::with_capacity(ni);
+            for _ in 0..ni {
+                let (inline, body) = object_ref(d, j)?;
+                if inline {
+                    let subtype = u32le(d, body)?;
+                    let len = u32le(d, body + 4)? as usize;
+                    images.push(d.get(body + 8..body + 8 + len)?.to_vec());
+                    j = body + 8 + len + if subtype == 1 { 4 } else { 0 };
+                } else {
+                    j = body;
+                }
+            }
+            strokes = Some(Strokes {
+                dropout_length,
+                fade_factor,
+                width,
+                halo,
+                halo_length,
+                variants,
+                lengths,
+                images,
+            });
+            continue;
+        }
         if key == 5001 {
             let mut background = true;
             for _ in 0..count {
@@ -467,6 +521,7 @@ fn style_at(d: &[u8], i: usize) -> Option<StyleRec> {
         description,
         settings,
         list,
+        strokes,
     })
 }
 
@@ -530,7 +585,7 @@ fn styles_of(
             guid: r.guid.clone(),
             settings: r.settings.clone(),
             watermarks: resolve(r),
-            strokes: None,
+            strokes: r.strokes.clone(),
             items: Vec::new(),
         });
     }
@@ -717,9 +772,10 @@ fn scene_at(
     // u8 (1), the PNG length and the PNG; `01 00` and `00 00` by nothing
     // (the reference that follows the last scene is the document's
     // selected scene, not a thumbnail).
-    let mut end = j + 21;
-    if d.get(j + 19..j + 21)? == [1, 1] {
-        end = j + 26 + u32le(d, j + 22)? as usize;
+    let (match_photo, a) = photo_at(d, j + 17)?;
+    let mut end = a + 2;
+    if d.get(a..a + 2)? == [1, 1] {
+        end = a + 7 + u32le(d, a + 3)? as usize;
     }
     Some((
         Scene {
@@ -736,8 +792,66 @@ fn scene_at(
             hidden_layers,
             in_animation: anim != 0,
             thumbnail: None,
-            match_photo: None,
+            match_photo,
         },
+        end,
+    ))
+}
+
+/// A scene's matched-photo pointer at `at` (§10.10): null, a reference
+/// to a photo written before, or an inline `CBackgroundImage` — the
+/// photo and the offset after it.
+fn photo_at(d: &[u8], at: usize) -> Option<(Option<MatchPhoto>, usize)> {
+    let (new, b) = object_ref(d, at)?;
+    if !new {
+        return Some((None, b));
+    }
+    // The preamble: a null attribute container and a persistent id.
+    let (attrs, p) = object_ref(d, b)?;
+    if attrs || u16le(d, b)? != 0 {
+        return None;
+    }
+    let mask = *d.get(p)?;
+    let p = p + 1 + (mask & 0x0F).count_ones() as usize;
+    let path = mfc_str_at(d, p)?;
+    let q = mfc_str_end_at(d, p)? + 4;
+    // The image, an inline CDib: subtype, length, bytes, and a quality
+    // after a JPEG.
+    let (inline, r) = object_ref(d, q)?;
+    let (image, r) = if inline {
+        let subtype = u32le(d, r)?;
+        let n = u32le(d, r + 4)? as usize;
+        let bytes = d.get(r + 8..r + 8 + n)?.to_vec();
+        (bytes, r + 8 + n + if subtype == 1 { 4 } else { 0 })
+    } else {
+        (Vec::new(), r)
+    };
+    let width = u32le(d, r)?;
+    let height = u32le(d, r + 4)?;
+    let time = u32le(d, r + 12)?;
+    let scale = f64le(d, r + 17)?;
+    let n = u32le(d, r + 25)? as usize;
+    if n > 64 {
+        return None;
+    }
+    let points = (0..n)
+        .map(|k| {
+            let o = r + 29 + 24 * k;
+            Some([f64le(d, o)?, f64le(d, o + 8)?, f64le(d, o + 16)?])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let end = r + 29 + 24 * n + 36;
+    d.get(end - 1)?;
+    Some((
+        Some(MatchPhoto {
+            path,
+            image,
+            width,
+            height,
+            time,
+            scale,
+            points,
+        }),
         end,
     ))
 }
@@ -755,6 +869,8 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
             bold,
             italic,
             size_pt,
+            model_height,
+            height_in,
         }) = e
         {
             font_index.insert(slot, s.fonts.len());
@@ -763,6 +879,8 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                 bold: *bold,
                 italic: *italic,
                 size_pt: *size_pt,
+                model_height: *model_height,
+                height_m: height_in / INCH,
             });
         }
     }
@@ -815,6 +933,31 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     hidden: t.drawn.hidden,
                     casts_shadows: t.drawn.casts_shadows,
                     receives_shadows: t.drawn.receives_shadows,
+                    leader_hidden: t.leader_hidden,
+                });
+            }
+            Slot::Object(Entity::RadialDimension { pid, body: rd }) => {
+                s.radial_dimensions.push(RadialDimension {
+                    pid: *pid,
+                    def_index: None, // set by the caller from the map slot
+                    edge: match rd.edge {
+                        Child::Obj(slot) => match map.get(slot) {
+                            Some(Slot::Object(e)) => e.pid(),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    diameter: rd.diameter,
+                    leader: rd.leader,
+                    text_override: rd.text_override.clone(),
+                    font: font_of(&rd.font),
+                    aligned: rd.aligned,
+                    arrow: rd.arrow,
+                    layer: rd.drawn.layer,
+                    material: (rd.drawn.material != 0).then_some(rd.drawn.material),
+                    hidden: rd.drawn.hidden,
+                    casts_shadows: rd.drawn.casts_shadows,
+                    receives_shadows: rd.drawn.receives_shadows,
                 });
             }
             Slot::Object(Entity::Dimension { pid, body: dm }) => {

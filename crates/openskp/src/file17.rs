@@ -471,6 +471,33 @@ pub(crate) struct Text17 {
     pub tail: [u8; 5],
 }
 
+/// A radial dimension (§10.12): a circle's or an arc's radius or
+/// diameter.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct RadialDimension17 {
+    pub pre: Pre,
+    pub drawbase: Drawbase,
+    pub text: S16,
+    pub font: Ptr,
+    pub aligned: u8,
+    pub arrow: u32,
+    /// An edge of the measured arc or circle.
+    pub edge: Ptr,
+    /// The leader's angle on the curve and its end's offset (§10.12).
+    pub leader: [f64; 2],
+    /// 1 for a diameter, 0 for a radius.
+    pub diameter: u8,
+}
+
+/// A 3D polyline (§10.13): a chain of points.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Polyline17 {
+    pub pre: Pre,
+    pub drawbase: Drawbase,
+    /// Inches.
+    pub points: Vec<[f64; 3]>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct SectionPlane17 {
     pub pre: Pre,
@@ -609,12 +636,14 @@ pub(crate) struct StyleItem {
 /// drawn with, one for each stroke length and variant.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Strokes17 {
-    /// Two numbers, 0.0–0.02 and 1.0–2.1 observed.
+    /// The dropout length and the fade factor (§10.8).
     pub numbers: [f64; 2],
-    /// 8, 12, 16 and 24 observed; the height of the images in most
-    /// styles.
+    /// The width: 8, 12, 16 and 24 observed; the height of the images
+    /// in most styles.
     pub a: u32,
+    /// Halo on.
     pub b: u8,
+    /// The halo length.
     pub c: u32,
     /// The images stored for each length.
     pub variants: u32,
@@ -750,6 +779,8 @@ pub(crate) enum Body {
     Ftc(Box<Ftc17>),
     Font(Font17),
     Dimension(Box<Dimension17>),
+    RadialDimension(Box<RadialDimension17>),
+    Polyline(Box<Polyline17>),
     Text(Box<Text17>),
     SectionPlane(Box<SectionPlane17>),
     GuidePoint(Box<GuidePoint17>),
@@ -786,6 +817,8 @@ const CLASSES: &[&str] = &[
     "CFaceTextureCoords",
     "CSkFont",
     "CDimensionLinear",
+    "CDimensionRadial",
+    "CPolyline3d",
     "CText",
     "CSectionPlane",
     "CConstructionPoint",
@@ -819,6 +852,8 @@ impl Body {
             Body::Ftc(v) => &v.pre,
             Body::Font(v) => &v.pre,
             Body::Dimension(v) => &v.pre,
+            Body::RadialDimension(v) => &v.pre,
+            Body::Polyline(v) => &v.pre,
             Body::Text(v) => &v.pre,
             Body::SectionPlane(v) => &v.pre,
             Body::GuidePoint(v) => &v.pre,
@@ -870,6 +905,8 @@ impl Body {
             "CFaceTextureCoords" => Body::Ftc(Default::default()),
             "CSkFont" => Body::Font(Default::default()),
             "CDimensionLinear" => Body::Dimension(Default::default()),
+            "CDimensionRadial" => Body::RadialDimension(Default::default()),
+            "CPolyline3d" => Body::Polyline(Default::default()),
             "CText" => Body::Text(Default::default()),
             "CSectionPlane" => Body::SectionPlane(Default::default()),
             "CConstructionPoint" => Body::GuidePoint(Default::default()),
@@ -910,6 +947,8 @@ impl Body {
             Body::Ftc(_) => "CFaceTextureCoords",
             Body::Font(_) => "CSkFont",
             Body::Dimension(_) => "CDimensionLinear",
+            Body::RadialDimension(_) => "CDimensionRadial",
+            Body::Polyline(_) => "CPolyline3d",
             Body::Text(_) => "CText",
             Body::SectionPlane(_) => "CSectionPlane",
             Body::GuidePoint(_) => "CConstructionPoint",
@@ -1499,6 +1538,30 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             ar.f64(&mut v.zero)?;
             ar.u32(&mut v.text_position)
         }
+        Body::RadialDimension(v) => {
+            pre(ar, &mut v.pre)?;
+            drawbase(ar, &mut v.drawbase)?;
+            ar.str(&mut v.text)?;
+            ar.ptr_to(&mut v.font, FONT)?;
+            ar.u8(&mut v.aligned)?;
+            ar.u32(&mut v.arrow)?;
+            ar.ptr_to(&mut v.edge, &["CEdge"])?;
+            ar.f64s(&mut v.leader)?;
+            ar.u8(&mut v.diameter)
+        }
+        Body::Polyline(v) => {
+            pre(ar, &mut v.pre)?;
+            drawbase(ar, &mut v.drawbase)?;
+            let n = ar.count(v.points.len())?;
+            if ar.reading() {
+                v.points.clear();
+                v.points.resize(n, [0.0; 3]);
+            }
+            for p in v.points.iter_mut() {
+                ar.f64s(p)?;
+            }
+            Ok(())
+        }
         Body::Text(v) => {
             pre(ar, &mut v.pre)?;
             drawbase(ar, &mut v.drawbase)?;
@@ -2064,6 +2127,8 @@ mod tests {
         let mut f = read("feature-pack.skp");
         each_object(&mut f, &mut |o| match &mut o.body {
             Body::Text(t) => t.drawbase.material = Ptr::Null,
+            Body::RadialDimension(t) => t.drawbase.material = Ptr::Null,
+            Body::Polyline(t) => t.drawbase.material = Ptr::Null,
             Body::Dimension(d) => d.drawbase.material = Ptr::Null,
             _ => {}
         });

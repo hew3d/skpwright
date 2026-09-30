@@ -55,6 +55,12 @@ pub(crate) fn camera(n: &Node<'_>) -> Result<Camera, Error> {
             f64_at(n.get(0x34C0)).unwrap_or(1.0),
             f64_at(n.get(0x34C1)).unwrap_or(1000.0),
         ],
+        aspect_ratio: f64_at(n.get(0x34C5)).unwrap_or(0.0),
+        scale_2d: f64_at(n.get(0x34CB)).unwrap_or(1.0),
+        offset_2d: [
+            f64_at(n.get(0x34CC)).unwrap_or(0.0),
+            f64_at(n.get(0x34CD)).unwrap_or(0.0),
+        ],
     })
 }
 
@@ -89,11 +95,21 @@ pub(crate) fn shadow(n: &Node<'_>) -> Result<ShadowInfo, Error> {
     })
 }
 
-/// The items of a `style.xml`: `(item id, variant type, text)` for the
-/// scalar items, and the watermarks of item 5001.
-fn style_document(xml: &str) -> (Vec<(u32, u32, String)>, Vec<(Watermark, Option<String>)>) {
+/// A style document's parts: `(item id, variant type, text)` for the
+/// scalar items, the
+/// watermarks of item 5001, and the strokes of item 1013 with the file
+/// names of their images.
+type StyleDocument = (
+    Vec<(u32, u32, String)>,
+    Vec<(Watermark, Option<String>)>,
+    Option<(Strokes, Vec<String>)>,
+);
+
+/// The items of a `style.xml` (§16.14).
+fn style_document(xml: &str) -> StyleDocument {
     let mut items = Vec::new();
     let mut watermarks = Vec::new();
+    let mut strokes = None;
     let mut rest = xml;
     while let Some(i) = rest.find("<sty:item id=\"") {
         rest = &rest[i + 14..];
@@ -112,15 +128,60 @@ fn style_document(xml: &str) -> (Vec<(u32, u32, String)>, Vec<(Watermark, Option
         let Some(gt) = after.find('>') else { break };
         let body = &after[gt + 1..];
         let end = body.find("</sty:item>").unwrap_or(body.len());
-        if ty == 13 {
+        if ty == 13 && id == 5001 {
             watermarks = screen_images(&body[..end]);
+        } else if ty == 13 && id == crate::file17::ITEM_STROKES {
+            strokes = npr_edge(&body[..end]);
+        } else if ty == 13 {
+            // Another structured item: none is observed.
         } else {
             let value = crate::read26::unescape(body[..end.min(body.find('<').unwrap_or(end))].trim());
             items.push((id, ty, value));
         }
         rest = &body[end..];
     }
-    (items, watermarks)
+    (items, watermarks, strokes)
+}
+
+/// Item 1013 of a sketchy-edge style, `<nprEdge>` (§16.14): the stroke
+/// settings, the lengths, and the image file names in their order (the
+/// variants of the first length first).
+fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
+    let a = xml_attrs(xml, ":nprEdge ")?;
+    let f = |k: &str| a.get(k).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
+    let u = |k: &str| a.get(k).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+    let mut lengths = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find(":length>") {
+        let body = &rest[i + 8..];
+        let Some(end) = body.find('<') else { break };
+        if let Ok(n) = body[..end].trim().parse::<u32>() {
+            lengths.push(n);
+        }
+        rest = &body[end..];
+    }
+    let mut files = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find(":image ") {
+        let Some(im) = xml_attrs(&rest[i..], ":image ") else { break };
+        if let Some(name) = im.get("file_name") {
+            files.push(name.clone());
+        }
+        rest = &rest[i + 7..];
+    }
+    Some((
+        Strokes {
+            dropout_length: f("dropoutLength"),
+            fade_factor: f("fadeFactor"),
+            width: u("width"),
+            halo: u("useHalo") != 0,
+            halo_length: u("haloLength"),
+            variants: u("numProtos"),
+            lengths,
+            images: Vec::new(),
+        },
+        files,
+    ))
 }
 
 /// The `<screenimage>` entries of a watermark list, in order, without the
@@ -191,14 +252,22 @@ fn screen_images(xml: &str) -> Vec<(Watermark, Option<String>)> {
 fn style_settings(
     zip: &dyn Entries,
     name: &str,
-) -> (RenderingOptions, Vec<Watermark>, Vec<crate::StyleItem>) {
+) -> (RenderingOptions, Vec<Watermark>, Vec<crate::StyleItem>, Option<Strokes>) {
     let mut ro = RenderingOptions::default();
     let mut extra = Vec::new();
     let Ok(Some(xml)) = zip.read(&format!("styles/{name}/style.xml")) else {
-        return (ro, Vec::new(), extra);
+        return (ro, Vec::new(), extra, None);
     };
     let xml = String::from_utf8_lossy(&xml);
-    let (items, watermarks) = style_document(&xml);
+    let (items, watermarks, strokes) = style_document(&xml);
+    // The stroke images sit beside the document.
+    let strokes = strokes.map(|(mut st, files)| {
+        st.images = files
+            .iter()
+            .filter_map(|f| zip.read(&format!("styles/{name}/{f}")).ok().flatten())
+            .collect();
+        st
+    });
     let watermarks: Vec<Watermark> = watermarks
         .into_iter()
         .map(|(mut w, path)| {
@@ -237,7 +306,7 @@ fn style_settings(
             ro.set_item(id, v);
         }
     }
-    (ro, watermarks, extra)
+    (ro, watermarks, extra, strokes)
 }
 
 /// The styles of `0x0206` (§16.14): the saved styles, the active style's
@@ -275,7 +344,7 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
         for st in list.nodes(0x6B6C)? {
             let id = entity_id(&st)?;
             let name = text(st.get(0x6B6F));
-            let (settings, watermarks, items) = style_settings(zip, &name);
+            let (settings, watermarks, items, strokes) = style_settings(zip, &name);
             by_id.insert(id, name.clone());
             if Some(id) == active_id {
                 active = Some(out.len());
@@ -289,7 +358,7 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
                     .unwrap_or_default(),
                 settings,
                 watermarks,
-                strokes: None,
+                strokes,
                 items,
             });
         }
@@ -322,6 +391,7 @@ pub(crate) fn scenes(
     let Some(sec) = top.node(0x0207)? else {
         return Ok((out, None));
     };
+    let photos = match_photos(top, zip)?;
     let list = sec.need(0x6D60)?;
     // The selected scene, by the id of its record (§16.10).
     let selected = uint(list.get(0x6D62));
@@ -368,11 +438,56 @@ pub(crate) fn scenes(
                 .map(|t| text(t.get(0x2134)))
                 .filter(|p| !p.is_empty())
                 .and_then(|p| zip.read(&p).ok().flatten()),
-            match_photo: None,
+            match_photo: uint(pg.get(0x7156)).and_then(|id| photos.get(&(id as u32)).cloned()),
         });
     }
     let selected = selected.and_then(|id| scene_ids.iter().position(|x| *x == Some(id as u32)));
     Ok((out, selected))
+}
+
+/// The matched photos of `0x0201` (§16.15) by their ids: each image's
+/// source path, its archive entry, size and time, and the Match Photo
+/// scale and points.
+fn match_photos(
+    top: &Node<'_>,
+    zip: &dyn crate::zip::Entries,
+) -> Result<HashMap<u32, MatchPhoto>, Error> {
+    let mut out = HashMap::new();
+    let Some(list) = top.node(0x0201)? else {
+        return Ok(out);
+    };
+    for p in list.nodes(0x2904)? {
+        let im = p.need(0x2905)?.need(0x2AF8)?;
+        let entry = match im.node(0x2AFB)? {
+            Some(r) => r.node(0x2328)?.map(|x| text(x.get(0x232A))),
+            None => None,
+        };
+        let points = p
+            .get(0x2908)
+            .map(|r| {
+                r.data
+                    .chunks_exact(24)
+                    .map(|c| {
+                        let f = |k: usize| f64::from_le_bytes(c[k * 8..k * 8 + 8].try_into().unwrap());
+                        [f(0), f(1), f(2)]
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.insert(entity_id(&p)?, MatchPhoto {
+            path: text(im.get(0x2AF9)),
+            image: entry
+                .filter(|e| !e.is_empty())
+                .and_then(|e| zip.read(&e).ok().flatten())
+                .unwrap_or_default(),
+            width: uint(im.get(0x2AFC)).unwrap_or(0) as u32,
+            height: uint(im.get(0x2AFD)).unwrap_or(0) as u32,
+            time: uint(im.get(0x2AFF)).unwrap_or(0) as u32,
+            scale: f64_at(p.get(0x2907)).unwrap_or(1.0),
+            points,
+        });
+    }
+    Ok(out)
 }
 
 /// The fonts of `0x01fd` (§16.13) and their id → index map.
@@ -389,6 +504,8 @@ pub(crate) fn fonts(top: &Node<'_>) -> Result<(Vec<Font>, HashMap<u32, usize>), 
             bold: flag(f.get(0x5016)),
             italic: flag(f.get(0x5017)),
             size_pt: uint(f.get(0x5018)).unwrap_or(0),
+            model_height: flag(f.get(0x5019)),
+            height_m: f64_at(f.get(0x501A)).map_or(Font::DEFAULT_HEIGHT_M, |h| h / INCH),
         });
     }
     Ok((out, by_id))
@@ -470,6 +587,7 @@ pub(crate) fn texts(
             view_direction: f64s::<3>(t.get(0x55F7), t.at).unwrap_or([0.0, 0.0, -1.0]),
             arrow: uint(t.get(0x55FA)).unwrap_or(0),
             font: uint(t.get(0x55F9)).and_then(|id| fonts.get(&id).copied()),
+            leader_hidden: uint(t.get(0x55FC)) == Some(0),
         }, dicts));
     }
     Ok(out)
@@ -510,6 +628,45 @@ pub(crate) fn dimensions(
             variant: uint(d.get(0x5BD1)).unwrap_or(1),
             aligned: flag(base.get(0x59DB)),
             font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
+        }, dicts));
+    }
+    Ok(out)
+}
+
+/// The radial dimensions of an entity container (§16.13 `0x139a`).
+pub(crate) fn radial_dimensions(
+    container: &Node<'_>,
+    fonts: &HashMap<u32, usize>,
+    def_index: Option<usize>,
+    slots: &crate::read26::Slots,
+) -> Result<Vec<(RadialDimension, Vec<crate::Dictionary>)>, Error> {
+    let mut out = Vec::new();
+    let Some(list) = container.node(0x139A)? else {
+        return Ok(out);
+    };
+    for d in list.nodes(0x5DC0)? {
+        let base = d.need(0x59D8)?;
+        let (layer, material, hidden) = slots.drawn(&base)?;
+        let (casts_shadows, receives_shadows) = slots.shadows(&base)?;
+        let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&base));
+        out.push((RadialDimension {
+            layer,
+            material,
+            hidden,
+            casts_shadows,
+            receives_shadows,
+            arrow: uint(base.get(0x59DC)).unwrap_or(0),
+            def_index,
+            pid: entity_id(&base.need(0x07D0)?)?,
+            text_override: text(base.get(0x59D9)),
+            aligned: flag(base.get(0x59DB)),
+            font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
+            edge: uint(d.get(0x5DC1)).map(|v| v as u32),
+            leader: [
+                f64_at(d.get(0x5DC3)).unwrap_or(0.0),
+                f64_at(d.get(0x5DC4)).unwrap_or(0.0),
+            ],
+            diameter: flag(d.get(0x5DC5)),
         }, dicts));
     }
     Ok(out)
