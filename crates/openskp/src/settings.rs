@@ -20,6 +20,10 @@ pub struct Camera {
     pub parallel_height_m: f64,
     pub two_point_perspective: bool,
     pub description: String,
+    /// The two f64 at body +72 and +80 (§10.6; §16.9 `0x34c0` /
+    /// `0x34c1`): 1.0 and 1000.0 in a view's camera, 0 and 0 in a
+    /// definition thumbnail's; meaning undecoded.
+    pub undecoded: [f64; 2],
 }
 
 impl Camera {
@@ -45,6 +49,7 @@ impl Camera {
             parallel_height_m: f(body + 97)? / INCH,
             two_point_perspective: *d.get(tail + 8)? != 0,
             description,
+            undecoded: [f(body + 72)?, f(body + 80)?],
         })
     }
 }
@@ -339,7 +344,7 @@ fn inches_to_m_or_unset(x: f64) -> f64 {
 }
 
 /// The sun and shadow settings of the document or a scene (§10.9, §16.11).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShadowInfo {
     /// Date and time, UNIX seconds.
     pub time: u32,
@@ -358,6 +363,37 @@ pub struct ShadowInfo {
     /// 0–100.
     pub dark: u32,
     pub use_sun_for_shading: bool,
+    /// Daylight saving time applies (§10.9 `0x6592`).
+    pub daylight_saving: bool,
+    /// The north direction in model space, a unit vector; (0, 1, 0)
+    /// unless north was turned (§10.9 `0x6598`).
+    pub north: [f64; 3],
+    /// Whether the north direction is drawn (§16.11 `0x659a`).
+    pub north_displayed: bool,
+}
+
+impl Default for ShadowInfo {
+    /// Zero and empty, north along green.
+    fn default() -> ShadowInfo {
+        ShadowInfo {
+            time: 0,
+            city: String::new(),
+            country: String::new(),
+            longitude: 0.0,
+            latitude: 0.0,
+            tz_offset_h: 0.0,
+            displayed: false,
+            on_faces: false,
+            on_ground: false,
+            from_edges: false,
+            light: 0,
+            dark: 0,
+            use_sun_for_shading: false,
+            daylight_saving: false,
+            north: [0.0, 1.0, 0.0],
+            north_displayed: false,
+        }
+    }
 }
 
 /// The document's unit settings (`UnitsOptions`, §16.12).
@@ -507,6 +543,31 @@ pub struct Style {
     /// stores with the style; how a 2026 file stores them is not known,
     /// so a 2026 file written from the model leaves them out.
     pub strokes: Option<Strokes>,
+    /// The style's items that `settings` does not name, as the file
+    /// holds them (§10.8, §16.14): both containers list a style's items
+    /// by the same ids, so each is written back to either. Items a later
+    /// SketchUp adds (1016, 4007, 8100–8107) land here.
+    pub items: Vec<StyleItem>,
+}
+
+/// A style item by its id (§10.8, §16.14).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyleItem {
+    pub id: u32,
+    pub value: StyleValue,
+}
+
+/// A style item's value: the 2017 value types and the 2026 variant types
+/// (1 bool, 4 integer, 7 double; a 2017 colour is 2026 type 4).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StyleValue {
+    Bool(bool),
+    Int(i32),
+    Double(f64),
+    Colour([u8; 4]),
+    /// A 2026 variant type with no known 2017 counterpart (type 6 on
+    /// items 8102, 8103 and 8107), with its text.
+    Other { kind: u32, text: String },
 }
 
 /// The model axes: origin in metres and three unit directions.
@@ -654,6 +715,9 @@ pub struct Text {
     /// The material's archive slot; link via `Model::material_of`.
     pub material: Option<u16>,
     pub hidden: bool,
+    /// Whether it casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
     /// The direction the view looked along when the text was placed
     /// (a unit vector; `[0, 0, -1]` when unknown).
     pub view_direction: [f64; 3],
@@ -676,6 +740,8 @@ impl Default for Text {
             layer: 0,
             material: None,
             hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
             view_direction: [0.0, 0.0, -1.0],
         }
     }
@@ -710,6 +776,9 @@ pub struct Dimension {
     /// The material's archive slot; link via `Model::material_of`.
     pub material: Option<u16>,
     pub hidden: bool,
+    /// Whether it casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
     /// A field of the record, 1 or 2, whose meaning is not decoded;
     /// kept for a round trip (§10.1).
     pub variant: u32,
@@ -735,6 +804,8 @@ impl Default for Dimension {
             layer: 0,
             material: None,
             hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
             variant: 1,
         }
     }
@@ -749,6 +820,9 @@ pub struct Behaviour {
     pub cuts_opening: bool,
     pub always_faces_camera: bool,
     pub shadows_face_sun: bool,
+    /// The u32 after the behaviour bits (§7.1; §16.5 `0x1b5a`): 0, but
+    /// 0x7a and 0x7f on two dynamic components; meaning undecoded.
+    pub extra: u32,
 }
 
 /// Scene animation settings (`PageOptions` and `SlideshowOptions`, §16.12).

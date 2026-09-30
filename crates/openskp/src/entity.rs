@@ -42,9 +42,10 @@ pub enum Entity {
         at: u32,
         /// The slot of the edge's material, 0 for none.
         material: u16,
-        soft: bool,
-        smooth: bool,
-        hidden: bool,
+        /// The drawing flags as the 2026 byte holds them (§16.4): 0x01
+        /// hidden, 0x02 casts shadows, 0x04 receives shadows, 0x08 soft,
+        /// 0x10 smooth. One byte, so the slot stays at 64 bytes.
+        flags: u8,
         layer: u16,
         v0: Child,
         v1: Child,
@@ -56,7 +57,9 @@ pub enum Entity {
         at: u32,
         front_material: u16,
         back_material: u16,
-        hidden: bool,
+        /// 0x01 hidden, 0x02 casts shadows, 0x04 receives shadows
+        /// (§16.4), as on an edge.
+        flags: u8,
         layer: u16,
         /// Boxed: the map holds one slot per object of a multi-million
         /// object model, so the inline variant size is what bounds memory.
@@ -161,6 +164,8 @@ pub enum Entity {
         transform: Box<[f64; 13]>,
         hidden: bool,
         layer: u16,
+        /// 0x02 casts shadows, 0x04 receives shadows (§16.4).
+        flags: u8,
     },
     VersionMap {
         entries: Vec<(String, u32)>,
@@ -269,6 +274,8 @@ pub struct Drawn {
     pub material: u16,
     pub layer: u16,
     pub hidden: bool,
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
 }
 
 impl Drawn {
@@ -278,6 +285,8 @@ impl Drawn {
         Drawn {
             material: u16::from_le_bytes([b[0], b[1]]),
             hidden: b[2] != 0,
+            casts_shadows: b[3] != 0,
+            receives_shadows: b[4] != 0,
             layer: u16::from_le_bytes([b[8], b[9]]),
         }
     }
@@ -605,14 +614,21 @@ fn r_cvertex(ar: &mut CArchive) -> Result<Entity, Stall> {
     Ok(Entity::Vertex { pid, x, y, z, at })
 }
 
+/// The flags of a ten-byte drawing base (§5.2) in the 2026 layout.
+pub(crate) fn drawing_flags(b: &[u8]) -> u8 {
+    (b[2] != 0) as u8
+        | ((b[3] != 0) as u8) << 1
+        | ((b[4] != 0) as u8) << 2
+        | ((b[5] != 0) as u8) << 3
+        | ((b[6] != 0) as u8) << 4
+}
+
 fn r_cedge(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
     let at = ar.pos as u32;
     let drawbase = ar.take(10)?; // CDrawingElement base (SKP_FORMAT §4q)
     let material = u16::from_le_bytes([drawbase[0], drawbase[1]]);
-    let soft = drawbase[5] != 0;
-    let smooth = drawbase[6] != 0;
-    let hidden = drawbase[2] != 0;
+    let flags = drawing_flags(drawbase);
     let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
     let v0 = ar.read_object()?; // endpoint: inline CVertex or back-ref
     let v1 = ar.read_object()?;
@@ -621,9 +637,7 @@ fn r_cedge(ar: &mut CArchive) -> Result<Entity, Stall> {
         pid,
         at,
         material,
-        soft,
-        smooth,
-        hidden,
+        flags,
         layer,
         v0,
         v1,
@@ -657,7 +671,7 @@ fn r_cface(ar: &mut CArchive) -> Result<Entity, Stall> {
     let at = ar.pos as u32;
     let drawbase = ar.take(10)?; // SKP_FORMAT §4q
     let front_material = u16::from_le_bytes([drawbase[0], drawbase[1]]); // 0 = none
-    let hidden = drawbase[2] != 0;
+    let flags = drawing_flags(drawbase);
     let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
     let mut plane = [0.0f64; 4];
     for slot in plane.iter_mut() {
@@ -679,7 +693,7 @@ fn r_cface(ar: &mut CArchive) -> Result<Entity, Stall> {
         at,
         front_material,
         back_material,
-        hidden,
+        flags,
         layer,
         plane: Box::new(plane),
         loops,
@@ -892,6 +906,7 @@ fn r_cimage(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
     let drawbase = ar.take(10)?; // §4q
     let hidden = drawbase[2] != 0;
+    let flags = drawing_flags(drawbase);
     let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
     // The image definition's object pointer, as an instance's (§4o).
     let defref = match ar.read_object()? {
@@ -910,6 +925,7 @@ fn r_cimage(ar: &mut CArchive) -> Result<Entity, Stall> {
         transform: Box::new(transform),
         hidden,
         layer,
+        flags,
     })
 }
 
@@ -1092,13 +1108,14 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
     // face the sun).
     let p = ar.pos;
     let flag = ar.d.get(p).is_some_and(|b| *b != 0);
-    let behaviour = match ar.d.get(p + 28..p + 35) {
+    let behaviour = match ar.d.get(p + 28..p + 39) {
         Some(b) => crate::settings::Behaviour {
             glues_to_surface: b[0] != 0,
             cuts_opening: b[1] != 0,
             glue_plane: u32::from_le_bytes([b[2], b[3], b[4], b[5]]),
             always_faces_camera: b[6] & 1 != 0,
             shadows_face_sun: b[6] & 2 != 0,
+            extra: u32::from_le_bytes([b[7], b[8], b[9], b[10]]),
         },
         None => Default::default(),
     };

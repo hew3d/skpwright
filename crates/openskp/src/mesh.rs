@@ -21,6 +21,25 @@ pub struct Mesh {
     pub vertex_pids: Vec<u32>,
     pub faces: Vec<MeshFace>,
     pub edges: Vec<MeshEdge>,
+    /// Each vertex's coordinates as the file stores them, inches,
+    /// parallel to `vertices`; empty for a mesh built in memory. Metres
+    /// cannot tell every pair of neighbouring inch values apart (about a
+    /// fifth of real coordinates share a metre value with a neighbour),
+    /// so a writer stores these while they still give the vertex's
+    /// metres exactly: an unedited vertex keeps its bits (§4c).
+    pub vertices_in: Vec<[f64; 3]>,
+}
+
+impl Mesh {
+    /// The inches to store for vertex `i`: the file's own while they
+    /// still give its metres, else `convert` of the metres.
+    pub(crate) fn inches_of(&self, i: usize, convert: impl Fn(f64) -> f64) -> [f64; 3] {
+        let m = self.vertices[i];
+        match self.vertices_in.get(i) {
+            Some(x) if x.map(|v| v * METERS_PER_INCH).map(f64::to_bits) == m.map(f64::to_bits) => *x,
+            _ => m.map(convert),
+        }
+    }
 }
 
 /// A face as ordered vertex-index rings. Ring orientation is
@@ -39,11 +58,34 @@ pub struct MeshFace {
     pub back_material: Option<u16>,
     /// Per-entity hidden flag (Phase 3.4, SKP_FORMAT §4q).
     pub hidden: bool,
+    /// Whether the face casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
     /// Layer archive slot (0 = default layer); link via `Model::layer_of`.
     pub layer: u16,
     /// The face's `CFaceTextureCoords`, when it has one (§4u/§4v).
     /// A painted side WITHOUT one uses the identity placement.
     pub texture: Option<Box<FaceTexture>>,
+}
+
+impl Default for MeshFace {
+    /// A face facing up that casts and receives shadows, as SketchUp
+    /// draws one; the rest zero and empty.
+    fn default() -> MeshFace {
+        MeshFace {
+            pid: 0,
+            outer: Vec::new(),
+            holes: Vec::new(),
+            normal: [0.0, 0.0, 1.0],
+            front_material: None,
+            back_material: None,
+            hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
+            layer: 0,
+            texture: None,
+        }
+    }
 }
 
 /// Per-face texture placement (§4v), boxed on the face — a few faces in a
@@ -166,7 +208,7 @@ fn inv3(k: &[f64; 9]) -> Option<[f64; 9]> {
     ])
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct MeshEdge {
     /// The entity's persistent id (§4i).
     pub pid: u32,
@@ -176,6 +218,9 @@ pub struct MeshEdge {
     pub smooth: bool,
     /// Per-entity hidden flag (Phase 3.4, SKP_FORMAT §4q).
     pub hidden: bool,
+    /// Whether the edge casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
     /// Layer archive slot (0 = default layer); link via `Model::layer_of`.
     pub layer: u16,
     /// The material painted on the edge, by archive slot; link via
@@ -183,6 +228,26 @@ pub struct MeshEdge {
     pub material: Option<u16>,
     /// Index into the run's `curves` when the edge belongs to a curve.
     pub curve: Option<u32>,
+}
+
+impl Default for MeshEdge {
+    /// An edge that casts and receives shadows, as SketchUp draws one;
+    /// the rest zero and empty.
+    fn default() -> MeshEdge {
+        MeshEdge {
+            pid: 0,
+            v0: 0,
+            v1: 0,
+            soft: false,
+            smooth: false,
+            hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
+            layer: 0,
+            material: None,
+            curve: None,
+        }
+    }
 }
 
 /// Build the mesh from a run's object pool. `base` is the resolver's voted
@@ -237,6 +302,7 @@ pub(crate) fn build_ranges(
         if let Slot::Object(Entity::Vertex { pid, x, y, z, .. }) = slot {
             vert_of_slot.insert(i, mesh.vertices.len() as u32);
             mesh.vertex_pids.push(*pid);
+            mesh.vertices_in.push([*x, *y, *z]);
             mesh.vertices.push([
                 x * METERS_PER_INCH,
                 y * METERS_PER_INCH,
@@ -262,9 +328,7 @@ pub(crate) fn build_ranges(
         if let Slot::Object(Entity::Edge {
             pid,
             material,
-            soft,
-            smooth,
-            hidden,
+            flags,
             layer,
             v0,
             v1,
@@ -278,9 +342,11 @@ pub(crate) fn build_ranges(
                     pid: *pid,
                     v0: a,
                     v1: b,
-                    soft: *soft,
-                    smooth: *smooth,
-                    hidden: *hidden,
+                    soft: flags & 0x08 != 0,
+                    smooth: flags & 0x10 != 0,
+                    hidden: flags & 0x01 != 0,
+                    casts_shadows: flags & 0x02 != 0,
+                    receives_shadows: flags & 0x04 != 0,
                     layer: *layer,
                     material: (*material != 0).then_some(*material),
                     curve: deref(curve).and_then(|s| curve_of_slot.get(&s).copied()),
@@ -361,7 +427,7 @@ pub(crate) fn build_ranges(
             pid,
             front_material,
             back_material,
-            hidden,
+            flags,
             layer,
             plane,
             loops,
@@ -405,7 +471,9 @@ pub(crate) fn build_ranges(
             normal: plane_n,
             front_material: (*front_material != 0).then_some(*front_material),
             back_material: (*back_material != 0).then_some(*back_material),
-            hidden: *hidden,
+            hidden: flags & 0x01 != 0,
+            casts_shadows: flags & 0x02 != 0,
+            receives_shadows: flags & 0x04 != 0,
             layer: *layer,
             texture: texture_of(attrs).map(Box::new),
         });

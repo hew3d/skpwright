@@ -53,17 +53,14 @@ fn cube(size: f64, material: Option<u16>) -> Mesh {
             holes: vec![],
             normal: *normal,
             front_material: material,
-            back_material: None,
-            hidden: false,
-            layer: 0,
-            texture: None,
+            ..Default::default()
         })
         .collect();
     Mesh {
         vertices,
-        vertex_pids: vec![],
         faces,
         edges,
+        ..Default::default()
     }
 }
 

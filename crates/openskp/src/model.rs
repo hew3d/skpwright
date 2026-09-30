@@ -33,6 +33,9 @@ pub struct Model {
     /// it, which a writer takes for the default layer. SketchUp shows
     /// the active layer whatever its visibility says.
     pub active_layer: Option<usize>,
+    /// Index into `materials` of the current paint material, the one the
+    /// Paint Bucket applies (§4, §16.6); `None` for none.
+    pub current_material: Option<usize>,
     pub scenes: Vec<Scene>,
     /// Index into `scenes` of the selected scene; `None` when there is
     /// none or the reader does not know it (a writer then selects the
@@ -112,6 +115,7 @@ impl Default for Model {
             materials: Vec::new(),
             layers: Vec::new(),
             active_layer: None,
+            current_material: None,
             scenes: Vec::new(),
             selected_scene: None,
             guides: Vec::new(),
@@ -304,10 +308,14 @@ pub(crate) struct Typed {
     pub settings: crate::settings17::Settings17,
     /// The slot of the model's active layer.
     pub active_layer: Option<usize>,
+    /// The slot of the current paint material.
+    pub current_material: Option<usize>,
     /// The dictionaries of every object that holds any, by the object's
     /// slot, and the model's own.
     pub dictionaries: Vec<(usize, Vec<crate::Dictionary>)>,
     pub model_dictionaries: Vec<crate::Dictionary>,
+    /// The dictionaries of the display settings record.
+    pub rendering_dictionaries: Vec<crate::Dictionary>,
     pub thumbnail: Option<Vec<u8>>,
     pub preview: Option<Vec<u8>>,
     pub definition_thumbnails:
@@ -385,8 +393,10 @@ impl Model {
             images: r.images,
             settings: r.settings,
             active_layer: r.active_layer,
+            current_material: r.current_material,
             dictionaries: r.dictionaries,
             model_dictionaries: r.model_dictionaries,
+            rendering_dictionaries: r.rendering_dictionaries,
             thumbnail: r.thumbnail,
             preview: r.preview,
             definition_thumbnails: r.definition_thumbnails,
@@ -506,6 +516,7 @@ impl Model {
             materials,
             layers,
             active_layer: None,
+            current_material: None,
             scenes: s17.scenes,
             selected_scene: None,
             guides: extract::guides(d),
@@ -674,6 +685,8 @@ impl Model {
                             layer: drawn.layer,
                             material: (drawn.material != 0).then_some(drawn.material),
                             hidden: drawn.hidden,
+                            casts_shadows: drawn.casts_shadows,
+                            receives_shadows: drawn.receives_shadows,
                         });
                     }
                     _ => {}
@@ -784,6 +797,22 @@ impl Model {
                     })
                     .collect(),
                 active_section: None, // set below for the root run (§4l); definition tails undecoded
+                relationships: slots()
+                    .filter_map(|(_, s)| match s {
+                        Slot::Object(Entity::Relationship { a, b, .. }) => {
+                            let pid = |c: &crate::carchive::Child| match c {
+                                crate::carchive::Child::Obj(i) | crate::carchive::Child::Ref(i) => match map.get(*i) {
+                                    Some(Slot::Object(e)) => e.pid(),
+                                    _ => None,
+                                },
+                                crate::carchive::Child::Null => None,
+                            };
+                            Some([pid(a)?, pid(b)?])
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                container_flags: None,
                 sections: slots()
                     .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::SectionPlane { pid, plane, drawn }) => {
@@ -791,6 +820,8 @@ impl Model {
                                 pid: *pid,
                                 plane: *plane,
                                 hidden: drawn.hidden,
+                                casts_shadows: drawn.casts_shadows,
+                                receives_shadows: drawn.receives_shadows,
                                 layer: drawn.layer,
                                 material: (drawn.material != 0).then_some(drawn.material),
                                 name: String::new(),
@@ -814,6 +845,8 @@ impl Model {
                             layer: drawn.layer,
                             material: (drawn.material != 0).then_some(drawn.material),
                             hidden: drawn.hidden,
+                            casts_shadows: drawn.casts_shadows,
+                            receives_shadows: drawn.receives_shadows,
                         }),
                         _ => None,
                     })
@@ -826,6 +859,7 @@ impl Model {
                             transform,
                             hidden,
                             layer,
+                            flags,
                         }) if matches!(
                             map.get(*defref as usize),
                             Some(Slot::Object(Entity::ComponentDef { .. }))
@@ -837,6 +871,8 @@ impl Model {
                                 transform: **transform,
                                 hidden: *hidden,
                                 layer: *layer,
+                                casts_shadows: flags & 0x02 != 0,
+                                receives_shadows: flags & 0x04 != 0,
                             })
                         }
                         _ => None,
@@ -1050,6 +1086,13 @@ impl Model {
                     dictionaries: model_own,
                 });
             }
+            let rendering_own = std::mem::take(&mut t.rendering_dictionaries);
+            if !rendering_own.is_empty() {
+                dictionaries.push(crate::Attributes {
+                    owner: crate::Owner::RenderingOptions,
+                    dictionaries: rendering_own,
+                });
+            }
             for (slot, dicts) in std::mem::take(&mut t.dictionaries) {
                 if let Some(&owner) = owners.get(&slot) {
                     dictionaries.push(crate::Attributes { owner, dictionaries: dicts });
@@ -1090,6 +1133,9 @@ impl Model {
             .as_ref()
             .and_then(|t| t.active_layer)
             .and_then(|slot| cw.layer_slots.iter().position(|s| *s == slot));
+        let current_material = typed.as_ref().and_then(|t| t.current_material).and_then(|slot| {
+            material_links.iter().find(|(s, _)| *s as usize == slot).map(|(_, i)| *i)
+        });
         let attributes = match typed.as_mut() {
             Some(t) => std::mem::take(&mut t.attributes),
             None => extract::attributes(d),
@@ -1111,6 +1157,7 @@ impl Model {
             materials,
             layers,
             active_layer,
+            current_material,
             scenes: s17.scenes,
             selected_scene: s17.selected_scene,
             guides: guides17.into_inner(),
@@ -1494,6 +1541,8 @@ impl Model {
 
         j.key("active_layer");
         opt_index(&mut j, self.active_layer);
+        j.key("current_material");
+        opt_index(&mut j, self.current_material);
 
         j.key("scenes");
         j.arr(&self.scenes, scene_json);
@@ -1804,6 +1853,8 @@ impl Model {
                 j.m_bool("soft", e.soft);
                 j.m_bool("smooth", e.smooth);
                 j.m_bool("hidden", e.hidden);
+                j.m_bool("casts_shadows", e.casts_shadows);
+                j.m_bool("receives_shadows", e.receives_shadows);
                 j.end_obj();
             });
             j.key("faces");
@@ -1839,6 +1890,8 @@ impl Model {
                     None => j.raw_null(),
                 }
                 j.m_bool("hidden", f.hidden);
+                j.m_bool("casts_shadows", f.casts_shadows);
+                j.m_bool("receives_shadows", f.receives_shadows);
                 j.end_obj();
             });
             j.end_obj();
@@ -2161,6 +2214,7 @@ fn owner_json(j: &mut Json, o: crate::Owner) {
         Owner::Guide(i) => ("guide", &[i]),
         Owner::Text(i) => ("text", &[i]),
         Owner::Dimension(i) => ("dimension", &[i]),
+        Owner::RenderingOptions => ("rendering_options", &[]),
     };
     j.begin_arr();
     j.comma();
@@ -2495,6 +2549,7 @@ fn behaviour_json(j: &mut Json, b: &crate::settings::Behaviour) {
     j.m_bool("cuts_opening", b.cuts_opening);
     j.m_bool("always_faces_camera", b.always_faces_camera);
     j.m_bool("shadows_face_sun", b.shadows_face_sun);
+    j.m_usize("extra", b.extra as usize);
     j.end_obj();
 }
 
@@ -2698,10 +2753,13 @@ mod tests {
                     front_material: Some(5),
                     back_material: None,
                     hidden: false,
+                    casts_shadows: true,
+                    receives_shadows: true,
                     layer: 0,
                     texture: None,
                 }],
                 edges: vec![],
+                vertices_in: vec![],
             },
             placed: vec![],
             curve_members: vec![],
@@ -2710,6 +2768,8 @@ mod tests {
             guide_points: vec![],
             images: vec![],
             active_section: None,
+            relationships: vec![],
+            container_flags: None,
         }];
         let mut materials: Vec<Material> = Vec::new();
         let shared_refs = vec![(0usize, 7u16)];
@@ -2783,10 +2843,13 @@ mod tests {
                     front_material: Some(1),
                     back_material: None,
                     hidden: false,
+                    casts_shadows: true,
+                    receives_shadows: true,
                     layer: 0,
                     texture: None,
                 }],
                 edges: vec![],
+                vertices_in: vec![],
             },
             placed: vec![],
             curve_members: vec![],
@@ -2795,6 +2858,8 @@ mod tests {
             guide_points: vec![],
             images: vec![],
             active_section: None,
+            relationships: vec![],
+            container_flags: None,
         }];
         // One solid material (no inline dib) placed at slot 1 by the
         // arithmetic model (base 1 -> first = (1+1) - (1+0) = 1); the

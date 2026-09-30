@@ -18,15 +18,17 @@ use crate::model::Error;
 use crate::settings::{Camera, RenderingOptions, RoKind, RoValue, ShadowInfo, Watermark, RO_FIELDS};
 use crate::tree26::Record;
 use crate::xml26;
-use crate::{
-    AttrValue, DefinitionKind, GeometryRun, Material, MeshFace, Model, Scene, SceneProperties,
-    INCH,
-};
+use crate::{AttrValue, DefinitionKind, GeometryRun, Material, MeshFace, Model, Scene, SceneProperties};
 
 const M_PER_INCH: f64 = 0.0254;
 
 /// Shadow flags every observed drawing element carries (casts + receives).
 const SHADOW_FLAGS: u8 = 0x06;
+
+/// The shadow bits of a drawing element's flags (§16.4).
+fn shadow_flags(casts: bool, receives: bool) -> u8 {
+    (casts as u8) << 1 | (receives as u8) << 2
+}
 
 struct Ids {
     next: u64,
@@ -91,11 +93,13 @@ fn drawing(
 
 /// The header of a drawing element that holds a layer, a material and a
 /// hidden flag and casts and receives shadows.
+#[allow(clippy::too_many_arguments)]
 fn drawn(
     id: u64,
     layer: u16,
     material: Option<u16>,
     hidden: bool,
+    shadows: (bool, bool),
     owner: Option<crate::Owner>,
     t: &mut Tables,
 ) -> Record {
@@ -104,14 +108,24 @@ fn drawn(
         id,
         material.and_then(|m| t.material_of_slot.get(&m).copied()),
         t.layer_of_slot.get(&layer).copied().flatten(),
-        SHADOW_FLAGS | hidden as u8,
+        shadow_flags(shadows.0, shadows.1) | hidden as u8,
         attrs,
     )
 }
 
+/// Inches of a point the reader divides by [`INCH`]: each the stored
+/// value the reader turns back into the very metres (§4c).
 fn v3_in(m: [f64; 3]) -> Vec<f64> {
-    vec![m[0] / M_PER_INCH, m[1] / M_PER_INCH, m[2] / M_PER_INCH]
+    m.map(inch).to_vec()
 }
+
+/// Inches of a point the reader multiplies by 0.0254: vertices, arcs and
+/// guide points.
+fn v3_in_v(m: [f64; 3]) -> Vec<f64> {
+    m.map(inch_v).to_vec()
+}
+
+use crate::build17::{inch, inch_v};
 
 fn rgba(tag: u16, c: [u8; 4]) -> Record {
     Record::leaf(tag, c.to_vec())
@@ -255,11 +269,11 @@ fn camera_record(c: &Camera) -> Record {
             Record::f64s_of(0x34BD, &v3_in(c.eye_m)),
             Record::f64s_of(0x34BE, &v3_in(c.target_m)),
             Record::f64s_of(0x34BF, &up),
-            Record::f64(0x34C0, 1.0),
-            Record::f64(0x34C1, 1000.0),
+            Record::f64(0x34C0, c.undecoded[0]),
+            Record::f64(0x34C1, c.undecoded[1]),
             Record::u8(0x34C2, c.perspective as u8),
             Record::f64(0x34C4, c.fov_deg),
-            Record::f64(0x34C3, c.parallel_height_m / M_PER_INCH),
+            Record::f64(0x34C3, inch(c.parallel_height_m)),
             Record::f64(0x34C5, 0.0),
             Record::u8(0x34C6, 1),
             Record::u8(0x34C7, 0),
@@ -284,6 +298,7 @@ fn default_camera() -> Camera {
         parallel_height_m: 133.0 * M_PER_INCH,
         two_point_perspective: false,
         description: String::new(),
+        undecoded: [1.0, 1000.0],
     }
 }
 
@@ -360,7 +375,8 @@ fn rendering_record(ro: &RenderingOptions) -> Record {
         u32v(0x7377, 0),
         f64v(0x7378, 0.65),
         u8v(0x7379, 1),
-        f64v(0x737A, 0.3490658503988659),
+        // 20° as SketchUp stores it, one bit above 20.0f64.to_radians().
+        f64v(0x737A, f64::from_bits(0x3FD6_5718_4AE7_4488)),
         u8v(0x737B, 1),
         u8v(0x737C, 1),
         f64v(0x737D, 1.0),
@@ -381,7 +397,7 @@ fn rendering_record(ro: &RenderingOptions) -> Record {
         // Distances are metres in the model and inches in the file; a
         // negative value means unset and stays as it is.
         let v = match v {
-            RoValue::F64(f) if field.name.ends_with("_m") && f >= 0.0 => RoValue::F64(f * INCH),
+            RoValue::F64(f) if field.name.ends_with("_m") && f >= 0.0 => RoValue::F64(inch(f)),
             v => v,
         };
         let bytes = ro_bytes(field.kind, v);
@@ -420,15 +436,15 @@ fn shadow_record(s: &ShadowInfo) -> Record {
         0x6590,
         vec![
             Record::u32(0x6591, s.time),
-            Record::u8(0x6592, 0),
+            Record::u8(0x6592, s.daylight_saving as u8),
             Record::string(0x6593, &s.city),
             Record::string(0x6594, &s.country),
             Record::f64(0x6595, s.longitude),
             Record::f64(0x6596, s.latitude),
             Record::f64(0x6597, s.tz_offset_h),
-            Record::f64s_of(0x6598, &[0.0, 1.0, 0.0]),
+            Record::f64s_of(0x6598, &s.north),
             Record::u8(0x6599, s.displayed as u8),
-            Record::u8(0x659A, 0),
+            Record::u8(0x659A, s.north_displayed as u8),
             Record::u8(0x659B, s.on_faces as u8),
             Record::u8(0x659C, s.on_ground as u8),
             Record::u8(0x659D, s.from_edges as u8),
@@ -454,6 +470,9 @@ fn default_shadows() -> ShadowInfo {
         light: 80,
         dark: 45,
         use_sun_for_shading: false,
+        daylight_saving: false,
+        north: [0.0, 1.0, 0.0],
+        north_displayed: false,
     }
 }
 
@@ -600,6 +619,8 @@ struct Tables {
     /// Dictionary values of a type the 2026 container is not known to
     /// hold, left out.
     lost_values: usize,
+    /// Relationships left out: an entity they name is not in their list.
+    lost_relationships: usize,
 }
 
 impl Tables {
@@ -682,10 +703,11 @@ fn container(
         .vertices
         .iter()
         .zip(&vids)
-        .map(|(v, &id)| {
+        .enumerate()
+        .map(|(i, (_, &id))| {
             Record::kids(
                 0x09C4,
-                vec![entity(id), Record::f64s_of(0x09C5, &v3_in(*v))],
+                vec![entity(id), Record::f64s_of(0x09C5, &m.inches_of(i, inch_v))],
             )
         })
         .collect();
@@ -744,9 +766,9 @@ fn container(
         .enumerate()
         .filter_map(|(i, c)| c.arc.as_ref().map(|a| (i, c, a)))
         .map(|(i, c, a)| {
-            let center = v3_in(a.center_m);
-            let x = v3_in(a.x_axis_m);
-            let y = v3_in(a.y_axis_m);
+            let center = v3_in_v(a.center_m);
+            let x = v3_in_v(a.x_axis_m);
+            let y = v3_in_v(a.y_axis_m);
             let n = a.normal;
             let offset = -(n[0] * center[0] + n[1] * center[1] + n[2] * center[2]);
             let mut frame = Vec::with_capacity(16);
@@ -755,7 +777,7 @@ fn container(
             frame.push(offset);
             frame.extend(x);
             frame.extend(y);
-            frame.push(a.radius_m / M_PER_INCH);
+            frame.push(inch_v(a.radius_m));
             frame.push(a.start_rad);
             frame.push(a.end_rad);
             Record::kids(0x4C2C, vec![curve_record(i, c), Record::f64s_of(0x4C2D, &frame)])
@@ -776,7 +798,7 @@ fn container(
         .zip(&eids)
         .enumerate()
         .map(|(k, (e, &id))| {
-            let mut flags = SHADOW_FLAGS;
+            let mut flags = shadow_flags(e.casts_shadows, e.receives_shadows);
             if e.hidden {
                 flags |= 0x01;
             }
@@ -884,11 +906,16 @@ fn container(
     let mut groups = Vec::new();
     let mut comp_ids = Vec::new();
     let mut group_ids = Vec::new();
+    // This container's own ids by persistent id: a 2017 file can reuse a
+    // persistent id in another definition, and relationships name
+    // entities of their own list.
+    let mut local: HashMap<u32, u64> = HashMap::new();
     for (k, p) in run.placed.iter().enumerate() {
         let owner = ri.map(|r| crate::Owner::Instance(r, k));
         let own = Some((p.casts_shadows, p.receives_shadows, p.locked, p.guid.as_str()));
         let (id, rec) =
             instance(p.pid, p.defref, &p.transform, p.material, p.hidden, p.layer, owner, own, ids, t);
+        local.entry(p.pid).or_insert(id);
         if p.is_group {
             group_ids.push(id);
             groups.push(Record::kids(0x1D4C, vec![rec]));
@@ -904,8 +931,20 @@ fn container(
         .map(|im| {
             let owner = ri.map(|r| crate::Owner::Image(r, image_ids.len()));
             let (id, rec) =
-                instance(im.pid, im.defref, &im.transform, 0, im.hidden, im.layer, owner, None, ids, t);
+                instance(
+                    im.pid,
+                    im.defref,
+                    &im.transform,
+                    0,
+                    im.hidden,
+                    im.layer,
+                    owner,
+                    Some((im.casts_shadows, im.receives_shadows, false, "")),
+                    ids,
+                    t,
+                );
             image_ids.push(id);
+            local.entry(im.pid).or_insert(id);
             Record::kids(0x1F40, vec![rec])
         })
         .collect();
@@ -943,7 +982,7 @@ fn container(
                 vec![
                     Record::kids(
                         0x4268,
-                        vec![drawn(id, g.layer, g.material, g.hidden, Some(crate::Owner::Guide(gi)), t)],
+                        vec![drawn(id, g.layer, g.material, g.hidden, (g.casts_shadows, g.receives_shadows), Some(crate::Owner::Guide(gi)), t)],
                     ),
                     Record::f64s_of(0x426A, &v),
                     Record::u16(0x426B, 0xFFFF),
@@ -968,10 +1007,10 @@ fn container(
                 vec![
                     Record::kids(
                         0x4268,
-                        vec![drawn(id, p.layer, p.material, p.hidden, ri.map(|r| crate::Owner::GuidePoint(r, k)), t)],
+                        vec![drawn(id, p.layer, p.material, p.hidden, (p.casts_shadows, p.receives_shadows), ri.map(|r| crate::Owner::GuidePoint(r, k)), t)],
                     ),
-                    Record::f64s_of(0x426D, &v3_in(p.point_m)),
-                    Record::f64s_of(0x426E, &v3_in(p.anchor_m)),
+                    Record::f64s_of(0x426D, &v3_in_v(p.point_m)),
+                    Record::f64s_of(0x426E, &v3_in_v(p.anchor_m)),
                     Record::u8(0x426F, 1),
                 ],
             )
@@ -1004,7 +1043,7 @@ fn container(
             Record::kids(
                 0x445C,
                 vec![
-                    drawn(id, s.layer, s.material, s.hidden, ri.map(|r| crate::Owner::SectionPlane(r, i)), t),
+                    drawn(id, s.layer, s.material, s.hidden, (s.casts_shadows, s.receives_shadows), ri.map(|r| crate::Owner::SectionPlane(r, i)), t),
                     Record::f64s_of(0x445D, &s.plane),
                     Record::string(0x445E, &name),
                     Record::string(0x445F, &symbol),
@@ -1072,11 +1111,37 @@ fn container(
             }
         }
     }
+    // Relationships (§16.4): pairs of ids of this container's entities.
+    for (e, &id) in m.edges.iter().zip(&eids) {
+        local.entry(e.pid).or_insert(id);
+    }
+    for (f, &id) in m.faces.iter().zip(&fids) {
+        local.entry(f.pid).or_insert(id);
+    }
+    for (s, &id) in run.sections.iter().zip(&section_ids) {
+        local.entry(s.pid).or_insert(id);
+    }
+    let relationships: Vec<Record> = run
+        .relationships
+        .iter()
+        .filter_map(|[a, b]| {
+            let (a, b) = (local.get(a)?, local.get(b)?);
+            Some(Record::kids(0x639C, vec![Record::narrow(0x639D, *a), Record::narrow(0x639E, *b)]))
+        })
+        .collect();
+    t.lost_relationships += run.relationships.len() - relationships.len();
     kids.push(Record::kids(
         0x139B,
-        vec![Record::kids(0x639F, vec![Record::empty(0x63A0)])],
+        vec![Record::kids(
+            0x639F,
+            vec![if relationships.is_empty() {
+                Record::empty(0x63A0)
+            } else {
+                Record::kids(0x63A0, relationships)
+            }],
+        )],
     ));
-    kids.push(Record::u8(0x139F, is_root as u8));
+    kids.push(Record::u8(0x139F, run.container_flags.unwrap_or(1)));
     if !m.vertices.is_empty() {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
@@ -1156,7 +1221,7 @@ fn face_record(
     t: &mut Tables,
     owner: Option<crate::Owner>,
 ) -> Record {
-    let mut flags = SHADOW_FLAGS;
+    let mut flags = shadow_flags(f.casts_shadows, f.receives_shadows);
     if f.hidden {
         flags |= 0x01;
     }
@@ -1225,7 +1290,7 @@ fn face_record(
         kids.push(Record::narrow(0x0DAF, b));
     }
     let n = f.normal;
-    let d = plane_offset(f, m, |x| x / M_PER_INCH);
+    let d = plane_offset(f, m, inch_v);
     kids.push(Record::f64s_of(0x0DAD, &[n[0], n[1], n[2], d]));
     // Use `k` names the edge that arrives at ring[k] from ring[k-1], and
     // is forward when that edge's start vertex is ring[k] — the storage
@@ -1358,7 +1423,7 @@ pub(crate) fn instance_path(model: &Model, pid: u32) -> Vec<u32> {
 
 fn anchor_record(tag: u16, a: &crate::Anchor, t: &Tables, model: &Model) -> Record {
     let point = if a.kind == 5 {
-        vec![a.point_m[0], a.point_m[1] / M_PER_INCH, a.point_m[2] / M_PER_INCH]
+        vec![a.point_m[0], inch(a.point_m[1]), inch(a.point_m[2])]
     } else {
         v3_in(a.point_m)
     };
@@ -1418,7 +1483,7 @@ fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &M
     Record::kids(
         0x55F0,
         vec![
-            drawn(id, x.layer, x.material, x.hidden, Some(crate::Owner::Text(index)), t),
+            drawn(id, x.layer, x.material, x.hidden, (x.casts_shadows, x.receives_shadows), Some(crate::Owner::Text(index)), t),
             Record::string(0x55F1, &x.content),
             Record::empty(0x55FF),
             Record::f64(0x55F2, x.screen_position[0]),
@@ -1451,7 +1516,7 @@ fn dimension_record(
             Record::kids(
                 0x59D8,
                 vec![
-                    drawn(id, d.layer, d.material, d.hidden, Some(crate::Owner::Dimension(index)), t),
+                    drawn(id, d.layer, d.material, d.hidden, (d.casts_shadows, d.receives_shadows), Some(crate::Owner::Dimension(index)), t),
                     Record::string(0x59D9, &d.text_override),
                     Record::narrow(0x59DA, font_id(t, d.font)),
                     Record::u8(0x59DB, d.aligned as u8),
@@ -1464,7 +1529,7 @@ fn dimension_record(
             Record::f64s_of(0x5BD0, &d.x_axis),
             Record::u32(0x5BD1, d.variant),
             Record::f64(0x5BD3, 0.0),
-            Record::f64(0x5BD2, d.offset_m / M_PER_INCH),
+            Record::f64(0x5BD2, inch(d.offset_m)),
             Record::u32(0x5BD4, d.text_position),
         ],
     )
@@ -1680,6 +1745,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             by_owner
         },
         lost_values: 0,
+        lost_relationships: 0,
     };
 
     // ---- materials: records, XML, image entries
@@ -1687,6 +1753,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     let mut material_ids = Vec::with_capacity(model.materials.len());
     let mut material_records = Vec::with_capacity(model.materials.len());
     let mut image_owner: HashMap<Vec<u8>, String> = HashMap::new();
+    let image_materials = crate::build17::image_materials(model);
     for mat in &model.materials {
         let id = ids.fresh();
         material_ids.push(id);
@@ -1697,7 +1764,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         let mut rec = vec![
             entity_with(id, tables.attributes(crate::Owner::Material(material_ids.len() - 1), None)),
             Record::string(0x32CC, &folder),
-            Record::u8(0x32CA, 0),
+            // An image's own material is marked as such (§16.6).
+            Record::u8(0x32CA, image_materials.contains(&material_ids.len().wrapping_sub(1)) as u8),
             Record::empty(0x32CB),
         ];
         match mat {
@@ -1900,6 +1968,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             settings: model.rendering.clone().unwrap_or_default(),
             watermarks: model.watermarks.clone(),
             strokes: None,
+            items: Vec::new(),
         });
     }
     // A style keeps one identifier: the current settings name the active
@@ -1975,6 +2044,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             guide_points: vec![],
             images: vec![],
             active_section: None,
+            relationships: vec![],
+            container_flags: None,
         };
         let run = run.unwrap_or(&empty);
         let container_id = tables.container_of_def[i];
@@ -2059,6 +2130,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         guide_points: vec![],
         images: vec![],
         active_section: None,
+        relationships: vec![],
+        container_flags: None,
     };
     let root_id = ids.fresh();
     let root = container(
@@ -2114,7 +2187,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         };
         doc.set_entry(
             &format!("styles/{folder}/style.xml"),
-            xml26::style_xml(&s.name, &s.description, settings, &wms).into_bytes(),
+            xml26::style_xml(&s.name, &s.description, settings, &wms, &s.items).into_bytes(),
         );
         style_records.push(Record::kids(
             0x6B6C,
@@ -2146,6 +2219,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             &current.description,
             model.rendering.as_ref().unwrap_or(&current.settings),
             &current_wms,
+            &current.items,
         )
         .into_bytes(),
     );
@@ -2497,10 +2571,17 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 0x01FA,
                 vec![camera_record(model.camera.as_ref().unwrap_or(&default_camera()))],
             ),
-            Record::kids(
-                0x01FB,
-                vec![rendering_record(model.rendering.as_ref().unwrap_or(&default_ro))],
-            ),
+            Record::kids(0x01FB, {
+                let mut ro = rendering_record(model.rendering.as_ref().unwrap_or(&default_ro));
+                // The display settings' own dictionaries lead the record in
+                // an entity base without an id (§16.10).
+                if let Some(a) = tables.attributes(crate::Owner::RenderingOptions, None) {
+                    if let crate::tree26::Body::Kids(k) = &mut ro.body {
+                        k.insert(0, Record::kids(0x05DC, vec![a]));
+                    }
+                }
+                vec![ro]
+            }),
             Record::kids(
                 0x0204,
                 vec![shadow_record(model.shadows.as_ref().unwrap_or(&default_shadows()))],
@@ -2509,10 +2590,14 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             line_styles(&mut ids),
             Record::kids(
                 0x01F7,
-                vec![Record::kids(
-                    0x30D4,
-                    vec![Record::kids(0x30D5, material_records)],
-                )],
+                vec![Record::kids(0x30D4, {
+                    let mut kids = vec![Record::kids(0x30D5, material_records)];
+                    // The current paint material (§16.6).
+                    if let Some(&id) = model.current_material.and_then(|i| material_ids.get(i)) {
+                        kids.push(Record::narrow(0x30D6, id));
+                    }
+                    kids
+                })],
             ),
             Record::kids(
                 0x01F8,
@@ -2652,6 +2737,12 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             "{photos} scenes' matched photos are left out: how a 2026 file stores them is not known"
         ));
     }
+    if tables.lost_relationships > 0 {
+        doc.notes.push(format!(
+            "{} relationships name entities their list does not hold and are left out",
+            tables.lost_relationships
+        ));
+    }
     if tables.lost_values > 0 {
         doc.notes.push(format!(
             "{} dictionary values are of types the 2026 container is not known to hold and are left out",
@@ -2667,7 +2758,7 @@ fn behaviour_record(b: &crate::Behaviour) -> Record {
         0x1B58,
         vec![
             Record::u32(0x1B59, b.glue_plane),
-            Record::u32(0x1B5A, 0),
+            Record::u32(0x1B5A, b.extra),
             Record::u8(0x1B5B, b.glues_to_surface as u8),
             Record::u8(0x1B5C, b.cuts_opening as u8),
             Record::u8(0x1B5D, b.always_faces_camera as u8),
@@ -2688,6 +2779,7 @@ fn thumbnail_camera() -> Camera {
         parallel_height_m: 133.0 * M_PER_INCH,
         two_point_perspective: false,
         description: String::new(),
+        undecoded: [0.0, 0.0],
     }
 }
 

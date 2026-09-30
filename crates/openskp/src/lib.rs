@@ -43,8 +43,8 @@ pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
 pub use model::{Error, Model, Node};
 pub use settings::{
     Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,
-    MatchPhoto, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes, Style, Text,
-    TextDefaults, Units, Watermark,
+    MatchPhoto, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes, Style, StyleItem,
+    StyleValue, Text, TextDefaults, Units, Watermark,
 };
 
 /// Header-only identification: `(version, model_guid)` — works even when the
@@ -267,7 +267,7 @@ pub struct Layer {
 /// the definition's for a definition run): the stored `[A, B, C, D]` with
 /// the unit normal `(A, B, C)` and the offset `D` in inches, so a point
 /// `p` (inches) lies on the plane when `A·x + B·y + C·z + D = 0`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SectionPlane {
     /// Persistent id — the identity a scene's `active_section_planes`
     /// names.
@@ -283,6 +283,27 @@ pub struct SectionPlane {
     pub layer: u16,
     /// The material's archive slot; link via `Model::material_of`.
     pub material: Option<u16>,
+    /// Whether it casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
+}
+
+impl Default for SectionPlane {
+    /// A visible section plane that casts and receives shadows, as
+    /// SketchUp draws one; the rest zero and empty.
+    fn default() -> SectionPlane {
+        SectionPlane {
+            pid: 0,
+            plane: [0.0; 4],
+            hidden: false,
+            name: String::new(),
+            symbol: String::new(),
+            layer: 0,
+            material: None,
+            casts_shadows: true,
+            receives_shadows: true,
+        }
+    }
 }
 
 /// A curve (`CCurve` / `CArcCurve`, §6.4; §16.4 `0x1396` / `0x1397`): a
@@ -313,7 +334,7 @@ pub struct Arc {
 /// A tape-measure guide point (`CConstructionPoint`, §10.3; §16.4
 /// `0x1392`): the point and the anchor it was measured from, metres, in
 /// the owning run's local frame.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GuidePoint {
     pub pid: u32,
     pub point_m: [f64; 3],
@@ -324,6 +345,26 @@ pub struct GuidePoint {
     /// The material's archive slot; link via `Model::material_of`.
     pub material: Option<u16>,
     pub hidden: bool,
+    /// Whether it casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
+}
+
+impl Default for GuidePoint {
+    /// A visible guide point that casts and receives shadows, as
+    /// SketchUp draws one; the rest zero.
+    fn default() -> GuidePoint {
+        GuidePoint {
+            pid: 0,
+            point_m: [0.0; 3],
+            anchor_m: [0.0; 3],
+            layer: 0,
+            material: None,
+            hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
+        }
+    }
 }
 
 /// A placed image (§16.4 `0x1390`): an instance of an image definition
@@ -337,6 +378,10 @@ pub struct ImagePlacement {
     pub transform: [f64; 13],
     pub hidden: bool,
     pub layer: u16,
+    /// Whether it casts and receives shadows (§5.2, §16.4): a placed
+    /// image receives shadows and casts none.
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
 }
 
 /// A construction line (guide): a point + unit direction, point in metres.
@@ -359,6 +404,9 @@ pub struct Guide {
     /// The material's archive slot; link via `Model::material_of`.
     pub material: Option<u16>,
     pub hidden: bool,
+    /// Whether it casts and receives shadows (§5.2, §16.4).
+    pub casts_shadows: bool,
+    pub receives_shadows: bool,
 }
 
 /// A typed attribute-dictionary value.
@@ -430,6 +478,9 @@ pub enum Owner {
     Text(usize),
     /// Index into `Model::dimensions`.
     Dimension(usize),
+    /// The document's display settings, `Model::rendering` (§10.7): a
+    /// renderer keeps its own settings there.
+    RenderingOptions,
 }
 
 /// A classification schema stored with the model (§4, §16.1): the
@@ -595,6 +646,17 @@ pub struct GeometryRun {
     /// plane is not decoded there (definition tails have another shape)
     /// and reads `None`. `None` on the legacy byte-scan path.
     pub active_section: Option<u32>,
+    /// The run's relationships (`CRelationship`, §7.1; §16.4 `0x639c`):
+    /// pairs of related entities by persistent id, in file order. The
+    /// observed ones link two group placements of a dynamic component;
+    /// what the relationship means is not decoded.
+    pub relationships: Vec<[u32; 2]>,
+    /// The 2026 container's flag byte (§16.4 `0x139f`): 1 on most
+    /// containers, 0 on some, and bits 2 and 4 seen set after a text and
+    /// a section plane were first created; it records history rather
+    /// than content, and its meaning is undecoded. `None` from a 2017
+    /// file, which a writer takes for 1.
+    pub container_flags: Option<u8>,
 }
 
 /// A recorded parse anomaly (Phase 0.4). Clean 2013–2017 files parse with
@@ -829,6 +891,8 @@ pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagno
             guide_points: Vec::new(),
             images: Vec::new(),
             active_section: None,
+            relationships: vec![],
+            container_flags: None,
         });
     }
     (out, diagnostics)

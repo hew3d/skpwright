@@ -124,6 +124,7 @@ fn matches_python_reference() {
             "animation",
             "geo_located",
             "active_layer",
+            "current_material",
             "dictionaries",
             "classifications",
             "thumbnails",

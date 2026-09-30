@@ -68,19 +68,25 @@ pub fn mat_name(m: &Model, slot: Option<u16>) -> Option<String> {
 
 /// The layer, the material and the hidden flag of a drawing element, by
 /// name.
-pub fn drawn(m: &Model, layer: u16, material: Option<u16>, hidden: bool) -> (String, Option<String>, bool) {
-    (layer_name(m, layer), mat_name(m, material), hidden)
+pub fn drawn(
+    m: &Model,
+    layer: u16,
+    material: Option<u16>,
+    hidden: bool,
+    shadows: (bool, bool),
+) -> (String, Option<String>, bool, (bool, bool)) {
+    (layer_name(m, layer), mat_name(m, material), hidden, shadows)
 }
 
 pub fn layer_name(m: &Model, slot: u16) -> String {
     m.layer_of(slot).map(|l| l.name.clone()).unwrap_or_default()
 }
 
-/// Per-definition content: faces (outer ring, holes, hidden) and edges
-/// (endpoints, soft, smooth, hidden).
+/// Per-definition content: faces (outer ring, holes, hidden, shadow
+/// flags) and edges (endpoints, soft, smooth, hidden, shadow flags).
 pub type RunSig = (
-    Vec<(Vec<P>, Vec<Vec<P>>, bool)>,
-    Vec<([P; 2], bool, bool, bool)>,
+    Vec<(Vec<P>, Vec<Vec<P>>, bool, (bool, bool))>,
+    Vec<([P; 2], bool, bool, bool, (bool, bool))>,
 );
 
 pub fn run_sig(r: &openskp::GeometryRun) -> RunSig {
@@ -100,6 +106,7 @@ pub fn run_sig(r: &openskp::GeometryRun) -> RunSig {
                 ring(f.outer.iter().map(|&i| v(i)).collect()),
                 holes,
                 f.hidden,
+                (f.casts_shadows, f.receives_shadows),
             )
         })
         .collect();
@@ -111,7 +118,7 @@ pub fn run_sig(r: &openskp::GeometryRun) -> RunSig {
         .map(|e| {
             let mut ends = [v(e.v0), v(e.v1)];
             ends.sort();
-            (ends, e.soft, e.smooth, e.hidden)
+            (ends, e.soft, e.smooth, e.hidden, (e.casts_shadows, e.receives_shadows))
         })
         .collect();
     edges.sort();
@@ -376,6 +383,17 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 .map(|l| l.name.clone())
         };
         assert_eq!(active(&a), active(&b), "{what}: active layer");
+        // The current paint material, by name.
+        let current = |m: &Model| {
+            m.current_material
+                .and_then(|i| m.materials.get(i))
+                .map(|x| match x {
+                    openskp::Material::Solid { name, .. } | openskp::Material::Textured { name, .. } => {
+                        name.clone()
+                    }
+                })
+        };
+        assert_eq!(current(&a), current(&b), "{what}: current material");
 
         // 6. Document-level lists.
         let scene_names = |m: &openskp::Model| -> Vec<String> {
@@ -412,6 +430,26 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             }))
         };
         assert_eq!(placements(&a), placements(&b), "{what}: placement GUIDs and flags");
+        // Relationships, by the definitions of the placements they link
+        // (ids change on a write) and the definition that holds them.
+        let relationships = |m: &Model| {
+            let def_name = |defref: u32| {
+                m.definition_links
+                    .iter()
+                    .find(|(dr, _)| *dr == defref)
+                    .map(|(_, k)| m.definitions[*k].name.clone())
+            };
+            multiset(m.geometry.iter().flat_map(|r| {
+                let owner = r.def_index.and_then(|d| def_name(d as u32));
+                r.relationships.iter().map(move |pair| {
+                    let end = |pid: u32| {
+                        r.placed.iter().find(|p| p.pid == pid).and_then(|p| def_name(p.defref))
+                    };
+                    (owner.clone(), end(pair[0]), end(pair[1]))
+                })
+            }))
+        };
+        assert_eq!(relationships(&a), relationships(&b), "{what}: relationships");
         // Classification schemas: the same archives, in order.
         let schemas = |m: &Model| -> Vec<(String, usize)> {
             m.classifications
@@ -463,6 +501,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                     openskp::Owner::Guide(_) => "guide",
                     openskp::Owner::Text(_) => "text",
                     openskp::Owner::Dimension(_) => "dimension",
+                    openskp::Owner::RenderingOptions => "rendering options",
                 };
                 x.dictionaries
                     .iter()
@@ -480,6 +519,12 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                             })
                             .map(|(k, v)| format!("{k}={v:?}"))
                             .collect();
+                        // SketchUp keeps a dictionary's entries in key
+                        // order when it saves.
+                        let mut entries = entries;
+                        if SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed) {
+                            entries.sort();
+                        }
                         format!("{kind} {:?} {}", d.name, entries.join("; "))
                     })
             }))
@@ -804,8 +849,8 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             );
             assert_eq!(font_of(&a, x.font), font_of(&b, y.font), "{what}: font");
             assert_eq!(
-                drawn(&a, x.layer, x.material, x.hidden),
-                drawn(&b, y.layer, y.material, y.hidden),
+                drawn(&a, x.layer, x.material, x.hidden, (x.casts_shadows, x.receives_shadows)),
+                drawn(&b, y.layer, y.material, y.hidden, (y.casts_shadows, y.receives_shadows)),
                 "{what}: layer, material, hidden"
             );
         }
@@ -839,8 +884,8 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             assert_eq!(x.arrow, y.arrow, "{what}: arrow");
             assert_eq!(x.variant, y.variant, "{what}: variant");
             assert_eq!(
-                drawn(&a, x.layer, x.material, x.hidden),
-                drawn(&b, y.layer, y.material, y.hidden),
+                drawn(&a, x.layer, x.material, x.hidden, (x.casts_shadows, x.receives_shadows)),
+                drawn(&b, y.layer, y.material, y.hidden, (y.casts_shadows, y.receives_shadows)),
                 "{what}: layer, material, hidden"
             );
         }
@@ -854,7 +899,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
                 .map(|s| {
                     (
                         s.plane.map(|x| (x * 1e6).round() as i64),
-                        drawn(m, s.layer, s.material, s.hidden),
+                        drawn(m, s.layer, s.material, s.hidden, (s.casts_shadows, s.receives_shadows)),
                     )
                 })
                 .collect();
@@ -942,7 +987,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
                     (
                         p.point_m.map(k6),
                         p.anchor_m.map(k6),
-                        drawn(m, p.layer, p.material, p.hidden),
+                        drawn(m, p.layer, p.material, p.hidden, (p.casts_shadows, p.receives_shadows)),
                     )
                 })
             }))
@@ -954,7 +999,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
                     g.point_m.map(|x| (x * 1e4).round() as i64),
                     g.direction.map(k6),
                     g.bounds.map(|x| x.clamp(-1e30, 1e30) as i64),
-                    drawn(m, g.layer, g.material, g.hidden),
+                    drawn(m, g.layer, g.material, g.hidden, (g.casts_shadows, g.receives_shadows)),
                 )
             }))
         };

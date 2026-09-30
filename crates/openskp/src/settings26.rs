@@ -51,6 +51,10 @@ pub(crate) fn camera(n: &Node<'_>) -> Result<Camera, Error> {
         parallel_height_m: f64_at(n.get(0x34C3)).unwrap_or(0.0) / INCH,
         two_point_perspective: flag(n.get(0x34CA)),
         description: String::new(),
+        undecoded: [
+            f64_at(n.get(0x34C0)).unwrap_or(1.0),
+            f64_at(n.get(0x34C1)).unwrap_or(1000.0),
+        ],
     })
 }
 
@@ -79,6 +83,9 @@ pub(crate) fn shadow(n: &Node<'_>) -> Result<ShadowInfo, Error> {
         light: uint(n.get(0x659E)).unwrap_or(0),
         dark: uint(n.get(0x659F)).unwrap_or(0),
         use_sun_for_shading: flag(n.get(0x65A0)),
+        daylight_saving: flag(n.get(0x6592)),
+        north: f64s::<3>(n.get(0x6598), n.at).unwrap_or([0.0, 1.0, 0.0]),
+        north_displayed: flag(n.get(0x659A)),
     })
 }
 
@@ -108,9 +115,7 @@ fn style_document(xml: &str) -> (Vec<(u32, u32, String)>, Vec<(Watermark, Option
         if ty == 13 {
             watermarks = screen_images(&body[..end]);
         } else {
-            let value = body[..end.min(body.find('<').unwrap_or(end))]
-                .trim()
-                .to_string();
+            let value = crate::read26::unescape(body[..end.min(body.find('<').unwrap_or(end))].trim());
             items.push((id, ty, value));
         }
         rest = &body[end..];
@@ -183,10 +188,14 @@ fn screen_images(xml: &str) -> Vec<(Watermark, Option<String>)> {
 }
 
 /// A style's settings from its `styles/<name>/style.xml`.
-fn style_settings(zip: &dyn Entries, name: &str) -> (RenderingOptions, Vec<Watermark>) {
+fn style_settings(
+    zip: &dyn Entries,
+    name: &str,
+) -> (RenderingOptions, Vec<Watermark>, Vec<crate::StyleItem>) {
     let mut ro = RenderingOptions::default();
+    let mut extra = Vec::new();
     let Ok(Some(xml)) = zip.read(&format!("styles/{name}/style.xml")) else {
-        return (ro, Vec::new());
+        return (ro, Vec::new(), extra);
     };
     let xml = String::from_utf8_lossy(&xml);
     let (items, watermarks) = style_document(&xml);
@@ -198,6 +207,19 @@ fn style_settings(zip: &dyn Entries, name: &str) -> (RenderingOptions, Vec<Water
         })
         .collect();
     for (id, ty, value) in items {
+        // An item the rendering options do not name, kept as it is.
+        if !RO_FIELDS.iter().any(|f| f.item == Some(id)) {
+            let v = match ty {
+                1 => Some(crate::StyleValue::Bool(value.trim() != "0")),
+                4 => value.trim().parse::<i32>().ok().map(crate::StyleValue::Int),
+                7 => value.trim().parse::<f64>().ok().map(crate::StyleValue::Double),
+                _ => Some(crate::StyleValue::Other { kind: ty, text: value.clone() }),
+            };
+            if let Some(value) = v {
+                extra.push(crate::StyleItem { id, value });
+            }
+            continue;
+        }
         let kind = match ty {
             1 => RoKind::Bool,
             4 => RoKind::U32,
@@ -215,7 +237,7 @@ fn style_settings(zip: &dyn Entries, name: &str) -> (RenderingOptions, Vec<Water
             ro.set_item(id, v);
         }
     }
-    (ro, watermarks)
+    (ro, watermarks, extra)
 }
 
 /// The styles of `0x0206` (§16.14): the saved styles, the active style's
@@ -253,7 +275,7 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
         for st in list.nodes(0x6B6C)? {
             let id = entity_id(&st)?;
             let name = text(st.get(0x6B6F));
-            let (settings, watermarks) = style_settings(zip, &name);
+            let (settings, watermarks, items) = style_settings(zip, &name);
             by_id.insert(id, name.clone());
             if Some(id) == active_id {
                 active = Some(out.len());
@@ -268,6 +290,7 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
                 settings,
                 watermarks,
                 strokes: None,
+                items,
             });
         }
     }
@@ -422,11 +445,14 @@ pub(crate) fn texts(
         };
         let off = f64s::<3>(t.get(0x55F5), t.at)?;
         let (layer, material, hidden) = slots.drawn(&t)?;
+        let (casts_shadows, receives_shadows) = slots.shadows(&t)?;
         let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&t));
         out.push((Text {
             layer,
             material,
             hidden,
+            casts_shadows,
+            receives_shadows,
             def_index,
             pid: entity_id(&t.need(0x07D0)?)?,
             content: text(t.get(0x55F1)),
@@ -463,11 +489,14 @@ pub(crate) fn dimensions(
     for d in list.nodes(0x5BCC)? {
         let base = d.need(0x59D8)?;
         let (layer, material, hidden) = slots.drawn(&base)?;
+        let (casts_shadows, receives_shadows) = slots.shadows(&base)?;
         let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&base));
         out.push((Dimension {
             layer,
             material,
             hidden,
+            casts_shadows,
+            receives_shadows,
             arrow: uint(base.get(0x59DC)).unwrap_or(0),
             def_index,
             pid: entity_id(&base.need(0x07D0)?)?,
@@ -497,6 +526,7 @@ pub(crate) fn behaviour(def: &Node<'_>) -> Result<Behaviour, Error> {
         cuts_opening: flag(b.get(0x1B5C)),
         always_faces_camera: flag(b.get(0x1B5D)),
         shadows_face_sun: flag(b.get(0x1B5E)),
+        extra: uint(b.get(0x1B5A)).unwrap_or(0),
     })
 }
 

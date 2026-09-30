@@ -246,6 +246,9 @@ fn shadow_at(d: &[u8], i: usize) -> Option<(ShadowInfo, usize)> {
             light: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
             dark: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
             use_sun_for_shading: b[12] != 0,
+            daylight_saving: d.get(i + 7).is_some_and(|x| *x != 0),
+            north: [f64le(d, j + 24)?, f64le(d, j + 32)?, f64le(d, j + 40)?],
+            north_displayed: b[0] != 0,
         },
         k + 14,
     ))
@@ -528,6 +531,7 @@ fn styles_of(
             settings: r.settings.clone(),
             watermarks: resolve(r),
             strokes: None,
+            items: Vec::new(),
         });
     }
     let active = styles.iter().position(|s| s.guid == current.guid);
@@ -809,6 +813,8 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     layer: t.drawn.layer,
                     material: (t.drawn.material != 0).then_some(t.drawn.material),
                     hidden: t.drawn.hidden,
+                    casts_shadows: t.drawn.casts_shadows,
+                    receives_shadows: t.drawn.receives_shadows,
                 });
             }
             Slot::Object(Entity::Dimension { pid, body: dm }) => {
@@ -829,6 +835,8 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     layer: dm.drawn.layer,
                     material: (dm.drawn.material != 0).then_some(dm.drawn.material),
                     hidden: dm.drawn.hidden,
+                    casts_shadows: dm.drawn.casts_shadows,
+                    receives_shadows: dm.drawn.receives_shadows,
                 });
             }
             _ => {}

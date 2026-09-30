@@ -63,6 +63,11 @@ Coordinates are exposed in **metres** (the file stores f64 inches;
 `openskp::INCH` is the conversion constant). A `Mesh` holds vertices,
 edges with soft/smooth flags, and faces as ordered vertex rings (outer
 ring plus hole rings, wound to agree with the decoded plane normal).
+`Mesh::vertices_in` keeps each vertex's inches as the file stores them:
+about a fifth of real coordinates share a metre value with a
+neighbouring inch value, so a writer stores the file's own inches while
+they still give the vertex's metres, and an unedited vertex keeps its
+bits. A program that moves a vertex changes `vertices` only.
 
 ```rust
 for run in &model.geometry {
@@ -296,12 +301,15 @@ each object: `Model::dictionaries` holds the attribute dictionaries of
 the model and its objects (`Attributes { owner: Owner, dictionaries }`,
 each `Dictionary` a name and typed `Value` entries); every drawing
 element — text, dimension, guide, guide point, section plane, edge —
-has its `layer`, `material` and `hidden`; a `PlacedInstance` its `guid`,
-`casts_shadows`, `receives_shadows` and `locked`; a `Definition` its
+has its `layer`, `material` and `hidden`; every one, faces, edges and
+placed images included, whether it `casts_shadows` and
+`receives_shadows`; a `PlacedInstance` its `guid` and `locked`; a `Definition` its
 `thumbnail`, `thumbnail_camera` and `flag`; a `Scene` its `thumbnail`
-and `match_photo`; a `Style` its `strokes`; a `Material` its
+and `match_photo`; a `Style` its `strokes` and the `items` its
+settings do not name; a `Material` its
 `colorize_type`; the model its `thumbnail` and `preview`,
-`classifications`, `active_layer` and `selected_scene`. Every one of
+`classifications`, `active_layer`, `current_material` and
+`selected_scene`. Every one of
 these types has a `Default`, so a program builds one by naming the
 fields it sets.
 
@@ -350,6 +358,10 @@ refuse to replace a file unless `--force` is given.
 The commands are the `openskp_cli` library's (`openskp_cli::run`), which
 the binary calls with its arguments.
 
+The tool has no command for the in-place edits the library offers
+(`Document17` and `Document`: move a vertex, hide an edge, recolour a
+material, set the camera); a program uses the library for those.
+
 ## The C ABI
 
 `openskp-capi` builds `libopenskp` as both a static and a dynamic library
@@ -384,6 +396,11 @@ All decoding lives in the Rust core; the C layer is a binding only.
 Returned strings are owned by the handle and valid until `openskp_free`.
 The JSON accessors are the portable surface — typed accessors are added
 as consumers need them.
+
+The C ABI covers reading, the JSON surfaces and writing a model to
+either container. It does not yet expose what the Rust crate adds
+beyond that: `verify`, `records` and `repack`, a byte-for-byte copy,
+the document layers' in-place edits, or the notes a write produces.
 
 ### The JSON surfaces
 

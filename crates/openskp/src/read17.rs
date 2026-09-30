@@ -40,11 +40,22 @@ fn slot16(p: &Ptr) -> u16 {
     p.id().and_then(|id| u16::try_from(id).ok()).unwrap_or(0)
 }
 
+/// A drawing base's flags in the 2026 layout (§16.4).
+fn flags(d: &crate::file17::Drawbase) -> u8 {
+    (d.hidden != 0) as u8
+        | ((d.casts_shadows != 0) as u8) << 1
+        | ((d.receives_shadows != 0) as u8) << 2
+        | ((d.soft != 0) as u8) << 3
+        | ((d.smooth != 0) as u8) << 4
+}
+
 fn drawn(d: &crate::file17::Drawbase) -> crate::entity::Drawn {
     crate::entity::Drawn {
         material: slot16(&d.material),
         layer: slot16(&d.layer),
         hidden: d.hidden != 0,
+        casts_shadows: d.casts_shadows != 0,
+        receives_shadows: d.receives_shadows != 0,
     }
 }
 
@@ -141,6 +152,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                     glue_plane: u32::from_le_bytes([v.mid[30], v.mid[31], v.mid[32], v.mid[33]]),
                     always_faces_camera: v.mid[34] & 1 != 0,
                     shadows_face_sun: v.mid[34] & 2 != 0,
+                    extra: u32::from_le_bytes([v.mid[35], v.mid[36], v.mid[37], v.mid[38]]),
                 },
                 flag: v.mid[0] != 0,
             }),
@@ -159,9 +171,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             pid: v.pre.pid,
             at: f.marks[0] as u32,
             material: slot16(&v.drawbase.material),
-            soft: v.drawbase.soft != 0,
-            smooth: v.drawbase.smooth != 0,
-            hidden: v.drawbase.hidden != 0,
+            flags: flags(&v.drawbase),
             layer: slot16(&v.drawbase.layer),
             v0: child(&v.v0),
             v1: child(&v.v1),
@@ -180,7 +190,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             at: f.marks[0] as u32,
             front_material: slot16(&v.drawbase.material),
             back_material: slot16(&v.back_material),
-            hidden: v.drawbase.hidden != 0,
+            flags: flags(&v.drawbase),
             layer: slot16(&v.drawbase.layer),
             plane: Box::new(v.plane),
             loops: v.loops.iter().map(child).collect(),
@@ -200,6 +210,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             transform: Box::new(v.transform),
             hidden: v.drawbase.hidden != 0,
             layer: slot16(&v.drawbase.layer),
+            flags: flags(&v.drawbase),
         },
         Body::Instance(v) => Entity::InstancePlaced {
             pid: v.pre.pid,
@@ -318,10 +329,14 @@ pub(crate) struct Read17 {
     pub settings: Settings17,
     /// The slot of the model's active layer.
     pub active_layer: Option<usize>,
+    /// The slot of the current paint material.
+    pub current_material: Option<usize>,
     /// The dictionaries of every object that holds any, by the object's
     /// slot, and the model's own (its space's, then its properties).
     pub dictionaries: Vec<(usize, Vec<crate::Dictionary>)>,
     pub model_dictionaries: Vec<crate::Dictionary>,
+    /// The dictionaries of the display settings record.
+    pub rendering_dictionaries: Vec<crate::Dictionary>,
     /// The model's preview images.
     pub thumbnail: Option<Vec<u8>>,
     pub preview: Option<Vec<u8>>,
@@ -431,6 +446,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         images,
         settings,
         active_layer: f.space.active_layer.id().map(|id| id as usize),
+        current_material: f.space.current_material.id().map(|id| id as usize),
         dictionaries: owned
             .iter()
             .filter_map(|&(owner, container)| {
@@ -438,6 +454,13 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
                 (!dicts.is_empty()).then_some((owner as usize, dicts))
             })
             .collect(),
+        rendering_dictionaries: f
+            .rendering
+            .pre
+            .attrs
+            .id()
+            .map(|id| dictionaries_of(id, &records))
+            .unwrap_or_default(),
         model_dictionaries: [&f.space.pre.attrs, &f.properties]
             .into_iter()
             .filter_map(|p| p.id())
@@ -657,6 +680,9 @@ fn shadow(s: &Shadow17, displayed: bool) -> ShadowInfo {
         light: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
         dark: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
         use_sun_for_shading: b[12] != 0,
+        daylight_saving: s.a != 0,
+        north: s.north,
+        north_displayed: b[0] != 0,
     }
 }
 
@@ -693,10 +719,11 @@ fn watermark(w: &Watermark17, background: bool, records: &HashMap<u32, Body>) ->
 fn style(
     s: &Style17,
     records: &HashMap<u32, Body>,
-) -> (RenderingOptions, Vec<Watermark>, Option<Strokes>) {
+) -> (RenderingOptions, Vec<Watermark>, Option<Strokes>, Vec<crate::StyleItem>) {
     let mut settings = RenderingOptions::default();
     let mut watermarks = Vec::new();
     let mut strokes = None;
+    let mut extra = Vec::new();
     for item in &s.items {
         if let Some(st) = item.strokes.as_deref() {
             strokes = Some(Strokes {
@@ -724,6 +751,22 @@ fn style(
             }
             continue;
         }
+        // An item the rendering options do not name, kept as it is.
+        if !RO_FIELDS.iter().any(|f| f.item == Some(item.id)) {
+            if let [v] = item.values.as_slice() {
+                let value = match v {
+                    StyleVal::U8(x) => Some(crate::StyleValue::Bool(*x != 0)),
+                    StyleVal::U32(x) => Some(crate::StyleValue::Int(*x as i32)),
+                    StyleVal::Rgba(x) => Some(crate::StyleValue::Colour(*x)),
+                    StyleVal::F64(x) => Some(crate::StyleValue::Double(*x)),
+                    StyleVal::Ptr(_) => None,
+                };
+                if let Some(value) = value {
+                    extra.push(crate::StyleItem { id: item.id, value });
+                }
+            }
+            continue;
+        }
         for v in &item.values {
             let (kind, raw): (RoKind, Vec<u8>) = match v {
                 StyleVal::U8(x) => (RoKind::Bool, vec![*x]),
@@ -747,7 +790,7 @@ fn style(
             }
         }
     }
-    (settings, watermarks, strokes)
+    (settings, watermarks, strokes, extra)
 }
 
 /// A scene's matched photo (§10.10).
@@ -803,7 +846,7 @@ fn settings(
         if s.styles.iter().any(|x| x.guid == guid) {
             continue;
         }
-        let (settings, watermarks, strokes) = style(st, records);
+        let (settings, watermarks, strokes, items) = style(st, records);
         slot_of_style.push(*id);
         s.styles.push(Style {
             name: text16(&st.name),
@@ -812,6 +855,7 @@ fn settings(
             settings,
             watermarks,
             strokes,
+            items,
         });
     }
     let style_index = |p: &Ptr| -> Option<usize> {
@@ -833,7 +877,17 @@ fn settings(
             .iter()
             .position(|x| x.guid == guid)
             .or_else(|| style_index(&f.active_style));
-        s.watermarks = style(cur, records).1;
+        let (cur_settings, cur_watermarks, _, _) = style(cur, records);
+        s.watermarks = cur_watermarks;
+        // Settings the display record has no byte for (section fill) are
+        // the current style's, when a later SketchUp saved them there.
+        if let Some(ro) = s.rendering.as_mut() {
+            for (f, (_, v)) in RO_FIELDS.iter().zip(cur_settings.values()) {
+                if let (None, Some(item), Some(v)) = (f.off17, f.item, v) {
+                    ro.set_item(item, v);
+                }
+            }
+        }
     } else {
         s.active_style = style_index(&f.active_style);
     }
@@ -1074,6 +1128,11 @@ mod tests {
                 g.preview = None;
                 g.dictionaries.clear();
                 g.active_layer = None;
+                g.current_material = None;
+                // The walk reads no style items beyond the settings.
+                for s in &mut g.styles {
+                    s.items.clear();
+                }
                 for ((part, a), (_, b)) in parts(&w).into_iter().zip(parts(&g)) {
                     let (a, b) = match part {
                         "text_defaults" => continue,

@@ -430,6 +430,8 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
                         layer: u16le(d, p - 2).unwrap_or(0),
                         material: u16le(d, p - 10).filter(|m| *m != 0),
                         hidden: d.get(p - 8).is_some_and(|b| *b != 0),
+                        casts_shadows: d.get(p - 7).is_none_or(|b| *b != 0),
+                        receives_shadows: d.get(p - 6).is_none_or(|b| *b != 0),
                     });
                 }
             }

@@ -174,6 +174,20 @@ pub(crate) fn textured_material_xml(
     )
 }
 
+/// The items a 2026 style document holds beyond the rendering-option
+/// table, at the values every observed file gives them: (id, variant
+/// type, text).
+pub(crate) const STYLE_CONSTANTS: [(u32, u32, &str); 8] = [
+    (1016, 1, "1"),
+    (4007, 4, "0"),
+    (8100, 1, "0"),
+    (8102, 6, "10"),
+    (8103, 6, "0"),
+    (8105, 1, "0"),
+    (8106, 4, "-16777216"),
+    (8107, 6, "1"),
+];
+
 /// A style document (§16.14, §16.10): one `<sty:item>` per setting in
 /// ascending id, the watermark list as item 5001, and the items the 2026
 /// document adds beyond the rendering-option table at their constant
@@ -183,6 +197,7 @@ pub(crate) fn style_xml(
     desc: &str,
     ro: &RenderingOptions,
     watermarks: &[(Watermark, String)],
+    extra: &[crate::StyleItem],
 ) -> String {
     // (id, variant type, text)
     let mut items: Vec<(u32, u32, String)> = Vec::new();
@@ -211,18 +226,24 @@ pub(crate) fn style_xml(
         };
         items.push((id, ty, text));
     }
-    // Items with no rendering-option field, constant in every file.
-    for (id, ty, text) in [
-        (1016, 1, "1"),
-        (4007, 4, "0"),
-        (8100, 1, "0"),
-        (8102, 6, "10"),
-        (8103, 6, "0"),
-        (8105, 1, "0"),
-        (8106, 4, "-16777216"),
-        (8107, 6, "1"),
-    ] {
-        if !items.iter().any(|i| i.0 == id) {
+    // The items the style keeps as they are, then those with no
+    // rendering-option field at the values every file holds.
+    let mut have: std::collections::HashSet<u32> = items.iter().map(|i| i.0).collect();
+    for x in extra {
+        if !have.insert(x.id) {
+            continue;
+        }
+        let (ty, text) = match &x.value {
+            crate::StyleValue::Bool(b) => (1, (*b as u8).to_string()),
+            crate::StyleValue::Int(i) => (4, i.to_string()),
+            crate::StyleValue::Colour(c) => (4, (u32::from_le_bytes(*c) as i32).to_string()),
+            crate::StyleValue::Double(f) => (7, g17(*f)),
+            crate::StyleValue::Other { kind, text } => (*kind, esc(text)),
+        };
+        items.push((x.id, ty, text));
+    }
+    for (id, ty, text) in STYLE_CONSTANTS {
+        if have.insert(id) {
             items.push((id, ty, text.to_string()));
         }
     }

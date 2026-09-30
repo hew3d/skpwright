@@ -7,7 +7,7 @@
 
 use openskp::{
     Attributes, Classification, Container, Dictionary, Document, Document17, Guide, GuidePoint,
-    Material, Model, Owner, SectionPlane, Value,
+    Material, Model, Owner, SectionPlane, StyleItem, StyleValue, Value,
 };
 
 fn corpus(name: &str) -> std::path::PathBuf {
@@ -52,6 +52,22 @@ fn model() -> Model {
     let layer_slot = m.layer_links.iter().map(|l| l.0).max().unwrap_or(0) + 1;
     m.layer_links.push((layer_slot, layer));
     m.active_layer = Some(layer);
+    m.current_material = Some(m.materials.len() - 1);
+    // Style items the rendering options do not name, at values no
+    // default document holds.
+    for s in &mut m.styles {
+        s.items = vec![
+            StyleItem { id: 1016, value: StyleValue::Bool(false) },
+            StyleItem { id: 4007, value: StyleValue::Int(3) },
+            StyleItem { id: 8106, value: StyleValue::Int(-1) },
+        ];
+    }
+    // Section fill, which a 2017 style holds when a later SketchUp saved
+    // it; the active style is written with the document's settings.
+    for ro in m.styles.iter_mut().map(|s| &mut s.settings).chain(m.rendering.as_mut()) {
+        ro.section_fill = Some(true);
+        ro.section_fill_color = Some([10, 20, 30, 255]);
+    }
     let material_slot = m.material_links[0].0;
     let material = m.material_links[0].1;
     match &mut m.materials[material] {
@@ -65,6 +81,7 @@ fn model() -> Model {
         t.layer = layer_slot;
         t.material = Some(material_slot);
         t.hidden = true;
+        t.casts_shadows = false;
         t.view_direction = [0.6, 0.0, -0.8];
     }
     assert!(!m.texts.is_empty(), "feature-pack holds texts");
@@ -72,6 +89,7 @@ fn model() -> Model {
         d.layer = layer_slot;
         d.material = Some(material_slot);
         d.hidden = true;
+        d.casts_shadows = false;
         d.arrow = 2;
         d.variant = 2;
     }
@@ -86,6 +104,8 @@ fn model() -> Model {
         layer: layer_slot,
         material: Some(material_slot),
         hidden: true,
+        casts_shadows: false,
+        receives_shadows: true,
     });
     m.geometry[root].guide_points.push(GuidePoint {
         pid: 0,
@@ -94,6 +114,8 @@ fn model() -> Model {
         layer: layer_slot,
         material: Some(material_slot),
         hidden: true,
+        casts_shadows: false,
+        receives_shadows: true,
     });
     m.geometry[root].sections.push(SectionPlane {
         pid: 0,
@@ -103,9 +125,20 @@ fn model() -> Model {
         symbol: String::new(),
         layer: layer_slot,
         material: Some(material_slot),
+        casts_shadows: false,
+        receives_shadows: true,
     });
     // An edge painted.
     m.geometry[root].mesh.edges[0].material = Some(material_slot);
+    // Shadow flags off on a face, an edge and the placed image, each
+    // the opposite of what SketchUp draws.
+    m.geometry[root].mesh.faces[0].casts_shadows = false;
+    m.geometry[root].mesh.faces[0].receives_shadows = false;
+    m.geometry[root].mesh.edges[1].casts_shadows = false;
+    m.geometry[root].mesh.edges[2].receives_shadows = false;
+    assert!(!m.geometry[root].images.is_empty(), "feature-pack places an image at the root");
+    m.geometry[root].images[0].casts_shadows = true;
+    m.geometry[root].images[0].receives_shadows = false;
     // Dictionaries on every kind of owner, told apart by their content.
     let owners = vec![
         Owner::Model,
@@ -120,6 +153,7 @@ fn model() -> Model {
         Owner::Guide(m.guides.len() - 1),
         Owner::Text(0),
         Owner::Dimension(0),
+        Owner::RenderingOptions,
     ];
     let curve_run = m.geometry.iter().position(|r| !r.curves.is_empty());
     let image_run = m.geometry.iter().position(|r| !r.images.is_empty());
@@ -192,6 +226,25 @@ fn check(m: &Model, b: &Model, what: &str) {
         Some(&"Notes".to_string()),
         "{what}: active layer"
     );
+    let name_of = |x: &Model, i: Option<usize>| {
+        i.and_then(|i| x.materials.get(i)).map(|mm| match mm {
+            Material::Solid { name, .. } | Material::Textured { name, .. } => name.clone(),
+        })
+    };
+    assert!(m.current_material.is_some());
+    for s in &m.styles {
+        let got = b.styles.iter().find(|x| x.name == s.name).expect("the style");
+        for x in &s.items {
+            assert!(got.items.contains(x), "{what}: style {:?} item {}: {:?}", s.name, x.id, got.items);
+        }
+    }
+    let first = b.styles.iter().find(|x| x.name == m.styles[0].name).unwrap();
+    assert_eq!(
+        (first.settings.section_fill, first.settings.section_fill_color),
+        (Some(true), Some([10, 20, 30, 255])),
+        "{what}: section fill"
+    );
+    assert_eq!(name_of(b, b.current_material), name_of(m, m.current_material), "{what}: current material");
     let colorized: Vec<u32> = b
         .materials
         .iter()
@@ -203,35 +256,51 @@ fn check(m: &Model, b: &Model, what: &str) {
         .filter(|c| *c == 1)
         .collect();
     assert_eq!(colorized.len(), 1, "{what}: colorize type");
-    let drawn = |x: &Model, layer: u16, material: Option<u16>, hidden: bool| {
-        (layer_name(x, layer), mat_name(x, material), hidden)
+    let drawn = |x: &Model, layer: u16, material: Option<u16>, hidden: bool, shadows: (bool, bool)| {
+        (layer_name(x, layer), mat_name(x, material), hidden, shadows)
     };
-    let want = drawn(m, m.texts[0].layer, m.texts[0].material, true);
+    let want = drawn(m, m.texts[0].layer, m.texts[0].material, true, (false, true));
     assert_eq!(want.0.as_deref(), Some("Notes"));
     assert!(want.1.is_some());
     for t in &b.texts {
-        assert_eq!(drawn(b, t.layer, t.material, t.hidden), want, "{what}: text");
+        assert_eq!(drawn(b, t.layer, t.material, t.hidden, (t.casts_shadows, t.receives_shadows)), want, "{what}: text");
         assert!((t.view_direction[0] - 0.6).abs() < 1e-9, "{what}: view direction");
     }
     for d in &b.dimensions {
-        assert_eq!(drawn(b, d.layer, d.material, d.hidden), want, "{what}: dimension");
+        assert_eq!(drawn(b, d.layer, d.material, d.hidden, (d.casts_shadows, d.receives_shadows)), want, "{what}: dimension");
         assert_eq!((d.arrow, d.variant), (2, 2), "{what}: dimension arrow and variant");
     }
     let g = b.guides.iter().find(|g| (g.point_m[0] - 0.1).abs() < 1e-9).expect("the guide");
-    assert_eq!(drawn(b, g.layer, g.material, g.hidden), want, "{what}: guide");
+    assert_eq!(drawn(b, g.layer, g.material, g.hidden, (g.casts_shadows, g.receives_shadows)), want, "{what}: guide");
     let root = b.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
     let gp = b.geometry[root]
         .guide_points
         .iter()
         .find(|p| (p.point_m[0] - 0.4).abs() < 1e-9)
         .expect("the guide point");
-    assert_eq!(drawn(b, gp.layer, gp.material, gp.hidden), want, "{what}: guide point");
+    assert_eq!(drawn(b, gp.layer, gp.material, gp.hidden, (gp.casts_shadows, gp.receives_shadows)), want, "{what}: guide point");
     let sp = b.geometry[root]
         .sections
         .iter()
         .find(|s| (s.plane[3] + 3.0).abs() < 1e-9)
         .expect("the section plane");
-    assert_eq!(drawn(b, sp.layer, sp.material, sp.hidden), want, "{what}: section plane");
+    assert_eq!(drawn(b, sp.layer, sp.material, sp.hidden, (sp.casts_shadows, sp.receives_shadows)), want, "{what}: section plane");
+    let flags = |x: &Model| {
+        let r = &x.geometry[x.geometry.iter().position(|r| r.def_index.is_none()).unwrap()];
+        let count = |f: &dyn Fn(bool, bool) -> bool| {
+            (
+                r.mesh.faces.iter().filter(|e| f(e.casts_shadows, e.receives_shadows)).count(),
+                r.mesh.edges.iter().filter(|e| f(e.casts_shadows, e.receives_shadows)).count(),
+            )
+        };
+        (
+            count(&|c, r| !c && !r),
+            count(&|c, r| !c && r),
+            count(&|c, r| c && !r),
+            r.images.iter().map(|i| (i.casts_shadows, i.receives_shadows)).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(flags(b), flags(m), "{what}: face, edge and image shadow flags");
     let painted: Vec<_> = b.geometry[root]
         .mesh
         .edges
@@ -430,4 +499,87 @@ fn area_and_volume_units_survive_both_writers() {
         (Some(4), Some(7), Some(3), Some(1)),
         "2026"
     );
+}
+
+/// A style item whose value type has no 2017 form is written to a 2026
+/// file and left out of a 2017 one with a note, unless it holds the value
+/// every 2026 file gives it.
+#[test]
+fn a_2026_only_style_value_is_noted_in_2017() {
+    let mut m = Model::read(corpus("2017/box.skp")).unwrap();
+    m.styles[0].items = vec![StyleItem { id: 8102, value: StyleValue::Other { kind: 6, text: "12".into() } }];
+    let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
+    assert!(b.styles[0].items.contains(&m.styles[0].items[0]), "{:?}", b.styles[0].items);
+    let doc = Document17::from_model(&m).unwrap();
+    assert!(doc.notes().iter().any(|n| n.contains("item 8102")), "{:?}", doc.notes());
+    m.styles[0].items = vec![StyleItem { id: 8102, value: StyleValue::Other { kind: 6, text: "10".into() } }];
+    assert!(Document17::from_model(&m).unwrap().notes().is_empty());
+}
+
+/// Every vertex keeps the inches the file stores through a write to
+/// either container, and a vertex a program moves is written where it
+/// now is.
+#[test]
+fn vertices_keep_their_stored_inches() {
+    for source in ["2017/feature-pack.skp", "2026/feature-pack.skp"] {
+        let mut m = Model::read(corpus(source)).unwrap();
+        let root = m.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+        let moved = [0.123456789, 0.2, 0.3];
+        m.geometry[root].mesh.vertices[0] = moved;
+        let bits = |x: &Model| {
+            let mut v: Vec<[u64; 3]> = x
+                .geometry
+                .iter()
+                .flat_map(|r| r.mesh.vertices_in.iter().map(|p| p.map(f64::to_bits)))
+                .collect();
+            v.sort();
+            v
+        };
+        for (which, bytes) in [
+            ("2017", Document17::from_model(&m).unwrap().write()),
+            ("2026", Document::from_model(&m).unwrap().write().unwrap()),
+        ] {
+            let b = Model::parse(&bytes).unwrap();
+            let mut want = bits(&m);
+            let mut got = bits(&b);
+            // The moved vertex: its old inches are gone, its new metres
+            // are there exactly.
+            let old = m.geometry[root].mesh.vertices_in[0].map(f64::to_bits);
+            want.remove(want.iter().position(|p| *p == old).unwrap());
+            let new_in = b
+                .geometry
+                .iter()
+                .flat_map(|r| r.mesh.vertices.iter().zip(&r.mesh.vertices_in))
+                .find(|(v, _)| v.map(f64::to_bits) == moved.map(f64::to_bits))
+                .map(|(_, i)| i.map(f64::to_bits))
+                .unwrap_or_else(|| panic!("{source} -> {which}: the moved vertex"));
+            got.remove(got.iter().position(|p| *p == new_in).unwrap());
+            assert_eq!(got, want, "{source} -> {which}: stored inches");
+        }
+    }
+}
+
+/// A definition's behaviour u32 survives both writers; a 2026
+/// container's flag byte survives a 2026 write, and a 2017 write, which
+/// has no place for it, reads back without one.
+#[test]
+fn behaviour_extra_and_container_flags() {
+    let mut m = Model::read(corpus("2026/feature-pack.skp")).unwrap();
+    let k = m.definitions.iter().position(|d| d.map_index.is_some()).unwrap();
+    m.definitions[k].behaviour.extra = 0x7a;
+    let map = m.definitions[k].map_index;
+    let r = m.geometry.iter().position(|r| r.def_index == map).unwrap();
+    m.geometry[r].container_flags = Some(5);
+    let name = m.definitions[k].name.clone();
+    let def = |b: &Model| b.definitions.iter().find(|d| d.name == name).unwrap().clone();
+    let run = |b: &Model| {
+        let d = def(b).map_index;
+        b.geometry.iter().find(|r| r.def_index == d).unwrap().container_flags
+    };
+    let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
+    assert_eq!(def(&b).behaviour.extra, 0x7a, "2026");
+    assert_eq!(run(&b), Some(5), "2026");
+    let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
+    assert_eq!(def(&b).behaviour.extra, 0x7a, "2017");
+    assert_eq!(run(&b), None, "2017");
 }

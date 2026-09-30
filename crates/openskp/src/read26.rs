@@ -528,6 +528,11 @@ impl Slots {
         let h = drawing(n)?;
         Ok((self.layer(h.layer), self.material(h.material), h.flags & 0x01 != 0))
     }
+    /// Whether that element casts and receives shadows (§16.4).
+    pub(crate) fn shadows(&self, n: &Node<'_>) -> Result<(bool, bool), Error> {
+        let h = drawing(n)?;
+        Ok((h.flags & 0x02 != 0, h.flags & 0x04 != 0))
+    }
 }
 
 fn texture(attrs: Option<Rec<'_>>) -> Result<Option<FaceTexture>, Error> {
@@ -713,6 +718,7 @@ fn container(
     // Vertices, keyed by persistent id.
     let mut vindex: HashMap<u32, u32> = HashMap::new();
     let mut vertices = Vec::new();
+    let mut vertices_in = Vec::new();
     let mut vertex_pids = Vec::new();
     if let Some(pool) = pool(n, VERTICES, diags) {
         for v in pool.nodes(VERTEX)? {
@@ -722,6 +728,7 @@ fn container(
             // Same conversion as the 2017 mesh (× 0.0254), so both readers
             // produce bit-identical coordinates.
             vertices.push(p.map(|x| x * M_PER_INCH));
+            vertices_in.push(p);
         }
     }
     // Curves: the plain pool, then the arc pool (§16.4), indexed by id so
@@ -794,6 +801,8 @@ fn container(
                 soft: h.flags & 0x08 != 0,
                 smooth: h.flags & 0x10 != 0,
                 hidden: h.flags & 0x01 != 0,
+                casts_shadows: h.flags & 0x02 != 0,
+                receives_shadows: h.flags & 0x04 != 0,
                 layer: s.layer(h.layer),
                 material: s.material(h.material),
                 curve: uint(e.get(EDGE_CURVE)).and_then(|c| curve_index.get(&c).copied()),
@@ -810,6 +819,8 @@ fn container(
                 pid: h.id,
                 plane: f64s(sp.get(SECTION_PLANE_EQ), sp.at)?,
                 hidden: h.flags & 0x01 != 0,
+                casts_shadows: h.flags & 0x02 != 0,
+                receives_shadows: h.flags & 0x04 != 0,
                 layer: s.layer(h.layer),
                 material: s.material(h.material),
                 name: text(sp.get(SECTION_PLANE_NAME)),
@@ -873,6 +884,8 @@ fn container(
                 front_material: s.material(h.material),
                 back_material: s.material(uint(f.get(FACE_BACK_MATERIAL))),
                 hidden: h.flags & 0x01 != 0,
+                casts_shadows: h.flags & 0x02 != 0,
+                receives_shadows: h.flags & 0x04 != 0,
                 layer: s.layer(h.layer),
                 texture: match texture(h.attrs) {
                     Ok(t) => t.map(Box::new),
@@ -934,11 +947,14 @@ fn container(
         for g in pool.nodes(GUIDE_LINE)? {
             let v: [f64; 8] = f64s(g.get(GUIDE_LINE_GEOMETRY), g.at)?;
             let (layer, material, hidden) = s.drawn(&g.need(GUIDE_BASE)?)?;
+            let (casts_shadows, receives_shadows) = s.shadows(&g.need(GUIDE_BASE)?)?;
             own(RunOwner::Guide(guides.len()), drawing(&g.need(GUIDE_BASE)?)?.attrs);
             guides.push(Guide {
                 layer,
                 material,
                 hidden,
+                casts_shadows,
+                receives_shadows,
                 def_index: def.map(|d| d as usize),
                 point_m: [v[0] / INCH, v[1] / INCH, v[2] / INCH],
                 direction: [v[3], v[4], v[5]],
@@ -953,11 +969,14 @@ fn container(
             let p: [f64; 3] = f64s(g.get(GUIDE_POINT_POINT), g.at)?;
             let a: [f64; 3] = f64s(g.get(GUIDE_POINT_ANCHOR), g.at)?;
             let (layer, material, hidden) = s.drawn(&g.need(GUIDE_BASE)?)?;
+            let (casts_shadows, receives_shadows) = s.shadows(&g.need(GUIDE_BASE)?)?;
             own(RunOwner::GuidePoint(guide_points.len()), drawing(&g.need(GUIDE_BASE)?)?.attrs);
             guide_points.push(crate::GuidePoint {
                 layer,
                 material,
                 hidden,
+                casts_shadows,
+                receives_shadows,
                 pid: drawing(&g.need(GUIDE_BASE)?)?.id,
                 point_m: p.map(|x| x * M_PER_INCH),
                 anchor_m: a.map(|x| x * M_PER_INCH),
@@ -977,7 +996,22 @@ fn container(
                 transform: f64s(x.get(INSTANCE_TRANSFORM), x.at)?,
                 hidden: h.flags & 0x01 != 0,
                 layer: s.layer(h.layer),
+                casts_shadows: h.flags & 0x02 != 0,
+                receives_shadows: h.flags & 0x04 != 0,
             });
+        }
+    }
+    // Relationships: pairs of entity ids (§16.4).
+    let mut relationships = Vec::new();
+    if let Some(rel) = n
+        .node(0x139B)?
+        .and_then(|x| x.node(0x639F).ok().flatten())
+        .and_then(|x| x.node(0x63A0).ok().flatten())
+    {
+        for r in rel.nodes(0x639C)? {
+            if let (Some(a), Some(b)) = (uint(r.get(0x639D)), uint(r.get(0x639E))) {
+                relationships.push([a, b]);
+            }
         }
     }
     let count = |tag: u16| -> Result<usize, Error> {
@@ -992,6 +1026,8 @@ fn container(
             end,
             sections,
             active_section,
+            relationships,
+            container_flags: uint(n.get(0x139F)).map(|v| v as u8),
             top_level: top,
             frame: Some(top),
             def_index: def.map(|d| d as usize),
@@ -1014,6 +1050,7 @@ fn container(
                 vertex_pids,
                 faces,
                 edges,
+                vertices_in,
             },
             placed,
             curve_members,
@@ -1183,6 +1220,11 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         }
     }
     let material_links = (0..materials.len()).map(|i| (i as u16 + 1, i)).collect();
+    // The current paint material, by its id, beside the list (§16.6).
+    let current_material = section(&top, MATERIALS, &[0x30D4], &mut diagnostics)
+        .and_then(|n| uint(n.get(0x30D6)))
+        .and_then(|id| slots.material.get(&id).copied())
+        .map(|slot| slot as usize - 1);
     let mut layers = Vec::new();
     let mut layer_ids: Vec<u32> = Vec::new();
     // The current layer, by its id (§16.6).
@@ -1584,6 +1626,19 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             None
         }
     };
+    // The display settings' own dictionaries: an entity base without an
+    // id leading the record (§16.10).
+    if let Ok(Some(r)) = top.node(0x01FB) {
+        if let Ok(ro) = r.need(0x733C) {
+            let d = read_dictionaries(attrs_of(&ro));
+            if !d.is_empty() {
+                dictionaries.push(crate::Attributes {
+                    owner: crate::Owner::RenderingOptions,
+                    dictionaries: d,
+                });
+            }
+        }
+    }
     let rendering = match top.node(0x01FB).and_then(|n| {
         n.map(|r| Ok(crate::settings26::rendering(&r.need(0x733C)?)))
             .transpose()
@@ -1703,6 +1758,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         materials,
         layers,
         active_layer,
+        current_material,
         scenes,
         selected_scene,
         guides,

@@ -278,7 +278,7 @@ struct Builder<'m> {
 /// `read`: the quotient, or a neighbour of it when the quotient misses
 /// by the last bit. A value that came from a file is written back as the
 /// very bits the file held.
-fn unread(m: f64, guess: f64, read: impl Fn(f64) -> f64) -> f64 {
+pub(crate) fn unread(m: f64, guess: f64, read: impl Fn(f64) -> f64) -> f64 {
     if !guess.is_finite() || read(guess) == m {
         return guess;
     }
@@ -295,13 +295,13 @@ fn unread(m: f64, guess: f64, read: impl Fn(f64) -> f64) -> f64 {
 }
 
 /// Inches of a length the reader multiplies by 0.0254: vertices.
-fn inch_v(m: f64) -> f64 {
+pub(crate) fn inch_v(m: f64) -> f64 {
     unread(m, m / M_PER_INCH, |x| x * M_PER_INCH)
 }
 
 /// Inches of a length the reader divides by [`INCH`]: every other
 /// length.
-fn inch(m: f64) -> f64 {
+pub(crate) fn inch(m: f64) -> f64 {
     unread(m, m * INCH, |x| x / INCH)
 }
 
@@ -326,8 +326,8 @@ fn camera(c: &crate::Camera) -> Camera17 {
     {
         put(b, k * 8, &v.to_le_bytes());
     }
-    put(b, 72, &1.0f64.to_le_bytes());
-    put(b, 80, &1000.0f64.to_le_bytes());
+    put(b, 72, &c.undecoded[0].to_le_bytes());
+    put(b, 80, &c.undecoded[1].to_le_bytes());
     b[88] = c.perspective as u8;
     put(b, 89, &c.fov_deg.to_le_bytes());
     put(b, 97, &inch(c.parallel_height_m).to_le_bytes());
@@ -347,6 +347,7 @@ fn default_camera() -> crate::Camera {
         parallel_height_m: 133.0 * M_PER_INCH,
         two_point_perspective: false,
         description: String::new(),
+        undecoded: [1.0, 1000.0],
     }
 }
 
@@ -428,12 +429,16 @@ fn default_shadows() -> crate::ShadowInfo {
         light: 80,
         dark: 45,
         use_sun_for_shading: false,
+        daylight_saving: false,
+        north: [0.0, 1.0, 0.0],
+        north_displayed: false,
     }
 }
 
 /// A shadow record (§10.9).
 fn shadow(s: &crate::ShadowInfo) -> Shadow17 {
     let mut tail = [0u8; 14];
+    tail[0] = s.north_displayed as u8;
     tail[1] = s.on_faces as u8;
     tail[2] = s.on_ground as u8;
     tail[3] = s.from_edges as u8;
@@ -443,13 +448,13 @@ fn shadow(s: &crate::ShadowInfo) -> Shadow17 {
     Shadow17 {
         pre: Pre::default(),
         time: s.time,
-        a: 0,
+        a: s.daylight_saving as u8,
         city: S16::new(&s.city),
         country: S16::new(&s.country),
         longitude: s.longitude,
         latitude: s.latitude,
         tz_offset: s.tz_offset_h,
-        north: [0.0, 1.0, 0.0],
+        north: s.north,
         tail,
     }
 }
@@ -605,6 +610,26 @@ fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
         }
     }
     Ok(order)
+}
+
+/// The materials of placed images, by index: an image's own material,
+/// marked in both containers (§8.1, §16.6).
+pub(crate) fn image_materials(model: &Model) -> HashSet<usize> {
+    model
+        .definitions
+        .iter()
+        .filter(|d| d.kind == DefinitionKind::Image)
+        .filter_map(|d| run_of(model, d.map_index))
+        .flat_map(|r| r.mesh.faces.iter())
+        .filter_map(|f| f.front_material)
+        .filter_map(|slot| {
+            model
+                .material_links
+                .iter()
+                .find(|l| l.0 == slot)
+                .map(|l| l.1)
+        })
+        .collect()
 }
 
 fn run_of(model: &Model, map_index: Option<usize>) -> Option<&GeometryRun> {
@@ -894,22 +919,7 @@ impl<'m> Builder<'m> {
 
     fn materials(&mut self) -> Vec<Ptr> {
         let model = self.model;
-        // The material of a placed image is marked as the image's own.
-        let image_materials: HashSet<usize> = model
-            .definitions
-            .iter()
-            .filter(|d| d.kind == DefinitionKind::Image)
-            .filter_map(|d| run_of(model, d.map_index))
-            .flat_map(|r| r.mesh.faces.iter())
-            .filter_map(|f| f.front_material)
-            .filter_map(|slot| {
-                model
-                    .material_links
-                    .iter()
-                    .find(|l| l.0 == slot)
-                    .map(|l| l.1)
-            })
-            .collect();
+        let image_materials = image_materials(model);
         let mut ids = Vec::with_capacity(model.materials.len());
         let mut out = Vec::with_capacity(model.materials.len());
         for (index, mat) in model.materials.iter().enumerate() {
@@ -1094,6 +1104,30 @@ impl<'m> Builder<'m> {
     }
 
     /// The entity list of one run, and its active section plane.
+    /// A run's relationships (§7.1), naming entities the run's list
+    /// already holds; one whose entity the run lacks is left out.
+    fn relationships(&mut self, run: &GeometryRun) -> Vec<Ptr> {
+        let ri = self.model.geometry.iter().position(|r| std::ptr::eq(r, run));
+        let mut out = Vec::new();
+        for [a, b] in &run.relationships {
+            let id = |p: &u32| ri.and_then(|r| self.runs.get(r)).and_then(|t| t.entities.get(p).copied());
+            match (id(a), id(b)) {
+                (Some(a), Some(b)) => {
+                    let body = Body::Relationship(Relationship17 {
+                        pre: Pre::default(),
+                        a: Ptr::Ref(a),
+                        b: Ptr::Ref(b),
+                    });
+                    out.push(Ptr::new(self.id(), body));
+                }
+                _ => self.notes.push(format!(
+                    "a relationship names entities {a} and {b}, which its list does not hold, and is left out"
+                )),
+            }
+        }
+        out
+    }
+
     fn entities(&mut self, run: &GeometryRun, is_root: bool) -> (Vec<Ptr>, Ptr) {
         let model = self.model;
         let m = &run.mesh;
@@ -1181,7 +1215,7 @@ impl<'m> Builder<'m> {
                             attrs: Ptr::Null,
                             pid: b.pids.keep(model_pid),
                         },
-                        p: m.vertices[v as usize].map(inch_v),
+                        p: m.inches_of(v as usize, inch_v),
                     }),
                 )
             };
@@ -1194,6 +1228,8 @@ impl<'m> Builder<'m> {
             let mut drawbase = self.drawbase(e.material.unwrap_or(0), e.hidden, e.layer);
             drawbase.soft = e.soft as u8;
             drawbase.smooth = e.smooth as u8;
+            drawbase.casts_shadows = e.casts_shadows as u8;
+            drawbase.receives_shadows = e.receives_shadows as u8;
             out.push(Ptr::new(
                 id,
                 Body::Edge(Box::new(Edge17 {
@@ -1279,7 +1315,11 @@ impl<'m> Builder<'m> {
                 id,
                 Body::Face(Box::new(Face17 {
                     pre: Pre { attrs, pid },
-                    drawbase: self.drawbase(f.front_material.unwrap_or(0), f.hidden, f.layer),
+                    drawbase: Drawbase {
+                        casts_shadows: f.casts_shadows as u8,
+                        receives_shadows: f.receives_shadows as u8,
+                        ..self.drawbase(f.front_material.unwrap_or(0), f.hidden, f.layer)
+                    },
                     plane: [n[0], n[1], n[2], d],
                     loops,
                     back_material: self.material_ptr(f.back_material.unwrap_or(0)),
@@ -1319,7 +1359,7 @@ impl<'m> Builder<'m> {
                     0,
                     im.hidden,
                     im.layer,
-                    None,
+                    Some((im.casts_shadows, im.receives_shadows, false, "")),
                 )
             }));
         for (k, (class, model_pid, defref, transform, material, hidden, layer, own)) in
@@ -1411,7 +1451,11 @@ impl<'m> Builder<'m> {
                         attrs: self.container(crate::Owner::Guide(gi), Vec::new()),
                         pid,
                     },
-                    drawbase: self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer),
+                    drawbase: Drawbase {
+                        casts_shadows: g.casts_shadows as u8,
+                        receives_shadows: g.receives_shadows as u8,
+                        ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
+                    },
                     params,
                     tail: [0; 4],
                 })),
@@ -1431,7 +1475,11 @@ impl<'m> Builder<'m> {
                         },
                         pid,
                     },
-                    drawbase: self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer),
+                    drawbase: Drawbase {
+                        casts_shadows: g.casts_shadows as u8,
+                        receives_shadows: g.receives_shadows as u8,
+                        ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
+                    },
                     point: inches(g.point_m),
                     anchor: inches(g.anchor_m),
                     b: 1,
@@ -1456,7 +1504,11 @@ impl<'m> Builder<'m> {
                         },
                         pid,
                     },
-                    drawbase: self.drawbase(s.material.unwrap_or(0), s.hidden, s.layer),
+                    drawbase: Drawbase {
+                        casts_shadows: s.casts_shadows as u8,
+                        receives_shadows: s.receives_shadows as u8,
+                        ..self.drawbase(s.material.unwrap_or(0), s.hidden, s.layer)
+                    },
                     plane: s.plane,
                 })),
             ));
@@ -1494,7 +1546,11 @@ impl<'m> Builder<'m> {
                         attrs: self.container(crate::Owner::Text(xi), Vec::new()),
                         pid,
                     },
-                    drawbase: self.drawbase(x.material.unwrap_or(0), x.hidden, x.layer),
+                    drawbase: Drawbase {
+                        casts_shadows: x.casts_shadows as u8,
+                        receives_shadows: x.receives_shadows as u8,
+                        ..self.drawbase(x.material.unwrap_or(0), x.hidden, x.layer)
+                    },
                     font: self.font_ptr(x.font),
                     screen: x.screen_position,
                     anchor,
@@ -1534,7 +1590,11 @@ impl<'m> Builder<'m> {
                         attrs: self.container(crate::Owner::Dimension(di), Vec::new()),
                         pid,
                     },
-                    drawbase: self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer),
+                    drawbase: Drawbase {
+                        casts_shadows: d.casts_shadows as u8,
+                        receives_shadows: d.receives_shadows as u8,
+                        ..self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer)
+                    },
                     text: S16::new(&d.text_override),
                     font: self.font_ptr(d.font),
                     aligned: d.aligned as u8,
@@ -1563,6 +1623,7 @@ impl<'m> Builder<'m> {
         let empty = empty_run(d.map_index);
         let run = run_of(model, d.map_index).unwrap_or(&empty);
         let (entities, active_section) = self.entities(run, false);
+        let relationships = self.relationships(run);
         let mut mid = [0u8; 43];
         mid[0] = d.flag as u8;
         let b = &d.behaviour;
@@ -1570,6 +1631,7 @@ impl<'m> Builder<'m> {
         mid[29] = b.cuts_opening as u8;
         put(&mut mid, 30, &b.glue_plane.to_le_bytes());
         mid[34] = (b.always_faces_camera as u8) | ((b.shadows_face_sun as u8) << 1);
+        put(&mut mid, 35, &b.extra.to_le_bytes());
         put(
             &mut mid,
             39,
@@ -1603,6 +1665,7 @@ impl<'m> Builder<'m> {
                 layers: vec![Ptr::new(layer_id, Body::Layer(Box::new(layer)))],
                 active_layer: Ptr::Ref(layer_id),
                 entities,
+                relationships,
                 active_section,
                 ..Default::default()
             },
@@ -1665,7 +1728,70 @@ impl<'m> Builder<'m> {
                 (StyleDefault::U32(x), None) => vec![StyleVal::U32(x)],
                 (StyleDefault::F64(x), _) => vec![StyleVal::F64(x)],
             };
+            // An item every style holds that no setting names (1001,
+            // 7010) takes the style's own value when it keeps one.
+            let values = match (set, s.items.iter().find(|x| x.id == *id)) {
+                (None, Some(x)) => match &x.value {
+                    crate::StyleValue::Bool(b) => vec![StyleVal::U8(*b as u8)],
+                    crate::StyleValue::Int(i) => vec![StyleVal::U32(*i as u32)],
+                    crate::StyleValue::Double(f) => vec![StyleVal::F64(*f)],
+                    crate::StyleValue::Colour(c) => vec![StyleVal::Rgba(*c)],
+                    crate::StyleValue::Other { .. } => values,
+                },
+                _ => values,
+            };
             items.push(StyleItem { id: *id, values, strokes: None });
+        }
+        // Items a later SketchUp adds: the rendering options a 2017 style
+        // names only when such a SketchUp saved it (section fill, 7015
+        // and 7016), then the items the model keeps as they are, each
+        // among the items in the order of their ids.
+        let mut more: Vec<StyleItem> = RO_FIELDS
+            .iter()
+            .zip(&values)
+            .filter(|(f, _)| f.item.is_some() && !STYLE_ITEMS.iter().any(|(i, _)| Some(*i) == f.item))
+            .filter(|(f, _)| !matches!(f.name, "hidden_geometry" | "hidden_objects"))
+            .filter_map(|(f, (_, v))| {
+                let v = (*v)?;
+                let value = match (f.kind, stored(f.name, v)) {
+                    (RoKind::Bool, v) => StyleVal::U8(ro_bytes(RoKind::Bool, v)[0]),
+                    (RoKind::F64, RoValue::F64(x)) => StyleVal::F64(x),
+                    (_, v) => {
+                        let b = ro_bytes(RoKind::U32, v);
+                        StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    }
+                };
+                Some(StyleItem { id: f.item?, values: vec![value], strokes: None })
+            })
+            .collect();
+        for x in &s.items {
+            let value = match &x.value {
+                crate::StyleValue::Bool(b) => StyleVal::U8(*b as u8),
+                crate::StyleValue::Int(i) => StyleVal::U32(*i as u32),
+                crate::StyleValue::Double(f) => StyleVal::F64(*f),
+                crate::StyleValue::Colour(c) => StyleVal::Rgba(*c),
+                crate::StyleValue::Other { kind, text } => {
+                    // A value every 2026 file holds loses nothing.
+                    let constant = crate::xml26::STYLE_CONSTANTS
+                        .iter()
+                        .any(|(id, k, t)| *id == x.id && k == kind && t == text);
+                    if !constant {
+                        self.notes.push(format!(
+                            "style {:?} item {} is left out: its value type has no 2017 form",
+                            s.name, x.id
+                        ));
+                    }
+                    continue;
+                }
+            };
+            more.push(StyleItem { id: x.id, values: vec![value], strokes: None });
+        }
+        let mut have: HashSet<u32> = items.iter().map(|i| i.id).collect();
+        let mut more: Vec<StyleItem> = more.into_iter().filter(|i| have.insert(i.id)).collect();
+        if !more.is_empty() {
+            items.append(&mut more);
+            // Stable: items of one id keep their order.
+            items.sort_by_key(|i| i.id);
         }
         // The strokes of a sketchy-edge style, item 1013, among the items
         // in the order of their ids.
@@ -2005,6 +2131,7 @@ impl<'m> Builder<'m> {
             ))),
         );
         f.rendering = rendering(model.rendering.as_ref(), shadows.displayed);
+        f.rendering.pre.attrs = self.container(crate::Owner::RenderingOptions, Vec::new());
 
         // ---- the model
         f.space.pre.attrs = space_attrs;
@@ -2015,6 +2142,11 @@ impl<'m> Builder<'m> {
             .and_then(|i| self.layer_ids.get(i).copied())
             .unwrap_or(self.layer_ids[0]);
         f.space.active_layer = Ptr::Ref(active);
+        f.space.current_material = model
+            .current_material
+            .and_then(|i| model.material_links.iter().find(|(_, x)| *x == i))
+            .map(|(slot, _)| self.material_ptr(*slot))
+            .unwrap_or(Ptr::Null);
         for index in definition_order(model)? {
             let d = self.definition(index);
             f.space.definitions.push(d);
@@ -2041,6 +2173,7 @@ impl<'m> Builder<'m> {
             .unwrap_or(&empty);
         let (entities, active) = self.entities(root, true);
         f.space.entities = entities;
+        f.space.relationships = self.relationships(root);
         f.space.active_section = active;
 
         // ---- after the model
@@ -2055,6 +2188,7 @@ impl<'m> Builder<'m> {
                 settings: model.rendering.clone().unwrap_or_default(),
                 watermarks: model.watermarks.clone(),
                 strokes: None,
+                items: Vec::new(),
             });
         }
         // A style keeps one identifier: the current settings name the
@@ -2243,6 +2377,8 @@ fn empty_run(def_index: Option<usize>) -> GeometryRun {
         guide_points: vec![],
         images: vec![],
         active_section: None,
+        relationships: vec![],
+        container_flags: None,
     }
 }
 
@@ -2339,6 +2475,8 @@ mod tests {
             soft: false,
             smooth: false,
             hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
             layer: 0,
             material: None,
             curve,
@@ -2402,6 +2540,7 @@ mod tests {
                 vertex_pids: vec![],
                 faces: vec![],
                 edges,
+                vertices_in: vec![],
             },
             curves: vec![curve],
             ..Default::default()
@@ -2435,6 +2574,7 @@ mod tests {
                 vertex_pids: vec![],
                 faces: vec![],
                 edges: vec![edge(2, 1, Some(0)), edge(1, 0, Some(0))],
+                vertices_in: vec![],
             },
             curves: vec![curve],
             ..Default::default()
@@ -2456,6 +2596,7 @@ mod tests {
             vertex_pids: vec![],
             faces: vec![],
             edges: vec![],
+            vertices_in: vec![],
         };
         let f = MeshFace {
             pid: 0,
@@ -2465,6 +2606,8 @@ mod tests {
             front_material: None,
             back_material: None,
             hidden: false,
+            casts_shadows: true,
+            receives_shadows: true,
             layer: 0,
             texture: None,
         };
@@ -2484,6 +2627,7 @@ mod tests {
             parallel_height_m: 1.0,
             two_point_perspective: false,
             description: String::new(),
+            undecoded: [1.0, 1000.0],
         };
         let check = |c: &crate::Camera| {
             let u = crate::build26::upright(c);

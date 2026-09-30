@@ -269,7 +269,9 @@ the preamble with a fixed 10-byte block:
 ```
 <pointer>     the material: a CMaterial object (null = none)      [§4n]
 u8            hidden flag (1 = entity hidden)
-u8            casts shadows (1 on every element but a placed image)
+u8            casts shadows (1 on every element but a placed image,
+              unless cleared in Entity Info: 336 edges of a
+              third-party component carry 0)
 u8            receives shadows (1 on every observed element)
 u8            soft flag (edges)
 u8            smooth flag (edges)
@@ -413,7 +415,10 @@ in all 3,872 definitions of the corpus and the production models.
 `CRelationship` (schema 0): preamble + two object pointers. A
 container lists its relationships by count: none on nearly every
 definition, one on a few, two on a definition of a third-party
-apartment model. (Earlier readings took the count for a flag and the
+apartment model. Both pointers name entities of the same list: in
+`attributes.skp` and `feature-pack.skp`, the two group placements of
+the dynamic blind's definition. The 2026 form is `0x639c` (§16.4),
+with the same pair. (Earlier readings took the count for a flag and the
 container's last pointer, the active section plane, for a link to the
 next relationship.)
 
@@ -811,8 +816,8 @@ camera record in brackets (§16.9):
 body +0    3 f64   eye            [0x34bd]      tail +0   f64  [0x34c9]
      +24   3 f64   target         [0x34be]           +8   u8   two-point perspective [0x34ca]
      +48   3 f64   up             [0x34bf]           +9   f64  [0x34cb] (1.0)
-     +72   f64     [0x34c0] (1.0)                    +17  f64  [0x34cc]
-     +80   f64     [0x34c1] (1000.0)                 +25  f64  [0x34cd]
+     +72   f64     [0x34c0] (1.0; 0 in a thumbnail)  +17  f64  [0x34cc]
+     +80   f64     [0x34c1] (1000.0; 0 in a thumbnail) +25  f64  [0x34cd]
      +88   u8      perspective    [0x34c2]
      +89   f64     field of view, degrees [0x34c4]
      +97   f64     parallel-projection view height [0x34c3]
@@ -919,7 +924,13 @@ u32  count, count × <pointer>   CDib objects (PNG), variants × lengths:
 Eleven styles of two local production files hold the item, and no
 corpus file does; what the numbers and the three settings mean is not
 decoded. The
-2026 document adds items 1016, 4007, 7015–7018 and 8100–8107.
+2026 document adds items 1016, 4007, 7015–7018 and 8100–8107. A 2017
+file a later SketchUp saved holds some of them too, in id order among
+the others: 1016 (u8 1) after 1015, and 7015 (u8, section fill) and
+7016 (u32 colour) after 7014, in the styles and the current settings
+of two local production files. A `Model` keeps every item the
+rendering options do not name as `Style::items`, by id and typed value,
+and writes it back to either container.
 Item 5001 (the watermark list) holds object references instead of typed
 values: each non-null reference is a CWatermark, and a single null
 reference marks the model. The entries before it are background
@@ -996,14 +1007,14 @@ info field (§16.11):
 ```
 3 bytes          00 00 00 in every observed file
 u32              date and time, UNIX seconds      [0x6591]
-u8               0 in every observed file         [0x6592]
+u8               daylight saving                  [0x6592]
 utf16            city                             [0x6593]
 utf16            country                          [0x6594]
 f64              longitude                        [0x6595]
 f64              latitude                         [0x6596]
 f64              time-zone offset, hours          [0x6597]
-3 f64            (0, 1, 0) in every observed file [0x6598]
-u8               0 in every observed file         [0x659a]
+3 f64            north direction, (0, 1, 0) unless turned [0x6598]
+u8               north direction displayed        [0x659a]
 u8               shadows on faces                 [0x659b]
 u8               shadows on the ground            [0x659c]
 u8               shadows from edges               [0x659d]
@@ -1022,8 +1033,13 @@ light, dark, use sun for shading, and with shadows displayed: on faces,
 on the ground, from edges) and View ▸ Shadows. Across the web app's
 conversion of every 2017 pair and of `box`, `feature-pack`,
 `house-plus` and `theater` (89 files), each field equals its 2026
-counterpart (1,424 values). The `[0x659a]` and `[0x6592]` pairings
-follow field order and are **candidates**; both are 0 everywhere.
+counterpart (1,424 values). The daylight-saving byte, the north vector
+and the north-displayed byte are pinned by a probe: a 2017 file written
+with each set (1, (0.6, 0.8, 0), 1) converts in the web app to `0x6592`
+1, `0x6598` (0.6, 0.8, 0) and `0x659a` 1, and the web app draws the
+turned north line. Their meanings follow the `TempShadowInfo` keys
+(`DaylightSavings`, `NorthAngle`, `DisplayNorth`, §16.11) and, for
+`0x659a`, the web app's True North toggle, which sets it.
 
 ### 10.10 Scenes
 
@@ -1245,7 +1261,7 @@ Unknown bytes inside otherwise-exact records:
   (§10.6).
 - CLayer: the two bytes after the internal name; the second pid field's
   role; the colour opacity, which the flag never applies (§8.3).
-- CCurve's u8; CRelationship's two object pointers (§6.4, §7.1).
+- CCurve's u8; what a CRelationship means (§6.4, §7.1).
 - CConstructionLine's 4-byte tail; CConstructionPoint's u8 (§10.3).
 - CDimensionLinear and CText: the constant fields and single-valued
   candidates marked in §10.1 and §10.2; the anchor's u32 (4); anchor
@@ -1408,8 +1424,8 @@ drawing-element header (its id is the id instances refer to) and pools:
 | `0x1399` dimensions | `0x5bcc` | §16.13 |
 | `0x138e` | — | id list of the container's top-level entities, in order |
 | `0x13a0` | — | the container's bounding box: min and max corners (6 f64, inches) |
-| `0x139f` | — | u8 bit set: bit 0 always set; bit 1 appeared when a text was first created, bit 2 when a section plane was first created (web-app pairs; `house-plus` holds 5, `feature-pack` 1) — meaning **undecoded** |
-| `0x139b`, `0x139e` | — | `0x139b > 0x639f > 0x63a0` and an empty `0x139e`, constant in every observed file |
+| `0x139f` | — | u8 bit set: 1 on 1,188 of the corpus containers and 0 on 103; bit 1 appeared when a text was first created, bit 2 when a section plane was first created (web-app pairs; `house-plus` holds 5, `feature-pack` 1). It does not follow the container's content, the definition flag or the kind (`feature-pack` holds texts and section planes with 1, a root with neither holds 3), so it records history; meaning **undecoded**, carried as `GeometryRun::container_flags` |
+| `0x139b`, `0x139e` | — | `0x139b > 0x639f > 0x63a0`: the container's relationships, `0x639c` ×N {`0x639d`, `0x639e` the two related entities' ids} (§7.1; empty `0x63a0` when there are none); an empty `0x139e`, constant in every observed file |
 
 A face's loops: `0x0dae > 0x1194` (loop) `> 0x1195 > 0x0fa0` (edge use:
 edge id `0x0fa1`, forward flag `0x0fa2`). The first loop is the outer
@@ -1446,7 +1462,7 @@ Behaviour `0x1b58` (one-change pairs on a web-app component):
 | `0x1b5c` | u8: cuts an opening (kept when gluing is off) |
 | `0x1b5d` | u8: always faces the camera (set on the stock "Chris" figure) |
 | `0x1b5e` | u8: shadows face the sun |
-| `0x1b5a` | u32: 0, except `0x7A` and `0x7F` on two dynamic components (theater, feature-pack) — the same value as the 2017 field after the behaviour bits (§7.1); meaning undecoded |
+| `0x1b5a` | u32: 0, except `0x7A` and `0x7F` on two dynamic components (theater, feature-pack) — the same value as the 2017 field after the behaviour bits (§7.1); meaning undecoded, carried as `Behaviour::extra` |
 
 An instance `0x1964`: drawing element (material ref = the instance's
 paint, inherited as in §9.4), name `0x1965`, transform `0x1966` (13 f64,
@@ -1534,7 +1550,7 @@ sets (`0x61ac`) use the same values with key tag `0x61ad`.
 | `0x34c3` | f64 | parallel-projection view height, inches |
 | `0x34c4` | f64 | field of view, degrees (the COLLADA `yfov`) |
 | `0x34ca` | u8 | two-point perspective |
-| `0x34c0` / `0x34c1` | f64 | 1.0 / 1000.0 in every observed camera (undecoded) |
+| `0x34c0` / `0x34c1` | f64 | 1.0 / 1000.0 in a view's or scene's camera, 0 / 0 in a definition thumbnail's (undecoded; `Camera::undecoded`) |
 | `0x34c5`, `0x34c9`, `0x34cc`, `0x34cd` | f64 | 0 (undecoded) |
 | `0x34c6` / `0x34c7` / `0x34ce` | u8 | 1 / 0 / 0 (undecoded) |
 | `0x34c8` | — | empty (undecoded) |
@@ -1547,7 +1563,11 @@ field of view (35 → 80).
 ### 16.10 Rendering options
 
 `0x733c` — the model's display settings (`0x01fb`) and each scene's
-(`0x714d`). One record per setting, in this order:
+(`0x714d`). When the model's settings hold attribute dictionaries (a
+renderer's, §10.7), the record opens with an entity base `0x05dc`
+that has no id, only the dictionaries `0x05dd` (§16.8): a web-app save
+of a 2017 file with one dictionary there. One record per setting, in
+this order:
 
 | tag | type | meaning [style item] |
 |---|---|---|
@@ -1624,13 +1644,13 @@ Components pairs. The same settings in a 2017 file are laid out in
 | tag | type | meaning |
 |---|---|---|
 | `0x6591` | u32 | date and time, UNIX seconds |
-| `0x6592` | u8 | 0 (**candidate**: daylight saving — the one 2017 key, `DaylightSavings`, left after aligning the others) |
+| `0x6592` | u8 | daylight saving (§10.9 probe; the 2017 key `DaylightSavings`) |
 | `0x6593` / `0x6594` | UTF-8 | city / country |
 | `0x6595` / `0x6596` | f64 | longitude / latitude |
 | `0x6597` | f64 | time-zone offset, hours (web pair: UTC−9:30 → −9.5) |
-| `0x6598` | 3 f64 | (0, 1, 0) (**candidate**: north direction — the 2017 `NorthAngle` key; never varied) |
+| `0x6598` | 3 f64 | north direction, (0, 1, 0) unless turned (§10.9 probe) |
 | `0x6599` | u8 | shadows displayed |
-| `0x659a` | u8 | north direction displayed |
+| `0x659a` | u8 | north direction displayed (the web app's True North toggle) |
 | `0x659b` / `0x659c` / `0x659d` | u8 | shadows on faces / on the ground / from edges |
 | `0x659e` / `0x659f` | u32 | light / dark (0–100) |
 | `0x65a0` | u8 | use the sun for shading |
@@ -1818,16 +1838,17 @@ geometry and visible-layer properties, converted by the web app.
   not the CRC-32, CRC-32C, Adler-32, FNV, Murmur3 or xxHash32 of the
   archive, of any entry, of the central directory, of the GUID or of the
   header; SketchUp opens a file with it replaced (`docs/WRITING.md`).
-- Top level: `0x020d` (varies 1–3) and the constant sections listed in
-  §16.3; the model-axes reading of `0x01fc` (never moved).
-- Containers: the meaning of `0x139f`'s bits; `0x139b`, `0x139e`.
+- Top level: `0x020d` (1–3; it follows the session that saved the file:
+  2 on the corpus files converted late in one batch, 3 on one) and the
+  constant sections listed in §16.3; the model-axes reading of `0x01fc`
+  (never moved).
+- Containers: the meaning of `0x139f`'s bits; `0x139e`; what a
+  relationship means.
   Definitions: `0x1582`.
 - Camera fields marked undecoded in §16.9.
 - Rendering options marked undecoded in §16.10, and the candidates
   `0x7342` and `0x7378` (X-ray opacity cannot be changed in SketchUp
   Make 2017).
-- Shadow info `0x6592` / `0x6598` (candidates; a north angle or daylight
-  saving change has not been observed).
 - Texts: `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff`, the `0x55f7` reading,
   a hidden leader in a 2017 file. Dimensions: `0x5bd1`, `0x5bd3`, text
   position 2. Fonts: `0x5019`, `0x501a` (point versus model-height size

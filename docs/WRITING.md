@@ -338,44 +338,60 @@ settings and their watermarks; scenes with each saved property
 (camera, style and display settings, shadows, axes, hidden entities,
 hidden layers, active section planes).
 
-**Carried by a `Model` as well.** Attribute dictionaries of the model
-and of every kind of object; the layer, material and visibility of
-every drawing element; a placement's GUID and whether it casts and
-receives shadows and is locked; the colorize type; the view direction
+**Carried by a `Model` as well.** Attribute dictionaries of the model,
+of its display settings and of every kind of object; the layer, material and visibility of
+every drawing element, and whether it casts and receives shadows; a
+placement's GUID and whether it is locked; the colorize type; the view direction
 a text was placed from; the previews of the document, the definitions
-and the scenes; the classification schemas; which scene is selected
-and which layer is active; the time a watermark image was loaded; a
+and the scenes; the classification schemas; which scene is selected,
+which layer is active and which material is the current paint; the
+relationships between entities of a list; the time a watermark image was loaded; a
 scene's matched photo and a sketchy style's strokes (2017 only:
 `Document::from_model` leaves these two out and says so in its notes).
 
 **In the format, read by the grammar, not carried by a `Model`.** A
 file written from a model leaves these out or writes the default; a
-lossless rewrite of a file (`File17`) keeps them:
+lossless rewrite of a file (`File17`) keeps them. None changes what
+SketchUp shows or what it writes back when it re-saves the file, which
+is why a `Model` does not carry them:
 
 | what | written as |
 |---|---|
-| relationships between entities of a list | none |
 | an opacity slider position the flag does not apply; a solid's colour alpha | the effective opacity; opaque |
-| the current material | none |
 | an image's GUID | fresh |
 | a face's stored plane offset | the offset midway between the face's vertices |
 | the loop flag SketchUp clears on some loops of curves | whether the ring is convex |
 | a definition's own copy of the default layer: its colour and opacity field | the model's default layer's |
 | the persistent id counter | one past the highest id written |
+| a full circle's end angle, 0 in some files | 2π |
+| the template a document was started from (`doc_name`) | empty |
+| the option-set format version | 2, a default document's |
+| the flag set when the current settings differ from the active style | computed from the model |
+| a scene with neither a thumbnail nor its flag | the flag set, no thumbnail |
+| a 2026 container's bounds (`0x13a0`), which SketchUp caches with placed children included under rules not decoded | the bounds of the container's own vertices |
+| whether the paint tool was active at save time (2026 `0x7382`) | not active |
+| a 2026 top-level counter (`0x020d`), 1–3, which follows the SketchUp session that saved the file (2 on the files converted late in one batch) | 1 |
+| the order of a list's top-level entities: SketchUp interleaves edges, faces and back-references in the order they were made (`0x138e` in 2026) | edges, then faces, then instances, images, guides, sections and annotations |
 
-Two precision limits come from the 2017 reader, which the writer
-inherits when its model was read from a 2017 file: a vertex or camera
-coordinate can come back as the neighbouring f64 of the one stored (two
-stored values share a metre value), and a solid material's colour alpha
-is derived from its opacity.
+Every length is written as the inch value its reader turns back into
+the very metres, and a vertex as the inches the file stored while they
+still give its metres (`Mesh::vertices_in`), so vertices keep their
+bits. Two precision limits remain from a model read from a file: a
+camera, arc, guide, anchor or offset length can come back as the
+neighbouring f64 of the one stored, where two stored values share a
+metre value, and a solid material's colour alpha is derived from its
+opacity. SketchUp reads both the same way.
 
 **In a 2026 file, without a 2017 counterpart.** Dropped when a 2026
-model is written as 2017: section fill and its colour, the split of
-hidden geometry from hidden objects (one setting in 2017), scene
-property bits past 64, line styles, tag folders, and the records
-`SKP_FORMAT.md` §16.16 lists as undecoded. Area and volume units are
-written: a 2017 file holds them when a later SketchUp saved it, and
-SketchUp 2017 ignores them (§16.12).
+model is written as 2017: the split of hidden geometry from hidden
+objects (one setting in 2017), scene property bits past 64, line
+styles, tag folders, and the records `SKP_FORMAT.md` §16.16 lists as
+undecoded. Area and volume units, section fill and its colour, and the
+style items a later SketchUp adds are written: a 2017 file holds them
+when a later SketchUp saved it, and SketchUp 2017 ignores what it does
+not know (§10.8, §16.12). A style item whose 2026 value type has no
+2017 form is left out with a note, unless it holds the value every
+2026 file gives it.
 
 **Not decoded** (`SKP_FORMAT.md` §15): the undecoded bytes inside
 decoded records, which are written at the values of a default
