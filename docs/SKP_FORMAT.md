@@ -36,6 +36,10 @@ in [Appendix B](#appendix-b-anchor-index).
   `1 m = 39.37007874015748"`.
 - A *record* is a serialized object body; a *slot* is an index in the MFC
   store map (§3.2); *pid* is SketchUp's per-entity persistent id.
+- A file named in backquotes is a corpus file (`corpus/2017`,
+  `corpus/2026`). "SketchUp Make 2017 pairs" and "web-app pairs" are the
+  one-change pairs of `corpus/pairs`, whose README maps each to the
+  section it pins.
 
 ## 2. Container and header
 

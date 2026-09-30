@@ -35,6 +35,7 @@ Rust SDK (`crates/openskp` + CLI + C ABI), and the evidence corpus.
 corpus/2026/         the 2026 corpus: 2017 corpus models saved by SketchUp 2026 (README lists purposes)
 corpus/2017/         authored minimal pairs + .dae ground truth (README lists purposes)
 corpus/legacy|third-party/   2013–2016 saves; the benchmark model in both containers
+corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
 docs/                SKP_FORMAT.md (the spec — read first), SDK.md, DEVELOPMENT.md
 ksy/                 skp.ksy — Kaitai grammar (header + record catalogue)
 crates/              openskp (core), openskp-cli, openskp-capi
