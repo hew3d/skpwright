@@ -448,8 +448,10 @@ fn material(
     let a = xml_attrs(&xml, "<mat:material").unwrap_or_default();
     let name = a.get("name").cloned().unwrap_or(folder.clone());
     let num = |k: &str| a.get(k).and_then(|v| v.parse::<f64>().ok());
+    // `trans` is the transparency (§16.6): 0.8 on a material SketchUp
+    // shows at 20% opacity.
     let opacity = if a.get("useTrans").map(String::as_str) == Some("1") {
-        num("trans").unwrap_or(1.0)
+        num("trans").map_or(1.0, |t| ((1.0 - t) * 1e4).round() / 1e4)
     } else {
         1.0
     };
@@ -601,6 +603,7 @@ struct Built {
 enum RunOwner {
     Face(usize),
     Edge(usize),
+    Vertex(usize),
     Curve(usize),
     Instance(usize),
     SectionPlane(usize),
@@ -616,6 +619,7 @@ impl RunOwner {
         match self {
             RunOwner::Face(k) => crate::Owner::Face(run, k),
             RunOwner::Edge(k) => crate::Owner::Edge(run, k),
+            RunOwner::Vertex(k) => crate::Owner::Vertex(run, k),
             RunOwner::Curve(k) => crate::Owner::Curve(run, k),
             RunOwner::Instance(k) => crate::Owner::Instance(run, k),
             RunOwner::SectionPlane(k) => crate::Owner::SectionPlane(run, k),
@@ -731,6 +735,7 @@ fn container(
         for v in pool.nodes(VERTEX)? {
             let p: [f64; 3] = f64s(v.get(VERTEX_POINT), v.at)?;
             vindex.insert(entity_id(&v)?, vertices.len() as u32);
+            own(RunOwner::Vertex(vertices.len()), attrs_of(&v));
             vertex_pids.push(entity_id(&v)?);
             // Same conversion as the 2017 mesh (× 0.0254), so both readers
             // produce bit-identical coordinates.

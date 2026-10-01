@@ -289,12 +289,21 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                     (v.start.kind, v.start.point, child(&v.start.entity)),
                     (v.end.kind, v.end.point, child(&v.end.entity)),
                 ],
+                paths: [
+                    v.start.path.iter().map(child).collect(),
+                    v.end.path.iter().map(child).collect(),
+                ],
+                seconds: [
+                    (child(&v.start.second), v.start.second_path.iter().map(child).collect()),
+                    (child(&v.end.second), v.end.second_path.iter().map(child).collect()),
+                ],
                 normal: v.normal,
                 x_axis: v.x_axis,
                 offset: v.offset,
                 text_position: v.text_position,
                 aligned: v.aligned != 0,
                 variant: v.u,
+                zero: v.zero,
             }),
         },
         Body::Text(v) => Entity::Text {
@@ -307,6 +316,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                 anchor_kind: v.anchor.kind,
                 anchor_point: v.anchor.point,
                 anchor_entity: child(&v.anchor.entity),
+                anchor_path: v.anchor.path.iter().map(child).collect(),
                 leader_offset: v.leader_offset,
                 view_direction: v.view_direction,
                 leader: v.leader,
@@ -567,11 +577,11 @@ fn image_bytes(p: &Ptr, records: &HashMap<u32, Body>) -> Option<Vec<u8>> {
     }
 }
 
-/// The opacity a material shows (§8.1): the stored value when the flag
-/// says it applies, opaque otherwise.
-fn opacity(value: f64, flag: u8) -> f64 {
+/// The opacity a material shows (§8.1): one minus the stored
+/// transparency when the flag says it applies, opaque otherwise.
+fn opacity(transparency: f64, flag: u8) -> f64 {
     if flag == 1 {
-        (value * 1e4).round() / 1e4
+        ((1.0 - transparency) * 1e4).round() / 1e4
     } else {
         1.0
     }
@@ -982,6 +992,7 @@ fn settings(
     s.dimension_defaults = Some(DimensionDefaults {
         font: font(&f.dimension_font),
         aligned: dd[0] != 0,
+        highlight_non_associated: dd[22] != 0,
         arrow: u32at(dd, 14),
         text_position: u32at(dd, 54),
         color: rgba(dd, 46),

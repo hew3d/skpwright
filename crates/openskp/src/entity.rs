@@ -349,6 +349,12 @@ pub struct DimensionBody {
     pub font: Child,
     /// `(kind, point in inches, entity)` for the start and end anchors.
     pub anchors: [(u32, [f64; 3], Child); 2],
+    /// The instances leading to each anchor's entity, from the list the
+    /// dimension is in down.
+    pub paths: [Vec<Child>; 2],
+    /// Each anchor's second entity (kind 9) and the instances leading to
+    /// it.
+    pub seconds: [(Child, Vec<Child>); 2],
     pub normal: [f64; 3],
     pub x_axis: [f64; 3],
     /// Inches.
@@ -357,6 +363,8 @@ pub struct DimensionBody {
     pub aligned: bool,
     /// The u32 after the basis, 1 or 2: which way the basis lies (§16.13).
     pub variant: u32,
+    /// The record's undecoded f64 after the offset (`0x5bd3`), carried.
+    pub zero: f64,
 }
 
 /// A radial dimension's payload (§10.12), boxed behind
@@ -386,6 +394,8 @@ pub struct TextBody {
     /// Inches.
     pub anchor_point: [f64; 3],
     pub anchor_entity: Child,
+    /// The instances leading to the anchor's entity.
+    pub anchor_path: Vec<Child>,
     /// Inches for a pushpin leader, screen space otherwise.
     pub leader_offset: [f64; 3],
     pub view_direction: [f64; 3],
@@ -791,20 +801,27 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
                                        // dim #2 pins it outside the CSkFont record)
     let arrow = ar.u4()?;
     let mut anchors = [(0u32, [0.0; 3], Child::Null), (0u32, [0.0; 3], Child::Null)];
-    for a in anchors.iter_mut() {
+    let mut paths: [Vec<Child>; 2] = Default::default();
+    let mut seconds: [(Child, Vec<Child>); 2] = [(Child::Null, Vec::new()), (Child::Null, Vec::new())];
+    for ((a, path), second) in anchors.iter_mut().zip(paths.iter_mut()).zip(seconds.iter_mut()) {
         let kind = ar.u4()?;
         ar.take(4)?; // u32(4)
         let point = [ar.f8()?, ar.f8()?, ar.f8()?];
         let entity = ar.read_object()?; // anchor entity pointer
-        ar.read_object()?; // a second entity (null on a vertex anchor)
-        for _ in 0..2 {
+        second.0 = ar.read_object()?; // a second entity (null on a vertex anchor)
+        for k in 0..2 {
             // the instance paths to the two entities
             let n = ar.u4()? as usize;
             if n > 64 {
                 return Err(Stall::new("<dim anchor refs>", ar.pos, ar.map.len()));
             }
             for _ in 0..n {
-                ar.read_object()?;
+                let step = ar.read_object()?;
+                if k == 0 {
+                    path.push(step);
+                } else {
+                    second.1.push(step);
+                }
             }
         }
         *a = (kind, point, entity);
@@ -813,7 +830,7 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
     let x_axis = [ar.f8()?, ar.f8()?, ar.f8()?];
     let variant = ar.u4()?;
     let offset = ar.f8()?;
-    ar.take(8)?; // f64 0
+    let zero = ar.f8()?; // the undecoded f64, carried
     let text_position = ar.u4()?;
     Ok(Entity::Dimension {
         pid,
@@ -823,12 +840,15 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
             text_override,
             font,
             anchors,
+            paths,
+            seconds,
             normal,
             x_axis,
             offset,
             text_position,
             aligned,
             variant,
+            zero,
         }),
     })
 }
@@ -852,13 +872,17 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
     let anchor_point = [ar.f8()?, ar.f8()?, ar.f8()?];
     let anchor_entity = ar.read_object()?;
     ar.read_object()?; // a second entity (null on every corpus text)
-    for _ in 0..2 {
+    let mut anchor_path = Vec::new();
+    for k in 0..2 {
         let n = ar.u4()? as usize;
         if n > 64 {
             return Err(Stall::new("<text anchor refs>", ar.pos, ar.map.len()));
         }
         for _ in 0..n {
-            ar.read_object()?; // instance path
+            let step = ar.read_object()?; // instance path
+            if k == 0 {
+                anchor_path.push(step);
+            }
         }
     }
     let leader_offset = [ar.f8()?, ar.f8()?, ar.f8()?];
@@ -884,6 +908,7 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
             anchor_kind,
             anchor_point,
             anchor_entity,
+            anchor_path,
             leader_offset,
             view_direction,
             leader,
@@ -1494,7 +1519,7 @@ fn r_crelationship(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// (inline new-class/class-ref, or a back-ref to another material's dib
 /// when the image is shared) + an optional u32 after JPEG payloads +
 /// applied size w,h f64 + filename + average RGBA + u8] + RGBA + utf16 +
-/// 8 bytes + opacity f64 + use-opacity flag u8. The material list is
+/// 8 bytes + transparency f64 + use flag u8. The material list is
 /// `<count:u32>` + count tagged records (record 0 declares the class);
 /// the byte-scan walker's "holder pointer + attribute objects + trailer"
 /// tail was this framing read out of phase — the next record's class-ref
@@ -1536,8 +1561,8 @@ fn r_cmaterial(ar: &mut CArchive) -> Result<Entity, Stall> {
         return Err(Stall::new("<material tail>", ar.pos, ar.map.len()));
     }
     ar.take(8)?;
-    ar.f8()?; // opacity slider value
-    ar.take(1)?; // use-opacity flag
+    ar.f8()?; // transparency
+    ar.take(1)?; // use-transparency flag
     Ok(Entity::Material { pid, name, dib })
 }
 

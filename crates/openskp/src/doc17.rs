@@ -164,7 +164,14 @@ impl Document17 {
     /// the model holds that a 2017 file cannot take from it is listed in
     /// [`notes`](Self::notes).
     pub fn from_model(model: &Model) -> Result<Document17, Error> {
-        let built = crate::build17::from_model(model)?;
+        Self::from_model_with(model, crate::WriteEnv::system())
+    }
+
+    /// [`from_model`](Self::from_model) with the save time and seed taken
+    /// from `env` rather than the system: a reproducible file, or one
+    /// written where there is no system clock.
+    pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<Document17, Error> {
+        let built = crate::env::with_env(env, || crate::build17::from_model(model))?;
         let bytes = built.file.write()?;
         let mut doc = Document17::open(&bytes).map_err(|e| {
             Error(format!("the written file does not read back: {e}"))
@@ -286,7 +293,7 @@ impl Document17 {
     }
 
     /// Set a solid material's colour and opacity (0–1) by name (§8.1):
-    /// the RGBA bytes, the opacity value and its use flag.
+    /// the RGBA bytes, the stored transparency and its use flag.
     pub fn set_material_color(
         &mut self,
         name: &str,
@@ -300,9 +307,9 @@ impl Document17 {
             .materials
             .get(name)
             .ok_or_else(|| Error(format!("no solid material {name:?} in the document")))?;
-        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let alpha = crate::build17::alpha_byte(opacity);
         self.put(at, &[rgb[0], rgb[1], rgb[2], alpha])?;
-        self.put(at + 16, &opacity.clamp(0.0, 1.0).to_le_bytes())?;
+        self.put(at + 16, &(1.0 - opacity.clamp(0.0, 1.0)).to_le_bytes())?;
         self.put(at + 24, &[(opacity < 1.0) as u8])
     }
 }

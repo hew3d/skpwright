@@ -596,7 +596,7 @@ pub(crate) fn random_guid(seed: &mut u64) -> [u8; 16] {
     let mut g = [0u8; 16];
     for chunk in g.chunks_mut(4) {
         *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let r = ((*seed >> 33) as u32) ^ u32::from_le_bytes(crate::doc26::random_bytes());
+        let r = ((*seed >> 33) as u32) ^ u32::from_le_bytes(crate::env::random_bytes());
         chunk.copy_from_slice(&r.to_le_bytes());
     }
     g
@@ -640,6 +640,9 @@ struct Tables {
     bounds: HashMap<usize, Option<[[f64; 3]; 2]>>,
     /// Radial dimensions whose edge the container does not hold.
     lost_radial_dimensions: usize,
+    /// Texts and dimensions with an anchor on where two edges meet whose
+    /// second edge the file does not hold.
+    lost_crossings: usize,
 }
 
 impl Tables {
@@ -725,9 +728,10 @@ fn container(
         .zip(&vids)
         .enumerate()
         .map(|(i, (_, &id))| {
+            let attrs = ri.and_then(|r| t.attributes(crate::Owner::Vertex(r, i), None));
             Record::kids(
                 0x09C4,
-                vec![entity(id), Record::f64s_of(0x09C5, &m.inches_of(i, inch_v))],
+                vec![entity_with(id, attrs), Record::f64s_of(0x09C5, &m.inches_of(i, inch_v))],
             )
         })
         .collect();
@@ -741,6 +745,10 @@ fn container(
         t.note(e.pid, id, is_root);
     }
     let cids: Vec<u64> = run.curves.iter().map(|c| ids.keep(c.pid)).collect();
+    // A dimension can anchor on a curve (an arc's center).
+    for (c, &id) in run.curves.iter().zip(&cids) {
+        t.note(c.pid, id, is_root);
+    }
     // Member edges per curve, in chain order: a curve record names its
     // first and last edge along the chain (§16.4), which SketchUp checks
     // — a curve whose ends do not match is dropped on load.
@@ -1110,11 +1118,15 @@ fn container(
             .iter()
             .enumerate()
             .filter(|(_, x)| owns(x.def_index))
-            .map(|(xi, x)| {
+            .filter_map(|(xi, x)| {
+                if !crossing_held(&x.anchor, t) {
+                    t.lost_crossings += 1;
+                    return None;
+                }
                 let id = ids.keep(x.pid);
                 t.note(x.pid, id, is_root);
                 text_ids.push(id);
-                text_record(x, id, xi, t, model)
+                Some(text_record(x, id, xi, t, model))
             })
             .collect();
         if !texts.is_empty() {
@@ -1125,11 +1137,15 @@ fn container(
             .iter()
             .enumerate()
             .filter(|(_, d)| owns(d.def_index))
-            .map(|(di, d)| {
+            .filter_map(|(di, d)| {
+                if !(crossing_held(&d.start, t) && crossing_held(&d.end, t)) {
+                    t.lost_crossings += 1;
+                    return None;
+                }
                 let id = ids.keep(d.pid);
                 t.note(d.pid, id, is_root);
                 dim_ids.push(id);
-                dimension_record(d, id, di, t, model)
+                Some(dimension_record(d, id, di, t, model))
             })
             .collect();
         if !dims.is_empty() {
@@ -1674,36 +1690,52 @@ pub(crate) fn instance_path(model: &Model, pid: u32) -> Vec<u32> {
     Vec::new()
 }
 
+/// Whether an anchor that names two entities (kind 9, where two edges
+/// meet) can be written whole: SketchUp does not open a file holding one
+/// that lacks its second.
+fn crossing_held(a: &crate::Anchor, t: &Tables) -> bool {
+    a.kind != 9 || a.second.is_some_and(|p| t.id_of_pid.contains_key(&p))
+}
+
 fn anchor_record(tag: u16, a: &crate::Anchor, t: &Tables, model: &Model) -> Record {
     let point = if a.kind == 5 {
         vec![a.point_m[0], inch(a.point_m[1]), inch(a.point_m[2])]
     } else {
         v3_in(a.point_m)
     };
-    let mut target = Vec::new();
-    // The instance path: the model's, else derived from the placement tree
-    // (an entity inside a definition needs the instances leading to it).
-    let pids: Vec<u32> = if !a.path.is_empty() {
-        a.path.clone()
-    } else {
-        a.entity.map(|p| instance_path(model, p)).unwrap_or_default()
-    };
-    let path: Vec<u64> = pids
-        .iter()
-        .filter_map(|p| t.instance_of_pid.get(p).copied())
-        .collect();
-    let resolved = a.entity.and_then(|p| {
-        let general = t.id_of_pid.get(&p).copied();
-        if a.kind == 2 {
-            t.vertex_of_pid.get(&p).copied().or(general)
+    // An entity and the instances leading to it: the model's path, else
+    // derived from the placement tree (an entity inside a definition
+    // needs the instances leading to it).
+    let target = |entity: Option<u32>, path: &[u32], vertex: bool| -> Record {
+        let pids: Vec<u32> = if !path.is_empty() {
+            path.to_vec()
         } else {
-            general.or_else(|| t.vertex_of_pid.get(&p).copied())
+            entity.map(|p| instance_path(model, p)).unwrap_or_default()
+        };
+        let path: Vec<u64> = pids
+            .iter()
+            .filter_map(|p| t.instance_of_pid.get(p).copied())
+            .collect();
+        let resolved = entity.and_then(|p| {
+            let general = t.id_of_pid.get(&p).copied();
+            if vertex {
+                t.vertex_of_pid.get(&p).copied().or(general)
+            } else {
+                general.or_else(|| t.vertex_of_pid.get(&p).copied())
+            }
+        });
+        let mut kids = Vec::new();
+        if let Some(e) = resolved {
+            kids.push(Record::narrow(0x53FD, e));
         }
-    });
-    if let Some(e) = resolved {
-        target.push(Record::narrow(0x53FD, e));
-    }
-    target.push(Record::id_list(0x53FE, &path));
+        kids.push(Record::id_list(0x53FE, &path));
+        Record::kids(0x53FC, kids)
+    };
+    let first = target(a.entity, &a.path, a.kind == 2);
+    let second = match a.second {
+        Some(_) => target(a.second, &a.second_path, false),
+        None => Record::kids(0x53FC, vec![Record::empty(0x53FE)]),
+    };
     Record::kids(
         tag,
         vec![Record::kids(
@@ -1711,8 +1743,8 @@ fn anchor_record(tag: u16, a: &crate::Anchor, t: &Tables, model: &Model) -> Reco
             vec![
                 Record::u32(0x5209, a.kind),
                 Record::f64s_of(0x520A, &point),
-                Record::kids(0x520B, vec![Record::kids(0x53FC, target)]),
-                Record::kids(0x520C, vec![Record::kids(0x53FC, vec![Record::empty(0x53FE)])]),
+                Record::kids(0x520B, vec![first]),
+                Record::kids(0x520C, vec![second]),
             ],
         )],
     )
@@ -1811,7 +1843,7 @@ fn dimension_record(
             Record::f64s_of(0x5BCF, &d.normal),
             Record::f64s_of(0x5BD0, &d.x_axis),
             Record::u32(0x5BD1, d.variant),
-            Record::f64(0x5BD3, 0.0),
+            Record::f64(0x5BD3, d.undecoded),
             Record::f64(0x5BD2, inch(d.offset_m)),
             Record::u32(0x5BD4, d.text_position),
         ],
@@ -1974,7 +2006,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         "{26.2.0}".to_string()
     };
     let mut doc = Document::blank(&version);
-    let mut seed: u64 = u32::from_le_bytes(crate::doc26::random_bytes()) as u64 | 1;
+    let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
     // Ids start past every persistent id the model carries.
     let max_pid = model
@@ -2034,6 +2066,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         live: live_runs(model),
         bounds: HashMap::new(),
         lost_radial_dimensions: 0,
+        lost_crossings: 0,
     };
 
     // ---- materials: records, XML, image entries
@@ -2166,8 +2199,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         let folder = folder_name(&folder, &mut taken);
         doc.set_entry(
             &format!("materials/{folder}/material.xml"),
-            xml26::solid_material_xml(&format!("Layer_{}", l.name), [l.rgba[0], l.rgba[1], l.rgba[2]], 0.0, 0)
-                .replace("trans=\"0\" useTrans=\"1\"", "trans=\"0\" useTrans=\"0\"")
+            xml26::layer_material_xml(&format!("Layer_{}", l.name), [l.rgba[0], l.rgba[1], l.rgba[2]])
                 .into_bytes(),
         );
         let layer_attrs = tables.attributes(crate::Owner::Layer(layer_ids.len() - 1), None);
@@ -2255,7 +2287,10 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             name: "[Default Style]".into(),
             description: String::new(),
             guid: String::new(),
-            settings: model.rendering.clone().unwrap_or_default(),
+            settings: model
+                .rendering
+                .clone()
+                .unwrap_or_else(RenderingOptions::sketchup_default),
             watermarks: model.watermarks.clone(),
             strokes: None,
             items: Vec::new(),
@@ -2325,7 +2360,11 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         .map(|d| dictionary_record(d, &mut tables.lost_values))
         .collect();
     let mut def_records = Vec::with_capacity(model.definitions.len());
-    for (i, d) in model.definitions.iter().enumerate() {
+    // Each definition after the definitions it places, as SketchUp writes
+    // them: SketchUp's web app drops a definition that places one written
+    // after it.
+    for i in crate::build17::definition_order(model)? {
+        let d = &model.definitions[i];
         let run = model
             .geometry
             .iter()
@@ -2887,6 +2926,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             arrow: 1,
             text_position: 3,
             color: [0x3F, 0x3F, 0x3F, 0xFF],
+            highlight_non_associated: false,
         });
     let text_defaults = Record::kids(
         0x01FE,
@@ -2918,7 +2958,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 Record::u32(0x5FBA, 1),
                 Record::u32(0x5FBB, dd.arrow),
                 Record::u32(0x5FBC, 10),
-                Record::u8(0x5FBD, 0),
+                Record::u8(0x5FBD, dd.highlight_non_associated as u8),
                 rgba(0x5FBE, [0xFF, 0, 0, 0xFF]),
                 Record::u8(0x5FBF, 1),
                 Record::u8(0x5FC0, 0),
@@ -2934,7 +2974,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
 
     // ---- assemble model.dat
     let next_id = ids.fresh();
-    let default_ro = RenderingOptions::default();
+    let default_ro = RenderingOptions::sketchup_default();
     let top = Record::kids(
         0x01F4,
         vec![
@@ -3112,6 +3152,12 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     if previews_left_out > 0 {
         doc.notes.push(format!(
             "{previews_left_out} previews are not PNGs and are left out: a 2026 file holds PNG previews"
+        ));
+    }
+    if tables.lost_crossings > 0 {
+        doc.notes.push(format!(
+            "{} texts and dimensions are anchored where two edges meet, on an edge the file does not hold, and are left out",
+            tables.lost_crossings
         ));
     }
     if tables.lost_radial_dimensions > 0 {

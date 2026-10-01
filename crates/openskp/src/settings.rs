@@ -312,6 +312,15 @@ impl RenderingOptions {
         self.section_display & 2 != 0
     }
 
+    /// The display settings of SketchUp's default document — shaded with
+    /// textures, edges and profiles on — which a written file takes where
+    /// the model gives none (the derived `Default`, all zero, is a
+    /// wireframe without edges).
+    pub fn sketchup_default() -> RenderingOptions {
+        RenderingOptions::from_2017(&crate::build17::RENDERING, 0)
+            .expect("the default document's block decodes")
+    }
+
     /// Decode the 2017 block whose face-style u32 is at `base` (§10.7).
     pub(crate) fn from_2017(d: &[u8], base: usize) -> Option<RenderingOptions> {
         let mut ro = RenderingOptions::default();
@@ -437,6 +446,25 @@ pub struct Units {
 }
 
 impl Units {
+    /// The units of a new SketchUp model (its default template):
+    /// architectural inches to 1/16", length snapping to 1/16" and angle
+    /// snapping to 15° on. A model built in code starts from these — the
+    /// derived `Default`, all zero, would open as whole inches with no
+    /// snapping.
+    pub fn sketchup_default() -> Units {
+        Units {
+            length_format: 1,
+            length_unit: 0,
+            length_precision: 4,
+            angle_precision: 1,
+            length_snap: true,
+            length_snap_length: 0.0625,
+            angle_snap: true,
+            snap_angle: 15.0,
+            ..Units::default()
+        }
+    }
+
     /// Build from the flat attribute list both readers produce.
     pub(crate) fn from_attributes(attrs: &[crate::Attribute]) -> Units {
         use crate::AttrValue::*;
@@ -691,7 +719,9 @@ impl Font {
 /// What a text or dimension is attached to (§16.13 anchor).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Anchor {
-    /// 0 none, 2 a vertex, 5 a point on an edge.
+    /// 0 none, 1 a point, 2 a vertex, 4 an edge's midpoint, 5 a point on
+    /// an edge, 9 where two edges meet (`entity` and `second`), 10 an
+    /// arc's center (§10.1).
     pub kind: u32,
     /// Metres; for kind 5 the first component is the edge parameter.
     pub point_m: [f64; 3],
@@ -699,9 +729,14 @@ pub struct Anchor {
     pub entity: Option<u32>,
     /// The instance path to that entity when it lives inside a group or
     /// component: the persistent ids of the placing instances from the
-    /// model down (§16.13 `0x53fe`). Empty for an entity among the
-    /// model's own, and on the 2017 path, which does not decode it.
+    /// entity list the annotation is in down (§10.1, §16.13 `0x53fe`).
+    /// Empty for an entity in that list itself.
     pub path: Vec<u32>,
+    /// The second entity of an anchor that names two (kind 9, where two
+    /// edges meet), with its own instance path; `None` and empty
+    /// otherwise.
+    pub second: Option<u32>,
+    pub second_path: Vec<u32>,
 }
 
 /// How a text is led to its anchor.
@@ -812,6 +847,10 @@ pub struct Dimension {
     /// measured line running along `normal × x_axis` and the offset along
     /// `−x_axis`.
     pub variant: u32,
+    /// The f64 after the offset (2017 §10.1; `0x5bd3`): 0 in every
+    /// SketchUp-authored pair, nonzero on some dimensions of user models;
+    /// undecoded, carried as read so a rewrite keeps it.
+    pub undecoded: f64,
 }
 
 /// A radial dimension (§10.12, §16.13): the radius of an arc or the
@@ -897,6 +936,7 @@ impl Default for Dimension {
             casts_shadows: true,
             receives_shadows: true,
             variant: 1,
+            undecoded: 0.0,
         }
     }
 }
@@ -970,4 +1010,10 @@ pub struct DimensionDefaults {
     /// 0 above, 1 centred, 3 outside the dimension line.
     pub text_position: u32,
     pub color: [u8; 4],
+    /// Dimensions not anchored to vertices are marked: SketchUp prefixes
+    /// their text with `~` (and highlights them in the colour that
+    /// follows this flag in the record, `0x5fbe`). The flag sits with the
+    /// Expert Dimension Settings; which of them it is in the dialog is a
+    /// candidate (§10.11). Off in a new document.
+    pub highlight_non_associated: bool,
 }

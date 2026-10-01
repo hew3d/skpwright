@@ -22,7 +22,7 @@ fn files(dir: &str) -> Vec<String> {
 #[test]
 fn every_pair_file_reads_whole() {
     let mut n = 0;
-    for dir in ["make2017", "make2017-web", "webapp", "probe"] {
+    for dir in ["make2017", "make2017-web", "webapp", "probe", "anchors"] {
         for f in files(dir) {
             let m = common::model(&f);
             assert!(

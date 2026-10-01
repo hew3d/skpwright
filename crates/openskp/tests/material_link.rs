@@ -89,10 +89,11 @@ fn material_one_face_links_the_texture() {
     }
 }
 
-/// The stored opacity f64 applies ONLY when the use-opacity flag byte is
-/// set: attributes.skp's *2 and *4 both store 0.5, but only *4 carries the
-/// flag — SketchUp's own `.dae` export gives *2 diffuse alpha 1.0 and *4
-/// alpha 128/255. Stale slider values with the flag off must read opaque.
+/// The stored transparency f64 applies ONLY when the use-transparency
+/// flag byte is set: attributes.skp's *2 and *4 both store 0.5, but only
+/// *4 carries the flag — SketchUp's own `.dae` export gives *2 diffuse
+/// alpha 1.0 and *4 alpha 128/255. Stale values with the flag off must
+/// read opaque.
 #[test]
 fn opacity_applies_only_with_the_use_opacity_flag() {
     let model = model("attributes.skp");
@@ -110,10 +111,11 @@ fn opacity_applies_only_with_the_use_opacity_flag() {
     assert_eq!(opacity_of("*4"), 0.5, "flag on: stored 0.5 applies");
 }
 
-/// Textured records carry the same opacity tail as solids (§8.1):
+/// Textured records carry the same transparency tail as solids (§8.1):
 /// house.skp's "[Translucent Glass Tinted]" stores 0.52 with the
-/// use-opacity flag set — house.dae exports the same 0.52 as its
-/// transparent color — while every flag-off textured material, the
+/// use-transparency flag set — house.dae exports the same 0.52 as an
+/// `RGB_ZERO` transparent colour, where 0 is opaque, so the glass shows at
+/// 0.48 opacity — while every flag-off textured material, the
 /// shared-texture "[Wood Floor Light]1" included, reads opaque.
 #[test]
 fn textured_opacity_follows_the_use_opacity_flag() {
@@ -130,10 +132,23 @@ fn textured_opacity_follows_the_use_opacity_flag() {
     };
     assert_eq!(
         opacity_of("[Translucent Glass Tinted]"),
-        0.52,
-        "flag on: the stored slider value applies"
+        0.48,
+        "flag on: the stored transparency applies"
     );
     assert_eq!(opacity_of("[Wood Floor Light]"), 1.0, "flag off: opaque");
+    // SketchUp's 2026 save of the same house stores `trans` 0.52 too.
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.push("../../corpus/2026/house.skp");
+    let saved = openskp::Model::parse(&std::fs::read(p).unwrap()).unwrap();
+    let glass = saved.materials.iter().find_map(|m| match m {
+        openskp::Material::Textured { name, opacity, .. }
+            if name == "[Translucent Glass Tinted]" =>
+        {
+            Some(*opacity)
+        }
+        _ => None,
+    });
+    assert_eq!(glass, Some(0.48), "2026: the same transparency");
     assert_eq!(
         opacity_of("[Wood Floor Light]1"),
         1.0,

@@ -513,24 +513,24 @@ pub(crate) fn fonts(top: &Node<'_>) -> Result<(Vec<Font>, HashMap<u32, usize>), 
 
 fn anchor(n: Option<Node<'_>>, at: usize) -> Result<Anchor, Error> {
     let Some(a) = n else {
-        return Ok(Anchor {
-            kind: 0,
-            point_m: [0.0; 3],
-            entity: None,
-            path: Vec::new(),
-        });
+        return Ok(Anchor::default());
     };
     let a = a.need(0x5208)?;
     let kind = uint(a.get(0x5209)).unwrap_or(0);
     let p = f64s::<3>(a.get(0x520A), at)?;
-    // `0x520b > 0x53fc` names the anchored entity (§16.13).
-    let (entity, path) = match a.node(0x520B)? {
-        Some(e) => match e.node(0x53FC)? {
-            Some(t) => (uint(t.get(0x53FD)), ids(t.get(0x53FE))),
+    // `0x520b > 0x53fc` names the anchored entity (§16.13), and
+    // `0x520c` a second one the same way (kind 9).
+    let target = |tag: u16| -> Result<(Option<u32>, Vec<u32>), Error> {
+        Ok(match a.node(tag)? {
+            Some(e) => match e.node(0x53FC)? {
+                Some(t) => (uint(t.get(0x53FD)), ids(t.get(0x53FE))),
+                None => (None, Vec::new()),
+            },
             None => (None, Vec::new()),
-        },
-        None => (None, Vec::new()),
+        })
     };
+    let (entity, path) = target(0x520B)?;
+    let (second, second_path) = target(0x520C)?;
     Ok(Anchor {
         kind,
         point_m: if kind == 5 {
@@ -540,6 +540,8 @@ fn anchor(n: Option<Node<'_>>, at: usize) -> Result<Anchor, Error> {
         },
         entity,
         path,
+        second,
+        second_path,
     })
 }
 
@@ -626,6 +628,7 @@ pub(crate) fn dimensions(
             offset_m: f64_at(d.get(0x5BD2)).unwrap_or(0.0) / INCH,
             text_position: uint(d.get(0x5BD4)).unwrap_or(0),
             variant: uint(d.get(0x5BD1)).unwrap_or(1),
+            undecoded: f64_at(d.get(0x5BD3)).unwrap_or(0.0),
             aligned: flag(base.get(0x59DB)),
             font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
         }, dicts));
@@ -728,6 +731,7 @@ pub(crate) fn dimension_defaults(
         aligned: flag(r.get(0x5FB6)),
         arrow: uint(r.get(0x5FBB)).unwrap_or(0),
         text_position: uint(r.get(0x5FC6)).unwrap_or(0),
+        highlight_non_associated: flag(r.get(0x5FBD)),
         color: r
             .get(0x5FC4)
             .and_then(|q| q.data.try_into().ok())

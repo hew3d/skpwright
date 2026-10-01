@@ -119,6 +119,7 @@ fn document_tail(
         aligned: *d.get(b)? != 0,
         arrow: u32le(d, b + 14)?,
         text_position: u32le(d, b + 54)?,
+        highlight_non_associated: *d.get(b + 22)? != 0,
         color: rgba(b + 46)?,
     };
     let (font, t) = font_ref(d, b + 61, map, s)?;
@@ -889,8 +890,21 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
         Child::Obj(i) => font_index.get(i).copied(),
         _ => None,
     };
-    let anchor = |kind: u32, p: [f64; 3], entity: &Child| Anchor {
-        path: Vec::new(), // the 2017 text body's instance path is not decoded
+    let pid_of = |c: &Child| match c {
+        Child::Obj(slot) | Child::Ref(slot) => match map.get(*slot) {
+            Some(Slot::Object(e)) => e.pid(),
+            _ => None,
+        },
+        Child::Null => None,
+    };
+    // The placing instances, as persistent ids, as far as the file
+    // resolves them: a step that names no entity the file holds ends the
+    // path there (a malformed file), and a writer follows what it has.
+    let path_of = |path: &[Child]| path.iter().map_while(pid_of).collect::<Vec<u32>>();
+    let anchor = |kind: u32, p: [f64; 3], entity: &Child, path: &[Child]| Anchor {
+        path: path_of(path),
+        second: None,
+        second_path: Vec::new(),
         kind,
         point_m: if kind == 5 {
             [p[0], p[1] / INCH, p[2] / INCH]
@@ -918,7 +932,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     def_index: None, // set by the caller from the map slot
                     content: t.content.clone(),
                     screen_position: t.screen_position,
-                    anchor: anchor(t.anchor_kind, t.anchor_point, &t.anchor_entity),
+                    anchor: anchor(t.anchor_kind, t.anchor_point, &t.anchor_entity, &t.anchor_path),
                     leader_offset: if leader_kind == Leader::Pushpin {
                         m3(t.leader_offset)
                     } else {
@@ -965,14 +979,23 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     pid: *pid,
                     def_index: None, // set by the caller from the map slot
                     text_override: dm.text_override.clone(),
-                    start: anchor(dm.anchors[0].0, dm.anchors[0].1, &dm.anchors[0].2),
-                    end: anchor(dm.anchors[1].0, dm.anchors[1].1, &dm.anchors[1].2),
+                    start: Anchor {
+                        second: pid_of(&dm.seconds[0].0),
+                        second_path: path_of(&dm.seconds[0].1),
+                        ..anchor(dm.anchors[0].0, dm.anchors[0].1, &dm.anchors[0].2, &dm.paths[0])
+                    },
+                    end: Anchor {
+                        second: pid_of(&dm.seconds[1].0),
+                        second_path: path_of(&dm.seconds[1].1),
+                        ..anchor(dm.anchors[1].0, dm.anchors[1].1, &dm.anchors[1].2, &dm.paths[1])
+                    },
                     normal: dm.normal,
                     x_axis: dm.x_axis,
                     offset_m: dm.offset / INCH,
                     text_position: dm.text_position,
                     aligned: dm.aligned,
                     variant: dm.variant,
+                    undecoded: dm.zero,
                     font: font_of(&dm.font),
                     arrow: dm.arrow,
                     layer: dm.drawn.layer,

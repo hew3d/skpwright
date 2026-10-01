@@ -496,6 +496,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                     openskp::Owner::Layer(_) => "layer",
                     openskp::Owner::Face(..) => "face",
                     openskp::Owner::Edge(..) => "edge",
+                    openskp::Owner::Vertex(..) => "vertex",
                     openskp::Owner::Curve(..) => "curve",
                     openskp::Owner::Instance(..) => "instance",
                     openskp::Owner::Image(..) => "image",

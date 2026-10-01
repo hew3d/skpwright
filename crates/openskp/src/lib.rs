@@ -15,6 +15,7 @@ mod doc17;
 mod doc26;
 mod edit26;
 mod entity;
+mod env;
 mod extract;
 mod file17;
 mod header;
@@ -37,6 +38,7 @@ pub use carchive::{mfc_strlen, Stall};
 pub use ctx::{detect_container, Container, Ctx};
 pub use doc17::Document17;
 pub use doc26::Document;
+pub use env::WriteEnv;
 pub use tree26::{Body, Record};
 pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
 // `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
@@ -219,6 +221,8 @@ pub enum Material {
     Solid {
         name: String,
         rgba: [u8; 4],
+        /// Effective opacity 0..1 (§8.1): one minus the stored
+        /// transparency when its flag is set, else 1.0.
         opacity: f64,
         /// The colorize type (§8.1, `colorizeType`): 0 on every authored
         /// material, 1 on some library glass.
@@ -251,11 +255,10 @@ pub enum Material {
         texture_avg_rgba: Option<[u8; 4]>,
         /// The colorize type (§8.1, `colorizeType`).
         colorize_type: u32,
-        /// Effective opacity 0..1 — same stored-slider semantics as
-        /// solids: the record's f64 applies only when the use-opacity
-        /// flag byte is set, else 1.0 (house.skp's "[Translucent Glass
-        /// Tinted]" stores 0.52 flag-on, the value its `.dae` export
-        /// carries). API-level only, like `image_bytes`.
+        /// Effective opacity 0..1, as for solids: one minus the stored
+        /// transparency when the use-transparency flag byte is set, else
+        /// 1.0 (house.skp's "[Translucent Glass Tinted]" stores 0.52
+        /// flag-on and reads 0.48). API-level only, like `image_bytes`.
         opacity: f64,
     },
 }
@@ -414,8 +417,8 @@ impl Default for Polyline {
 }
 
 /// A placed image (§16.4 `0x1390`): an instance of an image definition
-/// ([`DefinitionKind::Image`]). Read on 2026 files only; the 2017 `CImage`
-/// body is not decoded past its extent.
+/// ([`DefinitionKind::Image`]), read from both containers (a 2017
+/// `CImage` carries an instance's layout, §10.4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImagePlacement {
     pub pid: u32,
@@ -506,6 +509,9 @@ pub enum Owner {
     Layer(usize),
     /// Index into `Model::geometry`, then into the run's `mesh.faces`.
     Face(usize, usize),
+    /// Into the run's `mesh.vertices` (a vertex carries dictionaries when
+    /// an extension attaches data to it, as anchors on a surface do).
+    Vertex(usize, usize),
     /// Into the run's `mesh.edges`.
     Edge(usize, usize),
     /// Into the run's `curves`.

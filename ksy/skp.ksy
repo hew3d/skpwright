@@ -373,7 +373,7 @@ types:
         type: u4
       - id: opacity
         type: f8
-        doc: colour opacity (0.5 or 0.0 observed)
+        doc: colour transparency, one minus the opacity (0.5 or 0.0 observed)
       - id: use_opacity
         type: u1
       - id: tail
@@ -450,7 +450,7 @@ types:
         type: u4
       - id: opacity
         type: f8
-        doc: applies only when use_opacity is set
+        doc: transparency, one minus the opacity; applies only when use_opacity is set
       - id: use_opacity
         type: u1
   material_textured:

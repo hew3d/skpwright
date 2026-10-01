@@ -152,7 +152,7 @@ fn recolouring_a_material_touches_its_document_only() {
         })
         .unwrap();
     let mut doc = Document::open(&bytes).unwrap();
-    doc.set_material_color(&name, [10, 20, 30], 0.5).unwrap();
+    doc.set_material_color(&name, [10, 20, 30], 0.2).unwrap();
     assert!(before.entry("model.dat") == doc.entry("model.dat"));
     let changed: Vec<&str> = before
         .entry_names()
@@ -161,6 +161,9 @@ fn recolouring_a_material_touches_its_document_only() {
         .collect();
     assert_eq!(changed.len(), 1, "{changed:?}");
     assert!(changed[0].ends_with("/material.xml"));
+    // §16.6: `trans` is the transparency, so 20% opacity writes 0.8.
+    let xml = String::from_utf8_lossy(doc.entry(changed[0]).unwrap()).into_owned();
+    assert!(xml.contains("trans=\"0.80000000000000004\" useTrans=\"1\""), "{xml}");
     let again = Model::parse(&doc.write().unwrap()).unwrap();
     let m = again
         .materials
@@ -170,7 +173,7 @@ fn recolouring_a_material_touches_its_document_only() {
     match m {
         openskp::Material::Solid { rgba, opacity, .. } => {
             assert_eq!(&rgba[..3], &[10, 20, 30]);
-            assert!((opacity - 0.5).abs() < 1e-9);
+            assert!((opacity - 0.2).abs() < 1e-9, "{opacity}");
         }
         _ => panic!(),
     }

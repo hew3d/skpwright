@@ -234,7 +234,8 @@ def material(z, rec):
     a = e.attrib
     out["name"] = a.get("name", folder)
     use_trans = a.get("useTrans") == "1"
-    opacity = float(a.get("trans", "1")) if use_trans else 1.0
+    # `trans` is the transparency: the opacity is one minus it (§16.6).
+    opacity = round(1.0 - float(a.get("trans", "0")), 4) if use_trans else 1.0
     rgb = [int(a.get(k, "0")) for k in ("colorRed", "colorGreen", "colorBlue")]
     out["rgba"] = rgb + [int(opacity * 255)]
     out["opacity"] = opacity

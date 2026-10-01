@@ -103,7 +103,7 @@ impl Document {
             header.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
         }
         header.extend(HEADER_MAGIC);
-        header.extend(crate::doc26::random_bytes());
+        header.extend(crate::env::random_bytes());
         Document {
             header,
             version: version.to_string(),
@@ -324,6 +324,13 @@ impl Document {
         crate::build26::from_model(model)
     }
 
+    /// [`from_model`](Self::from_model) with the save time and seed taken
+    /// from `env` rather than the system: a reproducible file, or one
+    /// written where there is no system clock.
+    pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<Document, Error> {
+        crate::env::with_env(env, || crate::build26::from_model(model))
+    }
+
     /// Put the entries in the order SketchUp writes them: `meta/`,
     /// materials, watermarks, thumbnails, styles, scene thumbnails,
     /// classifications, then `model.dat` last.
@@ -363,20 +370,6 @@ impl Entries for Document {
             .map(|e| (e.name.clone(), e.content.len()))
             .collect()
     }
-}
-
-/// Four bytes from the OS entropy source (via the address-space and time
-/// mix the standard library exposes without a dependency).
-pub(crate) fn random_bytes() -> [u8; 4] {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0),
-    );
-    (h.finish() as u32).to_le_bytes()
 }
 
 #[cfg(test)]

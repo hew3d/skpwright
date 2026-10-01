@@ -133,11 +133,18 @@ fn recolouring_a_material_changes_its_record() {
         })
         .unwrap();
     let mut doc = Document17::open(&d).unwrap();
-    doc.set_material_color(&name, [10, 20, 30], 0.5).unwrap();
+    doc.set_material_color(&name, [10, 20, 30], 0.2).unwrap();
     let out = doc.write();
     let ranges = changed_ranges(&d, &out);
     let span = ranges.last().unwrap().1 - ranges.first().unwrap().0;
     assert!(span <= 25, "{ranges:?}");
+    // §8.1: the record stores the transparency, and the colour's alpha
+    // byte the opacity: 20% opacity is 0.8 and 51.
+    let at = ranges.first().unwrap().0;
+    let site = &out[at..at + 25];
+    assert!(site.starts_with(&[10, 20, 30, 51]), "{site:?}");
+    assert_eq!(&site[16..24], &0.8f64.to_le_bytes());
+    assert_eq!(site[24], 1);
     let again = Model::parse(&out).unwrap();
     clean(&again);
     let mat = again
@@ -148,7 +155,7 @@ fn recolouring_a_material_changes_its_record() {
     match mat {
         openskp::Material::Solid { rgba, opacity, .. } => {
             assert_eq!(&rgba[..3], &[10, 20, 30]);
-            assert!((opacity - 0.5).abs() < 1e-9, "{opacity}");
+            assert!((opacity - 0.2).abs() < 1e-9, "{opacity}");
         }
         _ => panic!(),
     }

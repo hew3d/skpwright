@@ -35,14 +35,14 @@ fn round_to(x: f64, ndigits: i32) -> f64 {
     (x * f).round() / f
 }
 
-/// The use-opacity slider rule shared by solid and textured materials: the
-/// stored value applies only when the flag byte is set, else the material
-/// is opaque. Both call sites still handle a MISSING f64/flag themselves
-/// (solid drops the material as an invalid record; textured defaults to
-/// opaque) — this only holds the rule for when both bytes are present.
+/// The use-transparency rule shared by solid and textured materials: the
+/// stored transparency applies only when the flag byte is set, else the
+/// material is opaque. The result is the opacity, one minus it. Both call
+/// sites still handle a MISSING f64/flag themselves (solid drops the
+/// material as an invalid record; textured defaults to opaque) — this only holds the rule for when both bytes are present.
 fn use_opacity(v: f64, flag: u8) -> f64 {
     if flag == 1 {
-        round_to(v, 4)
+        round_to(1.0 - v, 4)
     } else {
         1.0
     }
@@ -125,11 +125,10 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
         if d.get(e..e + 2) == Some(b"\x00\x00") && d.get(e + 6..e + 10) == Some(b"\xff\xfe\xff\x00")
         {
             // solid: name + 00 00 + RGBA + empty texpath + 8B +
-            // opacity:f64 + USE-OPACITY flag byte. The stored f64 is the
-            // opacity slider's last position and applies ONLY when the
-            // flag is set — materials routinely carry stale 0.0/0.5
-            // values with the flag off and render fully opaque
-            // (byte-proven against .dae diffuse-alpha ground truth across
+            // transparency:f64 + USE-TRANSPARENCY flag byte. The stored
+            // f64 applies ONLY when the flag is set — materials routinely
+            // carry stale 0.0/0.5 values with the flag off and render
+            // fully opaque (byte-proven against .dae ground truth across
             // the corpus and two production models).
             let opacity = match (f64le(d, e + 18), d.get(e + 26)) {
                 (Some(v), Some(&flag)) => use_opacity(v, flag),
@@ -288,11 +287,12 @@ fn textured_kind(d: &[u8], ce: usize) -> (bool, Option<[u8; 4]>) {
 
 /// Opacity from a textured record's rich tail (§8.1), `ce` = the end of
 /// the texture-filename record: average RGBA + 1 byte + second average +
-/// empty string + u32 + 4 bytes precede the opacity f64, and the
-/// use-opacity flag byte follows it. Same semantics as solids — the
-/// stored slider value applies ONLY when the flag is set (house.skp's
+/// empty string + u32 + 4 bytes precede the transparency f64, and the
+/// use-transparency flag byte follows it. Same semantics as solids — the
+/// stored value applies ONLY when the flag is set (house.skp's
 /// "[Translucent Glass Tinted]" stores 0.52 flag-on, the transparency
-/// its .dae export carries; every flag-off textured material across the
+/// its .dae export carries as an `RGB_ZERO` transparent colour, so it
+/// shows at 0.48 opacity; every flag-off textured material across the
 /// corpus and the theater benchmark reads opaque).
 fn textured_opacity(d: &[u8], ce: usize) -> f64 {
     // the empty-string record anchors the fixed offsets; any other tail
@@ -442,7 +442,8 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
 }
 
 /// The solid materials of a 2017 file as `(name, file offset of the RGBA
-/// bytes)`: the opacity f64 follows at +16 and its use flag at +24 (§8.1).
+/// bytes)`: the transparency f64 follows at +16 and its use flag at +24
+/// (§8.1).
 /// The detection is the one `materials` applies to the solid shape.
 pub(crate) fn solid_material_sites(d: &[u8]) -> Vec<(String, usize)> {
     let mut out = Vec::new();

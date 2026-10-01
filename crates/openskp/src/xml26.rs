@@ -102,16 +102,33 @@ fn pbr(x: &str, y: &str) -> String {
 const MATERIAL_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n\
 <materialDocument xmlns=\"http://sketchup.google.com/schemas/sketchup/1.0/material\" xmlns:mat=\"http://sketchup.google.com/schemas/sketchup/1.0/material\">\n";
 
-/// A solid material's document (§16.6). `opacity` 1 writes `trans="1"
+/// The `trans`/`useTrans` pair for an opacity (§16.6). `trans` is the
+/// transparency, one minus the opacity. Opacity 1 writes `trans="1"
 /// useTrans="0"`, as every opaque corpus material does; anything else
-/// writes the value with `useTrans="1"`. `owned` marks a layer colour
-/// (`pbrPromoState` stays 0, as the converted files have it).
-pub(crate) fn solid_material_xml(name: &str, rgb: [u8; 3], opacity: f64, colorize_type: u32) -> String {
-    let (trans, use_trans) = if opacity >= 1.0 {
+/// writes the transparency with `useTrans="1"`.
+pub(crate) fn trans_attrs(opacity: f64) -> (String, u8) {
+    if opacity >= 1.0 {
         ("1".to_string(), 0)
     } else {
-        (g17(opacity), 1)
-    };
+        (g17(1.0 - opacity.max(0.0)), 1)
+    }
+}
+
+/// A solid material's document (§16.6), its opacity written as
+/// [`trans_attrs`] does (`pbrPromoState` stays 0, as the converted files
+/// have it).
+pub(crate) fn solid_material_xml(name: &str, rgb: [u8; 3], opacity: f64, colorize_type: u32) -> String {
+    let (trans, use_trans) = trans_attrs(opacity);
+    solid_xml(name, rgb, &trans, use_trans, colorize_type)
+}
+
+/// A layer colour's material document: opaque, written `trans="0"
+/// useTrans="0"`.
+pub(crate) fn layer_material_xml(name: &str, rgb: [u8; 3]) -> String {
+    solid_xml(name, rgb, "0", 0, 0)
+}
+
+fn solid_xml(name: &str, rgb: [u8; 3], trans: &str, use_trans: u8, colorize_type: u32) -> String {
     format!(
         "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"0\">\n{}  </mat:material>\n</materialDocument>\n",
         esc(name),
@@ -144,11 +161,7 @@ pub(crate) fn textured_material_xml(
     colorize_type: u32,
 ) -> String {
     let kind = if colorized { 2 } else { 1 };
-    let (trans, use_trans) = if opacity >= 1.0 {
-        ("1".to_string(), 0)
-    } else {
-        (g17(opacity), 1)
-    };
+    let (trans, use_trans) = trans_attrs(opacity);
     let own = format!("materials/{folder}/");
     let path = match image_path.strip_prefix(&own) {
         Some(rest) => format!("./{rest}"),
@@ -391,10 +404,7 @@ pub(crate) fn watermark_time(w: &Watermark) -> u32 {
 }
 
 pub(crate) fn now_secs() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0)
+    crate::env::now_secs()
 }
 
 // ---------------------------------------------------------------- PNG

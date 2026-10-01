@@ -133,7 +133,7 @@ impl Default for Model {
             camera: None,
             rendering: None,
             shadows: None,
-            units: Units::default(),
+            units: Units::sketchup_default(),
             styles: Vec::new(),
             active_style: None,
             watermarks: Vec::new(),
@@ -705,6 +705,9 @@ impl Model {
             }
             for (k, &slot) in mesh_slots.edges.iter().enumerate() {
                 own.insert(slot, crate::Owner::Edge(ri, k));
+            }
+            for (k, &slot) in mesh_slots.vertices.iter().enumerate() {
+                own.insert(slot, crate::Owner::Vertex(ri, k));
             }
             let (curves, curve_slots) = curves_of(map, ranges);
             for (k, &slot) in curve_slots.iter().enumerate() {
@@ -2296,6 +2299,7 @@ fn owner_json(j: &mut Json, o: crate::Owner) {
         Owner::Layer(i) => ("layer", &[i]),
         Owner::Face(r, i) => ("face", &[r, i]),
         Owner::Edge(r, i) => ("edge", &[r, i]),
+        Owner::Vertex(r, i) => ("vertex", &[r, i]),
         Owner::Curve(r, i) => ("curve", &[r, i]),
         Owner::Instance(r, i) => ("instance", &[r, i]),
         Owner::Image(r, i) => ("image", &[r, i]),

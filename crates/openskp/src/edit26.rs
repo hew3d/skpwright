@@ -7,7 +7,7 @@
 use crate::doc26::Document;
 use crate::model::Error;
 use crate::tree26::{Body, Record};
-use crate::xml26::{esc, g17};
+use crate::xml26::esc;
 
 const M_PER_INCH: f64 = 0.0254;
 
@@ -221,15 +221,13 @@ impl Document {
             .ok_or_else(|| missing(&format!("material {name:?}")))?;
         let xml = String::from_utf8_lossy(self.entry(&entry).unwrap()).into_owned();
         let mut out = xml.clone();
+        let (trans, use_trans) = crate::xml26::trans_attrs(opacity);
         for (attr, value) in [
             ("colorRed", rgb[0].to_string()),
             ("colorGreen", rgb[1].to_string()),
             ("colorBlue", rgb[2].to_string()),
-            (
-                "trans",
-                if opacity >= 1.0 { "1".to_string() } else { g17(opacity) },
-            ),
-            ("useTrans", if opacity >= 1.0 { "0" } else { "1" }.to_string()),
+            ("trans", trans),
+            ("useTrans", use_trans.to_string()),
         ] {
             out = replace_attr(&out, attr, &value)
                 .ok_or_else(|| Error(format!("{entry}: no {attr} attribute")))?;

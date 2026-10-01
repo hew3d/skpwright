@@ -261,6 +261,7 @@ pub(crate) fn build(map: &[Slot], base: Option<i64>) -> Mesh {
 pub(crate) struct MeshSlots {
     pub faces: Vec<usize>,
     pub edges: Vec<usize>,
+    pub vertices: Vec<usize>,
 }
 
 /// [`build`] restricted to the map slots of `ranges` — the continuous walk's
@@ -301,6 +302,7 @@ pub(crate) fn build_ranges(
     for (i, slot) in slots() {
         if let Slot::Object(Entity::Vertex { pid, x, y, z, .. }) = slot {
             vert_of_slot.insert(i, mesh.vertices.len() as u32);
+            slots_of.vertices.push(i);
             mesh.vertex_pids.push(*pid);
             mesh.vertices_in.push([*x, *y, *z]);
             mesh.vertices.push([

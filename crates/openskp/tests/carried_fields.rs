@@ -148,6 +148,7 @@ fn model() -> Model {
         Owner::Layer(layer),
         Owner::Face(root, 0),
         Owner::Edge(root, 1),
+        Owner::Vertex(root, 2),
         Owner::Instance(root, 0),
         Owner::SectionPlane(root, 0),
         Owner::GuidePoint(root, 0),

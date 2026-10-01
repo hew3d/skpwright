@@ -90,7 +90,7 @@ const VERSION_MAP: &[(&str, u32)] = &[
 ];
 
 /// The display settings block of a default document (§10.7).
-const RENDERING: [u8; RENDERING_LEN] = [
+pub(crate) const RENDERING: [u8; RENDERING_LEN] = [
     0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0xcc, 0xcc, 0xc9, 0xff, 0x00,
     0x00, 0x00, 0xff, 0x00, 0x01, 0xff, 0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x01,
     0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
@@ -559,8 +559,11 @@ fn font(f: &crate::Font) -> Font17 {
 }
 
 /// The definitions in the order they can be written: each after the
-/// definitions it places.
-fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
+/// definitions it places. Both containers need it: SketchUp's web app drops
+/// a 2026 definition that places one written after it, and a 2017 object
+/// is written where it is first mentioned. A file SketchUp wrote is already
+/// in this order, and keeps it.
+pub(crate) fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
     let n = model.definitions.len();
     let index_of_ref = |defref: u32| -> Option<usize> {
         model
@@ -813,9 +816,17 @@ impl<'m> Builder<'m> {
     }
 
     /// The object an anchor of an annotation in run `owner` names, and
-    /// the instances leading to it from that run: the run itself first,
-    /// then the definitions it places, depth first.
-    fn locate(&self, owner: Option<usize>, pid: u32, vertex: bool) -> Option<(u32, Vec<u32>)> {
+    /// the instances leading to it from that run: through the placements
+    /// `through` names (persistent ids, from that run down) when it names
+    /// any, else the run itself first, then the definitions it places,
+    /// depth first.
+    fn locate(
+        &self,
+        owner: Option<usize>,
+        pid: u32,
+        vertex: bool,
+        through: &[u32],
+    ) -> Option<(u32, Vec<u32>)> {
         let model = self.model;
         let find = |r: usize| -> Option<u32> {
             let t = self.runs.get(r)?;
@@ -866,13 +877,36 @@ impl<'m> Builder<'m> {
             }
             None
         }
-        let mut path = Vec::new();
-        if let Some(r) = owner {
-            if let Some(id) = dfs(self, r, &find, &run_of_ref, &mut path, 0) {
-                return Some((id, path));
-            }
+        // A definition placed more than once holds the entity once per
+        // placement; the path tells which of them the anchor is on. A
+        // path the file left short (a step it does not resolve) is
+        // followed as far as it goes, and the search continues below
+        // the placement it reached rather than from the owner.
+        let r = owner?;
+        let mut path = Vec::with_capacity(through.len());
+        let mut at = r;
+        for &step in through {
+            let Some(p) = model.geometry.get(at).and_then(|g| g.placed.iter().find(|p| p.pid == step)) else {
+                break;
+            };
+            let Some(&inst) = self.runs.get(at).and_then(|t| t.instances.get(&step)) else {
+                break;
+            };
+            let Some(child) = run_of_ref(p.defref) else {
+                break;
+            };
+            path.push(inst);
+            at = child;
         }
-        None
+        if let Some(id) = find(at) {
+            return Some((id, path));
+        }
+        if let Some(id) = dfs(self, at, &find, &run_of_ref, &mut path, 0) {
+            return Some((id, path));
+        }
+        let mut path = Vec::new();
+        let id = dfs(self, r, &find, &run_of_ref, &mut path, 0)?;
+        Some((id, path))
     }
 
     /// An image object, written once per distinct content: a material's
@@ -943,7 +977,9 @@ impl<'m> Builder<'m> {
                     opacity,
                     colorize_type,
                 } => {
-                    m.rgba = [rgba[0], rgba[1], rgba[2], 0xFF];
+                    // The colour's alpha byte carries the opacity too,
+                    // truncated (§8.1).
+                    m.rgba = [rgba[0], rgba[1], rgba[2], alpha_byte(*opacity)];
                     m.colorize = *colorize_type;
                     (name, *opacity)
                 }
@@ -990,9 +1026,10 @@ impl<'m> Builder<'m> {
             };
             m.name = S16::new(name);
             m.pre.attrs = self.container(crate::Owner::Material(index), Vec::new());
-            // The slider keeps its value; the flag says whether it applies.
+            // The record stores the transparency; the flag says whether
+            // it applies.
             m.use_opacity = (opacity < 1.0) as u8;
-            m.opacity = opacity.clamp(0.0, 1.0);
+            m.opacity = 1.0 - opacity.clamp(0.0, 1.0);
             out.push(Ptr::new(id, Body::Material(Box::new(m))));
         }
         for (slot, index) in &model.material_links {
@@ -1080,7 +1117,7 @@ impl<'m> Builder<'m> {
     /// An anchor (§10.1) of an annotation in run `owner`; `None` when it
     /// names an entity the file does not hold.
     fn anchor(&mut self, a: &crate::Anchor, owner: Option<usize>) -> Option<Anchor17> {
-        let located = a.entity.and_then(|p| self.locate(owner, p, a.kind == 2));
+        let located = a.entity.and_then(|p| self.locate(owner, p, a.kind == 2, &a.path));
         // An anchor may name no entity and hold a point alone (a
         // dimension whose ends are free), and an anchor of kind 0 is a
         // point whatever it names. Any other needs the entity it names,
@@ -1093,6 +1130,16 @@ impl<'m> Builder<'m> {
             Some((id, path)) => (Some(id), path),
             None => (None, Vec::new()),
         };
+        // Where two edges meet (kind 9), the second edge too: SketchUp does
+        // not open a file holding such an anchor without it.
+        let second = a.second.and_then(|p| self.locate(owner, p, false, &a.second_path));
+        if a.kind == 9 && second.is_none() {
+            return None;
+        }
+        let (second, second_path) = match second {
+            Some((id, path)) => (Ptr::Ref(id), path),
+            None => (Ptr::Null, Vec::new()),
+        };
         // A vertex anchor stores no point: the vertex gives it.
         let point = match a.kind {
             2 => [0.0; 3],
@@ -1104,9 +1151,9 @@ impl<'m> Builder<'m> {
             four: 4,
             point,
             entity: resolved.map(Ptr::Ref).unwrap_or(Ptr::Null),
-            second: Ptr::Null,
+            second,
             path: path.into_iter().map(Ptr::Ref).collect(),
-            second_path: Vec::new(),
+            second_path: second_path.into_iter().map(Ptr::Ref).collect(),
         })
     }
 
@@ -1182,8 +1229,11 @@ impl<'m> Builder<'m> {
                     }))
                 }
             };
+            let id = self.id();
+            // A dimension can anchor on a curve (an arc's center).
+            self.note_pid(c.pid, id, is_root, ri);
             curves.push(Once {
-                id: self.id(),
+                id,
                 body: Some(body),
             });
         }
@@ -1219,7 +1269,10 @@ impl<'m> Builder<'m> {
                     id,
                     Body::Vertex(Vertex17 {
                         pre: Pre {
-                            attrs: Ptr::Null,
+                            attrs: match ri {
+                                Some(r) => b.container(crate::Owner::Vertex(r, v as usize), Vec::new()),
+                                None => Ptr::Null,
+                            },
                             pid: b.pids.keep(model_pid),
                         },
                         p: m.inches_of(v as usize, inch_v),
@@ -1635,7 +1688,7 @@ impl<'m> Builder<'m> {
                     x_axis: d.x_axis,
                     u: d.variant,
                     offset: inch(d.offset_m),
-                    zero: 0.0,
+                    zero: d.undecoded,
                     text_position: d.text_position,
                 })),
             ));
@@ -1649,7 +1702,7 @@ impl<'m> Builder<'m> {
             // The measured edge, in the same entity list.
             let edge = d
                 .edge
-                .and_then(|p| self.locate(ri, p, false))
+                .and_then(|p| self.locate(ri, p, false, &[]))
                 .filter(|(_, path)| path.is_empty());
             let Some((edge, _)) = edge else {
                 self.notes.push(format!(
@@ -2075,7 +2128,7 @@ impl<'m> Builder<'m> {
     fn build(mut self) -> Result<Built, Error> {
         let model = self.model;
         let mut f = File17 {
-            seed: u32::from_le_bytes(crate::doc26::random_bytes()),
+            seed: u32::from_le_bytes(crate::env::random_bytes()),
             ..Default::default()
         };
         f.guid = self.guid(model.model_guid.as_deref().unwrap_or(""));
@@ -2261,7 +2314,10 @@ impl<'m> Builder<'m> {
                 name: "[Default Style]".into(),
                 description: String::new(),
                 guid: String::new(),
-                settings: model.rendering.clone().unwrap_or_default(),
+                settings: model
+                    .rendering
+                    .clone()
+                    .unwrap_or_else(RenderingOptions::sketchup_default),
                 watermarks: model.watermarks.clone(),
                 strokes: None,
                 items: Vec::new(),
@@ -2331,6 +2387,7 @@ impl<'m> Builder<'m> {
         f.dimension_defaults = DIMENSION_DEFAULTS;
         if let Some(d) = &dd {
             f.dimension_defaults[0] = d.aligned as u8;
+            f.dimension_defaults[22] = d.highlight_non_associated as u8;
             put(&mut f.dimension_defaults, 14, &d.arrow.to_le_bytes());
             put(&mut f.dimension_defaults, 46, &d.color);
             put(&mut f.dimension_defaults, 54, &d.text_position.to_le_bytes());
@@ -2504,7 +2561,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
             used: HashSet::new(),
             max: 0,
         },
-        seed: u32::from_le_bytes(crate::doc26::random_bytes()) as u64 | 1,
+        seed: u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1,
         notes: Vec::new(),
         material_of_slot: HashMap::new(),
         layer_of_slot: HashMap::new(),
@@ -2541,6 +2598,12 @@ pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
         });
     }
     b.build()
+}
+
+/// A solid colour's alpha byte for an opacity (§8.1): the opacity times
+/// 255, truncated.
+pub(crate) fn alpha_byte(opacity: f64) -> u8 {
+    (opacity.clamp(0.0, 1.0) * 255.0) as u8
 }
 
 #[cfg(test)]

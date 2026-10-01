@@ -482,13 +482,17 @@ utf16 name      (library/bundled names are bracketed: "[Wood Floor Light]")
 u8    0         (no texture)
 u8    0
 4 bytes         RGBA, one byte each, in that order     [colorRed/Green/Blue]
+                (the alpha byte is the opacity × 255, truncated, in
+                house-plus.skp's *14 and *15, 127 at 50%; feature-pack's
+                *4 holds 255 at 50%, so readers take the opacity from
+                the transparency below)
 utf16           texture path (empty in every observed file)
 u32             type: 0 solid                          [type]
 u32             colorize type                          [colorizeType]
-f64             opacity 0..1 — the opacity slider's last position; it
-                applies ONLY when the use-opacity flag is set (the RGBA
-                alpha byte is an opaque flag, 0xFF)     [trans]
-1 byte          use-opacity flag: stale slider values persist with the
+f64             transparency 0..1 — one minus the opacity SketchUp
+                shows (0.8 is 20% opaque); it applies ONLY when the
+                use-transparency flag is set       [trans]
+1 byte          use-transparency flag: stale values persist with the
                 flag clear and render opaque (attributes.skp's *2 and *4
                 both store 0.5; only flag-set *4 exports as transparent)
                                                        [useTrans]
@@ -525,12 +529,13 @@ u32                        type: 1 textured, 2 a colourised texture,
                            (SketchUp Make 2017 takes the second for the
                            material's colour)               [type]
 u32                        colorize type           [colorizeType]
-f64                        opacity 0..1, as for solids [trans]
-1 byte                     use-opacity flag, as for solids (house.skp's
-                           "[Translucent Glass Tinted]" stores 0.52
-                           flag-set, the transparency its .dae export
-                           carries; flag-clear materials read opaque)
-                           [useTrans]
+f64                        transparency 0..1, as for solids [trans]
+1 byte                     use-transparency flag, as for solids
+                           (house.skp's "[Translucent Glass Tinted]"
+                           stores 0.52 flag-set; house.dae exports it
+                           as an RGB_ZERO transparent colour 0.52, where
+                           0 is opaque, so the glass is 48% opaque;
+                           flag-clear materials read opaque) [useTrans]
 ```
 
 The eight theater materials with colorize type 1 are the only ones whose
@@ -583,8 +588,8 @@ utf16   internal name ("Layer_<name>")                 [0x3c8f material name]
 utf16   empty in every observed layer
 u32     type (0)                                       [type]
 u32     colorize type (0)                              [colorizeType]
-f64     colour opacity (0.5 or 0.0 observed)            [trans]
-u8      use-opacity flag (0)                           [useTrans]
+f64     colour transparency (0.5 or 0.0 observed)       [trans]
+u8      use-transparency flag (0)                      [useTrans]
 u32     0 in every observed layer                      [0x3c90] (candidate)
 ```
 
@@ -699,11 +704,13 @@ CDimensionLinear:
   3 f64                 x axis                                   [0x5bd0]
   u32                   variant: 1 or 2 (the frame, §16.13)       [0x5bd1]
   f64                   offset of the dimension line, inches     [0x5bd2]
-  f64                   0                                        [0x5bd3]
+  f64                   0 in every authored pair; nonzero on     [0x5bd3]
+                        some user models' dimensions (undecoded,
+                        carried as read)
   u32                   text position                            [0x5bd4]
 
 <anchor>:
-  u32                   kind (2 = a vertex)                      [0x5209]
+  u32                   kind                                     [0x5209]
   u32                   4 in every observed anchor
   3 f64                 point (zero on a vertex anchor)          [0x520a]
   object reference      the anchored entity                      [0x53fd]
@@ -720,13 +727,35 @@ CSkFont:
   f64                   that height, inches (10.0 until set)     [0x501a]
 ```
 
+Anchor kinds: 0 no anchor (SketchUp draws a dimension end of kind 0 at
+the origin, whatever its point, so a writer gives a point kind 1); 1 a
+point in space, the point its coordinates; 2 a vertex, the point zero;
+4 an edge's midpoint, naming the edge with the point zero
+(`anchors/dim-midpoint`, the Dimension tool's midpoint inference); 5 a
+point on an edge, the point's x the edge parameter; 9 where two edges
+meet (below); 10 an arc's center, naming the curve (**candidate**: seen
+on a production model, where SketchUp draws that end at the arc's
+center).
+
 An anchor of kind 9 (dimensions of a production model) names two
-entities, each with a path of three instances. The
+entities, each with a path of three instances: two edges, the end of the
+dimension where their lines meet. The production model's 2017 save and
+its 2026 save name the same two edges through the same paths (the 2026
+form in `0x520b` and `0x520c`, §16.13). The SketchUp web app does not
+open a 2026 file holding a kind 9 anchor without its second entity, so a
+writer that cannot name it leaves the annotation out. The
 references in anchors and instance paths are object references
 (§3.1) and escalate to `7F FF` + u32 on large store maps (§11). The
 fields observed with only one value (arrow, alignment, bold, italic)
 are paired by order and are **candidates**. Dimensions attach to model
-geometry through their anchors and store no endpoint coordinates.
+geometry through their anchors and store no endpoint coordinates. An
+instance path names the placing instances from the entity list the
+annotation is in down to the entity's definition, as in the 2026
+container (§16.13): `anchors/dim-second-instance` (a dimension drawn
+between two corners of the second of two placements of one component)
+holds a one-entry path on each anchor naming that second placement,
+which is how a dimension on a definition placed more than once tells
+its placement apart.
 `text-font-height` (a SketchUp Make 2017 leader-text font set to a
 model height, left at the 10 inches the dialog offers) holds a second
 font with the u8 set; its twin's `0x5019` is 1 and `0x501a` 10.0.
@@ -1191,6 +1220,7 @@ blocks:
 |---|---|---|---|
 | dimension defaults | +0 | u8 | text aligned to the dimension line [`0x5fb6`] |
 | | +14 | u32 | arrow: 0 none, 1 slash, 2 dot, 3 closed, 4 open [`0x5fbb`] |
+| | +22 | u8 | mark dimensions not anchored to vertices [`0x5fbd`]: on, SketchUp prefixes their text with `~` and highlights them in the colour at +23 [`0x5fbe`] (255, 0, 0 by default). An Expert Dimension Settings switch; which, by its label, is a **candidate** |
 | | +46 | RGBA | colour [`0x5fc4`] |
 | | +54 | u32 | text position: 0 above, 1 centred, 3 outside [`0x5fc6`] |
 | text defaults | +9 | u32 | arrow, same values [`0x57e7`] |
@@ -1209,7 +1239,10 @@ with `Latitude` and `Longitude` in degrees (§16.12).
 Evidence: SketchUp Make 2017 pairs from Model Info's Dimensions (align
 to the line, colour, both endpoints, text above and centred; aligned with
 the position left at its default, Outside, in `dimension-defaults-outside`,
-and set to Above in `dimension-defaults-above`), Text (both
+and set to Above in `dimension-defaults-above`); for +22, a user's house
+model carrying 1 whose dimensions anchored at edge midpoints and free
+points show `~` in SketchUp, where a copy with that one byte cleared
+shows none of them, and its 2026 save carrying `0x5fbd` 1; Text (both
 endpoints, both colours), Rendering, Components, Animation and
 Geo-location pages, each converted by the web app; every decoded value
 equals its 2026 record. The text endpoint "Closed Arrow" is the
@@ -1346,7 +1379,7 @@ Unknown bytes inside otherwise-exact records:
 - CCamera: body bytes 105–128, tail `+0`, and the fields marked
   undecoded in §16.9 (§10.6).
 - CLayer: the two bytes after the internal name; the second pid field's
-  role; the colour opacity, which the flag never applies (§8.3).
+  role; the colour transparency, which the flag never applies (§8.3).
 - CCurve's u8; what a CRelationship means (§6.4, §7.1).
 - CConstructionLine's 4-byte tail (§10.3).
 - CDimensionLinear and CText: the constant fields and single-valued
@@ -1585,8 +1618,9 @@ Light]1`); the texture image is stored under the basename of
 Its `material.xml` holds the rest, on one `<mat:material>` element:
 
 - `name`: the original name (`*N` kept);
-- `colorRed`/`colorGreen`/`colorBlue`; opacity is `trans` when `useTrans`
-  is `1`, else 1. No separate colour alpha is stored (a 2017 file's
+- `colorRed`/`colorGreen`/`colorBlue`; `trans` is the transparency, as
+  in §8.1: the opacity is one minus `trans` when `useTrans` is `1`, else
+  1. No separate colour alpha is stored (a 2017 file's
   stored alpha byte is not carried over; §8.1);
 - `hasTexture="1"` with `<mat:texture textureFilename xScale yScale
   avgColor>`: the applied size in inches is (`xScale`, `yScale`);
@@ -1820,8 +1854,9 @@ edge parameter), and the anchored entity `0x520b > 0x53fc` {entity id
 `0x53fd`, instance path `0x53fe` (an id list, §16.2: the placing
 instances from the model down to the entity's definition, empty for a
 model entity; SketchUp drops a text or dimension anchored inside a
-group without it)}; `0x520c` has the same shape and was empty in every
-observed anchor.
+group without it)}; `0x520c` has the same shape and names the second
+entity of an anchor on where two edges meet (kind 9, §10.1), empty for
+every other kind observed.
 
 A text `0x55f0`:
 
@@ -1850,7 +1885,7 @@ A dimension `0x5bcc`:
 | `0x5bd2` | f64: offset of the dimension line, inches |
 | `0x5bd4` | u32 text position: 0 above, 1 centred, 3 outside (2 not observed) |
 | `0x5bd1` | u32: which way the basis lies — 1: the x axis `0x5bd0` runs along the measured line and the dimension line is offset along normal × x axis; 2: the frame is turned a quarter turn, the measured line runs along normal × x axis and the offset is along −x axis. The line's ends, the two anchors moved by the offset, are the dimension's contribution to the container's bounds, which pins the rule (`dimension`, `mixed-definition`, `feature-pack`; the second dimension of `dimension` and of `house-plus` store 2). The 2017 u32 after the basis (§10.1) |
-| `0x5bd3` | f64 0 (undecoded) |
+| `0x5bd3` | f64: 0 in every authored pair, nonzero on some dimensions of user models (undecoded, carried as read) |
 
 A radial dimension `0x5dc0` (§10.12):
 
@@ -1869,7 +1904,7 @@ leader text colour `0x57ec`, screen text colour `0x57ed`; `0x57e8` (1),
 `0x57e9` (0), `0x57ea` (2) and `0x57eb` (1) are undecoded. Defaults for
 new dimensions `0x5fb4` (`0x01ff`): font `0x5fb5`, aligned to the line
 `0x5fb6`, arrow `0x5fbb`, colour `0x5fc4`, text position `0x5fc6`;
-`0x5fb7`–`0x5fba`, `0x5fbc`–`0x5fc3` and `0x5fc5` are undecoded. The
+`0x5fb7`–`0x5fba`, `0x5fbc`, `0x5fbe`–`0x5fc3` and `0x5fc5` are undecoded; `0x5fbd` marks dimensions not anchored to vertices (§10.11). The
 2017 layout of both is §10.11.
 
 Evidence: web-app pairs creating a screen text, a leader text on an
@@ -1984,7 +2019,7 @@ converted by the web app.
   Make 2017).
 - Texts: `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff`, the `0x55f7` reading.
   Dimensions: `0x5bd3`, text position 2. Text defaults `0x57e8`–`0x57eb`; dimension defaults
-  `0x5fb7`–`0x5fba`, `0x5fbc`–`0x5fc3`, `0x5fc5`.
+  `0x5fb7`–`0x5fba`, `0x5fbc`, `0x5fbe`–`0x5fc3`, `0x5fc5`.
 - Matched photos: `0x2906`, `0x2909`–`0x290b`, which point is which.
 - Guide points: `0x426f`, 1 on every point the Tape Measure made (the
   2017 u8 of §10.3).

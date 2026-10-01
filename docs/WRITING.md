@@ -213,7 +213,8 @@ which closes these gaps in `Model` (API additions; 0.5.0):
   when a 2017 model has none); the candidates (`0x55f7`, `0x5bd1`) are
   written at their observed values.
 - **Vertices** keep their persistent ids (`Mesh::vertex_pids`), which
-  anchors name.
+  anchors name, and their attribute dictionaries (`Owner::Vertex`), which
+  extensions that anchor data to a point on a surface write.
 
 Anything `Model` still does not expose (the undecoded bits of §16.16)
 is exactly what the document layer preserves; it is dropped only on
@@ -361,11 +362,11 @@ is why a `Model` does not carry them:
 
 | what | written as |
 |---|---|
-| an opacity slider position the flag does not apply; a solid's colour alpha | the effective opacity; opaque |
+| a transparency the flag does not apply; a solid's colour alpha | the effective transparency; the opacity × 255, truncated |
 | an image's GUID | fresh |
 | a face's stored plane offset | the offset midway between the face's vertices |
 | the loop flag SketchUp clears on some loops of curves | whether the ring is convex |
-| a definition's own copy of the default layer: its colour and opacity field | the model's default layer's |
+| a definition's own copy of the default layer: its colour and transparency field | the model's default layer's |
 | the persistent id counter | one past the highest id written |
 | a full circle's end angle, 0 in some files | 2π |
 | the template a document was started from (`doc_name`) | empty |
@@ -490,7 +491,19 @@ let out = d17.write();
 let d17 = openskp::Document17::from_model(&model)?;  // authoring
 for note in d17.notes() { /* what the file could not take */ }
 model.write_2017("out.skp")?;                        // the same, in one call
+
+// The save time and seed from the caller instead of the system
+let env = openskp::WriteEnv { unix_time, seed };
+let doc = openskp::Document::from_model_with(&model, env)?;
+let d17 = openskp::Document17::from_model_with(&model, env)?;
 ```
+
+Authoring reads the system clock for the save time and draws entropy
+for GUIDs and the per-file header bytes. `WriteEnv` supplies both
+instead: the same model, time and seed write the same bytes, and a
+caller without a system clock (WebAssembly in a browser, where the
+standard library's clock panics) passes its own. Without one, such a
+target writes time 0 and a counter-derived seed.
 
 The CLI has `openskp convert <in> [<out>]` (a file of either container
 written in the other, or in the one `--to` names), `openskp copy <in>

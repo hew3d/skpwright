@@ -84,6 +84,16 @@ watermark time `0x2ee3`, the next-id counter).
 | `sec-new` | Section plane | §16.4 |
 | `sty-*` | Apply the built-in styles (wireframe, hidden line, shaded, shaded with textures, X-ray, construction documentation, jitter, airbrush) | §16.10, §16.14 |
 
+## `anchors/` — dimension anchors (release 17)
+
+Saves by SketchUp Make 2017 of a corpus file with one dimension drawn
+with the Dimension tool, saved as a copy (§10.1):
+
+| file | base, dimension | shows |
+|---|---|---|
+| `dim-midpoint.skp` | `corpus/2017/box.skp`; from the midpoint of a top edge (the tool's midpoint inference) to a top corner | an anchor of kind 4 naming the edge |
+| `dim-second-instance.skp` | `corpus/2017/box-component-two-instances.skp`; between the two top front corners of the second placement (persistent id 4809) | instance paths naming that placement |
+
 ## `probe/` — probes
 
 | files | what | spec |
