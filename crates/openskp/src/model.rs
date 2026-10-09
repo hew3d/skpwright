@@ -683,23 +683,19 @@ impl Model {
                 if let Slot::Object(Entity::ConstructionLine { .. }) = s {
                     own.insert(slot, crate::Owner::Guide(guides.len()));
                 }
-                match s {
-                    Slot::Object(Entity::ConstructionLine { pid, params, drawn }) => {
-                        let _ = slot;
-                        guides.push(Guide {
-                                def_index,
-                                point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
-                                direction: [params[3], params[4], params[5]],
-                                pid: *pid,
-                                bounds: [params[6], params[7]],
-                            layer: drawn.layer,
-                            material: (drawn.material != 0).then_some(drawn.material),
-                            hidden: drawn.hidden,
-                            casts_shadows: drawn.casts_shadows,
-                            receives_shadows: drawn.receives_shadows,
-                        });
-                    }
-                    _ => {}
+                if let Slot::Object(Entity::ConstructionLine { pid, params, drawn }) = s {
+                    guides.push(Guide {
+                        def_index,
+                        point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
+                        direction: [params[3], params[4], params[5]],
+                        pid: *pid,
+                        bounds: [params[6], params[7]],
+                        layer: drawn.layer,
+                        material: (drawn.material != 0).then_some(drawn.material),
+                        hidden: drawn.hidden,
+                        casts_shadows: drawn.casts_shadows,
+                        receives_shadows: drawn.receives_shadows,
+                    });
                 }
             }
             drop(guides);

@@ -174,7 +174,8 @@ fn a_definition_without_a_run_takes_no_annotations() {
 #[test]
 fn every_container_flag_and_bound_matches_sketchup() {
     use openskp::Record;
-    fn containers(bytes: &[u8]) -> BTreeMap<String, Vec<(Vec<u8>, Option<Vec<i64>>)>> {
+    type Containers = BTreeMap<String, Vec<(Vec<u8>, Option<Vec<i64>>)>>;
+    fn containers(bytes: &[u8]) -> Containers {
         let t = Document::open(bytes).unwrap().tree().unwrap();
         let top = t.get(0x01F4).unwrap_or(&t);
         let sig = |c: &Record| {

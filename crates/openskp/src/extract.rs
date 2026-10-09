@@ -264,7 +264,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 jpeg_quality: None,
                 image_bytes: None, // shared: bytes live on the referenced material
                 avg_rgba,
-                colorized: ce.map_or(false, |ce| textured_kind(d, ce).0),
+                colorized: ce.is_some_and(|ce| textured_kind(d, ce).0),
                 texture_avg_rgba: ce.and_then(|ce| textured_kind(d, ce).1),
                 colorize_type: ce.and_then(|ce| u32le(d, ce + 17)).unwrap_or(0),
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),

@@ -21,7 +21,7 @@ const MEM_LEVEL: usize = 8;
 const HASH_BITS: usize = MEM_LEVEL + 7;
 const HASH_SIZE: usize = 1 << HASH_BITS;
 const HASH_MASK: usize = HASH_SIZE - 1;
-const HASH_SHIFT: usize = (HASH_BITS + MIN_MATCH - 1) / MIN_MATCH;
+const HASH_SHIFT: usize = HASH_BITS.div_ceil(MIN_MATCH);
 const LIT_BUFSIZE: usize = 1 << (MEM_LEVEL + 6);
 const PENDING_BUF_SIZE: usize = LIT_BUFSIZE * 4;
 const SYM_END: usize = (LIT_BUFSIZE - 1) * 3;
@@ -186,12 +186,12 @@ fn gen_codes(tree: &mut [Ct], max_code: usize, bl_count: &[u16; MAX_BITS + 1]) {
         code = (code + bl_count[bits - 1] as u32) << 1;
         next_code[bits] = code as u16;
     }
-    for n in 0..=max_code {
-        let len = tree[n].len_or_dad as usize;
+    for ct in tree.iter_mut().take(max_code + 1) {
+        let len = ct.len_or_dad as usize;
         if len == 0 {
             continue;
         }
-        tree[n].freq_or_code = bi_reverse(next_code[len] as u32, len) as u16;
+        ct.freq_or_code = bi_reverse(next_code[len] as u32, len) as u16;
         next_code[len] += 1;
     }
 }
@@ -743,8 +743,8 @@ impl State {
         self.send_bits((lcodes - 257) as u32, 5);
         self.send_bits((dcodes - 1) as u32, 5);
         self.send_bits((blcodes - 4) as u32, 4);
-        for rank in 0..blcodes {
-            let len = self.bl_tree[BL_ORDER[rank]].len_or_dad as u32;
+        for &code in &BL_ORDER[..blcodes] {
+            let len = self.bl_tree[code].len_or_dad as u32;
             self.send_bits(len, 3);
         }
         self.send_tree(Which::Lit, lcodes - 1);
@@ -823,8 +823,8 @@ impl State {
             static_lenb = opt_lenb;
             max_blindex = 0;
         }
-        if (stored_len as u64 + 4 <= opt_lenb) && buf.is_some() {
-            self.stored_from_window(buf.unwrap(), stored_len, last);
+        if let Some(buf) = buf.filter(|_| stored_len as u64 + 4 <= opt_lenb) {
+            self.stored_from_window(buf, stored_len, last);
         } else if static_lenb == opt_lenb {
             self.send_bits((STATIC_TREES << 1) + last as u32, 3);
             let st = statics();

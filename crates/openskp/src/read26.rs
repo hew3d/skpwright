@@ -655,7 +655,7 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Vec<crate::Dictionary
         out.push(crate::Dictionary {
             name: text(d.get(ATTR_NAME)),
             entries,
-            flag: uint(d.get(ATTR_TAIL)).unwrap_or(0) as u32,
+            flag: uint(d.get(ATTR_TAIL)).unwrap_or(0),
         });
     }
     out
@@ -1765,7 +1765,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         }
     };
     let anti_aliased_textures = uint(top.get(0x020C)).map(|v| v != 0);
-    let app_session_count = uint(top.get(0x020D)).map(|v| v as u32);
+    let app_session_count = uint(top.get(0x020D));
 
     let mut attrs = Vec::new();
     for k in &top.kids {

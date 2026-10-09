@@ -480,7 +480,7 @@ pub(crate) mod tests {
             size: 0,
             compressed: &[3, 0],
         };
-        assert!(write_archive(&[one.clone()]).is_ok());
+        assert!(write_archive(std::slice::from_ref(&one)).is_ok());
         let many = vec![one; u16::MAX as usize + 1];
         let err = write_archive(&many).err().unwrap();
         assert!(err.contains("65535"), "{err}");

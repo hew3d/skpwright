@@ -403,12 +403,13 @@ pub(crate) fn now_secs() -> u32 {
 /// zlib-wrapped DEFLATE stream, both already here. Stands in for the
 /// thumbnails SketchUp renders.
 pub(crate) fn flat_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
-    let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
+    let mut row = vec![0u8]; // filter: none
+    for _ in 0..w {
+        row.extend(rgb);
+    }
+    let mut raw = Vec::with_capacity(row.len() * h as usize);
     for _ in 0..h {
-        raw.push(0); // filter: none
-        for _ in 0..w {
-            raw.extend(rgb);
-        }
+        raw.extend_from_slice(&row);
     }
     let deflate = crate::deflate::compress(&raw, 1);
     let mut idat = vec![0x78, 0x01];

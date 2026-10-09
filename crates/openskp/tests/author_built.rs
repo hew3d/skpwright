@@ -67,14 +67,16 @@ fn cube(size: f64, material: Option<u16>) -> Mesh {
 /// A red box among the model's own entities and a component holding a
 /// smaller box, placed twice on a second layer.
 fn built() -> Model {
-    let mut m = Model::default();
-    m.materials = vec![Material::Solid {
-        name: "Red".into(),
-        rgba: [200, 30, 30, 255],
-        opacity: 1.0,
-        colorize_type: 0,
-    }];
-    m.material_links = vec![(1, 0)];
+    let mut m = Model {
+        materials: vec![Material::Solid {
+            name: "Red".into(),
+            rgba: [200, 30, 30, 255],
+            opacity: 1.0,
+            colorize_type: 0,
+        }],
+        material_links: vec![(1, 0)],
+        ..Default::default()
+    };
     m.layers = vec![
         Layer {
             name: "Layer0".into(),
@@ -279,10 +281,7 @@ fn a_tinted_texture_keeps_its_tint() {
     let as_2026 = Document::from_model(&m).unwrap().write().unwrap();
     assert_eq!(read(&as_2026), vec![(Some(tint), true)]);
     // Untinted, the material reads as it did.
-    assert_eq!(
-        read(&Document17::from_model(&source).unwrap().write())[0].1,
-        false
-    );
+    assert!(!read(&Document17::from_model(&source).unwrap().write())[0].1);
 }
 
 /// A model the run-based path read is a part of its file: it is not

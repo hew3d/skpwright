@@ -3,7 +3,15 @@
 # with it, and semantically validate the reference parser against COLLADA.
 set -e
 cd "$(dirname "$0")/.."
-PY="${PYTHON:-.venv/bin/python}"
+# The Python tooling is stdlib-only: a project venv is welcome, not required.
+PY="${PYTHON:-}"
+if [ -z "$PY" ]; then
+  if [ -x .venv/bin/python ]; then PY=.venv/bin/python; else PY=python3; fi
+fi
+if [ ! -d node_modules ]; then
+  echo "node_modules is missing: run 'npm install' once in this checkout" >&2
+  exit 1
+fi
 
 echo "[1/4] compile ksy/skp.ksy -> tools/gen/skp.py"
 node tools/compile_ksy.js ksy/skp.ksy tools/gen

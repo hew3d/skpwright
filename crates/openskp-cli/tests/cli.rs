@@ -226,7 +226,7 @@ fn options_go_before_the_files() {
     // A value is accepted joined or apart.
     let dir = scratch("order");
     for (k, to) in [vec!["--to", "2026"], vec!["--to=2026"]].into_iter().enumerate() {
-        let out = path(&dir.join(format!("o{k}.skp")));
+        let out = path(dir.join(format!("o{k}.skp")));
         let mut args = vec!["convert"];
         args.extend(to);
         let input = corpus("2017/box.skp");
@@ -247,7 +247,7 @@ fn a_double_dash_ends_the_options() {
 #[test]
 fn global_options_come_before_the_command() {
     let dir = scratch("quiet");
-    let out = path(&dir.join("box-2017.skp"));
+    let out = path(dir.join("box-2017.skp"));
     let loud = openskp(&["convert", &corpus("2026/box.skp"), &out]);
     assert_eq!(loud.code, OK, "{}", loud.err);
     assert!(loud.err.contains("written as"), "{}", loud.err);
@@ -282,7 +282,7 @@ fn convert_writes_the_other_container_next_to_the_input() {
 #[test]
 fn convert_refuses_to_replace_a_file_without_force() {
     let dir = scratch("force");
-    let out = path(&dir.join("out.skp"));
+    let out = path(dir.join("out.skp"));
     std::fs::write(&out, b"mine").unwrap();
     let r = openskp(&["convert", &corpus("2026/box.skp"), &out]);
     assert_eq!(r.code, FAILED);
@@ -329,7 +329,7 @@ fn a_file_that_cannot_be_read_exits_1() {
     let junk = dir.join("junk.skp");
     std::fs::write(&junk, b"not a model").unwrap();
     for c in ["id", "model", "json", "mesh", "verify", "convert"] {
-        let r = openskp(&[c, &path(&dir.join("absent.skp"))]);
+        let r = openskp(&[c, &path(dir.join("absent.skp"))]);
         assert_eq!(r.code, FAILED, "{c}");
         assert!(r.err.starts_with("openskp: ") && r.out.is_empty(), "{c}: {}", r.err);
         let r = openskp(&[c, &path(&junk)]);
@@ -371,7 +371,7 @@ fn verify_refuses_a_file_that_does_not_reproduce() {
     let other = dir.join("other.skp");
     std::fs::write(&other, b"not a model").unwrap();
     for c in ["verify", "copy"] {
-        let r = openskp(&[c, &path(&other), &path(&dir.join("out.skp"))][..if c == "copy" { 3 } else { 2 }]);
+        let r = openskp(&[c, &path(&other), &path(dir.join("out.skp"))][..if c == "copy" { 3 } else { 2 }]);
         assert_eq!(r.code, FAILED);
         assert!(r.err.contains("not a SketchUp .skp file"), "{}", r.err);
     }
@@ -384,7 +384,7 @@ fn copy_reproduces_a_file_of_either_format() {
     for file in ["2026/box.skp", "2017/box.skp", "2017/house.skp"] {
         let input = corpus(file);
         for (k, flags) in [vec![], vec!["--repack"]].into_iter().enumerate() {
-            let out = path(&dir.join(format!("c{k}.skp")));
+            let out = path(dir.join(format!("c{k}.skp")));
             let mut args = vec!["copy", "--force"];
             args.extend(flags);
             args.extend([input.as_str(), out.as_str()]);

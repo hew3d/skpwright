@@ -466,7 +466,7 @@ fn default_shadows() -> ShadowInfo {
         city: "Boulder (CO)".into(),
         country: "USA".into(),
         longitude: -105.24213888888889,
-        latitude: 40.018308333333336,
+        latitude: 40.018_308_333_333_34,
         tz_offset_h: -7.0,
         displayed: false,
         on_faces: true,
@@ -674,6 +674,7 @@ impl Tables {
 }
 
 /// Everything an entity container (§16.4) produces.
+#[allow(clippy::too_many_arguments)]
 fn container(
     run: &GeometryRun,
     model: &Model,

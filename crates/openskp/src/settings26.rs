@@ -438,10 +438,10 @@ pub(crate) fn scenes(
                 .map(|t| text(t.get(0x2134)))
                 .filter(|p| !p.is_empty())
                 .and_then(|p| zip.read(&p).ok().flatten()),
-            match_photo: uint(pg.get(0x7156)).and_then(|id| photos.get(&(id as u32)).cloned()),
+            match_photo: uint(pg.get(0x7156)).and_then(|id| photos.get(&id).cloned()),
         });
     }
-    let selected = selected.and_then(|id| scene_ids.iter().position(|x| *x == Some(id as u32)));
+    let selected = selected.and_then(|id| scene_ids.iter().position(|x| *x == Some(id)));
     Ok((out, selected))
 }
 
@@ -480,9 +480,9 @@ fn match_photos(
                 .filter(|e| !e.is_empty())
                 .and_then(|e| zip.read(&e).ok().flatten())
                 .unwrap_or_default(),
-            width: uint(im.get(0x2AFC)).unwrap_or(0) as u32,
-            height: uint(im.get(0x2AFD)).unwrap_or(0) as u32,
-            time: uint(im.get(0x2AFF)).unwrap_or(0) as u32,
+            width: uint(im.get(0x2AFC)).unwrap_or(0),
+            height: uint(im.get(0x2AFD)).unwrap_or(0),
+            time: uint(im.get(0x2AFF)).unwrap_or(0),
             scale: f64_at(p.get(0x2907)).unwrap_or(1.0),
             points,
         });
@@ -661,7 +661,7 @@ pub(crate) fn radial_dimensions(
             text_override: text(base.get(0x59D9)),
             aligned: flag(base.get(0x59DB)),
             font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
-            edge: uint(d.get(0x5DC1)).map(|v| v as u32),
+            edge: uint(d.get(0x5DC1)),
             leader: [
                 f64_at(d.get(0x5DC3)).unwrap_or(0.0),
                 f64_at(d.get(0x5DC4)).unwrap_or(0.0),

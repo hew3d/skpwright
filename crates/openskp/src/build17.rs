@@ -1284,7 +1284,7 @@ impl<'m> Builder<'m> {
                 }
             };
             let n = f.normal;
-            let d = crate::build26::plane_offset(f, m, |x| inch_v(x));
+            let d = crate::build26::plane_offset(f, m, inch_v);
             let mut loops = Vec::with_capacity(1 + f.holes.len());
             for (k, ring) in std::iter::once(&f.outer).chain(&f.holes).enumerate() {
                 let mut ring = ring.clone();
@@ -2749,11 +2749,13 @@ mod tests {
     #[test]
     fn a_scenes_axes_byte_follows_its_rendering_options() {
         use crate::{RenderingOptions, Scene, SceneProperties};
-        let mut m = Model::default();
-        m.rendering = Some(RenderingOptions {
-            model_axes: false,
+        let mut m = Model {
+            rendering: Some(RenderingOptions {
+                model_axes: false,
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         let scene = |name: &str, saved: u32, axes: Option<bool>| Scene {
             name: name.into(),
             saved: SceneProperties(saved),
