@@ -475,12 +475,17 @@ pub enum Value {
     Float(f32),
     Double(f64),
     Bool(bool),
+    /// Seconds since 1970-01-01 UTC (2017 type `0x09`): the time of a
+    /// shadow study (`ShadowTime`), its sunrise and its sunset.
+    Time(u32),
     Text(String),
     Array(Vec<Value>),
     /// Eight bytes of a type that is not decoded (2017 type `0x0c`).
     Bytes8([u8; 8]),
     /// A point or a vector (2017 type `0x11`).
     Vector([f64; 3]),
+    /// A direction (2017 type `0x12`): the shadow study's `SunDirection`.
+    Direction([f64; 3]),
 }
 
 /// An attribute dictionary: a named set of keys and values that an

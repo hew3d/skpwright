@@ -527,10 +527,12 @@ fn value17(v: &crate::Value) -> AttrVal {
         Value::Float(x) => AttrVal::F32(*x),
         Value::Double(x) => AttrVal::F64(*x),
         Value::Bool(b) => AttrVal::Bool(*b as u8),
+        Value::Time(t) => AttrVal::Time(*t),
         Value::Text(s) => AttrVal::Str(S16::new(s)),
         Value::Array(items) => AttrVal::Array(items.iter().map(value17).collect()),
         Value::Bytes8(b) => AttrVal::Raw8(*b),
         Value::Vector(p) => AttrVal::Vec3(*p),
+        Value::Direction(p) => AttrVal::Dir3(*p),
     }
 }
 

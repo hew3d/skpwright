@@ -540,8 +540,11 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
         // Chain: the legacy inter-run hop first (fragment discovery on
         // under-read lists is pinned behavior); when it finds nothing, jump
         // to the next structural candidate past everything consumed.
-        pos =
-            next_header(d, end + 1, 1499).or_else(|| candidates.iter().copied().find(|&c| c > end));
+        // (`candidates` is in file order, so the first one past `end` is a
+        // binary search away; a linear scan here grew with the number of
+        // lists in the file.)
+        pos = next_header(d, end + 1, 1499)
+            .or_else(|| candidates.get(candidates.partition_point(|&c| c <= end)).copied());
     }
     results
 }

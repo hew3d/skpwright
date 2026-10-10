@@ -1351,6 +1351,11 @@ fn attr_value(ar: &mut CArchive, t: u8, depth: u32) -> Result<(), Stall> {
         0x07 => {
             ar.take(1)?;
         }
+        // u32 seconds since 1970 (a "ShadowInfo" dict's ShadowTime,
+        // SunRise and SunSet in a third-party bedroom's definitions).
+        0x09 => {
+            ar.take(4)?;
+        }
         0x0a => {
             ar.utf16()?;
         }
@@ -1363,7 +1368,8 @@ fn attr_value(ar: &mut CArchive, t: u8, depth: u32) -> Result<(), Stall> {
         // dict, key "i_r": a 4-element array of them, each element carrying
         // its own 0x11 type byte; the next key's string marker sits exactly
         // 24 bytes behind each).
-        0x11 => {
+        // 3×f64 direction (the same dict's SunDirection, a unit vector).
+        0x11 | 0x12 => {
             ar.take(24)?;
         }
         0x0b => {

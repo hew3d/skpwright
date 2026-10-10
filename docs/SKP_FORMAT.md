@@ -844,9 +844,14 @@ an empty-string key, + u32.
 
 Value types: `0x00` nil (no bytes), `0x04` i32, `0x05` f32 (the
 `Print.*` keys of a model's print settings), `0x06` f64, `0x07` bool
-(u8), `0x0A` utf16 string, `0x0B` typed array (u32 count, then per
-element a type u8 + value, recursive), `0x0C` an 8-byte scalar, `0x11` a
-3 × f64 point/vector (a plugin dictionary on a third-party house).
+(u8), `0x09` u32 seconds since 1970-01-01 UTC (the `ShadowTime`,
+`SunRise` and `SunSet` keys of a `ShadowInfo` dictionary: a third-party
+bedroom holds 2002-06-21 13:30, SketchUp's default shadow time, in each
+of three definitions), `0x0A` utf16 string, `0x0B` typed array (u32
+count, then per element a type u8 + value, recursive), `0x0C` an 8-byte
+scalar, `0x11` a 3 × f64 point/vector (a plugin dictionary on a
+third-party house), `0x12` a 3 × f64 direction (the `SunDirection` of
+a `ShadowInfo` dictionary, a unit vector).
 
 Dictionaries carry model options (units, snap settings), geo-location,
 and dynamic-component parameters.

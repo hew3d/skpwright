@@ -117,17 +117,87 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
     // with all constraints in insertion order, bit-identical to before.
     const MAX_VOTERS: usize = 4096;
     let stride = cons.len().div_ceil(MAX_VOTERS).max(1);
+    let voters: Vec<(usize, &'static str)> = cons.iter().step_by(stride).copied().collect();
+    // Even a capped vote is O(voters × positions): a furnished room of 30k
+    // runs with 10k–40k vertices each spends minutes in it. Past a budget
+    // of bumps, the candidates are found without the cross product: one
+    // sample voter's positions give every base it could mean, a handful of
+    // other evenly-spaced sample voters check each by direct lookup, and
+    // the bases most of them agree on are then tallied over all the voters,
+    // exactly; the answer stands when it lands most of the voters. A run
+    // within the budget votes as before, bit-identical.
+    const FULL_VOTE_BUDGET: usize = 2_000_000;
+    const SAMPLE_VOTERS: usize = 16;
+    let work: usize = voters
+        .iter()
+        .map(|(_, t)| pos_by_cls.get(t).map_or(0, |v| v.len()))
+        .sum();
+    let lands = |r: usize, t: &str, base: i64| -> bool {
+        let j = r as i64 - base;
+        j >= 0
+            && (j as usize) < slice.len()
+            && matches!(&slice[j as usize], Slot::Object(e) if e.class_name() == t)
+    };
     let mut votes: HashMap<i64, u32> = HashMap::new();
     let mut order: Vec<i64> = Vec::new();
-    for (r, t) in cons.iter().step_by(stride) {
-        if let Some(ks) = pos_by_cls.get(t) {
-            for &k in ks {
-                let base = *r as i64 - k as i64;
-                let e = votes.entry(base).or_insert_with(|| {
-                    order.push(base);
-                    0
-                });
-                *e += 1;
+    let mut decided = false;
+    if work > FULL_VOTE_BUDGET {
+        let sample_stride = voters.len().div_ceil(SAMPLE_VOTERS).max(1);
+        let sample: Vec<(usize, &'static str)> =
+            voters.iter().step_by(sample_stride).copied().collect();
+        // Seed with each sample voter in turn. A seed in a resync-damaged
+        // stretch cannot name the true base (its back-ref lands on the
+        // wrong class there), yet it can still pass a few wrong bases
+        // through the checks by chance, so a seed's answer stands only
+        // when the base it picks lands most of the voters; otherwise the
+        // next seed is tried, and when none convinces, the full vote
+        // decides as before.
+        for (si, &(r, t)) in sample.iter().enumerate() {
+            let Some(ks) = pos_by_cls.get(t) else {
+                continue;
+            };
+            let checks: Vec<(usize, &'static str)> = sample
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != si)
+                .map(|(_, &v)| v)
+                .collect();
+            let need = checks.len().div_ceil(2);
+            let candidates: Vec<i64> = ks
+                .iter()
+                .map(|&k| r as i64 - k as i64)
+                .filter(|&b| checks.iter().filter(|(cr, ct)| lands(*cr, ct, b)).count() >= need)
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let mut tally: Vec<(i64, u32)> = candidates
+                .iter()
+                .map(|&base| (base, voters.iter().filter(|(r, t)| lands(*r, t, base)).count() as u32))
+                .collect();
+            let best = tally.iter().map(|(_, n)| *n).max().unwrap_or(0);
+            if (best as usize) * 2 < voters.len() {
+                continue;
+            }
+            for (base, n) in tally.drain(..) {
+                votes.insert(base, n);
+                order.push(base);
+            }
+            decided = true;
+            break;
+        }
+    }
+    if !decided {
+        for (r, t) in &voters {
+            if let Some(ks) = pos_by_cls.get(t) {
+                for &k in ks {
+                    let base = *r as i64 - k as i64;
+                    let e = votes.entry(base).or_insert_with(|| {
+                        order.push(base);
+                        0
+                    });
+                    *e += 1;
+                }
             }
         }
     }

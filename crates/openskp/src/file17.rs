@@ -156,10 +156,16 @@ pub(crate) enum AttrVal {
     F32(f32),
     F64(f64),
     Bool(u8),
+    /// Seconds since 1970 (the shadow study's `ShadowTime`, `SunRise`
+    /// and `SunSet`).
+    Time(u32),
     Str(S16),
     Array(Vec<AttrVal>),
     Raw8([u8; 8]),
     Vec3([f64; 3]),
+    /// A direction (the shadow study's `SunDirection`), 3 × f64 like
+    /// [`AttrVal::Vec3`] under its own type byte.
+    Dir3([f64; 3]),
 }
 
 impl AttrVal {
@@ -170,10 +176,12 @@ impl AttrVal {
             AttrVal::F32(_) => 0x05,
             AttrVal::F64(_) => 0x06,
             AttrVal::Bool(_) => 0x07,
+            AttrVal::Time(_) => 0x09,
             AttrVal::Str(_) => 0x0A,
             AttrVal::Array(_) => 0x0B,
             AttrVal::Raw8(_) => 0x0C,
             AttrVal::Vec3(_) => 0x11,
+            AttrVal::Dir3(_) => 0x12,
         }
     }
     fn of_type(t: u8, at: usize) -> R<AttrVal> {
@@ -183,10 +191,12 @@ impl AttrVal {
             0x05 => AttrVal::F32(0.0),
             0x06 => AttrVal::F64(0.0),
             0x07 => AttrVal::Bool(0),
+            0x09 => AttrVal::Time(0),
             0x0A => AttrVal::Str(S16::default()),
             0x0B => AttrVal::Array(Vec::new()),
             0x0C => AttrVal::Raw8([0; 8]),
             0x11 => AttrVal::Vec3([0.0; 3]),
+            0x12 => AttrVal::Dir3([0.0; 3]),
             other => return Err(Error(format!("attribute value type {other:#x} at {at:#x}"))),
         })
     }
@@ -1007,9 +1017,10 @@ fn attr_value(ar: &mut Ar, v: &mut AttrVal, depth: u32) -> R {
         }
         AttrVal::F64(x) => ar.f64(x),
         AttrVal::Bool(x) => ar.u8(x),
+        AttrVal::Time(t) => ar.u32(t),
         AttrVal::Str(s) => ar.str(s),
         AttrVal::Raw8(b) => ar.bytes(b),
-        AttrVal::Vec3(p) => ar.f64s(p),
+        AttrVal::Vec3(p) | AttrVal::Dir3(p) => ar.f64s(p),
         AttrVal::Array(items) => {
             if depth > 8 {
                 return Err(Error("attribute arrays nest deeper than 8".into()));

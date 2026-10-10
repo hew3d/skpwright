@@ -2365,6 +2365,11 @@ fn value_json(j: &mut Json, v: &crate::Value) {
             }
             j.end_arr();
         }
+        Value::Time(t) => {
+            j.raw_str("time");
+            j.comma();
+            j.raw_usize(*t as usize);
+        }
         Value::Bytes8(b) => {
             j.raw_str("bytes");
             j.comma();
@@ -2372,6 +2377,11 @@ fn value_json(j: &mut Json, v: &crate::Value) {
         }
         Value::Vector(p) => {
             j.raw_str("vector");
+            j.comma();
+            j.f64_arr(p);
+        }
+        Value::Direction(p) => {
+            j.raw_str("direction");
             j.comma();
             j.f64_arr(p);
         }

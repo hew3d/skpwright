@@ -686,3 +686,41 @@ fn decoded_extras_survive_both_writes() {
     assert_eq!(b.definitions[0].point_m, [0.0; 3], "2026: no definition point");
     assert_eq!(b.app_session_count, Some(3), "2026: session count");
 }
+
+/// A shadow study's values, a time and a direction, survive a 2017
+/// write: a third-party bedroom holds them in a `ShadowInfo` dictionary
+/// on each of three definitions, where a reader that did not know the
+/// two types gave up on the whole file.
+#[test]
+fn a_shadow_studys_time_and_direction_survive_a_2017_write() {
+    let mut m = Model::read(corpus("2017/feature-pack.skp")).unwrap();
+    let study = Dictionary {
+        name: "ShadowInfo".into(),
+        entries: vec![
+            ("ShadowTime".into(), Value::Time(1_024_666_200)),
+            ("SunDirection".into(), Value::Direction([-0.34, -0.24, 0.908])),
+            ("SunRise".into(), Value::Time(1_024_634_242)),
+        ],
+        flag: 0,
+    };
+    m.dictionaries = vec![
+        Attributes { owner: Owner::Model, dictionaries: vec![study.clone()] },
+        Attributes { owner: Owner::Definition(0), dictionaries: vec![study.clone()] },
+    ];
+    let doc = Document17::from_model(&m).unwrap();
+    assert!(doc.notes().is_empty(), "{:?}", doc.notes());
+    let b = Model::parse(&doc.write()).unwrap();
+    for owner in [Owner::Model, Owner::Definition(0)] {
+        let back = b
+            .dictionaries
+            .iter()
+            .find(|a| a.owner == owner)
+            .unwrap_or_else(|| panic!("{owner:?} keeps its dictionaries"));
+        let found = back
+            .dictionaries
+            .iter()
+            .find(|d| d.name == "ShadowInfo")
+            .unwrap_or_else(|| panic!("{owner:?} keeps the study"));
+        assert_eq!(found.entries, study.entries, "{owner:?}");
+    }
+}

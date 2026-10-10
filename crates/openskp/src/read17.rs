@@ -538,10 +538,12 @@ fn value(v: &AttrVal) -> crate::Value {
         AttrVal::F32(x) => Value::Float(*x),
         AttrVal::F64(x) => Value::Double(*x),
         AttrVal::Bool(b) => Value::Bool(*b != 0),
+        AttrVal::Time(t) => Value::Time(*t),
         AttrVal::Str(s) => Value::Text(s.text()),
         AttrVal::Array(items) => Value::Array(items.iter().map(value).collect()),
         AttrVal::Raw8(b) => Value::Bytes8(*b),
         AttrVal::Vec3(p) => Value::Vector(*p),
+        AttrVal::Dir3(p) => Value::Direction(*p),
     }
 }
 
@@ -1316,6 +1318,8 @@ mod tests {
                 }
                 AttrVal::Raw8(_) => "raw8",
                 AttrVal::Vec3(_) => "vec3",
+                AttrVal::Time(_) => "time",
+                AttrVal::Dir3(_) => "dir3",
             };
             *types.entry(k.to_string()).or_default() += 1;
         }

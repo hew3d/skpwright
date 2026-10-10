@@ -175,7 +175,11 @@ fn model_value(v: &crate::Value, lost: &mut usize) -> Option<Record> {
             }
             one(Record::kids(0x38AE, inner))
         }
-        Value::Float(_) | Value::Bytes8(_) | Value::Vector(_) => None,
+        Value::Float(_)
+        | Value::Time(_)
+        | Value::Bytes8(_)
+        | Value::Vector(_)
+        | Value::Direction(_) => None,
     }
 }
 
