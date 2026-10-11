@@ -353,7 +353,10 @@ fn watermark_at(d: &[u8], i: usize, background: bool) -> Option<(Watermark, usiz
     // An inline CDib (§8.2): subtype u32, length u32, payload.
     let (end, image_bytes) = if new {
         let len = u32le(d, body + 4)? as usize;
-        (body + 8 + len, d.get(body + 8..body + 8 + len).map(<[u8]>::to_vec))
+        (
+            body + 8 + len,
+            d.get(body + 8..body + 8 + len).map(<[u8]>::to_vec),
+        )
     } else {
         (body, None)
     };
@@ -446,7 +449,9 @@ fn style_at(d: &[u8], i: usize) -> Option<StyleRec> {
                 return None;
             }
             j += 33;
-            let lengths = (0..nl).map(|k| u32le(d, j + 4 * k)).collect::<Option<Vec<_>>>()?;
+            let lengths = (0..nl)
+                .map(|k| u32le(d, j + 4 * k))
+                .collect::<Option<Vec<_>>>()?;
             j += 4 * nl;
             let ni = u32le(d, j)? as usize;
             if ni > 4096 {
@@ -932,7 +937,12 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     def_index: None, // set by the caller from the map slot
                     content: t.content.clone(),
                     screen_position: t.screen_position,
-                    anchor: anchor(t.anchor_kind, t.anchor_point, &t.anchor_entity, &t.anchor_path),
+                    anchor: anchor(
+                        t.anchor_kind,
+                        t.anchor_point,
+                        &t.anchor_entity,
+                        &t.anchor_path,
+                    ),
                     leader_offset: if leader_kind == Leader::Pushpin {
                         m3(t.leader_offset)
                     } else {
@@ -982,12 +992,22 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     start: Anchor {
                         second: pid_of(&dm.seconds[0].0),
                         second_path: path_of(&dm.seconds[0].1),
-                        ..anchor(dm.anchors[0].0, dm.anchors[0].1, &dm.anchors[0].2, &dm.paths[0])
+                        ..anchor(
+                            dm.anchors[0].0,
+                            dm.anchors[0].1,
+                            &dm.anchors[0].2,
+                            &dm.paths[0],
+                        )
                     },
                     end: Anchor {
                         second: pid_of(&dm.seconds[1].0),
                         second_path: path_of(&dm.seconds[1].1),
-                        ..anchor(dm.anchors[1].0, dm.anchors[1].1, &dm.anchors[1].2, &dm.paths[1])
+                        ..anchor(
+                            dm.anchors[1].0,
+                            dm.anchors[1].1,
+                            &dm.anchors[1].2,
+                            &dm.paths[1],
+                        )
                     },
                     normal: dm.normal,
                     x_axis: dm.x_axis,

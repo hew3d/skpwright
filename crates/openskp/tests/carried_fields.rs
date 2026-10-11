@@ -11,7 +11,9 @@ use openskp::{
 };
 
 fn corpus(name: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus").join(name)
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus")
+        .join(name)
 }
 
 /// A small PNG, distinct for each `seed`.
@@ -19,7 +21,9 @@ fn png(seed: u8) -> Vec<u8> {
     // The bytes of a 1×1 PNG, with the seed in a text chunk-free tail: a
     // reader checks the signature and the writers keep the bytes.
     let mut v = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
-    v.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+    v.extend_from_slice(&[
+        0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0,
+    ]);
     v.extend_from_slice(&[seed, seed, seed, seed]);
     v
 }
@@ -32,7 +36,10 @@ fn dict(name: &str, tag: i32) -> Dictionary {
             ("text".into(), Value::Text(format!("{name} {tag}"))),
             ("on".into(), Value::Bool(tag % 2 == 0)),
             ("x".into(), Value::Double(tag as f64 / 8.0)),
-            ("list".into(), Value::Array(vec![Value::Int(1), Value::Text("a".into())])),
+            (
+                "list".into(),
+                Value::Array(vec![Value::Int(1), Value::Text("a".into())]),
+            ),
             ("nothing".into(), Value::Nil),
         ],
         flag: (tag % 2) as u32,
@@ -57,14 +64,28 @@ fn model() -> Model {
     // default document holds.
     for s in &mut m.styles {
         s.items = vec![
-            StyleItem { id: 1016, value: StyleValue::Bool(false) },
-            StyleItem { id: 4007, value: StyleValue::Int(3) },
-            StyleItem { id: 8106, value: StyleValue::Int(-1) },
+            StyleItem {
+                id: 1016,
+                value: StyleValue::Bool(false),
+            },
+            StyleItem {
+                id: 4007,
+                value: StyleValue::Int(3),
+            },
+            StyleItem {
+                id: 8106,
+                value: StyleValue::Int(-1),
+            },
         ];
     }
     // Section fill, which a 2017 style holds when a later SketchUp saved
     // it; the active style is written with the document's settings.
-    for ro in m.styles.iter_mut().map(|s| &mut s.settings).chain(m.rendering.as_mut()) {
+    for ro in m
+        .styles
+        .iter_mut()
+        .map(|s| &mut s.settings)
+        .chain(m.rendering.as_mut())
+    {
         ro.section_fill = Some(true);
         ro.section_fill_color = Some([10, 20, 30, 255]);
     }
@@ -94,7 +115,11 @@ fn model() -> Model {
         d.variant = 2;
     }
     assert!(!m.dimensions.is_empty(), "feature-pack holds dimensions");
-    let root = m.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+    let root = m
+        .geometry
+        .iter()
+        .position(|r| r.def_index.is_none())
+        .unwrap();
     m.guides.push(Guide {
         def_index: None,
         point_m: [0.1, 0.2, 0.3],
@@ -137,7 +162,10 @@ fn model() -> Model {
     m.geometry[root].mesh.faces[0].receives_shadows = false;
     m.geometry[root].mesh.edges[1].casts_shadows = false;
     m.geometry[root].mesh.edges[2].receives_shadows = false;
-    assert!(!m.geometry[root].images.is_empty(), "feature-pack places an image at the root");
+    assert!(
+        !m.geometry[root].images.is_empty(),
+        "feature-pack places an image at the root"
+    );
     m.geometry[root].images[0].casts_shadows = true;
     m.geometry[root].images[0].receives_shadows = false;
     // Dictionaries on every kind of owner, told apart by their content.
@@ -166,13 +194,19 @@ fn model() -> Model {
     if let Some(r) = image_run {
         owners.push(Owner::Image(r, 0));
     }
-    assert!(!m.geometry[root].placed.is_empty(), "feature-pack places instances at the root");
+    assert!(
+        !m.geometry[root].placed.is_empty(),
+        "feature-pack places instances at the root"
+    );
     m.dictionaries = owners
         .iter()
         .enumerate()
         .map(|(i, &owner)| Attributes {
             owner,
-            dictionaries: vec![dict("OpenSKP", i as i32 + 1), dict("Second", 100 + i as i32)],
+            dictionaries: vec![
+                dict("OpenSKP", i as i32 + 1),
+                dict("Second", 100 + i as i32),
+            ],
         })
         .collect();
     // Previews, a classification, the flag, the placement's own fields.
@@ -235,75 +269,186 @@ fn check(m: &Model, b: &Model, what: &str) {
     };
     assert!(m.current_material.is_some());
     for s in &m.styles {
-        let got = b.styles.iter().find(|x| x.name == s.name).expect("the style");
+        let got = b
+            .styles
+            .iter()
+            .find(|x| x.name == s.name)
+            .expect("the style");
         for x in &s.items {
-            assert!(got.items.contains(x), "{what}: style {:?} item {}: {:?}", s.name, x.id, got.items);
+            assert!(
+                got.items.contains(x),
+                "{what}: style {:?} item {}: {:?}",
+                s.name,
+                x.id,
+                got.items
+            );
         }
     }
-    let first = b.styles.iter().find(|x| x.name == m.styles[0].name).unwrap();
+    let first = b
+        .styles
+        .iter()
+        .find(|x| x.name == m.styles[0].name)
+        .unwrap();
     assert_eq!(
-        (first.settings.section_fill, first.settings.section_fill_color),
+        (
+            first.settings.section_fill,
+            first.settings.section_fill_color
+        ),
         (Some(true), Some([10, 20, 30, 255])),
         "{what}: section fill"
     );
-    assert_eq!(name_of(b, b.current_material), name_of(m, m.current_material), "{what}: current material");
-    let colorized: Vec<u32> = b
-        .materials
-        .iter()
-        .map(|x| match x {
-            Material::Solid { colorize_type, .. } | Material::Textured { colorize_type, .. } => {
-                *colorize_type
-            }
-        })
-        .filter(|c| *c == 1)
-        .collect();
+    assert_eq!(
+        name_of(b, b.current_material),
+        name_of(m, m.current_material),
+        "{what}: current material"
+    );
+    let colorized: Vec<u32> =
+        b.materials
+            .iter()
+            .map(|x| match x {
+                Material::Solid { colorize_type, .. }
+                | Material::Textured { colorize_type, .. } => *colorize_type,
+            })
+            .filter(|c| *c == 1)
+            .collect();
     assert_eq!(colorized.len(), 1, "{what}: colorize type");
-    let drawn = |x: &Model, layer: u16, material: Option<u16>, hidden: bool, shadows: (bool, bool)| {
-        (layer_name(x, layer), mat_name(x, material), hidden, shadows)
-    };
-    let want = drawn(m, m.texts[0].layer, m.texts[0].material, true, (false, true));
+    let drawn =
+        |x: &Model, layer: u16, material: Option<u16>, hidden: bool, shadows: (bool, bool)| {
+            (layer_name(x, layer), mat_name(x, material), hidden, shadows)
+        };
+    let want = drawn(
+        m,
+        m.texts[0].layer,
+        m.texts[0].material,
+        true,
+        (false, true),
+    );
     assert_eq!(want.0.as_deref(), Some("Notes"));
     assert!(want.1.is_some());
     for t in &b.texts {
-        assert_eq!(drawn(b, t.layer, t.material, t.hidden, (t.casts_shadows, t.receives_shadows)), want, "{what}: text");
-        assert!((t.view_direction[0] - 0.6).abs() < 1e-9, "{what}: view direction");
+        assert_eq!(
+            drawn(
+                b,
+                t.layer,
+                t.material,
+                t.hidden,
+                (t.casts_shadows, t.receives_shadows)
+            ),
+            want,
+            "{what}: text"
+        );
+        assert!(
+            (t.view_direction[0] - 0.6).abs() < 1e-9,
+            "{what}: view direction"
+        );
     }
     for d in &b.dimensions {
-        assert_eq!(drawn(b, d.layer, d.material, d.hidden, (d.casts_shadows, d.receives_shadows)), want, "{what}: dimension");
-        assert_eq!((d.arrow, d.variant), (2, 2), "{what}: dimension arrow and variant");
+        assert_eq!(
+            drawn(
+                b,
+                d.layer,
+                d.material,
+                d.hidden,
+                (d.casts_shadows, d.receives_shadows)
+            ),
+            want,
+            "{what}: dimension"
+        );
+        assert_eq!(
+            (d.arrow, d.variant),
+            (2, 2),
+            "{what}: dimension arrow and variant"
+        );
     }
-    let g = b.guides.iter().find(|g| (g.point_m[0] - 0.1).abs() < 1e-9).expect("the guide");
-    assert_eq!(drawn(b, g.layer, g.material, g.hidden, (g.casts_shadows, g.receives_shadows)), want, "{what}: guide");
-    let root = b.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+    let g = b
+        .guides
+        .iter()
+        .find(|g| (g.point_m[0] - 0.1).abs() < 1e-9)
+        .expect("the guide");
+    assert_eq!(
+        drawn(
+            b,
+            g.layer,
+            g.material,
+            g.hidden,
+            (g.casts_shadows, g.receives_shadows)
+        ),
+        want,
+        "{what}: guide"
+    );
+    let root = b
+        .geometry
+        .iter()
+        .position(|r| r.def_index.is_none())
+        .unwrap();
     let gp = b.geometry[root]
         .guide_points
         .iter()
         .find(|p| (p.point_m[0] - 0.4).abs() < 1e-9)
         .expect("the guide point");
-    assert_eq!(drawn(b, gp.layer, gp.material, gp.hidden, (gp.casts_shadows, gp.receives_shadows)), want, "{what}: guide point");
+    assert_eq!(
+        drawn(
+            b,
+            gp.layer,
+            gp.material,
+            gp.hidden,
+            (gp.casts_shadows, gp.receives_shadows)
+        ),
+        want,
+        "{what}: guide point"
+    );
     assert_eq!(gp.flag, 0, "{what}: guide point flag");
     let sp = b.geometry[root]
         .sections
         .iter()
         .find(|s| (s.plane[3] + 3.0).abs() < 1e-9)
         .expect("the section plane");
-    assert_eq!(drawn(b, sp.layer, sp.material, sp.hidden, (sp.casts_shadows, sp.receives_shadows)), want, "{what}: section plane");
+    assert_eq!(
+        drawn(
+            b,
+            sp.layer,
+            sp.material,
+            sp.hidden,
+            (sp.casts_shadows, sp.receives_shadows)
+        ),
+        want,
+        "{what}: section plane"
+    );
     let flags = |x: &Model| {
-        let r = &x.geometry[x.geometry.iter().position(|r| r.def_index.is_none()).unwrap()];
+        let r = &x.geometry[x
+            .geometry
+            .iter()
+            .position(|r| r.def_index.is_none())
+            .unwrap()];
         let count = |f: &dyn Fn(bool, bool) -> bool| {
             (
-                r.mesh.faces.iter().filter(|e| f(e.casts_shadows, e.receives_shadows)).count(),
-                r.mesh.edges.iter().filter(|e| f(e.casts_shadows, e.receives_shadows)).count(),
+                r.mesh
+                    .faces
+                    .iter()
+                    .filter(|e| f(e.casts_shadows, e.receives_shadows))
+                    .count(),
+                r.mesh
+                    .edges
+                    .iter()
+                    .filter(|e| f(e.casts_shadows, e.receives_shadows))
+                    .count(),
             )
         };
         (
             count(&|c, r| !c && !r),
             count(&|c, r| !c && r),
             count(&|c, r| c && !r),
-            r.images.iter().map(|i| (i.casts_shadows, i.receives_shadows)).collect::<Vec<_>>(),
+            r.images
+                .iter()
+                .map(|i| (i.casts_shadows, i.receives_shadows))
+                .collect::<Vec<_>>(),
         )
     };
-    assert_eq!(flags(b), flags(m), "{what}: face, edge and image shadow flags");
+    assert_eq!(
+        flags(b),
+        flags(m),
+        "{what}: face, edge and image shadow flags"
+    );
     let painted: Vec<_> = b.geometry[root]
         .mesh
         .edges
@@ -311,7 +456,11 @@ fn check(m: &Model, b: &Model, what: &str) {
         .filter(|e| e.material.is_some())
         .collect();
     assert_eq!(painted.len(), 1, "{what}: one painted edge");
-    assert_eq!(mat_name(b, painted[0].material), want.1, "{what}: edge material");
+    assert_eq!(
+        mat_name(b, painted[0].material),
+        want.1,
+        "{what}: edge material"
+    );
 
     // Dictionaries: the same owners, by kind and index within the root
     // run, with the same content, nil entries apart in a 2026 file.
@@ -319,7 +468,11 @@ fn check(m: &Model, b: &Model, what: &str) {
     // root run; a container may split one owner's over two sets, and a
     // document takes a `ModelProperties` dictionary of its own.
     let keyed = |x: &Model| -> std::collections::BTreeMap<String, Vec<String>> {
-        let root = x.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+        let root = x
+            .geometry
+            .iter()
+            .position(|r| r.def_index.is_none())
+            .unwrap();
         let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         for a in &x.dictionaries {
             let owner = match a.owner {
@@ -329,13 +482,22 @@ fn check(m: &Model, b: &Model, what: &str) {
                 | Owner::SectionPlane(r, i)
                 | Owner::GuidePoint(r, i)
                 | Owner::Image(r, i) => {
-                    format!("{:?} root={} i={i}", std::mem::discriminant(&a.owner), r == root)
+                    format!(
+                        "{:?} root={} i={i}",
+                        std::mem::discriminant(&a.owner),
+                        r == root
+                    )
                 }
                 // A 2026 file lists plain curves before arcs, so a curve
                 // is named by what it is, not where it stands.
                 Owner::Curve(r, i) => {
                     let c = &x.geometry[r].curves[i];
-                    format!("curve root={} arc={} members={}", r == root, c.arc.is_some(), c.members)
+                    format!(
+                        "curve root={} arc={} members={}",
+                        r == root,
+                        c.arc.is_some(),
+                        c.members
+                    )
                 }
                 Owner::Guide(i) => format!("guide {}", x.guides[i].point_m[0]),
                 other => format!("{other:?}"),
@@ -350,9 +512,12 @@ fn check(m: &Model, b: &Model, what: &str) {
                     .filter(|(_, v)| *v != Value::Nil || b.container == Container::Carchive2017)
                     .map(|(k, v)| format!("{k}={v:?}"))
                     .collect();
-                out.entry(owner.clone())
-                    .or_default()
-                    .push(format!("{} {} [{}]", d.name, d.flag, e.join(";")));
+                out.entry(owner.clone()).or_default().push(format!(
+                    "{} {} [{}]",
+                    d.name,
+                    d.flag,
+                    e.join(";")
+                ));
             }
         }
         for v in out.values_mut() {
@@ -364,18 +529,33 @@ fn check(m: &Model, b: &Model, what: &str) {
 
     assert_eq!(b.thumbnail, m.thumbnail, "{what}: model thumbnail");
     assert_eq!(b.preview, m.preview, "{what}: model preview");
-    assert_eq!(b.definitions[0].thumbnail, m.definitions[0].thumbnail, "{what}: definition thumbnail");
+    assert_eq!(
+        b.definitions[0].thumbnail, m.definitions[0].thumbnail,
+        "{what}: definition thumbnail"
+    );
     let (ca, cb) = (
         m.definitions[0].thumbnail_camera.as_ref().unwrap(),
         b.definitions[0].thumbnail_camera.as_ref().unwrap(),
     );
-    assert!((ca.eye_m[0] - cb.eye_m[0]).abs() < 1e-9, "{what}: thumbnail camera");
+    assert!(
+        (ca.eye_m[0] - cb.eye_m[0]).abs() < 1e-9,
+        "{what}: thumbnail camera"
+    );
     assert!(!b.definitions[0].flag, "{what}: definition flag");
-    assert_eq!(b.scenes[0].thumbnail, m.scenes[0].thumbnail, "{what}: scene thumbnail");
+    assert_eq!(
+        b.scenes[0].thumbnail, m.scenes[0].thumbnail,
+        "{what}: scene thumbnail"
+    );
     assert_eq!(b.selected_scene, m.selected_scene, "{what}: selected scene");
-    assert_eq!(b.classifications, m.classifications, "{what}: classifications");
+    assert_eq!(
+        b.classifications, m.classifications,
+        "{what}: classifications"
+    );
     let p = &b.geometry[root].placed[0];
-    assert_eq!(p.guid, "0123456789abcdef0123456789abcdef", "{what}: placement GUID");
+    assert_eq!(
+        p.guid, "0123456789abcdef0123456789abcdef",
+        "{what}: placement GUID"
+    );
     assert_eq!(
         (p.casts_shadows, p.receives_shadows, p.locked),
         (false, false, true),
@@ -386,7 +566,10 @@ fn check(m: &Model, b: &Model, what: &str) {
         .iter()
         .flat_map(|s| s.watermarks.iter().map(|w| w.time))
         .collect();
-    assert!(!times.is_empty() && times.iter().all(|t| *t == 1_600_000_000), "{what}: watermark time");
+    assert!(
+        !times.is_empty() && times.iter().all(|t| *t == 1_600_000_000),
+        "{what}: watermark time"
+    );
 }
 
 #[test]
@@ -435,13 +618,22 @@ fn strokes_and_a_matched_photo_survive_both_writes() {
     let doc = Document17::from_model(&m).unwrap();
     let b = Model::parse(&doc.write()).unwrap();
     assert_eq!(b.styles[0].strokes, m.styles[0].strokes, "strokes");
-    assert_eq!(b.scenes[0].match_photo, m.scenes[0].match_photo, "matched photo");
+    assert_eq!(
+        b.scenes[0].match_photo, m.scenes[0].match_photo,
+        "matched photo"
+    );
     let doc = Document::from_model(&m).unwrap();
     let notes = doc.notes().join("\n");
-    assert!(!notes.contains("strokes") && !notes.contains("matched photo"), "{notes}");
+    assert!(
+        !notes.contains("strokes") && !notes.contains("matched photo"),
+        "{notes}"
+    );
     let b = Model::parse(&doc.write().unwrap()).unwrap();
     assert_eq!(b.styles[0].strokes, m.styles[0].strokes, "strokes, 2026");
-    assert_eq!(b.scenes[0].match_photo, m.scenes[0].match_photo, "matched photo, 2026");
+    assert_eq!(
+        b.scenes[0].match_photo, m.scenes[0].match_photo,
+        "matched photo, 2026"
+    );
 }
 
 /// Definition previews are entries named after their definitions; names
@@ -459,13 +651,17 @@ fn definition_previews_survive_colliding_names() {
         m.definitions[i].name = name.to_string();
         m.definitions[i].thumbnail = (i != 3 && i != 5).then(|| png(i as u8 + 20));
     }
-    m.definitions[7].thumbnail = Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1]);
+    m.definitions[7].thumbnail = Some(vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1,
+    ]);
     let doc = Document::from_model(&m).unwrap();
     let b = Model::parse(&doc.write().unwrap()).unwrap();
     for (i, name) in names.iter().enumerate() {
         let want = &m.definitions[i];
         assert!(
-            b.definitions.iter().any(|d| d.name == *name && d.thumbnail == want.thumbnail),
+            b.definitions
+                .iter()
+                .any(|d| d.name == *name && d.thumbnail == want.thumbnail),
             "definition {i} {name:?} lost its preview"
         );
     }
@@ -494,13 +690,23 @@ fn area_and_volume_units_survive_both_writers() {
     m.units.volume_precision = Some(1);
     let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
     assert_eq!(
-        (b.units.area_unit, b.units.volume_unit, b.units.area_precision, b.units.volume_precision),
+        (
+            b.units.area_unit,
+            b.units.volume_unit,
+            b.units.area_precision,
+            b.units.volume_precision
+        ),
         (Some(4), Some(7), Some(3), Some(1)),
         "2017"
     );
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
     assert_eq!(
-        (b.units.area_unit, b.units.volume_unit, b.units.area_precision, b.units.volume_precision),
+        (
+            b.units.area_unit,
+            b.units.volume_unit,
+            b.units.area_precision,
+            b.units.volume_precision
+        ),
         (Some(4), Some(7), Some(3), Some(1)),
         "2026"
     );
@@ -512,12 +718,32 @@ fn area_and_volume_units_survive_both_writers() {
 #[test]
 fn a_2026_only_style_value_is_noted_in_2017() {
     let mut m = Model::read(corpus("2017/box.skp")).unwrap();
-    m.styles[0].items = vec![StyleItem { id: 8102, value: StyleValue::Other { kind: 6, text: "12".into() } }];
+    m.styles[0].items = vec![StyleItem {
+        id: 8102,
+        value: StyleValue::Other {
+            kind: 6,
+            text: "12".into(),
+        },
+    }];
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
-    assert!(b.styles[0].items.contains(&m.styles[0].items[0]), "{:?}", b.styles[0].items);
+    assert!(
+        b.styles[0].items.contains(&m.styles[0].items[0]),
+        "{:?}",
+        b.styles[0].items
+    );
     let doc = Document17::from_model(&m).unwrap();
-    assert!(doc.notes().iter().any(|n| n.contains("item 8102")), "{:?}", doc.notes());
-    m.styles[0].items = vec![StyleItem { id: 8102, value: StyleValue::Other { kind: 6, text: "10".into() } }];
+    assert!(
+        doc.notes().iter().any(|n| n.contains("item 8102")),
+        "{:?}",
+        doc.notes()
+    );
+    m.styles[0].items = vec![StyleItem {
+        id: 8102,
+        value: StyleValue::Other {
+            kind: 6,
+            text: "10".into(),
+        },
+    }];
     assert!(Document17::from_model(&m).unwrap().notes().is_empty());
 }
 
@@ -528,7 +754,11 @@ fn a_2026_only_style_value_is_noted_in_2017() {
 fn vertices_keep_their_stored_inches() {
     for source in ["2017/feature-pack.skp", "2026/feature-pack.skp"] {
         let mut m = Model::read(corpus(source)).unwrap();
-        let root = m.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+        let root = m
+            .geometry
+            .iter()
+            .position(|r| r.def_index.is_none())
+            .unwrap();
         let moved = [0.123456789, 0.2, 0.3];
         m.geometry[root].mesh.vertices[0] = moved;
         let bits = |x: &Model| {
@@ -570,16 +800,30 @@ fn vertices_keep_their_stored_inches() {
 #[test]
 fn behaviour_extra_and_container_flags() {
     let mut m = Model::read(corpus("2026/feature-pack.skp")).unwrap();
-    let k = m.definitions.iter().position(|d| d.map_index.is_some()).unwrap();
+    let k = m
+        .definitions
+        .iter()
+        .position(|d| d.map_index.is_some())
+        .unwrap();
     m.definitions[k].behaviour.extra = 0x7a;
     let map = m.definitions[k].map_index;
     let r = m.geometry.iter().position(|r| r.def_index == map).unwrap();
     m.geometry[r].container_flags = Some(5);
     let name = m.definitions[k].name.clone();
-    let def = |b: &Model| b.definitions.iter().find(|d| d.name == name).unwrap().clone();
+    let def = |b: &Model| {
+        b.definitions
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap()
+            .clone()
+    };
     let run = |b: &Model| {
         let d = def(b).map_index;
-        b.geometry.iter().find(|r| r.def_index == d).unwrap().container_flags
+        b.geometry
+            .iter()
+            .find(|r| r.def_index == d)
+            .unwrap()
+            .container_flags
     };
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
     assert_eq!(def(&b).behaviour.extra, 0x7a, "2026");
@@ -624,7 +868,11 @@ fn decoded_extras_survive_both_writes() {
         font: Some(font),
         ..Default::default()
     });
-    let root = m.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+    let root = m
+        .geometry
+        .iter()
+        .position(|r| r.def_index.is_none())
+        .unwrap();
     let edge = m.geometry[root].mesh.edges[3].pid;
     m.radial_dimensions.push(openskp::RadialDimension {
         edge: Some(edge),
@@ -648,8 +896,20 @@ fn decoded_extras_survive_both_writes() {
     let check = |b: &Model, what: &str| {
         let (x, y) = (m.camera.as_ref().unwrap(), b.camera.as_ref().unwrap());
         assert_eq!(
-            (y.aspect_ratio, y.scale_2d, y.offset_2d, y.two_point_perspective, y.undecoded),
-            (x.aspect_ratio, x.scale_2d, x.offset_2d, x.two_point_perspective, x.undecoded),
+            (
+                y.aspect_ratio,
+                y.scale_2d,
+                y.offset_2d,
+                y.two_point_perspective,
+                y.undecoded
+            ),
+            (
+                x.aspect_ratio,
+                x.scale_2d,
+                x.offset_2d,
+                x.two_point_perspective,
+                x.undecoded
+            ),
             "{what}: camera"
         );
         let (x, y) = (m.shadows.as_ref().unwrap(), b.shadows.as_ref().unwrap());
@@ -658,32 +918,84 @@ fn decoded_extras_survive_both_writes() {
             (x.daylight_saving, x.north, x.north_displayed),
             "{what}: shadows"
         );
-        let f = b.fonts.iter().find(|f| f.family == "Arial").expect("the font");
+        let f = b
+            .fonts
+            .iter()
+            .find(|f| f.family == "Arial")
+            .expect("the font");
         assert_eq!(f, &m.fonts[font], "{what}: font");
-        let t = b.texts.iter().find(|t| t.content == "hidden leader").expect("the text");
-        assert!(t.leader_hidden && t.leader == openskp::Leader::ViewBased, "{what}: leader");
-        assert_eq!(b.fonts[t.font.unwrap()].family, "Arial", "{what}: text font");
+        let t = b
+            .texts
+            .iter()
+            .find(|t| t.content == "hidden leader")
+            .expect("the text");
+        assert!(
+            t.leader_hidden && t.leader == openskp::Leader::ViewBased,
+            "{what}: leader"
+        );
+        assert_eq!(
+            b.fonts[t.font.unwrap()].family,
+            "Arial",
+            "{what}: text font"
+        );
         assert_eq!(b.radial_dimensions.len(), 1, "{what}: radial dimensions");
         let (x, y) = (&m.radial_dimensions[0], &b.radial_dimensions[0]);
         assert_eq!(
-            (y.edge, y.diameter, y.leader, &y.text_override, y.aligned, y.arrow, y.hidden),
-            (x.edge, x.diameter, x.leader, &x.text_override, x.aligned, x.arrow, x.hidden),
+            (
+                y.edge,
+                y.diameter,
+                y.leader,
+                &y.text_override,
+                y.aligned,
+                y.arrow,
+                y.hidden
+            ),
+            (
+                x.edge,
+                x.diameter,
+                x.leader,
+                &x.text_override,
+                x.aligned,
+                x.arrow,
+                x.hidden
+            ),
             "{what}: radial dimension"
         );
-        assert_eq!(b.fonts[y.font.unwrap()].family, "Arial", "{what}: radial font");
-        let root = b.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+        assert_eq!(
+            b.fonts[y.font.unwrap()].family,
+            "Arial",
+            "{what}: radial font"
+        );
+        let root = b
+            .geometry
+            .iter()
+            .position(|r| r.def_index.is_none())
+            .unwrap();
         assert_eq!(b.geometry[root].polylines.len(), 1, "{what}: polylines");
         let p = &b.geometry[root].polylines[0];
-        assert_eq!(p.points_m, m.geometry[root].polylines[0].points_m, "{what}: polyline points");
-        assert!(!p.casts_shadows && p.receives_shadows, "{what}: polyline shadows");
+        assert_eq!(
+            p.points_m, m.geometry[root].polylines[0].points_m,
+            "{what}: polyline points"
+        );
+        assert!(
+            !p.casts_shadows && p.receives_shadows,
+            "{what}: polyline shadows"
+        );
     };
     let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
     check(&b, "2017");
-    assert_eq!(b.definitions[0].point_m, [1.0, 2.0, 3.0], "2017: definition point");
+    assert_eq!(
+        b.definitions[0].point_m,
+        [1.0, 2.0, 3.0],
+        "2017: definition point"
+    );
     assert_eq!(b.app_session_count, None, "2017: no session count");
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
     check(&b, "2026");
-    assert_eq!(b.definitions[0].point_m, [0.0; 3], "2026: no definition point");
+    assert_eq!(
+        b.definitions[0].point_m, [0.0; 3],
+        "2026: no definition point"
+    );
     assert_eq!(b.app_session_count, Some(3), "2026: session count");
 }
 
@@ -698,14 +1010,23 @@ fn a_shadow_studys_time_and_direction_survive_a_2017_write() {
         name: "ShadowInfo".into(),
         entries: vec![
             ("ShadowTime".into(), Value::Time(1_024_666_200)),
-            ("SunDirection".into(), Value::Direction([-0.34, -0.24, 0.908])),
+            (
+                "SunDirection".into(),
+                Value::Direction([-0.34, -0.24, 0.908]),
+            ),
             ("SunRise".into(), Value::Time(1_024_634_242)),
         ],
         flag: 0,
     };
     m.dictionaries = vec![
-        Attributes { owner: Owner::Model, dictionaries: vec![study.clone()] },
-        Attributes { owner: Owner::Definition(0), dictionaries: vec![study.clone()] },
+        Attributes {
+            owner: Owner::Model,
+            dictionaries: vec![study.clone()],
+        },
+        Attributes {
+            owner: Owner::Definition(0),
+            dictionaries: vec![study.clone()],
+        },
     ];
     let doc = Document17::from_model(&m).unwrap();
     assert!(doc.notes().is_empty(), "{:?}", doc.notes());

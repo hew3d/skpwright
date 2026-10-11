@@ -18,8 +18,8 @@ use crate::ar17::{Collected, Frame, S16};
 use crate::carchive::{Child, Slot};
 use crate::entity::{DefMeta, DimensionBody, Entity, Ftc, RadialDimensionBody, TextBody};
 use crate::file17::{
-    AttrVal, Body, Camera17, Entry, File17, InstanceClass, Ptr, Rendering17, Shadow17, Style17,
-    StyleVal, Watermark17, Axes17, ITEM_WATERMARKS,
+    AttrVal, Axes17, Body, Camera17, Entry, File17, InstanceClass, Ptr, Rendering17, Shadow17,
+    Style17, StyleVal, Watermark17, ITEM_WATERMARKS,
 };
 use crate::model::Error;
 use crate::settings::*;
@@ -130,7 +130,11 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
         Body::Material(v) => Entity::Material {
             pid: v.pre.pid,
             name: v.name.text(),
-            dib: v.texture.as_ref().map(|t| child(&t.image)).unwrap_or(Child::Null),
+            dib: v
+                .texture
+                .as_ref()
+                .map(|t| child(&t.image))
+                .unwrap_or(Child::Null),
         },
         Body::Layer(v) => Entity::Layer {
             pid: v.pre.pid,
@@ -155,7 +159,8 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                     extra: u32::from_le_bytes([v.mid[35], v.mid[36], v.mid[37], v.mid[38]]),
                 },
                 flag: v.mid[0] != 0,
-                point_in: [1, 9, 17].map(|o| f64::from_le_bytes(v.mid[o..o + 8].try_into().unwrap())),
+                point_in: [1, 9, 17]
+                    .map(|o| f64::from_le_bytes(v.mid[o..o + 8].try_into().unwrap())),
             }),
             decl_index: (slot32(&v.space.active_layer) as usize).saturating_sub(1),
             count: v.space.entities.len(),
@@ -294,8 +299,14 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                     v.end.path.iter().map(child).collect(),
                 ],
                 seconds: [
-                    (child(&v.start.second), v.start.second_path.iter().map(child).collect()),
-                    (child(&v.end.second), v.end.second_path.iter().map(child).collect()),
+                    (
+                        child(&v.start.second),
+                        v.start.second_path.iter().map(child).collect(),
+                    ),
+                    (
+                        child(&v.end.second),
+                        v.end.second_path.iter().map(child).collect(),
+                    ),
                 ],
                 normal: v.normal,
                 x_axis: v.x_axis,
@@ -344,9 +355,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
         | Body::Style(_)
         | Body::Watermark(_)
         | Body::BackgroundImage(_)
-        | Body::SchemaZip(_) => {
-            Entity::Other(b.class_name().to_string())
-        }
+        | Body::SchemaZip(_) => Entity::Other(b.class_name().to_string()),
     }
 }
 
@@ -519,7 +528,10 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
                 Body::Def(d) => match records.get(&d.thumbnail.id()?)? {
                     Body::Thumbnail(t) => Some((
                         *id as usize,
-                        (image_bytes(&t.image, &records), camera_of(&t.camera, &records)),
+                        (
+                            image_bytes(&t.image, &records),
+                            camera_of(&t.camera, &records),
+                        ),
                     )),
                     _ => None,
                 },
@@ -754,7 +766,12 @@ fn watermark(w: &Watermark17, background: bool, records: &HashMap<u32, Body>) ->
 fn style(
     s: &Style17,
     records: &HashMap<u32, Body>,
-) -> (RenderingOptions, Vec<Watermark>, Option<Strokes>, Vec<crate::StyleItem>) {
+) -> (
+    RenderingOptions,
+    Vec<Watermark>,
+    Option<Strokes>,
+    Vec<crate::StyleItem>,
+) {
     let mut settings = RenderingOptions::default();
     let mut watermarks = Vec::new();
     let mut strokes = None;
@@ -939,7 +956,10 @@ fn settings(
         let view = has(2).then(|| rendering(&sc.rendering)).flatten();
         let shown = view.as_ref().map(|(_, shown)| *shown);
         let slots = |v: &[Ptr]| -> Vec<usize> {
-            v.iter().filter_map(|p| p.id()).map(|id| id as usize).collect()
+            v.iter()
+                .filter_map(|p| p.id())
+                .map(|id| id as usize)
+                .collect()
         };
         let pids = |v: &[Ptr]| -> Vec<u32> {
             slots(v)
@@ -954,7 +974,11 @@ fn settings(
             name: text16(&sc.name),
             description: text16(&sc.description),
             saved: SceneProperties(flags),
-            camera: if has(1) { camera_of(&sc.camera, records) } else { None },
+            camera: if has(1) {
+                camera_of(&sc.camera, records)
+            } else {
+                None
+            },
             rendering: view.map(|(ro, _)| ro),
             style: if has(2) {
                 style_index(&sc.style).map(|i| s.styles[i].name.clone())
@@ -963,8 +987,16 @@ fn settings(
             },
             shadows: has(4).then(|| shadow(&sc.shadow, shown.unwrap_or(displayed))),
             axes: has(8).then(|| axes(&sc.axes)),
-            hidden_entities: if has(16) { pids(&sc.hidden_entities) } else { Vec::new() },
-            active_section_planes: if has(64) { pids(&sc.section_planes) } else { Vec::new() },
+            hidden_entities: if has(16) {
+                pids(&sc.hidden_entities)
+            } else {
+                Vec::new()
+            },
+            active_section_planes: if has(64) {
+                pids(&sc.section_planes)
+            } else {
+                Vec::new()
+            },
             hidden_layers: if has(32) {
                 slots(&sc.hidden_layers)
                     .iter()
@@ -1030,7 +1062,9 @@ mod tests {
         }
         let mut out = Vec::new();
         for d in dirs {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
             for p in rd.flatten().map(|e| e.path()) {
                 if p.extension().and_then(|e| e.to_str()) == Some("skp") {
                     out.push(p);
@@ -1148,14 +1182,21 @@ mod tests {
                     continue;
                 }
                 let d = std::fs::read(&path).unwrap();
-                let Some(hdr) = header::parse_header(&d) else { continue };
+                let Some(hdr) = header::parse_header(&d) else {
+                    continue;
+                };
                 if !hdr.version.starts_with("{17.") {
                     continue;
                 }
                 let name = path.display();
-                let mut g = Model::parse_grammar(&d, &hdr).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let mut g =
+                    Model::parse_grammar(&d, &hdr).unwrap_or_else(|e| panic!("{name}: {e}"));
                 let w = Model::parse_walk(&d, hdr).unwrap();
-                assert!(g.definitions.iter().any(|d| d.thumbnail_camera.is_some()) || g.definitions.is_empty(), "{name}: previews");
+                assert!(
+                    g.definitions.iter().any(|d| d.thumbnail_camera.is_some())
+                        || g.definitions.is_empty(),
+                    "{name}: previews"
+                );
                 for def in &mut g.definitions {
                     def.thumbnail = None;
                     def.thumbnail_camera = None;
@@ -1225,7 +1266,9 @@ mod tests {
                     open.push((indent, name.to_string()));
                     continue;
                 }
-                let Some((field, value)) = t.split_once(": ") else { continue };
+                let Some((field, value)) = t.split_once(": ") else {
+                    continue;
+                };
                 if field == "id" || value.starts_with("Ref") || field == "pid" || field == "guid" {
                     continue;
                 }
@@ -1240,19 +1283,28 @@ mod tests {
             out
         }
         let only = std::env::var("OPENSKP_READ17_PART").ok();
-        let mut lost: std::collections::BTreeMap<String, (i64, String, String)> = Default::default();
+        let mut lost: std::collections::BTreeMap<String, (i64, String, String)> =
+            Default::default();
         let mut read = 0;
         for path in files() {
-            let Ok(d) = std::fs::read(&path) else { continue };
+            let Ok(d) = std::fs::read(&path) else {
+                continue;
+            };
             if d.len() > 30_000_000 {
                 continue;
             }
-            let Some(hdr) = header::parse_header(&d) else { continue };
+            let Some(hdr) = header::parse_header(&d) else {
+                continue;
+            };
             if !hdr.version.starts_with("{17.") {
                 continue;
             }
-            let (Ok(source), Ok(model)) = (File17::read(&d), Model::parse(&d)) else { continue };
-            let Ok(built) = crate::build17::from_model(&model) else { continue };
+            let (Ok(source), Ok(model)) = (File17::read(&d), Model::parse(&d)) else {
+                continue;
+            };
+            let Ok(built) = crate::build17::from_model(&model) else {
+                continue;
+            };
             read += 1;
             let (a, b) = (fields(&describe(&source)), fields(&describe(&built.file)));
             if let Some(part) = &only {
@@ -1261,8 +1313,16 @@ mod tests {
                             o: &std::collections::HashMap<String, i64>| {
                     let mut v: Vec<String> = m
                         .iter()
-                        .filter(|(k, n)| k.starts_with(part.as_str()) && **n > o.get(*k).copied().unwrap_or(0))
-                        .map(|(k, n)| format!("{}x {}", n - o.get(k).copied().unwrap_or(0), &k[part.len()..].chars().take(90).collect::<String>()))
+                        .filter(|(k, n)| {
+                            k.starts_with(part.as_str()) && **n > o.get(*k).copied().unwrap_or(0)
+                        })
+                        .map(|(k, n)| {
+                            format!(
+                                "{}x {}",
+                                n - o.get(k).copied().unwrap_or(0),
+                                &k[part.len()..].chars().take(90).collect::<String>()
+                            )
+                        })
                         .collect();
                     v.sort();
                     v.truncate(6);
@@ -1270,14 +1330,19 @@ mod tests {
                 };
                 let (x, y) = (side(&a, &b), side(&b, &a));
                 if !x.is_empty() || !y.is_empty() {
-                    eprintln!("{:?}\n  source {x:?}\n  written {y:?}", path.file_name().unwrap());
+                    eprintln!(
+                        "{:?}\n  source {x:?}\n  written {y:?}",
+                        path.file_name().unwrap()
+                    );
                 }
             }
             for (key, n) in a {
                 let more = n - b.get(&key).copied().unwrap_or(0);
                 if more > 0 {
                     let (field, value) = key.split_once(" = ").unwrap();
-                    let e = lost.entry(field.to_string()).or_insert((0, String::new(), String::new()));
+                    let e =
+                        lost.entry(field.to_string())
+                            .or_insert((0, String::new(), String::new()));
                     e.0 += more;
                     if e.1.is_empty() {
                         e.1 = value.chars().take(60).collect();
@@ -1324,11 +1389,15 @@ mod tests {
             *types.entry(k.to_string()).or_default() += 1;
         }
         for path in files() {
-            let Ok(d) = std::fs::read(&path) else { continue };
+            let Ok(d) = std::fs::read(&path) else {
+                continue;
+            };
             if d.len() > 60_000_000 {
                 continue;
             }
-            let Ok((f, c)) = File17::collect(&d) else { continue };
+            let Ok((f, c)) = File17::collect(&d) else {
+                continue;
+            };
             let file_container = f.space.pre.attrs.id();
             for (owner, container) in &c.attributes {
                 let class = match c.map.get(*owner as usize) {
@@ -1336,7 +1405,9 @@ mod tests {
                     _ => "?".into(),
                 };
                 *owners.entry(class.clone()).or_default() += 1;
-                let Some(Body::AttrContainer(_)) = c.records.get(container) else { continue };
+                let Some(Body::AttrContainer(_)) = c.records.get(container) else {
+                    continue;
+                };
                 // The dictionaries of this container.
                 for (id, b) in &c.records {
                     let Body::AttrNamed(dict) = b else { continue };
@@ -1351,7 +1422,9 @@ mod tests {
                     nested += 1;
                 }
                 let owner = "dictionary";
-                *names.entry((owner.to_string(), dict.name.text())).or_default() += 1;
+                *names
+                    .entry((owner.to_string(), dict.name.text()))
+                    .or_default() += 1;
                 for e in &dict.entries {
                     kind(&e.value, &mut types);
                 }
@@ -1371,13 +1444,24 @@ mod tests {
     #[ignore]
     fn survey_the_images() {
         use crate::file17::{Body, File17};
-        let mut seen: std::collections::BTreeMap<(u32, String), (usize, String)> = Default::default();
+        let mut seen: std::collections::BTreeMap<(u32, String), (usize, String)> =
+            Default::default();
         for path in files() {
-            let Ok(d) = std::fs::read(&path) else { continue };
-            let Ok((_, c)) = File17::collect(&d) else { continue };
+            let Ok(d) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok((_, c)) = File17::collect(&d) else {
+                continue;
+            };
             for (id, b) in &c.records {
                 let Body::Dib(dib) = b else { continue };
-                let magic: String = dib.data.0.iter().take(4).map(|b| format!("{b:02x}")).collect();
+                let magic: String = dib
+                    .data
+                    .0
+                    .iter()
+                    .take(4)
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
                 let holder = c
                     .records
                     .iter()
@@ -1391,7 +1475,9 @@ mod tests {
                         _ => None,
                     })
                     .unwrap_or_else(|| "other".into());
-                let e = seen.entry((dib.subtype, magic)).or_insert((0, String::new()));
+                let e = seen
+                    .entry((dib.subtype, magic))
+                    .or_insert((0, String::new()));
                 e.0 += 1;
                 if e.1.is_empty() || (e.1.starts_with("other") && !holder.starts_with("other")) {
                     e.1 = format!("{holder} in {:?}", path.file_name().unwrap());
@@ -1412,16 +1498,22 @@ mod tests {
         let mut counts: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
         let (mut both, mut grammar_only, mut walk_only, mut neither) = (0, 0, 0, Vec::new());
         for path in files() {
-            let Ok(d) = std::fs::read(&path) else { continue };
-            let Some(hdr) = header::parse_header(&d) else { continue };
+            let Ok(d) = std::fs::read(&path) else {
+                continue;
+            };
+            let Some(hdr) = header::parse_header(&d) else {
+                continue;
+            };
             if !hdr.version.starts_with("{17.") {
                 continue;
             }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             let g = Model::parse_grammar(&d, &hdr).ok();
-            let w = Model::parse_walk(&d, hdr)
-                .ok()
-                .filter(|m| m.diagnostics.iter().any(|d| matches!(d, Diagnostic::ContinuousWalk { .. })));
+            let w = Model::parse_walk(&d, hdr).ok().filter(|m| {
+                m.diagnostics
+                    .iter()
+                    .any(|d| matches!(d, Diagnostic::ContinuousWalk { .. }))
+            });
             let (g, w) = match (g, w) {
                 (Some(g), Some(w)) => (g, w),
                 (Some(_), None) => {
@@ -1449,9 +1541,15 @@ mod tests {
                 }
             }
         }
-        eprintln!("both {both}, grammar only {grammar_only}, walk only {walk_only}, neither {neither:?}");
+        eprintln!(
+            "both {both}, grammar only {grammar_only}, walk only {walk_only}, neither {neither:?}"
+        );
         for (part, names) in &counts {
-            eprintln!("{part}: {} files, e.g. {:?}", names.len(), &names[..names.len().min(4)]);
+            eprintln!(
+                "{part}: {} files, e.g. {:?}",
+                names.len(),
+                &names[..names.len().min(4)]
+            );
         }
     }
 }

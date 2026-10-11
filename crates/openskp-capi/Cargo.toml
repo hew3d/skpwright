@@ -1,7 +1,9 @@
 [package]
 name = "openskp-capi"
-description = "C ABI bindings for the openskp SketchUp .skp reader"
+description = "C ABI bindings for reading and writing SketchUp .skp files with openskp"
 readme = "README.md"
+keywords = ["sketchup", "skp", "ffi", "cad", "3d"]
+categories = ["external-ffi-bindings"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +13,8 @@ authors.workspace = true
 [lib]
 name = "openskp"
 crate-type = ["staticlib", "cdylib"]
+# Its name is the core crate's; the C header documents this one.
+doc = false
 
 [dependencies]
-openskp = { path = "../openskp", version = "0.4.1" }
+openskp = { path = "../openskp", version = "0.5.0" }

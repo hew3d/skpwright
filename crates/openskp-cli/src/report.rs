@@ -28,7 +28,10 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
             outln!(out, "classes   {classes}");
         }
         openskp::Container::Zip => {
-            outln!(out, "container SketchUp 2026 (ZIP archive, model.dat record tree)");
+            outln!(
+                out,
+                "container SketchUp 2026 (ZIP archive, model.dat record tree)"
+            );
         }
         openskp::Container::Unknown => {
             outln!(out, "container unknown — id only; not readable here");
@@ -46,9 +49,13 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
     outln!(out, "== {name} ==  version {}", m.version);
     if openskp::detect_container(data) == openskp::Container::Zip {
         // Geometry offsets below are positions in the archive's model.dat.
-        outln!(out, "container: SketchUp 2026 (ZIP archive, model.dat record tree)");
+        outln!(
+            out,
+            "container: SketchUp 2026 (ZIP archive, model.dat record tree)"
+        );
     } else {
-        outln!(out, 
+        outln!(
+            out,
             "inventory: {} classes",
             openskp::inventory(data).map(|v| v.len()).unwrap_or(0)
         );
@@ -63,10 +70,14 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
                 outln!(out, "read: not by the grammar ({detail})");
             }
             openskp::Diagnostic::ContinuousWalk { base } => {
-                outln!(out, "walk: continuous single-archive (base {base} pre-model slots)");
+                outln!(
+                    out,
+                    "walk: continuous single-archive (base {base} pre-model slots)"
+                );
             }
             openskp::Diagnostic::ContinuousFallback { stage, at, detail } => {
-                outln!(out, 
+                outln!(
+                    out,
                     "walk: legacy runs (continuous attempt died in {stage} @0x{at:x}: {detail})"
                 );
             }
@@ -100,7 +111,10 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
         .filter(|d| matches!(d, openskp::Diagnostic::RunFiltered { .. }))
         .count();
     if filtered > 0 {
-        outln!(out, "note: {filtered} candidate run(s) filtered (degenerate/low-confidence)");
+        outln!(
+            out,
+            "note: {filtered} candidate run(s) filtered (degenerate/low-confidence)"
+        );
     }
     if !m.definitions.is_empty() {
         let names: Vec<_> = m
@@ -117,16 +131,24 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
             None => "instance",
         };
         match i.name.as_deref() {
-            Some(n) if !n.is_empty() => outln!(out, 
+            Some(n) if !n.is_empty() => outln!(
+                out,
                 "  {kind}: {n:?} places {:?} @ T={:?} m",
-                i.definition, i.translation_m
+                i.definition,
+                i.translation_m
             ),
-            _ => outln!(out, "  {kind}: {:?} @ T={:?} m", i.definition, i.translation_m),
+            _ => outln!(
+                out,
+                "  {kind}: {:?} @ T={:?} m",
+                i.definition,
+                i.translation_m
+            ),
         }
     }
     for r in &m.geometry {
         let t = &r.topology;
-        outln!(out, 
+        outln!(
+            out,
             "  geometry @0x{:x}: {}V {}E {}F {}L {}EU {}C  (back-refs {}/{})",
             r.start,
             t.vertices,
@@ -161,7 +183,8 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
                     opacity,
                     ..
                 } => {
-                    outln!(out, 
+                    outln!(
+                        out,
                         "  {name:?} textured texture={texture:?} size={applied_size_in:?} \
                          opacity={opacity}"
                     );
@@ -174,7 +197,8 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
         outln!(out, "layers: {names:?}");
     }
     if let Some(c) = &m.camera {
-        outln!(out, 
+        outln!(
+            out,
             "camera: eye {:?} target {:?} {} fov {:.1}",
             round3(c.eye_m),
             round3(c.target_m),
@@ -187,7 +211,8 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
         );
     }
     if let Some(r) = &m.rendering {
-        outln!(out, 
+        outln!(
+            out,
             "rendering: face style {} edges {} profiles {} sky {} ground {} shadows {}",
             r.face_style,
             r.edges,
@@ -198,18 +223,30 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
         );
     }
     if let Some(s) = &m.shadows {
-        outln!(out, 
+        outln!(
+            out,
             "shadows: {} {} ({:.4}, {:.4}) UTC{:+} light {} dark {}",
-            s.city, s.country, s.latitude, s.longitude, s.tz_offset_h, s.light, s.dark
+            s.city,
+            s.country,
+            s.latitude,
+            s.longitude,
+            s.tz_offset_h,
+            s.light,
+            s.dark
         );
     }
-    outln!(out, 
+    outln!(
+        out,
         "units: format {} unit {} precision {} snap {}",
-        m.units.length_format, m.units.length_unit, m.units.length_precision, m.units.length_snap
+        m.units.length_format,
+        m.units.length_unit,
+        m.units.length_precision,
+        m.units.length_snap
     );
     if !m.styles.is_empty() {
         for (i, st) in m.styles.iter().enumerate() {
-            outln!(out, 
+            outln!(
+                out,
                 "style {i}{}: {:?} watermarks {}",
                 if Some(i) == m.active_style {
                     " (active)"
@@ -222,7 +259,8 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
         }
     }
     for sc in &m.scenes {
-        outln!(out, 
+        outln!(
+            out,
             "scene: {:?} saved {:#x}{}{}{}{}",
             sc.name,
             sc.saved.0,
@@ -233,7 +271,8 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
         );
     }
     if !m.fonts.is_empty() || !m.texts.is_empty() || !m.dimensions.is_empty() {
-        outln!(out, 
+        outln!(
+            out,
             "annotations: {} fonts, {} texts, {} dimensions, {} radial dimensions",
             m.fonts.len(),
             m.texts.len(),
@@ -252,7 +291,12 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
         outln!(out, "attributes: {} key/values", m.attributes.len());
     }
     let kinds: Vec<_> = m.images.iter().map(|i| i.kind.clone()).collect();
-    outln!(out, "images: {} embedded ({})", m.images.len(), kinds.join(", "));
+    outln!(
+        out,
+        "images: {} embedded ({})",
+        m.images.len(),
+        kinds.join(", ")
+    );
 }
 
 fn round3(v: [f64; 3]) -> [f64; 3] {

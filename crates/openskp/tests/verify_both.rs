@@ -52,7 +52,11 @@ fn a_damaged_file_is_refused_or_read_as_it_is() {
     for path in corpus().into_iter().filter(|p| p.ends_with("box.skp")) {
         let d = std::fs::read(&path).unwrap();
         for cut in [1, 7, 40, d.len() / 2] {
-            assert!(openskp::verify(&d[..d.len() - cut]).is_err(), "{} cut {cut}", path.display());
+            assert!(
+                openskp::verify(&d[..d.len() - cut]).is_err(),
+                "{} cut {cut}",
+                path.display()
+            );
         }
         for at in (0..d.len()).step_by(d.len() / 97 + 1) {
             let mut bad = d.clone();
@@ -68,7 +72,8 @@ fn a_damaged_file_is_refused_or_read_as_it_is() {
 /// A 2026 document is checked against the file it came from.
 #[test]
 fn a_2026_document_is_held_to_its_file() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2026/box.skp");
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2026/box.skp");
     let d = std::fs::read(path).unwrap();
     let mut doc = Document::open(&d).unwrap();
     doc.verify(&d).unwrap();

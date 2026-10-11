@@ -610,7 +610,10 @@ pub enum StyleValue {
     Colour([u8; 4]),
     /// A 2026 variant type with no known 2017 counterpart (type 6 on
     /// items 8102, 8103 and 8107), with its text.
-    Other { kind: u32, text: String },
+    Other {
+        kind: u32,
+        text: String,
+    },
 }
 
 /// The model axes: origin in metres and three unit directions.

@@ -2,6 +2,8 @@
 name = "openskp-cli"
 description = "Command-line tool that reads, converts and writes SketchUp .skp files"
 readme = "README.md"
+keywords = ["sketchup", "skp", "cli", "converter", "3d"]
+categories = ["command-line-utilities"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,4 +21,4 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-openskp = { path = "../openskp", version = "0.4.1" }
+openskp = { path = "../openskp", version = "0.5.0" }

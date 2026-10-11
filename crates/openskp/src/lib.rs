@@ -1,8 +1,10 @@
-//! Clean-room reader for the SketchUp `.skp` format: the 2026 container
+//! Clean-room reader and writer for the SketchUp `.skp` format: the 2026 container
 //! that current SketchUp saves (`{26.x}`, a ZIP archive of tagged records)
 //! and the 2017 binary format (`{17.x}`, one MFC `CArchive` stream). Both
 //! yield the same [`Model`]. Derived solely from observed `.skp` files and
-//! their COLLADA exports — no Trimble SDK. See `docs/SKP_FORMAT.md` for the
+//! their COLLADA exports — no Trimble SDK. It writes both containers too:
+//! [`Model::write`] and [`Model::write_2017`] author a file from a model, and
+//! [`Document`] and [`Document17`] edit one in place. See `docs/SKP_FORMAT.md` for the
 //! format and `docs/SDK.md` for how to use this crate.
 
 mod ar17;
@@ -39,8 +41,8 @@ pub use ctx::{detect_container, Container, Ctx};
 pub use doc17::Document17;
 pub use doc26::Document;
 pub use env::WriteEnv;
-pub use tree26::{Body, Record};
 pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
+pub use tree26::{Body, Record};
 // `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
 pub use model::{Error, Model, Node};
 pub use settings::{
@@ -49,11 +51,6 @@ pub use settings::{
     Style, StyleItem, StyleValue, Text, TextDefaults, Units, Watermark,
 };
 
-/// Header-only identification: `(version, model_guid)` — works even when the
-/// container is unreadable past the fixed header (e.g. 2026 files), so
-/// tooling can always say WHAT a file is before refusing it. The model GUID
-/// is a per-model identifier the 2013–2017 header carries (SKP_FORMAT §3);
-/// it is `None` for any other container, whose header has no such field.
 /// Check a file of either container against everything known of its
 /// format: [`Document::verify`] for a 2026 file, [`Document17::verify`]
 /// for a 2017 one. A file that passes is understood completely. A 2017
@@ -92,6 +89,11 @@ pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
     }
 }
 
+/// Header-only identification: `(version, model_guid)` — works even when the
+/// container is unreadable past the fixed header (e.g. 2026 files), so
+/// tooling can always say WHAT a file is before refusing it. The model GUID
+/// is a per-model identifier the 2013–2017 header carries (SKP_FORMAT §3);
+/// it is `None` for any other container, whose header has no such field.
 pub fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
     let h = header::parse_header(d)?;
     let guid = (detect_container(d) == Container::Carchive2017).then_some(h.model_guid);

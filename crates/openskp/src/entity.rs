@@ -802,8 +802,13 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
     let arrow = ar.u4()?;
     let mut anchors = [(0u32, [0.0; 3], Child::Null), (0u32, [0.0; 3], Child::Null)];
     let mut paths: [Vec<Child>; 2] = Default::default();
-    let mut seconds: [(Child, Vec<Child>); 2] = [(Child::Null, Vec::new()), (Child::Null, Vec::new())];
-    for ((a, path), second) in anchors.iter_mut().zip(paths.iter_mut()).zip(seconds.iter_mut()) {
+    let mut seconds: [(Child, Vec<Child>); 2] =
+        [(Child::Null, Vec::new()), (Child::Null, Vec::new())];
+    for ((a, path), second) in anchors
+        .iter_mut()
+        .zip(paths.iter_mut())
+        .zip(seconds.iter_mut())
+    {
         let kind = ar.u4()?;
         ar.take(4)?; // u32(4)
         let point = [ar.f8()?, ar.f8()?, ar.f8()?];
@@ -1004,7 +1009,11 @@ fn r_cpolyline3d(ar: &mut CArchive) -> Result<Entity, Stall> {
     for _ in 0..n {
         points_in.push([ar.f8()?, ar.f8()?, ar.f8()?]);
     }
-    Ok(Entity::Polyline { pid, points_in, drawn })
+    Ok(Entity::Polyline {
+        pid,
+        points_in,
+        drawn,
+    })
 }
 
 /// `CImage` schema 1 (SKP_FORMAT §4l, revised on guest-house): preamble,

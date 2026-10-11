@@ -78,7 +78,11 @@ fn every_corpus_model_writes_and_reads_back_with_the_same_shape() {
         let doc = Document::from_model(&a).unwrap_or_else(|e| panic!("{name}: {e}"));
         let bytes = doc.write().unwrap();
         let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{name}: written file: {e}"));
-        assert_eq!(b.diagnostics, Vec::new(), "{name}: written file has diagnostics");
+        assert_eq!(
+            b.diagnostics,
+            Vec::new(),
+            "{name}: written file has diagnostics"
+        );
         assert_eq!(b.container, openskp::Container::Zip, "{name}");
         let (ra, ta) = shape(&a);
         let (rb, tb) = shape(&b);
@@ -86,7 +90,10 @@ fn every_corpus_model_writes_and_reads_back_with_the_same_shape() {
         assert_eq!(ta, tb, "{name}: table sizes");
         // The written file is itself a lossless document.
         let again = Document::open(&bytes).unwrap_or_else(|e| panic!("{name}: reopen: {e}"));
-        assert!(again.write().unwrap() == bytes, "{name}: written file does not round trip");
+        assert!(
+            again.write().unwrap() == bytes,
+            "{name}: written file does not round trip"
+        );
     }
 }
 
@@ -113,7 +120,11 @@ fn every_corpus_model_reads_back_equivalent_after_writing() {
 fn an_inconsistent_model_is_refused() {
     let bytes = std::fs::read(corpus().join("2026/box.skp")).unwrap();
     let base = Model::parse(&bytes).unwrap();
-    let root = base.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+    let root = base
+        .geometry
+        .iter()
+        .position(|r| r.def_index.is_none())
+        .unwrap();
 
     let mut m = base.clone();
     m.geometry[root].mesh.edges[0].v0 = 999;
@@ -127,10 +138,9 @@ fn an_inconsistent_model_is_refused() {
 
     let mut m = base.clone();
     let ring = m.geometry[root].mesh.faces[0].outer.clone();
-    m.geometry[root]
-        .mesh
-        .edges
-        .retain(|e| !((e.v0 == ring[0] && e.v1 == ring[1]) || (e.v1 == ring[0] && e.v0 == ring[1])));
+    m.geometry[root].mesh.edges.retain(|e| {
+        !((e.v0 == ring[0] && e.v1 == ring[1]) || (e.v1 == ring[0] && e.v0 == ring[1]))
+    });
     let err = Document::from_model(&m).err().unwrap().to_string();
     assert!(err.contains("has no edge between"), "{err}");
 
@@ -154,7 +164,10 @@ fn a_definition_without_a_run_takes_no_annotations() {
     let m = Model::read(corpus().join("2026/text.skp")).unwrap();
     assert!(!m.texts.is_empty() && m.texts.iter().all(|t| t.def_index.is_none()));
     let mut with_def = m.clone();
-    let mut def = Model::read(corpus().join("2026/box-component.skp")).unwrap().definitions[0].clone();
+    let mut def = Model::read(corpus().join("2026/box-component.skp"))
+        .unwrap()
+        .definitions[0]
+        .clone();
     def.name = "Empty".into();
     def.map_index = None;
     with_def.definitions.push(def);
@@ -179,7 +192,11 @@ fn every_container_flag_and_bound_matches_sketchup() {
         let t = Document::open(bytes).unwrap().tree().unwrap();
         let top = t.get(0x01F4).unwrap_or(&t);
         let sig = |c: &Record| {
-            let flag = c.get(0x139F).and_then(|r| r.bytes()).unwrap_or(&[]).to_vec();
+            let flag = c
+                .get(0x139F)
+                .and_then(|r| r.bytes())
+                .unwrap_or(&[])
+                .to_vec();
             let bounds = c.get(0x13A0).and_then(|r| r.bytes()).map(|b| {
                 b.chunks_exact(8)
                     .map(|x| (f64::from_le_bytes(x.try_into().unwrap()) * 1e6).round() as i64)

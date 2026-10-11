@@ -26,12 +26,17 @@ fn every_pair_file_reads_whole() {
         for f in files(dir) {
             let m = common::model(&f);
             assert!(
-                !m.diagnostics.iter().any(|d| d.is_desync() || matches!(d, Diagnostic::Skipped { .. })),
+                !m.diagnostics
+                    .iter()
+                    .any(|d| d.is_desync() || matches!(d, Diagnostic::Skipped { .. })),
                 "{f}: {:?}",
                 m.diagnostics
             );
             if m.version.starts_with("{17.") {
-                assert!(m.diagnostics.contains(&Diagnostic::WholeFile), "{f}: not read by the grammar");
+                assert!(
+                    m.diagnostics.contains(&Diagnostic::WholeFile),
+                    "{f}: not read by the grammar"
+                );
             }
             n += 1;
         }
@@ -41,9 +46,21 @@ fn every_pair_file_reads_whole() {
 
 /// The Make 2017 pairs without a web-app conversion (README).
 const UNCONVERTED: [&str; 16] = [
-    "cam-parallel", "cam-twopoint", "chris-facecam-off", "chris-glue-any-cut", "chris-glue-horiz",
-    "chris-shadowsun", "fog-on", "fog-on-end", "fog-on-start", "fog-on-usebg-off",
-    "fog-on-usebg-off-color", "hide-rest", "hide-similar", "new-style", "text-endpoint-closed",
+    "cam-parallel",
+    "cam-twopoint",
+    "chris-facecam-off",
+    "chris-glue-any-cut",
+    "chris-glue-horiz",
+    "chris-shadowsun",
+    "fog-on",
+    "fog-on-end",
+    "fog-on-start",
+    "fog-on-usebg-off",
+    "fog-on-usebg-off-color",
+    "hide-rest",
+    "hide-similar",
+    "new-style",
+    "text-endpoint-closed",
     "update-style",
 ];
 
@@ -53,10 +70,15 @@ fn every_make_2017_pair_reads_equivalent_to_its_conversion() {
     let web = files("make2017-web");
     let mut n = 0;
     for old in files("make2017") {
-        let stem = old.trim_start_matches("pairs/make2017/style-").trim_end_matches(".skp");
+        let stem = old
+            .trim_start_matches("pairs/make2017/style-")
+            .trim_end_matches(".skp");
         let new = format!("pairs/make2017-web/d17-{stem}.skp");
         if UNCONVERTED.contains(&stem) {
-            assert!(!web.contains(&new), "{new} exists: drop {stem} from UNCONVERTED");
+            assert!(
+                !web.contains(&new),
+                "{new} exists: drop {stem} from UNCONVERTED"
+            );
             continue;
         }
         let (a, b) = (common::model(&old), common::model(&new));

@@ -1,5 +1,5 @@
-//! C ABI over the `skp` core reader. This is a thin binding layer — no decoding
-//! logic lives here. See `include/openskp.h` for the C header.
+//! C ABI over the `openskp` core crate. This is a thin binding layer — no
+//! decoding or encoding logic lives here. See `include/openskp.h` for the C header.
 //!
 //! Lifecycle: `openskp_open`/`openskp_parse` return an opaque handle; query it with the
 //! accessors; release it with `openskp_free`. Returned strings are owned by the

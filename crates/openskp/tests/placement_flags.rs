@@ -29,7 +29,11 @@ fn flags(m: &Model, what: &str) -> (bool, bool, bool) {
     let p = placed[0];
     assert_eq!(
         (i.casts_shadows, i.receives_shadows, i.locked),
-        (Some(p.casts_shadows), Some(p.receives_shadows), Some(p.locked)),
+        (
+            Some(p.casts_shadows),
+            Some(p.receives_shadows),
+            Some(p.locked)
+        ),
         "{what}: Instance and PlacedInstance agree"
     );
     (p.casts_shadows, p.receives_shadows, p.locked)
@@ -43,7 +47,11 @@ fn the_variants_pin_the_drawbase_bytes() {
         let j: serde_json::Value = serde_json::from_str(&m.to_json()).unwrap();
         let inst = &j["instances"][0];
         assert_eq!(
-            (inst["casts_shadows"].as_bool(), inst["receives_shadows"].as_bool(), inst["locked"].as_bool()),
+            (
+                inst["casts_shadows"].as_bool(),
+                inst["receives_shadows"].as_bool(),
+                inst["locked"].as_bool()
+            ),
             (Some(casts), Some(receives), Some(locked)),
             "{file}: to_json"
         );
@@ -66,9 +74,17 @@ fn the_flags_survive_both_writers() {
         let m = Model::parse(&corpus(&format!("2017/{file}"))).unwrap();
         let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
         assert_eq!(b.container, Container::Carchive2017);
-        assert_eq!(flags(&b, file), (casts, receives, locked), "{file}: 2017 write");
+        assert_eq!(
+            flags(&b, file),
+            (casts, receives, locked),
+            "{file}: 2017 write"
+        );
         let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
         assert_eq!(b.container, Container::Zip);
-        assert_eq!(flags(&b, file), (casts, receives, locked), "{file}: 2026 write");
+        assert_eq!(
+            flags(&b, file),
+            (casts, receives, locked),
+            "{file}: 2026 write"
+        );
     }
 }

@@ -226,7 +226,10 @@ impl Entries for Archive<'_> {
         Archive::read(self, name)
     }
     fn list(&self) -> Vec<(String, usize)> {
-        self.entries.iter().map(|e| (e.name.clone(), e.size)).collect()
+        self.entries
+            .iter()
+            .map(|e| (e.name.clone(), e.size))
+            .collect()
     }
 }
 
@@ -255,7 +258,10 @@ pub(crate) struct OutEntry<'a> {
 /// fields.
 pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String> {
     if entries.len() > u16::MAX as usize {
-        return Err(format!("{} entries exceed the ZIP32 limit of 65535", entries.len()));
+        return Err(format!(
+            "{} entries exceed the ZIP32 limit of 65535",
+            entries.len()
+        ));
     }
     let too_big = |what: &str, name: &str, n: usize| -> Result<u32, String> {
         u32::try_from(n).map_err(|_| format!("{name}: {what} {n} exceeds the ZIP32 limit"))
@@ -264,7 +270,10 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
         too_big("size", e.name, e.size)?;
         too_big("compressed size", e.name, e.compressed.len())?;
         if e.name.len() > u16::MAX as usize {
-            return Err(format!("entry name of {} bytes exceeds the ZIP32 limit", e.name.len()));
+            return Err(format!(
+                "entry name of {} bytes exceeds the ZIP32 limit",
+                e.name.len()
+            ));
         }
     }
     let mut z = Vec::new();
@@ -304,8 +313,8 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
         z.extend(0u16.to_le_bytes()); // extra
         z.extend(0u16.to_le_bytes()); // comment
         z.extend(0u16.to_le_bytes()); // disk
-        // Internal attributes: 1 (text) on `.xml` entries only, in every
-        // corpus file (`.dat` entries are level 1 but not flagged text).
+                                      // Internal attributes: 1 (text) on `.xml` entries only, in every
+                                      // corpus file (`.dat` entries are level 1 but not flagged text).
         z.extend(u16::from(e.name.to_ascii_lowercase().ends_with(".xml")).to_le_bytes());
         z.extend(0u32.to_le_bytes()); // external attributes
         z.extend(local.to_le_bytes());

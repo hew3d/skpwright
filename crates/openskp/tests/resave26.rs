@@ -27,7 +27,10 @@ fn sketchup_resaves_read_equivalent_to_what_openskp_wrote() {
             }
         }
     }
-    assert!(!pairs.is_empty(), "no <name>.skp / <name>-resaved.skp pairs in {dir:?}");
+    assert!(
+        !pairs.is_empty(),
+        "no <name>.skp / <name>-resaved.skp pairs in {dir:?}"
+    );
     for (ours, theirs) in pairs {
         let what = theirs.file_name().unwrap().to_string_lossy().into_owned();
         let a = Model::read(&ours).unwrap_or_else(|e| panic!("{what}: {e}"));

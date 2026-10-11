@@ -58,7 +58,10 @@ fn put(r: &mut Record, rec: Record) -> Result<(), Error> {
 impl Document {
     /// Apply `edit` to the record tree and store the result. The edit
     /// receives the root record; it reports what it could not find.
-    fn edit_tree(&mut self, edit: impl FnOnce(&mut Record) -> Result<(), Error>) -> Result<(), Error> {
+    fn edit_tree(
+        &mut self,
+        edit: impl FnOnce(&mut Record) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut root = self.tree()?;
         edit(&mut root)?;
         self.set_tree(&root);
@@ -122,7 +125,9 @@ impl Document {
                 .children_mut()
                 .into_iter()
                 .flatten()
-                .find(|d| d.tag == 0x157C && d.get(0x157E).map(|n| n.text()) == Some(name.to_string()))
+                .find(|d| {
+                    d.tag == 0x157C && d.get(0x157E).map(|n| n.text()) == Some(name.to_string())
+                })
                 .ok_or_else(|| missing(&format!("definition {name:?}")))?;
             put(def, Record::string(0x157E, new_name))
         })
@@ -138,7 +143,9 @@ impl Document {
                 .children_mut()
                 .into_iter()
                 .flatten()
-                .find(|l| l.tag == 0x3C8C && l.get(0x3C8D).map(|n| n.text()) == Some(name.to_string()))
+                .find(|l| {
+                    l.tag == 0x3C8C && l.get(0x3C8D).map(|n| n.text()) == Some(name.to_string())
+                })
                 .ok_or_else(|| missing(&format!("layer {name:?}")))?;
             put(layer, Record::u8(0x3C8E, (!visible) as u8))
         })
@@ -156,12 +163,10 @@ impl Document {
             // Points are metres in the model and inches in the file; the
             // reader divides by `INCH`, so the same division decides
             // whether a stored value already means the requested one.
-            let stored3 = |c: &Record, tag: u16| -> Option<[f64; 3]> {
-                c.get(tag)?.f64s().try_into().ok()
-            };
-            let stored1 = |c: &Record, tag: u16| -> Option<f64> {
-                c.get(tag)?.f64s().first().copied()
-            };
+            let stored3 =
+                |c: &Record, tag: u16| -> Option<[f64; 3]> { c.get(tag)?.f64s().try_into().ok() };
+            let stored1 =
+                |c: &Record, tag: u16| -> Option<f64> { c.get(tag)?.f64s().first().copied() };
             let same3 = |c: &Record, tag: u16, want: [f64; 3], in_inches: bool| {
                 stored3(c, tag)
                     .map(|s| if in_inches { s.map(|x| x / crate::INCH) } else { s } == want)
@@ -186,7 +191,10 @@ impl Document {
                 put(c, Record::f64(0x34C4, camera.fov_deg))?;
             }
             if stored1(c, 0x34C3).map(|h| h / crate::INCH) != Some(camera.parallel_height_m) {
-                put(c, Record::f64(0x34C3, camera.parallel_height_m / M_PER_INCH))?;
+                put(
+                    c,
+                    Record::f64(0x34C3, camera.parallel_height_m / M_PER_INCH),
+                )?;
             }
             if flag(c, 0x34CA) != camera.two_point_perspective {
                 put(c, Record::u8(0x34CA, camera.two_point_perspective as u8))?;

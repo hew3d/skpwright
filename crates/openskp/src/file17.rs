@@ -1918,7 +1918,10 @@ pub(crate) fn describe(f: &File17) -> String {
             while j < lines.len() && number(lines[j]) {
                 j += 1;
             }
-            let closes = lines.get(j).map(|l| l.trim().starts_with(']')).unwrap_or(false);
+            let closes = lines
+                .get(j)
+                .map(|l| l.trim().starts_with(']'))
+                .unwrap_or(false);
             if closes && j > i + 1 {
                 let values: Vec<&str> = lines[i + 1..j]
                     .iter()
@@ -1960,7 +1963,9 @@ mod tests {
         }
         let mut out = Vec::new();
         for d in dirs {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
             for p in rd.flatten().map(|e| e.path()) {
                 if p.extension().and_then(|e| e.to_str()) == Some("skp") {
                     out.push(p);
@@ -1974,7 +1979,9 @@ mod tests {
     fn is_2017(p: &std::path::Path) -> bool {
         use std::io::Read;
         let mut head = [0u8; 0x60];
-        let Ok(mut f) = std::fs::File::open(p) else { return false };
+        let Ok(mut f) = std::fs::File::open(p) else {
+            return false;
+        };
         if f.read_exact(&mut head).is_err() {
             return false;
         }
@@ -2003,7 +2010,11 @@ mod tests {
                 if w == d {
                     Ok(())
                 } else {
-                    let at = w.iter().zip(&d).position(|(a, b)| a != b).unwrap_or(w.len().min(d.len()));
+                    let at = w
+                        .iter()
+                        .zip(&d)
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(w.len().min(d.len()));
                     Err(Error(format!(
                         "written file differs at {at:#x} ({} bytes written, {} read)",
                         w.len(),
@@ -2025,8 +2036,16 @@ mod tests {
         }
         assert!(n >= 70, "only {n} files found");
         eprintln!("{n} files, {unsupported} with an undecoded structure");
-        assert!(unsupported * 50 <= n, "{unsupported} of {n} files are unsupported");
-        assert!(failed.is_empty(), "{} of {n} files failed:\n{}", failed.len(), failed.join("\n"));
+        assert!(
+            unsupported * 50 <= n,
+            "{unsupported} of {n} files are unsupported"
+        );
+        assert!(
+            failed.is_empty(),
+            "{} of {n} files failed:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
     }
 
     /// Every object of a file, in place.
@@ -2072,12 +2091,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017");
         let read = |name: &str| File17::read(&std::fs::read(corpus.join(name)).unwrap()).unwrap();
-        let flat = || {
-            Blob(crate::xml26::flat_png(128, 128, [0xF0, 0xF0, 0xF0]))
-        };
+        let flat = || Blob(crate::xml26::flat_png(128, 128, [0xF0, 0xF0, 0xF0]));
         let save = |name: &str, f: &File17| {
             let bytes = f.write().unwrap();
-            assert!(File17::read(&bytes).unwrap().write().unwrap() == bytes, "{name}");
+            assert!(
+                File17::read(&bytes).unwrap().write().unwrap() == bytes,
+                "{name}"
+            );
             let m = crate::Model::parse(&bytes).unwrap();
             assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{name}");
             std::fs::write(dir.join(name), bytes).unwrap();

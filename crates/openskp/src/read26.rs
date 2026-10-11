@@ -61,8 +61,8 @@ pub(crate) fn records(data: &[u8], base: usize) -> Result<Vec<Rec<'_>>, Error> {
 /// list — a newer release's addition — is reported, never dropped silently.
 const KNOWN_TOP: &[u16] = &[
     0x0063, 0x01F5, 0x01F6, 0x01F7, 0x01F8, 0x01F9, 0x01FA, 0x01FB, 0x01FC, 0x01FD, 0x01FE, 0x01FF,
-    0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0209, 0x020A, 0x020C, 0x020D,
-    0x020E, 0x020F, 0x0210, 0x0213, 0x0214,
+    0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0209, 0x020A, 0x020C,
+    0x020D, 0x020E, 0x020F, 0x0210, 0x0213, 0x0214,
 ];
 
 /// Every child tag of an entity container observed (§16.4).
@@ -276,7 +276,7 @@ const RADIAL_DIMENSIONS: u16 = 0x139A;
 const IMAGE_PLACEMENT: u16 = 0x1F40; // wraps one instance of an image definition
 const SECTION_PLANE_NAME: u16 = 0x445E;
 const SECTION_PLANE_SYMBOL: u16 = 0x445F;
-                                         // Instances.
+// Instances.
 const GROUP: u16 = 0x1D4C;
 const INSTANCE: u16 = 0x1964;
 const INSTANCE_NAME: u16 = 0x1965;
@@ -533,7 +533,11 @@ impl Slots {
     /// drawing element whose header `n` holds (§16.4).
     pub(crate) fn drawn(&self, n: &Node<'_>) -> Result<(u16, Option<u16>, bool), Error> {
         let h = drawing(n)?;
-        Ok((self.layer(h.layer), self.material(h.material), h.flags & 0x01 != 0))
+        Ok((
+            self.layer(h.layer),
+            self.material(h.material),
+            h.flags & 0x01 != 0,
+        ))
     }
     /// Whether that element casts and receives shadows (§16.4).
     pub(crate) fn shadows(&self, n: &Node<'_>) -> Result<(bool, bool), Error> {
@@ -636,15 +640,23 @@ impl RunOwner {
 /// values, and a u32. A record that does not parse gives none.
 pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Vec<crate::Dictionary> {
     let Some(a) = attrs else { return Vec::new() };
-    let Ok(a) = Node::of(a) else { return Vec::new() };
-    let Ok(Some(root)) = a.node(ATTR_ROOT) else { return Vec::new() };
-    let Ok(Some(set)) = root.node(ATTR_SET) else { return Vec::new() };
+    let Ok(a) = Node::of(a) else {
+        return Vec::new();
+    };
+    let Ok(Some(root)) = a.node(ATTR_ROOT) else {
+        return Vec::new();
+    };
+    let Ok(Some(set)) = root.node(ATTR_SET) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for d in set.kids.iter().filter(|k| k.tag == ATTR_DICTIONARY) {
         let Ok(d) = Node::of(*d) else { continue };
         let mut entries = Vec::new();
         if let Some(pairs) = d.get(ATTR_PAIRS) {
-            let Ok(kids) = records(pairs.data, pairs.off) else { continue };
+            let Ok(kids) = records(pairs.data, pairs.off) else {
+                continue;
+            };
             let mut key: Option<String> = None;
             for k in kids {
                 if k.tag == ATTR_KEY {
@@ -677,8 +689,12 @@ fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
     if depth > 32 {
         return Value::Nil;
     }
-    let Ok(kids) = records(r.data, r.off) else { return Value::Nil };
-    let Some(v) = kids.first() else { return Value::Nil };
+    let Ok(kids) = records(r.data, r.off) else {
+        return Value::Nil;
+    };
+    let Some(v) = kids.first() else {
+        return Value::Nil;
+    };
     let b = v.data;
     match v.tag {
         VALUE_INT if b.len() == 4 => Value::Int(i32::from_le_bytes(b.try_into().unwrap())),
@@ -707,7 +723,8 @@ pub(crate) fn attrs_of_drawing<'a>(n: &Node<'a>) -> Option<Rec<'a>> {
 
 /// The attribute record of an object that has an entity base.
 fn attrs_of<'a>(n: &Node<'a>) -> Option<Rec<'a>> {
-    n.get(ENTITY).and_then(|e| Node::of(e).ok()?.get(ENTITY_ATTRS))
+    n.get(ENTITY)
+        .and_then(|e| Node::of(e).ok()?.get(ENTITY_ATTRS))
 }
 
 fn container(
@@ -960,7 +977,10 @@ fn container(
             let v: [f64; 8] = f64s(g.get(GUIDE_LINE_GEOMETRY), g.at)?;
             let (layer, material, hidden) = s.drawn(&g.need(GUIDE_BASE)?)?;
             let (casts_shadows, receives_shadows) = s.shadows(&g.need(GUIDE_BASE)?)?;
-            own(RunOwner::Guide(guides.len()), drawing(&g.need(GUIDE_BASE)?)?.attrs);
+            own(
+                RunOwner::Guide(guides.len()),
+                drawing(&g.need(GUIDE_BASE)?)?.attrs,
+            );
             guides.push(Guide {
                 layer,
                 material,
@@ -982,7 +1002,10 @@ fn container(
             let a: [f64; 3] = f64s(g.get(GUIDE_POINT_ANCHOR), g.at)?;
             let (layer, material, hidden) = s.drawn(&g.need(GUIDE_BASE)?)?;
             let (casts_shadows, receives_shadows) = s.shadows(&g.need(GUIDE_BASE)?)?;
-            own(RunOwner::GuidePoint(guide_points.len()), drawing(&g.need(GUIDE_BASE)?)?.attrs);
+            own(
+                RunOwner::GuidePoint(guide_points.len()),
+                drawing(&g.need(GUIDE_BASE)?)?.attrs,
+            );
             guide_points.push(crate::GuidePoint {
                 layer,
                 material,
@@ -1272,8 +1295,8 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
     let mut layers = Vec::new();
     let mut layer_ids: Vec<u32> = Vec::new();
     // The current layer, by its id (§16.6).
-    let current_layer = section(&top, LAYERS, &[0x3A98], &mut diagnostics)
-        .and_then(|n| uint(n.get(0x3A9A)));
+    let current_layer =
+        section(&top, LAYERS, &[0x3A98], &mut diagnostics).and_then(|n| uint(n.get(0x3A9A)));
     if let Some(list) = section(&top, LAYERS, &[0x3A98, 0x3A99], &mut diagnostics) {
         for r in list.all(0x3C8C) {
             // A damaged layer is skipped and recorded; entities on it fall
@@ -1323,8 +1346,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             layers.push(layer);
         }
     }
-    let active_layer =
-        current_layer.and_then(|c| layer_ids.iter().position(|id| *id == c));
+    let active_layer = current_layer.and_then(|c| layer_ids.iter().position(|id| *id == c));
     let mut layer_links = Vec::new();
     if !layers.is_empty() {
         layer_links.push((0u16, 0usize));
@@ -1422,7 +1444,11 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                     .or_else(|| zip.read(&format!("thumbnails/{safe}.png")).ok().flatten())
                     .or_else(|| {
                         first
-                            .then(|| zip.read(&format!("thumbnails/{def_name}.png")).ok().flatten())
+                            .then(|| {
+                                zip.read(&format!("thumbnails/{def_name}.png"))
+                                    .ok()
+                                    .flatten()
+                            })
                             .flatten()
                     });
                 let kind = match uint(d.get(0x1583)) {
@@ -1452,40 +1478,41 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
     let mut instances = Vec::new();
     let mut guides = Vec::new();
     let round5 = |x: f64| (x * 1e5).round() / 1e5;
-    let mut take = |b: Built, geometry: &mut Vec<GeometryRun>, dictionaries: &mut Vec<crate::Attributes>| {
-        for (p, at, name) in b.instances {
-            instances.push(Instance {
-                pid: p.pid,
-                slot: None,
-                definition: slots.definition_name.get(&p.defref).cloned(),
-                defref: p.defref,
-                offset: at,
-                translation_m: [
-                    round5(p.transform[9] / INCH),
-                    round5(p.transform[10] / INCH),
-                    round5(p.transform[11] / INCH),
-                ],
-                transform: p.transform,
-                name: Some(name),
-                is_group: Some(p.is_group),
-                material: Some(p.material),
-                hidden: Some(p.hidden),
-                layer: Some(p.layer),
-                guid: p.guid.clone(),
-                casts_shadows: Some(p.casts_shadows),
-                receives_shadows: Some(p.receives_shadows),
-                locked: Some(p.locked),
-            });
-        }
-        let first_guide = guides.len();
-        guides.extend(b.guides);
-        let run = geometry.len();
-        dictionaries.extend(b.dictionaries.into_iter().map(|(o, d)| crate::Attributes {
-            owner: o.owner(run, first_guide),
-            dictionaries: d,
-        }));
-        geometry.push(b.run);
-    };
+    let mut take =
+        |b: Built, geometry: &mut Vec<GeometryRun>, dictionaries: &mut Vec<crate::Attributes>| {
+            for (p, at, name) in b.instances {
+                instances.push(Instance {
+                    pid: p.pid,
+                    slot: None,
+                    definition: slots.definition_name.get(&p.defref).cloned(),
+                    defref: p.defref,
+                    offset: at,
+                    translation_m: [
+                        round5(p.transform[9] / INCH),
+                        round5(p.transform[10] / INCH),
+                        round5(p.transform[11] / INCH),
+                    ],
+                    transform: p.transform,
+                    name: Some(name),
+                    is_group: Some(p.is_group),
+                    material: Some(p.material),
+                    hidden: Some(p.hidden),
+                    layer: Some(p.layer),
+                    guid: p.guid.clone(),
+                    casts_shadows: Some(p.casts_shadows),
+                    receives_shadows: Some(p.receives_shadows),
+                    locked: Some(p.locked),
+                });
+            }
+            let first_guide = guides.len();
+            guides.extend(b.guides);
+            let run = geometry.len();
+            dictionaries.extend(b.dictionaries.into_iter().map(|(o, d)| crate::Attributes {
+                owner: o.owner(run, first_guide),
+                dictionaries: d,
+            }));
+            geometry.push(b.run);
+        };
     let (fonts, font_ids) = match crate::settings26::fonts(&top) {
         Ok(f) => f,
         Err(_) => {
@@ -1839,7 +1866,9 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                 for c in sec.kids.iter().filter(|k| k.tag == 0x6784) {
                     let Ok(c) = Node::of(*c) else { continue };
                     let entry = text(c.get(0x6787));
-                    let Some(data) = zip.read(&entry).ok().flatten() else { continue };
+                    let Some(data) = zip.read(&entry).ok().flatten() else {
+                        continue;
+                    };
                     out.push(crate::Classification {
                         name: text(c.get(0x6786)),
                         source_path: text(c.get(0x6785)),

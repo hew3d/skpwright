@@ -1,7 +1,8 @@
 # openskp
 
-Clean-room reader for the SketchUp `.skp` format: the 2026 container
-that current SketchUp saves, and the 2017 binary format of older files.
+Clean-room reader and writer for the SketchUp `.skp` format: the 2026
+container that current SketchUp saves, and the 2017 binary format of
+older files.
 Reads meshes, materials (solid and textured, including embedded images
 and per-corner UVs), the component/group hierarchy with transforms,
 layers, scenes, guides, attribute dictionaries, and the document's

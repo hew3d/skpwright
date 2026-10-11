@@ -62,16 +62,27 @@ fn moving_a_vertex_changes_one_record() {
     let bytes = corpus("2026/box.skp");
     let before = Document::open(&bytes).unwrap();
     let model = Model::parse(&bytes).unwrap();
-    let root = model.geometry.iter().find(|r| r.def_index.is_none()).unwrap();
+    let root = model
+        .geometry
+        .iter()
+        .find(|r| r.def_index.is_none())
+        .unwrap();
     let pid = root.mesh.vertex_pids[0];
     let mut doc = Document::open(&bytes).unwrap();
     doc.set_vertex(pid, [1.5, 2.5, 3.5]).unwrap();
     other_entries_identical(&before, &doc, "model.dat");
-    let diff = changed_leaves(before.entry("model.dat").unwrap(), doc.entry("model.dat").unwrap());
+    let diff = changed_leaves(
+        before.entry("model.dat").unwrap(),
+        doc.entry("model.dat").unwrap(),
+    );
     assert_eq!(diff.len(), 1, "{diff:?}");
     assert_eq!(diff[0].0.last(), Some(&0x09C5));
     let again = Model::parse(&doc.write().unwrap()).unwrap();
-    let root = again.geometry.iter().find(|r| r.def_index.is_none()).unwrap();
+    let root = again
+        .geometry
+        .iter()
+        .find(|r| r.def_index.is_none())
+        .unwrap();
     let v = root.mesh.vertices[0];
     assert!((v[0] - 1.5).abs() < 1e-9 && (v[1] - 2.5).abs() < 1e-9 && (v[2] - 3.5).abs() < 1e-9);
     assert_eq!(again.diagnostics, Vec::new());
@@ -82,17 +93,35 @@ fn hiding_an_edge_changes_its_flags_only() {
     let bytes = corpus("2026/box.skp");
     let before = Document::open(&bytes).unwrap();
     let model = Model::parse(&bytes).unwrap();
-    let root = model.geometry.iter().find(|r| r.def_index.is_none()).unwrap();
+    let root = model
+        .geometry
+        .iter()
+        .find(|r| r.def_index.is_none())
+        .unwrap();
     let pid = root.mesh.edges[0].pid;
     let mut doc = Document::open(&bytes).unwrap();
     doc.set_hidden(pid, true).unwrap();
     other_entries_identical(&before, &doc, "model.dat");
-    let diff = changed_leaves(before.entry("model.dat").unwrap(), doc.entry("model.dat").unwrap());
+    let diff = changed_leaves(
+        before.entry("model.dat").unwrap(),
+        doc.entry("model.dat").unwrap(),
+    );
     assert_eq!(diff.len(), 1, "{diff:?}");
     assert_eq!(diff[0].0.last(), Some(&0x07D3));
     let again = Model::parse(&doc.write().unwrap()).unwrap();
-    let root = again.geometry.iter().find(|r| r.def_index.is_none()).unwrap();
-    assert!(root.mesh.edges.iter().find(|e| e.pid == pid).unwrap().hidden);
+    let root = again
+        .geometry
+        .iter()
+        .find(|r| r.def_index.is_none())
+        .unwrap();
+    assert!(
+        root.mesh
+            .edges
+            .iter()
+            .find(|e| e.pid == pid)
+            .unwrap()
+            .hidden
+    );
 }
 
 #[test]
@@ -106,7 +135,10 @@ fn moving_an_instance_changes_its_transform_only() {
     let mut doc = Document::open(&bytes).unwrap();
     doc.set_transform(inst.pid, t).unwrap();
     other_entries_identical(&before, &doc, "model.dat");
-    let diff = changed_leaves(before.entry("model.dat").unwrap(), doc.entry("model.dat").unwrap());
+    let diff = changed_leaves(
+        before.entry("model.dat").unwrap(),
+        doc.entry("model.dat").unwrap(),
+    );
     assert_eq!(diff.len(), 1, "{diff:?}");
     assert_eq!(diff[0].0.last(), Some(&0x1966));
     let again = Model::parse(&doc.write().unwrap()).unwrap();
@@ -120,18 +152,31 @@ fn renaming_a_definition_and_hiding_a_layer() {
     let before = Document::open(&bytes).unwrap();
     let mut doc = Document::open(&bytes).unwrap();
     doc.set_layer_visible("BigLayer", false).unwrap();
-    let diff = changed_leaves(before.entry("model.dat").unwrap(), doc.entry("model.dat").unwrap());
+    let diff = changed_leaves(
+        before.entry("model.dat").unwrap(),
+        doc.entry("model.dat").unwrap(),
+    );
     assert_eq!(diff.len(), 1, "{diff:?}");
     assert_eq!(diff[0].0.last(), Some(&0x3C8E));
     let again = Model::parse(&doc.write().unwrap()).unwrap();
-    assert!(!again.layers.iter().find(|l| l.name == "BigLayer").unwrap().visible);
+    assert!(
+        !again
+            .layers
+            .iter()
+            .find(|l| l.name == "BigLayer")
+            .unwrap()
+            .visible
+    );
 
     let bytes = corpus("2026/box-component.skp");
     let before = Document::open(&bytes).unwrap();
     let name = Model::parse(&bytes).unwrap().definitions[0].name.clone();
     let mut doc = Document::open(&bytes).unwrap();
     doc.rename_definition(&name, "Renamed").unwrap();
-    let diff = changed_leaves(before.entry("model.dat").unwrap(), doc.entry("model.dat").unwrap());
+    let diff = changed_leaves(
+        before.entry("model.dat").unwrap(),
+        doc.entry("model.dat").unwrap(),
+    );
     assert_eq!(diff.len(), 1, "{diff:?}");
     assert_eq!(diff[0].0.last(), Some(&0x157E));
     let again = Model::parse(&doc.write().unwrap()).unwrap();
@@ -163,7 +208,10 @@ fn recolouring_a_material_touches_its_document_only() {
     assert!(changed[0].ends_with("/material.xml"));
     // §16.6: `trans` is the transparency, so 20% opacity writes 0.8.
     let xml = String::from_utf8_lossy(doc.entry(changed[0]).unwrap()).into_owned();
-    assert!(xml.contains("trans=\"0.80000000000000004\" useTrans=\"1\""), "{xml}");
+    assert!(
+        xml.contains("trans=\"0.80000000000000004\" useTrans=\"1\""),
+        "{xml}"
+    );
     let again = Model::parse(&doc.write().unwrap()).unwrap();
     let m = again
         .materials
@@ -204,7 +252,10 @@ fn setting_the_camera_back_is_identity() {
     cam2.fov_deg += 1.0;
     doc.set_camera(&cam2).unwrap();
     let before = Document::open(&bytes).unwrap();
-    let diff = changed_leaves(before.entry("model.dat").unwrap(), doc.entry("model.dat").unwrap());
+    let diff = changed_leaves(
+        before.entry("model.dat").unwrap(),
+        doc.entry("model.dat").unwrap(),
+    );
     assert_eq!(diff.len(), 1, "{diff:?}");
     assert_eq!(diff[0].0.last(), Some(&0x34C4));
 }

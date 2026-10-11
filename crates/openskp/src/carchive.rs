@@ -87,13 +87,13 @@ pub enum Slot {
     Pad,
 }
 
-/// How to delimit an undecodable class body (Phase 0.3). Phase 2's
-/// decode-or-skip campaign populates the default table in
-/// [`crate::entity::default_skip_rule`]; [`CArchive::skip_rules`] overlays it
-/// (tests, per-file experiments). Skipping is only legal when the byte span
+/// How to delimit an undecodable class body (Phase 0.3). The default table
+/// in [`crate::entity::default_skip_rule`] is empty, since every known class
+/// decodes; [`CArchive::skip_rules`] overlays it (tests, per-file
+/// experiments). Skipping is only legal when the byte span
 /// is KNOWN — a guessed span would desync the shared map index.
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // entity::default_skip_rule is empty until Phase 2 populates it; tests construct both variants
+#[allow(dead_code)] // the default table is empty; tests construct both variants
 pub enum SkipRule {
     /// The body is exactly `n` bytes.
     Fixed(usize),
@@ -102,10 +102,8 @@ pub enum SkipRule {
     Dynamic(fn(&[u8], usize) -> Option<usize>),
 }
 
-/// One skipped-but-consumed object (Phase 0.3). Recorded on the archive;
-/// Phase 0.4 lifts these into `Model` diagnostics.
+/// One skipped-but-consumed object (Phase 0.3), recorded on the archive.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // consumed by Phase 0.4's Diagnostic surfacing; until then only tests read it
 pub struct SkipRecord {
     pub class: String,
     pub at: usize,
@@ -115,7 +113,7 @@ pub struct SkipRecord {
 /// The tiered outcome of reading one tagged object (Phase 0.3). The third
 /// tier, Stalled, is the `Err(Stall)` arm of the surrounding `Result`.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // walk adopts the tiered entry in Phase 0.4; until then only tests match on it
+#[allow(dead_code)] // the walk takes only the child; tests match on the skip details
 pub enum ReadOutcome {
     /// A registered reader decoded the body (or the tag was a null/back-ref).
     Decoded(Child),

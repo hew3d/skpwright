@@ -5,8 +5,8 @@
 
 use crate::ctx::Container;
 use crate::settings::{
-    Animation, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, RenderingOptions, Scene,
-    ShadowInfo, Style, Text, TextDefaults, Units, Watermark,
+    Animation, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, RenderingOptions,
+    Scene, ShadowInfo, Style, Text, TextDefaults, Units, Watermark,
 };
 use crate::{
     extract, geometry_runs_with_diagnostics, header, AttrValue, Attribute, Definition, Diagnostic,
@@ -325,8 +325,7 @@ pub(crate) struct Typed {
     pub rendering_dictionaries: Vec<crate::Dictionary>,
     pub thumbnail: Option<Vec<u8>>,
     pub preview: Option<Vec<u8>>,
-    pub definition_thumbnails:
-        std::collections::HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
+    pub definition_thumbnails: std::collections::HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
     pub classifications: Vec<crate::Classification>,
 }
 
@@ -665,7 +664,8 @@ impl Model {
         let guides17 = std::cell::RefCell::new(Vec::new());
         // The owner each slot's dictionaries belong to (§10.5), as the
         // runs are built.
-        let owners = std::cell::RefCell::new(std::collections::HashMap::<usize, crate::Owner>::new());
+        let owners =
+            std::cell::RefCell::new(std::collections::HashMap::<usize, crate::Owner>::new());
         let run_index = std::cell::Cell::new(0usize);
         let run_of = |start: usize,
                       end: usize,
@@ -818,10 +818,12 @@ impl Model {
                     .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::Relationship { a, b, .. }) => {
                             let pid = |c: &crate::carchive::Child| match c {
-                                crate::carchive::Child::Obj(i) | crate::carchive::Child::Ref(i) => match map.get(*i) {
-                                    Some(Slot::Object(e)) => e.pid(),
-                                    _ => None,
-                                },
+                                crate::carchive::Child::Obj(i) | crate::carchive::Child::Ref(i) => {
+                                    match map.get(*i) {
+                                        Some(Slot::Object(e)) => e.pid(),
+                                        _ => None,
+                                    }
+                                }
                                 crate::carchive::Child::Null => None,
                             };
                             Some([pid(a)?, pid(b)?])
@@ -872,17 +874,19 @@ impl Model {
                     .collect(),
                 polylines: slots()
                     .filter_map(|(_, s)| match s {
-                        Slot::Object(Entity::Polyline { pid, points_in, drawn }) => {
-                            Some(crate::Polyline {
-                                pid: *pid,
-                                points_m: points_in.iter().map(|p| p.map(|x| x / INCH)).collect(),
-                                layer: drawn.layer,
-                                material: (drawn.material != 0).then_some(drawn.material),
-                                hidden: drawn.hidden,
-                                casts_shadows: drawn.casts_shadows,
-                                receives_shadows: drawn.receives_shadows,
-                            })
-                        }
+                        Slot::Object(Entity::Polyline {
+                            pid,
+                            points_in,
+                            drawn,
+                        }) => Some(crate::Polyline {
+                            pid: *pid,
+                            points_m: points_in.iter().map(|p| p.map(|x| x / INCH)).collect(),
+                            layer: drawn.layer,
+                            material: (drawn.material != 0).then_some(drawn.material),
+                            hidden: drawn.hidden,
+                            casts_shadows: drawn.casts_shadows,
+                            receives_shadows: drawn.receives_shadows,
+                        }),
                         _ => None,
                     })
                     .collect(),
@@ -1073,7 +1077,9 @@ impl Model {
             owned.sort_unstable();
             let owner = |pid: u32| -> Option<usize> {
                 let slot = *slot_of_pid.get(&pid)?;
-                let at = owned.partition_point(|&(lo, _, _)| lo <= slot).checked_sub(1)?;
+                let at = owned
+                    .partition_point(|&(lo, _, _)| lo <= slot)
+                    .checked_sub(1)?;
                 let (_, hi, def) = owned[at];
                 (slot < hi).then_some(def)
             };
@@ -1142,7 +1148,10 @@ impl Model {
             }
             for (slot, dicts) in std::mem::take(&mut t.dictionaries) {
                 if let Some(&owner) = owners.get(&slot) {
-                    dictionaries.push(crate::Attributes { owner, dictionaries: dicts });
+                    dictionaries.push(crate::Attributes {
+                        owner,
+                        dictionaries: dicts,
+                    });
                 }
             }
         }
@@ -1180,9 +1189,15 @@ impl Model {
             .as_ref()
             .and_then(|t| t.active_layer)
             .and_then(|slot| cw.layer_slots.iter().position(|s| *s == slot));
-        let current_material = typed.as_ref().and_then(|t| t.current_material).and_then(|slot| {
-            material_links.iter().find(|(s, _)| *s as usize == slot).map(|(_, i)| *i)
-        });
+        let current_material = typed
+            .as_ref()
+            .and_then(|t| t.current_material)
+            .and_then(|slot| {
+                material_links
+                    .iter()
+                    .find(|(s, _)| *s as usize == slot)
+                    .map(|(_, i)| *i)
+            });
         let attributes = match typed.as_mut() {
             Some(t) => std::mem::take(&mut t.attributes),
             None => extract::attributes(d),
@@ -1210,7 +1225,10 @@ impl Model {
             guides: guides17.into_inner(),
             attributes,
             dictionaries,
-            classifications: typed.as_mut().map(|t| std::mem::take(&mut t.classifications)).unwrap_or_default(),
+            classifications: typed
+                .as_mut()
+                .map(|t| std::mem::take(&mut t.classifications))
+                .unwrap_or_default(),
             images,
             thumbnail: typed.as_mut().and_then(|t| t.thumbnail.take()),
             preview: typed.as_mut().and_then(|t| t.preview.take()),
@@ -1573,7 +1591,7 @@ impl Model {
                 colorized: _,
                 texture_avg_rgba: _,
                 opacity: _,
-            colorize_type: _,
+                colorize_type: _,
             } => {
                 j.begin_obj();
                 j.m_str("name", name);

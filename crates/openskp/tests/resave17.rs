@@ -27,7 +27,10 @@ fn sketchup_2017_resaves_read_equivalent_to_what_openskp_wrote() {
         }
     }
     pairs.sort();
-    assert!(!pairs.is_empty(), "no <name>.skp / <name>-resaved.skp pairs in {dir:?}");
+    assert!(
+        !pairs.is_empty(),
+        "no <name>.skp / <name>-resaved.skp pairs in {dir:?}"
+    );
     let mut failed = Vec::new();
     for (ours, theirs) in pairs {
         let what = theirs.file_name().unwrap().to_string_lossy().into_owned();

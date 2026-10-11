@@ -507,9 +507,10 @@ target writes time 0 and a counter-derived seed.
 
 The CLI has `openskp convert <in> [<out>]` (a file of either container
 written in the other, or in the one `--to` names), `openskp copy <in>
-<out>` (the lossless 2026 round trip, re-encoding every entry under
-`--repack`) and `openskp verify <file>` (the 2017 grammar, and with
-`--records` the file's records as text). The C ABI has `openskp_write(model, path)` and
+<out>` (the lossless round trip for either container, re-encoding every
+entry or record under `--repack`) and `openskp verify <file>` (either
+container held to everything known of its format, and with `--records`
+the file's records as text). The C ABI has `openskp_write(model, path)` and
 `openskp_write_2017(model, path)`.
 
 A model built by another program starts from `Model::default()`; ids

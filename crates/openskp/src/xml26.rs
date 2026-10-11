@@ -55,7 +55,11 @@ pub(crate) fn g17(v: f64) -> String {
             out.push('.');
             out.push_str(&digits[1..]);
         }
-        out.push_str(&format!("e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs()));
+        out.push_str(&format!(
+            "e{}{:02}",
+            if exp < 0 { '-' } else { '+' },
+            exp.abs()
+        ));
         return out;
     }
     if exp < 0 {
@@ -117,7 +121,12 @@ pub(crate) fn trans_attrs(opacity: f64) -> (String, u8) {
 /// A solid material's document (§16.6), its opacity written as
 /// [`trans_attrs`] does (`pbrPromoState` stays 0, as the converted files
 /// have it).
-pub(crate) fn solid_material_xml(name: &str, rgb: [u8; 3], opacity: f64, colorize_type: u32) -> String {
+pub(crate) fn solid_material_xml(
+    name: &str,
+    rgb: [u8; 3],
+    opacity: f64,
+    colorize_type: u32,
+) -> String {
     let (trans, use_trans) = trans_attrs(opacity);
     solid_xml(name, rgb, &trans, use_trans, colorize_type)
 }
@@ -330,7 +339,9 @@ fn strokes_item(st: &crate::Strokes) -> String {
             k + 1
         ));
     }
-    s.push_str("          </n0:images>\n        </n0:nprEdge>\n      </t:variant>\n    </sty:item>\n");
+    s.push_str(
+        "          </n0:images>\n        </n0:nprEdge>\n      </t:variant>\n    </sty:item>\n",
+    );
     s
 }
 
@@ -375,7 +386,9 @@ fn watermark_item(watermarks: &[(Watermark, String)]) -> String {
     for (w, p) in watermarks.iter().filter(|(w, _)| !w.background) {
         s.push_str(&image(w, p));
     }
-    s.push_str("          </n0:screenimages>\n        </n0:wmlist>\n      </t:variant>\n    </sty:item>\n");
+    s.push_str(
+        "          </n0:screenimages>\n        </n0:wmlist>\n      </t:variant>\n    </sty:item>\n",
+    );
     s
 }
 
@@ -430,7 +443,11 @@ pub(crate) fn flat_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
     ihdr.extend(h.to_be_bytes());
     ihdr.extend([8, 2, 0, 0, 0]); // 8-bit RGB, no interlace
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    for (kind, body) in [(b"IHDR", &ihdr[..]), (b"IDAT", &idat[..]), (b"IEND", &[][..])] {
+    for (kind, body) in [
+        (b"IHDR", &ihdr[..]),
+        (b"IDAT", &idat[..]),
+        (b"IEND", &[][..]),
+    ] {
         png.extend((body.len() as u32).to_be_bytes());
         let mut chunk = kind.to_vec();
         chunk.extend_from_slice(body);
@@ -574,7 +591,10 @@ mod tests {
 
     #[test]
     fn esc_keeps_xml_well_formed() {
-        assert_eq!(esc("a<b>&\"c\"'d'"), "a&lt;b&gt;&amp;&quot;c&quot;&apos;d&apos;");
+        assert_eq!(
+            esc("a<b>&\"c\"'d'"),
+            "a&lt;b&gt;&amp;&quot;c&quot;&apos;d&apos;"
+        );
         // Control characters XML 1.0 cannot carry are dropped; the three
         // whitespace controls stay.
         assert_eq!(esc("x\u{1}y\u{7f}\tz\n"), "xy\tz\n");
@@ -585,7 +605,7 @@ mod tests {
         let p = flat_png(4, 3, [200, 200, 200]);
         assert!(p.starts_with(b"\x89PNG"));
         assert!(p.ends_with(&[0xAE, 0x42, 0x60, 0x82])); // IEND crc
-        // The IDAT inflates back to the raw scanlines.
+                                                         // The IDAT inflates back to the raw scanlines.
         let idat_at = p.windows(4).position(|w| w == b"IDAT").unwrap();
         let len = u32::from_be_bytes(p[idat_at - 4..idat_at].try_into().unwrap()) as usize;
         let z = &p[idat_at + 4..idat_at + 4 + len];

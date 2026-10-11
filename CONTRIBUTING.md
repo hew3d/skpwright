@@ -71,6 +71,6 @@ discuss instead of submitting code.
 - Documentation and comments are concise, impersonal, and independent of
   dates: state facts about the format and the code, not the narrative of
   discovering them.
-- Rust code carries no runtime dependencies in the core crate; test-only
-  dependencies belong under `dev-dependencies`.
+- The core crate's only runtime dependency is its DEFLATE decoder;
+  test-only dependencies belong under `dev-dependencies`.
 - Python tooling is standard-library only.

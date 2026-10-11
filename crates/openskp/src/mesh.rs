@@ -36,7 +36,9 @@ impl Mesh {
     pub(crate) fn inches_of(&self, i: usize, convert: impl Fn(f64) -> f64) -> [f64; 3] {
         let m = self.vertices[i];
         match self.vertices_in.get(i) {
-            Some(x) if x.map(|v| v * METERS_PER_INCH).map(f64::to_bits) == m.map(f64::to_bits) => *x,
+            Some(x) if x.map(|v| v * METERS_PER_INCH).map(f64::to_bits) == m.map(f64::to_bits) => {
+                *x
+            }
             _ => m.map(convert),
         }
     }

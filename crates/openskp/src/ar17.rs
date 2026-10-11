@@ -229,7 +229,9 @@ impl<'a> Ar<'a> {
 
     /// Bytes left to read (0 when writing).
     pub fn remaining(&self) -> usize {
-        self.rd.map(|d| d.len().saturating_sub(self.pos)).unwrap_or(0)
+        self.rd
+            .map(|d| d.len().saturating_sub(self.pos))
+            .unwrap_or(0)
     }
 
     /// The written stream.
@@ -377,8 +379,13 @@ impl<'a> Ar<'a> {
                     n = dw as usize;
                 }
             }
-            if n.checked_mul(2).map(|x| x > self.remaining()).unwrap_or(true) {
-                return err(format!("string of {n} units at {at:#x} runs past the stream"));
+            if n.checked_mul(2)
+                .map(|x| x > self.remaining())
+                .unwrap_or(true)
+            {
+                return err(format!(
+                    "string of {n} units at {at:#x} runs past the stream"
+                ));
             }
             let mut raw = vec![0u8; n * 2];
             self.bytes(&mut raw)?;
@@ -395,8 +402,8 @@ impl<'a> Ar<'a> {
                 self.out.push(0xFF);
                 self.out.extend_from_slice(&(n as u16).to_le_bytes());
             } else {
-                let n32 = u32::try_from(n)
-                    .map_err(|_| Error("string exceeds the u32 length".into()))?;
+                let n32 =
+                    u32::try_from(n).map_err(|_| Error("string exceeds the u32 length".into()))?;
                 self.out.extend_from_slice(&[0xFF, 0xFF, 0xFF]);
                 self.out.extend_from_slice(&n32.to_le_bytes());
             }
@@ -450,7 +457,10 @@ impl<'a> Ar<'a> {
     pub fn ptr(&mut self, p: &mut Ptr) -> R {
         self.depth += 1;
         let r = if self.depth > MAX_DEPTH {
-            err(format!("objects nest deeper than {MAX_DEPTH} at {:#x}", self.pos()))
+            err(format!(
+                "objects nest deeper than {MAX_DEPTH} at {:#x}",
+                self.pos()
+            ))
         } else if self.reading() {
             self.read_ptr().map(|v| *p = v)
         } else {
@@ -533,9 +543,10 @@ impl<'a> Ar<'a> {
             c.map
                 .try_reserve(1)
                 .map_err(|_| Error(crate::carchive::OUT_OF_MEMORY.into()))?;
-            c.map.push(crate::carchive::Slot::Object(
-                crate::entity::Entity::Other(class.to_string()),
-            ));
+            c.map
+                .push(crate::carchive::Slot::Object(crate::entity::Entity::Other(
+                    class.to_string(),
+                )));
             self.open.push(Frame {
                 id,
                 at,
@@ -564,10 +575,11 @@ impl<'a> Ar<'a> {
     }
 
     fn class_ref(&self, slot: u32, at: usize) -> R<&'static str> {
-        self.class_at
-            .get(&slot)
-            .copied()
-            .ok_or_else(|| Error(format!("class reference to slot {slot} at {at:#x} names no class")))
+        self.class_at.get(&slot).copied().ok_or_else(|| {
+            Error(format!(
+                "class reference to slot {slot} at {at:#x} names no class"
+            ))
+        })
     }
 
     fn back_ref(&self, slot: u32, at: usize) -> R<Ptr> {
@@ -583,10 +595,11 @@ impl<'a> Ar<'a> {
         match p {
             Ptr::Null => self.out.extend_from_slice(&[0, 0]),
             Ptr::Ref(id) => {
-                let slot = *self
-                    .slot_of_id
-                    .get(id)
-                    .ok_or_else(|| Error(format!("reference to object {id}, which is not written yet")))?;
+                let slot = *self.slot_of_id.get(id).ok_or_else(|| {
+                    Error(format!(
+                        "reference to object {id}, which is not written yet"
+                    ))
+                })?;
                 if slot < u32::from(W_BIG) {
                     self.out.extend_from_slice(&(slot as u16).to_le_bytes());
                 } else {
@@ -616,7 +629,8 @@ impl<'a> Ar<'a> {
                     }
                     Some(c) => {
                         self.out.extend_from_slice(&W_BIG.to_le_bytes());
-                        self.out.extend_from_slice(&(DW_BIG_CLASS | c).to_le_bytes());
+                        self.out
+                            .extend_from_slice(&(DW_BIG_CLASS | c).to_le_bytes());
                     }
                 }
                 self.slots = self

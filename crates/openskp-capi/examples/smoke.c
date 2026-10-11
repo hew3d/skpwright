@@ -4,7 +4,7 @@
  *   cargo build -p openskp-capi --release
  *   cc crates/openskp-capi/examples/smoke.c \
  *      -I crates/openskp-capi/include \
- *      -L target/release -lskp \
+ *      -L target/release -lopenskp \
  *      -o /tmp/openskp_smoke
  *   /tmp/openskp_smoke corpus/2017/box.skp
  *

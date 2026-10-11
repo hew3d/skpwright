@@ -30,7 +30,12 @@ struct Entry {
 /// fastest (`0x6`, level 1) for `.dat` and `.xml`, normal (`0x0`, level 0)
 /// for everything else.
 pub(crate) fn flags_for(name: &str) -> u16 {
-    match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+    match name
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("dat" | "xml") => 0x6,
         _ => 0x0,
     }
@@ -60,8 +65,10 @@ impl Document {
         if crate::detect_container(d) != crate::Container::Zip {
             return Err(Error("not a 2026 .skp container".into()));
         }
-        let (version, _) = crate::header_info(d).ok_or_else(|| Error("malformed .skp header".into()))?;
-        let start = crate::ctx::zip_start(d).ok_or_else(|| Error("no ZIP archive after the header".into()))?;
+        let (version, _) =
+            crate::header_info(d).ok_or_else(|| Error("malformed .skp header".into()))?;
+        let start = crate::ctx::zip_start(d)
+            .ok_or_else(|| Error("no ZIP archive after the header".into()))?;
         let zip = zip::Archive::open(d, start).map_err(Error)?;
         let mut entries = Vec::with_capacity(zip.entries.len());
         for e in &zip.entries {
@@ -395,7 +402,11 @@ mod tests {
             let mut doc = Document::open(&d).unwrap();
             let w = doc.write().unwrap();
             if w != d {
-                let at = w.iter().zip(&d).position(|(a, b)| a != b).unwrap_or(w.len().min(d.len()));
+                let at = w
+                    .iter()
+                    .zip(&d)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(w.len().min(d.len()));
                 panic!(
                     "{}: untouched copy differs at {at:#x} (ours {} bytes, file {} bytes): ours {:02x?} file {:02x?}",
                     p.display(), w.len(), d.len(),
@@ -404,10 +415,18 @@ mod tests {
                 );
             }
             doc.repack();
-            assert!(doc.write().unwrap() == d, "{}: re-encoded copy differs", p.display());
+            assert!(
+                doc.write().unwrap() == d,
+                "{}: re-encoded copy differs",
+                p.display()
+            );
             let tree = doc.tree().unwrap();
             doc.set_tree(&tree);
-            assert!(doc.write().unwrap() == d, "{}: re-serialized tree differs", p.display());
+            assert!(
+                doc.write().unwrap() == d,
+                "{}: re-serialized tree differs",
+                p.display()
+            );
             assert!(doc.notes().is_empty(), "{}: {:?}", p.display(), doc.notes());
         }
     }
@@ -429,7 +448,14 @@ mod tests {
         assert_eq!(doc.header.len(), 0x41);
         assert_eq!(&doc.header[0x34..0x3d], &HEADER_MAGIC);
         assert_eq!(&doc.header[0x20..0x24], &[0xFF, 0xFE, 0xFF, 8]);
-        assert_eq!(&doc.header[0x24..0x34], "{26.2.0}".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>().as_slice());
+        assert_eq!(
+            &doc.header[0x24..0x34],
+            "{26.2.0}"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>()
+                .as_slice()
+        );
     }
 
     /// An archive entry stored uncompressed (method 0) is not SketchUp's
@@ -440,13 +466,20 @@ mod tests {
     fn stored_entries_are_reencoded_on_write() {
         let d = std::fs::read(&corpus_files()[0]).unwrap();
         let start = crate::ctx::zip_start(&d).unwrap();
-        let dat = Document::open(&d).unwrap().entry("model.dat").unwrap().to_vec();
+        let dat = Document::open(&d)
+            .unwrap()
+            .entry("model.dat")
+            .unwrap()
+            .to_vec();
         let mut file = d[..start].to_vec();
         file.extend(crate::zip::tests::stored_archive(b"model.dat", &dat, b""));
         let doc = Document::open(&file).unwrap();
         let written = doc.write().unwrap();
         let again = Document::open(&written).unwrap();
         assert_eq!(again.entry("model.dat").unwrap(), &dat[..]);
-        assert_eq!(again.model().unwrap().geometry.len(), doc.model().unwrap().geometry.len());
+        assert_eq!(
+            again.model().unwrap().geometry.len(),
+            doc.model().unwrap().geometry.len()
+        );
     }
 }

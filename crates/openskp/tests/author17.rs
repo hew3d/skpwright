@@ -165,7 +165,9 @@ fn external_models_write_as_2017() {
         while depth < 2 {
             let mut next = Vec::new();
             for dir in stack.drain(..) {
-                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                let Ok(rd) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
                 for p in rd.flatten().map(|e| e.path()) {
                     if p.is_dir() {
                         next.push(p);
@@ -229,7 +231,12 @@ fn external_models_write_as_2017() {
         }
     }
     eprintln!("{written} external models written as 2017");
-    assert!(failed.is_empty(), "{} failed:\n{}", failed.len(), failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }
 
 /// The engineering length format is a 2017 setting: a 2017 file written
@@ -248,7 +255,11 @@ fn the_engineering_format_survives() {
 #[test]
 fn a_face_without_a_normal_is_refused() {
     let mut m = Model::read(corpus().join("2017/box.skp")).unwrap();
-    let root = m.geometry.iter().position(|r| r.def_index.is_none()).unwrap();
+    let root = m
+        .geometry
+        .iter()
+        .position(|r| r.def_index.is_none())
+        .unwrap();
     m.geometry[root].mesh.faces[0].normal = [0.0; 3];
     let err = Document17::from_model(&m).err().unwrap().to_string();
     assert!(err.contains("not a unit vector"), "{err}");

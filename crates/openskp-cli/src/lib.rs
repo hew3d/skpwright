@@ -531,7 +531,10 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
     let output = match p.files.get(1) {
         Some(o) => o.clone(),
         None => {
-            let mut name = input.file_stem().unwrap_or(OsStr::new("model")).to_os_string();
+            let mut name = input
+                .file_stem()
+                .unwrap_or(OsStr::new("model"))
+                .to_os_string();
             name.push(format!("-{target}.skp"));
             input.with_file_name(name)
         }
@@ -675,7 +678,10 @@ mod tests {
         assert!(far.contains("frobnicate") && !far.contains("Did you mean"));
         // A word too short to be near anything in particular.
         for short in ["", "x", "js", "di"] {
-            assert!(!unknown_command(short).contains("Did you mean"), "{short:?}");
+            assert!(
+                !unknown_command(short).contains("Did you mean"),
+                "{short:?}"
+            );
         }
         assert!(unknown_command("idd").contains(r#"Did you mean "id""#));
     }
@@ -735,7 +741,11 @@ mod tests {
     fn every_command_has_its_own_page() {
         for c in COMMANDS {
             let page = c.page;
-            assert!(page.starts_with(&format!("openskp {} ", c.name)), "{}", c.name);
+            assert!(
+                page.starts_with(&format!("openskp {} ", c.name)),
+                "{}",
+                c.name
+            );
             assert!(page.contains("USAGE"), "{}", c.name);
             assert!(page.contains("EXAMPLE"), "{}", c.name);
             assert!(page.contains("OPTIONS"), "{}", c.name);

@@ -1,13 +1,13 @@
 # OpenSKP
 
-**An open, clean-room reader and specification for the SketchUp `.skp`
+**An open, clean-room reader, writer and specification for the SketchUp `.skp`
 file format: the 2026 container that current SketchUp saves, and the
 2017 binary format that older files still carry.**
 
 SketchUp's native format has no public specification and, until now, no
 open-source reader; the only way to read a `.skp` has been Trimble's
-proprietary SDK. OpenSKP documents both containers and reads them into
-one model:
+proprietary SDK. OpenSKP documents both containers, reads them into
+one model, and writes that model back out as either:
 
 - **A format specification** — [`docs/SKP_FORMAT.md`](docs/SKP_FORMAT.md)
   plus the Kaitai Struct grammar [`ksy/skp.ksy`](ksy/skp.ksy), detailed
@@ -16,7 +16,8 @@ one model:
   library (its only dependency is a DEFLATE decoder) that reads meshes,
   materials, UVs, hierarchy, layers, scenes, attributes, and the
   document's settings (camera, rendering options, shadows, units,
-  styles, watermarks, and text/dimension annotations).
+  styles, watermarks, and text/dimension annotations), and writes a
+  model as a 2026 or 2017 file or edits a file in place.
 - **A CLI and a C ABI** — `openskp`, which converts a file between the
   two formats, summarises it and prints it as JSON (`openskp --help`),
   and `libopenskp` with a plain-C header for every other language.

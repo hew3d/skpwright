@@ -113,8 +113,8 @@ const SHADOWS_DISPLAYED: usize = 27;
 /// The dimension defaults of a default document (§10.11).
 const DIMENSION_DEFAULTS: [u8; 61] = [
     0, 1, 5, 0, 0, 0, 10, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 10, 0, 0, 0, 0, 255, 0, 0, 255, 1, 0,
-    51, 51, 51, 51, 51, 51, 227, 63, 0, 0, 0, 0, 0, 0, 0, 36, 64, 63, 63, 63, 255, 0, 0, 0, 255,
-    3, 0, 0, 0, 0, 0, 0,
+    51, 51, 51, 51, 51, 51, 227, 63, 0, 0, 0, 0, 0, 0, 0, 36, 64, 63, 63, 63, 255, 0, 0, 0, 255, 3,
+    0, 0, 0, 0, 0, 0,
 ];
 
 /// The text defaults of a default document (§10.11).
@@ -363,7 +363,10 @@ fn default_camera() -> crate::Camera {
 fn empty_camera() -> Camera17 {
     let mut cam = Camera17::default();
     let b = &mut cam.body;
-    for (k, v) in [0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0].iter().enumerate() {
+    for (k, v) in [0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0]
+        .iter()
+        .enumerate()
+    {
         put(b, k * 8, &f64::to_le_bytes(*v));
     }
     b[88] = 1;
@@ -544,7 +547,6 @@ fn value_of(v: &AttrValue) -> crate::Value {
     }
 }
 
-
 /// A font (§10.1).
 fn font(f: &crate::Font) -> Font17 {
     let mut tail = [0u8; 15];
@@ -576,7 +578,9 @@ pub(crate) fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
     };
     let mut needs: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, d) in model.definitions.iter().enumerate() {
-        let Some(run) = run_of(model, d.map_index) else { continue };
+        let Some(run) = run_of(model, d.map_index) else {
+            continue;
+        };
         for defref in run
             .placed
             .iter()
@@ -735,7 +739,8 @@ fn convex(ring: &[u32], vertices: &[[f64; 3]], normal: [f64; 3]) -> bool {
             u[2] * w[0] - u[0] * w[2],
             u[0] * w[1] - u[1] * w[0],
         ];
-        let len = (u.iter().map(|x| x * x).sum::<f64>() * w.iter().map(|x| x * x).sum::<f64>()).sqrt();
+        let len =
+            (u.iter().map(|x| x * x).sum::<f64>() * w.iter().map(|x| x * x).sum::<f64>()).sqrt();
         if len == 0.0 {
             return false;
         }
@@ -755,7 +760,8 @@ impl<'m> Builder<'m> {
     }
 
     fn guid(&mut self, hex: &str) -> [u8; 16] {
-        crate::build26::guid_bytes(hex).unwrap_or_else(|| crate::build26::random_guid(&mut self.seed))
+        crate::build26::guid_bytes(hex)
+            .unwrap_or_else(|| crate::build26::random_guid(&mut self.seed))
     }
 
     /// The attribute container of an owner (§10.5): its dictionaries and
@@ -888,7 +894,11 @@ impl<'m> Builder<'m> {
         let mut path = Vec::with_capacity(through.len());
         let mut at = r;
         for &step in through {
-            let Some(p) = model.geometry.get(at).and_then(|g| g.placed.iter().find(|p| p.pid == step)) else {
+            let Some(p) = model
+                .geometry
+                .get(at)
+                .and_then(|g| g.placed.iter().find(|p| p.pid == step))
+            else {
                 break;
             };
             let Some(&inst) = self.runs.get(at).and_then(|t| t.instances.get(&step)) else {
@@ -937,7 +947,11 @@ impl<'m> Builder<'m> {
             Body::Dib(Dib {
                 subtype,
                 data: Blob(bytes.to_vec()),
-                quality: if subtype == 1 { quality.unwrap_or(70) } else { 0 },
+                quality: if subtype == 1 {
+                    quality.unwrap_or(70)
+                } else {
+                    0
+                },
             }),
         )
     }
@@ -1119,7 +1133,9 @@ impl<'m> Builder<'m> {
     /// An anchor (§10.1) of an annotation in run `owner`; `None` when it
     /// names an entity the file does not hold.
     fn anchor(&mut self, a: &crate::Anchor, owner: Option<usize>) -> Option<Anchor17> {
-        let located = a.entity.and_then(|p| self.locate(owner, p, a.kind == 2, &a.path));
+        let located = a
+            .entity
+            .and_then(|p| self.locate(owner, p, a.kind == 2, &a.path));
         // An anchor may name no entity and hold a point alone (a
         // dimension whose ends are free), and an anchor of kind 0 is a
         // point whatever it names. Any other needs the entity it names,
@@ -1134,7 +1150,9 @@ impl<'m> Builder<'m> {
         };
         // Where two edges meet (kind 9), the second edge too: SketchUp does
         // not open a file holding such an anchor without it.
-        let second = a.second.and_then(|p| self.locate(owner, p, false, &a.second_path));
+        let second = a
+            .second
+            .and_then(|p| self.locate(owner, p, false, &a.second_path));
         if a.kind == 9 && second.is_none() {
             return None;
         }
@@ -1163,10 +1181,17 @@ impl<'m> Builder<'m> {
     /// A run's relationships (§7.1), naming entities the run's list
     /// already holds; one whose entity the run lacks is left out.
     fn relationships(&mut self, run: &GeometryRun) -> Vec<Ptr> {
-        let ri = self.model.geometry.iter().position(|r| std::ptr::eq(r, run));
+        let ri = self
+            .model
+            .geometry
+            .iter()
+            .position(|r| std::ptr::eq(r, run));
         let mut out = Vec::new();
         for [a, b] in &run.relationships {
-            let id = |p: &u32| ri.and_then(|r| self.runs.get(r)).and_then(|t| t.entities.get(p).copied());
+            let id = |p: &u32| {
+                ri.and_then(|r| self.runs.get(r))
+                    .and_then(|t| t.entities.get(p).copied())
+            };
             match (id(a), id(b)) {
                 (Some(a), Some(b)) => {
                     let body = Body::Relationship(Relationship17 {
@@ -1272,7 +1297,9 @@ impl<'m> Builder<'m> {
                     Body::Vertex(Vertex17 {
                         pre: Pre {
                             attrs: match ri {
-                                Some(r) => b.container(crate::Owner::Vertex(r, v as usize), Vec::new()),
+                                Some(r) => {
+                                    b.container(crate::Owner::Vertex(r, v as usize), Vec::new())
+                                }
                                 None => Ptr::Null,
                             },
                             pid: b.pids.keep(model_pid),
@@ -1353,7 +1380,9 @@ impl<'m> Builder<'m> {
                 for j in 0..ring.len() {
                     let (a, b) = (ring[j], ring[(j + 1) % ring.len()]);
                     // `validate` has checked that the edge exists.
-                    let Some(&ei) = edge_of_ends.get(&(a.min(b), a.max(b))) else { continue };
+                    let Some(&ei) = edge_of_ends.get(&(a.min(b), a.max(b))) else {
+                        continue;
+                    };
                     uses.push(Ptr::new(
                         self.id(),
                         Body::EdgeUse(EdgeUse17 {
@@ -1409,7 +1438,12 @@ impl<'m> Builder<'m> {
                     p.material,
                     p.hidden,
                     p.layer,
-                    Some((p.casts_shadows, p.receives_shadows, p.locked, p.guid.as_str())),
+                    Some((
+                        p.casts_shadows,
+                        p.receives_shadows,
+                        p.locked,
+                        p.guid.as_str(),
+                    )),
                 )
             })
             .chain(run.images.iter().map(|im| {
@@ -1431,7 +1465,12 @@ impl<'m> Builder<'m> {
                 .definition_links
                 .binary_search_by_key(&defref, |l| l.0)
                 .ok()
-                .and_then(|i| self.def_ids.get(model.definition_links[i].1).copied().flatten());
+                .and_then(|i| {
+                    self.def_ids
+                        .get(model.definition_links[i].1)
+                        .copied()
+                        .flatten()
+                });
             let Some(def) = def else {
                 self.notes.push(format!(
                     "instance {model_pid} places a definition that is not written and is left out"
@@ -1658,7 +1697,8 @@ impl<'m> Builder<'m> {
             .enumerate()
             .filter(|(_, d)| owns(d.def_index))
         {
-            let (Some(start), Some(end)) = (self.anchor(&d.start, ri), self.anchor(&d.end, ri)) else {
+            let (Some(start), Some(end)) = (self.anchor(&d.start, ri), self.anchor(&d.end, ri))
+            else {
                 self.notes.push(format!(
                     "dimension {} is anchored to an entity the file does not hold and is left out",
                     d.pid
@@ -1789,10 +1829,7 @@ impl<'m> Builder<'m> {
         let attrs = self.container(crate::Owner::Definition(index), Vec::new());
         let body = Def17 {
             space: Space {
-                pre: Pre {
-                    attrs,
-                    pid: 0,
-                },
+                pre: Pre { attrs, pid: 0 },
                 layers: vec![Ptr::new(layer_id, Body::Layer(Box::new(layer)))],
                 active_layer: Ptr::Ref(layer_id),
                 entities,
@@ -1871,7 +1908,11 @@ impl<'m> Builder<'m> {
                 },
                 _ => values,
             };
-            items.push(StyleItem { id: *id, values, strokes: None });
+            items.push(StyleItem {
+                id: *id,
+                values,
+                strokes: None,
+            });
         }
         // Items a later SketchUp adds: the rendering options a 2017 style
         // names only when such a SketchUp saved it (section fill, 7015
@@ -1880,7 +1921,9 @@ impl<'m> Builder<'m> {
         let mut more: Vec<StyleItem> = RO_FIELDS
             .iter()
             .zip(&values)
-            .filter(|(f, _)| f.item.is_some() && !STYLE_ITEMS.iter().any(|(i, _)| Some(*i) == f.item))
+            .filter(|(f, _)| {
+                f.item.is_some() && !STYLE_ITEMS.iter().any(|(i, _)| Some(*i) == f.item)
+            })
             .filter(|(f, _)| !matches!(f.name, "hidden_geometry" | "hidden_objects"))
             .filter_map(|(f, (_, v))| {
                 let v = (*v)?;
@@ -1892,7 +1935,11 @@ impl<'m> Builder<'m> {
                         StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                     }
                 };
-                Some(StyleItem { id: f.item?, values: vec![value], strokes: None })
+                Some(StyleItem {
+                    id: f.item?,
+                    values: vec![value],
+                    strokes: None,
+                })
             })
             .collect();
         for x in &s.items {
@@ -1915,7 +1962,11 @@ impl<'m> Builder<'m> {
                     continue;
                 }
             };
-            more.push(StyleItem { id: x.id, values: vec![value], strokes: None });
+            more.push(StyleItem {
+                id: x.id,
+                values: vec![value],
+                strokes: None,
+            });
         }
         let mut have: HashSet<u32> = items.iter().map(|i| i.id).collect();
         let mut more: Vec<StyleItem> = more.into_iter().filter(|i| have.insert(i.id)).collect();
@@ -2041,7 +2092,11 @@ impl<'m> Builder<'m> {
             flags,
             in_animation: s.in_animation as u8,
             f: [-1.0, -1.0],
-            thumb_flags: if s.thumbnail.is_some() { [1, 1] } else { [1, 0] },
+            thumb_flags: if s.thumbnail.is_some() {
+                [1, 1]
+            } else {
+                [1, 0]
+            },
             thumb_kind: s.thumbnail.is_some() as u8,
             thumb: Blob(s.thumbnail.clone().unwrap_or_default()),
             ..Default::default()
@@ -2141,12 +2196,7 @@ impl<'m> Builder<'m> {
         // ---- before the model
         f.version_map = Ptr::new(
             self.id(),
-            Body::VersionMap(
-                VERSION_MAP
-                    .iter()
-                    .map(|(n, s)| (S16::new(n), *s))
-                    .collect(),
-            ),
+            Body::VersionMap(VERSION_MAP.iter().map(|(n, s)| (S16::new(n), *s)).collect()),
         );
         f.thumbnail = match &model.thumbnail {
             Some(bytes) => self.dib_alone(bytes),
@@ -2187,7 +2237,10 @@ impl<'m> Builder<'m> {
                         "SuppressUnitsDisplay",
                         AttrVal::Bool(u.suppress_units_display as u8),
                     ),
-                    entry("ForceInchDisplay", AttrVal::Bool(u.force_inch_display as u8)),
+                    entry(
+                        "ForceInchDisplay",
+                        AttrVal::Bool(u.force_inch_display as u8),
+                    ),
                 ],
             },
         ];
@@ -2335,7 +2388,10 @@ impl<'m> Builder<'m> {
                     .collect();
             }
         }
-        let active_style = model.active_style.filter(|&i| i < styles.len()).unwrap_or(0);
+        let active_style = model
+            .active_style
+            .filter(|&i| i < styles.len())
+            .unwrap_or(0);
         // Styles are written where a scene first names them, so their
         // watermarks are made in that order too: scenes first.
         let scene_style: Vec<Option<usize>> = model
@@ -2392,7 +2448,11 @@ impl<'m> Builder<'m> {
             f.dimension_defaults[22] = d.highlight_non_associated as u8;
             put(&mut f.dimension_defaults, 14, &d.arrow.to_le_bytes());
             put(&mut f.dimension_defaults, 46, &d.color);
-            put(&mut f.dimension_defaults, 54, &d.text_position.to_le_bytes());
+            put(
+                &mut f.dimension_defaults,
+                54,
+                &d.text_position.to_le_bytes(),
+            );
         }
         f.text_font = self.font_ptr(td.as_ref().and_then(|t| t.font));
         f.text_defaults = TEXT_DEFAULTS;
@@ -2404,7 +2464,9 @@ impl<'m> Builder<'m> {
         f.screen_font = self.font_ptr(td.as_ref().and_then(|t| t.screen_font));
         f.fonts = (0..self.fonts.len()).map(|i| self.fonts[i].ptr()).collect();
 
-        f.styles = (0..self.styles.len()).map(|i| self.styles[i].ptr()).collect();
+        f.styles = (0..self.styles.len())
+            .map(|i| self.styles[i].ptr())
+            .collect();
         f.active_style = Ptr::Ref(self.styles[active_style].id);
         let current = styles[active_style].clone();
         let (body, current_watermarks) = self.style(
@@ -2795,13 +2857,19 @@ mod tests {
         let u = check(&cam([-4.0, -6.0, 3.5], [0.0, 0.0, 0.5], [0.0, 0.0, 1.0]));
         assert!(u[2] > 0.5);
         // Across already, but too long.
-        assert_eq!(check(&cam([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 2.0])), [0.0, 0.0, 1.0]);
+        assert_eq!(
+            check(&cam([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 2.0])),
+            [0.0, 0.0, 1.0]
+        );
         // Up along the line of sight, and straight down.
         check(&cam([0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
         check(&cam([0.0, 0.0, 5.0], [0.0; 3], [0.0, 0.0, 1.0]));
         // Upright as it stands: unchanged to the bit.
         let kept = [0.6, 0.0, 0.8];
-        assert_eq!(crate::build26::upright(&cam([0.0; 3], [0.8, 0.0, -0.6], kept)), kept);
+        assert_eq!(
+            crate::build26::upright(&cam([0.0; 3], [0.8, 0.0, -0.6], kept)),
+            kept
+        );
         // No line of sight at all.
         let u = crate::build26::upright(&cam([1.0; 3], [1.0; 3], [0.0, 0.0, 3.0]));
         assert_eq!(u, [0.0, 0.0, 1.0]);
@@ -2831,9 +2899,21 @@ mod tests {
             ..Default::default()
         };
         m.scenes = vec![
-            scene("shown", SceneProperties::STYLE_AND_FOG | SceneProperties::AXES, Some(true)),
-            scene("hidden", SceneProperties::STYLE_AND_FOG | SceneProperties::AXES, Some(false)),
-            scene("inherits", SceneProperties::STYLE_AND_FOG | SceneProperties::AXES, None),
+            scene(
+                "shown",
+                SceneProperties::STYLE_AND_FOG | SceneProperties::AXES,
+                Some(true),
+            ),
+            scene(
+                "hidden",
+                SceneProperties::STYLE_AND_FOG | SceneProperties::AXES,
+                Some(false),
+            ),
+            scene(
+                "inherits",
+                SceneProperties::STYLE_AND_FOG | SceneProperties::AXES,
+                None,
+            ),
             scene("no rendering", SceneProperties::AXES, None),
         ];
         let f = from_model(&m).unwrap().file;

@@ -1,6 +1,6 @@
 # Using the OpenSKP SDK
 
-OpenSKP reads SketchUp `.skp` files without the Trimble SDK: the 2026
+OpenSKP reads and writes SketchUp `.skp` files without the Trimble SDK: the 2026
 container that every current release saves (`{26.x}`) and the 2017
 binary format of older files (`{17.x}`). Both come out as the same
 `Model`. The core is a pure-Rust library whose only dependency is a
@@ -13,20 +13,21 @@ including embedded images and per-corner UVs), layers, per-entity
 visibility, scenes, guides, attribute dictionaries, annotations, and the
 document's settings, on both containers; the test suite checks every
 2026 corpus file against its 2017 original and against the COLLADA
-export both share. Writing is supported for the 2026 container: a
-lossless `Document` that round-trips a file byte for byte and takes
-surgical edits, and `Model::write`, which authors a 2026 file from any
-model, including one read from a 2017 file (see "Writing" below and
+export both share. Writing is supported for both containers: a
+lossless `Document` (2026) or `Document17` (2017) that round-trips a
+file byte for byte and takes surgical edits, and `Model::write` and
+`Model::write_2017`, which author a file of either container from any
+model, including one read from the other (see "Writing" below and
 `docs/WRITING.md`).
 
 ## The Rust crate
 
 ```toml
 [dependencies]
-openskp = { git = "https://github.com/hew3d/openskp" }
+openskp = "0.5"
 ```
 
-The core crate has no runtime dependencies.
+The core crate's only runtime dependency is a pure-Rust DEFLATE decoder.
 
 ### Reading a model
 
@@ -103,6 +104,11 @@ for node in model.scene() {
     // node.hidden / node.layer: visibility inputs
 }
 ```
+
+A material's `opacity` changed in 0.5.0: the file stores a
+transparency, and `opacity` is now one minus it (0.4 returned the stored
+value, so house.skp's tinted glass read 0.52 where it now reads 0.48).
+Only a value of 0.5 reads the same in both.
 
 ### Document settings
 
@@ -310,9 +316,11 @@ its settings do not name; a `Material` its
 `leader_hidden`; a `Font` its `model_height` and `height_m`; a
 `Camera` its `aspect_ratio`, `scale_2d` and `offset_2d`; the model its
 `thumbnail` and `preview`, `classifications`, `active_layer`,
-`current_material`, `selected_scene` and `app_session_count`. Every one of
-these types has a `Default`, so a program builds one by naming the
-fields it sets.
+`current_material`, `selected_scene` and `app_session_count`. Each of
+these types except `Attributes`, `Guide`, `ImagePlacement`, `Material`,
+`Style`, `Font` and `Camera` has a `Default`, so a program builds one by
+naming the fields it sets; the fields added in 0.5.0 break a struct
+literal that names every field.
 
 ## The command-line tool
 

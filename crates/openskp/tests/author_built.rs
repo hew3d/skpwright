@@ -22,9 +22,18 @@ fn cube(size: f64, material: Option<u16>) -> Mesh {
         [0.0, s, s],
     ];
     let pairs = [
-        (0, 1), (1, 2), (2, 3), (3, 0),
-        (4, 5), (5, 6), (6, 7), (7, 4),
-        (0, 4), (1, 5), (2, 6), (3, 7),
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
     ];
     let edges = pairs
         .iter()
@@ -104,7 +113,19 @@ fn built() -> Model {
         pid: 0,
         defref: 1,
         transform: [
-            1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x * openskp::INCH, 0.0, 0.0, 1.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            x * openskp::INCH,
+            0.0,
+            0.0,
+            1.0,
         ],
         is_group: false,
         material: 0,
@@ -147,16 +168,21 @@ fn check(read: &Model, what: &str) {
         .find(|r| r.def_index.is_none())
         .unwrap_or_else(|| panic!("{what}: no root run"));
     assert_eq!(
-        (root.mesh.vertices.len(), root.mesh.edges.len(), root.mesh.faces.len()),
+        (
+            root.mesh.vertices.len(),
+            root.mesh.edges.len(),
+            root.mesh.faces.len()
+        ),
         (8, 12, 6),
         "{what}: the model's box"
     );
     assert_eq!(root.placed.len(), 2, "{what}: placements");
     for f in &root.mesh.faces {
         assert_eq!(
-            read.material_of(f.front_material.unwrap_or(0)).map(|m| match m {
-                Material::Solid { name, .. } | Material::Textured { name, .. } => name.clone(),
-            }),
+            read.material_of(f.front_material.unwrap_or(0))
+                .map(|m| match m {
+                    Material::Solid { name, .. } | Material::Textured { name, .. } => name.clone(),
+                }),
             Some("Red".to_string()),
             "{what}: face material"
         );
@@ -167,7 +193,11 @@ fn check(read: &Model, what: &str) {
         .find(|r| r.def_index.is_some())
         .unwrap_or_else(|| panic!("{what}: no definition run"));
     assert_eq!(
-        (part.mesh.vertices.len(), part.mesh.edges.len(), part.mesh.faces.len()),
+        (
+            part.mesh.vertices.len(),
+            part.mesh.edges.len(),
+            part.mesh.faces.len()
+        ),
         (8, 12, 6),
         "{what}: the component's box"
     );
@@ -182,7 +212,10 @@ fn check(read: &Model, what: &str) {
     assert_eq!(scene.len(), 2, "{what}: scene nodes");
     let mut xs: Vec<f64> = scene.iter().map(|n| n.world[3]).collect();
     xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert!((xs[0] - 2.0).abs() < 1e-9 && (xs[1] - 3.0).abs() < 1e-9, "{what}: {xs:?}");
+    assert!(
+        (xs[0] - 2.0).abs() < 1e-9 && (xs[1] - 3.0).abs() < 1e-9,
+        "{what}: {xs:?}"
+    );
 }
 
 #[test]
@@ -192,7 +225,11 @@ fn a_built_model_writes_as_2017() {
     doc.verify().unwrap();
     let read = Model::parse(&doc.write()).unwrap();
     assert_eq!(read.container, Container::Carchive2017);
-    assert!(read.diagnostics.iter().all(|d| !d.is_desync()), "{:?}", read.diagnostics);
+    assert!(
+        read.diagnostics.iter().all(|d| !d.is_desync()),
+        "{:?}",
+        read.diagnostics
+    );
     assert!(
         read.diagnostics
             .iter()
@@ -201,7 +238,11 @@ fn a_built_model_writes_as_2017() {
         read.diagnostics
     );
     check(&read, "2017");
-    assert_eq!(read.active_style, Some(0), "the current settings name the style");
+    assert_eq!(
+        read.active_style,
+        Some(0),
+        "the current settings name the style"
+    );
     // With the acceptance procedure's directory set, the file joins the
     // ones SketchUp is asked to open (`docs/WRITING.md`).
     if let Some(dir) = std::env::var_os("OPENSKP_VARIANTS_DIR") {
@@ -224,7 +265,11 @@ fn an_empty_model_writes_to_both_containers() {
     let doc = Document17::from_model(&m).unwrap();
     doc.verify().unwrap();
     let read = Model::parse(&doc.write()).unwrap();
-    assert!(read.diagnostics.iter().all(|d| !d.is_desync()), "{:?}", read.diagnostics);
+    assert!(
+        read.diagnostics.iter().all(|d| !d.is_desync()),
+        "{:?}",
+        read.diagnostics
+    );
     assert!(read.geometry.iter().all(|r| r.mesh.faces.is_empty()));
     let bytes = Document::from_model(&m).unwrap().write().unwrap();
     assert_eq!(Model::parse(&bytes).unwrap().diagnostics, Vec::new());
@@ -264,7 +309,9 @@ fn a_tinted_texture_keeps_its_tint() {
             .iter()
             .filter_map(|x| match x {
                 Material::Textured {
-                    avg_rgba, colorized, ..
+                    avg_rgba,
+                    colorized,
+                    ..
                 } => Some((*avg_rgba, *colorized)),
                 _ => None,
             })
@@ -275,7 +322,8 @@ fn a_tinted_texture_keeps_its_tint() {
     let records = as_2017.records().unwrap();
     assert!(records.contains("kind: 2"), "the material's type");
     assert!(
-        records.contains("color: [200, 10, 20, 255]") && records.contains("rgba: [200, 10, 20, 255]"),
+        records.contains("color: [200, 10, 20, 255]")
+            && records.contains("rgba: [200, 10, 20, 255]"),
         "the tint in both colours"
     );
     let as_2026 = Document::from_model(&m).unwrap().write().unwrap();
@@ -303,7 +351,10 @@ fn a_model_read_in_part_is_not_written() {
         Document::from_model(&m).err().map(|e| e.to_string()),
     ] {
         let e = e.expect("refused");
-        assert!(e.contains("read in part only") && e.contains("0x9c84"), "{e}");
+        assert!(
+            e.contains("read in part only") && e.contains("0x9c84"),
+            "{e}"
+        );
     }
 }
 
@@ -356,7 +407,9 @@ fn a_definition_is_written_after_the_ones_it_places() {
         placed: vec![PlacedInstance {
             pid: 0,
             defref: 1,
-            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            transform: [
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+            ],
             is_group: false,
             ..Default::default()
         }],
@@ -365,7 +418,9 @@ fn a_definition_is_written_after_the_ones_it_places() {
     m.geometry[1].placed.push(PlacedInstance {
         pid: 0,
         defref: 2,
-        transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        transform: [
+            1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        ],
         is_group: true,
         ..Default::default()
     });
@@ -410,7 +465,11 @@ fn a_model_built_in_code_opens_as_a_new_sketchup_model_does() {
             "{what}"
         );
         assert!(u.length_snap && u.angle_snap, "{what}");
-        assert_eq!((u.length_snap_length, u.snap_angle), (0.0625, 15.0), "{what}");
+        assert_eq!(
+            (u.length_snap_length, u.snap_angle),
+            (0.0625, 15.0),
+            "{what}"
+        );
     }
 }
 
@@ -469,7 +528,8 @@ fn a_translucent_material_writes_its_transparency() {
 /// dimension is written, not left out.
 #[test]
 fn a_dimension_anchored_on_a_curve_is_written() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/circle.skp");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/circle.skp");
     let mut m = Model::parse(&std::fs::read(path).unwrap()).unwrap();
     // The circle among the model's own entities (the scale figure's
     // definition holds curves too, unplaced).
@@ -498,7 +558,11 @@ fn a_dimension_anchored_on_a_curve_is_written() {
         ..Default::default()
     });
     let doc = Document17::from_model(&m).unwrap();
-    assert!(doc.notes().iter().all(|n| !n.contains("left out")), "{:?}", doc.notes());
+    assert!(
+        doc.notes().iter().all(|n| !n.contains("left out")),
+        "{:?}",
+        doc.notes()
+    );
     let back = Model::parse(&doc.write()).unwrap();
     assert_eq!(back.dimensions.len(), 1);
     assert_eq!(back.dimensions[0].start.kind, 10);
@@ -507,8 +571,15 @@ fn a_dimension_anchored_on_a_curve_is_written() {
     let back = Model::parse(&openskp::Document::from_model(&m).unwrap().write().unwrap()).unwrap();
     assert_eq!(back.dimensions.len(), 1);
     assert_eq!(back.dimensions[0].start.kind, 10);
-    let curves: Vec<u32> = back.geometry.iter().flat_map(|r| r.curves.iter().map(|c| c.pid)).collect();
-    assert!(back.dimensions[0].start.entity.is_some_and(|e| curves.contains(&e)));
+    let curves: Vec<u32> = back
+        .geometry
+        .iter()
+        .flat_map(|r| r.curves.iter().map(|c| c.pid))
+        .collect();
+    assert!(back.dimensions[0]
+        .start
+        .entity
+        .is_some_and(|e| curves.contains(&e)));
 }
 
 #[test]
@@ -520,10 +591,17 @@ fn a_dimension_on_one_placement_of_a_definition_stays_on_it() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../corpus/pairs/anchors/dim-second-instance.skp");
     let m = Model::parse(&std::fs::read(path).unwrap()).unwrap();
-    let placed: Vec<u32> = m.geometry.iter().flat_map(|r| r.placed.iter().map(|p| p.pid)).collect();
+    let placed: Vec<u32> = m
+        .geometry
+        .iter()
+        .flat_map(|r| r.placed.iter().map(|p| p.pid))
+        .collect();
     assert_eq!(placed, [4808, 4809]);
     let paths = |m: &Model| -> Vec<Vec<u32>> {
-        m.dimensions.iter().flat_map(|d| [d.start.path.clone(), d.end.path.clone()]).collect()
+        m.dimensions
+            .iter()
+            .flat_map(|d| [d.start.path.clone(), d.end.path.clone()])
+            .collect()
     };
     assert_eq!(paths(&m), [vec![4809], vec![4809]]);
     let w17 = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
@@ -548,7 +626,11 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
     let first = &edges[0];
     let other = edges[1..]
         .iter()
-        .find(|e| [e.v0, e.v1].iter().any(|v| [first.v0, first.v1].contains(v)))
+        .find(|e| {
+            [e.v0, e.v1]
+                .iter()
+                .any(|v| [first.v0, first.v1].contains(v))
+        })
         .expect("an edge sharing a vertex with the first");
     let (e1, e2) = (first.pid, other.pid);
     let vertex = m.geometry[ri].mesh.vertex_pids[first.v0 as usize];
@@ -576,17 +658,32 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
     for (back, container) in [(&w17, "2017"), (&w26, "2026")] {
         assert_eq!(back.dimensions.len(), 1, "{container}");
         let end = &back.dimensions[0].end;
-        assert_eq!((end.kind, end.entity, end.second), (9, Some(e1), Some(e2)), "{container}");
+        assert_eq!(
+            (end.kind, end.entity, end.second),
+            (9, Some(e1), Some(e2)),
+            "{container}"
+        );
     }
 
     // Without its second edge: left out, with a note, in both.
     m.dimensions = vec![dim(crossing(None))];
     let d17 = Document17::from_model(&m).unwrap();
-    assert!(d17.notes().iter().any(|n| n.contains("left out")), "{:?}", d17.notes());
+    assert!(
+        d17.notes().iter().any(|n| n.contains("left out")),
+        "{:?}",
+        d17.notes()
+    );
     assert!(Model::parse(&d17.write()).unwrap().dimensions.is_empty());
     let d26 = openskp::Document::from_model(&m).unwrap();
-    assert!(d26.notes().iter().any(|n| n.contains("two edges meet")), "{:?}", d26.notes());
-    assert!(Model::parse(&d26.write().unwrap()).unwrap().dimensions.is_empty());
+    assert!(
+        d26.notes().iter().any(|n| n.contains("two edges meet")),
+        "{:?}",
+        d26.notes()
+    );
+    assert!(Model::parse(&d26.write().unwrap())
+        .unwrap()
+        .dimensions
+        .is_empty());
 }
 
 /// The mark on dimensions not anchored to vertices (dimension defaults
@@ -594,10 +691,14 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
 /// house model's `~` marks survive a rewrite in either container.
 #[test]
 fn the_mark_on_dimensions_not_anchored_to_vertices_is_written() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/circle.skp");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/circle.skp");
     let mut m = Model::parse(&std::fs::read(path).unwrap()).unwrap();
     let mut dd = m.dimension_defaults.clone().expect("the defaults are read");
-    assert!(!dd.highlight_non_associated, "a default document leaves the mark off");
+    assert!(
+        !dd.highlight_non_associated,
+        "a default document leaves the mark off"
+    );
     dd.highlight_non_associated = true;
     m.dimension_defaults = Some(dd);
     let as_2017 = Document17::from_model(&m).unwrap().write();
@@ -616,10 +717,14 @@ fn the_mark_on_dimensions_not_anchored_to_vertices_is_written() {
 /// a rewrite in either container.
 #[test]
 fn a_dimensions_undecoded_float_is_carried() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/dimension.skp");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/dimension.skp");
     let mut m = Model::parse(&std::fs::read(path).unwrap()).unwrap();
     assert!(!m.dimensions.is_empty(), "the fixture has dimensions");
-    assert!(m.dimensions.iter().all(|d| d.undecoded == 0.0), "authored: zero");
+    assert!(
+        m.dimensions.iter().all(|d| d.undecoded == 0.0),
+        "authored: zero"
+    );
     for (i, d) in m.dimensions.iter_mut().enumerate() {
         d.undecoded = 1.5 + i as f64;
     }

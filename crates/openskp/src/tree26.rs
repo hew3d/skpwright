@@ -94,7 +94,9 @@ impl Record {
             return Record::leaf(tag, payload);
         }
         if depth > 64 {
-            notes.push(format!("record {tag:#06x} nested deeper than 64: kept as bytes"));
+            notes.push(format!(
+                "record {tag:#06x} nested deeper than 64: kept as bytes"
+            ));
             return Record::leaf(tag, payload);
         }
         match Self::split(payload) {
@@ -148,8 +150,8 @@ impl Record {
 
     /// Parse a whole `model.dat`: exactly one top-level record.
     pub fn parse_model_dat(dat: &[u8], notes: &mut Vec<String>) -> Result<Record, Error> {
-        let parts = Self::split(dat)
-            .ok_or_else(|| Error("model.dat does not frame as a record".into()))?;
+        let parts =
+            Self::split(dat).ok_or_else(|| Error("model.dat does not frame as a record".into()))?;
         match parts.as_slice() {
             [(tag, payload)] => Ok(Record::parse(*tag, payload, 0, notes)),
             [] => Err(Error("empty model.dat".into())),
@@ -252,7 +254,9 @@ impl Record {
     /// Replace the first child with `rec.tag`, or append `rec`. Returns
     /// `false`, changing nothing, when this record is a leaf.
     pub fn set(&mut self, rec: Record) -> bool {
-        let Some(kids) = self.children_mut() else { return false };
+        let Some(kids) = self.children_mut() else {
+            return false;
+        };
         match kids.iter_mut().find(|r| r.tag == rec.tag) {
             Some(slot) => *slot = rec,
             None => kids.push(rec),
@@ -262,7 +266,9 @@ impl Record {
 
     /// Remove every child with `tag`; returns how many were removed.
     pub fn remove(&mut self, tag: u16) -> usize {
-        let Some(kids) = self.children_mut() else { return 0 };
+        let Some(kids) = self.children_mut() else {
+            return 0;
+        };
         let before = kids.len();
         kids.retain(|r| r.tag != tag);
         before - kids.len()
@@ -363,7 +369,9 @@ impl Record {
         let mut o = 0;
         while o < b.len() {
             let w = b[o] as usize;
-            let Some(v) = b.get(o + 1..o + 1 + w) else { break };
+            let Some(v) = b.get(o + 1..o + 1 + w) else {
+                break;
+            };
             out.push(v.iter().rev().fold(0u64, |a, &x| (a << 8) | x as u64));
             o += 1 + w;
         }
@@ -415,7 +423,11 @@ mod tests {
             let mut notes = Vec::new();
             let tree = Record::parse_model_dat(&dat, &mut notes).unwrap();
             assert!(notes.is_empty(), "{}: {notes:?}", p.display());
-            assert!(tree.to_bytes() == dat, "{}: tree does not round trip", p.display());
+            assert!(
+                tree.to_bytes() == dat,
+                "{}: tree does not round trip",
+                p.display()
+            );
             // Every listed container really is one here: no leaf carries
             // a container tag.
             fn check(r: &Record, p: &std::path::Path) {

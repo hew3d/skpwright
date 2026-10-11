@@ -278,7 +278,8 @@ impl Stream<'_> {
     }
     /// Consume `n` input bytes straight to the output.
     fn copy_through(&mut self, n: usize) {
-        self.out.extend_from_slice(&self.whole[self.pos..self.pos + n]);
+        self.out
+            .extend_from_slice(&self.whole[self.pos..self.pos + n]);
         self.pos += n;
         self.avail_out -= n;
     }
@@ -499,9 +500,7 @@ impl State {
             self.depth[node] = 0;
             self.opt_len = self.opt_len.wrapping_sub(1);
             if let Some(stree) = stree_len {
-                self.static_len = self
-                    .static_len
-                    .wrapping_sub(stree[node].len_or_dad as u64);
+                self.static_len = self.static_len.wrapping_sub(stree[node].len_or_dad as u64);
             }
         }
         let max_code = max_code as usize;
@@ -1219,10 +1218,7 @@ impl State {
                 return false;
             }
         }
-        if strm.avail_in() != 0
-            || self.lookahead != 0
-            || (flush != Flush::None && !self.finished)
-        {
+        if strm.avail_in() != 0 || self.lookahead != 0 || (flush != Flush::None && !self.finished) {
             let bstate = if self.level == 0 {
                 self.deflate_stored(strm, flush)
             } else {
@@ -1329,7 +1325,11 @@ mod tests {
         let mut x: u32 = 12345;
         for i in 0..300_000usize {
             x = x.wrapping_mul(1103515245).wrapping_add(12345);
-            data.push(if i % 7 == 0 { (x >> 16) as u8 } else { b'a' + (i % 5) as u8 });
+            data.push(if i % 7 == 0 {
+                (x >> 16) as u8
+            } else {
+                b'a' + (i % 5) as u8
+            });
         }
         for level in 0..=1u8 {
             let c = compress(&data, level);

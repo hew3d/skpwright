@@ -173,7 +173,12 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
             }
             let mut tally: Vec<(i64, u32)> = candidates
                 .iter()
-                .map(|&base| (base, voters.iter().filter(|(r, t)| lands(*r, t, base)).count() as u32))
+                .map(|&base| {
+                    (
+                        base,
+                        voters.iter().filter(|(r, t)| lands(*r, t, base)).count() as u32,
+                    )
+                })
                 .collect();
             let best = tally.iter().map(|(_, n)| *n).max().unwrap_or(0);
             if (best as usize) * 2 < voters.len() {

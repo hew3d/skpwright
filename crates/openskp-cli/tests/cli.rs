@@ -74,7 +74,11 @@ fn every_command_answers_help_with_its_own_page() {
         for args in [vec![c, "--help"], vec![c, "-h"], vec!["help", c]] {
             let r = openskp(&args);
             assert_eq!(r.code, OK, "{args:?}");
-            assert!(r.out.starts_with(&format!("openskp {c} ")), "{args:?}: {}", r.out);
+            assert!(
+                r.out.starts_with(&format!("openskp {c} ")),
+                "{args:?}: {}",
+                r.out
+            );
             assert!(r.err.is_empty(), "{args:?}");
         }
         // Help wins over the files that follow it.
@@ -122,11 +126,23 @@ fn a_file_name_need_not_be_text() {
     }
     let args: Vec<std::ffi::OsString> = vec!["model".into(), input.clone().into()];
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(run(&args, &mut out, &mut err), OK, "{}", String::from_utf8_lossy(&err));
+    assert_eq!(
+        run(&args, &mut out, &mut err),
+        OK,
+        "{}",
+        String::from_utf8_lossy(&err)
+    );
     let args: Vec<std::ffi::OsString> = vec!["convert".into(), input.into()];
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(run(&args, &mut out, &mut err), OK, "{}", String::from_utf8_lossy(&err));
-    assert!(dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9-2017.skp")).exists());
+    assert_eq!(
+        run(&args, &mut out, &mut err),
+        OK,
+        "{}",
+        String::from_utf8_lossy(&err)
+    );
+    assert!(dir
+        .join(std::ffi::OsStr::from_bytes(b"caf\xe9-2017.skp"))
+        .exists());
 }
 
 #[cfg(unix)]
@@ -162,7 +178,10 @@ fn a_link_is_replaced_and_never_written_through() {
     let r = openskp(&["convert", "--force", &path(&input), &path(&link)]);
     assert_eq!(r.code, OK, "{}", r.err);
     assert_eq!(std::fs::read(&other).unwrap(), b"someone else's");
-    assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(!std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
 }
 
 #[test]
@@ -183,7 +202,10 @@ fn version_prints_the_version() {
     for flag in ["--version", "-V"] {
         let r = openskp(&[flag]);
         assert_eq!(r.code, OK);
-        assert_eq!(r.out.trim(), format!("openskp {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            r.out.trim(),
+            format!("openskp {}", env!("CARGO_PKG_VERSION"))
+        );
     }
 }
 
@@ -192,12 +214,24 @@ fn a_command_line_that_is_not_understood_exits_2_on_stderr() {
     let cases: &[(&[&str], &str)] = &[
         (&[], "missing command"),
         (&["convrt", "x.skp"], "Did you mean \"convert\""),
-        (&["--verbose", "model", "x.skp"], "unrecognized global option"),
+        (
+            &["--verbose", "model", "x.skp"],
+            "unrecognized global option",
+        ),
         (&["model"], "missing <file.skp>"),
-        (&["model", "a.skp", "b.skp"], "unexpected argument \"b.skp\""),
-        (&["model", "--fast", "a.skp"], "unrecognized option \"--fast\""),
+        (
+            &["model", "a.skp", "b.skp"],
+            "unexpected argument \"b.skp\"",
+        ),
+        (
+            &["model", "--fast", "a.skp"],
+            "unrecognized option \"--fast\"",
+        ),
         (&["convert", "--to"], "--to needs a value"),
-        (&["convert", "--force=yes", "a.skp"], "--force takes no value"),
+        (
+            &["convert", "--force=yes", "a.skp"],
+            "--force takes no value",
+        ),
         (&["convert", "--force", "-f", "a.skp"], "given twice"),
         (&["copy", "a.skp"], "missing <in.skp> <out.skp>"),
     ];
@@ -205,7 +239,10 @@ fn a_command_line_that_is_not_understood_exits_2_on_stderr() {
         let r = openskp(args);
         assert_eq!(r.code, USAGE, "{args:?}");
         assert!(r.err.contains(want), "{args:?}: {}", r.err);
-        assert!(r.err.contains("USAGE"), "{args:?}: the page follows the message");
+        assert!(
+            r.err.contains("USAGE"),
+            "{args:?}: the page follows the message"
+        );
         assert!(r.out.is_empty(), "{args:?}");
     }
 }
@@ -225,7 +262,10 @@ fn options_go_before_the_files() {
     assert!(r.err.contains("options go before the files"), "{}", r.err);
     // A value is accepted joined or apart.
     let dir = scratch("order");
-    for (k, to) in [vec!["--to", "2026"], vec!["--to=2026"]].into_iter().enumerate() {
+    for (k, to) in [vec!["--to", "2026"], vec!["--to=2026"]]
+        .into_iter()
+        .enumerate()
+    {
         let out = path(dir.join(format!("o{k}.skp")));
         let mut args = vec!["convert"];
         args.extend(to);
@@ -251,7 +291,13 @@ fn global_options_come_before_the_command() {
     let loud = openskp(&["convert", &corpus("2026/box.skp"), &out]);
     assert_eq!(loud.code, OK, "{}", loud.err);
     assert!(loud.err.contains("written as"), "{}", loud.err);
-    let quiet = openskp(&["--quiet", "convert", "--force", &corpus("2026/box.skp"), &out]);
+    let quiet = openskp(&[
+        "--quiet",
+        "convert",
+        "--force",
+        &corpus("2026/box.skp"),
+        &out,
+    ]);
     assert_eq!(quiet.code, OK, "{}", quiet.err);
     assert!(quiet.err.is_empty(), "{}", quiet.err);
     // After the command, -q is the command's to refuse.
@@ -275,7 +321,11 @@ fn convert_writes_the_other_container_next_to_the_input() {
         let m = openskp::Model::read(&written).unwrap();
         assert_eq!(m.container, container, "{source}");
         assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{source}");
-        assert_eq!(std::fs::read(&input).unwrap(), before, "the input is untouched");
+        assert_eq!(
+            std::fs::read(&input).unwrap(),
+            before,
+            "the input is untouched"
+        );
     }
 }
 
@@ -294,7 +344,14 @@ fn convert_refuses_to_replace_a_file_without_force() {
     // The input is never the output, forced or not.
     let input = dir.join("in.skp");
     std::fs::copy(corpus("2026/box.skp"), &input).unwrap();
-    let r = openskp(&["convert", "--force", "--to", "2026", &path(&input), &path(&input)]);
+    let r = openskp(&[
+        "convert",
+        "--force",
+        "--to",
+        "2026",
+        &path(&input),
+        &path(&input),
+    ]);
     assert_eq!(r.code, FAILED);
     assert!(r.err.contains("is the input"), "{}", r.err);
 }
@@ -318,7 +375,10 @@ fn the_reading_commands_print_to_stdout() {
     for c in ["json", "mesh"] {
         let r = openskp(&[c, &file]);
         assert_eq!(r.code, OK, "{c}");
-        assert!(r.out.trim_start().starts_with('{') && r.out.trim_end().ends_with('}'), "{c}");
+        assert!(
+            r.out.trim_start().starts_with('{') && r.out.trim_end().ends_with('}'),
+            "{c}"
+        );
         assert!(r.err.is_empty(), "{c}");
     }
 }
@@ -331,10 +391,17 @@ fn a_file_that_cannot_be_read_exits_1() {
     for c in ["id", "model", "json", "mesh", "verify", "convert"] {
         let r = openskp(&[c, &path(dir.join("absent.skp"))]);
         assert_eq!(r.code, FAILED, "{c}");
-        assert!(r.err.starts_with("openskp: ") && r.out.is_empty(), "{c}: {}", r.err);
+        assert!(
+            r.err.starts_with("openskp: ") && r.out.is_empty(),
+            "{c}: {}",
+            r.err
+        );
         let r = openskp(&[c, &path(&junk)]);
         assert_eq!(r.code, FAILED, "{c}");
-        assert!(!r.err.contains("USAGE"), "{c}: a bad file is not a usage error");
+        assert!(
+            !r.err.contains("USAGE"),
+            "{c}: a bad file is not a usage error"
+        );
     }
 }
 
@@ -344,7 +411,11 @@ fn verify_passes_a_file_of_either_format_and_prints_its_records() {
         let r = openskp(&["verify", &corpus(file)]);
         assert_eq!(r.code, OK, "{}", r.err);
         assert!(r.out.is_empty());
-        assert!(r.err.contains("every record reads and reproduces"), "{}", r.err);
+        assert!(
+            r.err.contains("every record reads and reproduces"),
+            "{}",
+            r.err
+        );
         assert!(!r.err.contains("note:"), "{}", r.err);
     }
     let r = openskp(&["verify", "--records", &corpus("2017/box.skp")]);
@@ -371,7 +442,9 @@ fn verify_refuses_a_file_that_does_not_reproduce() {
     let other = dir.join("other.skp");
     std::fs::write(&other, b"not a model").unwrap();
     for c in ["verify", "copy"] {
-        let r = openskp(&[c, &path(&other), &path(dir.join("out.skp"))][..if c == "copy" { 3 } else { 2 }]);
+        let r = openskp(
+            &[c, &path(&other), &path(dir.join("out.skp"))][..if c == "copy" { 3 } else { 2 }],
+        );
         assert_eq!(r.code, FAILED);
         assert!(r.err.contains("not a SketchUp .skp file"), "{}", r.err);
     }
@@ -390,7 +463,10 @@ fn copy_reproduces_a_file_of_either_format() {
             args.extend([input.as_str(), out.as_str()]);
             let r = openskp(&args);
             assert_eq!(r.code, OK, "{}", r.err);
-            assert!(std::fs::read(&out).unwrap() == std::fs::read(&input).unwrap(), "{file}");
+            assert!(
+                std::fs::read(&out).unwrap() == std::fs::read(&input).unwrap(),
+                "{file}"
+            );
         }
     }
 }
@@ -444,7 +520,12 @@ fn a_long_name_and_a_closed_directory_are_written() {
     let output = closed.join("out.skp");
     std::fs::write(&output, b"old").unwrap();
     std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let r = openskp(&["convert", "--force", &corpus("2026/box.skp"), output.to_str().unwrap()]);
+    let r = openskp(&[
+        "convert",
+        "--force",
+        &corpus("2026/box.skp"),
+        output.to_str().unwrap(),
+    ]);
     std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(r.code, OK, "{}", r.err);
     assert!(std::fs::read(&output).unwrap().len() > 3);
@@ -456,5 +537,8 @@ fn a_device_is_written_to_and_stays_a_device() {
     use std::os::unix::fs::FileTypeExt;
     let r = openskp(&["convert", "--force", &corpus("2026/box.skp"), "/dev/null"]);
     assert_eq!(r.code, OK, "{}", r.err);
-    assert!(std::fs::metadata("/dev/null").unwrap().file_type().is_char_device());
+    assert!(std::fs::metadata("/dev/null")
+        .unwrap()
+        .file_type()
+        .is_char_device());
 }

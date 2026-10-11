@@ -1,6 +1,6 @@
 [package]
 name = "openskp"
-description = "Clean-room reader for SketchUp .skp files: the 2026 container and the 2017 format"
+description = "Clean-room reader and writer for SketchUp .skp files: the 2026 container and the 2017 format"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

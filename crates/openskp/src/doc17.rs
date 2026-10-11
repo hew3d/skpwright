@@ -127,7 +127,9 @@ impl Document17 {
         };
         for s in &map {
             match s {
-                Slot::Object(Entity::Vertex { pid, at, .. }) => note(*pid, Site::Vertex(*at as usize)),
+                Slot::Object(Entity::Vertex { pid, at, .. }) => {
+                    note(*pid, Site::Vertex(*at as usize))
+                }
                 Slot::Object(Entity::Edge { pid, at, .. })
                 | Slot::Object(Entity::Face { pid, at, .. }) => {
                     note(*pid, Site::Drawing(*at as usize))
@@ -173,9 +175,8 @@ impl Document17 {
     pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<Document17, Error> {
         let built = crate::env::with_env(env, || crate::build17::from_model(model))?;
         let bytes = built.file.write()?;
-        let mut doc = Document17::open(&bytes).map_err(|e| {
-            Error(format!("the written file does not read back: {e}"))
-        })?;
+        let mut doc = Document17::open(&bytes)
+            .map_err(|e| Error(format!("the written file does not read back: {e}")))?;
         doc.notes = built.notes;
         Ok(doc)
     }

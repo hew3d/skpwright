@@ -75,7 +75,10 @@ fn moving_a_vertex_changes_24_bytes() {
     doc.set_vertex(pid, [1.5, 2.5, 3.5]).unwrap();
     let out = doc.write();
     let ranges = changed_ranges(&d, &out);
-    assert!(ranges.len() <= 3 && ranges.iter().all(|(s, e)| e - s <= 24), "{ranges:?}");
+    assert!(
+        ranges.len() <= 3 && ranges.iter().all(|(s, e)| e - s <= 24),
+        "{ranges:?}"
+    );
     let span = ranges.last().unwrap().1 - ranges.first().unwrap().0;
     assert!(span <= 24, "{ranges:?}");
     let again = Model::parse(&out).unwrap();
@@ -95,10 +98,21 @@ fn hiding_an_edge_changes_one_byte() {
     doc.set_hidden(pid, true).unwrap();
     let out = doc.write();
     assert_eq!(changed_ranges(&d, &out).len(), 1);
-    assert_eq!(changed_ranges(&d, &out)[0].1 - changed_ranges(&d, &out)[0].0, 1);
+    assert_eq!(
+        changed_ranges(&d, &out)[0].1 - changed_ranges(&d, &out)[0].0,
+        1
+    );
     let again = Model::parse(&out).unwrap();
     clean(&again);
-    assert!(root_run(&again).mesh.edges.iter().find(|e| e.pid == pid).unwrap().hidden);
+    assert!(
+        root_run(&again)
+            .mesh
+            .edges
+            .iter()
+            .find(|e| e.pid == pid)
+            .unwrap()
+            .hidden
+    );
 }
 
 #[test]
@@ -177,7 +191,11 @@ fn an_edited_2017_file_converts_to_2026() {
     let again = Model::parse(&converted).unwrap();
     assert_eq!(again.diagnostics, Vec::new());
     let r = root_run(&again);
-    assert!(r.mesh.vertices.iter().any(|v| (v[0] - 9.0).abs() < 1e-6 && (v[2] - 9.0).abs() < 1e-6));
+    assert!(r
+        .mesh
+        .vertices
+        .iter()
+        .any(|v| (v[0] - 9.0).abs() < 1e-6 && (v[2] - 9.0).abs() < 1e-6));
 }
 
 /// A 2017 file can reuse a persistent id inside definitions; such an id
@@ -200,7 +218,11 @@ fn a_reused_id_is_refused() {
     }
     let pid = dup.expect("house.skp reuses vertex ids across definitions");
     let mut doc = Document17::open(&d).unwrap();
-    let err = doc.set_vertex(pid, [0.0, 0.0, 0.0]).err().unwrap().to_string();
+    let err = doc
+        .set_vertex(pid, [0.0, 0.0, 0.0])
+        .err()
+        .unwrap()
+        .to_string();
     assert!(err.contains("more than one entity"), "{err}");
     assert!(doc.write() == d);
 }

@@ -135,7 +135,8 @@ fn style_document(xml: &str) -> StyleDocument {
         } else if ty == 13 {
             // Another structured item: none is observed.
         } else {
-            let value = crate::read26::unescape(body[..end.min(body.find('<').unwrap_or(end))].trim());
+            let value =
+                crate::read26::unescape(body[..end.min(body.find('<').unwrap_or(end))].trim());
             items.push((id, ty, value));
         }
         rest = &body[end..];
@@ -148,8 +149,16 @@ fn style_document(xml: &str) -> StyleDocument {
 /// variants of the first length first).
 fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
     let a = xml_attrs(xml, ":nprEdge ")?;
-    let f = |k: &str| a.get(k).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
-    let u = |k: &str| a.get(k).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+    let f = |k: &str| {
+        a.get(k)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let u = |k: &str| {
+        a.get(k)
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+    };
     let mut lengths = Vec::new();
     let mut rest = xml;
     while let Some(i) = rest.find(":length>") {
@@ -163,7 +172,9 @@ fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
     let mut files = Vec::new();
     let mut rest = xml;
     while let Some(i) = rest.find(":image ") {
-        let Some(im) = xml_attrs(&rest[i..], ":image ") else { break };
+        let Some(im) = xml_attrs(&rest[i..], ":image ") else {
+            break;
+        };
         if let Some(name) = im.get("file_name") {
             files.push(name.clone());
         }
@@ -222,26 +233,29 @@ fn screen_images(xml: &str) -> Vec<(Watermark, Option<String>)> {
             } else {
                 xml_attrs(&entry[..entry_end], ":image ").and_then(|im| im.get("path").cloned())
             };
-            out.push((Watermark {
-                name,
-                source_file: a.get("info_filename").cloned().unwrap_or_default(),
-                background,
-                tiled: b("tiled"),
-                stretched: b("stretched"),
-                keep_aspect_ratio: b("maintainAR"),
-                position: a
-                    .get("position")
-                    .and_then(|v| v.trim().parse().ok())
-                    .unwrap_or(0),
-                mask: b("intensForAlpha"),
-                blend: f("alphaScale"),
-                scale: f("scale"),
-                image_bytes: None,
-                time: a
-                    .get("info_time")
-                    .and_then(|v| v.trim().parse().ok())
-                    .unwrap_or(0),
-            }, image_path));
+            out.push((
+                Watermark {
+                    name,
+                    source_file: a.get("info_filename").cloned().unwrap_or_default(),
+                    background,
+                    tiled: b("tiled"),
+                    stretched: b("stretched"),
+                    keep_aspect_ratio: b("maintainAR"),
+                    position: a
+                        .get("position")
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0),
+                    mask: b("intensForAlpha"),
+                    blend: f("alphaScale"),
+                    scale: f("scale"),
+                    image_bytes: None,
+                    time: a
+                        .get("info_time")
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0),
+                },
+                image_path,
+            ));
         }
         rest = &rest[i + 13..];
     }
@@ -252,7 +266,12 @@ fn screen_images(xml: &str) -> Vec<(Watermark, Option<String>)> {
 fn style_settings(
     zip: &dyn Entries,
     name: &str,
-) -> (RenderingOptions, Vec<Watermark>, Vec<crate::StyleItem>, Option<Strokes>) {
+) -> (
+    RenderingOptions,
+    Vec<Watermark>,
+    Vec<crate::StyleItem>,
+    Option<Strokes>,
+) {
     let mut ro = RenderingOptions::default();
     let mut extra = Vec::new();
     let Ok(Some(xml)) = zip.read(&format!("styles/{name}/style.xml")) else {
@@ -281,8 +300,15 @@ fn style_settings(
             let v = match ty {
                 1 => Some(crate::StyleValue::Bool(value.trim() != "0")),
                 4 => value.trim().parse::<i32>().ok().map(crate::StyleValue::Int),
-                7 => value.trim().parse::<f64>().ok().map(crate::StyleValue::Double),
-                _ => Some(crate::StyleValue::Other { kind: ty, text: value.clone() }),
+                7 => value
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .map(crate::StyleValue::Double),
+                _ => Some(crate::StyleValue::Other {
+                    kind: ty,
+                    text: value.clone(),
+                }),
             };
             if let Some(value) = v {
                 extra.push(crate::StyleItem { id, value });
@@ -468,24 +494,28 @@ fn match_photos(
                 r.data
                     .chunks_exact(24)
                     .map(|c| {
-                        let f = |k: usize| f64::from_le_bytes(c[k * 8..k * 8 + 8].try_into().unwrap());
+                        let f =
+                            |k: usize| f64::from_le_bytes(c[k * 8..k * 8 + 8].try_into().unwrap());
                         [f(0), f(1), f(2)]
                     })
                     .collect()
             })
             .unwrap_or_default();
-        out.insert(entity_id(&p)?, MatchPhoto {
-            path: text(im.get(0x2AF9)),
-            image: entry
-                .filter(|e| !e.is_empty())
-                .and_then(|e| zip.read(&e).ok().flatten())
-                .unwrap_or_default(),
-            width: uint(im.get(0x2AFC)).unwrap_or(0),
-            height: uint(im.get(0x2AFD)).unwrap_or(0),
-            time: uint(im.get(0x2AFF)).unwrap_or(0),
-            scale: f64_at(p.get(0x2907)).unwrap_or(1.0),
-            points,
-        });
+        out.insert(
+            entity_id(&p)?,
+            MatchPhoto {
+                path: text(im.get(0x2AF9)),
+                image: entry
+                    .filter(|e| !e.is_empty())
+                    .and_then(|e| zip.read(&e).ok().flatten())
+                    .unwrap_or_default(),
+                width: uint(im.get(0x2AFC)).unwrap_or(0),
+                height: uint(im.get(0x2AFD)).unwrap_or(0),
+                time: uint(im.get(0x2AFF)).unwrap_or(0),
+                scale: f64_at(p.get(0x2907)).unwrap_or(1.0),
+                points,
+            },
+        );
     }
     Ok(out)
 }
@@ -566,31 +596,34 @@ pub(crate) fn texts(
         let (layer, material, hidden) = slots.drawn(&t)?;
         let (casts_shadows, receives_shadows) = slots.shadows(&t)?;
         let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&t));
-        out.push((Text {
-            layer,
-            material,
-            hidden,
-            casts_shadows,
-            receives_shadows,
-            def_index,
-            pid: entity_id(&t.need(0x07D0)?)?,
-            content: text(t.get(0x55F1)),
-            screen_position: [
-                f64_at(t.get(0x55F2)).unwrap_or(0.0),
-                f64_at(t.get(0x55F3)).unwrap_or(0.0),
-            ],
-            anchor: anchor(t.node(0x55F4)?, t.at)?,
-            leader_offset: if leader == Leader::Pushpin {
-                m3(off)
-            } else {
-                off
+        out.push((
+            Text {
+                layer,
+                material,
+                hidden,
+                casts_shadows,
+                receives_shadows,
+                def_index,
+                pid: entity_id(&t.need(0x07D0)?)?,
+                content: text(t.get(0x55F1)),
+                screen_position: [
+                    f64_at(t.get(0x55F2)).unwrap_or(0.0),
+                    f64_at(t.get(0x55F3)).unwrap_or(0.0),
+                ],
+                anchor: anchor(t.node(0x55F4)?, t.at)?,
+                leader_offset: if leader == Leader::Pushpin {
+                    m3(off)
+                } else {
+                    off
+                },
+                leader,
+                view_direction: f64s::<3>(t.get(0x55F7), t.at).unwrap_or([0.0, 0.0, -1.0]),
+                arrow: uint(t.get(0x55FA)).unwrap_or(0),
+                font: uint(t.get(0x55F9)).and_then(|id| fonts.get(&id).copied()),
+                leader_hidden: uint(t.get(0x55FC)) == Some(0),
             },
-            leader,
-            view_direction: f64s::<3>(t.get(0x55F7), t.at).unwrap_or([0.0, 0.0, -1.0]),
-            arrow: uint(t.get(0x55FA)).unwrap_or(0),
-            font: uint(t.get(0x55F9)).and_then(|id| fonts.get(&id).copied()),
-            leader_hidden: uint(t.get(0x55FC)) == Some(0),
-        }, dicts));
+            dicts,
+        ));
     }
     Ok(out)
 }
@@ -611,27 +644,30 @@ pub(crate) fn dimensions(
         let (layer, material, hidden) = slots.drawn(&base)?;
         let (casts_shadows, receives_shadows) = slots.shadows(&base)?;
         let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&base));
-        out.push((Dimension {
-            layer,
-            material,
-            hidden,
-            casts_shadows,
-            receives_shadows,
-            arrow: uint(base.get(0x59DC)).unwrap_or(0),
-            def_index,
-            pid: entity_id(&base.need(0x07D0)?)?,
-            text_override: text(base.get(0x59D9)),
-            start: anchor(d.node(0x5BCD)?, d.at)?,
-            end: anchor(d.node(0x5BCE)?, d.at)?,
-            normal: f64s::<3>(d.get(0x5BCF), d.at)?,
-            x_axis: f64s::<3>(d.get(0x5BD0), d.at)?,
-            offset_m: f64_at(d.get(0x5BD2)).unwrap_or(0.0) / INCH,
-            text_position: uint(d.get(0x5BD4)).unwrap_or(0),
-            variant: uint(d.get(0x5BD1)).unwrap_or(1),
-            undecoded: f64_at(d.get(0x5BD3)).unwrap_or(0.0),
-            aligned: flag(base.get(0x59DB)),
-            font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
-        }, dicts));
+        out.push((
+            Dimension {
+                layer,
+                material,
+                hidden,
+                casts_shadows,
+                receives_shadows,
+                arrow: uint(base.get(0x59DC)).unwrap_or(0),
+                def_index,
+                pid: entity_id(&base.need(0x07D0)?)?,
+                text_override: text(base.get(0x59D9)),
+                start: anchor(d.node(0x5BCD)?, d.at)?,
+                end: anchor(d.node(0x5BCE)?, d.at)?,
+                normal: f64s::<3>(d.get(0x5BCF), d.at)?,
+                x_axis: f64s::<3>(d.get(0x5BD0), d.at)?,
+                offset_m: f64_at(d.get(0x5BD2)).unwrap_or(0.0) / INCH,
+                text_position: uint(d.get(0x5BD4)).unwrap_or(0),
+                variant: uint(d.get(0x5BD1)).unwrap_or(1),
+                undecoded: f64_at(d.get(0x5BD3)).unwrap_or(0.0),
+                aligned: flag(base.get(0x59DB)),
+                font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
+            },
+            dicts,
+        ));
     }
     Ok(out)
 }
@@ -652,25 +688,28 @@ pub(crate) fn radial_dimensions(
         let (layer, material, hidden) = slots.drawn(&base)?;
         let (casts_shadows, receives_shadows) = slots.shadows(&base)?;
         let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&base));
-        out.push((RadialDimension {
-            layer,
-            material,
-            hidden,
-            casts_shadows,
-            receives_shadows,
-            arrow: uint(base.get(0x59DC)).unwrap_or(0),
-            def_index,
-            pid: entity_id(&base.need(0x07D0)?)?,
-            text_override: text(base.get(0x59D9)),
-            aligned: flag(base.get(0x59DB)),
-            font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
-            edge: uint(d.get(0x5DC1)),
-            leader: [
-                f64_at(d.get(0x5DC3)).unwrap_or(0.0),
-                f64_at(d.get(0x5DC4)).unwrap_or(0.0),
-            ],
-            diameter: flag(d.get(0x5DC5)),
-        }, dicts));
+        out.push((
+            RadialDimension {
+                layer,
+                material,
+                hidden,
+                casts_shadows,
+                receives_shadows,
+                arrow: uint(base.get(0x59DC)).unwrap_or(0),
+                def_index,
+                pid: entity_id(&base.need(0x07D0)?)?,
+                text_override: text(base.get(0x59D9)),
+                aligned: flag(base.get(0x59DB)),
+                font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
+                edge: uint(d.get(0x5DC1)),
+                leader: [
+                    f64_at(d.get(0x5DC3)).unwrap_or(0.0),
+                    f64_at(d.get(0x5DC4)).unwrap_or(0.0),
+                ],
+                diameter: flag(d.get(0x5DC5)),
+            },
+            dicts,
+        ));
     }
     Ok(out)
 }
@@ -753,7 +792,8 @@ mod tests {
             "<n0:screenimage name=\"C\" info_filename=\"c.png\"><n0:images/></n0:screenimage>",
         );
         let out = screen_images(xml);
-        let paths: Vec<(String, Option<String>)> = out.into_iter().map(|(w, p)| (w.name, p)).collect();
+        let paths: Vec<(String, Option<String>)> =
+            out.into_iter().map(|(w, p)| (w.name, p)).collect();
         assert_eq!(
             paths,
             vec![
