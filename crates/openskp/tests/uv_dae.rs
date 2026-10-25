@@ -13,8 +13,12 @@
 
 use std::path::PathBuf;
 
-fn corpus(name: &str) -> Vec<u8> {
-    corpus_at("2017", name)
+/// The SketchUp ground-truth exports (`corpus/model/`) for `name`.
+fn model_file(name: &str) -> Vec<u8> {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.push("../../corpus/model");
+    p.push(name);
+    std::fs::read(p).unwrap()
 }
 
 /// A 2017 corpus file and its SketchUp 2026 twin (`corpus/2026/<name>`,
@@ -74,7 +78,7 @@ type TexturedFace = (Vec<[f64; 3]>, Vec<[f64; 2]>);
 
 /// Textured polylist faces.
 fn dae_textured(name: &str) -> Vec<TexturedFace> {
-    let doc = String::from_utf8(corpus(name)).unwrap();
+    let doc = String::from_utf8(model_file(name)).unwrap();
     let unit: f64 = attr(
         &doc[doc.find("<unit").unwrap()..doc.find("<unit").unwrap() + 80],
         "meter",

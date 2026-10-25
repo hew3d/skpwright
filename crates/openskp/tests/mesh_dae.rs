@@ -9,6 +9,14 @@
 
 use std::path::PathBuf;
 
+/// The SketchUp ground-truth exports (`corpus/model/`) for `name`.
+fn model_file(name: &str) -> Vec<u8> {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.push("../../corpus/model");
+    p.push(name);
+    std::fs::read(p).unwrap()
+}
+
 fn corpus(name: &str) -> Vec<u8> {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus/2017");
@@ -93,7 +101,7 @@ fn inner(body: &str, tag: &str) -> Option<String> {
 }
 
 fn dae_faces(name: &str) -> Vec<DaeFace> {
-    let doc = String::from_utf8(corpus(name)).unwrap();
+    let doc = String::from_utf8(model_file(name)).unwrap();
     let unit: f64 = attr(
         &doc[doc.find("<unit").unwrap()..doc.find("<unit").unwrap() + 80],
         "meter",

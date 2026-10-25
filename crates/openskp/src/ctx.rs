@@ -107,8 +107,8 @@ mod tests {
         for f in [
             "box.skp",
             "blank-template-box.skp",
-            "../legacy/box-v2013.skp",
-            "../legacy/box-v2016.skp",
+            "../2013/box.skp",
+            "../2016/box.skp",
         ] {
             assert_eq!(detect_container(&corpus(f)), Container::Carchive2017, "{f}");
         }

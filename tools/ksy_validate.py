@@ -11,8 +11,8 @@ import skpparse
 
 root = os.path.dirname(HERE)
 ok = fail = 0
-for f in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + glob.glob(os.path.join(root, "corpus", "legacy", "*.skp"))):
-    name = os.path.basename(f)
+for f in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("8", "2013", "2014", "2015", "2016")]):
+    name = os.path.relpath(f, os.path.join(root, "corpus"))
     try:
         m = Skp.from_file(f)
         ref = skpparse.parse_header(skpparse.read(f))

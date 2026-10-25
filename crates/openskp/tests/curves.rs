@@ -1,14 +1,15 @@
 //! §4t acceptance: welded/freehand `CCurve` records decode on the
 //! continuous path, and their declared member-edge counts are the exact
 //! polyline structure the COLLADA export carries. Oracle: curve.skp
-//! (blank template, two authored freehand curves) vs corpus/curve.dae's
+//! (blank template, two authored freehand curves) vs corpus/model/curve.dae's
 //! two `<lines>` geometries.
 
 use std::path::PathBuf;
 
-fn corpus(name: &str) -> PathBuf {
+/// The SketchUp ground-truth export (`corpus/model/`) for `name`.
+fn model_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.push("../../corpus/2017");
+    p.push("../../corpus/model");
     p.push(name);
     p
 }
@@ -37,7 +38,7 @@ fn corpus_at(dir: &str, name: &str) -> Vec<u8> {
 
 /// The `count` attribute of every `<lines …>` geometry in a `.dae`.
 fn dae_line_counts(name: &str) -> Vec<u32> {
-    let s = std::fs::read_to_string(corpus(name)).unwrap();
+    let s = std::fs::read_to_string(model_path(name)).unwrap();
     let mut out = Vec::new();
     let mut from = 0;
     while let Some(i) = s[from..].find("<lines ") {

@@ -9,9 +9,37 @@ and the SDK's acceptance tests parse all of them.
 | directory | contents |
 |---|---|
 | [`2026/`](2026/) | The 2026 corpus: every 2017 corpus model saved by SketchUp 2026, the format current releases write. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
-| [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature, with COLLADA (`.dae`) ground-truth exports. |
-| [`legacy/`](legacy/) | The same 1 m box saved by SketchUp 2013–2016 — container identification and version-degradation coverage. |
+| [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. |
+| [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp release 8 and 2013–2016 saves, one directory per release: container identification and version-degradation coverage. Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
+| [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
+
+## Checkpoint set
+
+A release other than 2017 and 2026 is represented by nine files, not by
+a twin of every 2017 file: the fewest 2017 models that together exercise
+every feature the whole 2017 corpus exercises (every class a file
+declares, every model feature SketchUp's content dump shows, and the
+string-length escalation), chosen by `tools/checkpoint_set.py` as a
+greedy cover with `box.skp` pinned first.
+
+| file | contributes |
+|---|---|
+| `box.skp` | the spec's reference model: faces, edges, a definition, the default layer and material |
+| `annotation-order.skp` | dimensions, text, section plane, image, construction geometry, arcs and curves, groups with transforms and paint, soft/smooth/hidden edges, hidden and back-painted faces, textured and translucent materials, nested definitions, relationships |
+| `single-line.skp` | the smallest records and non-default length units |
+| `layers.skp` | several layers, one hidden |
+| `instance-scaled.skp` | a mirrored instance transform |
+| `geo-located.skp` | a manual geo-location |
+| `face-with-hole.skp` | a face with an inner loop |
+| `match-photo.skp` | a background image and a scene with a perspective camera |
+| `long-name.skp` | a string past 255 characters |
+
+`pid-stress.skp` joins a release's set only when that release writes
+persistent ids, since its escalations (pid masks, the big-tag escape)
+need them. The deltas the spec states for a release were measured on
+same-session saves of every 2017 file, of which the checkpoint set is
+committed; the spec cites offsets in committed files only.
 
 ## Authoring conventions
 
@@ -20,8 +48,8 @@ exact dimensions** (a line entered as `1m`, a box as `1m,1m,1m`). Endpoints
 are then known constants that can be located deterministically in the byte
 stream as IEEE-754 f64 inches (`1 m = 39.37007874015748"`). Each file
 changes one thing relative to a named base file; each geometry file ships a
-same-basename `.dae` export as ground truth for coordinates, connectivity,
-material colors, and UVs.
+same-basename `.dae` in [`model/`](model/) as ground truth for coordinates,
+connectivity, material colors, and UVs.
 
 ## Provenance
 

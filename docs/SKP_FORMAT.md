@@ -63,13 +63,15 @@ Layout (offsets from `empty.skp`; all 2017 files match):
 The offsets follow from the version string's length: a `{17.0.1}` file
 has its stream at 0x4C.
 
-- The 16-byte value at 0x38 identifies the MODEL, not the format: it is
+- The 16-byte value at 0x38 (0x34 in the 2013–2016 files and 0x32 in release 8, whose version strings are shorter) identifies the MODEL, not the format: it is
   kept across re-saves of one model (`empty.skp`/`empty-2.skp` share
-  `b9a4f057…`; `box.skp` and all four `corpus/legacy` boxes share
-  `c5777fc7…`) and differs between models. SketchUp 2026's web-app
+  `b9a4f057…`) and differs between models. The files in `corpus/8` and
+  `corpus/2013` to `corpus/2016` come from save-copy, which gives every
+  copy a fresh GUID; the five boxes share none with each other or with
+  `corpus/2017/box.skp`. SketchUp 2026's web-app
   conversion does not carry it into the 2026 container (`corpus/2026`).
 - The first new-class record in the stream is always `CVersionMap`
-  (at 0x50 in a `{17.3.116}` file).
+  (its record at 0x50 in a `{17.3.116}` file).
 
 ### 2.1 String records
 
@@ -1339,9 +1341,117 @@ guarantees it.
 
 ## 14. Version scope
 
-- **2013–2016**: same outer container (header records, GUID, CArchive
-  stream); different class schemas and body layouts. Header
-  identification works; body decoding per this spec does not apply.
+Where an entry below says a difference was measured on all 92 pairs, the
+pairs are same-session saves of every `corpus/2017` file in the two
+releases; the corpus commits the checkpoint set of each release
+(`corpus/README.md`), and every offset cited is in a committed file.
+
+- **Release 8 (`{8.0.1}`)**: the 2013 layout under another version
+  string. `corpus/8/box.skp` (71176 bytes) has the same header shape
+  (GUID at 0x32, since the version string is one character shorter than
+  2013's), a `CVersionMap` at 0x50 listing the same 55 classes plus the
+  terminator, and against the same-session 2013 save differs in the
+  version string, the GUID, the header save seed and one schema number: `CArcCurve` 1 (u32 at
+  0x71) against 2 (0x73 in the 2013 file). The same holds on all 92
+  pairs (equal bodies; each 2 bytes shorter). Reopened in SketchUp, the
+  92 release-8 files describe the same model as their 2017 originals in
+  every field of `corpus/model/<name>.json` except the last digit of
+  two scene up-vectors (geometry, UVs, materials, textures, layers,
+  scenes, dimensions, text, section planes, guides, match photo, all
+  compared); what the dump does not cover (styles, shadow and display
+  settings, attributes, thumbnails) is unchecked. Against 2014 it lacks
+  the classification-schema object of the next entry. Releases 3 to 7
+  save as well in the same session (`openskp id` reads `{3.0.1}` …
+  `{7.0.1}`) and are not in the corpus: their version maps differ from
+  release 8's in 3 (7) to 27 (3) schema numbers or missing classes, and
+  their files shrink (the `box` model: 71157, 65958, 63766, 63014 and
+  54991 bytes for 7 to 3); releases 9 to 12 are not offered as save
+  targets and are unobserved.
+- **2013 (`{13.0.1}`) and 2014 (`{14.0.1}`)**: same outer container
+  (header records, GUID, CArchive stream); different class schemas and
+  body layouts. Header identification works; body decoding per this
+  spec does not apply. Measured on all 92 pairs of 2013 and 2014 files
+  written from one open document, the 2014 file differs from the 2013
+  one by these items, each present in 92 of 92 pairs unless a count is
+  given (`corpus/2013/box.skp` 71178 bytes, `corpus/2014/box.skp`
+  131113):
+  - The version map gains `CSchemaFile` (schema 1), `CSchemaFilterFile`
+    (0) and `CSchemaZipFile` (1): 108 bytes inserted at 0x54c, the
+    values at 0x569, 0x593 and 0x5b7 in the 2014 box.
+  - `CComponentInstance` is schema 4 in 2013 and 5 in 2014 (u32 at
+    0x1c5); `CSketchUpModel` is 22 and 24 (0x5df in 2013, 0x64b in 2014).
+  - A `CSchemaZipFile` object is inserted at 0x11676 in the 2014 box,
+    after the model's last settings and before the scene list (0x1160a
+    in the 2013 box; 59827 bytes): a u32 `1` and then the class
+    declaration `ff ff 01 00 0e 00` and name at 0x1167a (**candidate**:
+    the u32 is the count of such objects). It holds a UTF-16 path string ending
+    `Classifications` (`C:/Users/…/AppData/Roaming/SketchUp/Classifications`),
+    the name `IFC 2x3`, a u32 length (59619 in all 92 files, at 0x11742)
+    and then a ZIP archive (`PK\x03\x04` at 0x11746; its first entry is
+    `document.xml`). The object is identical in every file; the size
+    difference of a file is 108 + 59827 bytes plus the items below.
+  - **Candidate**: a 16-byte value is inserted in the 2014 file once per
+    `CComponentInstance` or group entity (88 of the 92 files match the
+    count of those entities in `corpus/model/<name>.json` exactly; four
+    files, among them those with an image or the most groups, hold
+    one more); their bytes differ per file and per entity, so a per-entity
+    identifier is likely, not decoded.
+  - Besides these, and the version string and GUID in the header, no
+    hunk differs: every other byte of the object stream is identical.
+- **2015 (`{15.0.1}`)**: the 2016 layout below. Over all 92 pairs
+  `corpus/2015/<name>.skp` against `corpus/2016/<name>.skp` (saves of one
+  open document) differ only in the version string, the model GUID, the
+  header save seed (in a few pairs) and
+  one version-map entry: `CSketchUpModel` schema 24 in 2015 and 25 in
+  2016 (the u32 at 0x64b, both files), a pair of equal size with no
+  other byte different. The same holds for 2014 against 2015 saves of
+  one open document, with `CArcCurve` 2 → 3 (the u32 at 0x73) as the
+  only change; the committed `corpus/2014/box.skp` and `corpus/2015/box.skp`
+  show the same map difference. A schema bump
+  with no byte change in 92 files: whether it shows in a layout this
+  corpus does not exercise is open.
+- **2016 (`{16.0.1}`)**: the 2017 object stream of §3–§13 without its
+  persistent-id layer. Measured on `corpus/2016/box.skp` against
+  `corpus/2017/box.skp` and, as a same-session check, on all 92 pairs of
+  files written from one open document (every hunk accounted for by the
+  rules below in all 92; the committed pair also differs by float
+  jitter in the camera, around 0x2146, which is session noise).
+  The version map lists the same 58 classes plus its terminator; two
+  schema numbers differ: `CEntity` 3 → 5 (the u32 at 0x38f in the 2016
+  file, 0x393 in 2017) and `CSketchUpModel` 25 → 26 (0x64b, 0x64f).
+  - After the version map the 2016 model has three u32 (`2`, `1200`,
+    `6`); 2017 has two more, the next persistent id and `0` (8 bytes,
+    at 0x7c3 in the 2016 file).
+  - Every entity preamble of §5 is `<attr-container ptr>` alone: the
+    `<pid mask> <pid>` fields are absent. In `corpus/2016/box.skp`
+    against the 2017 file that is 1146 inserted `00` (mask 0), 6
+    `02 xx` and 1476 `03 xx xx` bytes, and with the version string
+    (+4), the 8 bytes above and the two zero-run items below it accounts
+    for the whole size difference (5602 bytes). Larger files add `06 xx xx`
+    and `07 xx xx xx` masks (`house.skp`: 440 of the latter).
+    CLayer (§8.3) lacks its second pid field likewise.
+  - In every entity container (the model root and each definition) the
+    two zero runs that precede the material list and the layer list are
+    one byte longer in 2017: 3 bytes against 2. At the root of the box
+    the run is `00 00 01 01 00 00 00 00 00 00 00 01 00 00 00 ff ff` from
+    0x24f8 in the 2016 file and `00 00 00 01 01 00 00 00 00 00 00 00 01
+    00 00 00 ff ff` from 0x250c in 2017 (the `01 00 00 00` is the
+    material count, `ff ff` opens `CMaterial`); the definition that holds
+    the template's scale figure shows the same two bytes before its layer
+    count (0x2e37 in 2016, 0x2e58 in 2017). A byte diff slides an
+    inserted zero along a zero run, so a diff places these anywhere in
+    the run.
+  - The u16 0 before the scene list is absent: 14 zero bytes in 2016
+    against 16 after the shadow light/dark pair `50 00 00 00 2d 00 00 00`
+    (the shadow pair is at 0x10d92 in the 2016 box; the zero run ends at 0x10da7).
+  - The display-settings f64 at +179 of the 206-byte block holds 0.5
+    in these 2016 saves and 0.65 in the 2017 saves of the same
+    model (0x227b in 2016, 0x228b in 2017): a writer default, not a
+    layout change.
+  - **Candidate**: one reader for 2016 is the 2017 reader with the pid
+    fields skipped; no reader has been written, so this rests on byte
+    arithmetic (the box's size difference is exactly the sum of the
+    items above), not on a parse.
 - **2017 (v17.x)**: §2–§13 and §15.
 - **2026 (`{26.x}`)**: the container every current release writes — a
   ZIP archive after the leading string records, holding a self-describing

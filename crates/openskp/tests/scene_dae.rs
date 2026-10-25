@@ -10,6 +10,14 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+/// The SketchUp ground-truth exports (`corpus/model/`) for `name`.
+fn model_file(name: &str) -> Vec<u8> {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.push("../../corpus/model");
+    p.push(name);
+    std::fs::read(p).unwrap()
+}
+
 fn corpus(name: &str) -> Vec<u8> {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus/2017");
@@ -194,7 +202,7 @@ fn walk_dae_node(
 
 /// Parse: geometry id → unique positions; node library; scene roots.
 fn dae_leaf_sets(name: &str) -> Vec<BTreeSet<[i64; 3]>> {
-    let doc = String::from_utf8(corpus(name)).unwrap();
+    let doc = String::from_utf8(model_file(name)).unwrap();
     let ui = doc.find("<unit").unwrap();
     let unit: f64 = attr(&doc[ui..ui + 80], "meter").unwrap().parse().unwrap();
 

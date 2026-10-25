@@ -98,9 +98,14 @@ def main():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     fails = 0
     checks = 0
-    for skp in sorted(glob.glob(os.path.join(here, "corpus", "2017", "*.skp")) + glob.glob(os.path.join(here, "corpus", "legacy", "*.skp"))):
-        dae = skp[:-4] + ".dae"
-        name = os.path.basename(skp)[:-4]
+    for skp in sorted(glob.glob(os.path.join(here, "corpus", "2017", "*.skp")) + [os.path.join(here, "corpus", y, "box.skp") for y in ("8", "2013", "2014", "2015", "2016")]):
+        name = os.path.relpath(skp, os.path.join(here, "corpus"))[:-4]
+        if os.path.basename(os.path.dirname(skp)) != "2017":
+            # Pre-2017 saves: this FROZEN reference reads only their header
+            # (see walk_validate.py); their geometry has no check here.
+            print(f"  --   {name:30} (pre-2017: header-level only; skipped)")
+            continue
+        dae = os.path.join(here, "corpus", "model", os.path.basename(skp)[:-4] + ".dae")
         if not os.path.exists(dae):
             print(f"  --   {name:30} (no .dae; skipped)")
             continue

@@ -11,9 +11,10 @@ as well as on the originals; `tools/skp26_check.py` does the equivalence
 check from the Python instrument.
 
 Each converted file is the same model as a fully decoded 2017 file, so
-that file's decode (and its `.dae`, where one exists) is the ground truth
-for every value in the 2026 bytes. Entities can be matched between the
-two by their coordinates. No separate `.dae` is kept here.
+that file's decode (and its `.dae` in [`../model/`](../model/), where one
+exists) is the ground truth for every value in the 2026 bytes. Entities can
+be matched between the two by their coordinates. No separate `.dae` is kept
+here.
 
 | file | 2017 original | contents |
 |---|---|---|

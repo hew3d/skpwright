@@ -81,23 +81,25 @@ fn a_2026_document_is_held_to_its_file() {
     assert!(doc.verify(&d).is_err());
 }
 
-/// A file of 2013 to 2016 is named as one, not reported as damaged.
+/// A file of release 8 or of 2013 to 2016 is named as one, not reported as damaged.
 #[test]
 fn an_older_file_is_named_as_such() {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/legacy");
+    let corpus = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     let mut seen = 0;
-    for e in std::fs::read_dir(root).unwrap().flatten() {
-        if e.path().extension().is_some_and(|x| x == "skp") {
-            let d = std::fs::read(e.path()).unwrap();
-            for r in [
-                openskp::verify(&d).err(),
-                openskp::records(&d).err(),
-                openskp::repack(&d).err(),
-            ] {
-                let said = r.expect("refused").to_string();
-                assert!(said.contains("the grammar is that of release 17"), "{said}");
+    for year in ["8", "2013", "2014", "2015", "2016"] {
+        for e in std::fs::read_dir(corpus.join(year)).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "skp") {
+                let d = std::fs::read(e.path()).unwrap();
+                for r in [
+                    openskp::verify(&d).err(),
+                    openskp::records(&d).err(),
+                    openskp::repack(&d).err(),
+                ] {
+                    let said = r.expect("a pre-2017 file was accepted, not refused").to_string();
+                    assert!(said.contains("the grammar is that of release 17"), "{said}");
+                }
+                seen += 1;
             }
-            seen += 1;
         }
     }
     assert!(seen >= 4);

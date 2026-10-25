@@ -21,7 +21,7 @@ def check(name, cond, detail=""):
 # note: CVersionMap is the container and does not list itself
 CORE = {"CSketchUpModel", "CVertex", "CEdge", "CFace",
         "CComponentInstance", "CViewPage", "CLayer", "CMaterial"}
-for skp in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + glob.glob(os.path.join(root, "corpus", "legacy", "*.skp"))):
+for skp in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("8", "2013", "2014", "2015", "2016")]):
     inv = dict(skpwalk.inventory(skp))
     check(f"inventory {os.path.basename(skp):28} ({len(inv)} classes)",
           CORE <= set(inv), f"missing {CORE - set(inv)}")
@@ -142,7 +142,7 @@ check("box.skp: no component definitions",
 # names cross-check vs the .dae library_nodes (underscored)
 for nm in ("two-components.skp", "nested-component.skp"):
     sk = {d["name"].replace(" ", "_") for d in skpwalk.component_definitions(os.path.join(root, "corpus", "2017", nm))}
-    da = dae_def_names(os.path.join(root, "corpus", "2017", nm[:-4] + ".dae"))
+    da = dae_def_names(os.path.join(root, "corpus", "model", nm[:-4] + ".dae"))
     check(f"{nm[:-4]}: def names match COLLADA", sk <= da, f"{sk} vs {da}")
 
 # 9) component instances (transform + def-ref), counts vs COLLADA instance nodes
@@ -169,8 +169,8 @@ check("component-move: 2 instances of one def, translations 0 and 2.0 m",
 # instance count matches COLLADA
 for nm in ("two-components.skp", "nested-component.skp", "box-component-two-instances.skp"):
     check(f"{nm[:-4]}: instance count matches COLLADA",
-          len(inst(nm)) == dae_instance_count(os.path.join(root, "corpus", "2017", nm[:-4] + ".dae")),
-          f"skp={len(inst(nm))} dae={dae_instance_count(os.path.join(root,'corpus','2017',nm[:-4]+'.dae'))}")
+          len(inst(nm)) == dae_instance_count(os.path.join(root, "corpus", "model", nm[:-4] + ".dae")),
+          f"skp={len(inst(nm))} dae={dae_instance_count(os.path.join(root,'corpus','model',nm[:-4]+'.dae'))}")
 
 # 10) full hierarchy: instance -> definition NAME -> transform, vs COLLADA
 def dae_hierarchy(path):
@@ -194,7 +194,7 @@ def skp_hierarchy(name):
     t = skpwalk.component_tree(os.path.join(root, "corpus", "2017", name))
     return {(i["definition"], round(i["translation_m"][0], 3)) for i in t["instances"]}
 for nm in ("two-components.skp", "box-component-two-instances.skp"):
-    sk, da = skp_hierarchy(nm), dae_hierarchy(os.path.join(root, "corpus", "2017", nm[:-4] + ".dae"))
+    sk, da = skp_hierarchy(nm), dae_hierarchy(os.path.join(root, "corpus", "model", nm[:-4] + ".dae"))
     check(f"{nm[:-4]}: instance->definition->transform matches COLLADA", sk == da,
           f"skp={sorted(sk)} dae={sorted(da)}")
 
@@ -234,11 +234,11 @@ for name in ("box.skp", "triangle-face.skp", "two-components.skp", "nested-compo
 
 # 14) unified parse_model() — runs on every corpus file, geometry resolves 100%
 import glob
-for skp in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + glob.glob(os.path.join(root, "corpus", "legacy", "*.skp"))):
+for skp in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("8", "2013", "2014", "2015", "2016")]):
     try:
         m = skpwalk.parse_model(skp)
-        base = os.path.basename(skp)
-        if re.match(r"^box-v20\d\d\.skp$", base):
+        base = os.path.relpath(skp, os.path.join(root, "corpus"))
+        if os.path.basename(os.path.dirname(skp)) in ("8", "2013", "2014", "2015", "2016"):
             # Tier D pre-2017 saves: this FROZEN reference validates them at
             # header level only (version string parses in its own {N.N.N}
             # shape; parse itself doesn't raise). Full pre-2017 geometry
@@ -309,7 +309,7 @@ check("box: all faces have no front/back material",
 # 19) scene/page enumeration (two-scenes.skp) vs COLLADA camera names
 sc = skpparse.scenes(open(os.path.join(root, "corpus", "2017", "two-scenes.skp"), "rb").read())
 dae_scene = set()
-for m in re.finditer(r'name="skp_camera_(Scene_\d+)"', open(os.path.join(root, "corpus", "2017", "two-scenes.dae")).read()):
+for m in re.finditer(r'name="skp_camera_(Scene_\d+)"', open(os.path.join(root, "corpus", "model", "two-scenes.dae")).read()):
     dae_scene.add(m.group(1).replace("_", " "))
 check("two-scenes: scenes [Scene 1, Scene 2] match COLLADA cameras",
       sc == ["Scene 1", "Scene 2"] and set(sc) == dae_scene, f"skp={sc} dae={dae_scene}")
@@ -324,7 +324,7 @@ check("box: all solid materials fully opaque (opacity 1.0)",
       all(m["opacity"] == 1.0 for m in skpparse.materials(open(os.path.join(root, "corpus", "2017", "box.skp"), "rb").read())
           if m["kind"] == "solid"))
 # opacity * 255 matches a .dae alpha (0.5 -> ~128)
-_ad = ET.parse(os.path.join(root, "corpus", "2017", "attributes.dae")).getroot()
+_ad = ET.parse(os.path.join(root, "corpus", "model", "attributes.dae")).getroot()
 dae_alphas = {round(float(c.text.split()[3]) * 255) for c in _ad.iter() if c.tag.endswith("color")}
 check("attributes: 0.5 opacity -> ~128 alpha present in COLLADA",
       128 in dae_alphas or 127 in dae_alphas, str(sorted(dae_alphas)))
@@ -398,7 +398,7 @@ check("box: no construction lines", skpparse.guides(open(os.path.join(root, "cor
 uq = open(os.path.join(root, "corpus", "2017", "uv-quad.skp"), "rb").read()
 tex = [m for m in skpparse.materials(uq) if m["kind"] == "textured"]
 uvdae = re.search(r'<float_array id="ID20"[^>]*>([^<]+)</float_array>',
-                  open(os.path.join(root, "corpus", "2017", "uv-quad.dae")).read())
+                  open(os.path.join(root, "corpus", "model", "uv-quad.dae")).read())
 if tex and uvdae and tex[0].get("applied_size_in"):
     tw, th = tex[0]["applied_size_in"]
     vals = [float(x) for x in uvdae.group(1).split()]

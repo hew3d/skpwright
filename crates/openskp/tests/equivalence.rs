@@ -15,8 +15,12 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-fn corpus(name: &str) -> Vec<u8> {
-    corpus_at("2017", name)
+/// The SketchUp ground-truth exports (`corpus/model/`) for `name`.
+fn model_file(name: &str) -> Vec<u8> {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.push("../../corpus/model");
+    p.push(name);
+    std::fs::read(p).unwrap()
 }
 
 /// A 2017 corpus file and its SketchUp 2026 twin (`corpus/2026/<name>`,
@@ -180,7 +184,7 @@ struct Dae {
 }
 
 fn parse_dae(name: &str) -> Dae {
-    let doc = String::from_utf8(corpus(name)).unwrap();
+    let doc = String::from_utf8(model_file(name)).unwrap();
     let ui = doc.find("<unit").unwrap();
     let unit: f64 = attr(&doc[ui..ui + 80], "meter").unwrap().parse().unwrap();
 

@@ -1,0 +1,13 @@
+# corpus/8 — SketchUp release 8 twins
+
+The checkpoint set ([`../README.md`](../README.md)): nine
+[`../2017/`](../2017/) models, same names, written by SketchUp Make 2017
+(17.3.116) with its save-copy option for release 8 (header version
+`{8.0.1}`). Each file was written in the same session as the same-name
+file saved in the 2013 format; the deltas below were measured on such
+pairs for every 2017 file. Against that twin the only
+differences are the version string, the fresh model GUID, the
+save seed in the header and the `CArcCurve` schema number in the version map (1 here, 2 in 2013); the
+bodies are equal. Reopened in SketchUp, every file describes the model of
+its 2017 original (see [`../model/`](../model/)). Spec §14 has the
+offsets and what was checked.

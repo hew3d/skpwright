@@ -2,7 +2,7 @@
 //! - 5.2 template independence: blank-template-box parses with zero
 //!   template assumptions (Phase 0.6 removed the constants; this pins the
 //!   behavior).
-//! - 5.3 older versions: box-v2013..16 parse without panic — header-level
+//! - 5.3 older versions: the release 8 and 2013..2016 boxes parse without panic — header-level
 //!   identification + extractors work; body decode is diagnosed
 //!   degradation until their schemas are validated. Post-2017 containers
 //!   are identified and read by their own reader.
@@ -67,10 +67,11 @@ fn blank_template_box_is_template_independent() {
 #[test]
 fn pre_2017_versions_parse_with_diagnosed_degradation() {
     for (file, version) in [
-        ("../legacy/box-v2013.skp", "{13.0.1}"),
-        ("../legacy/box-v2014.skp", "{14.0.1}"),
-        ("../legacy/box-v2015.skp", "{15.0.1}"),
-        ("../legacy/box-v2016.skp", "{16.0.1}"),
+        ("../8/box.skp", "{8.0.1}"),
+        ("../2013/box.skp", "{13.0.1}"),
+        ("../2014/box.skp", "{14.0.1}"),
+        ("../2015/box.skp", "{15.0.1}"),
+        ("../2016/box.skp", "{16.0.1}"),
     ] {
         let d = corpus(file);
         let m = openskp::Model::parse(&d).unwrap_or_else(|e| panic!("{file}: {e}"));
@@ -202,8 +203,8 @@ fn long_name_escalated_strings_decode() {
 }
 
 /// The header GUID identifies the MODEL: re-saves of one model share it
-/// (empty/empty-2; box.skp and the same box saved by 2013–2016), distinct
-/// models differ, and a parsed model carries it.
+/// (empty/empty-2), a save-copy of a model gets a fresh one (the 8 and 2013 to 2016
+/// twins of box.skp), distinct models differ, and a parsed model carries it.
 #[test]
 fn header_guid_is_per_model() {
     let guid = |p: std::path::PathBuf| {
@@ -213,11 +214,12 @@ fn header_guid_is_per_model() {
             .unwrap_or_else(|| panic!("{}: no model GUID", p.display()))
     };
     let box_guid = guid(corpus_path("box.skp"));
-    for v in ["2013", "2014", "2015", "2016"] {
-        assert_eq!(
-            guid(corpus_path(&format!("../legacy/box-v{v}.skp"))),
+    // Save-copy (the 8 and 2013 to 2016 twins) assigns every copy a fresh GUID.
+    for v in ["8", "2013", "2014", "2015", "2016"] {
+        assert_ne!(
+            guid(corpus_path(&format!("../{v}/box.skp"))),
             box_guid,
-            "box saved by {v}"
+            "box save-copied as {v}"
         );
     }
     assert_eq!(
@@ -241,4 +243,36 @@ fn header_guid_is_per_model() {
         "{}",
         &j[..j.len().min(120)]
     );
+}
+
+/// Every release 8 and 2013 to 2016 save goes through the public read entry; an error is
+/// an acceptable answer, a panic is not. All panics are collected first so
+/// one run names every file that fails.
+#[test]
+fn every_older_file_reads_without_panicking() {
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    let mut files = Vec::new();
+    for year in ["8", "2013", "2014", "2015", "2016"] {
+        for e in std::fs::read_dir(corpus.join(year)).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "skp") {
+                files.push(e.path());
+            }
+        }
+    }
+    files.sort();
+    assert!(files.len() >= 4, "{} older corpus files", files.len());
+    let mut panics = Vec::new();
+    for path in &files {
+        if let Err(payload) = std::panic::catch_unwind(|| {
+            let _ = openskp::Model::read(path);
+        }) {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".into());
+            panics.push(format!("{}: {msg}", path.display()));
+        }
+    }
+    assert!(panics.is_empty(), "panicked on older files:\n{}", panics.join("\n"));
 }

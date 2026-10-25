@@ -3,9 +3,10 @@
 Every file was authored in SketchUp Make 2017 (v17.3.116) following the
 conventions in [`../README.md`](../README.md): drawn from the origin along
 the axes with typed exact dimensions, one isolated feature per file. A
-same-basename `.dae` is the COLLADA ground-truth export where geometry,
-materials, or UVs are asserted; the exporter's texture folders are not
-kept (see [`../README.md`](../README.md)). Files without a `.dae` isolate
+same-basename `.dae` in [`../model/`](../model/) is the COLLADA ground-truth
+export where geometry, materials, or UVs are asserted; the exporter's texture
+folders are not kept (see [`../README.md`](../README.md)). Files without a
+`.dae` in `model/` isolate
 structures the COLLADA exporter does not carry (annotations, guides, save
 noise).
 
