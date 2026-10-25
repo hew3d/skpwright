@@ -2074,7 +2074,8 @@ fn written_units(model: &Model) -> crate::settings::Units {
 /// the fallback, which finds geometry and leaves out what it cannot
 /// place, and what it reads of the document's settings is not the
 /// file's, so a file written from it would not be the model. A file of
-/// 2013 to 2016 has no other reader and is written as read.
+/// releases 3 to 8 or 2013 to 2016 has no other reader and is written as
+/// read.
 pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     let bad = |msg: String| Err(Error(format!("model cannot be written: {msg}")));
     let release: u32 = model

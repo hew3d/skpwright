@@ -11,7 +11,7 @@ import skpparse
 
 root = os.path.dirname(HERE)
 ok = fail = 0
-for f in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("8", "2013", "2014", "2015", "2016")]):
+for f in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016")]):
     name = os.path.relpath(f, os.path.join(root, "corpus"))
     try:
         m = Skp.from_file(f)

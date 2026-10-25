@@ -21,7 +21,7 @@ def check(name, cond, detail=""):
 # note: CVersionMap is the container and does not list itself
 CORE = {"CSketchUpModel", "CVertex", "CEdge", "CFace",
         "CComponentInstance", "CViewPage", "CLayer", "CMaterial"}
-for skp in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("8", "2013", "2014", "2015", "2016")]):
+for skp in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016")]):
     inv = dict(skpwalk.inventory(skp))
     check(f"inventory {os.path.basename(skp):28} ({len(inv)} classes)",
           CORE <= set(inv), f"missing {CORE - set(inv)}")
@@ -234,11 +234,11 @@ for name in ("box.skp", "triangle-face.skp", "two-components.skp", "nested-compo
 
 # 14) unified parse_model() — runs on every corpus file, geometry resolves 100%
 import glob
-for skp in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("8", "2013", "2014", "2015", "2016")]):
+for skp in sorted(glob.glob(os.path.join(root, "corpus", "2017", "*.skp")) + [os.path.join(root, "corpus", y, "box.skp") for y in ("3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016")]):
     try:
         m = skpwalk.parse_model(skp)
         base = os.path.relpath(skp, os.path.join(root, "corpus"))
-        if os.path.basename(os.path.dirname(skp)) in ("8", "2013", "2014", "2015", "2016"):
+        if os.path.basename(os.path.dirname(skp)) in ("3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016"):
             # Tier D pre-2017 saves: this FROZEN reference validates them at
             # header level only (version string parses in its own {N.N.N}
             # shape; parse itself doesn't raise). Full pre-2017 geometry

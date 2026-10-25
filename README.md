@@ -121,7 +121,7 @@ cargo test --workspace --release     # the acceptance suite
   out-of-memory error instead of aborting.
 - **Untested:** releases 2018–2025 are unobserved. Any file whose header
   strings are followed by a ZIP archive is read as a 2026 file.
-- **Identified but degraded:** release 8 and 2013–2016 saves parse header-level with
+- **Identified but degraded:** releases 3 to 8 and 2013–2016 saves parse header-level with
   loud diagnostics.
 - **Writing 2026 files.** A 2026 file round-trips byte for byte through
   the lossless `Document` (its DEFLATE streams re-encoded exactly), any
@@ -145,7 +145,7 @@ docs/       SKP_FORMAT.md (the spec) · SDK.md (using the SDK) · DEVELOPMENT.md
 ksy/        skp.ksy — Kaitai Struct grammar (header + record catalogue)
 crates/     openskp (core library) · openskp-cli · openskp-capi (C ABI)
 corpus/     the evidence base: 2026 saves and their 2017 originals as
-            minimal pairs, release 8 and 2013–2016 saves, ground-truth exports in
+            minimal pairs, releases 3 to 8 and 2013–2016 saves, ground-truth exports in
             model/, a full-scale third-party
             benchmark in both containers (see corpus/README.md)
 tools/      Python analysis instruments and the frozen reference parser

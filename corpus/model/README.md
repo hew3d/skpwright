@@ -2,7 +2,7 @@
 
 Ground truth for the files in [`../2017/`](../2017/), keyed by the 2017 file
 name. Each file describes the model, not a format, so the same ground truth
-serves every release's twin (`../8/`, `../2013/` through `../2016/`,
+serves every release's twin (`../3/` through `../8/`, `../2013/` through `../2016/`,
 `../2026/`).
 
 | extension | source |

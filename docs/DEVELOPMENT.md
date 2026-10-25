@@ -72,7 +72,7 @@ continue-past-unknown parsing has to be architected, not patched in.
     slot-base calibration; serves a release 17 file the grammar
     refuses (one holding a structure that is not decoded).
   - `walk.rs` / `resolve.rs` — the legacy run-based walk and modal-base
-    back-reference voting; frozen, serves release 8 and 2013–2016 degraded reads.
+    back-reference voting; frozen, serves releases 3 to 8 and 2013–2016 degraded reads.
   - `entity.rs` — per-class body readers in a `(class, schema range)`
     registry with three tiers: Full (complete reader), Skip (exact
     extent), Resync (scan forward, loudly). Unexpected schema numbers
@@ -109,7 +109,7 @@ continue-past-unknown parsing has to be architected, not patched in.
 | 2 | Class-body coverage: dimensions, text, fonts, section planes, construction points, images; the class-tier checklist |
 | 3 | Semantics: concrete mesh API, face→material linkage, scene hierarchy with composed transforms, per-entity hidden/layer flags, texture bytes |
 | 4 | UVs: the `CFaceTextureCoords` body, pin lists, and the projective UV formula |
-| 5 | Hardening: persistent-id bitmask, big-tag escapes, version degradation for release 8 and 2013–2016, stress-scale walks |
+| 5 | Hardening: persistent-id bitmask, big-tag escapes, version degradation for releases 3 to 8 and 2013–2016, stress-scale walks |
 | 6 | The single-archive model: the continuous walk, whole-model COLLADA equivalence, the third-party benchmark, and the C ABI mesh surface |
 | 7 | Writing: the lossless 2026 document, the zlib-exact encoder, authoring from a `Model`, surgical edits, SketchUp acceptance |
 | 8 | Writing 2017: the whole-file grammar on a symmetric codec, its byte-identical round trip, authoring from a `Model` |
@@ -121,7 +121,7 @@ The current test suite is the acceptance record
 
 - Every 2017-era corpus file reads whole by the grammar, and reads the
   same by the continuous walk with zero desync diagnostics; the legacy
-  fallback serves release 8 and 2013–2016 only.
+  fallback serves releases 3 to 8 and 2013–2016 only.
 - `house.skp` ≡ `house.dae` in world space (vertices, face rings,
   materials, UVs, node tree); `house-plus.skp` ≡ `house.skp` with its
   annotations surfacing as data only.
@@ -176,7 +176,7 @@ Roughly in order of likely value:
   evidence is cheapest as web-app conversions of 2017 corpus files
   (`corpus/2026/README.md`); settings the web app cannot edit come from
   SketchUp Make 2017 pairs converted the same way.
-- **Release 8 and 2013–2016 body decode.** The container parses today; class bodies
+- **Releases 3 to 8 and 2013–2016 body decode.** The container parses today; class bodies
   differ per release. The `(class, schema range)` registry is the
   intended landing zone; an evidence corpus per release would be needed.
 - **Remaining record fields.** The unknowns of `SKP_FORMAT.md` §15 —

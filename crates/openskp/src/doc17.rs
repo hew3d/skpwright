@@ -37,8 +37,8 @@ pub(crate) fn repacked(d: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 /// The file by the whole grammar, which is that of release 17: a file
-/// of another release in the same container (2013 to 2016, 2018 to
-/// 2020) has other layouts, and is named as such rather than reported
+/// of another release in the same container (3 to 8, 2013 to 2016, 2018
+/// to 2020) has other layouts, and is named as such rather than reported
 /// as damaged.
 fn grammar(d: &[u8]) -> Result<crate::file17::File17, Error> {
     if let Some((version, _)) = crate::header_info(d) {

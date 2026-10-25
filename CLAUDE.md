@@ -41,7 +41,7 @@ Rust SDK (`crates/openskp` + CLI + C ABI), and the evidence corpus.
 ```
 corpus/2026/         the 2026 corpus: 2017 corpus models saved by SketchUp 2026 (README lists purposes)
 corpus/2017/         authored minimal pairs (README lists purposes)
-corpus/8/ 2013/ … 2016/   SketchUp release 8 and 2013–2016 saves, one directory per release, each holding the checkpoint set (corpus/README.md)
+corpus/3/ … 8/ 2013/ … 2016/   SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release, each holding the checkpoint set (corpus/README.md)
 corpus/model/        ground truth keyed by 2017 file name: .dae (COLLADA), .json (content dump)
 corpus/third-party/  the benchmark model in both containers
 corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
@@ -109,7 +109,7 @@ byte for byte from it, and parses zero-desync on the continuous path;
 space; the third-party benchmark matches its export exactly (vertices,
 face rings, materials, all textured faces' UVs); the spec's class
 catalogue is machine-checked against `CVersionMap`. The legacy path
-serves release 8 and v2013–16 only. Every 2017 corpus file has a 2026 twin, and every
+serves releases 3 to 8 and v2013–16 only. Every 2017 corpus file has a 2026 twin, and every
 twin (and theater-2026) reads equivalent to its 2017 original (geometry, scene, materials, layers,
 UVs, scenes, guides, document settings; `images`/`attributes` differ by
 design), and

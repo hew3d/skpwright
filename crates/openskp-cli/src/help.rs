@@ -163,8 +163,8 @@ A 2026 file is checked as its archive and as the record tree of its
 model. A 2017 file is checked as its records, from the header to the
 last byte, written back through a store map assigned anew; one that
 holds a structure this tool does not decode is named and exits 1, and
-so is a file of another release in the same container (2013 to 2016,
-2018 to 2020), whose records are not decoded.
+so is a file of another release in the same container (3 to 8, 2013 to
+2016, 2018 to 2020), whose records are not decoded.
 
 EXAMPLES
     openskp verify house.skp

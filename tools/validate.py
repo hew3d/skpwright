@@ -98,7 +98,7 @@ def main():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     fails = 0
     checks = 0
-    for skp in sorted(glob.glob(os.path.join(here, "corpus", "2017", "*.skp")) + [os.path.join(here, "corpus", y, "box.skp") for y in ("8", "2013", "2014", "2015", "2016")]):
+    for skp in sorted(glob.glob(os.path.join(here, "corpus", "2017", "*.skp")) + [os.path.join(here, "corpus", y, "box.skp") for y in ("3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016")]):
         name = os.path.relpath(skp, os.path.join(here, "corpus"))[:-4]
         if os.path.basename(os.path.dirname(skp)) != "2017":
             # Pre-2017 saves: this FROZEN reference reads only their header

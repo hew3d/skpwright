@@ -35,11 +35,10 @@ fn corpus(name: &str) -> Vec<u8> {
 /// and the CCurve body are all decoded now, so attributes.skp holds the
 /// same zero-desync bar as every other clean file.
 ///
-/// Pre-2017 files (`box-v2013..16`) must PARSE, but their body layouts are
-/// Phase 5.3 territory: until then, walking them may record degradation
-/// diagnostics — which is the plan's 5.3 bar ("graceful, diagnosed
-/// degradation"), loud instead of silent. What is NOT acceptable for them
-/// is a panic or a parse error.
+/// Pre-2017 files (releases 3 to 8, 2013 to 2016) live in their own
+/// directories and are not read here; `version_hardening.rs` holds their
+/// bar (parse without panic, diagnosed degradation), since their body
+/// layouts are not decoded.
 #[test]
 fn clean_corpus_has_zero_desync_diagnostics() {
     let mut checked_2017 = 0;

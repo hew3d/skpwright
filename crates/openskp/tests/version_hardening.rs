@@ -2,7 +2,7 @@
 //! - 5.2 template independence: blank-template-box parses with zero
 //!   template assumptions (Phase 0.6 removed the constants; this pins the
 //!   behavior).
-//! - 5.3 older versions: the release 8 and 2013..2016 boxes parse without panic — header-level
+//! - 5.3 older versions: the release 3..8 and 2013..2016 boxes parse without panic — header-level
 //!   identification + extractors work; body decode is diagnosed
 //!   degradation until their schemas are validated. Post-2017 containers
 //!   are identified and read by their own reader.
@@ -67,6 +67,11 @@ fn blank_template_box_is_template_independent() {
 #[test]
 fn pre_2017_versions_parse_with_diagnosed_degradation() {
     for (file, version) in [
+        ("../3/box.skp", "{3.0.1}"),
+        ("../4/box.skp", "{4.0.1}"),
+        ("../5/box.skp", "{5.0.1}"),
+        ("../6/box.skp", "{6.0.1}"),
+        ("../7/box.skp", "{7.0.1}"),
         ("../8/box.skp", "{8.0.1}"),
         ("../2013/box.skp", "{13.0.1}"),
         ("../2014/box.skp", "{14.0.1}"),
@@ -203,8 +208,9 @@ fn long_name_escalated_strings_decode() {
 }
 
 /// The header GUID identifies the MODEL: re-saves of one model share it
-/// (empty/empty-2), a save-copy of a model gets a fresh one (the 8 and 2013 to 2016
-/// twins of box.skp), distinct models differ, and a parsed model carries it.
+/// (empty/empty-2), a save-copy of a model gets a fresh one (the 3 to 8 and 2013 to
+/// 2016 twins of box.skp, distinct from the original and from each other),
+/// distinct models differ, and a parsed model carries it.
 #[test]
 fn header_guid_is_per_model() {
     let guid = |p: std::path::PathBuf| {
@@ -214,13 +220,11 @@ fn header_guid_is_per_model() {
             .unwrap_or_else(|| panic!("{}: no model GUID", p.display()))
     };
     let box_guid = guid(corpus_path("box.skp"));
-    // Save-copy (the 8 and 2013 to 2016 twins) assigns every copy a fresh GUID.
-    for v in ["8", "2013", "2014", "2015", "2016"] {
-        assert_ne!(
-            guid(corpus_path(&format!("../{v}/box.skp"))),
-            box_guid,
-            "box save-copied as {v}"
-        );
+    // Save-copy (the 3 to 8 and 2013 to 2016 twins) assigns every copy a fresh GUID.
+    let mut seen = std::collections::HashSet::from([box_guid.clone()]);
+    for v in ["3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016"] {
+        let g = guid(corpus_path(&format!("../{v}/box.skp")));
+        assert!(seen.insert(g), "box save-copied as {v} repeats a GUID");
     }
     assert_eq!(
         guid(corpus_path("empty.skp")),
@@ -245,22 +249,37 @@ fn header_guid_is_per_model() {
     );
 }
 
-/// Every release 8 and 2013 to 2016 save goes through the public read entry; an error is
+/// Every release 3 to 8 and 2013 to 2016 save goes through the public read entry; an error is
 /// an acceptable answer, a panic is not. All panics are collected first so
-/// one run names every file that fails.
+/// one run names every file that fails. Each release directory holds
+/// exactly the checkpoint set (`corpus/README.md`).
 #[test]
 fn every_older_file_reads_without_panicking() {
+    const CHECKPOINT_SET: [&str; 9] = [
+        "annotation-order.skp",
+        "box.skp",
+        "face-with-hole.skp",
+        "geo-located.skp",
+        "instance-scaled.skp",
+        "layers.skp",
+        "long-name.skp",
+        "match-photo.skp",
+        "single-line.skp",
+    ];
     let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     let mut files = Vec::new();
-    for year in ["8", "2013", "2014", "2015", "2016"] {
-        for e in std::fs::read_dir(corpus.join(year)).unwrap().flatten() {
-            if e.path().extension().is_some_and(|x| x == "skp") {
-                files.push(e.path());
-            }
-        }
+    for year in ["3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016"] {
+        let mut names: Vec<String> = std::fs::read_dir(corpus.join(year))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "skp"))
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, CHECKPOINT_SET, "corpus/{year} is the checkpoint set");
+        files.extend(names.iter().map(|n| corpus.join(year).join(n)));
     }
-    files.sort();
-    assert!(files.len() >= 4, "{} older corpus files", files.len());
     let mut panics = Vec::new();
     for path in &files {
         if let Err(payload) = std::panic::catch_unwind(|| {

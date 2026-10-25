@@ -185,7 +185,7 @@ every record in the place the format gives it, nothing searched for. A
 file the grammar refuses — one holding a structure that is not decoded,
 named in `Diagnostic::WholeFileRefused` — is served by the continuous
 walk. The 2017 **legacy byte-scan path** — used only when both fail, and
-for files of 2013 to 2016, and recorded as a diagnostic when it
+for files of releases 3 to 8 and 2013 to 2016, and recorded as a diagnostic when it
 triggers — cannot resolve these as fully: it leaves `texts`, `dimensions`,
 and `fonts` empty, and scene entity-id lists (`hidden_entities`,
 `active_section_planes`, `hidden_layers`) empty. Instances and placed
@@ -233,7 +233,7 @@ read to the same `Model`. A 2026 file's `model_guid` comes from
 positions in the archive's `model.dat`, and `images` lists every PNG/JPEG
 entry in the archive.
 
-Pre-2017 files (release 8 and 2013–2016) parse header-level with recorded degradation;
+Pre-2017 files (releases 3 to 8 and 2013–2016) parse header-level with recorded degradation;
 their body layouts are not decoded.
 
 ## Writing
@@ -451,7 +451,7 @@ world-space assembly in any language.
   added watermark (see `docs/SKP_FORMAT.md` §16.14). ZIP entries over
   1 GiB, or claiming more compression than DEFLATE can reach, are
   refused. 2018–2025 are
-  unobserved; release 8 and 2013–2016 degrade loudly.
+  unobserved; releases 3 to 8 and 2013–2016 degrade loudly.
 - **Writing.** Both containers. 2026: `Document::open(b).write() == b`
   for every corpus file, with and without re-encoding every entry;
   every corpus model writes and reads back equivalent under the same

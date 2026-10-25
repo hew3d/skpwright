@@ -63,12 +63,12 @@ Layout (offsets from `empty.skp`; all 2017 files match):
 The offsets follow from the version string's length: a `{17.0.1}` file
 has its stream at 0x4C.
 
-- The 16-byte value at 0x38 (0x34 in the 2013–2016 files and 0x32 in release 8, whose version strings are shorter) identifies the MODEL, not the format: it is
+- The 16-byte value at 0x38 (0x34 in the 2013–2016 files and 0x32 in releases 3 to 8, whose version strings are shorter) identifies the MODEL, not the format: it is
   kept across re-saves of one model (`empty.skp`/`empty-2.skp` share
-  `b9a4f057…`) and differs between models. The files in `corpus/8` and
-  `corpus/2013` to `corpus/2016` come from save-copy, which gives every
-  copy a fresh GUID; the five boxes share none with each other or with
-  `corpus/2017/box.skp`. SketchUp 2026's web-app
+  `b9a4f057…`) and differs between models. The files in `corpus/3` to
+  `corpus/8` and `corpus/2013` to `corpus/2016` come from save-copy,
+  which gives every copy a fresh GUID; the ten boxes share none with
+  each other or with `corpus/2017/box.skp`. SketchUp 2026's web-app
   conversion does not carry it into the 2026 container (`corpus/2026`).
 - The first new-class record in the stream is always `CVersionMap`
   (its record at 0x50 in a `{17.3.116}` file).
@@ -1346,6 +1346,69 @@ pairs are same-session saves of every `corpus/2017` file in the two
 releases; the corpus commits the checkpoint set of each release
 (`corpus/README.md`), and every offset cited is in a committed file.
 
+- **Releases 3 to 7 (`{3.0.1}` … `{7.0.1}`)**: the header shape of
+  release 8 (version string at 0x24, GUID at 0x32, `CVersionMap` at
+  0x50) over an object stream whose layouts differ from release 8's.
+  The header identifies the release and the version map lists the
+  classes; the bodies are undecoded, and `verify` refuses such a file by
+  its release. Measured on same-session saves of every 2017 file in
+  releases 3 to 8 (one open document per model, six saves): the version
+  map of each release differs from the next release's by the same list
+  of changes in all 92 files, and the shared classes keep their order.
+  The `box` model is 54991, 63014, 63766, 65958 and 71157 bytes in
+  releases 3 to 7 (71176 in 8). The changes, with the u32 schema
+  offsets in `corpus/<release>/box.skp`:
+  - 3 → 4: the map grows from 45 to 51 classes (plus the terminator),
+    gaining `CAttribute`, `CAttributeContainer` and `CAttributeNamed`
+    (schema 0; at 0x8d, 0xbb and 0xe1 in the release 4 box), `CCamera`
+    (4, 0xf7), `CFaceTextureCoords` (4, 0x3a3) and `CPageList` (1,
+    0x48f), and bumps `CComponentBehavior` 3 → 4 (0xb9 in release 3,
+    0x13f in 4), `CConstructionLine` 0 → 1 (0x171, 0x1f7), `CCurve` 3 → 4
+    (0x1b1, 0x237), `CEntity` 2 → 3 (0x2df, 0x365), `CLayer` 1 → 2
+    (0x34d, 0x3ff), `CRenderingOptions` 22 → 25 (0x455, 0x521),
+    `CSketchUpModel` 10 → 12 (0x4e9, 0x5b5), `CThumbnail` 0 → 1 (0x56d,
+    0x639) and `CViewPage` 6 → 9 (0x59d, 0x669). The streams first
+    differ at 0xd1f (release 3) and 0xdeb (release 4): release 3 holds
+    `ff fe ff 00 14 0b …` there, release 4 `00 00 00 ff fe ff 00 ff ff
+    05 00 07 00 …`.
+  - 4 → 5: the maps list the same classes; `CComponentInstance` 3 → 4
+    (0x19b), `CDrawingElement` 8 → 9 (0x325) and `CRenderingOptions`
+    25 → 28 (0x521), the same offsets in both files. The streams first
+    differ at 0xec6.
+  - 5 → 6: the map grows from 51 to 55 classes, gaining
+    `CBackgroundImage` (1; 0x109 in the release 6 box), `CSkpStyle` (1,
+    0x619), `CSkpStyleManager` (2, 0x641) and `CWatermarkManager` (2,
+    0x719), and bumps `CCamera` 4 → 5 (0xf7 in release 5, 0x11f in 6),
+    `CDib` 2 → 3 (0x26d, 0x295), `CDimension` 0 → 1 (0x289, 0x2b1),
+    `CDimensionLinear` 4 → 6 (0x2b1, 0x2d9), `CRenderingOptions` 28 →
+    32 (0x521, 0x549), `CSkFont` 0 → 1 (0x577, 0x59f), `CSketchUpModel`
+    12 → 18 (0x5b5, 0x5dd), `CTextStyle` 4 → 5 (0x605, 0x66f),
+    `CTexture` 4 → 6 (0x61d, 0x687) and `CViewPage` 9 → 11 (0x669,
+    0x6d3). The streams first differ 8 bytes after the map (0x6bd in
+    release 5, 0x751 in 6): release 5 holds `ff ff 03 00 04 00 …` there,
+    release 6 `06 00 00 00 ff ff 03 00 …`.
+  - 6 → 7: the maps list the same classes; `CAttributeNamed` 0 → 1
+    (0xe1), `CBackgroundImage` 1 → 9 (0x109), `CComponentBehavior` 4 → 5
+    (0x167), `CRenderingOptions` 32 → 35 (0x549) and `CSketchUpModel`
+    18 → 22 (0x5dd), the same offsets in both files. The streams first
+    differ at 0xe86: release 6 holds `ff fe ff 00 ff ff 05 00 …` there,
+    release 7 `00 00 00 00 ff fe ff 00 02 00 00 00 …`.
+  - 7 → 8: `CBackgroundImage` 9 → 10 (0x109), `CRenderingOptions` 35 →
+    36 (0x549) and `CViewPage` 11 → 12 (0x6d3), the same offsets in
+    both files. The streams first differ at 0x2216.
+  - Byte probes of the checkpoint set, short of decoding. The
+    273-character description of `long-name.skp` is present byte for
+    byte in every release, behind the escalated length prefix of §11
+    (`ff fe ff ff 11 01`), and the file holds two more occurrences of
+    that prefix (`ff fe ff ff`) than `box.skp` in every release. PNG
+    signatures (`89 50 4e 47`): `box.skp` holds two in releases 3 to 6
+    and three in 7 and 8; `match-photo.skp` holds two in releases 3 to
+    5, three in 6 and four in 7 and 8, so it exceeds `box.skp` by one
+    from release 6 on and not before (**candidate**: the background
+    image is first written at release 6, where `CBackgroundImage`
+    enters the map). From release 6 to 7 every file of the set gains
+    one signature; from 7 to 8 only `annotation-order.skp` changes,
+    gaining two (7 to 9).
 - **Release 8 (`{8.0.1}`)**: the 2013 layout under another version
   string. `corpus/8/box.skp` (71176 bytes) has the same header shape
   (GUID at 0x32, since the version string is one character shorter than
@@ -1360,13 +1423,9 @@ releases; the corpus commits the checkpoint set of each release
   scenes, dimensions, text, section planes, guides, match photo, all
   compared); what the dump does not cover (styles, shadow and display
   settings, attributes, thumbnails) is unchecked. Against 2014 it lacks
-  the classification-schema object of the next entry. Releases 3 to 7
-  save as well in the same session (`openskp id` reads `{3.0.1}` …
-  `{7.0.1}`) and are not in the corpus: their version maps differ from
-  release 8's in 3 (7) to 27 (3) schema numbers or missing classes, and
-  their files shrink (the `box` model: 71157, 65958, 63766, 63014 and
-  54991 bytes for 7 to 3); releases 9 to 12 are not offered as save
-  targets and are unobserved.
+  the classification-schema object of the next entry; against release
+  7, see *Releases 3 to 7* above. Releases 9 to 12 are not offered as
+  save targets and are unobserved.
 - **2013 (`{13.0.1}`) and 2014 (`{14.0.1}`)**: same outer container
   (header records, GUID, CArchive stream); different class schemas and
   body layouts. Header identification works; body decoding per this

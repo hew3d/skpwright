@@ -10,7 +10,7 @@ and the SDK's acceptance tests parse all of them.
 |---|---|
 | [`2026/`](2026/) | The 2026 corpus: every 2017 corpus model saved by SketchUp 2026, the format current releases write. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
 | [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. |
-| [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp release 8 and 2013–2016 saves, one directory per release: container identification and version-degradation coverage. Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
+| [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: container identification and version-degradation coverage. Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
 | [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
 

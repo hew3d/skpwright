@@ -107,6 +107,8 @@ mod tests {
         for f in [
             "box.skp",
             "blank-template-box.skp",
+            "../3/box.skp",
+            "../8/box.skp",
             "../2013/box.skp",
             "../2016/box.skp",
         ] {
