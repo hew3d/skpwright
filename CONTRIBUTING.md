@@ -11,7 +11,9 @@ OpenSKP documents and reads the `.skp` format **without** the Trimble
 SketchUp SDK. Every format fact in this repository derives from one of:
 
 - observing `.skp` files (authored samples or contributed third-party files),
-- their COLLADA (`.dae`) exports, or
+- SketchUp's own exports of those files — a COLLADA (`.dae`) export, or a
+  dump of the model's content produced by a script in SketchUp's Ruby
+  console — or
 - general public knowledge of Microsoft MFC `CArchive` serialization.
 
 Contributions must never introduce knowledge taken from the SketchUp C SDK,
@@ -20,6 +22,17 @@ SketchUp binaries, or any material derived from those sources. If you have
 studied the Trimble SDK's serialization internals, please do not contribute
 format findings here — that protection is what makes this project
 distributable.
+
+SketchUp's Ruby console is an **instrument, not a witness**. Operating
+SketchUp through it — saving a model as an older format version, drawing
+a corpus sample with exact coordinates, exporting a model's vertices,
+materials or settings as a second oracle beside COLLADA — reveals nothing
+a menu or an export would not, so it is allowed and its scripts are
+recorded with the corpus. What it must never be is evidence: an API
+method, constant or property name, or a passage of the API documentation,
+is never cited in support of a byte layout. An export describes the
+*model*; the specification is about the *bytes*, and every claim about
+them still needs a corpus file and offsets.
 
 Practical consequences:
 

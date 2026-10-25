@@ -13,10 +13,17 @@ Rust SDK (`crates/openskp` + CLI + C ABI), and the evidence corpus.
 ## Hard rules (non-negotiable)
 
 1. **Clean-room only.** Every format fact must derive from observing
-   `.skp` files (authored or third-party), their COLLADA exports, or
-   public knowledge of Microsoft MFC `CArchive` serialization. **Never**
-   use Trimble/SketchUp code — the Ruby API, C SDK, headers, constants,
-   or any SDK-derived knowledge; none of it may enter this repo.
+   `.skp` files (authored or third-party), SketchUp's own exports of
+   them (COLLADA, or a model dump made through SketchUp's Ruby
+   console), or public knowledge of Microsoft MFC `CArchive`
+   serialization. **Never** use Trimble/SketchUp code — the C SDK,
+   headers, constants, the Ruby API's implementation, or any
+   SDK-derived knowledge; none of it may enter this repo. SketchUp's
+   Ruby console is an instrument, never a witness: scripts may drive
+   SketchUp (save a model as any format version, author corpus files,
+   dump a model's content as an oracle) exactly as the menus would, but
+   no API name, constant or documentation is ever cited as evidence
+   for a byte layout. A spec claim cites corpus files and offsets only.
 2. **Evidence-based claims.** Record offsets and the corpus file they
    came from. Mark inferred-but-unverified findings as candidates. Do not
    overstate.

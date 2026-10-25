@@ -15,9 +15,14 @@ from three kinds of evidence:
    named base file (see [`corpus/`](../corpus)). Known constants (e.g.
    1 m = 39.37007874015748") are searchable as f64 bit patterns, which
    turns "where is the coordinate?" into a deterministic query.
-2. **COLLADA ground truth.** SketchUp's own `.dae` export of every
-   geometry sample supplies exact coordinates, connectivity, material
-   colors, and UVs to validate against.
+2. **SketchUp's own exports as ground truth.** The `.dae` export of
+   every geometry sample supplies exact coordinates, connectivity,
+   material colors, and UVs to validate against. Where COLLADA is
+   silent (scenes, guides, styles, document settings), a dump of the
+   model's content scripted in SketchUp's Ruby console serves the same
+   role. Both describe the model, not the file: the console drives
+   SketchUp as the menus would, and nothing from the API's names or
+   documentation is cited as evidence for a byte layout.
 3. **Public MFC `CArchive` knowledge.** The container is a standard MFC
    object stream; its tag protocol and string encodings are documented
    public behavior, which converted decoding from guessing into walking

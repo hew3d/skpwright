@@ -5,7 +5,8 @@ the 2026 container that every current SketchUp release writes (a ZIP
 archive holding a self-describing record tree, §16) and the 2017 binary
 format (one MFC `CArchive` stream, §2–§13), as established by clean-room
 reverse engineering. Every statement derives from observing `.skp` files,
-their COLLADA exports, or public knowledge of Microsoft MFC `CArchive`
+SketchUp's own exports of them (COLLADA, or a model dump scripted in its
+Ruby console), or public knowledge of Microsoft MFC `CArchive`
 serialization and the ZIP format — never from the Trimble SDK. Facts that
 rest on a single observed instance are marked **candidate**; unknown
 regions are listed in §15 (2017) and §16.16 (2026).

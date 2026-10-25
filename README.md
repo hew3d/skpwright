@@ -25,11 +25,12 @@ one model, and writes that model back out as either:
   pairs and ground-truth exports behind every format claim, doubling as
   the test suite's oracle.
 
-Everything derives from observing `.skp` files, their COLLADA exports,
-and public knowledge of MFC `CArchive` serialization and the ZIP format.
-**No Trimble SDK,
-headers, or SDK-derived knowledge is used** — see the clean-room policy
-in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Everything derives from observing `.skp` files, SketchUp's own exports
+of them (COLLADA, and model dumps scripted in its Ruby console), and
+public knowledge of MFC `CArchive` serialization and the ZIP format.
+**No Trimble SDK, headers, or SDK-derived knowledge is used**; SketchUp
+is only ever operated, never read — see the clean-room policy in
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## The format in one paragraph
 
