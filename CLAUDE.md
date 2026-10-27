@@ -122,7 +122,8 @@ files. Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.9.
 ## Commands
 
 - Build/test: `cargo test --workspace --release`
-- Lint: `cargo clippy --workspace --all-targets -- -D warnings` (kept clean on current stable)
+- Lint: `cargo clippy --workspace --all-targets -- -D warnings` (kept clean on current stable); also with `--features openskp/mutation`
+- Mutation matrix (release rules vs the checkpoint sets): `cargo test --release -p openskp --features mutation --test mutation`
 - Verify grammar + reference parser: `./scripts/verify.sh`
 - Analyze bytes: `python3 tools/skptool.py <cmd> corpus/2017/<file>.skp`
   (Python tooling is stdlib-only)

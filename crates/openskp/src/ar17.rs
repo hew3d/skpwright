@@ -9,18 +9,23 @@
 //! 1-based store map (one running slot counter for class declarations and
 //! objects), lazy class declaration at first use, back-references by slot,
 //! the big-tag escape at slot 0x7FFF, string length escalation and the
-//! presence-masked persistent id.
+//! presence-masked persistent id, which the codec reads and writes only
+//! in a release that stores it (§14, [`Release::has_pids`]).
 
 use std::collections::HashMap;
 
 use crate::file17::{Body, Obj, Ptr};
 use crate::model::Error;
+use crate::Release;
 
 pub(crate) type R<T = ()> = Result<T, Error>;
 
 const W_NEW_CLASS: u16 = 0xFFFF;
 const W_BIG: u16 = 0x7FFF;
 const DW_BIG_CLASS: u32 = 0x8000_0000;
+/// The ids of objects read in place ([`Ar::inline`]) count from here,
+/// past every store-map slot a file can hold.
+pub(crate) const INLINE_IDS: u32 = 0x4000_0000;
 
 /// Deepest object nesting followed: definitions inline inside instances
 /// inside definitions. Far past any observed model; a stream that nests
@@ -81,8 +86,9 @@ pub(crate) struct Frame {
 /// What a reader that collects ([`Ar::collector`]) holds when the file
 /// is read: every object as the entity the model is built from, by
 /// slot, and the records of the classes the settings are read from.
-#[derive(Default)]
 pub(crate) struct Collected {
+    /// The release the file was read as.
+    pub release: Release,
     /// The store map: slot 0 a sentinel, a class or an object at every
     /// other.
     pub map: Vec<crate::carchive::Slot>,
@@ -97,9 +103,24 @@ pub(crate) struct Collected {
     pub records: HashMap<u32, Body>,
 }
 
+impl Collected {
+    fn new(release: Release) -> Collected {
+        Collected {
+            release,
+            map: vec![crate::carchive::Slot::Sentinel],
+            definitions: Vec::new(),
+            attributes: Vec::new(),
+            file: Frame::default(),
+            records: HashMap::new(),
+        }
+    }
+}
+
 /// The codec. `Ar::reader` reads, `Ar::writer` writes; every field method
 /// takes `&mut` to the value and does the one or the other.
 pub(crate) struct Ar<'a> {
+    /// The release whose layouts the stream holds.
+    release: Release,
     /// Reading: the objects are collected, and every pointer read is a
     /// reference to one.
     collected: Option<Collected>,
@@ -122,6 +143,12 @@ pub(crate) struct Ar<'a> {
     /// version map gives them when writing.
     schemas: HashMap<String, u16>,
     depth: u32,
+    /// Reading: the objects read in place so far ([`Ar::inline`]).
+    inlined: u32,
+    /// Writing: objects named by reference only, written where the
+    /// first reference to them falls (a flattened file,
+    /// [`crate::file17::write_flat`]).
+    pub pending: HashMap<u32, Body>,
 }
 
 fn err<T>(msg: String) -> R<T> {
@@ -132,13 +159,15 @@ impl<'a> Ar<'a> {
     /// A reader that keeps no tree of objects: each is handed over as
     /// it is read ([`Collected`]), and the pointer to it reads as a
     /// reference.
-    pub fn collector(d: &'a [u8], pos: usize) -> Ar<'a> {
-        let mut ar = Ar::reader(d, pos);
-        ar.collected = Some(Collected {
-            map: vec![crate::carchive::Slot::Sentinel],
-            ..Default::default()
-        });
+    pub fn collector(d: &'a [u8], pos: usize, release: Release) -> Ar<'a> {
+        let mut ar = Ar::reader(d, pos, release);
+        ar.collected = Some(Collected::new(release));
         ar
+    }
+
+    /// The release whose layouts the stream holds.
+    pub fn release(&self) -> Release {
+        self.release
     }
 
     /// Reading, with the objects collected.
@@ -180,8 +209,9 @@ impl<'a> Ar<'a> {
         }
     }
 
-    pub fn reader(d: &'a [u8], pos: usize) -> Ar<'a> {
+    pub fn reader(d: &'a [u8], pos: usize, release: Release) -> Ar<'a> {
         Ar {
+            release,
             collected: None,
             open: Vec::new(),
             rd: Some(d),
@@ -194,11 +224,14 @@ impl<'a> Ar<'a> {
             slot_of_id: HashMap::new(),
             schemas: HashMap::new(),
             depth: 0,
+            inlined: 0,
+            pending: HashMap::new(),
         }
     }
 
-    pub fn writer() -> Ar<'static> {
+    pub fn writer(release: Release) -> Ar<'static> {
         Ar {
+            release,
             collected: None,
             open: Vec::new(),
             rd: None,
@@ -211,6 +244,8 @@ impl<'a> Ar<'a> {
             slot_of_id: HashMap::new(),
             schemas: HashMap::new(),
             depth: 0,
+            inlined: 0,
+            pending: HashMap::new(),
         }
     }
 
@@ -415,8 +450,13 @@ impl<'a> Ar<'a> {
     }
 
     /// A presence-masked persistent id (§5.1): a mask byte, then the
-    /// nonzero bytes of the id, low to high.
+    /// nonzero bytes of the id, low to high. A release without the field
+    /// (§14) holds nothing here: nothing is read or written, and the
+    /// value is left as it is.
     pub fn pid(&mut self, v: &mut u32) -> R {
+        if !self.release.has_pids() {
+            return Ok(());
+        }
         if self.reading() {
             let at = self.pos;
             let mut mask = 0u8;
@@ -561,7 +601,8 @@ impl<'a> Ar<'a> {
             return Ok(Ptr::New(Box::new(Obj { id, body })));
         };
         (frame.end, frame.last) = (self.pos, self.slots);
-        c.map[id as usize] = crate::carchive::Slot::Object(crate::read17::entity(&body, &frame));
+        c.map[id as usize] =
+            crate::carchive::Slot::Object(crate::read17::entity(&body, &frame, c.release));
         if let Some(container) = crate::read17::attributes_of(&body) {
             c.attributes.push((id, container));
         }
@@ -594,6 +635,11 @@ impl<'a> Ar<'a> {
     fn write_ptr(&mut self, p: &mut Ptr) -> R {
         match p {
             Ptr::Null => self.out.extend_from_slice(&[0, 0]),
+            Ptr::Ref(id) if !self.slot_of_id.contains_key(id) && self.pending.contains_key(id) => {
+                let body = self.pending.remove(id).expect("pending");
+                let mut p = Ptr::New(Box::new(Obj { id: *id, body }));
+                return self.write_ptr(&mut p);
+            }
             Ptr::Ref(id) => {
                 let slot = *self.slot_of_id.get(id).ok_or_else(|| {
                     Error(format!(
@@ -646,6 +692,40 @@ impl<'a> Ar<'a> {
             }
         }
         Ok(())
+    }
+
+    /// An object held in place of a pointer, by a release whose stream
+    /// writes its fields where a later release writes a pointer to it
+    /// (§14, [`Release::camera_is_object`]): no tag, no store-map slot.
+    /// Read, it gets an id of its own past every slot, so the model
+    /// finds it as it finds an object; written, its body is written.
+    pub fn inline(&mut self, p: &mut Ptr, class: &'static str) -> R {
+        let at = self.pos();
+        if self.reading() {
+            self.inlined += 1;
+            let id = INLINE_IDS + self.inlined;
+            let mut body = Body::new(class)
+                .ok_or_else(|| Error(format!("no layout for class {class} at {at:#x}")))?;
+            crate::file17::layout(self, &mut body)
+                .map_err(|e| Error(format!("{class} in place at {at:#x}: {}", e.0)))?;
+            if let Some(c) = self.collected.as_mut() {
+                c.records.insert(id, body);
+                *p = Ptr::Ref(id);
+            } else {
+                *p = Ptr::New(Box::new(Obj { id, body }));
+            }
+            return Ok(());
+        }
+        if let Ptr::Ref(id) = p {
+            if let Some(body) = self.pending.remove(id) {
+                *p = Ptr::New(Box::new(Obj { id: *id, body }));
+            }
+        }
+        match p {
+            Ptr::New(o) if o.body.class_name() == class => crate::file17::layout(self, &mut o.body)
+                .map_err(|e| Error(format!("{class} in place: {}", e.0))),
+            _ => err(format!("{class} in place at {at:#x} is not one")),
+        }
     }
 
     /// A counted list of pointers.

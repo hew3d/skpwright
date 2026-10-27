@@ -26,6 +26,7 @@ mod mesh;
 mod model;
 mod read17;
 mod read26;
+mod release;
 mod resolve;
 mod settings;
 mod settings17;
@@ -45,6 +46,9 @@ pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
 pub use tree26::{Body, Record};
 // `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
 pub use model::{Error, Model, Node};
+#[cfg(feature = "mutation")]
+pub use release::mutation;
+pub use release::Release;
 pub use settings::{
     Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,
     MatchPhoto, RadialDimension, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes,

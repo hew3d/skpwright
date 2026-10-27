@@ -1,12 +1,29 @@
 //! `verify`, `records` and `repack` over the whole corpus, in both
 //! containers.
 
-use openskp::{detect_container, Container, Document, Document17};
+use openskp::{detect_container, Container, Document, Document17, Release};
 
+/// The corpus directory of a release: `2016` for 2016, `8` for 8.
+fn release_dir(r: Release) -> String {
+    if r.number() >= 13 {
+        format!("20{}", r.number())
+    } else {
+        r.number().to_string()
+    }
+}
+
+/// The 2026 corpus and that of every release the grammar holds.
 fn corpus() -> Vec<std::path::PathBuf> {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     let mut files = Vec::new();
-    for dir in ["2026", "2017"] {
+    let mut dirs = vec!["2026".to_string()];
+    dirs.extend(
+        Release::ALL
+            .into_iter()
+            .filter(|r| r.grammar())
+            .map(release_dir),
+    );
+    for dir in dirs {
         for e in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
             if e.path().extension().is_some_and(|x| x == "skp") {
                 files.push(e.path());
@@ -79,28 +96,4 @@ fn a_2026_document_is_held_to_its_file() {
     doc.verify(&d).unwrap();
     doc.set_entry("extra.txt", b"more".to_vec());
     assert!(doc.verify(&d).is_err());
-}
-
-/// A file of releases 3 to 8 or of 2013 to 2016 is named as one, not reported as damaged.
-#[test]
-fn an_older_file_is_named_as_such() {
-    let corpus = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
-    let mut seen = 0;
-    for year in ["3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016"] {
-        for e in std::fs::read_dir(corpus.join(year)).unwrap().flatten() {
-            if e.path().extension().is_some_and(|x| x == "skp") {
-                let d = std::fs::read(e.path()).unwrap();
-                for r in [
-                    openskp::verify(&d).err(),
-                    openskp::records(&d).err(),
-                    openskp::repack(&d).err(),
-                ] {
-                    let said = r.expect("a pre-2017 file was accepted, not refused").to_string();
-                    assert!(said.contains("the grammar is that of release 17"), "{said}");
-                }
-                seen += 1;
-            }
-        }
-    }
-    assert!(seen >= 90, "{seen} older files");
 }

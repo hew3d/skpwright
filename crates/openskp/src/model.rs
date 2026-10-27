@@ -370,8 +370,8 @@ impl Model {
             }
         }
         let hdr = header::parse_header(d).ok_or_else(|| Error("malformed .skp header".into()))?;
-        if !hdr.version.starts_with("{17.") {
-            // The grammar is that of release 17.
+        if !crate::Release::of_version(&hdr.version).is_some_and(crate::Release::grammar) {
+            // A release whose layouts the grammar does not hold (§14).
             return Self::parse_walk(d, hdr);
         }
         match Self::parse_grammar(d, &hdr) {
@@ -410,6 +410,15 @@ impl Model {
         };
         let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed))
             .ok_or("an instance names a definition the file does not hold")?;
+        // A release without instance identifiers reads none (§14, 2013).
+        if crate::Release::of_version(&hdr.version).is_some_and(|r| !r.instance_has_guid()) {
+            for p in m.geometry.iter_mut().flat_map(|g| g.placed.iter_mut()) {
+                p.guid.clear();
+            }
+            for i in &mut m.instances {
+                i.guid.clear();
+            }
+        }
         m.diagnostics.insert(0, Diagnostic::WholeFile);
         Ok(m)
     }
@@ -1382,7 +1391,6 @@ impl Model {
         }
     }
 
-    /// Read and parse a `.skp` file from disk.
     /// Write the model as a 2026 `.skp` file (`docs/WRITING.md`): the
     /// same as `Document::from_model(self)?.write_to(path)`.
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
@@ -1398,6 +1406,106 @@ impl Model {
             .map_err(|e| Error(e.to_string()))
     }
 
+    /// The release of the `CArchive` container the model was read from
+    /// (`Release::R2016` for a `{16.0.1}` file), or `None` for a model
+    /// of the 2026 container, one built in code, or a version that is
+    /// no release of the container. For a release before 2017 the
+    /// entity ids (`pid`) are store-map slots: unique and stable for
+    /// that file, not across SketchUp saves.
+    pub fn release(&self) -> Option<crate::Release> {
+        match self.container {
+            Container::Carchive2017 => crate::Release::of_version(&self.version),
+            _ => None,
+        }
+    }
+
+    /// The model as the bytes of a 2017-container file of `release`
+    /// (§14), with a note for each thing the release cannot hold:
+    /// persistent ids before 2017, and whatever the writer leaves out
+    /// ([`Document17::notes`](crate::Document17::notes)). Only the
+    /// releases the grammar holds are written ([`crate::Release::grammar`]);
+    /// any other is an error naming them. The release 2017 is
+    /// [`write_2017`](Self::write_2017)'s.
+    pub fn to_release(&self, release: crate::Release) -> Result<(Vec<u8>, Vec<String>), Error> {
+        self.to_release_with(release, crate::WriteEnv::system())
+    }
+
+    /// [`to_release`](Self::to_release) with the save time and seed
+    /// taken from `env` rather than the system: the same model, release
+    /// and `env` give the same bytes.
+    pub fn to_release_with(
+        &self,
+        release: crate::Release,
+        env: crate::WriteEnv,
+    ) -> Result<(Vec<u8>, Vec<String>), Error> {
+        let doc = crate::Document17::from_model_for_with(self, release, env)?;
+        let mut notes = Vec::new();
+        // Slot ids of a release without ids are not ids SketchUp saved,
+        // and a model without any has none to lose.
+        let source_has_ids =
+            self.release().is_none_or(crate::Release::has_pids) && self.max_pid() > 0;
+        if !release.has_pids() && source_has_ids {
+            notes.push(format!(
+                "persistent ids are not stored by release {}; SketchUp assigns new ones",
+                release.number()
+            ));
+        }
+        notes.extend(doc.notes().iter().cloned());
+        Ok((doc.write(), notes))
+    }
+
+    /// The largest persistent id any entity of the model holds, 0 for a
+    /// model without ids.
+    pub(crate) fn max_pid(&self) -> u32 {
+        self.geometry
+            .iter()
+            .flat_map(|r| {
+                r.mesh
+                    .vertex_pids
+                    .iter()
+                    .copied()
+                    .chain(r.mesh.edges.iter().map(|e| e.pid))
+                    .chain(r.mesh.faces.iter().map(|f| f.pid))
+                    .chain(r.placed.iter().map(|p| p.pid))
+                    .chain(r.sections.iter().map(|s| s.pid))
+                    .chain(r.curves.iter().map(|c| c.pid))
+                    .chain(r.guide_points.iter().map(|g| g.pid))
+                    .chain(r.polylines.iter().map(|g| g.pid))
+                    .chain(r.images.iter().map(|i| i.pid))
+            })
+            .chain(self.texts.iter().map(|x| x.pid))
+            .chain(self.dimensions.iter().map(|d| d.pid))
+            .chain(self.radial_dimensions.iter().map(|d| d.pid))
+            .chain(self.guides.iter().map(|g| g.pid))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Write the model as a `.skp` file of `release` at `path`
+    /// ([`to_release`](Self::to_release)); returns the notes of what the
+    /// release could not hold.
+    pub fn write_as(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        release: crate::Release,
+    ) -> Result<Vec<String>, Error> {
+        self.write_as_with(path, release, crate::WriteEnv::system())
+    }
+
+    /// [`write_as`](Self::write_as) with the save time and seed taken
+    /// from `env` ([`to_release_with`](Self::to_release_with)).
+    pub fn write_as_with(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        release: crate::Release,
+        env: crate::WriteEnv,
+    ) -> Result<Vec<String>, Error> {
+        let (bytes, notes) = self.to_release_with(release, env)?;
+        std::fs::write(path, bytes).map_err(|e| Error(e.to_string()))?;
+        Ok(notes)
+    }
+
+    /// Read and parse a `.skp` file from disk.
     pub fn read(path: impl AsRef<std::path::Path>) -> Result<Model, Error> {
         let d = std::fs::read(path).map_err(|e| Error(e.to_string()))?;
         Model::parse(&d)

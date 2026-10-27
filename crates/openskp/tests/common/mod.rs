@@ -13,6 +13,33 @@ pub fn model(rel: &str) -> Model {
     Model::read(&p).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
+/// The bytes of a corpus file.
+pub fn corpus_bytes(rel: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus")
+        .join(rel);
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+/// A 2017-container file with its header's version string replaced
+/// (`{9.0.1}`, `{2018.0.0}`): the second string record, a UTF-16 string
+/// behind `ff fe ff` and a one-byte length. The body is untouched.
+pub fn relabel(d: &[u8], version: &str) -> Vec<u8> {
+    let record = |at: usize| -> usize {
+        assert_eq!(d[at..at + 3], [0xff, 0xfe, 0xff], "a string record at {at}");
+        at + 4 + 2 * d[at + 3] as usize
+    };
+    let at = record(0);
+    let end = record(at);
+    let units: Vec<u16> = version.encode_utf16().collect();
+    assert!(units.len() < 255);
+    let mut out = d[..at].to_vec();
+    out.extend_from_slice(&[0xff, 0xfe, 0xff, units.len() as u8]);
+    out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+    out.extend_from_slice(&d[end..]);
+    out
+}
+
 /// Every 2026 corpus file next to its 2017 original, plus the third-party
 /// benchmark pair.
 pub fn pairs() -> Vec<(String, String)> {
@@ -754,8 +781,19 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         b.active_style,
         "{what}: active style"
     );
-    let active = b.active_style.expect("active style");
-    if b.container == openskp::Container::Zip {
+    // A file of a release without styles (before 6) holds none.
+    let active = match b.active_style {
+        Some(i) => i,
+        None => {
+            assert!(
+                a.styles.is_empty() && b.styles.is_empty(),
+                "{what}: active style"
+            );
+            0
+        }
+    };
+    if b.styles.is_empty() {
+    } else if b.container == openskp::Container::Zip {
         same_rendering(
             &a.rendering.as_ref().unwrap().style_view(),
             &b.styles[active].settings.style_view(),
@@ -854,7 +892,10 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     let instance_pids = |m: &Model| -> std::collections::BTreeSet<u32> {
         m.instances.iter().map(|i| i.pid).collect()
     };
-    let same_ids = instance_pids(a) == instance_pids(b);
+    // A release without persistent ids (§14) gives its entities the ids
+    // of their places in the file, which no other file shares.
+    let stored = |m: &Model| openskp::Release::of_version(&m.version).is_none_or(|r| r.has_pids());
+    let same_ids = instance_pids(a) == instance_pids(b) && stored(a) && stored(b);
     let texts = |m: &Model| -> BTreeMap<String, openskp::Text> {
         m.texts
             .iter()

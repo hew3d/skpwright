@@ -3,9 +3,10 @@
 //!   template assumptions (Phase 0.6 removed the constants; this pins the
 //!   behavior).
 //! - 5.3 older versions: the release 3..8 and 2013..2016 boxes parse without panic — header-level
-//!   identification + extractors work; body decode is diagnosed
-//!   degradation until their schemas are validated. Post-2017 containers
-//!   are identified and read by their own reader.
+//!   identification + extractors work; a release the grammar holds (2015,
+//!   2016) is read whole by it, the others are diagnosed degradation until
+//!   their layouts are decoded. Post-2017 containers are identified and
+//!   read by their own reader.
 //! - 5.4 long strings: the MFC length escalation decodes real >255-char
 //!   strings (proves Phase 0.5 on authored data).
 
@@ -92,9 +93,19 @@ fn pre_2017_versions_parse_with_diagnosed_degradation() {
             m.layers.iter().any(|l| l.name == "Layer0"),
             "{file}: Layer0 extracted"
         );
-        // Degradation on these bodies is allowed but must be RECORDED, not
-        // silent: any surviving junk runs come with diagnostics.
-        // (No assertion on counts — 5.3's full decode is future work.)
+        let grammar = openskp::Release::of_version(version).is_some_and(|r| r.grammar());
+        if grammar {
+            // A release the grammar holds is read whole, by the grammar.
+            assert!(
+                matches!(m.diagnostics.first(), Some(openskp::Diagnostic::WholeFile)),
+                "{file}: {:?}",
+                m.diagnostics
+            );
+            assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{file}");
+        }
+        // Degradation on the other bodies is allowed but must be RECORDED,
+        // not silent: any surviving junk runs come with diagnostics.
+        // (No assertion on counts — their full decode is future work.)
     }
 }
 
@@ -255,7 +266,7 @@ fn header_guid_is_per_model() {
 /// exactly the checkpoint set (`corpus/README.md`).
 #[test]
 fn every_older_file_reads_without_panicking() {
-    const CHECKPOINT_SET: [&str; 9] = [
+    const CHECKPOINT_SET: [&str; 10] = [
         "annotation-order.skp",
         "box.skp",
         "face-with-hole.skp",
@@ -264,6 +275,7 @@ fn every_older_file_reads_without_panicking() {
         "layers.skp",
         "long-name.skp",
         "match-photo.skp",
+        "render-aa-off.skp",
         "single-line.skp",
     ];
     let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
@@ -293,5 +305,9 @@ fn every_older_file_reads_without_panicking() {
             panics.push(format!("{}: {msg}", path.display()));
         }
     }
-    assert!(panics.is_empty(), "panicked on older files:\n{}", panics.join("\n"));
+    assert!(
+        panics.is_empty(),
+        "panicked on older files:\n{}",
+        panics.join("\n")
+    );
 }

@@ -18,7 +18,7 @@ use crate::ar17::{Collected, Frame, S16};
 use crate::carchive::{Child, Slot};
 use crate::entity::{DefMeta, DimensionBody, Entity, Ftc, RadialDimensionBody, TextBody};
 use crate::file17::{
-    AttrVal, Axes17, Body, Camera17, Entry, File17, InstanceClass, Ptr, Rendering17, Shadow17,
+    AttrVal, Axes17, Body, Camera17, Entry, File17, InstanceClass, Pre, Ptr, Rendering17, Shadow17,
     Style17, StyleVal, Watermark17, ITEM_WATERMARKS,
 };
 use crate::model::Error;
@@ -98,8 +98,13 @@ pub(crate) fn attributes_of(b: &Body) -> Option<u32> {
     b.pre()?.attrs.id()
 }
 
-/// An object as the entity the model is built from.
-pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
+/// An object as the entity the model is built from. In a release that
+/// stores no persistent ids (§14) an entity's id is its store-map slot:
+/// unique within the file and the same on every read of its bytes, so
+/// what the model keys by id — scene visibility, annotation anchors,
+/// in-place edits — holds.
+pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
+    let pid = |p: &Pre| if release.has_pids() { p.pid } else { f.id };
     match b {
         Body::VersionMap(v) => Entity::VersionMap {
             entries: v
@@ -128,7 +133,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             entries: v.entries.len(),
         },
         Body::Material(v) => Entity::Material {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             name: v.name.text(),
             dib: v
                 .texture
@@ -137,13 +142,13 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
                 .unwrap_or(Child::Null),
         },
         Body::Layer(v) => Entity::Layer {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             name: v.name.text(),
             hidden: v.hidden != 0,
             rgba: v.rgba,
         },
         Body::Def(v) => Entity::ComponentDef {
-            pid: v.space.pre.pid,
+            pid: pid(&v.space.pre),
             meta: Box::new(DefMeta {
                 name: v.name.text(),
                 desc: v.description.text(),
@@ -167,14 +172,14 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             entities: v.space.entities.iter().map(child).collect(),
         },
         Body::Vertex(v) => Entity::Vertex {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             x: v.p[0],
             y: v.p[1],
             z: v.p[2],
             at: f.marks[0] as u32,
         },
         Body::Edge(v) => Entity::Edge {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             at: f.marks[0] as u32,
             material: slot16(&v.drawbase.material),
             flags: flags(&v.drawbase),
@@ -192,7 +197,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             edge_uses: v.uses.iter().map(child).collect(),
         },
         Body::Face(v) => Entity::Face {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             at: f.marks[0] as u32,
             front_material: slot16(&v.drawbase.material),
             back_material: slot16(&v.back_material),
@@ -203,15 +208,15 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             attrs: child(&v.pre.attrs),
         },
         Body::ArcCurve(v) => Entity::ArcCurve {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             params: Box::new(v.params),
         },
         Body::Curve(v) => Entity::Curve {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             members: v.members,
         },
         Body::Instance(v) if v.class == InstanceClass::Image => Entity::Image {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             defref: slot32(&v.definition),
             transform: Box::new(v.transform),
             hidden: v.drawbase.hidden != 0,
@@ -219,7 +224,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             flags: flags(&v.drawbase),
         },
         Body::Instance(v) => Entity::InstancePlaced {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             defref: slot32(&v.definition),
             transform: Box::new(v.transform),
             tf_at: f.marks[1],
@@ -237,7 +242,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             }),
         },
         Body::Relationship(v) => Entity::Relationship {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             a: child(&v.a),
             b: child(&v.b),
             next: Child::Null,
@@ -245,7 +250,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
         Body::Ftc(v) => {
             let part = |lo: usize, hi: usize| -> Vec<f64> { v.k[lo..hi].to_vec() };
             Entity::FaceTextureCoords {
-                pid: v.pre.pid,
+                pid: pid(&v.pre),
                 ftc: Box::new(Ftc {
                     front: part(0, 9).try_into().unwrap_or([0.0; 9]),
                     front_extra: part(9, 12).try_into().unwrap_or([0.0; 3]),
@@ -263,10 +268,15 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             italic: v.tail[1] != 0,
             size_pt: u32::from_le_bytes([v.tail[2], v.tail[3], v.tail[4], v.tail[5]]),
             model_height: v.tail[6] != 0,
-            height_in: f64::from_le_bytes(v.tail[7..15].try_into().unwrap()),
+            // A release before 6 holds no height: the default (§14).
+            height_in: if release.font_tail_len() < 15 {
+                10.0
+            } else {
+                f64::from_le_bytes(v.tail[7..15].try_into().unwrap())
+            },
         },
         Body::RadialDimension(v) => Entity::RadialDimension {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             body: Box::new(RadialDimensionBody {
                 drawn: drawn(&v.drawbase),
                 arrow: v.arrow,
@@ -279,12 +289,12 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             }),
         },
         Body::Polyline(v) => Entity::Polyline {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             points_in: v.points.clone(),
             drawn: drawn(&v.drawbase),
         },
         Body::Dimension(v) => Entity::Dimension {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             body: Box::new(DimensionBody {
                 drawn: drawn(&v.drawbase),
                 arrow: v.arrow,
@@ -318,7 +328,7 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             }),
         },
         Body::Text(v) => Entity::Text {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             body: Box::new(TextBody {
                 drawn: drawn(&v.drawbase),
                 content: v.content.text(),
@@ -336,18 +346,18 @@ pub(crate) fn entity(b: &Body, f: &Frame) -> Entity {
             }),
         },
         Body::SectionPlane(v) => Entity::SectionPlane {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             plane: v.plane,
             drawn: drawn(&v.drawbase),
         },
         Body::GuidePoint(v) => Entity::ConstructionPoint {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             points_in: Box::new([v.point, v.anchor]),
             drawn: drawn(&v.drawbase),
             flag: v.b,
         },
         Body::GuideLine(v) => Entity::ConstructionLine {
-            pid: v.pre.pid,
+            pid: pid(&v.pre),
             params: Box::new(v.params),
             drawn: drawn(&v.drawbase),
         },
@@ -399,6 +409,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         file,
         records,
         attributes: owned,
+        ..
     } = c;
     definitions.sort_by_key(|f| f.id);
 
@@ -530,7 +541,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
                         *id as usize,
                         (
                             image_bytes(&t.image, &records),
-                            camera_of(&t.camera, &records),
+                            camera_of(&t.camera, &records, f.release),
                         ),
                     )),
                     _ => None,
@@ -638,7 +649,10 @@ fn materials(ids: &[u32], records: &HashMap<u32, Body>) -> (Vec<Material>, Vec<(
                     texture: (!file_name.is_empty()).then_some(file_name),
                     applied_size_in: Some((t.size_in[0], t.size_in[1])),
                     jpeg_quality: quality,
-                    image_bytes: image_bytes(&t.image, records),
+                    image_bytes: match &t.embedded {
+                        Some(d) => Some(d.data.0.clone()).filter(|b| !b.is_empty()),
+                        None => image_bytes(&t.image, records),
+                    },
                     avg_rgba: Some(t.color),
                     colorized: m.kind == 2,
                     texture_avg_rgba: Some(m.rgba),
@@ -693,22 +707,36 @@ fn images(ids: &[u32], records: &HashMap<u32, Body>) -> Vec<Image> {
         .collect()
 }
 
-fn camera(c: &Camera17) -> Option<Camera> {
+/// A camera. A release before 4 holds the unit view direction in place
+/// of the target (§14, [`crate::Release::camera_is_object`]): the target
+/// reads as the point one inch along it from the eye.
+fn camera(c: &Camera17, release: crate::Release) -> Option<Camera> {
     let mut d = c.body.to_vec();
+    if !release.camera_is_object() {
+        let f = |d: &[u8], o: usize| f64::from_le_bytes(d[o..o + 8].try_into().unwrap());
+        for k in 0..3 {
+            let t = f(&d, 8 * k) + f(&d, 24 + 8 * k);
+            d[24 + 8 * k..32 + 8 * k].copy_from_slice(&t.to_le_bytes());
+        }
+    }
     d.extend_from_slice(&c.tail);
     Camera::from_2017(&d, 0, c.body.len(), c.description.text())
 }
 
-fn camera_of(p: &Ptr, records: &HashMap<u32, Body>) -> Option<Camera> {
+fn camera_of(p: &Ptr, records: &HashMap<u32, Body>, release: crate::Release) -> Option<Camera> {
     match records.get(&p.id()?)? {
-        Body::Camera(c) => camera(c),
+        Body::Camera(c) => camera(c, release),
         _ => None,
     }
 }
 
-fn rendering(r: &Rendering17) -> Option<(RenderingOptions, bool)> {
-    let shown = r.fields.0.get(27).is_some_and(|&b| b != 0);
-    Some((RenderingOptions::from_2017(&r.fields.0, 0)?, shown))
+/// The display settings of a block of `release`. The fields a release's
+/// block has no byte for (§14, [`crate::Release::rendering_parts`])
+/// read as the default document's.
+fn rendering(r: &Rendering17, release: crate::Release) -> Option<(RenderingOptions, bool)> {
+    let block = release.rendering_in(&r.fields.0, &crate::build17::RENDERING);
+    let shown = block.get(27).is_some_and(|&b| b != 0);
+    Some((RenderingOptions::from_2017(&block, 0)?, shown))
 }
 
 fn shadow(s: &Shadow17, displayed: bool) -> ShadowInfo {
@@ -876,13 +904,17 @@ fn settings(
 ) -> Settings17 {
     let mut s = Settings17::default();
     let mut displayed = false;
-    s.camera = camera_of(&f.camera, records);
-    if let Some((ro, shown)) = rendering(&f.rendering) {
+    s.camera = camera_of(&f.camera, records, f.release);
+    if let Some((ro, shown)) = rendering(&f.rendering, f.release) {
         displayed = shown;
         s.rendering = Some(ro);
     }
     s.shadows = Some(shadow(&f.shadow, displayed));
-    s.anti_aliased_textures = Some(f.anti_aliased_textures != 0);
+    // A release without the byte (§14, 6 → 7) leaves the setting unknown.
+    s.anti_aliased_textures = f
+        .release
+        .has_view_watermarks()
+        .then_some(f.anti_aliased_textures != 0);
     s.axes = Some(axes(&f.axes));
 
     // The saved styles are the style objects of the file short of the
@@ -953,7 +985,9 @@ fn settings(
         };
         let flags = sc.flags;
         let has = |bit: u32| flags & bit != 0;
-        let view = has(2).then(|| rendering(&sc.rendering)).flatten();
+        let view = has(2)
+            .then(|| rendering(&sc.rendering, f.release))
+            .flatten();
         let shown = view.as_ref().map(|(_, shown)| *shown);
         let slots = |v: &[Ptr]| -> Vec<usize> {
             v.iter()
@@ -975,7 +1009,7 @@ fn settings(
             description: text16(&sc.description),
             saved: SceneProperties(flags),
             camera: if has(1) {
-                camera_of(&sc.camera, records)
+                camera_of(&sc.camera, records, f.release)
             } else {
                 None
             },
@@ -1036,7 +1070,12 @@ fn settings(
         screen_font: font(&f.screen_font),
         arrow: u32at(td, 9),
         leader_text_color: rgba(td, 14),
-        screen_text_color: rgba(td, 18),
+        // A release before 6 holds no screen text colour: the default.
+        screen_text_color: if f.release.has_screen_text() {
+            rgba(td, 18)
+        } else {
+            [63, 63, 63, 255]
+        },
     });
     s
 }
@@ -1302,7 +1341,7 @@ mod tests {
             let (Ok(source), Ok(model)) = (File17::read(&d), Model::parse(&d)) else {
                 continue;
             };
-            let Ok(built) = crate::build17::from_model(&model) else {
+            let Ok(built) = crate::build17::from_model_for(&model, crate::Release::R2017) else {
                 continue;
             };
             read += 1;

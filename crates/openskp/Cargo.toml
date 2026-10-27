@@ -19,5 +19,11 @@ exclude = ["tests/", "examples/"]
 [dependencies]
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
+[features]
+# Hooks for the mutation test (`docs/DEVELOPMENT.md`): one release rule
+# made wrong at a time, and a record of the rules each read asks. Off,
+# the rules are plain functions.
+mutation = []
+
 [dev-dependencies]
 serde_json = "1"

@@ -31,30 +31,11 @@ enum Site {
 }
 
 /// The file written anew from its records, by the whole grammar alone:
-/// the in-place setters' walk of the file has no part in it.
+/// the in-place setters' walk of the file has no part in it. A file of a
+/// release the grammar does not hold is refused by its release
+/// ([`crate::Release::grammar`]).
 pub(crate) fn repacked(d: &[u8]) -> Result<Vec<u8>, Error> {
-    grammar(d)?.write()
-}
-
-/// The file by the whole grammar, which is that of release 17: a file
-/// of another release in the same container (3 to 8, 2013 to 2016, 2018
-/// to 2020) has other layouts, and is named as such rather than reported
-/// as damaged.
-fn grammar(d: &[u8]) -> Result<crate::file17::File17, Error> {
-    if let Some((version, _)) = crate::header_info(d) {
-        let release = version
-            .trim_start_matches('{')
-            .split('.')
-            .next()
-            .and_then(|n| n.parse::<u32>().ok());
-        if let Some(n) = release.filter(|n| *n != 17) {
-            return Err(Error(format!(
-                "a file of release {n} ({version}) is read as a model, but its records are \
-                 not: the grammar is that of release 17"
-            )));
-        }
-    }
-    crate::file17::File17::read(d)
+    crate::file17::File17::read(d)?.write()
 }
 
 /// [`Document17::verify`] of a file's bytes.
@@ -75,7 +56,7 @@ pub(crate) fn verify(d: &[u8]) -> Result<(), Error> {
 
 /// [`Document17::records`] of a file's bytes.
 pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
-    grammar(d).map(|f| crate::file17::describe(&f))
+    crate::file17::File17::read(d).map(|f| crate::file17::describe(&f))
 }
 
 /// A SketchUp 2017 file, byte for byte, with in-place setters.
@@ -173,7 +154,24 @@ impl Document17 {
     /// from `env` rather than the system: a reproducible file, or one
     /// written where there is no system clock.
     pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<Document17, Error> {
-        let built = crate::env::with_env(env, || crate::build17::from_model(model))?;
+        Self::from_model_for_with(model, crate::Release::R2017, env)
+    }
+
+    /// A new document from a model, as a file of `release` (§14): one
+    /// of the releases the grammar holds ([`crate::Release::grammar`]);
+    /// any other is refused, naming the releases that are written.
+    pub fn from_model_for(model: &Model, release: crate::Release) -> Result<Document17, Error> {
+        Self::from_model_for_with(model, release, crate::WriteEnv::system())
+    }
+
+    /// [`from_model_for`](Self::from_model_for) with the save time and
+    /// seed taken from `env`.
+    pub fn from_model_for_with(
+        model: &Model,
+        release: crate::Release,
+        env: crate::WriteEnv,
+    ) -> Result<Document17, Error> {
+        let built = crate::env::with_env(env, || crate::build17::from_model_for(model, release))?;
         let bytes = built.file.write()?;
         let mut doc = Document17::open(&bytes)
             .map_err(|e| Error(format!("the written file does not read back: {e}")))?;

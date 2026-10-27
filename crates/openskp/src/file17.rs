@@ -11,6 +11,7 @@
 
 use crate::ar17::{Ar, R, S16};
 use crate::model::Error;
+use crate::Release;
 
 /// A payload: an image, a schema archive, a block of fields.
 #[derive(Clone, PartialEq, Default)]
@@ -131,12 +132,17 @@ pub(crate) struct Camera17 {
 }
 
 impl Default for Camera17 {
+    /// An unzoomed view: the 2D zoom at +9 of the tail is 1, which a
+    /// release whose tail ends before it (§14,
+    /// [`Release::camera_tail_len`]) reads as.
     fn default() -> Self {
+        let mut tail = [0; 33];
+        tail[9..17].copy_from_slice(&1f64.to_le_bytes());
         Camera17 {
             body: [0; 137],
             one: 1,
             description: S16::default(),
-            tail: [0; 33],
+            tail,
         }
     }
 }
@@ -231,6 +237,9 @@ pub(crate) struct Texture17 {
     pub attrs: Ptr,
     pub b: u8,
     pub image: Ptr,
+    /// The image held in place of `image` before release 6 (§14,
+    /// [`Release::texture_image_object`]), after its byte `01`.
+    pub embedded: Option<Dib>,
     pub size_in: [f64; 2],
     pub file_name: S16,
     pub color: [u8; 4],
@@ -375,6 +384,9 @@ pub(crate) struct Face17 {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ArcCurve17 {
     pub pre: Pre,
+    /// Two edges of the curve before release 4 (§14,
+    /// [`Release::curve_has_ends`]).
+    pub ends: [Ptr; 2],
     pub head: [u8; 5],
     pub params: [f64; 14],
 }
@@ -382,6 +394,9 @@ pub(crate) struct ArcCurve17 {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Curve17 {
     pub pre: Pre,
+    /// Two edges of the curve before release 4 (§14,
+    /// [`Release::curve_has_ends`]).
+    pub ends: [Ptr; 2],
     pub b: u8,
     pub members: u32,
 }
@@ -524,13 +539,26 @@ pub(crate) struct GuidePoint17 {
     pub b: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GuideLine17 {
     pub pre: Pre,
     pub drawbase: Drawbase,
     /// point, direction, the two line-parameter bounds.
     pub params: [f64; 8],
     pub tail: [u8; 4],
+}
+
+impl Default for GuideLine17 {
+    /// An unbounded line, which a release without bounds (§14,
+    /// [`Release::guide_has_tail`]) reads as.
+    fn default() -> Self {
+        GuideLine17 {
+            pre: Pre::default(),
+            drawbase: Drawbase::default(),
+            params: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1e30, 1e30],
+            tail: [0; 4],
+        }
+    }
 }
 
 /// The shadow settings record (§10.9).
@@ -598,7 +626,7 @@ impl Default for Rendering17 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Scene17 {
     pub pre: Pre,
     pub name: S16,
@@ -612,6 +640,9 @@ pub(crate) struct Scene17 {
     pub hidden_entities: Vec<Ptr>,
     pub hidden_layers: Vec<Ptr>,
     pub section_planes: Vec<Ptr>,
+    /// The byte before `in_animation` before release 6 (§14,
+    /// [`Release::scene_has_photo`]); 1 in every scene observed.
+    pub one: u8,
     pub in_animation: u8,
     pub f: [f64; 2],
     /// The scene's matched photo (null on every scene without one).
@@ -621,6 +652,32 @@ pub(crate) struct Scene17 {
     pub thumb_flags: [u8; 2],
     pub thumb_kind: u8,
     pub thumb: Blob,
+}
+
+impl Default for Scene17 {
+    fn default() -> Self {
+        Scene17 {
+            pre: Pre::default(),
+            name: S16::default(),
+            description: S16::default(),
+            flags: 0,
+            camera: Ptr::Null,
+            rendering: Rendering17::default(),
+            style: Ptr::Null,
+            shadow: Shadow17::default(),
+            axes: Axes17::default(),
+            hidden_entities: Vec::new(),
+            hidden_layers: Vec::new(),
+            section_planes: Vec::new(),
+            one: 1,
+            in_animation: 0,
+            f: [0.0; 2],
+            photo: Ptr::Null,
+            thumb_flags: [0; 2],
+            thumb_kind: 0,
+            thumb: Blob::default(),
+        }
+    }
 }
 
 /// One value of a style item (§10.8).
@@ -878,6 +935,44 @@ impl Body {
         })
     }
 
+    /// The entity preamble of an object that has one, to change.
+    #[cfg(test)]
+    pub fn pre_mut(&mut self) -> Option<&mut Pre> {
+        Some(match self {
+            Body::Thumbnail(v) => &mut v.pre,
+            Body::AttrContainer(v) => &mut v.pre,
+            Body::AttrNamed(v) => &mut v.pre,
+            Body::Material(v) => &mut v.pre,
+            Body::Layer(v) => &mut v.pre,
+            Body::Def(v) => &mut v.space.pre,
+            Body::Vertex(v) => &mut v.pre,
+            Body::Edge(v) => &mut v.pre,
+            Body::EdgeUse(v) => &mut v.pre,
+            Body::Loop(v) => &mut v.pre,
+            Body::Face(v) => &mut v.pre,
+            Body::ArcCurve(v) => &mut v.pre,
+            Body::Curve(v) => &mut v.pre,
+            Body::Instance(v) => &mut v.pre,
+            Body::Relationship(v) => &mut v.pre,
+            Body::Ftc(v) => &mut v.pre,
+            Body::Font(v) => &mut v.pre,
+            Body::Dimension(v) => &mut v.pre,
+            Body::RadialDimension(v) => &mut v.pre,
+            Body::Polyline(v) => &mut v.pre,
+            Body::Text(v) => &mut v.pre,
+            Body::SectionPlane(v) => &mut v.pre,
+            Body::GuidePoint(v) => &mut v.pre,
+            Body::GuideLine(v) => &mut v.pre,
+            Body::Scene(v) => &mut v.pre,
+            Body::Style(v) => &mut v.pre,
+            Body::Watermark(v) => &mut v.pre,
+            Body::BackgroundImage(v) => &mut v.pre,
+            Body::VersionMap(_) | Body::Dib(_) | Body::Camera(_) | Body::SchemaZip(_) => {
+                return None
+            }
+        })
+    }
+
     /// The interned class name, when a layout exists for it.
     pub fn static_name(name: &str) -> Option<&'static str> {
         CLASSES.iter().copied().find(|c| *c == name)
@@ -984,8 +1079,33 @@ const CURVES: &[&str] = &["CCurve", "CArcCurve"];
 const DEFINITION: &[&str] = &["CComponentDefinition"];
 
 fn pre(ar: &mut Ar, v: &mut Pre) -> R {
-    ar.ptr_to(&mut v.attrs, ATTRS)?;
+    if ar.release().has_attributes() {
+        ar.ptr_to(&mut v.attrs, ATTRS)?;
+    } else if !ar.reading() && v.attrs != Ptr::Null {
+        return Err(Error(format!(
+            "release {} stores no attributes",
+            ar.release().number()
+        )));
+    }
     ar.pid(&mut v.pid)
+}
+
+/// A camera: an object, or its fields in place before release 4 (§14,
+/// [`Release::camera_is_object`]).
+fn camera_ptr(ar: &mut Ar, p: &mut Ptr) -> R {
+    if ar.release().camera_is_object() {
+        ar.ptr_to(p, &["CCamera"])
+    } else {
+        ar.inline(p, "CCamera")
+    }
+}
+
+/// A constant run of bytes: whole in 2017, without its last (zero) byte
+/// in a release before it (§14, [`Release::run_len`]). The bytes a
+/// release does not hold stay as they are.
+fn run(ar: &mut Ar, v: &mut [u8]) -> R {
+    let n = ar.release().run_len(v.len());
+    ar.bytes(&mut v[..n])
 }
 
 fn drawbase(ar: &mut Ar, v: &mut Drawbase) -> R {
@@ -996,7 +1116,9 @@ fn drawbase(ar: &mut Ar, v: &mut Drawbase) -> R {
     ar.u8(&mut v.receives_shadows)?;
     ar.u8(&mut v.soft)?;
     ar.u8(&mut v.smooth)?;
-    ar.u8(&mut v.locked)?;
+    if ar.release().drawbase_has_locked() {
+        ar.u8(&mut v.locked)?;
+    }
     ar.ptr_to(&mut v.layer, LAYER)
 }
 
@@ -1087,17 +1209,21 @@ fn dib(ar: &mut Ar, v: &mut Dib) -> R {
     ar.u32(&mut v.subtype)?;
     ar.mark(0);
     ar.blob(&mut v.data.0)?;
-    if v.subtype == 1 {
+    if v.subtype == 1 && ar.release().dib_has_quality() {
         ar.u32(&mut v.quality)?;
     }
     Ok(())
 }
 
 fn camera(ar: &mut Ar, v: &mut Camera17) -> R {
+    if !ar.release().camera_is_object() {
+        return ar.bytes(&mut v.body[..129]);
+    }
     ar.bytes(&mut v.body)?;
     ar.u16(&mut v.one)?;
     ar.str(&mut v.description)?;
-    ar.bytes(&mut v.tail)
+    let n = ar.release().camera_tail_len();
+    ar.bytes(&mut v.tail[..n])
 }
 
 fn material(ar: &mut Ar, v: &mut Material17) -> R {
@@ -1115,9 +1241,32 @@ fn material(ar: &mut Ar, v: &mut Material17) -> R {
     }
     match &mut v.texture {
         None => ar.u8(&mut v.solid_b)?,
+        Some(t) if !ar.release().texture_image_object() => {
+            let at = ar.pos();
+            let mut one = t.embedded.is_some() as u8;
+            ar.u8(&mut one)?;
+            if one != 1 {
+                return Err(Error(format!(
+                    "{UNSUPPORTED}: a texture without its image, at {at:#x}"
+                )));
+            }
+            if t.attrs != Ptr::Null || t.image != Ptr::Null {
+                return Err(Error(format!(
+                    "release {} holds a texture's image in place",
+                    ar.release().number()
+                )));
+            }
+            dib(ar, t.embedded.get_or_insert_with(Dib::default))?;
+            ar.f64s(&mut t.size_in)?;
+            ar.str(&mut t.file_name)?;
+            ar.bytes(&mut t.color)?;
+            ar.u8(&mut t.c)?;
+        }
         Some(t) => {
             ar.ptr_to(&mut t.attrs, ATTRS)?;
-            ar.u8(&mut t.b)?;
+            if ar.release().texture_has_byte() {
+                ar.u8(&mut t.b)?;
+            }
             ar.ptr_to(&mut t.image, DIB)?;
             ar.f64s(&mut t.size_in)?;
             ar.str(&mut t.file_name)?;
@@ -1137,7 +1286,10 @@ fn layer(ar: &mut Ar, v: &mut Layer17) -> R {
     pre(ar, &mut v.pre)?;
     ar.str(&mut v.name)?;
     ar.u8(&mut v.hidden)?;
-    ar.u16(&mut v.zero)?;
+    let words = ar.release().layer_has_words();
+    if words {
+        ar.u16(&mut v.zero)?;
+    }
     ar.pid(&mut v.pid2)?;
     ar.str(&mut v.internal)?;
     ar.bytes(&mut v.two)?;
@@ -1147,16 +1299,20 @@ fn layer(ar: &mut Ar, v: &mut Layer17) -> R {
     ar.u32(&mut v.colorize)?;
     ar.f64(&mut v.opacity)?;
     ar.u8(&mut v.use_opacity)?;
-    ar.u32(&mut v.tail)
+    if words {
+        ar.u32(&mut v.tail)?;
+    }
+    Ok(())
 }
 
 fn space(ar: &mut Ar, v: &mut Space) -> R {
     pre(ar, &mut v.pre)?;
     drawbase(ar, &mut v.drawbase)?;
-    ar.bytes(&mut v.a3)?;
+    let n = ar.release().space_run_len();
+    ar.bytes(&mut v.a3[..n])?;
     ar.ptrs(&mut v.materials)?;
     ar.ptr_to(&mut v.current_material, MATERIAL)?;
-    ar.bytes(&mut v.b3)?;
+    ar.bytes(&mut v.b3[..n])?;
     ar.ptrs(&mut v.layers)?;
     ar.ptr_to(&mut v.active_layer, LAYER)?;
     ar.ptrs(&mut v.definitions)?;
@@ -1175,7 +1331,20 @@ fn definition(ar: &mut Ar, v: &mut Def17) -> R {
     ar.str(&mut v.description)?;
     ar.str(&mut v.source)?;
     ar.u32(&mut v.timestamp)?;
-    ar.bytes(&mut v.mid)?;
+    // The flag and the point, a zero run, then the behaviour, a u32 and
+    // the kind (§7.1).
+    ar.bytes(&mut v.mid[..25])?;
+    let n = ar.release().space_run_len();
+    ar.bytes(&mut v.mid[25..25 + n])?;
+    if ar.release().definition_has_bits() {
+        ar.bytes(&mut v.mid[28..35])?;
+    } else {
+        ar.bytes(&mut v.mid[28..34])?;
+    }
+    if ar.release().definition_has_extra() {
+        ar.bytes(&mut v.mid[35..39])?;
+    }
+    ar.bytes(&mut v.mid[39..])?;
     ar.ptr_to(&mut v.thumbnail, &["CThumbnail"])
 }
 
@@ -1204,7 +1373,9 @@ fn anchor(ar: &mut Ar, v: &mut Anchor17) -> R {
     ar.ptrs(&mut v.second_path)
 }
 
-fn shadow(ar: &mut Ar, v: &mut Shadow17) -> R {
+/// A shadow record; the document's (`model`) is a byte shorter before
+/// release 4 (§14, [`Release::model_shadow_tail_len`]).
+fn shadow(ar: &mut Ar, v: &mut Shadow17, model: bool) -> R {
     pre(ar, &mut v.pre)?;
     ar.u32(&mut v.time)?;
     ar.u8(&mut v.a)?;
@@ -1214,7 +1385,12 @@ fn shadow(ar: &mut Ar, v: &mut Shadow17) -> R {
     ar.f64(&mut v.latitude)?;
     ar.f64(&mut v.tz_offset)?;
     ar.f64s(&mut v.north)?;
-    ar.bytes(&mut v.tail)
+    let n = if model {
+        ar.release().model_shadow_tail_len()
+    } else {
+        v.tail.len()
+    };
+    ar.bytes(&mut v.tail[..n])
 }
 
 fn axes(ar: &mut Ar, v: &mut Axes17) -> R {
@@ -1227,9 +1403,12 @@ fn axes(ar: &mut Ar, v: &mut Axes17) -> R {
     ar.u8(&mut v.shown)
 }
 
+/// The display settings: the preamble, then the release's block, the
+/// parts of the 2017 one it holds ([`Release::rendering_parts`]).
 fn rendering(ar: &mut Ar, v: &mut Rendering17) -> R {
     pre(ar, &mut v.pre)?;
-    ar.vec(&mut v.fields.0, RENDERING_LEN)
+    let n = ar.release().rendering_len();
+    ar.vec(&mut v.fields.0, n)
 }
 
 fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
@@ -1239,14 +1418,22 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
     ar.u32(&mut v.flags)?;
     let f = v.flags;
     if f & 1 != 0 {
-        ar.ptr_to(&mut v.camera, &["CCamera"])?;
+        camera_ptr(ar, &mut v.camera)?;
     }
     if f & 2 != 0 {
         rendering(ar, &mut v.rendering)?;
-        ar.ptr_to(&mut v.style, &["CSkpStyle"])?;
+        // A release without styles holds no scene style (§14, 5 → 6).
+        if ar.release().has_styles() {
+            ar.ptr_to(&mut v.style, &["CSkpStyle"])?;
+        } else if !ar.reading() && v.style != Ptr::Null {
+            return Err(Error(format!(
+                "release {} stores no scene style",
+                ar.release().number()
+            )));
+        }
     }
     if f & 4 != 0 {
-        shadow(ar, &mut v.shadow)?;
+        shadow(ar, &mut v.shadow, false)?;
     }
     if f & 8 != 0 {
         axes(ar, &mut v.axes)?;
@@ -1260,9 +1447,32 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
     if f & 64 != 0 {
         ar.ptrs(&mut v.section_planes)?;
     }
+    if !ar.release().scene_has_photo() {
+        ar.u8(&mut v.one)?;
+    }
     ar.u8(&mut v.in_animation)?;
-    ar.f64s(&mut v.f)?;
+    if ar.release().scene_has_pair() {
+        ar.f64s(&mut v.f)?;
+    }
+    if !ar.release().scene_has_photo() {
+        if !ar.reading() && v.photo != Ptr::Null {
+            return Err(Error(format!(
+                "release {} stores no matched photo",
+                ar.release().number()
+            )));
+        }
+        return Ok(());
+    }
     ar.ptr_to(&mut v.photo, &["CBackgroundImage"])?;
+    if !ar.release().scene_has_thumbnail() {
+        if !ar.reading() && !v.thumb.0.is_empty() {
+            return Err(Error(format!(
+                "release {} stores no scene thumbnail",
+                ar.release().number()
+            )));
+        }
+        return Ok(());
+    }
     ar.bytes(&mut v.thumb_flags)?;
     if v.thumb_flags == [1, 1] {
         ar.u8(&mut v.thumb_kind)?;
@@ -1418,6 +1628,58 @@ fn watermark(ar: &mut Ar, v: &mut Watermark17) -> R {
     ar.ptr_to(&mut v.image, DIB)
 }
 
+/// A scene's matched photo (§10.10). Before release 7 it holds no zero
+/// words, size or time, and its image follows the points (§14,
+/// [`Release::photo_has_size`]).
+fn photo(ar: &mut Ar, v: &mut BackgroundImage17) -> R {
+    let rel = ar.release();
+    pre(ar, &mut v.pre)?;
+    ar.str(&mut v.path)?;
+    if rel.photo_has_size() {
+        ar.u32(&mut v.zero)?;
+        ar.ptr_to(&mut v.image, DIB)?;
+        ar.u32(&mut v.width)?;
+        ar.u32(&mut v.height)?;
+        ar.u32(&mut v.zero2)?;
+        ar.u32(&mut v.time)?;
+    }
+    ar.u8(&mut v.one)?;
+    ar.f64(&mut v.scale)?;
+    let n = ar.count(v.points.len())?;
+    if ar.reading() {
+        if n > 64 {
+            return Err(Error(format!("{n} points on a matched photo")));
+        }
+        v.points.clear();
+        v.points.resize(n, [0.0; 3]);
+    }
+    for p in v.points.iter_mut() {
+        ar.f64s(p)?;
+    }
+    if !rel.photo_has_size() {
+        return ar.ptr_to(&mut v.image, DIB);
+    }
+    let n = rel.photo_tail_len();
+    ar.bytes(&mut v.tail[..n])
+}
+
+/// A dimension's font, alignment and arrow (§10.11), held from release
+/// 6 ([`Release::dimension_has_font`]).
+fn dimension_style(ar: &mut Ar, font: &mut Ptr, aligned: &mut u8, arrow: &mut u32) -> R {
+    if !ar.release().dimension_has_font() {
+        if !ar.reading() && *font != Ptr::Null {
+            return Err(Error(format!(
+                "release {} stores no dimension font",
+                ar.release().number()
+            )));
+        }
+        return Ok(());
+    }
+    ar.ptr_to(font, FONT)?;
+    ar.u8(aligned)?;
+    ar.u32(arrow)
+}
+
 /// The body of one object, by class.
 pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
     match b {
@@ -1448,7 +1710,7 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
         Body::Camera(v) => camera(ar, v),
         Body::Thumbnail(v) => {
             pre(ar, &mut v.pre)?;
-            ar.ptr_to(&mut v.camera, &["CCamera"])?;
+            camera_ptr(ar, &mut v.camera)?;
             ar.ptr_to(&mut v.image, DIB)
         }
         Body::AttrContainer(v) => {
@@ -1460,7 +1722,10 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             ar.bytes(&mut v.four)?;
             ar.str(&mut v.name)?;
             entries(ar, &mut v.entries)?;
-            ar.u32(&mut v.tail)
+            if ar.release().attribute_has_tail() {
+                ar.u32(&mut v.tail)?;
+            }
+            Ok(())
         }
         Body::Material(v) => material(ar, v),
         Body::Layer(v) => layer(ar, v),
@@ -1497,11 +1762,19 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
         }
         Body::ArcCurve(v) => {
             pre(ar, &mut v.pre)?;
+            if ar.release().curve_has_ends() {
+                ar.ptr_to(&mut v.ends[0], &["CEdge"])?;
+                ar.ptr_to(&mut v.ends[1], &["CEdge"])?;
+            }
             ar.bytes(&mut v.head)?;
             ar.f64s(&mut v.params)
         }
         Body::Curve(v) => {
             pre(ar, &mut v.pre)?;
+            if ar.release().curve_has_ends() {
+                ar.ptr_to(&mut v.ends[0], &["CEdge"])?;
+                ar.ptr_to(&mut v.ends[1], &["CEdge"])?;
+            }
             ar.u8(&mut v.b)?;
             ar.u32(&mut v.members)
         }
@@ -1511,8 +1784,18 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             ar.ptr_to(&mut v.definition, DEFINITION)?;
             ar.mark(1);
             ar.f64s(&mut v.transform)?;
-            ar.str(&mut v.name)?;
-            ar.bytes(&mut v.guid)
+            if ar.release().instance_has_name() {
+                ar.str(&mut v.name)?;
+            } else if !ar.reading() && !v.name.is_empty() {
+                return Err(Error(format!(
+                    "release {} stores no instance name",
+                    ar.release().number()
+                )));
+            }
+            if ar.release().instance_has_guid() {
+                ar.bytes(&mut v.guid)?;
+            }
+            Ok(())
         }
         Body::Relationship(v) => {
             pre(ar, &mut v.pre)?;
@@ -1531,15 +1814,14 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
         Body::Font(v) => {
             pre(ar, &mut v.pre)?;
             ar.str(&mut v.name)?;
-            ar.bytes(&mut v.tail)
+            let n = ar.release().font_tail_len();
+            ar.bytes(&mut v.tail[..n])
         }
         Body::Dimension(v) => {
             pre(ar, &mut v.pre)?;
             drawbase(ar, &mut v.drawbase)?;
             ar.str(&mut v.text)?;
-            ar.ptr_to(&mut v.font, FONT)?;
-            ar.u8(&mut v.aligned)?;
-            ar.u32(&mut v.arrow)?;
+            dimension_style(ar, &mut v.font, &mut v.aligned, &mut v.arrow)?;
             anchor(ar, &mut v.start)?;
             anchor(ar, &mut v.end)?;
             ar.f64s(&mut v.normal)?;
@@ -1547,15 +1829,16 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             ar.u32(&mut v.u)?;
             ar.f64(&mut v.offset)?;
             ar.f64(&mut v.zero)?;
-            ar.u32(&mut v.text_position)
+            if ar.release().dimension_has_text_position() {
+                ar.u32(&mut v.text_position)?;
+            }
+            Ok(())
         }
         Body::RadialDimension(v) => {
             pre(ar, &mut v.pre)?;
             drawbase(ar, &mut v.drawbase)?;
             ar.str(&mut v.text)?;
-            ar.ptr_to(&mut v.font, FONT)?;
-            ar.u8(&mut v.aligned)?;
-            ar.u32(&mut v.arrow)?;
+            dimension_style(ar, &mut v.font, &mut v.aligned, &mut v.arrow)?;
             ar.ptr_to(&mut v.edge, &["CEdge"])?;
             ar.f64s(&mut v.leader)?;
             ar.u8(&mut v.diameter)
@@ -1605,36 +1888,17 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
         Body::GuideLine(v) => {
             pre(ar, &mut v.pre)?;
             drawbase(ar, &mut v.drawbase)?;
+            if !ar.release().guide_has_tail() {
+                // Before release 4: no bounds or tail (§14).
+                return ar.f64s(&mut v.params[..6]);
+            }
             ar.f64s(&mut v.params)?;
             ar.bytes(&mut v.tail)
         }
         Body::Scene(v) => scene(ar, v),
         Body::Style(v) => style(ar, v),
         Body::Watermark(v) => watermark(ar, v),
-        Body::BackgroundImage(v) => {
-            pre(ar, &mut v.pre)?;
-            ar.str(&mut v.path)?;
-            ar.u32(&mut v.zero)?;
-            ar.ptr_to(&mut v.image, DIB)?;
-            ar.u32(&mut v.width)?;
-            ar.u32(&mut v.height)?;
-            ar.u32(&mut v.zero2)?;
-            ar.u32(&mut v.time)?;
-            ar.u8(&mut v.one)?;
-            ar.f64(&mut v.scale)?;
-            let n = ar.count(v.points.len())?;
-            if ar.reading() {
-                if n > 64 {
-                    return Err(Error(format!("{n} points on a matched photo")));
-                }
-                v.points.clear();
-                v.points.resize(n, [0.0; 3]);
-            }
-            for p in v.points.iter_mut() {
-                ar.f64s(p)?;
-            }
-            ar.bytes(&mut v.tail)
-        }
+        Body::BackgroundImage(v) => photo(ar, v),
         Body::SchemaZip(v) => {
             ar.str(&mut v.path)?;
             ar.str(&mut v.name)?;
@@ -1655,6 +1919,9 @@ pub(crate) struct OptionSet {
 /// A 2017 file, whole.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct File17 {
+    /// The release whose layouts the file holds: that of its version
+    /// string when read.
+    pub release: Release,
     // ---- the header (§2)
     pub doc_type: S16,
     pub version: S16,
@@ -1667,7 +1934,8 @@ pub(crate) struct File17 {
     // ---- the archive
     /// The class inventory, a `CVersionMap` object.
     pub version_map: Ptr,
-    /// 2, 1200, 6, the highest persistent id, 0.
+    /// 2, 1200, 6, the highest persistent id, 0; a release holds the
+    /// first [`Release::root_words`] of them.
     pub root: [u32; 5],
     pub thumbnail: Ptr,
     pub b15: [u8; 15],
@@ -1683,7 +1951,7 @@ pub(crate) struct File17 {
     /// The model: its materials, layers, definitions and entities.
     pub space: Space,
     pub shadow: Shadow17,
-    pub scenes_pre: u16,
+    pub scenes_pre: [u8; 2],
     pub scenes: Vec<Ptr>,
     pub selected_scene: Ptr,
     pub axes: Axes17,
@@ -1695,7 +1963,10 @@ pub(crate) struct File17 {
     pub screen_font: Ptr,
     pub fonts_pre: [u8; 3],
     pub fonts: Vec<Ptr>,
-    pub z5: [u8; 5],
+    /// The matched photo of the current view: a back-reference to a
+    /// scene's `CBackgroundImage` (null in every file without one).
+    pub view_photo: Ptr,
+    pub z3: [u8; 3],
     pub styles: Vec<Ptr>,
     pub active_style: Ptr,
     pub current_style: Ptr,
@@ -1711,8 +1982,9 @@ pub(crate) struct File17 {
 impl Default for File17 {
     fn default() -> Self {
         File17 {
+            release: Release::R2017,
             doc_type: S16::new("SketchUp Model"),
-            version: S16::new("{17.3.116}"),
+            version: S16::new(Release::R2017.version_string()),
             guid: [0; 16],
             doc_name: S16::default(),
             seed: 0,
@@ -1731,7 +2003,7 @@ impl Default for File17 {
             rendering_tail: [0, 0, 0, 0, 1, 0, 0, 0],
             space: Space::default(),
             shadow: Shadow17::default(),
-            scenes_pre: 0,
+            scenes_pre: [0; 2],
             scenes: Vec::new(),
             selected_scene: Ptr::Null,
             axes: Axes17::default(),
@@ -1743,7 +2015,8 @@ impl Default for File17 {
             screen_font: Ptr::Null,
             fonts_pre: [0; 3],
             fonts: Vec::new(),
-            z5: [0; 5],
+            view_photo: Ptr::Null,
+            z3: [0; 3],
             styles: Vec::new(),
             active_style: Ptr::Null,
             current_style: Ptr::Null,
@@ -1756,15 +2029,8 @@ impl Default for File17 {
     }
 }
 
-/// The archive from the class inventory to the end of the file.
-fn archive(ar: &mut Ar, f: &mut File17) -> R {
-    ar.ptr_to(&mut f.version_map, &["CVersionMap"])?;
-    for v in f.root.iter_mut() {
-        ar.u32(v)?;
-    }
-    ar.ptr_to(&mut f.thumbnail, DIB)?;
-    ar.bytes(&mut f.b15)?;
-    ar.str(&mut f.options_name)?;
+/// The option sets' version and the sets (§10.5).
+fn option_sets(ar: &mut Ar, f: &mut File17) -> R {
     ar.u32(&mut f.options_version)?;
     let n = ar.count(f.option_sets.len())?;
     if ar.reading() {
@@ -1778,34 +2044,111 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         ar.str(&mut s.name)?;
         entries(ar, &mut s.entries)?;
     }
-    ar.ptr_to(&mut f.properties, ATTRS)?;
-    ar.ptr_to(&mut f.preview, DIB)?;
-    ar.ptr_to(&mut f.camera, &["CCamera"])?;
+    Ok(())
+}
+
+/// The archive from the class inventory to the end of the file.
+fn archive(ar: &mut Ar, f: &mut File17) -> R {
+    let rel = ar.release();
+    ar.ptr_to(&mut f.version_map, &["CVersionMap"])?;
+    for v in f.root[..rel.root_words()].iter_mut() {
+        ar.u32(v)?;
+    }
+    ar.ptr_to(&mut f.thumbnail, DIB)?;
+    let n = rel.thumbnail_run_len();
+    ar.bytes(&mut f.b15[..n])?;
+    ar.str(&mut f.options_name)?;
+    if rel.has_option_sets() {
+        option_sets(ar, f)?;
+        ar.ptr_to(&mut f.properties, ATTRS)?;
+        ar.ptr_to(&mut f.preview, DIB)?;
+    } else if !ar.reading() && (f.properties != Ptr::Null || f.preview != Ptr::Null) {
+        return Err(Error(format!(
+            "release {} stores no model attributes or preview",
+            rel.number()
+        )));
+    }
+    camera_ptr(ar, &mut f.camera)?;
     rendering(ar, &mut f.rendering)?;
-    ar.bytes(&mut f.rendering_tail)?;
+    let n = rel.rendering_tail_len();
+    ar.bytes(&mut f.rendering_tail[..n])?;
     space(ar, &mut f.space)?;
-    shadow(ar, &mut f.shadow)?;
-    ar.u16(&mut f.scenes_pre)?;
+    shadow(ar, &mut f.shadow, true)?;
+    // The run before the scene list is absent with the container runs
+    // (§14, [`Release::space_run_len`]).
+    if rel.space_run_len() > 0 {
+        run(ar, &mut f.scenes_pre)?;
+    }
     ar.ptrs(&mut f.scenes)?;
-    ar.ptr_to(&mut f.selected_scene, &["CViewPage"])?;
+    if rel.has_selected_scene() {
+        ar.ptr_to(&mut f.selected_scene, &["CViewPage"])?;
+    }
     axes(ar, &mut f.axes)?;
-    ar.bytes(&mut f.z70)?;
+    if rel.option_sets_after_axes() {
+        let n = 63 + rel.options_tail_len();
+        ar.bytes(&mut f.z70[..63])?;
+        option_sets(ar, f)?;
+        ar.bytes(&mut f.z70[63..n])?;
+    } else {
+        run(ar, &mut f.z70)?;
+    }
     ar.ptr_to(&mut f.dimension_font, FONT)?;
-    ar.bytes(&mut f.dimension_defaults)?;
+    let (a, b) = rel.dimension_defaults_range();
+    ar.bytes(&mut f.dimension_defaults[a..b])?;
     ar.ptr_to(&mut f.text_font, FONT)?;
-    ar.bytes(&mut f.text_defaults)?;
-    ar.ptr_to(&mut f.screen_font, FONT)?;
-    ar.bytes(&mut f.fonts_pre)?;
+    if rel.has_screen_text() {
+        ar.bytes(&mut f.text_defaults)?;
+        ar.ptr_to(&mut f.screen_font, FONT)?;
+    } else {
+        ar.bytes(&mut f.text_defaults[..18])?;
+        if !ar.reading() && f.screen_font != Ptr::Null {
+            return Err(Error(format!(
+                "release {} stores no screen font",
+                rel.number()
+            )));
+        }
+    }
+    if rel.space_run_len() > 0 {
+        run(ar, &mut f.fonts_pre)?;
+    }
     ar.ptrs(&mut f.fonts)?;
-    ar.bytes(&mut f.z5)?;
+    if !rel.has_styles() {
+        if !ar.reading() && (!f.styles.is_empty() || f.current_style != Ptr::Null) {
+            return Err(Error(format!("release {} stores no style", rel.number())));
+        }
+        return Ok(());
+    }
+    ar.ptr_to(&mut f.view_photo, &["CBackgroundImage"])?;
+    run(ar, &mut f.z3)?;
     ar.ptrs(&mut f.styles)?;
     ar.ptr_to(&mut f.active_style, &["CSkpStyle"])?;
     ar.ptr_to(&mut f.current_style, &["CSkpStyle"])?;
     ar.u32(&mut f.style_changed)?;
-    ar.ptrs(&mut f.watermarks)?;
-    ar.u32(&mut f.zero)?;
+    if rel.has_view_watermarks() {
+        ar.ptrs(&mut f.watermarks)?;
+    } else if !ar.reading() && !f.watermarks.is_empty() {
+        return Err(Error(format!(
+            "release {} stores no watermark list of the view",
+            rel.number()
+        )));
+    }
+    let mut zero = f.zero.to_le_bytes();
+    run(ar, &mut zero)?;
+    f.zero = u32::from_le_bytes(zero);
+    if !rel.has_view_watermarks() {
+        return Ok(());
+    }
     ar.u8(&mut f.anti_aliased_textures)?;
-    ar.ptrs(&mut f.schemas)
+    if rel.has_schema_list() {
+        ar.ptrs(&mut f.schemas)
+    } else if !f.schemas.is_empty() {
+        Err(Error(format!(
+            "release {} holds no classification schema",
+            rel.number()
+        )))
+    } else {
+        Ok(())
+    }
 }
 
 impl File17 {
@@ -1813,25 +2156,53 @@ impl File17 {
     /// a reference that names no object, or bytes left after the last
     /// record are errors.
     pub fn read(d: &[u8]) -> R<File17> {
-        Self::read_with(d, Ar::reader(d, 0)).map(|(f, _)| f)
+        let release = Self::release_of(d)?;
+        Self::read_with(Ar::reader(d, 0, release)).map(|(f, _)| f)
     }
 
     /// Read a 2017 file for the model it holds: the fields between the
     /// objects as a `File17` whose every pointer is a reference, and the
     /// objects as they were collected.
     pub fn collect(d: &[u8]) -> R<(File17, crate::ar17::Collected)> {
-        let (f, ar) = Self::read_with(d, Ar::collector(d, 0))?;
+        let release = Self::release_of(d)?;
+        let (f, ar) = Self::read_with(Ar::collector(d, 0, release))?;
         let collected = ar
             .into_collected()
             .ok_or_else(|| Error("the reader collected nothing".into()))?;
         Ok((f, collected))
     }
 
-    fn read_with<'a>(d: &'a [u8], mut ar: Ar<'a>) -> R<(File17, Ar<'a>)> {
+    /// The release of a file by its header, when the grammar holds its
+    /// layouts. A file of another release in the same container (2018 to
+    /// 2020) is named as such rather than reported as damaged.
+    fn release_of(d: &[u8]) -> R<Release> {
         if crate::detect_container(d) != crate::Container::Carchive2017 {
             return Err(Error("not a 2017 .skp container".into()));
         }
-        let mut f = File17::default();
+        let version = crate::header::parse_header(d)
+            .ok_or_else(|| Error("malformed .skp header".into()))?
+            .version;
+        match Release::of_version(&version) {
+            Some(r) if r.grammar() => Ok(r),
+            found => {
+                let named = match found {
+                    Some(r) => format!("release {} ({version})", r.number()),
+                    None => format!("version {version}"),
+                };
+                Err(Error(format!(
+                    "{UNSUPPORTED}: a file of {named} is read as a model, but its records \
+                     are not: the grammar is that of {}",
+                    Release::grammar_releases()
+                )))
+            }
+        }
+    }
+
+    fn read_with(mut ar: Ar<'_>) -> R<(File17, Ar<'_>)> {
+        let mut f = File17 {
+            release: ar.release(),
+            ..File17::default()
+        };
         ar.str(&mut f.doc_type)?;
         ar.str(&mut f.version)?;
         ar.bytes(&mut f.guid)?;
@@ -1884,7 +2255,7 @@ impl File17 {
     /// as the slot its object received.
     pub fn write(&self) -> R<Vec<u8>> {
         let mut f = self.clone();
-        let mut ar = Ar::writer();
+        let mut ar = Ar::writer(self.release);
         // The inventory itself is declared with schema 0.
         ar.set_schema("CVersionMap", 0);
         for (class, schema) in self.schemas()?.iter().chain(&self.declared) {
@@ -1898,6 +2269,357 @@ impl File17 {
         archive(&mut ar, &mut f)?;
         Ok(ar.into_bytes())
     }
+}
+
+/// Every pointer field of a body.
+pub(crate) fn body_ptrs(b: &mut Body) -> Vec<&mut Ptr> {
+    fn space(s: &mut Space) -> Vec<&mut Ptr> {
+        let mut v = vec![
+            &mut s.pre.attrs,
+            &mut s.drawbase.material,
+            &mut s.drawbase.layer,
+        ];
+        v.extend(s.materials.iter_mut());
+        v.push(&mut s.current_material);
+        v.extend(s.layers.iter_mut());
+        v.push(&mut s.active_layer);
+        v.extend(s.definitions.iter_mut());
+        v.extend(s.entities.iter_mut());
+        v.extend(s.relationships.iter_mut());
+        v.push(&mut s.active_section);
+        v
+    }
+    fn anchor(a: &mut Anchor17) -> Vec<&mut Ptr> {
+        let mut v = vec![&mut a.entity, &mut a.second];
+        v.extend(a.path.iter_mut());
+        v.extend(a.second_path.iter_mut());
+        v
+    }
+    match b {
+        Body::VersionMap(_) | Body::Dib(_) | Body::Camera(_) | Body::SchemaZip(_) => vec![],
+        Body::Thumbnail(t) => vec![&mut t.pre.attrs, &mut t.camera, &mut t.image],
+        Body::AttrContainer(c) => {
+            let mut v = vec![&mut c.pre.attrs];
+            v.extend(c.dictionaries.iter_mut());
+            v
+        }
+        Body::AttrNamed(x) => vec![&mut x.pre.attrs],
+        Body::Material(m) => {
+            let mut v = vec![&mut m.pre.attrs];
+            if let Some(t) = m.texture.as_mut() {
+                v.push(&mut t.attrs);
+                v.push(&mut t.image);
+            }
+            v
+        }
+        Body::Layer(x) => vec![&mut x.pre.attrs],
+        Body::Def(d) => {
+            let mut v = space(&mut d.space);
+            v.push(&mut d.thumbnail);
+            v
+        }
+        Body::Vertex(x) => vec![&mut x.pre.attrs],
+        Body::Edge(e) => vec![
+            &mut e.pre.attrs,
+            &mut e.drawbase.material,
+            &mut e.drawbase.layer,
+            &mut e.v0,
+            &mut e.v1,
+            &mut e.curve,
+        ],
+        Body::EdgeUse(u) => vec![&mut u.pre.attrs, &mut u.edge, &mut u.parent],
+        Body::Loop(l) => {
+            let mut v = vec![&mut l.pre.attrs];
+            v.extend(l.uses.iter_mut());
+            v
+        }
+        Body::Face(x) => {
+            let mut v = vec![
+                &mut x.pre.attrs,
+                &mut x.drawbase.material,
+                &mut x.drawbase.layer,
+            ];
+            v.extend(x.loops.iter_mut());
+            v.push(&mut x.back_material);
+            v
+        }
+        Body::ArcCurve(x) => {
+            let [a, b] = &mut x.ends;
+            vec![&mut x.pre.attrs, a, b]
+        }
+        Body::Curve(x) => {
+            let [a, b] = &mut x.ends;
+            vec![&mut x.pre.attrs, a, b]
+        }
+        Body::Instance(x) => vec![
+            &mut x.pre.attrs,
+            &mut x.drawbase.material,
+            &mut x.drawbase.layer,
+            &mut x.definition,
+        ],
+        Body::Relationship(x) => vec![&mut x.pre.attrs, &mut x.a, &mut x.b],
+        Body::Ftc(x) => vec![&mut x.pre.attrs],
+        Body::Font(x) => vec![&mut x.pre.attrs],
+        Body::Dimension(x) => {
+            let mut v = vec![
+                &mut x.pre.attrs,
+                &mut x.drawbase.material,
+                &mut x.drawbase.layer,
+                &mut x.font,
+            ];
+            v.extend(anchor(&mut x.start));
+            v.extend(anchor(&mut x.end));
+            v
+        }
+        Body::RadialDimension(x) => vec![
+            &mut x.pre.attrs,
+            &mut x.drawbase.material,
+            &mut x.drawbase.layer,
+            &mut x.font,
+            &mut x.edge,
+        ],
+        Body::Polyline(x) => vec![
+            &mut x.pre.attrs,
+            &mut x.drawbase.material,
+            &mut x.drawbase.layer,
+        ],
+        Body::Text(x) => {
+            let mut v = vec![
+                &mut x.pre.attrs,
+                &mut x.drawbase.material,
+                &mut x.drawbase.layer,
+                &mut x.font,
+            ];
+            v.extend(anchor(&mut x.anchor));
+            v
+        }
+        Body::SectionPlane(x) => vec![
+            &mut x.pre.attrs,
+            &mut x.drawbase.material,
+            &mut x.drawbase.layer,
+        ],
+        Body::GuidePoint(x) => vec![
+            &mut x.pre.attrs,
+            &mut x.drawbase.material,
+            &mut x.drawbase.layer,
+        ],
+        Body::GuideLine(x) => vec![
+            &mut x.pre.attrs,
+            &mut x.drawbase.material,
+            &mut x.drawbase.layer,
+        ],
+        Body::Scene(x) => {
+            let mut v = vec![
+                &mut x.pre.attrs,
+                &mut x.camera,
+                &mut x.rendering.pre.attrs,
+                &mut x.style,
+                &mut x.shadow.pre.attrs,
+                &mut x.axes.pre.attrs,
+                &mut x.axes.drawbase.material,
+                &mut x.axes.drawbase.layer,
+            ];
+            v.extend(x.hidden_entities.iter_mut());
+            v.extend(x.hidden_layers.iter_mut());
+            v.extend(x.section_planes.iter_mut());
+            v.push(&mut x.photo);
+            v
+        }
+        Body::Style(x) => {
+            let mut v = vec![&mut x.pre.attrs];
+            for item in x.items.iter_mut() {
+                for val in item.values.iter_mut() {
+                    if let StyleVal::Ptr(p) = val {
+                        v.push(p);
+                    }
+                }
+                if let Some(st) = item.strokes.as_deref_mut() {
+                    v.extend(st.images.iter_mut());
+                }
+            }
+            v
+        }
+        Body::Watermark(x) => vec![&mut x.pre.attrs, &mut x.image],
+        Body::BackgroundImage(x) => vec![&mut x.pre.attrs, &mut x.image],
+    }
+}
+
+/// Every pointer field of the file outside its objects.
+pub(crate) fn file_ptrs(f: &mut File17) -> Vec<&mut Ptr> {
+    let s = &mut f.space;
+    let mut v = vec![
+        &mut f.version_map,
+        &mut f.thumbnail,
+        &mut f.properties,
+        &mut f.preview,
+        &mut f.camera,
+        &mut f.rendering.pre.attrs,
+        &mut s.pre.attrs,
+        &mut s.drawbase.material,
+        &mut s.drawbase.layer,
+    ];
+    v.extend(s.materials.iter_mut());
+    v.push(&mut s.current_material);
+    v.extend(s.layers.iter_mut());
+    v.push(&mut s.active_layer);
+    v.extend(s.definitions.iter_mut());
+    v.extend(s.entities.iter_mut());
+    v.extend(s.relationships.iter_mut());
+    v.push(&mut s.active_section);
+    v.push(&mut f.shadow.pre.attrs);
+    v.extend(f.scenes.iter_mut());
+    v.push(&mut f.selected_scene);
+    v.push(&mut f.axes.pre.attrs);
+    v.push(&mut f.axes.drawbase.material);
+    v.push(&mut f.axes.drawbase.layer);
+    v.push(&mut f.dimension_font);
+    v.push(&mut f.text_font);
+    v.push(&mut f.screen_font);
+    v.extend(f.fonts.iter_mut());
+    v.push(&mut f.view_photo);
+    v.extend(f.styles.iter_mut());
+    v.push(&mut f.active_style);
+    v.push(&mut f.current_style);
+    v.extend(f.watermarks.iter_mut());
+    v.extend(f.schemas.iter_mut());
+    v
+}
+
+/// Every object of the file taken out into a table by id, each
+/// pointer to one left as a reference.
+pub(crate) fn flatten(f: &mut File17) -> std::collections::HashMap<u32, Body> {
+    fn take(p: &mut Ptr, table: &mut std::collections::HashMap<u32, Body>) {
+        match std::mem::take(p) {
+            Ptr::New(o) => {
+                let Obj { id, mut body } = *o;
+                for q in body_ptrs(&mut body) {
+                    take(q, table);
+                }
+                table.insert(id, body);
+                *p = Ptr::Ref(id);
+            }
+            other => *p = other,
+        }
+    }
+    let mut table = std::collections::HashMap::new();
+    for p in file_ptrs(f) {
+        take(p, &mut table);
+    }
+    table
+}
+
+/// The bytes of a flattened file ([`flatten`]): each object written
+/// where the first reference to it falls, as the file's release lays
+/// the file out.
+pub(crate) fn write_flat(f: &File17, table: std::collections::HashMap<u32, Body>) -> R<Vec<u8>> {
+    write_flat_keeping(f, table, true)
+}
+
+/// [`write_flat`] where an object no pointer reaches is an error only if
+/// `all` is set; otherwise it is dropped (a file with pointers cut, to
+/// stand for a release that lacks what they named).
+pub(crate) fn write_flat_keeping(
+    f: &File17,
+    table: std::collections::HashMap<u32, Body>,
+    all: bool,
+) -> R<Vec<u8>> {
+    let mut f = f.clone();
+    let Some(Body::VersionMap(map)) = f.version_map.id().and_then(|id| table.get(&id)) else {
+        return Err(Error("the file has no version map".into()));
+    };
+    let mut ar = Ar::writer(f.release);
+    ar.set_schema("CVersionMap", 0);
+    for (name, schema) in map {
+        ar.set_schema(&name.text(), *schema as u16);
+    }
+    for (class, schema) in &f.declared {
+        ar.set_schema(class, *schema);
+    }
+    ar.pending = table;
+    ar.str(&mut f.doc_type)?;
+    ar.str(&mut f.version)?;
+    ar.bytes(&mut f.guid)?;
+    ar.str(&mut f.doc_name)?;
+    ar.u32(&mut f.seed)?;
+    archive(&mut ar, &mut f)?;
+    if all && !ar.pending.is_empty() {
+        return Err(Error(format!(
+            "{} objects of the flattened file are reached by no pointer",
+            ar.pending.len()
+        )));
+    }
+    Ok(ar.into_bytes())
+}
+
+/// The curves of a flattened file given the two edges a release before
+/// 4 names in each (§14, [`Release::curve_has_ends`]): the first and the
+/// last of the edges on the curve, in the order of their ids, which is
+/// the stream's in a file that was read.
+pub(crate) fn link_curve_ends(table: &mut std::collections::HashMap<u32, Body>) {
+    let mut edges: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for (id, b) in table.iter() {
+        if let Body::Edge(e) = b {
+            if let Some(c) = e.curve.id() {
+                edges.entry(c).or_default().push(*id);
+            }
+        }
+    }
+    for (id, b) in table.iter_mut() {
+        let ends = match b {
+            Body::Curve(c) => &mut c.ends,
+            Body::ArcCurve(c) => &mut c.ends,
+            _ => continue,
+        };
+        if let Some(on) = edges.get_mut(id) {
+            on.sort_unstable();
+            *ends = [Ptr::Ref(on[0]), Ptr::Ref(on[on.len() - 1])];
+        }
+    }
+}
+
+/// A camera as a release before 4 holds it (§14,
+/// [`Release::camera_is_object`]): the unit direction from the eye to
+/// the target in place of the target.
+pub(crate) fn camera_direction(c: &mut Camera17) {
+    let f = |b: &[u8; 137], o: usize| f64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let eye = [f(&c.body, 0), f(&c.body, 8), f(&c.body, 16)];
+    let target = [f(&c.body, 24), f(&c.body, 32), f(&c.body, 40)];
+    let d = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+    let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    // A target at the eye has no direction: zero reads back as the eye.
+    for (k, x) in d.iter().enumerate() {
+        let unit = if n > 0.0 { x / n } else { 0.0 };
+        c.body[24 + 8 * k..32 + 8 * k].copy_from_slice(&unit.to_le_bytes());
+    }
+}
+
+/// Every attribute-container pointer of a flattened file set to null,
+/// for a release without attributes (§14, [`Release::has_attributes`]).
+#[cfg(test)]
+pub(crate) fn drop_attributes(f: &mut File17, table: &mut std::collections::HashMap<u32, Body>) {
+    for b in table.values_mut() {
+        if let Some(pre) = b.pre_mut() {
+            pre.attrs = Ptr::Null;
+        }
+        match b {
+            Body::Material(m) => {
+                if let Some(t) = m.texture.as_mut() {
+                    t.attrs = Ptr::Null;
+                }
+            }
+            Body::Scene(s) => {
+                s.rendering.pre.attrs = Ptr::Null;
+                s.shadow.pre.attrs = Ptr::Null;
+                s.axes.pre.attrs = Ptr::Null;
+            }
+            _ => {}
+        }
+    }
+    f.properties = Ptr::Null;
+    f.rendering.pre.attrs = Ptr::Null;
+    f.space.pre.attrs = Ptr::Null;
+    f.shadow.pre.attrs = Ptr::Null;
+    f.axes.pre.attrs = Ptr::Null;
 }
 
 /// The file as text for analysis: every record in stream order, strings
@@ -1947,19 +2669,30 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// The 2017 files to hold the layouts to: the corpus, and any local
-    /// directories named by `OPENSKP_WRITE_MODELS` (searched two levels
-    /// deep; files of other versions are skipped).
+    /// The files to hold the layouts to: the corpus of every release the
+    /// grammar holds, any local directories named by
+    /// `OPENSKP_WRITE_MODELS`, and the same-session saves of every
+    /// release under `OPENSKP_YEARS_DIR` ([`session_dirs`]; each searched two levels deep;
+    /// files of releases the grammar does not hold are skipped).
     fn files() -> Vec<PathBuf> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
-        let mut dirs = vec![root.join("2017"), root.join("third-party")];
-        if let Some(extra) = std::env::var_os("OPENSKP_WRITE_MODELS") {
-            for d in std::env::split_paths(&extra) {
-                if let Ok(rd) = std::fs::read_dir(&d) {
-                    dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-                }
-                dirs.push(d);
+        let mut dirs = vec![root.join("third-party")];
+        dirs.extend(
+            Release::ALL
+                .into_iter()
+                .filter(|r| r.grammar())
+                .map(|r| root.join(release_dir(r))),
+        );
+        let mut extra: Vec<PathBuf> = std::env::var_os("OPENSKP_WRITE_MODELS")
+            .map(|v| std::env::split_paths(&v).collect())
+            .unwrap_or_default();
+        extra.extend(session_dirs());
+        for d in extra {
+            for sub in subdirs(&d) {
+                dirs.extend(subdirs(&sub));
+                dirs.push(sub);
             }
+            dirs.push(d);
         }
         let mut out = Vec::new();
         for d in dirs {
@@ -1973,36 +2706,107 @@ mod tests {
             }
         }
         out.sort();
+        out.dedup();
         out
     }
 
-    fn is_2017(p: &std::path::Path) -> bool {
-        use std::io::Read;
-        let mut head = [0u8; 0x60];
-        let Ok(mut f) = std::fs::File::open(p) else {
-            return false;
-        };
-        if f.read_exact(&mut head).is_err() {
-            return false;
+    /// The directory a release's files are kept in: `2016` for 2016, `8`
+    /// for 8.
+    fn release_dir(r: Release) -> String {
+        if r.number() >= 13 {
+            format!("20{}", r.number())
+        } else {
+            r.number().to_string()
         }
-        crate::detect_container(&head) == crate::Container::Carchive2017
-            && crate::header_info(&head)
-                .map(|(v, _)| v.starts_with("{17."))
-                .unwrap_or(false)
     }
 
-    /// Every 2017 file reads to its last byte and writes back identical,
-    /// through a store map the writer assigns itself.
+    /// The directories of same-session saves `OPENSKP_YEARS_DIR` names:
+    /// each entry, or the `saves` and `v8run` directories inside it, or
+    /// beside it when it is one of them.
+    fn session_dirs() -> Vec<PathBuf> {
+        let Some(var) = std::env::var_os("OPENSKP_YEARS_DIR") else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for d in std::env::split_paths(&var) {
+            let inside: Vec<PathBuf> = ["saves", "v8run"]
+                .iter()
+                .map(|s| d.join(s))
+                .filter(|s| s.is_dir())
+                .collect();
+            if !inside.is_empty() {
+                out.extend(inside);
+                continue;
+            }
+            let beside = d.parent().map(|p| p.join("v8run")).filter(|p| p.is_dir());
+            out.push(d.clone());
+            if d.file_name().is_some_and(|n| n == "saves") {
+                out.extend(beside);
+            }
+        }
+        out
+    }
+
+    /// The baselines of a directory of saves, with their release: its
+    /// 2017 saves (`2017`, `2017b`), or, where it holds none, the saves
+    /// of its newest release (`2013` in a set of releases 3 to 8).
+    fn baselines(dir: &std::path::Path) -> Option<(Release, Vec<PathBuf>)> {
+        let b17: Vec<PathBuf> = ["2017", "2017b"]
+            .iter()
+            .map(|b| dir.join(b))
+            .filter(|b| b.is_dir())
+            .collect();
+        if !b17.is_empty() {
+            return Some((Release::R2017, b17));
+        }
+        let r = Release::ALL
+            .into_iter()
+            .rev()
+            .find(|r| dir.join(release_dir(*r)).is_dir())?;
+        Some((r, vec![dir.join(release_dir(r))]))
+    }
+
+    fn subdirs(d: &std::path::Path) -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The release of a file in the container, when the grammar holds it.
+    fn grammar_release(p: &std::path::Path) -> Option<Release> {
+        use std::io::Read;
+        let mut head = [0u8; 0x60];
+        let mut f = std::fs::File::open(p).ok()?;
+        f.read_exact(&mut head).ok()?;
+        if crate::detect_container(&head) != crate::Container::Carchive2017 {
+            return None;
+        }
+        let (version, _) = crate::header_info(&head)?;
+        Release::of_version(&version).filter(|r| r.grammar())
+    }
+
+    /// Every file of a release the grammar holds reads to its last byte
+    /// and writes back identical, through a store map the writer assigns
+    /// itself.
     #[test]
-    fn every_2017_file_round_trips_byte_for_byte() {
+    fn every_grammar_release_file_round_trips_byte_for_byte() {
         let max = std::env::var("OPENSKP_WRITE_MAX_BYTES")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(u64::MAX);
         let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
         let (mut n, mut unsupported, mut failed) = (0, 0, Vec::new());
+        let mut by_release = std::collections::BTreeMap::<u8, usize>::new();
         for p in files() {
-            if !is_2017(&p) || std::fs::metadata(&p).map(|m| m.len() > max).unwrap_or(true) {
+            let Some(release) = grammar_release(&p) else {
+                continue;
+            };
+            if std::fs::metadata(&p).map(|m| m.len() > max).unwrap_or(true) {
                 continue;
             }
             let d = std::fs::read(&p).unwrap();
@@ -2023,6 +2827,7 @@ mod tests {
                 }
             });
             n += 1;
+            *by_release.entry(release.number()).or_default() += 1;
             match outcome {
                 Ok(()) => {}
                 // Only a file outside the corpus may hold an undecoded
@@ -2034,8 +2839,17 @@ mod tests {
                 Err(e) => failed.push(format!("{}: {e}", p.display())),
             }
         }
-        assert!(n >= 70, "only {n} files found");
-        eprintln!("{n} files, {unsupported} with an undecoded structure");
+        assert!(n >= 90, "only {n} files found");
+        eprintln!(
+            "{n} files ({by_release:?} by release), {unsupported} with an undecoded structure"
+        );
+        for r in Release::ALL.into_iter().filter(|r| r.grammar()) {
+            assert!(
+                by_release.get(&r.number()).copied().unwrap_or(0) >= 9,
+                "release {} has no checkpoint set",
+                r.number()
+            );
+        }
         assert!(
             unsupported * 50 <= n,
             "{unsupported} of {n} files are unsupported"
@@ -2048,12 +2862,323 @@ mod tests {
         );
     }
 
+    /// The file as text with what a release may hold differently taken
+    /// out: the header, the version map, the root words, every
+    /// persistent id, and the display settings' x-ray opacity, which
+    /// SketchUp writes as 0.5 into an older release and 0.65 into 2017
+    /// (§14); and what `older` cannot hold: the instance identifiers
+    /// and the classification schemas (§14, 2013).
+    fn release_neutral(mut f: File17, older: Release) -> String {
+        // The objects taken out, what `older` has no field for taken out
+        // of them, and the file written and read again as a file of
+        // `older`: every field its layouts skip is left at its default
+        // and the objects are numbered as a file of that release numbers
+        // them.
+        let newer = f.release;
+        let mut table = flatten(&mut f);
+        let dibs: std::collections::HashMap<u32, Dib> = table
+            .iter()
+            .filter_map(|(id, b)| match b {
+                Body::Dib(d) => Some((*id, d.clone())),
+                _ => None,
+            })
+            .collect();
+        let dynamic: std::collections::HashSet<u32> = table
+            .iter()
+            .filter_map(|(id, b)| match b {
+                Body::AttrNamed(a) if a.name.text() == "dynamic_attributes" => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let held = |r: &mut Rendering17| {
+            let full = newer.rendering_in(&r.fields.0, &crate::build17::RENDERING);
+            r.fields.0 = older.rendering_of(&full);
+        };
+        held(&mut f.rendering);
+        if !older.has_attributes() {
+            drop_attributes(&mut f, &mut table);
+        }
+        if older.curve_has_ends() && !newer.curve_has_ends() {
+            link_curve_ends(&mut table);
+        }
+        for body in table.values_mut() {
+            if let Body::Camera(c) = body {
+                if !older.camera_is_object() && newer.camera_is_object() {
+                    camera_direction(c);
+                }
+            }
+        }
+        for body in table.values_mut() {
+            match body {
+                Body::Scene(s) => {
+                    held(&mut s.rendering);
+                    if !older.scene_has_thumbnail() {
+                        s.thumb_flags = [0; 2];
+                        s.thumb_kind = 0;
+                        s.thumb = Blob::default();
+                    }
+                    if !older.has_styles() {
+                        s.style = Ptr::Null;
+                    }
+                    if !older.scene_has_photo() {
+                        s.photo = Ptr::Null;
+                    }
+                }
+                // SketchUp writes no dynamic-component attributes into a
+                // file of a release before 7 (§14, 6 → 7): content, not
+                // a layout.
+                Body::AttrContainer(c) if !older.stores_dynamic_attributes() => {
+                    c.dictionaries
+                        .retain(|d| !d.id().is_some_and(|id| dynamic.contains(&id)));
+                }
+                // SketchUp writes a camera's aspect ratio (+129) as 0
+                // into a file of a release before 6 (§14, 5 → 6): a value,
+                // not a layout.
+                Body::Camera(c) if !older.camera_stores_aspect() => c.body[129..137].fill(0),
+                Body::Instance(v) if !older.instance_has_name() => v.name = S16::default(),
+                Body::Dimension(d) if !older.dimension_has_font() => d.font = Ptr::Null,
+                Body::RadialDimension(d) if !older.dimension_has_font() => d.font = Ptr::Null,
+                Body::Material(m) if !older.texture_image_object() => {
+                    if let Some(t) = m.texture.as_mut().filter(|t| t.embedded.is_none()) {
+                        t.attrs = Ptr::Null;
+                        let mut d = t.image.id().and_then(|id| dibs.get(&id)).cloned();
+                        if let Some(d) = d.as_mut() {
+                            d.quality = 0;
+                        }
+                        t.embedded = d;
+                        t.image = Ptr::Null;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !older.has_schema_list() {
+            f.schemas.clear();
+        }
+        if !older.has_option_sets() {
+            f.properties = Ptr::Null;
+            f.preview = Ptr::Null;
+        }
+        if !older.has_view_watermarks() {
+            f.watermarks.clear();
+            f.anti_aliased_textures = 1;
+        }
+        if !older.has_screen_text() {
+            f.screen_font = Ptr::Null;
+        }
+        if !older.has_styles() {
+            f.view_photo = Ptr::Null;
+            f.styles.clear();
+            f.active_style = Ptr::Null;
+            f.current_style = Ptr::Null;
+        }
+        f.release = older;
+        f.version = S16::new(older.version_string());
+        let mut f = File17::read(&write_flat_keeping(&f, table, false).unwrap()).unwrap();
+        let xray = |r: &mut Rendering17| {
+            if let Some(x) = r.fields.0.get_mut(179..187) {
+                x.fill(0);
+            }
+        };
+        xray(&mut f.rendering);
+        each_object(&mut f, &mut |o| {
+            if let Body::Scene(s) = &mut o.body {
+                xray(&mut s.rendering);
+            }
+        });
+        f.release = Release::R2017;
+        f.version = S16::default();
+        f.guid = [0; 16];
+        f.seed = 0;
+        f.root = [0; 5];
+        f.version_map = Ptr::Null;
+        f.declared.clear();
+        let text = format!("{f:?}");
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find("pid") {
+            let (head, tail) = rest.split_at(i);
+            out.push_str(head);
+            let key = if tail.starts_with("pid: ") {
+                "pid: "
+            } else if tail.starts_with("pid2: ") {
+                "pid2: "
+            } else {
+                "pid"
+            };
+            out.push_str(key);
+            rest = &tail[key.len()..];
+            if key != "pid" {
+                rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+                out.push('_');
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// With `OPENSKP_YEARS_DIR` naming the same-session saves of every
+    /// release (`<release>/<name>.skp`, the 2017 baselines in `2017` and
+    /// `2017b`; releases 3 to 8 beside a 2013 baseline in `v8run`): every
+    /// file of an older release the grammar holds reads to the same
+    /// records as its baseline save, persistent ids aside. A layout that
+    /// round-trips but frames a run in the wrong place shows here. The
+    /// save is the baseline of the file's own session: a session gives a
+    /// style it loads a new identifier, so a file matches one baseline,
+    /// the other's styles may differ.
+    #[test]
+    fn every_older_release_file_reads_as_its_baseline_save() {
+        let (mut n, mut failed) = (0, Vec::new());
+        for dir in session_dirs() {
+            let Some((base, bases)) = baselines(&dir) else {
+                continue;
+            };
+            compare_with_baselines(&dir, base, &bases, &mut n, &mut failed);
+        }
+        eprintln!("{n} files compared with their baseline saves");
+        assert!(
+            failed.is_empty(),
+            "{} of {n} files differ:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+    }
+
+    fn compare_with_baselines(
+        dir: &std::path::Path,
+        base: Release,
+        bases: &[PathBuf],
+        n: &mut usize,
+        failed: &mut Vec<String>,
+    ) {
+        for sub in subdirs(dir) {
+            for p in std::fs::read_dir(&sub).unwrap().flatten().map(|e| e.path()) {
+                let Some(r) = grammar_release(&p) else {
+                    continue;
+                };
+                // SketchUp 3 writes a definition's edges and vertices in
+                // another order than later releases, and rounds a view
+                // direction its own way (§14, 3 → 4): its files are held
+                // to their baseline by content (`years.rs`), not record
+                // by record.
+                if r >= base || !r.camera_is_object() {
+                    continue;
+                }
+                let Ok(a) = std::fs::read(&p) else { continue };
+                let twins: Vec<Vec<u8>> = bases
+                    .iter()
+                    .filter_map(|b| std::fs::read(b.join(p.file_name().unwrap())).ok())
+                    .collect();
+                if twins.is_empty() {
+                    continue;
+                }
+                *n += 1;
+                let a = match File17::read(&a) {
+                    Ok(a) => release_neutral(a, r),
+                    Err(e) => {
+                        failed.push(format!("{}: {e}", p.display()));
+                        continue;
+                    }
+                };
+                let mut b = String::new();
+                for t in &twins {
+                    match File17::read(t) {
+                        Ok(t) => b = release_neutral(t, r),
+                        Err(e) => {
+                            failed.push(format!("{} (baseline): {e}", p.display()));
+                            break;
+                        }
+                    }
+                    if a == b {
+                        break;
+                    }
+                }
+                if a != b {
+                    let at = a
+                        .bytes()
+                        .zip(b.bytes())
+                        .position(|(x, y)| x != y)
+                        .unwrap_or(0);
+                    let around = |t: &str| {
+                        t.get(at.saturating_sub(80)..(at + 80).min(t.len()))
+                            .unwrap_or("")
+                            .to_string()
+                    };
+                    failed.push(format!(
+                        "{}:\n  {}\n  {}",
+                        p.display(),
+                        around(&a),
+                        around(&b)
+                    ));
+                }
+            }
+        }
+    }
+
+    /// A model written as a file of each release the grammar holds gives
+    /// files that read to the same records, persistent ids aside: the
+    /// writer changes nothing but what the release's layouts change.
+    #[test]
+    fn a_model_writes_alike_as_every_grammar_release() {
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        let env = crate::WriteEnv {
+            unix_time: 1_500_000_000,
+            seed: 3,
+        };
+        let mut n = 0;
+        for dir in [
+            "2017", "2016", "2015", "2014", "2013", "8", "7", "6", "5", "4",
+        ] {
+            for p in std::fs::read_dir(corpus.join(dir))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+            {
+                if p.extension().and_then(|e| e.to_str()) != Some("skp") {
+                    continue;
+                }
+                let m = crate::Model::read(&p).unwrap();
+                let written = |r: Release| {
+                    let built = crate::env::with_env(env, || crate::build17::from_model_for(&m, r))
+                        .unwrap();
+                    let bytes = built.file.write().unwrap();
+                    let f = File17::read(&bytes).unwrap();
+                    assert_eq!(f.release, r, "{}", p.display());
+                    assert!(f.write().unwrap() == bytes, "{}", p.display());
+                    f
+                };
+                let base = written(Release::R2017);
+                for r in Release::ALL
+                    .into_iter()
+                    .filter(|r| r.grammar() && *r < Release::R2017)
+                {
+                    assert!(
+                        release_neutral(written(r), r) == release_neutral(base.clone(), r),
+                        "{} written as {} reads otherwise than as 2017",
+                        p.display(),
+                        r.number()
+                    );
+                }
+                n += 1;
+            }
+        }
+        assert!(n >= 100, "{n} files");
+    }
+
     /// Every object of a file, in place.
     fn each_object(f: &mut File17, visit: &mut dyn FnMut(&mut Obj)) {
         fn ptr(p: &mut Ptr, visit: &mut dyn FnMut(&mut Obj)) {
             let Ptr::New(o) = p else { return };
             visit(o);
+            if let Some(pre) = o.body.pre_mut() {
+                ptr(&mut pre.attrs, visit);
+            }
             match &mut o.body {
+                Body::AttrContainer(c) => {
+                    for d in c.dictionaries.iter_mut() {
+                        ptr(d, visit);
+                    }
+                }
                 Body::Def(d) => {
                     space(&mut d.space, visit);
                     ptr(&mut d.thumbnail, visit);
@@ -2071,6 +3196,9 @@ mod tests {
                 ptr(p, visit);
             }
         }
+        ptr(&mut f.properties, visit);
+        ptr(&mut f.rendering.pre.attrs, visit);
+        ptr(&mut f.space.pre.attrs, visit);
         space(&mut f.space, visit);
         for p in f.scenes.iter_mut() {
             ptr(p, visit);
@@ -2180,7 +3308,7 @@ mod tests {
             ("b4-from-2026-theater.skp", "third-party/theater-2026.skp"),
         ] {
             let m = crate::Model::read(root.join(source)).unwrap();
-            let built = crate::build17::from_model(&m).unwrap();
+            let built = crate::build17::from_model_for(&m, Release::R2017).unwrap();
             save(name, &built.file);
         }
     }

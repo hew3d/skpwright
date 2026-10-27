@@ -20,74 +20,10 @@ use crate::file17::*;
 use crate::model::Error;
 use crate::settings::{RenderingOptions, RoKind, RoValue, RO_FIELDS};
 use crate::{
-    AttrValue, DefinitionKind, GeometryRun, Material, Model, Scene, SceneProperties, INCH,
+    AttrValue, DefinitionKind, GeometryRun, Material, Model, Release, Scene, SceneProperties, INCH,
 };
 
 const M_PER_INCH: f64 = 0.0254;
-
-/// The classes of release 17.3 with their schemas (§3.3, Appendix A), in
-/// the order every file lists them.
-const VERSION_MAP: &[(&str, u32)] = &[
-    ("CArcCurve", 3),
-    ("CAttribute", 0),
-    ("CAttributeContainer", 0),
-    ("CAttributeNamed", 1),
-    ("CBackgroundImage", 10),
-    ("CCamera", 5),
-    ("CComponent", 11),
-    ("CComponentBehavior", 5),
-    ("CComponentDefinition", 10),
-    ("CComponentInstance", 5),
-    ("CConstructionGeometry", 0),
-    ("CConstructionLine", 1),
-    ("CConstructionPoint", 0),
-    ("CCurve", 4),
-    ("CDefinitionList", 0),
-    ("CDib", 3),
-    ("CDimension", 1),
-    ("CDimensionLinear", 6),
-    ("CDimensionRadial", 2),
-    ("CDimensionStyle", 4),
-    ("CDrawingElement", 9),
-    ("CEdge", 2),
-    ("CEdgeUse", 1),
-    ("CEntity", 5),
-    ("CFace", 3),
-    ("CFaceTextureCoords", 4),
-    ("CFontManager", 0),
-    ("CGroup", 1),
-    ("CImage", 1),
-    ("CLayer", 2),
-    ("CLayerManager", 4),
-    ("CLoop", 1),
-    ("CMaterial", 12),
-    ("CMaterialManager", 4),
-    ("CPageList", 1),
-    ("CPolyline3d", 0),
-    ("CRelationship", 0),
-    ("CRelationshipMap", 0),
-    ("CRenderingOptions", 36),
-    ("CSchemaFile", 1),
-    ("CSchemaFilterFile", 0),
-    ("CSchemaZipFile", 1),
-    ("CSectionPlane", 2),
-    ("CShadowInfo", 7),
-    ("CSkFont", 1),
-    ("CSketchCS", 0),
-    ("CSketchUpModel", 26),
-    ("CSketchUpPage", 1),
-    ("CSkpStyle", 1),
-    ("CSkpStyleManager", 2),
-    ("CText", 9),
-    ("CTextStyle", 5),
-    ("CTexture", 6),
-    ("CThumbnail", 1),
-    ("CVertex", 0),
-    ("CViewPage", 12),
-    ("CWatermark", 1),
-    ("CWatermarkManager", 2),
-    (END_OF_VERSION_MAP, 0),
-];
 
 /// The display settings block of a default document (§10.7).
 pub(crate) const RENDERING: [u8; RENDERING_LEN] = [
@@ -246,6 +182,8 @@ impl Pids {
 
 struct Builder<'m> {
     model: &'m Model,
+    /// The release the file is written as.
+    release: Release,
     next_id: u32,
     pids: Pids,
     seed: u64,
@@ -261,6 +199,10 @@ struct Builder<'m> {
     fonts: Vec<Once>,
     styles: Vec<Once>,
     instance_names: HashMap<u32, String>,
+    /// Dictionaries and texture placements a release without attributes
+    /// left out (§14, 3 → 4).
+    lost_dictionaries: usize,
+    lost_placements: usize,
     /// Objects by persistent id, for scenes; the model's own entity wins
     /// over one inside a definition.
     obj_of_pid: HashMap<u32, u32>,
@@ -401,8 +343,38 @@ fn stored(name: &str, v: RoValue) -> RoValue {
     }
 }
 
-/// The display settings block (§10.7) over the default document's.
-fn rendering(ro: Option<&RenderingOptions>, shadows_displayed: bool) -> Rendering17 {
+/// The display settings a release's block has no byte for (§14,
+/// [`Release::rendering_parts`]) that `ro` sets otherwise than the
+/// default document, by name: what a file of the release cannot keep.
+fn rendering_lost(ro: &RenderingOptions, release: Release) -> Vec<&'static str> {
+    let held = |o: usize| {
+        release
+            .rendering_parts()
+            .iter()
+            .any(|&(a, b)| (a..b).contains(&o))
+    };
+    let default = RenderingOptions::sketchup_default();
+    RO_FIELDS
+        .iter()
+        .zip(ro.values().into_iter().zip(default.values()))
+        .filter(|(f, ((_, a), (_, b)))| f.off17.is_some_and(|o| !held(o)) && a.is_some() && a != b)
+        .map(|(f, _)| f.name)
+        .collect()
+}
+
+/// The display settings block (§10.7) over the default document's, as
+/// `release` holds it.
+fn rendering(
+    ro: Option<&RenderingOptions>,
+    shadows_displayed: bool,
+    release: Release,
+) -> Rendering17 {
+    let mut r = rendering_full(ro, shadows_displayed);
+    r.fields.0 = release.rendering_of(&r.fields.0);
+    r
+}
+
+fn rendering_full(ro: Option<&RenderingOptions>, shadows_displayed: bool) -> Rendering17 {
     let mut fields = RENDERING.to_vec();
     if let Some(ro) = ro {
         for (f, (_, v)) in RO_FIELDS.iter().zip(ro.values()) {
@@ -771,6 +743,13 @@ impl<'m> Builder<'m> {
         if dicts.is_empty() && more.is_empty() {
             return Ptr::Null;
         }
+        // A release without attributes (§14, 3 → 4) holds no container;
+        // the notes count what is left out.
+        if !self.release.has_attributes() {
+            self.lost_dictionaries += dicts.len();
+            self.lost_placements += more.len();
+            return Ptr::Null;
+        }
         let mut lost = 0;
         let mut children: Vec<Ptr> = dicts
             .iter()
@@ -969,6 +948,16 @@ impl<'m> Builder<'m> {
         )
     }
 
+    /// A dimension's font, where the release holds one (§14,
+    /// [`Release::dimension_has_font`]).
+    fn dimension_font(&mut self, index: Option<usize>) -> Ptr {
+        if self.release.dimension_has_font() {
+            self.font_ptr(index)
+        } else {
+            Ptr::Null
+        }
+    }
+
     fn font_ptr(&mut self, index: Option<usize>) -> Ptr {
         let i = index.filter(|&i| i < self.fonts.len()).unwrap_or(0);
         self.fonts[i].ptr()
@@ -1017,10 +1006,24 @@ impl<'m> Builder<'m> {
                     match image_bytes {
                         Some(bytes) => {
                             let size = applied_size_in.unwrap_or((10.0, 10.0));
+                            // Before release 6 the image is held in the
+                            // texture, without a quality (§14).
+                            let (image, embedded) = if self.release.texture_image_object() {
+                                (self.dib(bytes, *jpeg_quality), None)
+                            } else {
+                                let subtype = crate::xml26::image_type(bytes);
+                                let dib = Dib {
+                                    subtype,
+                                    data: Blob(bytes.to_vec()),
+                                    quality: 0,
+                                };
+                                (Ptr::Null, Some(dib))
+                            };
                             m.texture = Some(Texture17 {
                                 attrs: Ptr::Null,
                                 b: 0,
-                                image: self.dib(bytes, *jpeg_quality),
+                                image,
+                                embedded,
                                 size_in: [size.0, size.1],
                                 file_name: S16::new(texture.as_deref().unwrap_or("")),
                                 color: avg,
@@ -1235,6 +1238,7 @@ impl<'m> Builder<'m> {
             let body = match &c.arc {
                 None => Body::Curve(Curve17 {
                     pre,
+                    ends: Default::default(),
                     b: 0,
                     members: count,
                 }),
@@ -1251,6 +1255,7 @@ impl<'m> Builder<'m> {
                     put(&mut head, 1, &count.to_le_bytes());
                     Body::ArcCurve(Box::new(ArcCurve17 {
                         pre,
+                        ends: Default::default(),
                         head,
                         params: p,
                     }))
@@ -1517,9 +1522,12 @@ impl<'m> Builder<'m> {
                     drawbase,
                     definition: Ptr::Ref(def),
                     transform,
+                    // A release without instance names (§14, 4 → 5)
+                    // holds none.
                     name: S16::new(
                         self.instance_names
                             .get(&model_pid)
+                            .filter(|_| self.release.instance_has_name())
                             .map(String::as_str)
                             .unwrap_or(""),
                     ),
@@ -1721,7 +1729,7 @@ impl<'m> Builder<'m> {
                         ..self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer)
                     },
                     text: S16::new(&d.text_override),
-                    font: self.font_ptr(d.font),
+                    font: self.dimension_font(d.font),
                     aligned: d.aligned as u8,
                     arrow: d.arrow,
                     start,
@@ -1769,7 +1777,7 @@ impl<'m> Builder<'m> {
                         ..self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer)
                     },
                     text: S16::new(&d.text_override),
-                    font: self.font_ptr(d.font),
+                    font: self.dimension_font(d.font),
                     aligned: d.aligned as u8,
                     arrow: d.arrow,
                     edge: Ptr::Ref(edge),
@@ -2101,7 +2109,16 @@ impl<'m> Builder<'m> {
             thumb: Blob(s.thumbnail.clone().unwrap_or_default()),
             ..Default::default()
         };
-        if let Some(p) = &s.match_photo {
+        // A release whose scenes store no thumbnail (§14) holds none of
+        // these fields.
+        if !self.release.scene_has_thumbnail() {
+            (body.thumb_flags, body.thumb_kind, body.thumb) = ([0; 2], 0, Blob::default());
+        }
+        if let Some(p) = s
+            .match_photo
+            .as_ref()
+            .filter(|_| self.release.scene_has_photo())
+        {
             let image = if p.image.is_empty() {
                 Ptr::Null
             } else {
@@ -2135,6 +2152,7 @@ impl<'m> Builder<'m> {
             body.rendering = rendering(
                 s.rendering.as_ref().or(model.rendering.as_ref()),
                 shadows.map(|x| x.displayed).unwrap_or(false),
+                self.release,
             );
             body.style = style;
         }
@@ -2184,19 +2202,286 @@ impl<'m> Builder<'m> {
 
     fn build(mut self) -> Result<Built, Error> {
         let model = self.model;
+        let release = self.release;
         let mut f = File17 {
+            release,
+            version: S16::new(release.version_string()),
             seed: u32::from_le_bytes(crate::env::random_bytes()),
             ..Default::default()
         };
         f.guid = self.guid(model.model_guid.as_deref().unwrap_or(""));
-        if model.container == crate::Container::Carchive2017 && model.version.starts_with("{17.") {
+        // A 2017 model written as 2017 keeps its own version string.
+        if release.keeps_own_version()
+            && model.container == crate::Container::Carchive2017
+            && model.version.starts_with("{17.")
+        {
             f.version = S16::new(&model.version);
+        }
+        // What the release cannot hold is reported, never refused (§14).
+        let guids = model
+            .geometry
+            .iter()
+            .flat_map(|r| &r.placed)
+            .filter(|p| !p.guid.is_empty())
+            .count();
+        if guids > 0 && !release.instance_has_guid() {
+            self.notes.push(format!(
+                "instance identifiers are not stored by release {}; {guids} instances are written without theirs",
+                release.number()
+            ));
+        }
+        let thumbnails = model
+            .scenes
+            .iter()
+            .filter(|s| s.thumbnail.is_some())
+            .count();
+        if thumbnails > 0 && !release.scene_has_thumbnail() {
+            self.notes.push(format!(
+                "scene thumbnails are not stored by release {}; {thumbnails} scenes are written without theirs",
+                release.number()
+            ));
+        }
+        let mut lost: Vec<&str> = model
+            .rendering
+            .iter()
+            .chain(model.scenes.iter().filter_map(|s| s.rendering.as_ref()))
+            .flat_map(|ro| rendering_lost(ro, release))
+            .collect();
+        lost.sort_unstable();
+        lost.dedup();
+        if !lost.is_empty() {
+            self.notes.push(format!(
+                "display settings are not stored by release {}: {} are written as the default document's",
+                release.number(),
+                lost.join(", ")
+            ));
+        }
+        if !release.has_option_sets() {
+            if model.preview.is_some() {
+                self.notes.push(format!(
+                    "the document preview image is not stored by release {}",
+                    release.number()
+                ));
+            }
+            let props = model
+                .dictionaries
+                .iter()
+                .filter(|a| a.owner == crate::Owner::Model)
+                .flat_map(|a| &a.dictionaries)
+                .any(|d| d.name == "ModelProperties");
+            if props {
+                self.notes.push(format!(
+                    "the ModelProperties dictionary is not stored by release {}",
+                    release.number()
+                ));
+            }
+        }
+        if !release.has_view_watermarks() && model.anti_aliased_textures == Some(false) {
+            self.notes.push(format!(
+                "the anti-aliased textures setting is not stored by release {}; it reads as on",
+                release.number()
+            ));
+        }
+        if release.has_attributes()
+            && !release.attribute_has_tail()
+            && model
+                .dictionaries
+                .iter()
+                .flat_map(|a| &a.dictionaries)
+                .any(|d| d.flag != 0)
+        {
+            self.notes.push(format!(
+                "dictionary flags are not stored by release {}",
+                release.number()
+            ));
+        }
+        if !release.definition_has_extra()
+            && model.definitions.iter().any(|d| d.behaviour.extra != 0)
+        {
+            self.notes.push(format!(
+                "the behaviour word after a definition's bits is not stored by release {}",
+                release.number()
+            ));
+        }
+        if !release.definition_has_bits()
+            && model
+                .definitions
+                .iter()
+                .any(|d| d.behaviour.always_faces_camera || d.behaviour.shadows_face_sun)
+        {
+            self.notes.push(format!(
+                "the behaviour bits of definitions (always faces the camera, shadows face the sun) are not stored by release {}",
+                release.number()
+            ));
+        }
+        let bounded = model
+            .guides
+            .iter()
+            .filter(|g| g.bounds != [-1e30, 1e30])
+            .count();
+        if bounded > 0 && !release.guide_has_tail() {
+            self.notes.push(format!(
+                "guide-line bounds are not stored by release {}; {bounded} guides are written unbounded",
+                release.number()
+            ));
+        }
+        // A release before 4 holds the direction to the target, which
+        // reads back as the point one inch along it (§14).
+        let distant = model
+            .camera
+            .iter()
+            .chain(model.scenes.iter().filter_map(|s| s.camera.as_ref()))
+            .filter(|c| {
+                let d: f64 = (0..3)
+                    .map(|k| (c.target_m[k] - c.eye_m[k]).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                d > 0.0 && (d - 0.0254).abs() > 1e-7
+            })
+            .count();
+        if distant > 0 && !release.camera_is_object() {
+            self.notes.push(format!(
+                "the distance from a camera to its target is not stored by release {}; {distant} cameras are written with the target one inch from the eye",
+                release.number()
+            ));
+        }
+        if model.selected_scene.is_some() && !release.has_selected_scene() {
+            self.notes.push(format!(
+                "the selected scene is not stored by release {}",
+                release.number()
+            ));
+        }
+        let named = model
+            .instances
+            .iter()
+            .filter(|i| i.pid != 0 && i.name.as_ref().is_some_and(|n| !n.is_empty()))
+            .count();
+        if named > 0 && !release.instance_has_name() {
+            self.notes.push(format!(
+                "instance names are not stored by release {}; {named} are left out",
+                release.number()
+            ));
+        }
+        let locked = model
+            .geometry
+            .iter()
+            .flat_map(|g| &g.placed)
+            .filter(|p| p.locked)
+            .count();
+        if locked > 0 && !release.drawbase_has_locked() {
+            self.notes.push(format!(
+                "locks are not stored by release {}; {locked} instances are written unlocked",
+                release.number()
+            ));
+        }
+        let n = model
+            .scenes
+            .iter()
+            .filter(|s| s.match_photo.is_some())
+            .count();
+        if n > 0 && !release.scene_has_photo() {
+            self.notes.push(format!(
+                "matched photos are not stored by release {}; {n} are left out",
+                release.number()
+            ));
+        }
+        if !model.styles.is_empty() && !release.has_styles() {
+            self.notes.push(format!(
+                "styles are not stored by release {}; {} are left out",
+                release.number(),
+                model.styles.len()
+            ));
+        }
+        let dimension_style = model
+            .dimensions
+            .iter()
+            .any(|d| d.font.is_some() || d.aligned || d.arrow != 0 || d.text_position != 0)
+            || model
+                .radial_dimensions
+                .iter()
+                .any(|d| d.font.is_some() || d.aligned || d.arrow != 0);
+        if dimension_style && !release.dimension_has_font() {
+            self.notes.push(format!(
+                "dimension fonts, alignment, arrows and text positions are not stored by release {}",
+                release.number()
+            ));
+        }
+        let screen_text = model.text_defaults.as_ref().is_some_and(|t| {
+            t.screen_font.is_some() || ![[0; 4], [63, 63, 63, 255]].contains(&t.screen_text_color)
+        });
+        if screen_text && !release.has_screen_text() {
+            self.notes.push(format!(
+                "the screen-text font and colour are not stored by release {}",
+                release.number()
+            ));
+        }
+        if release.font_tail_len() < 15
+            && model.fonts.iter().any(|f| {
+                f.model_height || ![0.0, crate::Font::DEFAULT_HEIGHT_M].contains(&f.height_m)
+            })
+        {
+            self.notes.push(format!(
+                "font heights are not stored by release {}",
+                release.number()
+            ));
+        }
+        let two_point = model
+            .camera
+            .iter()
+            .chain(model.scenes.iter().filter_map(|s| s.camera.as_ref()))
+            .any(|c| c.two_point_perspective || c.scale_2d != 1.0 || c.offset_2d != [0.0; 2]);
+        if two_point && release.camera_tail_len() < 33 {
+            self.notes.push(format!(
+                "two-point perspective and the 2D zoom and pan are not stored by release {}",
+                release.number()
+            ));
+        }
+        let qualities = model.materials.iter().any(|m| {
+            matches!(
+                m,
+                Material::Textured {
+                    jpeg_quality: Some(_),
+                    ..
+                }
+            )
+        });
+        if qualities && !release.dib_has_quality() {
+            self.notes.push(format!(
+                "JPEG qualities are not stored by release {}",
+                release.number()
+            ));
+        }
+        let photos = model
+            .scenes
+            .iter()
+            .filter_map(|s| s.match_photo.as_ref())
+            .filter(|p| p.width != 0 || p.height != 0 || p.time != 0)
+            .count();
+        if photos > 0 && !release.photo_has_size() && release.scene_has_photo() {
+            self.notes.push(format!(
+                "matched-photo sizes and times are not stored by release {}; {photos} are left out",
+                release.number()
+            ));
+        }
+        if !model.classifications.is_empty() && !release.has_schema_list() {
+            self.notes.push(format!(
+                "classification schemas are not stored by release {}; {} are left out",
+                release.number(),
+                model.classifications.len()
+            ));
         }
 
         // ---- before the model
         f.version_map = Ptr::new(
             self.id(),
-            Body::VersionMap(VERSION_MAP.iter().map(|(n, s)| (S16::new(n), *s)).collect()),
+            Body::VersionMap(
+                release
+                    .version_map()
+                    .into_iter()
+                    .chain([(END_OF_VERSION_MAP, 0)])
+                    .map(|(n, s)| (S16::new(n), s))
+                    .collect(),
+            ),
         );
         f.thumbnail = match &model.thumbnail {
             Some(bytes) => self.dib_alone(bytes),
@@ -2265,7 +2550,11 @@ impl<'m> Builder<'m> {
         let own = self.dicts.remove(&crate::Owner::Model).unwrap_or_default();
         let (properties, rest): (Vec<_>, Vec<_>) =
             own.into_iter().partition(|d| d.name == "ModelProperties");
-        f.properties = if properties.is_empty() {
+        f.properties = if !release.has_option_sets() {
+            // A release without the field holds no properties (§14, 6 →
+            // 7); the note above names a dictionary left out.
+            Ptr::Null
+        } else if properties.is_empty() {
             let (container, dictionary) = (self.id(), self.id());
             Ptr::new(
                 container,
@@ -2304,6 +2593,7 @@ impl<'m> Builder<'m> {
             self.container(crate::Owner::Model, Vec::new())
         };
         f.preview = match &model.preview {
+            _ if !release.has_option_sets() => Ptr::Null,
             Some(bytes) => self.dib_alone(bytes),
             None => self.png(128, 128),
         };
@@ -2314,7 +2604,7 @@ impl<'m> Builder<'m> {
                 model.camera.as_ref().unwrap_or(&default_camera()),
             ))),
         );
-        f.rendering = rendering(model.rendering.as_ref(), shadows.displayed);
+        f.rendering = rendering(model.rendering.as_ref(), shadows.displayed, release);
         f.rendering.pre.attrs = self.container(crate::Owner::RenderingOptions, Vec::new());
 
         // ---- the model
@@ -2412,6 +2702,11 @@ impl<'m> Builder<'m> {
                 order.push(i);
             }
         }
+        // A release without styles (§14, 5 → 6) holds none, and its
+        // scenes name none.
+        if !release.has_styles() {
+            order.clear();
+        }
         let mut bodies: Vec<Option<Once>> = (0..styles.len()).map(|_| None).collect();
         for &i in &order {
             let s = styles[i].clone();
@@ -2425,8 +2720,8 @@ impl<'m> Builder<'m> {
         let scene_ids: Vec<u32> = model.scenes.iter().map(|_| self.id()).collect();
         for (k, s) in model.scenes.iter().enumerate() {
             let style = match scene_style[k] {
-                Some(i) => self.styles[i].ptr(),
-                None => Ptr::Null,
+                Some(i) if release.has_styles() => self.styles[i].ptr(),
+                _ => Ptr::Null,
             };
             let scene = self.scene(s, style, scene_ids[k]);
             f.scenes.push(scene);
@@ -2461,8 +2756,13 @@ impl<'m> Builder<'m> {
             put(&mut f.text_defaults, 14, &t.leader_text_color);
             put(&mut f.text_defaults, 18, &t.screen_text_color);
         }
-        f.screen_font = self.font_ptr(td.as_ref().and_then(|t| t.screen_font));
+        if release.has_screen_text() {
+            f.screen_font = self.font_ptr(td.as_ref().and_then(|t| t.screen_font));
+        }
         f.fonts = (0..self.fonts.len()).map(|i| self.fonts[i].ptr()).collect();
+        if !release.has_styles() {
+            return self.finish(f);
+        }
 
         f.styles = (0..self.styles.len())
             .map(|i| self.styles[i].ptr())
@@ -2482,11 +2782,18 @@ impl<'m> Builder<'m> {
                 .as_ref()
                 .map(|r| r.style_view() != current.settings.style_view())
                 .unwrap_or(false)) as u32;
-        f.watermarks = current_watermarks;
+        // A release without the view's list keeps the watermarks in the
+        // current style alone (§14, 6 → 7).
+        if release.has_view_watermarks() {
+            f.watermarks = current_watermarks;
+        }
         f.anti_aliased_textures = model.anti_aliased_textures.unwrap_or(true) as u8;
+        // A release without the schema list holds no classification
+        // (§14, 2013 and 2014).
         f.schemas = model
             .classifications
             .iter()
+            .filter(|_| release.has_schema_list())
             .map(|c| {
                 let id = self.id();
                 Ptr::new(
@@ -2499,8 +2806,48 @@ impl<'m> Builder<'m> {
                 )
             })
             .collect();
-        // The next persistent id to give out.
+        self.finish(f)
+    }
+
+    /// The file and its notes, with the next persistent id to give out.
+    fn finish(mut self, mut f: File17) -> Result<Built, Error> {
         f.root[3] = self.pids.max.saturating_add(1);
+        let release = self.release;
+        if self.lost_dictionaries > 0 {
+            self.notes.push(format!(
+                "attribute dictionaries are not stored by release {}; {} are left out",
+                release.number(),
+                self.lost_dictionaries
+            ));
+        }
+        if self.lost_placements > 0 {
+            self.notes.push(format!(
+                "texture placements are not stored by release {}; {} faces are written without theirs",
+                release.number(),
+                self.lost_placements
+            ));
+        }
+        // Before release 4 the cameras hold a direction, and each curve
+        // names its first and last edge, the last written in the curve
+        // where it is new (§14): the file is written with every object
+        // where its first reference falls, and read back as built.
+        if !release.camera_is_object() || release.curve_has_ends() {
+            // Read back first, so that the ids follow the stream.
+            f = File17::read(&f.write()?)?;
+            let mut table = crate::file17::flatten(&mut f);
+            for b in table.values_mut() {
+                if let Body::Camera(c) = b {
+                    if !release.camera_is_object() {
+                        crate::file17::camera_direction(c);
+                    }
+                }
+            }
+            if release.curve_has_ends() {
+                crate::file17::link_curve_ends(&mut table);
+            }
+            let bytes = crate::file17::write_flat(&f, table)?;
+            f = File17::read(&bytes)?;
+        }
         Ok(Built {
             file: f,
             notes: self.notes,
@@ -2580,32 +2927,18 @@ fn empty_run(def_index: Option<usize>) -> GeometryRun {
     }
 }
 
-/// Build the 2017 document of `model`.
-pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
+/// Build the document of `model` as a file of `release`, one whose
+/// every layout the grammar holds (§14).
+pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, Error> {
+    if !release.grammar() {
+        return Err(Error(format!(
+            "{UNSUPPORTED}: a file of release {} is not written: the grammar is that of {}",
+            release.number(),
+            Release::grammar_releases()
+        )));
+    }
     crate::build26::validate(model)?;
-    let max_pid = model
-        .geometry
-        .iter()
-        .flat_map(|r| {
-            r.mesh
-                .vertex_pids
-                .iter()
-                .copied()
-                .chain(r.mesh.edges.iter().map(|e| e.pid))
-                .chain(r.mesh.faces.iter().map(|f| f.pid))
-                .chain(r.placed.iter().map(|p| p.pid))
-                .chain(r.sections.iter().map(|s| s.pid))
-                .chain(r.curves.iter().map(|c| c.pid))
-                .chain(r.guide_points.iter().map(|g| g.pid))
-                .chain(r.polylines.iter().map(|g| g.pid))
-                .chain(r.images.iter().map(|i| i.pid))
-        })
-        .chain(model.texts.iter().map(|x| x.pid))
-        .chain(model.dimensions.iter().map(|d| d.pid))
-        .chain(model.radial_dimensions.iter().map(|d| d.pid))
-        .chain(model.guides.iter().map(|g| g.pid))
-        .max()
-        .unwrap_or(0);
+    let max_pid = model.max_pid();
     let mut fonts = model.fonts.clone();
     if fonts.is_empty() {
         fonts.push(crate::Font {
@@ -2619,6 +2952,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
     }
     let mut b = Builder {
         model,
+        release,
         next_id: 0,
         pids: Pids {
             next: max_pid.saturating_add(1).max(1),
@@ -2633,6 +2967,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Built, Error> {
         def_ids: vec![None; model.definitions.len()],
         fonts: Vec::new(),
         styles: Vec::new(),
+        lost_dictionaries: 0,
+        lost_placements: 0,
         instance_names: model
             .instances
             .iter()
@@ -2916,7 +3252,7 @@ mod tests {
             ),
             scene("no rendering", SceneProperties::AXES, None),
         ];
-        let f = from_model(&m).unwrap().file;
+        let f = from_model_for(&m, Release::R2017).unwrap().file;
         assert_eq!(f.axes.shown, 0, "the model's axes");
         let bytes: Vec<u8> = f
             .scenes
@@ -2928,7 +3264,7 @@ mod tests {
             .collect();
         assert_eq!(bytes, [1, 0, 0, 0]);
         m.rendering.as_mut().unwrap().model_axes = true;
-        let f = from_model(&m).unwrap().file;
+        let f = from_model_for(&m, Release::R2017).unwrap().file;
         let bytes: Vec<u8> = f
             .scenes
             .iter()
