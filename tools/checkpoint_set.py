@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Checkpoint set: fewest corpus/2017 files covering every feature the corpus
-exercises (corpus/README.md, "Checkpoint set"). Run from the repo root:
+"""Checkpoint set, base: a greedy cover of corpus/2017 files covering every
+feature the corpus exercises (corpus/README.md, "Checkpoint set"), with
+box.skp pinned first. This proposes the cover only; the committed set
+differs from it where corpus/README.md says so (pid-stress is left out,
+render-aa-off added), and additions beyond it are decided by the
+mutation test (docs/DEVELOPMENT.md). Run from the repo root:
 python3 -I tools/checkpoint_set.py [matrix.csv]
 Reads only; the optional argument names a file for the files x labels matrix."""
 import collections, csv, json, os, re, subprocess, sys

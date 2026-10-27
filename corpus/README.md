@@ -10,18 +10,25 @@ and the SDK's acceptance tests parse all of them.
 |---|---|
 | [`2026/`](2026/) | The 2026 corpus: every 2017 corpus model saved by SketchUp 2026, the format current releases write. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
 | [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. |
-| [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: container identification and version-degradation coverage. Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
+| [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: whole-file read and write coverage for every release (the grammar of spec §14 holds 3 to 8 and 2013–2016). Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
 | [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
 
 ## Checkpoint set
 
-A release other than 2017 and 2026 is represented by nine files, not by
-a twin of every 2017 file: the fewest 2017 models that together exercise
-every feature the whole 2017 corpus exercises (every class a file
-declares, every model feature SketchUp's content dump shows, and the
-string-length escalation), chosen by `tools/checkpoint_set.py` as a
-greedy cover with `box.skp` pinned first.
+A release other than 2017 and 2026 is represented by ten files, not by
+a twin of every 2017 file. The base set is the fewest 2017 models that
+together exercise every feature the whole 2017 corpus exercises (every
+class a file declares, every model feature SketchUp's content dump
+shows, and the string-length escalation), proposed by
+`tools/checkpoint_set.py` as a greedy cover with `box.skp` pinned first.
+Admission beyond that cover is derived from coverage: a file joins a
+release's set when the mutation test (`docs/DEVELOPMENT.md`) needs it to
+detect a wrong per-release rule, or when it is the only committed model
+whose content a rule's model-level reading depends on. A wrong rule is
+detected when the grammar refuses a committed file or rewrites it to
+other bytes, when the model read differs from the 2017 twin's, or when
+writing the file back as its release changes.
 
 | file | contributes |
 |---|---|
@@ -34,12 +41,16 @@ greedy cover with `box.skp` pinned first.
 | `face-with-hole.skp` | a face with an inner loop |
 | `match-photo.skp` | a background image and a scene with a perspective camera |
 | `long-name.skp` | a string past 255 characters |
+| `render-aa-off.skp` | the only model whose anti-aliased-textures setting is not the default, so the only file whose model shows whether a release before 7 is read with that setting absent (the mutation test's write-back checks detect the same wrong rule from every file) |
 
 `pid-stress.skp` joins a release's set only when that release writes
 persistent ids, since its escalations (pid masks, the big-tag escape)
 need them. The deltas the spec states for a release were measured on
 same-session saves of every 2017 file, of which the checkpoint set is
-committed; the spec cites offsets in committed files only.
+committed (the full saves are pinned by `years-run.sha256`, see
+`docs/DEVELOPMENT.md`); the spec cites offsets in committed files, and
+marks † the few structures only a full save holds, naming that
+manifest.
 
 ## Authoring conventions
 
