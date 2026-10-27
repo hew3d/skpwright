@@ -42,6 +42,27 @@ doc: |
   at first use, and child pointers are either inline objects or back-refs
   depending on serialization history. Sequencing it requires a stateful
   `ReadObject` walker, which is outside Kaitai's declarative model. That
+  RELEASES: the grammar below is the 2017 layout. The `release` instance
+  of the root gives the release (13 to 17 for `{13.0.1}` … `{17.x}`, the
+  digit for `{3.0.1}` … `{8.0.1}`); fields that a release before 2017
+  lacks are conditional on it (`if: _root.release >= 17`, the persistent
+  ids of §5.1 and the second CLayer id of §8.3) or, from 2014, on `>= 14`
+  (the instance GUID, R6). SKP_FORMAT §14 lists every release
+  difference (R1 to R8). The constant-run deltas (R2), the texture byte
+  (R3), the root words (R4) and the classification-schema list (R7: from
+  2014 the last object of the file, after the anti-aliased-textures
+  byte, absent in 2013) are not modelled here: the structures that hold
+  them (the document archive, entity containers, definitions, textured
+  materials, the file tail) are not in this grammar, which stops at the
+  header and the version map; the Rust grammar (`file17.rs`) covers
+  them. The rules that give a release 3 to 8 file its own shape
+  (SKP_FORMAT §14.4) are modelled only where they change a record this
+  grammar holds (`>= 4`, `>= 5`, `>= 6` below). Not modelled: the
+  object-less camera of release 3, the texture's in-place image before
+  release 6, the curve end pointers of release 3, the display-settings
+  block lengths, the zero-run lengths and the option sets' place before
+  release 7.
+
   walk lives in ../crates/openskp (walk2.rs, the shipped reader) with
   ../tools/contwalk.py as the RE prototype.
 seq:
@@ -66,6 +87,17 @@ seq:
   - id: rest
     size-eos: true
     doc: remainder of the MFC CArchive object stream (walk with crates/openskp)
+instances:
+  release:
+    value: >-
+      version.value.substring(1, 2) == "1"
+      ? version.value.substring(1, 3).to_i
+      : version.value.substring(1, 2).to_i
+    doc: |
+      The release of a CArchive file by its version string: the number
+      after `{` (`{16.0.1}` is 16, `{8.0.1}` is 8). Not meaningful for
+      the 2026 container (`{26.x}`, §16), which this grammar does not
+      read.
 types:
   # ---- framing primitives ----
   str_rec:
@@ -117,9 +149,14 @@ types:
     seq:
       - id: attr_ptr_null
         contents: [0x00, 0x00]
+        if: _root.release >= 4
+        doc: absent in release 3 (no attribute classes; SKP_FORMAT §14.4 `has_attributes`)
       - id: pid_mask
         type: u1
+        if: _root.release >= 17
+        doc: absent before 2017 (SKP_FORMAT §14 R1)
       - id: pid_bytes
+        if: _root.release >= 17
         size: >
           (pid_mask & 1) + ((pid_mask >> 1) & 1)
           + ((pid_mask >> 2) & 1) + ((pid_mask >> 3) & 1)
@@ -147,6 +184,8 @@ types:
         doc: CEdge smooth flag (edges only)
       - id: unknown2
         size: 1
+        if: _root.release >= 5
+        doc: the locked flag (§5.2); absent before release 5 (§14.4 `drawbase_has_locked`)
       - id: layer_ref
         type: u2
         doc: layer slot, 0 = default layer
@@ -331,10 +370,14 @@ types:
         type: vec3_inches
       - id: bound_lo
         type: f8
+        if: _root.release >= 4
+        doc: bounds and tail are absent in release 3 (SKP_FORMAT §14.4 `guide_has_tail`)
       - id: bound_hi
         type: f8
+        if: _root.release >= 4
       - id: tail
         size: 4
+        if: _root.release >= 4
   cconstructionpoint_body:
     doc: |
       CConstructionPoint schema 0 (§4l): position + reference point + u1
@@ -355,7 +398,23 @@ types:
       - id: name
         type: str_rec
       - id: hidden
-        type: u4
+        type: u1
+        doc: 0 or 1
+      - id: zero
+        type: u2
+        if: _root.release >= 4
+        doc: 0 in every observed layer; absent in release 3 (§14.4 `layer_has_words`)
+      - id: pid_mask
+        type: u1
+        if: _root.release >= 17
+        doc: |
+          the second §5.1 presence mask (0 on authored files); absent
+          before 2017 (SKP_FORMAT §14 R1)
+      - id: pid_bytes
+        if: _root.release >= 17
+        size: >
+          (pid_mask & 1) + ((pid_mask >> 1) & 1)
+          + ((pid_mask >> 2) & 1) + ((pid_mask >> 3) & 1)
       - id: internal_name
         type: str_rec
       - id: w16
@@ -412,12 +471,17 @@ types:
         type: f8
       - id: two_point
         type: u1
+        if: _root.release >= 6
+        doc: the 25 bytes from here are absent before release 6 (SKP_FORMAT §14.4 `camera_tail_len`)
       - id: tail_f9
         type: f8
+        if: _root.release >= 6
       - id: tail_f17
         type: f8
+        if: _root.release >= 6
       - id: tail_f25
         type: f8
+        if: _root.release >= 6
   cdib:
     doc: |
       Embedded raster (schema 3) = u4 format (1=JPEG, 4=PNG) + u4 length +
@@ -475,8 +539,8 @@ types:
         type: cdib
       - id: jpeg_quality
         type: u4
-        if: dib.format == 1
-        doc: the 2026 0x32cd
+        if: dib.format == 1 and _root.release >= 6
+        doc: the 2026 0x32cd; absent before release 6 (SKP_FORMAT §14.4 `dib_has_quality`)
       - id: applied_width_in
         type: f8
       - id: applied_height_in
@@ -523,8 +587,12 @@ types:
         type: transform
       - id: name
         type: str_rec
+        if: _root.release >= 5
+        doc: absent before release 5 (SKP_FORMAT §14.4 `instance_has_name`)
       - id: guid
         size: 16
+        if: _root.release >= 14
+        doc: the 2017 save's instance GUID; absent in 2013 and before, where the next record follows the name (SKP_FORMAT §14 R6)
   component_definition:
     doc: |
       CComponentDefinition schema 10 (§4s/§4t) — the stateful shape:

@@ -173,8 +173,9 @@ and so do the production models of the opt-in test
 ```
 CVersionMap                 object (§3.3)
 5 × u32                     2, 1200, 6, the next persistent id to give out, 0
+                            (the first three only before 2017: §14 R4)
 <pointer>                   CDib: a thumbnail (PNG)
-15 bytes                    01 00 00 00, then zeros
+15 bytes                    01 00 00 00, then zeros (14 before 2017: §14 R2)
 option sets                 utf16 (empty), u32 2, u32 count, count × set:
                             utf16 name, then keys and values as an attribute
                             dictionary's (§10.5), ended by an empty key
@@ -185,25 +186,27 @@ display settings            an entity preamble, then the 206 bytes of §10.7
 8 bytes                     00 00 00 00 01 00 00 00
 THE MODEL                   an entity container (below)
 shadow settings             §10.9
-u16                         0
+u16                         0 (one byte before 2017: §14 R2)
 u32 count, count × <pointer>   the scenes: CViewPage objects (§10.10)
 <pointer>                   the selected scene
 the axes                    §10.10, 110 bytes
-70 bytes                    zeros
+70 bytes                    zeros (69 before 2017: §14 R2)
 <pointer>                   CSkFont: the default dimension font
-61 bytes                    dimension defaults (§10.11)
+61 bytes                    dimension defaults (§10.11; 60 before 2017: §14 R2)
 <pointer>                   CSkFont: the default leader-text font
 22 bytes                    text defaults (§10.11)
 <pointer>                   CSkFont: the default screen-text font
-3 bytes, u32 count, count × <pointer>   the fonts
-5 bytes                     zeros
+3 bytes, u32 count, count × <pointer>   the fonts (2 bytes before 2017: §14 R2)
+<pointer>, 3 bytes          the current view's matched photo (a CBackgroundImage,
+                            §10.10; null in every file but a Match Photo view's),
+                            then zeros (2 before 2017: §14 R2)
 u32 count, count × <pointer>   the styles: CSkpStyle objects (§10.8)
 <pointer>                   the active style
 <pointer>                   CSkpStyle: the current settings
 u32                         1 while the current settings differ from the active style
 u32 count, count × <pointer>   the current view's watermarks, laid out as
                             style item 5001 (§10.8)
-u32                         0
+u32                         0 (3 bytes before 2017: §14 R2)
 u8                          anti-aliased textures (§10.11)
 u32 count, count × <pointer>   classification schemas: CSchemaZipFile objects
 ```
@@ -215,11 +218,11 @@ share:
 entity preamble             §5.1; the model's attribute pointer holds its
                             dictionaries (`GeoReference`, …)
 drawing-element base        §5.2
-3 bytes                     zeros
+3 bytes                     zeros (2 before 2017: §14 R2)
 u32 count, count × <pointer>   materials: CMaterial objects (§8.1); none in a
                             definition
 <pointer>                   the current material (null in a definition)
-3 bytes                     zeros
+3 bytes                     zeros (2 before 2017: §14 R2)
 u32 count, count × <pointer>   layers: CLayer objects (§8.3); a definition holds
                             one, its own copy of the default layer
 <pointer>                   the active layer: the one new entities are drawn
@@ -259,6 +262,9 @@ bytes are omitted and never stored (the encoding is canonical). Examples:
 mask `0x03` = two low bytes stored (the common case for pid ≤ 0xFFFF);
 `0x07` = three bytes (pid > 0xFFFF); `0x02` = pid ≡ 0 (mod 256) with the
 low byte omitted.
+
+Release 2017 only (§14 R1): before 2017 the preamble is the attribute
+pointer alone, with neither mask nor pid bytes.
 
 Pids are a global allocator sequence: monotonically increasing with
 occasional large jumps. They are not contiguous and not a count.
@@ -409,7 +415,7 @@ u8                0 or 1                     [0x1582]: equal to the
                   (`component-axes-moved`). The 2026 conversion drops
                   it (no counterpart); meaning undecoded
                   (`Definition::point_m`)
-3 bytes           zero in every observed definition
+3 bytes           zero in every observed definition (2 before 2017: §14 R2)
 u8                glues to a surface          [0x1b5b]
 u8                cuts an opening             [0x1b5c]
 u32               glue plane                  [0x1b59]
@@ -421,7 +427,8 @@ CThumbnail        object (§10.6)
 ```
 
 The 43 bytes between the timestamp and the thumbnail have this length
-in all 3,872 definitions of the corpus and the production models.
+in all 3,872 definitions of the corpus and the production models (42
+before 2017: §14 R2).
 
 `CRelationship` (schema 0): preamble + two object pointers. A
 container lists its relationships by count: none on nearly every
@@ -510,7 +517,7 @@ u8    1                    has-texture flag
                            attribute container (null on every authored
                            file; a "VRayTextureHelper" dictionary on a
                            third-party house's "Two Sided" material)
-u8                         (0 observed)
+u8                         (0 observed; absent before 2017: §14 R3)
 <texture image>            an MFC object pointer: EITHER an inline CDib
                            object (class ref + body, §8.2), OR a back-ref
                            to the owning material's CDib GLOBAL map slot —
@@ -584,7 +591,8 @@ utf16   display name                                   [0x3c8d]
 u8      hidden flag                                    [0x3c8e]
 u16     0 in every observed layer
 <pid>   a second §5.1 presence-masked pid field (mask 0 on authored files;
-        2–3 bytes on a third-party house whose layers a plugin stamped)
+        2–3 bytes on a third-party house whose layers a plugin stamped);
+        release 2017 only (§14 R1)
 utf16   internal name ("Layer_<name>")                 [0x3c8f material name]
 2 bytes 00 01 in every observed layer
 4 bytes RGBA layer colour                              [colorRed/Green/Blue]
@@ -941,6 +949,9 @@ offsets from that point
 | +92 | u8 | fog uses background [`0x7361`] | | | |
 | +93 / +101 | f64 | fog start / end [`0x7362` / `0x7363`] | | | |
 
+The f64 at +179 is 0.5 in 2015 and 2016 saves and 0.65 in 2017 saves
+of one model (§14).
+
 Evidence: each position was found by a one-change pair saved in
 SketchUp Make 2017 (Styles, Fog, View ▸ Component Edit, Model Info ▸
 Components), and all 64 fields decode to the same values as the
@@ -1216,7 +1227,8 @@ object ref       CSkFont: the default leader-text font              [0x57e5]
 object ref       CSkFont: the default screen-text font              [0x57e6]
 3 bytes          0 in every observed file
 u32 n, n refs    the fonts (one, the dimension font, in every corpus file)
-5 bytes          0 in every observed file
+pointer, 3 bytes  the current view's matched photo, null in every
+                 observed file but a Match Photo view's (§4), then 0
 ```
 
 The font objects are the usual archive objects: an inline CSkFont on
@@ -1341,182 +1353,577 @@ guarantees it.
 
 ## 14. Version scope
 
+### 14.1 Releases and the base layout
+
+A file names its release in the header version string (§2): `{3.0.1}` …
+`{8.0.1}`, `{13.0.1}` … `{16.0.1}`, `{17.x}` and `{26.x}`. Releases 9 to 12
+and 2018 to 2025 are not offered as save targets and are unobserved.
+
+The base is the 2017 layout of §3–§13. A release from 2013 to 2016 is
+that layout minus or plus the delta rules of §14.2, and a release from 3
+to 8 is the 2013 layout minus or plus those of §14.4; the whole-file
+grammar (`crates/openskp/src/file17.rs`, with the predicates and version
+maps in `release.rs`) takes each rule as one release-dependent field. A
+release's version map (Appendix C) fixes which classes the file lists;
+it is the first thing read and identifies the release's schemas.
+
 Where an entry below says a difference was measured on all 92 pairs, the
 pairs are same-session saves of every `corpus/2017` file in the two
 releases; the corpus commits the checkpoint set of each release
-(`corpus/README.md`), and every offset cited is in a committed file.
+(`corpus/README.md`). Evidence cites offsets in committed files only;
+the few structures no committed file holds are marked † and cited in
+the external same-session saves, pinned by `corpus/years-run.sha256`
+(SHA-256 per file). Offsets are in the committed file of the release
+named first.
 
-- **Releases 3 to 7 (`{3.0.1}` … `{7.0.1}`)**: the header shape of
-  release 8 (version string at 0x24, GUID at 0x32, `CVersionMap` at
-  0x50) over an object stream whose layouts differ from release 8's.
-  The header identifies the release and the version map lists the
-  classes; the bodies are undecoded, and `verify` refuses such a file by
-  its release. Measured on same-session saves of every 2017 file in
-  releases 3 to 8 (one open document per model, six saves): the version
-  map of each release differs from the next release's by the same list
-  of changes in all 92 files, and the shared classes keep their order.
-  The `box` model is 54991, 63014, 63766, 65958 and 71157 bytes in
-  releases 3 to 7 (71176 in 8). The changes, with the u32 schema
-  offsets in `corpus/<release>/box.skp`:
-  - 3 → 4: the map grows from 45 to 51 classes (plus the terminator),
-    gaining `CAttribute`, `CAttributeContainer` and `CAttributeNamed`
-    (schema 0; at 0x8d, 0xbb and 0xe1 in the release 4 box), `CCamera`
-    (4, 0xf7), `CFaceTextureCoords` (4, 0x3a3) and `CPageList` (1,
-    0x48f), and bumps `CComponentBehavior` 3 → 4 (0xb9 in release 3,
-    0x13f in 4), `CConstructionLine` 0 → 1 (0x171, 0x1f7), `CCurve` 3 → 4
-    (0x1b1, 0x237), `CEntity` 2 → 3 (0x2df, 0x365), `CLayer` 1 → 2
-    (0x34d, 0x3ff), `CRenderingOptions` 22 → 25 (0x455, 0x521),
-    `CSketchUpModel` 10 → 12 (0x4e9, 0x5b5), `CThumbnail` 0 → 1 (0x56d,
-    0x639) and `CViewPage` 6 → 9 (0x59d, 0x669). The streams first
-    differ at 0xd1f (release 3) and 0xdeb (release 4): release 3 holds
-    `ff fe ff 00 14 0b …` there, release 4 `00 00 00 ff fe ff 00 ff ff
-    05 00 07 00 …`.
-  - 4 → 5: the maps list the same classes; `CComponentInstance` 3 → 4
-    (0x19b), `CDrawingElement` 8 → 9 (0x325) and `CRenderingOptions`
-    25 → 28 (0x521), the same offsets in both files. The streams first
-    differ at 0xec6.
-  - 5 → 6: the map grows from 51 to 55 classes, gaining
-    `CBackgroundImage` (1; 0x109 in the release 6 box), `CSkpStyle` (1,
-    0x619), `CSkpStyleManager` (2, 0x641) and `CWatermarkManager` (2,
-    0x719), and bumps `CCamera` 4 → 5 (0xf7 in release 5, 0x11f in 6),
-    `CDib` 2 → 3 (0x26d, 0x295), `CDimension` 0 → 1 (0x289, 0x2b1),
-    `CDimensionLinear` 4 → 6 (0x2b1, 0x2d9), `CRenderingOptions` 28 →
-    32 (0x521, 0x549), `CSkFont` 0 → 1 (0x577, 0x59f), `CSketchUpModel`
-    12 → 18 (0x5b5, 0x5dd), `CTextStyle` 4 → 5 (0x605, 0x66f),
-    `CTexture` 4 → 6 (0x61d, 0x687) and `CViewPage` 9 → 11 (0x669,
-    0x6d3). The streams first differ 8 bytes after the map (0x6bd in
-    release 5, 0x751 in 6): release 5 holds `ff ff 03 00 04 00 …` there,
-    release 6 `06 00 00 00 ff ff 03 00 …`.
-  - 6 → 7: the maps list the same classes; `CAttributeNamed` 0 → 1
-    (0xe1), `CBackgroundImage` 1 → 9 (0x109), `CComponentBehavior` 4 → 5
-    (0x167), `CRenderingOptions` 32 → 35 (0x549) and `CSketchUpModel`
-    18 → 22 (0x5dd), the same offsets in both files. The streams first
-    differ at 0xe86: release 6 holds `ff fe ff 00 ff ff 05 00 …` there,
-    release 7 `00 00 00 00 ff fe ff 00 02 00 00 00 …`.
-  - 7 → 8: `CBackgroundImage` 9 → 10 (0x109), `CRenderingOptions` 35 →
-    36 (0x549) and `CViewPage` 11 → 12 (0x6d3), the same offsets in
-    both files. The streams first differ at 0x2216.
-  - Byte probes of the checkpoint set, short of decoding. The
-    273-character description of `long-name.skp` is present byte for
-    byte in every release, behind the escalated length prefix of §11
-    (`ff fe ff ff 11 01`), and the file holds two more occurrences of
-    that prefix (`ff fe ff ff`) than `box.skp` in every release. PNG
-    signatures (`89 50 4e 47`): `box.skp` holds two in releases 3 to 6
-    and three in 7 and 8; `match-photo.skp` holds two in releases 3 to
-    5, three in 6 and four in 7 and 8, so it exceeds `box.skp` by one
-    from release 6 on and not before (**candidate**: the background
-    image is first written at release 6, where `CBackgroundImage`
-    enters the map). From release 6 to 7 every file of the set gains
-    one signature; from 7 to 8 only `annotation-order.skp` changes,
-    gaining two (7 to 9).
-- **Release 8 (`{8.0.1}`)**: the 2013 layout under another version
-  string. `corpus/8/box.skp` (71176 bytes) has the same header shape
-  (GUID at 0x32, since the version string is one character shorter than
-  2013's), a `CVersionMap` at 0x50 listing the same 55 classes plus the
-  terminator, and against the same-session 2013 save differs in the
-  version string, the GUID, the header save seed and one schema number: `CArcCurve` 1 (u32 at
-  0x71) against 2 (0x73 in the 2013 file). The same holds on all 92
-  pairs (equal bodies; each 2 bytes shorter). Reopened in SketchUp, the
-  92 release-8 files describe the same model as their 2017 originals in
-  every field of `corpus/model/<name>.json` except the last digit of
-  two scene up-vectors (geometry, UVs, materials, textures, layers,
-  scenes, dimensions, text, section planes, guides, match photo, all
-  compared); what the dump does not cover (styles, shadow and display
-  settings, attributes, thumbnails) is unchecked. Against 2014 it lacks
-  the classification-schema object of the next entry; against release
-  7, see *Releases 3 to 7* above. Releases 9 to 12 are not offered as
-  save targets and are unobserved.
-- **2013 (`{13.0.1}`) and 2014 (`{14.0.1}`)**: same outer container
-  (header records, GUID, CArchive stream); different class schemas and
-  body layouts. Header identification works; body decoding per this
-  spec does not apply. Measured on all 92 pairs of 2013 and 2014 files
-  written from one open document, the 2014 file differs from the 2013
-  one by these items, each present in 92 of 92 pairs unless a count is
-  given (`corpus/2013/box.skp` 71178 bytes, `corpus/2014/box.skp`
-  131113):
-  - The version map gains `CSchemaFile` (schema 1), `CSchemaFilterFile`
-    (0) and `CSchemaZipFile` (1): 108 bytes inserted at 0x54c, the
-    values at 0x569, 0x593 and 0x5b7 in the 2014 box.
-  - `CComponentInstance` is schema 4 in 2013 and 5 in 2014 (u32 at
-    0x1c5); `CSketchUpModel` is 22 and 24 (0x5df in 2013, 0x64b in 2014).
-  - A `CSchemaZipFile` object is inserted at 0x11676 in the 2014 box,
-    after the model's last settings and before the scene list (0x1160a
-    in the 2013 box; 59827 bytes): a u32 `1` and then the class
-    declaration `ff ff 01 00 0e 00` and name at 0x1167a (**candidate**:
-    the u32 is the count of such objects). It holds a UTF-16 path string ending
-    `Classifications` (`C:/Users/…/AppData/Roaming/SketchUp/Classifications`),
-    the name `IFC 2x3`, a u32 length (59619 in all 92 files, at 0x11742)
-    and then a ZIP archive (`PK\x03\x04` at 0x11746; its first entry is
-    `document.xml`). The object is identical in every file; the size
-    difference of a file is 108 + 59827 bytes plus the items below.
-  - **Candidate**: a 16-byte value is inserted in the 2014 file once per
-    `CComponentInstance` or group entity (88 of the 92 files match the
-    count of those entities in `corpus/model/<name>.json` exactly; four
-    files, among them those with an image or the most groups, hold
-    one more); their bytes differ per file and per entity, so a per-entity
-    identifier is likely, not decoded.
-  - Besides these, and the version string and GUID in the header, no
-    hunk differs: every other byte of the object stream is identical.
-- **2015 (`{15.0.1}`)**: the 2016 layout below. Over all 92 pairs
+### 14.2 Delta rules, 2013 to 2016
+
+Each rule gives the layout difference from the 2017 base, the first
+release that differs, and the evidence. "From 2014" means 2014, 2015 and
+2016 differ from 2013 and 2017 as stated; "before 2017" means 2013 to
+2016.
+
+| rule | topic | differs in | state |
+|---|---|---|---|
+| R1 | persistent ids | before 2017 | decoded |
+| R2 | constant runs, ten sites | before 2017 | decoded; site 3 and 9 places candidate |
+| R3 | texture byte | before 2017 | decoded |
+| R4 | root words | before 2017 | decoded |
+| R5 | header | every release | version string, model GUID, save seed |
+| R6 | instance GUID | 2014 to 2016 have it; 2013 lacks it | decoded |
+| R7 | classification schema list | 2014 to 2017 have it; 2013 lacks it | decoded |
+| R8 | version map | every release | decoded |
+
+R1 to R4 were measured on `corpus/2016/box.skp` against `corpus/2017/box.skp` and,
+as a same-session check, on all 92 pairs of files written from one
+open document (every hunk accounted for by the rules in all 92; the
+committed pair also differs by float jitter in the camera, around
+0x2146, which is session noise). 2013 to 2015 follow the same rules
+(all 92 files of each release reproduce byte for byte from the grammar,
+the check being the round-trip test in `file17.rs`). Offsets below are in the
+committed 2016 file, then the 2017 file, of the file named.
+
+- **R1, persistent ids.** Every entity preamble of §5.1 is
+  `<attribute pointer>` alone: the `<pid mask> <pid bytes>` fields are
+  absent, and so is the second pid of `CLayer` (§8.3). In the box
+  that is 1146 `00` (mask 0), 6 `02 xx` and 1476 `03 xx xx` bytes
+  missing from 2016; larger files add `06 xx xx` and `07 xx xx xx`
+  masks (`house.skp`: 440 of the latter). A 2016 id is the store-map
+  slot (unique within the file, not stable across saves).
+- **R2, constant runs.** A constant run of n bytes in 2017 is n − 1
+  bytes before 2017: the 2017 run ends in one zero byte the
+  older releases do not write. The ten sites, in file order:
+  1. the run after the document thumbnail (§4), 15 bytes → 14
+     (`corpus/2016/box.skp` 0xeea, 2017 0xef6);
+  2. the two zero runs of every entity container (§4; the model and
+     each definition) before the material list and before the layer
+     list, 3 → 2 each. At the root of the box the run is `00 00 01 01
+     00 00 00 00 00 00 00 01 00 00 00 ff ff` from 0x24f8 in 2016 and
+     `00 00 00 01 01 00 00 00 00 00 00 00 01 00 00 00 ff ff` from
+     0x250c in 2017 (the `01 00 00 00` is the material count, `ff ff`
+     opens `CMaterial`); the definition that holds the template's
+     scale figure shows the same two bytes before its layer count
+     (0x2e37, 0x2e58). A byte diff slides an inserted zero along a
+     zero run, so a diff places these anywhere in the run;
+  3. the 3 zero bytes after a definition's point (§7.1) → 2, so the
+     43-byte block after the timestamp is 42 bytes (**candidate**
+     for the exact place: bounded within +1..+27 of the block, the
+     point and the flags before it being fixed-width; the grammar
+     puts it after the point);
+  4. the u16 0 before the scene list (§4) → one byte (`corpus/
+     2016/match-photo.skp` scene count at 0x10eed, 2017 at 0x124c6;
+     three zero bytes between the shadow pair `50 00 00 00 2d 00 00
+     00` and the count in 2016, four in 2017). The u16 is shortened
+     to a byte, not absent;
+  5. the 70 zero bytes after the axes (§4) → 69 (`corpus/2016/
+     box.skp`: the maximal zero run is 70 bytes at 0x10e0f, 71 at
+     0x123e9 in 2017, the neighbouring byte being a zero too);
+  6. the 61 bytes of dimension defaults (§10.11) → 60 (box 0x10e83,
+     0x1245f);
+  7. the 3 bytes before the font list (§4) → 2 (box 0x10ed9, 0x124b6);
+  8. the 3 zero bytes after the current view's matched-photo pointer
+     (§4), which precede the style list → 2 (box 0x10ee1, 0x124bf: the
+     null pointer and the run, 5 bytes in 2017 and 4 before; when the
+     view holds a matched photo the pointer is not null, `corpus/2017/
+     match-photo.skp` 0x13125 `4e 0a`, slot 2638, the scene's
+     `CBackgroundImage` declared at 0x1262f, then `00 00 00` and the
+     style count);
+  9. the u32 0 before the anti-aliased-textures byte → 3 bytes (box
+     0x11675, 0x12c57, the position of that byte; **candidate** for
+     which of the two zero words before it, this one or the
+     watermark count that precedes it, is the shorter: the bytes are
+     equal either way).
+- **R3, texture byte.** The byte after a textured material's
+  attribute pointer (§8.1) is absent: `corpus/2016/annotation-order.
+  skp` has `01 | 00 00 | 03 80` after the material name ending at
+  0x8154, the 2017 file `01 | 00 00 | 00 | 03 80` after the name
+  ending at 0x8171.
+- **R4, root words.** After the version map the 2016 model has three
+  u32 (`2`, `1200`, `6`); 2017 has two more, the next persistent id
+  and `0` (8 bytes, at 0x7c3 in the 2016 file).
+- **Candidate pattern.** Each byte of R2 and R3 that 2017 holds extra
+  follows a null pointer or ends a zero run; they may all be the
+  presence-mask byte of an inline preamble with pid 0 (§5.1), which
+  the older releases lack entirely. Unproven: sites 3 and 9 fit it
+  less clearly, and the grammar does not rely on it.
+- The display-settings f64 at +179 of the 206-byte block (§10.7,
+  `0x7378`) holds 0.5 in these saves and 0.65 in the 2017 saves of
+  the same model (0x227b in 2016, 0x228b in 2017), read as the x-ray
+  opacity: a writer default, not a layout change.
+- **R5, header.** The version string and the model GUID differ by
+  release (save-copy assigns each copy a fresh GUID), and in a few
+  pairs the header save seed. 2015 against 2016 over all 92 pairs
   `corpus/2015/<name>.skp` against `corpus/2016/<name>.skp` (saves of one
-  open document) differ only in the version string, the model GUID, the
-  header save seed (in a few pairs) and
-  one version-map entry: `CSketchUpModel` schema 24 in 2015 and 25 in
-  2016 (the u32 at 0x64b, both files), a pair of equal size with no
-  other byte different. The same holds for 2014 against 2015 saves of
-  one open document, with `CArcCurve` 2 → 3 (the u32 at 0x73) as the
-  only change; the committed `corpus/2014/box.skp` and `corpus/2015/box.skp`
-  show the same map difference. A schema bump
-  with no byte change in 92 files: whether it shows in a layout this
-  corpus does not exercise is open.
-- **2016 (`{16.0.1}`)**: the 2017 object stream of §3–§13 without its
-  persistent-id layer. Measured on `corpus/2016/box.skp` against
-  `corpus/2017/box.skp` and, as a same-session check, on all 92 pairs of
-  files written from one open document (every hunk accounted for by the
-  rules below in all 92; the committed pair also differs by float
-  jitter in the camera, around 0x2146, which is session noise).
-  The version map lists the same 58 classes plus its terminator; two
-  schema numbers differ: `CEntity` 3 → 5 (the u32 at 0x38f in the 2016
-  file, 0x393 in 2017) and `CSketchUpModel` 25 → 26 (0x64b, 0x64f).
-  - After the version map the 2016 model has three u32 (`2`, `1200`,
-    `6`); 2017 has two more, the next persistent id and `0` (8 bytes,
-    at 0x7c3 in the 2016 file).
-  - Every entity preamble of §5 is `<attr-container ptr>` alone: the
-    `<pid mask> <pid>` fields are absent. In `corpus/2016/box.skp`
-    against the 2017 file that is 1146 inserted `00` (mask 0), 6
-    `02 xx` and 1476 `03 xx xx` bytes, and with the version string
-    (+4), the 8 bytes above and the two zero-run items below it accounts
-    for the whole size difference (5602 bytes). Larger files add `06 xx xx`
-    and `07 xx xx xx` masks (`house.skp`: 440 of the latter).
-    CLayer (§8.3) lacks its second pid field likewise.
-  - In every entity container (the model root and each definition) the
-    two zero runs that precede the material list and the layer list are
-    one byte longer in 2017: 3 bytes against 2. At the root of the box
-    the run is `00 00 01 01 00 00 00 00 00 00 00 01 00 00 00 ff ff` from
-    0x24f8 in the 2016 file and `00 00 00 01 01 00 00 00 00 00 00 00 01
-    00 00 00 ff ff` from 0x250c in 2017 (the `01 00 00 00` is the
-    material count, `ff ff` opens `CMaterial`); the definition that holds
-    the template's scale figure shows the same two bytes before its layer
-    count (0x2e37 in 2016, 0x2e58 in 2017). A byte diff slides an
-    inserted zero along a zero run, so a diff places these anywhere in
-    the run.
-  - The u16 0 before the scene list is absent: 14 zero bytes in 2016
-    against 16 after the shadow light/dark pair `50 00 00 00 2d 00 00 00`
-    (the shadow pair is at 0x10d92 in the 2016 box; the zero run ends at 0x10da7).
-  - The display-settings f64 at +179 of the 206-byte block holds 0.5
-    in these 2016 saves and 0.65 in the 2017 saves of the same
-    model (0x227b in 2016, 0x228b in 2017): a writer default, not a
-    layout change.
-  - **Candidate**: one reader for 2016 is the 2017 reader with the pid
-    fields skipped; no reader has been written, so this rests on byte
-    arithmetic (the box's size difference is exactly the sum of the
-    items above), not on a parse.
-- **2017 (v17.x)**: §2–§13 and §15.
-- **2026 (`{26.x}`)**: the container every current release writes — a
-  ZIP archive after the leading string records, holding a self-describing
-  record tree; §16 specifies it (`corpus/2026/`). Releases 2018–2025 are
-  unobserved; a file whose string records are followed by a ZIP archive
-  is read as §16.
+  open document) differ only in these and in one version-map entry (R8).
+- **R6, instance GUID (from 2014).** Every component instance, group and
+  image (§7.2) holds a 16-byte GUID after its name; 2013 holds none and
+  the next record follows the name directly. In
+  `corpus/2014/instance-scaled.skp` the GUIDs are at 0x62f4, 0x6380 and
+  0x640c, each after the transform's last f64 and the empty name `ff fe
+  ff 00`; in `corpus/2013/instance-scaled.skp` the next record follows
+  the name at 0x6288, 0x6304 and 0x6380. The values equal the instance
+  GUIDs of the same-session 2017 save in all 2014 files, so the field is
+  decoded. It is present for images as well as instances and groups.
+- **R7, classification schema list (from 2014).** The last thing in the
+  file is the anti-aliased-textures byte (§4) and, from 2014, a
+  classification-schema list after it; 2013 files end at that byte. In
+  `corpus/2014/box.skp` the byte is at 0x11675, a u32 count (`1`) at
+  0x11676 and the class declaration `ff ff 01 00 0e 00 CSchemaZipFile`
+  at 0x1167a; the object holds a UTF-16 path string ending
+  `Classifications`, the name `IFC 2x3`, a u32 length (59619, at
+  0x11742) and a ZIP archive (`PK\x03\x04` at 0x11746, its first entry
+  `document.xml`) that runs to the end of the file (131113). The
+  object is identical in all 92 files of 2014, and the 2017 files hold
+  the same object (`corpus/2017/box.skp`: the count at 0x12c58). The
+  object is not before the scene list, as an earlier reading had it:
+  the scene list precedes the anti-aliased-textures byte in every
+  release. `corpus/2013/box.skp` ends at that byte (71178 bytes, no
+  count). The size difference of a 2014 file from its 2013 twin is
+  this tail (4 + 59827 bytes), the 108 bytes of R8 and the GUIDs of R6.
+- **R8, version map.** The map lists the same classes in the same
+  order in every release but for the differences in Appendix C, which
+  are by release, newest first:
+  - 2016 against 2017: `CEntity` 3 → 5 (the u32 at 0x38f in the 2016
+    box, 0x393 in 2017) and `CSketchUpModel` 25 → 26 (0x64b, 0x64f).
+  - 2015 against 2016: `CSketchUpModel` 24 in 2015 and 25 in 2016 (the
+    u32 at 0x64b, both files), a pair of equal size with no other byte
+    different apart from R5.
+  - 2014 against 2015: `CArcCurve` 2 → 3 (the u32 at 0x73) as the only
+    change; the committed `corpus/2014/box.skp` and
+    `corpus/2015/box.skp` show the same map difference. A schema bump
+    with no byte change in 92 files: whether it shows in a layout this
+    corpus does not exercise is open.
+  - 2013 against 2014: the three classes `CSchemaFile` (1),
+    `CSchemaFilterFile` (0) and `CSchemaZipFile` (1) are absent (108
+    bytes inserted at 0x54c in the 2014 box, the values at 0x569, 0x593
+    and 0x5b7), `CComponentInstance` is 4 in 2013 and 5 from 2014 (u32
+    at 0x1c5) and `CSketchUpModel` is 22 and 24 (0x5df in 2013, 0x64b
+    in 2014). `CArcCurve` is 2 in 2013 (1 in releases 3 to 8).
+  - The root words (R4) are three u32 in 2013 to 2016 alike.
+
+Besides these rules, the version string and GUID, no hunk differs
+between a 2013 and a 2014 pair: every other byte of the object stream
+is identical. The display-settings f64 and the x-ray opacity default
+are writer defaults, not layout changes (see the note after R4).
+
+### 14.3 Per release
+
+| release | version string | support |
+|---|---|---|
+| 3 | `{3.0.1}` | read and write via the shared grammar: the 2013 layout with every rule of §14.4 |
+| 4 to 7 | `{4.0.1}` … `{7.0.1}` | read and write via the shared grammar: the 2013 layout with the rules of §14.4 each names |
+| 8 | `{8.0.1}` | read and write via the shared grammar: the 2013 layout under another version string and `CArcCurve` schema |
+| 2013 | `{13.0.1}` | read and write via the shared grammar: 2017 base with R1 to R5, R8; no R6, R7 |
+| 2014 | `{14.0.1}` | read and write via the shared grammar: R1 to R8 |
+| 2015 | `{15.0.1}` | read and write via the shared grammar: R1 to R8; map differs from 2016 by `CSketchUpModel` |
+| 2016 | `{16.0.1}` | read and write via the shared grammar: R1 to R8 |
+| 2017 | `{17.x}` | the base layout, §2–§13 and §15 |
+| 2026 | `{26.x}` | the container every current release writes: a ZIP archive after the leading string records, holding a self-describing record tree; §16 specifies it (`corpus/2026/`). Releases 2018–2025 are unobserved; a file whose string records are followed by a ZIP archive is read as §16 |
+
+For 2013 to 2016 and for releases 3 to 8 the grammar reproduces every
+committed file, and every file of the same-session sets (92 per
+release), byte for byte; that is asserted by the round-trip test in
+`file17.rs`. A release 3 to 8 file also reads to the same content as its
+2013 save but for the content differences of §14.4 (release 3's vertex
+and edge order is compared by content, not record by record). For 2013 to 2016 the model-level test is
+separate: each file reads equivalent to its 2017 twin (geometry,
+scene, materials, layers, UVs, scenes, guides, document settings) but
+for the persistent ids (R1) and the x-ray opacity default.
+`OPENSKP_YEARS_DIR` extends the checks to the full same-session sets
+(`docs/DEVELOPMENT.md`).
+
+### 14.4 Releases 3 to 8
+
+Releases 3 to 8 are the 2013 layout (§14.2) minus or plus the rules
+below, one release-dependent field each; the grammar
+(`crates/openskp/src/file17.rs`, predicates in `release.rs`) reads and
+writes every one of them. R1 to R5 and R8 of §14.2 hold in all six (no
+persistent ids, constant runs one byte shorter, no texture byte,
+header and version map by release), R6 and R7 do not (no instance GUID,
+no classification schemas); R4 differs in 3 to 5, see `root_words`.
+Release 8 is the 2013 layout exactly; the rules below say how each
+earlier release departs from it.
+
+The header of releases 3 to 8 has the shape of 2013's with a shorter
+version string, so the model GUID is at 0x32 and every later header
+offset is 2 bytes lower; `CVersionMap` is at 0x50.
+
+Rules are named for the field the grammar makes release-dependent. "In"
+lists the releases whose layout differs from release 8's; offsets are in
+the committed file of the first release named, from `corpus/<release>/`
+unless marked †, which is the same-session save of a 2017 corpus model
+that the checkpoint set does not hold, in the pinned external evidence
+(`corpus/years-run.sha256`; same-name file, `OPENSKP_YEARS_DIR` layout
+of `docs/DEVELOPMENT.md`). A rule was measured on all 92 files of
+each release it names. The files of releases 3 to 8 reproduce byte for
+byte from the grammar (92 same-session files and the 9 of each
+checkpoint set per release), and each reads to the same records as its
+2013 save but for the fields the rules name, so the table is exhaustive
+for the 92-file corpus; structures the corpus does not exercise are not
+claimed.
+
+| rule | topic | in |
+|---|---|---|
+| `root_words` | root words | 3 to 5 |
+| `scene_has_thumbnail` | scene thumbnail flags | 3 to 7 |
+| `photo_tail_len` | zero run ending a matched photo | 3 to 7 |
+| `thumbnail_run_len` | run after the document thumbnail | 3 to 6 |
+| `has_option_sets` / `option_sets_after_axes` | option sets and preview | 3 to 6 |
+| `rendering_len` | display-settings block length (187 in 7, 179 in 6) | 6, 7 |
+| `attribute_has_tail` | dictionary tail word | 4 to 6 |
+| `definition_has_extra` | behaviour extra word | 3 to 6 |
+| `photo_has_size` | matched-photo fields | 6 |
+| `has_view_watermarks` | view watermarks, anti-aliasing byte | 6 |
+| `camera_tail_len` | camera tail | 4, 5 |
+| `rendering_parts` | display-settings block, parts | 3 to 5 |
+| `rendering_tail_len` | bytes after the document's block | 3 to 5 |
+| `font_tail_len` | font tail | 3 to 5 |
+| `has_screen_text` | screen text colour and font | 3 to 5 |
+| `has_styles` | styles and the document tail | 3 to 5 |
+| `texture_image_object` | texture image in place | 3 to 5 |
+| `dib_has_quality` | JPEG quality word | 3 to 5 |
+| `dimension_has_font` | dimension font, alignment, arrow | 3 to 5 |
+| `dimension_has_text_position` | linear dimension text position | 3 to 5 |
+| `scene_has_photo` | scene photo pointer | 3 to 5 |
+| `drawbase_has_locked` | locked byte | 3, 4 |
+| `instance_has_name` | instance name | 3, 4 |
+| release 3 only | `has_attributes`, `camera_is_object`, `space_run_len`, `definition_has_bits`, `layer_has_words`, `curve_has_ends`, `model_shadow_tail_len`, `has_selected_scene`, `scene_has_pair`, `guide_has_tail`, `options_tail_len`, `dimension_defaults_range` | 3 |
+
+Each transition below names the version-map changes that come with it
+(Appendix C). A schema number is the release's own label; no layout
+reads it.
+
+**Release 7 to 8** (rules in 3 to 7; `CBackgroundImage` 9 → 10,
+`CRenderingOptions` 35 → 36, `CViewPage` 11 → 12, the u32 at 0x109,
+0x549, 0x6d3 of both box files).
+
+- **`rendering_len`, release 7: 187 bytes.** The display-settings block
+  (§10.7) of release 8 is 206 bytes; release 7 ends it at +186. Release 8
+  adds the 19 bytes `00 01 <f64 1.0> 01 <f64 0.8>` at +187: the
+  back-edges byte (+187) and the match-photo settings (+188 to +205).
+  `corpus/8/box.skp`: the document's block starts at 0x215a and the 19
+  bytes are at 0x2215; every scene that stores display settings gains
+  the same bytes. The only body difference in 85 of 92 pairs.
+- **`scene_has_thumbnail`.** A release 7 scene ends with its matched-photo
+  pointer. Release 8 adds the thumbnail flags (§10.10): `00 00` after
+  the scene (`corpus/8/match-photo.skp`: the zero run before the
+  selected-scene pointer `4b 0a` at 0x11996 ends `00 00`), and `01 01 01
+  <u32 length> <PNG>` for a scene with a thumbnail
+  (`corpus/8/annotation-order.skp`: the two scenes' flags at 0x110bda
+  and 0x112679, PNGs at 0x110be1 and 0x112680; `corpus/7/` holds
+  neither, its scenes end `00 00` after the two f64 −1, at 0x110bb2 and
+  0x110e3e). Every pair with scenes shows it.
+- **`photo_tail_len`: 32 bytes, 36 in release 8.** The zero run that
+  ends a `CBackgroundImage` (§10.10). `corpus/7/match-photo.skp`: the
+  photo's points end at 0x11954, the zeros run from 0x11955 to 0x1197c
+  and the selected-scene pointer `4b 0a` begins at 0x1197d (8 of the 40
+  bytes are the last point's z); release 8 has the pointer at 0x11996 after 46 zero bytes
+  (the 36, the last z, and the thumbnail flags). **Candidate** for the
+  4 bytes' place inside the run: the bytes are equal either way.
+
+**Release 6 to 7** (rules in 3 to 6; `CAttributeNamed` 0 → 1,
+`CBackgroundImage` 1 → 9, `CComponentBehavior` 4 → 5, `CRenderingOptions`
+32 → 35, `CSketchUpModel` 18 → 22; `CViewPage` keeps 11).
+
+- **`thumbnail_run_len` (§4, R2 site 1).** The run after the document
+  thumbnail is 14 bytes from release 7 (to 2016); 10 bytes in 4 to 6
+  (`01 00 00 00` and six zero bytes: `corpus/4/box.skp` 0xde4,
+  `corpus/6/box.skp` 0xe7c); 7 bytes in release 3 (`01 00 00 00` and
+  three zeros, `corpus/3/box.skp` 0xd18).
+- **`has_option_sets` / `option_sets_after_axes` (§4, §10.5).** From
+  release 7 the empty string after the run is followed by the option
+  sets, the `ModelProperties` container and the preview image, then the
+  camera (`corpus/7/box.skp` 0xe7c: run, `ff fe ff 00`, `02 00 00 00`,
+  `04 00 00 00` sets). In 3 to 6 there is none of the three: the camera
+  follows the empty string, and the option sets (version `2`, 4 sets)
+  sit inside the zero run after the axes, after its first 63 bytes
+  (`corpus/6/box.skp`: the axes' shown flag, their last byte, at 0xf6b4,
+  zero bytes 0xf6b5 to 0xf6f3, the version at 0xf6f4, 6 zero
+  bytes after the sets, the dimension font declared at 0xf98a; the same
+  in all 92 files of 4, 5 and 6). **Candidate** for the split of the
+  run, the run being all zero. Release 3 keeps 4 zero bytes after the
+  sets, not 6 (`options_tail_len`: `corpus/3/box.skp` 0xd654, then the
+  dimension font).
+- **`rendering_len`, release 6: 179 bytes.** The block ends before the
+  x-ray opacity (+179): `corpus/6/box.skp` block from 0xf49 to 0xffb,
+  then `00 00 00 00 01 00 00 00` from 0xffc. The model reads the fields
+  past +178 as the default document's.
+- **`attribute_has_tail` (§10.5).** No u32 after a dictionary's entries
+  in 4 to 6 (`CAttributeNamed` 0): `ff fe ff 00` and the next object
+  (`corpus/6/box.skp` 0x1057, `ff fe ff 00 09 80`), where release 7 has
+  `ff fe ff 00 00 00 00 00 07 80` (`corpus/7/box.skp` 0x2246).
+- **`definition_has_extra` (§7.1).** No u32 between a definition's
+  behaviour bits and its kind (`CComponentBehavior` 4): the template
+  figure's definition ends `01` and four fewer bytes before `CThumbnail`
+  than release 7's; a group's definition (`box-group.skp`†, `years-run.sha256`)
+  ends `01 00 00 00`.
+- **`photo_has_size` (§10.10, `CBackgroundImage` 1).** The photo is path,
+  `01`, f64 scale, the points, then the image: no zero words, size,
+  time or trailing zero run. `corpus/6/match-photo.skp`: object declared
+  at 0xf8ce, path ends 0xf933, `01`, f64 1.0, 12 points from 0xf941,
+  `CDib` at 0xfa61.
+- **`has_view_watermarks` (§4).** No view watermark list and no
+  anti-aliased-textures byte; every release 6 file ends with the
+  style-changed u32 and three zero bytes (`01 00 00 00` in the three
+  files whose style is changed, among the committed ones
+  `corpus/6/match-photo.skp`) against 12 bytes in 7, whose last byte
+  is the anti-aliasing flag (0 in `corpus/7/render-aa-off.skp` only, at 0x115f4, where
+  `corpus/7/box.skp` holds `01`).
+  **Candidate** for which bytes are the run.
+
+**Release 5 to 6** (rules in 3 to 5; the map gains `CBackgroundImage`,
+`CSkpStyle`, `CSkpStyleManager` and `CWatermarkManager`, bumps `CCamera`
+4 → 5, `CDib` 2 → 3, `CDimension` 0 → 1, `CDimensionLinear` 4 → 6,
+`CRenderingOptions` 28 → 32, `CSkFont` 0 → 1, `CSketchUpModel` 12 → 18,
+`CTextStyle` 4 → 5, `CTexture` 4 → 6 and `CViewPage` 9 → 11).
+
+- **`camera_tail_len` (§10.6).** 8 zero bytes after the description, not
+  33: no two-point-perspective byte, 2D zoom or pan
+  (`corpus/5/box.skp` camera declared at 0xdf2, empty description at
+  0xe8a, display settings' preamble at 0xe96). A camera read from 3 to 5
+  is unzoomed.
+- **`rendering_parts` (§10.7), release 5 (`CRenderingOptions` 28).** The
+  block holds the 2017 offsets +0..+86 and +121..+177 (144 bytes): no
+  fog (+87..+108), no axes and guides switches (+109..+120) and no
+  watermark switch (+178). `corpus/5/box.skp`: block from 0xe98, the
+  fade `00 .. e0 3f` at +77, two hide bytes, the sky colour `c6 cd d0
+  ff` at 0xeef, the locked colour `ff 00 00 ff` ending it at 0xf27.
+- **`rendering_tail_len` (§4).** 4 zero bytes after the document's
+  block, not `00 00 00 00 01 00 00 00` (`corpus/5/box.skp` 0xf28 to
+  0xf2b, then the model's attribute container at 0xf2c).
+- **`font_tail_len` (§10.1, `CSkFont` 0).** 6 bytes after the name (bold,
+  italic, u32 size); no model-height byte or height
+  (`corpus/5/box.skp`: the font declared at 0xf899, "Tahoma" ending at
+  0xf8b8, then `00 00 0c 00 00 00` and the dimension defaults `00 01 05
+  00 00 00 0a …`; `corpus/6/box.skp` holds `00` and the f64 10 `00 00 00
+  00 00 00 24 40` between them, from 0xf9af).
+- **`has_screen_text` (§10.11, `CTextStyle` 4).** The text defaults are 18
+  bytes, no screen text colour, and no screen font follows
+  (`corpus/5/box.skp`: text defaults from 0xf8fc, `00 00 01 00 00 00 47
+  0a` from 0xf90e).
+- **`has_styles` (§4, §10.8).** The file ends with the font list
+  (`corpus/5/box.skp` is 0xf916 bytes long, ending with the font
+  reference `47 0a` at 0xf914); no
+  style list, active style, current settings or view watermarks; a
+  scene's display settings are not followed by a style pointer
+  (`corpus/5/annotation-order.skp`: the first scene's block ends with the
+  locked colour `ff 00 00 ff` at 0xc24a3 and the shadow settings follow,
+  the city name `ff fe ff 0c` at 0xc24ae; `corpus/6/annotation-order.skp`
+  ends the block with `01` at 0xc345e and declares `CSkpStyle` at
+  0xc345f).
+- **`texture_image_object` (§8.1, `CTexture` 4).** No texture attribute
+  pointer and no `CDib` object: a byte `01`, then the image's subtype,
+  length and data in place (`corpus/5/annotation-order.skp`: `01 01 01 00 00 00 40 46 00 00` after
+  the name "Wood Floor Light" ending at 0x41fb, JPEG at 0x4205;
+  `corpus/6/annotation-order.skp` has the JPEG at 0x42e0 after `01 00 00
+  03 80 01 00 00 00 40 46 00 00`).
+- **`dib_has_quality` (§8.2, `CDib` 2).** No quality word after a JPEG;
+  the f64 120 of the applied size follows the 17984 bytes
+  (`corpus/5/annotation-order.skp`: the JPEG ends `ff d9` at 0x8845 and
+  the f64 follows; `corpus/6/annotation-order.skp` holds `46 00 00 00`
+  at 0x8920 first).
+- **`dimension_has_font` (§10.11, `CDimension` 0).** No font, alignment
+  byte or arrow word after a dimension's text, linear or radial
+  (`corpus/5/annotation-order.skp`: class declared at 0xc1a9e, text at
+  0xc1ac0, the first anchor at 0xc1ac4; `corpus/6/annotation-order.skp`
+  holds a font pointer `2b 6d`, `00` and `01 00 00 00` between them,
+  class declared at 0xc2a08, text at 0xc2a2a).
+- **`dimension_has_text_position` (`CDimensionLinear` 4).** No text
+  position word at the end (`corpus/5/annotation-order.skp`: the offset f64 at 0xc1b50, a zero
+  f64, the next object (`CImage`) declared at 0xc1b60;
+  `corpus/6/annotation-order.skp` holds `03 00 00 00` at 0xc2ad1 after
+  them).
+- **`scene_has_photo` (§10.10, `CViewPage` 9).** No matched-photo pointer
+  after the two f64; one more byte instead, `01` in every scene of the 92
+  files, before the animation byte (`corpus/5/annotation-order.skp`: the second scene ends `01 01` at
+  0xc27d6, f64 −1, f64 −1, then the selected scene `7e 6d` at 0xc27e8;
+  `corpus/6/annotation-order.skp` holds `01` at 0xc3b93, the two f64 and
+  `00 00`). **Candidate**
+  for which of the two bytes is the animation flag.
+
+**Release 4 to 5** (rules in 3 and 4; `CComponentInstance` 3 → 4,
+`CDrawingElement` 8 → 9, `CRenderingOptions` 25 → 28, the u32 at 0x19b,
+0x325, 0x521 in both box files).
+
+- **`drawbase_has_locked` (§5.2).** No locked byte before the layer
+  pointer of any drawing element (`corpus/5/annotation-order.skp` instance
+  declared at 0xa386a: `00 01 01` and five zero bytes up to the layer
+  pointer `96 57` at 0xa3905; `corpus/4/annotation-order.skp` instance
+  declared at 0xa0547: `00 00 01 01` and four zero bytes up to the layer
+  pointer at 0xa05e1). The box shows it at its first edge: declared at
+  0x1682 in release 5 with five zero bytes after `01 01`, at 0x1671 in
+  release 4 with four.
+- **`instance_has_name` (§7.2).** No name string after the transform of
+  an instance, group or image (`corpus/4/annotation-order.skp` instance declared at 0xa0547,
+  transform ending 0xa064b, six zero bytes follow;
+  `corpus/5/annotation-order.skp` declared at 0xa386a, transform ending
+  0xa396f, then the empty name `ff fe ff 00` and the same six zero
+  bytes).
+- **`rendering_parts`, release 4 (`CRenderingOptions` 25).** +0..+44,
+  +56..+86 and +121..+173 (129 bytes): no depth cue or endpoints
+  (`00 04 00 00 00 00 07 00 00 00 00` at 0xec5 of the release 5 box) and
+  no locked colour (`ff 00 00 ff` at 0xf24 of release 5). **Candidate**
+  for the first gap's place by a byte, its edges being zero bytes.
+
+**Release 3 to 4** (the map gains `CAttribute`, `CAttributeContainer`,
+`CAttributeNamed`, `CCamera`, `CFaceTextureCoords` and `CPageList` and
+bumps `CComponentBehavior` 3 → 4, `CConstructionLine` 0 → 1, `CCurve`
+3 → 4, `CEntity` 2 → 3, `CLayer` 1 → 2, `CRenderingOptions` 22 → 25,
+`CSketchUpModel` 10 → 12, `CThumbnail` 0 → 1 and `CViewPage` 6 → 9;
+45 classes become 51). Release 3 differs from release 4 in:
+
+- **`has_attributes` (§5.1).** No attribute-container pointer opens any
+  preamble, and there are no dictionaries or texture placements
+  (`CFaceTextureCoords` lives in a face's attribute container). The
+  display settings start with the face style (`corpus/3/box.skp`
+  0xda4).
+- **`camera_is_object` (§10.6).** No `CCamera` object: a camera's first
+  129 body bytes stand in place of the pointer (no tag, no slot), the
+  second triple being the unit view direction, not the target
+  (`corpus/3/box.skp` 0xd3b: (−0.123, 0.952, −0.282), the direction to
+  the release 4 file's target). The model reads the target one inch
+  along it.
+- **`rendering_parts`, release 3 (`CRenderingOptions` 22).** +0..+44,
+  +56..+86, +121..+124 and +129..+173 (125 bytes): the 4 bytes between
+  the sky and ground colours are absent too (`corpus/3/box.skp`: sky
+  `c6 cd d0 ff` then ground `d2 d0 b9 ff` at 0xdf4).
+- **`space_run_len` (§4, §7.1).** No zero runs in an entity container
+  (the model's drawing base at 0xe25, the material count at 0xe2e),
+  none after a definition's point, none before the scene list or the
+  font list. A release 3 definition holds 35 bytes after its timestamp,
+  3 fewer than release 4's (the template figure's definition of `corpus/3/box.skp`: the timestamp
+  at 0xa47d and the thumbnail class at 0xa4a4, `corpus/4/box.skp` 38
+  bytes from 0xc337 to 0xc361). **Candidate** for which bytes are absent.
+- **`definition_has_bits` (`CComponentBehavior` 3).** No behaviour byte
+  (the template figure's definition of `corpus/3/box.skp`: `01` and 34
+  zero bytes after the timestamp at 0xa47d, the thumbnail class at
+  0xa4a4).
+- **`layer_has_words` (`CLayer` 1).** No u16 after the hidden byte and no
+  u32 at the end (`corpus/3/box.skp`: `Layer0` at 0xe84; the layer ends
+  17 bytes after its empty string, 21 in release 4).
+- **`curve_has_ends` (`CCurve` 3).** Two edge pointers head a curve,
+  before its byte and member count: the edge the curve is read in and the
+  last edge, written inline where new (`corpus/3/box.skp`: curve
+  declared at 0xfa2, `0d 00 0d 00` at 0xfae, slot 13 being the edge
+  declared at 0xf4f; `arc.skp`†, `years-run.sha256`: arc declared at
+  0xccc7, `f2 09 0c 80` at 0xccd6, the first edge a back-reference and
+  the last new). Both
+  pointers are confirmed only on single-edge curves and on `arc.skp`;
+  for a longer curve the second is taken as the last edge in stream
+  order (**candidate**).
+- **`model_shadow_tail_len` (§10.9).** The document's shadow record holds
+  13 bytes after the north vector, a scene's 14. `corpus/3/match-photo.skp`: the document's record
+  `50 00 00 00 2d 00 00 00` at 0xd433 ends `00` and the scene count
+  follows at 0xd43c; `corpus/4/match-photo.skp` holds `00 00` and the
+  byte before the scene list, the count at 0xf387. A scene's record is in
+  `scene-no-camera.skp`† (`years-run.sha256`: times at 0xd2af and
+  0xd3c1). **Candidate** for the absent byte.
+- **`has_selected_scene` (§4).** No `CPageList`, so no selected-scene
+  pointer; the scene count `00 00 00 00` at 0xd317 of
+  `corpus/3/box.skp` is followed by the model axes.
+- **`scene_has_pair` (§10.10, `CViewPage` 6).** No two f64 after the
+  animation byte (`corpus/3/match-photo.skp`: the scene declared at 0xd440 ends with
+  `01 01 01` at 0xd55b and the model axes follow, `00 00 00` and the
+  shadow bytes `01 01` at 0xd561; `corpus/4/match-photo.skp` holds the
+  two f64 −1 at 0xf4c5 and the selected-scene pointer `47 0a` at 0xf4d5
+  after `01 01 01` at 0xf4c2).
+- **`guide_has_tail` (§10.3, `CConstructionLine` 0).** A guide line ends
+  with its direction, no bounds or four tail bytes (`corpus/3/annotation-order.skp`: line
+  declared at 0xa2812, the next object, a `CConstructionPoint`, at
+  0xa2862; `corpus/4/annotation-order.skp` holds −1e30 at 0xbdf8b, 1e30
+  at 0xbdf93 and four zero bytes before its next object at 0xbdf9f); it
+  reads as unbounded (±1e30, the bounds of the release 4 save).
+- **`dimension_defaults_range` (§10.11).** The dimension defaults are the
+  first 58 of the 2017 bytes (ending `ff 03 00 00 00` before the text
+  font pointer at 0xd6b5 of `corpus/3/box.skp`); the run before the font
+  list is absent as well.
+
+**Content, not layout.** These differences are what SketchUp writes
+for the release, not fields the layout drops (the record and model
+comparisons set them aside; a writer keeps what the model holds):
+
+- No `dynamic_attributes` dictionary is written into releases 3 to 6
+  (none in any `box.skp` of 4 to 6 against one in 7, 8 and 2013; release
+  3 has no dictionaries at all).
+- The camera's aspect ratio (+129 of the body) is 0 in releases 3 to 5
+  (`match-photo.skp`, both cameras) and 4:3 from 6.
+- Release 3 writes no scene hidden layers (`two-scenes.skp`†,
+  `years-run.sha256`).
+- Release 3 orders a definition's vertices and edges differently from
+  later releases (`box.skp`, the template figure's definition) and
+  rounds the view direction in its last bit; records differ in order
+  and not in content.
+
+**Model-level defaults for fields a release lacks.** A reader gives
+the `Model` the value of the default document for what the file cannot
+hold, so releases read alike: no preview image or `ModelProperties`
+(3 to 6), `anti_aliased_textures` unset (3 to 6), no styles, active style
+or style watermarks (3 to 5), no matched photos (3 to 5: photo width,
+height and time 0 in 6), no screen font or colour and no JPEG qualities
+(3 to 5), dimension fonts, alignment, arrows and text positions at their
+defaults (3 to 5), fonts without model height, no two-point perspective,
+a camera unzoomed (zoom 1), no dictionaries (3), instance names empty,
+nothing locked (3 and 4), depth-cue, endpoint and locked-colour settings
+at the default document's, x-ray opacity and the fields past +178 as the
+default document's (6), `back_edges` false and the photo settings on at
+1.0 and 0.8 (7), scene thumbnails none (3 to 7), a guide unbounded (3), a
+camera target one inch along its direction (3), dictionary flags and
+`Behaviour::extra` 0 (3 to 6). A writer for the release says what it
+drops in a note and writes the rest.
+
+**Candidates.** The grammar fixes a place or a reading for each of
+these, and the corpus cannot tell it from another: the place of the 4
+bytes of `photo_tail_len`, the split of the zero run around the option
+sets (`option_sets_after_axes`), the absent byte of `model_shadow_tail_len` (13 against 14), the
+scene byte of `scene_has_photo`, the zero bytes of `space_run_len`, of
+`rendering_parts` (release 4's first gap) and of `has_view_watermarks`,
+and the second end pointer of a multi-edge `curve_has_ends`.
+
+**Byte probes of the checkpoint set.** The 273-character description of
+`long-name.skp` is present byte for byte in every release, behind the
+escalated length prefix of §11 (`ff fe ff ff 11 01`), and the file holds
+two more occurrences of that prefix than `box.skp` in every release. PNG
+signatures (`89 50 4e 47`): `box.skp` holds two in releases 3 to 6 and
+three in 7 and 8; `match-photo.skp` holds two in 3 to 5, three in 6 and
+four in 7 and 8, so it exceeds `box.skp` by one from release 6 on
+(`CBackgroundImage` enters the map there). From release 6 to 7 every
+file gains one signature (the preview image, `has_option_sets`); from 7
+to 8 only `annotation-order.skp` changes, gaining two, which are the
+scene thumbnails of `scene_has_thumbnail`.
+
+**Release 8 (`{8.0.1}`) against 2013.** `corpus/8/box.skp` (71176 bytes)
+has the same 55 classes plus the terminator and against the same-session
+2013 save differs in the version string, the GUID, the header save seed
+and one schema number: `CArcCurve` 1 (u32 at 0x71) against 2 (0x73 in
+the 2013 file). The same holds on all 92 pairs (equal bodies; each 2
+bytes shorter). Reopened in SketchUp, the 92 release 8 files describe
+the same model as their 2017 originals in every field of
+`corpus/model/<name>.json` except the last digit of two scene
+up-vectors; what the dump does not cover (styles, shadow and display
+settings, attributes, thumbnails) is unchecked. The `box` model is
+54991, 63014, 63766, 65958 and 71157 bytes in releases 3 to 7 (71176 in
+8). Releases 9 to 12 are not offered as save targets and are
+unobserved.
 
 ## 15. Known unknowns
 
@@ -2315,3 +2722,49 @@ Citation anchors used in source comments, mapped to this document:
 | §4w | construction lines | 10.3 |
 | §4x | third-party benchmark (validation, not format) | — |
 | §5 | known unknowns | 15 |
+
+
+## Appendix C. Version maps, 3 to 2017
+
+The schema number each release's `CVersionMap` lists per class (§14.2
+R8, §14.4). `-` means the class is not listed. Generated from the code of
+record (`crates/openskp/src/release.rs`) by a throwaway script; each
+release's column is what the committed `corpus/<release>/box.skp`
+lists. Classes with one schema number in all eleven releases are not
+repeated.
+
+|class|3|4|5|6|7|8|2013|2014|2015|2016|2017|
+|---|---|---|---|---|---|---|---|---|---|---|---|
+|CArcCurve|1|1|1|1|1|1|2|2|3|3|3|
+|CAttribute|-|0|0|0|0|0|0|0|0|0|0|
+|CAttributeContainer|-|0|0|0|0|0|0|0|0|0|0|
+|CAttributeNamed|-|0|0|0|1|1|1|1|1|1|1|
+|CBackgroundImage|-|-|-|1|9|10|10|10|10|10|10|
+|CCamera|-|4|4|5|5|5|5|5|5|5|5|
+|CComponentBehavior|3|4|4|4|5|5|5|5|5|5|5|
+|CComponentInstance|3|3|4|4|4|4|4|5|5|5|5|
+|CConstructionLine|0|1|1|1|1|1|1|1|1|1|1|
+|CCurve|3|4|4|4|4|4|4|4|4|4|4|
+|CDib|2|2|2|3|3|3|3|3|3|3|3|
+|CDimension|0|0|0|1|1|1|1|1|1|1|1|
+|CDimensionLinear|4|4|4|6|6|6|6|6|6|6|6|
+|CDrawingElement|8|8|9|9|9|9|9|9|9|9|9|
+|CEntity|2|3|3|3|3|3|3|3|3|3|5|
+|CFaceTextureCoords|-|4|4|4|4|4|4|4|4|4|4|
+|CLayer|1|2|2|2|2|2|2|2|2|2|2|
+|CPageList|-|1|1|1|1|1|1|1|1|1|1|
+|CRenderingOptions|22|25|28|32|35|36|36|36|36|36|36|
+|CSchemaFile|-|-|-|-|-|-|-|1|1|1|1|
+|CSchemaFilterFile|-|-|-|-|-|-|-|0|0|0|0|
+|CSchemaZipFile|-|-|-|-|-|-|-|1|1|1|1|
+|CSkFont|0|0|0|1|1|1|1|1|1|1|1|
+|CSketchUpModel|10|12|12|18|22|22|22|24|24|25|26|
+|CSkpStyle|-|-|-|1|1|1|1|1|1|1|1|
+|CSkpStyleManager|-|-|-|2|2|2|2|2|2|2|2|
+|CTextStyle|4|4|4|5|5|5|5|5|5|5|5|
+|CTexture|4|4|4|6|6|6|6|6|6|6|6|
+|CThumbnail|0|1|1|1|1|1|1|1|1|1|1|
+|CViewPage|6|9|9|11|11|12|12|12|12|12|12|
+|CWatermarkManager|-|-|-|2|2|2|2|2|2|2|2|
+
+The other 27 classes keep one schema number in all eleven releases, as listed in Appendix A; the version map of a release is its class list in alphabetical order plus the terminator `End-Of-Version-Map`. Release 3 lists 45 classes, 4 and 5 list 51, 6 to 2013 list 55, 2014 to 2017 list 58.

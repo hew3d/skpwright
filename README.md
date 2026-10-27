@@ -121,8 +121,9 @@ cargo test --workspace --release     # the acceptance suite
   out-of-memory error instead of aborting.
 - **Untested:** releases 2018–2025 are unobserved. Any file whose header
   strings are followed by a ZIP archive is read as a 2026 file.
-- **Identified but degraded:** releases 3 to 8 and 2013–2016 saves parse header-level with
-  loud diagnostics.
+- **Older releases:** releases 3 to 8 and 2013–2016 saves are read whole by
+  the same grammar as 2017, and written (`openskp convert --to <release>`),
+  with a note for each thing the release cannot hold.
 - **Writing 2026 files.** A 2026 file round-trips byte for byte through
   the lossless `Document` (its DEFLATE streams re-encoded exactly), any
   `Model` — read from either container or built by another program —
