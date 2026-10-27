@@ -51,6 +51,15 @@ int openskp_write(const openskp_model *m, const char *path);
  * nonzero on error. */
 int openskp_write_2017(const openskp_model *m, const char *path);
 
+/* Write the model as a .skp file of an older SketchUp release: `release`
+ * is the year (2013 to 2017) or the number of its version string (3 to 8,
+ * 13 to 17); any other value is refused. Returns 0 on success, 1 for a NULL
+ * argument, 2 for an I/O or model error, 3 for a release that is not
+ * written. Notes about what the release cannot hold (persistent ids
+ * before 2017) are not returned; the CLI prints them. */
+int openskp_write_release(const openskp_model *m, const char *path,
+                          unsigned int release);
+
 /* Number of component/group definitions. 0 if m is NULL. */
 size_t openskp_definition_count(const openskp_model *m);
 

@@ -93,7 +93,11 @@ fn every_command_answers_help_with_its_own_page() {
     // As the value of an option it is a value.
     let r = openskp(&["convert", "--to", "-h", "a.skp"]);
     assert_eq!(r.code, USAGE);
-    assert!(r.err.contains("2017 or 2026"), "{}", r.err);
+    assert!(
+        r.err.contains("--to takes 2026, a year from 2013 to 2017"),
+        "{}",
+        r.err
+    );
 }
 
 #[test]
@@ -357,10 +361,14 @@ fn convert_refuses_to_replace_a_file_without_force() {
 }
 
 #[test]
-fn convert_takes_only_the_two_formats() {
+fn convert_takes_only_known_formats() {
     let r = openskp(&["convert", "--to", "2018", &corpus("2026/box.skp")]);
     assert_eq!(r.code, USAGE);
-    assert!(r.err.contains("2017 or 2026"), "{}", r.err);
+    assert!(
+        r.err.contains("--to takes 2026, a year from 2013 to 2017"),
+        "{}",
+        r.err
+    );
 }
 
 #[test]
@@ -541,4 +549,152 @@ fn a_device_is_written_to_and_stays_a_device() {
         .unwrap()
         .file_type()
         .is_char_device());
+}
+
+#[test]
+fn convert_to_a_release_writes_that_release() {
+    let dir = scratch("to-release");
+    for (to, release) in [
+        ("2017", openskp::Release::R2017),
+        ("2016", openskp::Release::R2016),
+        ("15", openskp::Release::R2015),
+    ] {
+        let out = path(dir.join(format!("box-{to}.skp")));
+        let r = openskp(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
+        assert_eq!(r.code, OK, "{to}: {}", r.err);
+        let m = openskp::Model::read(&out).unwrap();
+        assert_eq!(m.release(), Some(release), "{to}");
+        assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{to}");
+        let id = openskp(&["id", &out]);
+        assert!(id.out.contains("read and written"), "{}", id.out);
+    }
+    // Older than 2017: the ids that were dropped are said so.
+    let out = path(dir.join("box-2016.skp"));
+    let r = openskp(&[
+        "convert",
+        "--to=2016",
+        "--force",
+        &corpus("2017/box.skp"),
+        &out,
+    ]);
+    assert!(r.err.contains("persistent ids"), "{}", r.err);
+    // Without a name the file lands next to the input, named by release.
+    let input = dir.join("src.skp");
+    std::fs::copy(corpus("2016/box.skp"), &input).unwrap();
+    let r = openskp(&["convert", "--to", "2015", &path(&input)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("(2016) written as"), "{}", r.err);
+    assert!(!r.err.contains("persistent ids"), "{}", r.err);
+    assert!(dir.join("src-2015.skp").exists());
+}
+
+#[test]
+fn convert_refuses_a_release_it_does_not_write() {
+    let dir = scratch("refused");
+    let out = path(dir.join("out.skp"));
+    // No release 9 to 12, no year before 2013 or after 2017, and none by
+    // another name.
+    for to in [
+        "0", "2", "9", "12", "18", "2003", "2008", "2012", "2018", "2020", "2025", "nine", "-3", "",
+    ] {
+        let r = openskp(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
+        assert_eq!(r.code, USAGE, "{to}");
+        assert!(
+            r.err
+                .contains("--to takes 2026, a year from 2013 to 2017, or a release number"),
+            "{to}: {}",
+            r.err
+        );
+    }
+    assert!(!dir.join("out.skp").exists());
+}
+
+#[test]
+fn convert_takes_a_release_by_year_or_number() {
+    let dir = scratch("by-name");
+    for (to, release) in [
+        ("3", 3),
+        ("8", 8),
+        ("13", 13),
+        ("17", 17),
+        ("2013", 13),
+        ("2016", 16),
+        ("2017", 17),
+    ] {
+        let out = path(dir.join(format!("out-{to}.skp")));
+        let r = openskp(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
+        assert_eq!(r.code, OK, "{to}: {}", r.err);
+        let m = openskp::Model::read(&out).unwrap();
+        assert_eq!(m.release().map(|r| r.number()), Some(release), "{to}");
+    }
+}
+
+#[test]
+fn convert_names_a_version_that_is_no_release() {
+    let dir = scratch("odd-version");
+    let mut d = std::fs::read(corpus("2017/box.skp")).unwrap();
+    // {17.3.116} -> {18.3.116}: the same length, so the body is untouched.
+    let v: Vec<u8> = "{17.3"
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let at = d.windows(v.len()).position(|w| w == v.as_slice()).unwrap();
+    d[at + 4..at + 6].copy_from_slice(&u16::to_le_bytes(b'8' as u16));
+    let input = dir.join("odd.skp");
+    std::fs::write(&input, d).unwrap();
+    let r = openskp(&[
+        "convert",
+        "--to",
+        "2026",
+        &path(&input),
+        &path(dir.join("o.skp")),
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(
+        r.err.contains("(version {18.3.116}) written as"),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
+fn id_names_the_release() {
+    for (file, line) in [
+        ("2017/box.skp", "release   2017 (read and written)"),
+        ("2016/box.skp", "release   2016 (read and written)"),
+        ("8/box.skp", "release   8 ("),
+    ] {
+        let r = openskp(&["id", &corpus(file)]);
+        assert_eq!(r.code, OK, "{file}");
+        assert!(r.out.contains(line), "{file}: {}", r.out);
+    }
+    let r = openskp(&["id", &corpus("2026/box.skp")]);
+    assert!(!r.out.contains("release"), "{}", r.out);
+}
+
+#[test]
+fn a_convert_chain_returns_to_the_model() {
+    let dir = scratch("chain");
+    let (a, b, c, d) = (
+        path(dir.join("a.skp")),
+        path(dir.join("b.skp")),
+        path(dir.join("c.skp")),
+        path(dir.join("d.skp")),
+    );
+    for (to, from, out) in [
+        ("2016", corpus("2017/box.skp"), &a),
+        ("2015", a.clone(), &b),
+        ("2017", b.clone(), &c),
+        ("2026", c.clone(), &d),
+    ] {
+        let r = openskp(&["convert", "--to", to, &from, out]);
+        assert_eq!(r.code, OK, "{to}: {}", r.err);
+    }
+    let m = openskp::Model::read(&d).unwrap();
+    assert_eq!(m.container, openskp::Container::Zip);
+    let model = openskp::Model::read(corpus("2017/box.skp")).unwrap();
+    assert_eq!(
+        m.geometry[0].mesh.vertices.len(),
+        model.geometry[0].mesh.vertices.len()
+    );
 }

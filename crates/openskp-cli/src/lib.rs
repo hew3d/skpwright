@@ -505,29 +505,70 @@ fn mesh(p: &Parsed, io: &mut Io) -> i32 {
     OK
 }
 
+/// The target of `convert --to`: `None` for the 2026 container, else a
+/// release of the 2017 container. A release is named by its year
+/// (`2013` to `2017`) or the number its version string goes by (`3` to
+/// `8`, `13` to `17`).
+fn target(name: &str) -> Result<Option<openskp::Release>, String> {
+    if name == "2026" {
+        return Ok(None);
+    }
+    let release = name
+        .parse::<u32>()
+        .ok()
+        .and_then(openskp::Release::of_name)
+        .ok_or_else(|| {
+            format!(
+                "--to takes 2026, a year from 2013 to 2017, or a release number \
+                 (3 to 8, 13 to 17), not \"{name}\""
+            )
+        })?;
+    if release.grammar() {
+        return Ok(Some(release));
+    }
+    let covered: Vec<String> = openskp::Release::ALL
+        .into_iter()
+        .filter(|r| r.grammar())
+        .map(release_name)
+        .collect();
+    Err(format!(
+        "release {} is not written; --to takes 2026 or one of {}",
+        release_name(release),
+        covered.join(", ")
+    ))
+}
+
+/// A release as SketchUp names it: `2016`, `8`.
+fn release_name(r: openskp::Release) -> String {
+    match r.number() {
+        n if n >= 13 => format!("20{n}"),
+        n => n.to_string(),
+    }
+}
+
 fn convert(p: &Parsed, io: &mut Io) -> i32 {
     let input = p.files[0].as_path();
-    let to = match p.value("to") {
+    let to = match p.value("to").map(target) {
         None => None,
-        Some("2017") => Some(true),
-        Some("2026") => Some(false),
-        Some(other) => {
-            return io.usage(
-                &format!("convert: --to takes 2017 or 2026, not \"{other}\""),
-                help::CONVERT,
-            )
-        }
+        Some(Ok(t)) => Some(t),
+        Some(Err(e)) => return io.usage(&format!("convert: {e}"), help::CONVERT),
     };
     let Some((_, model)) = read_model(input, io) else {
         return FAILED;
     };
-    let from = match model.container {
-        openskp::Container::Zip => "2026",
-        openskp::Container::Carchive2017 => "2017",
-        openskp::Container::Unknown => "unknown",
+    let from = match (model.container, model.release()) {
+        (openskp::Container::Zip, _) => "2026".to_string(),
+        (openskp::Container::Carchive2017, Some(r)) => release_name(r),
+        (openskp::Container::Carchive2017, None) => format!("version {}", model.version),
+        (openskp::Container::Unknown, _) => "unknown".to_string(),
     };
-    let to_2017 = to.unwrap_or(model.container == openskp::Container::Zip);
-    let target = if to_2017 { "2017" } else { "2026" };
+    // The default is the other container: a 2026 file as 2017, any
+    // other as 2026.
+    let to = to.unwrap_or(match model.container {
+        openskp::Container::Zip => Some(openskp::Release::R2017),
+        _ => None,
+    });
+    let target = to.map_or("2026".to_string(), release_name);
     let output = match p.files.get(1) {
         Some(o) => o.clone(),
         None => {
@@ -549,15 +590,16 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
     if !may_write(&output, p.has("force"), io) {
         return FAILED;
     }
-    let bytes = if to_2017 {
-        openskp::Document17::from_model(&model).map(|doc| {
-            for n in doc.notes() {
+    let bytes = match to {
+        Some(release) => model.to_release(release).map(|(bytes, notes)| {
+            for n in &notes {
                 io.note(&format!("note: {n}"));
             }
-            doc.write()
-        })
-    } else {
-        openskp::Document::from_model(&model).and_then(|doc| doc.write())
+            bytes
+        }),
+        None => openskp::Document::from_model(&model)
+            .and_then(|doc| doc.write())
+            .map_err(|e| openskp::Error(e.to_string())),
     };
     let written = bytes
         .map_err(|e| e.to_string())

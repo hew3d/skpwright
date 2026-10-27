@@ -103,6 +103,38 @@ pub unsafe extern "C" fn openskp_write_2017(m: *const OpenSkpModel, path: *const
     }
 }
 
+/// Write the model as a `.skp` file of a release of the 2017 container at
+/// `path` (NUL-terminated UTF-8). `release` is the year (2013 to 2017)
+/// or the number the release goes by in its version string (3 to 8, 13
+/// to 17); any other value, 2008 and 2012 included, is refused. Returns 0 on success, 1 for a
+/// NULL argument or a path that is not UTF-8, 3 for a release that is not
+/// written, 2 for any other error (unwritable file, a model that cannot
+/// be written).
+///
+/// # Safety
+/// `m` must be a handle returned by `openskp_open`/`openskp_parse` and not
+/// yet freed; `path` must be a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn openskp_write_release(
+    m: *const OpenSkpModel,
+    path: *const c_char,
+    release: u32,
+) -> i32 {
+    let (Some(handle), false) = (m.as_ref(), path.is_null()) else {
+        return 1;
+    };
+    let Ok(path) = CStr::from_ptr(path).to_str() else {
+        return 1;
+    };
+    let Some(release) = openskp::Release::of_name(release).filter(|r| r.grammar()) else {
+        return 3;
+    };
+    match handle.model.write_as(path, release) {
+        Ok(_) => 0,
+        Err(_) => 2,
+    }
+}
+
 /// The whole model as a NUL-terminated UTF-8 JSON string, owned by `m` (valid
 /// until `openskp_free`). Returns NULL if `m` is NULL.
 ///
@@ -215,6 +247,26 @@ mod tests {
             assert!(!mesh.is_null());
             let s = CStr::from_ptr(mesh).to_str().unwrap();
             assert!(s.contains("\"vertices_m\"") && s.contains("\"scene\""));
+            // Writing as a release: 2016 and 2015 read back as 2016 and
+            // 2015, and a release that is not written is refused.
+            let dir = std::env::temp_dir().join(format!("openskp-capi-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for (year, version) in [(2016, "{16."), (2015, "{15."), (2017, "{17.")] {
+                let out = dir.join(format!("box-{year}.skp"));
+                let c = std::ffi::CString::new(out.to_str().unwrap()).unwrap();
+                assert_eq!(openskp_write_release(m, c.as_ptr(), year), 0, "{year}");
+                let back = openskp::Model::read(&out).unwrap();
+                assert!(back.version.starts_with(version), "{}", back.version);
+            }
+            let c = std::ffi::CString::new(dir.join("x.skp").to_str().unwrap()).unwrap();
+            assert_eq!(openskp_write_release(m, c.as_ptr(), 2012), 3);
+            assert_eq!(openskp_write_release(m, c.as_ptr(), 2008), 3);
+            assert_eq!(openskp_write_release(m, c.as_ptr(), 2003), 3);
+            assert_eq!(openskp_write_release(m, c.as_ptr(), 2018), 3);
+            assert_eq!(openskp_write_release(m, c.as_ptr(), 99), 3);
+            assert_eq!(openskp_write_release(m, std::ptr::null(), 2016), 1);
+            assert_eq!(openskp_write_release(std::ptr::null(), c.as_ptr(), 2016), 1);
+            std::fs::remove_dir_all(&dir).unwrap();
             openskp_free(m);
 
             // NULL-safety

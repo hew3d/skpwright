@@ -26,6 +26,14 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
         openskp::Container::Carchive2017 => {
             let classes = openskp::inventory(data).map(|v| v.len()).unwrap_or(0);
             outln!(out, "classes   {classes}");
+            if let Some(r) = openskp::Release::of_version(&version) {
+                let held = if r.grammar() {
+                    "read and written"
+                } else {
+                    "not read as a model"
+                };
+                outln!(out, "release   {} ({held})", release_label(r));
+            }
         }
         openskp::Container::Zip => {
             outln!(
@@ -38,6 +46,14 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A release as SketchUp names it: `2016`, `8`.
+fn release_label(r: openskp::Release) -> String {
+    match r.number() {
+        n if n >= 13 => format!("20{n}"),
+        n => n.to_string(),
+    }
 }
 
 /// The summary `model` prints.

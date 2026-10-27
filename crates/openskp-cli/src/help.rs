@@ -20,7 +20,7 @@ USAGE
     after it, and the files last.
 
 COMMANDS
-    convert    Write a file in the other format: 2026 as 2017, 2017 as 2026
+    convert    Write a file in another format: 2026 as 2017, any other as 2026, or as any release 3 to 2017
     model      Summarise what a file holds
     id         Identify a file from its header alone
     json       Print the whole model as JSON
@@ -58,30 +58,37 @@ LEARN MORE
     docs/SKP_FORMAT.md          the format itself
 "#;
 
-pub(crate) const CONVERT: &str = r#"openskp convert — write a file in the other format.
+pub(crate) const CONVERT: &str = r#"openskp convert — write a file in another format.
 
 USAGE
-    openskp convert [--to <2017|2026>] [--force] <in.skp> [<out.skp>]
+    openskp convert [--to <release>] [--force] <in.skp> [<out.skp>]
 
 A 2026 file is written as a 2017 file, which SketchUp 2017 and every
-later release open. A 2017 file is written as a 2026 file. --to names
-the format instead of taking the other one.
+later release open. A file of any other release is written as a 2026
+file. --to names the format instead of taking that one: 2026, or a
+release of the older container by year (2013 to 2017) or by number
+(3 to 8, 13 to 17).
+A release this tool does not write is refused, naming those it does.
 
-Without <out.skp> the result goes next to the input, as <name>-2017.skp
-or <name>-2026.skp. The input is never changed.
+Without <out.skp> the result goes next to the input, as <name>-2017.skp,
+<name>-2016.skp, <name>-5.skp or <name>-2026.skp. The input is never changed.
 
 What the written file could not take from the model is listed on stderr,
-one note per item: an annotation anchored to something the model does
+one note per item: persistent ids that a release before 2017 does not
+store, an annotation anchored to something the model does
 not hold, a watermark without its image.
 
 EXAMPLES
     openskp convert chair.skp
     openskp convert --to 2017 chair.skp chair-for-make.skp
+    openskp convert --to 2016 chair.skp chair-2016.skp
+    openskp convert --to 5 chair.skp chair-5.skp
     openskp --quiet convert --force house.skp house-2026.skp
 
 OPTIONS
-    --to <2017|2026>    The format to write. Default: the one the input
-                        is not in.
+    --to <release>      The format to write: 2026, a year 2013 to 2017,
+                        or a release number 3 to 8 or 13 to 17.
+                        Default: 2017 for a 2026 file, else 2026.
     -f, --force         Replace <out.skp> if it exists.
     -h, --help          Print this page
 "#;
@@ -109,7 +116,8 @@ USAGE
     openskp id <file.skp>
 
 Prints the version the file was saved by, the model's identifier when
-the header carries one, and the container. Works on any .skp file,
+the header carries one, the container, and for the older container the
+release and whether this tool reads and writes it. Works on any .skp file,
 including the releases this tool cannot read further.
 
 EXAMPLE
@@ -160,11 +168,12 @@ Reads everything the file holds, writes it back, and compares the result
 with the file. A file that passes is understood completely.
 
 A 2026 file is checked as its archive and as the record tree of its
-model. A 2017 file is checked as its records, from the header to the
-last byte, written back through a store map assigned anew; one that
-holds a structure this tool does not decode is named and exits 1, and
-so is a file of another release in the same container (3 to 8, 2013 to
-2016, 2018 to 2020), whose records are not decoded.
+model. A file of the earlier container (releases 3 to 8 and 2013 to
+2017) is checked as its records, from the header to the last byte,
+written back through a store map assigned anew; one that holds a
+structure this tool does not decode is named and exits 1, and so is a
+file of another release in that container (2018 to 2020), whose
+records are not decoded.
 
 EXAMPLES
     openskp verify house.skp

@@ -180,13 +180,13 @@ entity's persistent id when one is stored — and a `font` index into
 cuts-opening, camera-facing, shadow flags) and `timestamp` (the
 definition's last-edit time, UNIX seconds, 0 when unavailable).
 
-A release 17 file is read whole by its grammar (`Diagnostic::WholeFile`):
+A file of any release from 3 to 2017 is read whole by its grammar (`Diagnostic::WholeFile`):
 every record in the place the format gives it, nothing searched for. A
 file the grammar refuses — one holding a structure that is not decoded,
 named in `Diagnostic::WholeFileRefused` — is served by the continuous
-walk. The 2017 **legacy byte-scan path** — used only when both fail, and
-for files of releases 3 to 8 and 2013 to 2016, and recorded as a diagnostic when it
-triggers — cannot resolve these as fully: it leaves `texts`, `dimensions`,
+walk. The 2017 **legacy byte-scan path** — used only when both fail, for a
+file of the 2017 container that is no release the grammar holds, and
+recorded as a diagnostic when it triggers — cannot resolve these as fully: it leaves `texts`, `dimensions`,
 and `fonts` empty, and scene entity-id lists (`hidden_entities`,
 `active_section_planes`, `hidden_layers`) empty. Instances and placed
 components on this path carry `pid = 0` and `slot = None`, since it
@@ -233,8 +233,15 @@ read to the same `Model`. A 2026 file's `model_guid` comes from
 positions in the archive's `model.dat`, and `images` lists every PNG/JPEG
 entry in the archive.
 
-Pre-2017 files (releases 3 to 8 and 2013–2016) parse header-level with recorded degradation;
-their body layouts are not decoded.
+Every release of the 2017 container from 3 to 2017 (`{3.0.1}` … `{8.0.1}`,
+`{13.0.1}` … `{17.x}`) is read by the same grammar as 2017 and gives the same
+`Model`; what a release cannot hold reads as the default document's value
+(`docs/SKP_FORMAT.md` §14.4, "Model-level defaults"), and the content
+differences that are SketchUp's behaviour, not layout, stay (no
+`dynamic_attributes` dictionary written by releases up to 6, camera aspect
+ratio 0 up to release 5, no scene hidden layers in release 3). Only a file
+whose version string is no release of the container (9 to 12; 2018 to
+2025 are unobserved) is refused by its release.
 
 ## Writing
 
@@ -258,6 +265,19 @@ let model = openskp::Model::read("old-2017.skp")?;
 model.write("new-2026.skp")?;                          // == Document::from_model(&model)?.write_to(..)
 let model = openskp::Model::read("warehouse-2026.skp")?;
 model.write_2017("for-make-2017.skp")?;                // == Document17::from_model(&model)?.write_to(..)
+
+// A 2017-container file of any release the grammar holds (3 to 8, 2013 to
+// 2017: `Release::ALL`). The notes list what the release cannot hold;
+// a release that is not written (9 to 12, 2018 and later) is an error naming
+// those that are.
+let notes = model.write_as("for-2016.skp", openskp::Release::R2016)?;   // Vec<String>
+let (bytes, notes) = model.to_release(openskp::Release::R2015)?;        // the same, in memory
+// With the save time and seed given, the same model and release write the same
+// bytes (otherwise each call draws a new seed for the GUIDs it makes):
+let env = openskp::WriteEnv { unix_time: 1_700_000_000, seed: 42 };
+let (bytes, notes) = model.to_release_with(openskp::Release::R2015, env)?;  // also write_as_with
+let doc = openskp::Document17::from_model_for(&model, openskp::Release::R2016)?;
+assert_eq!(model.release(), Some(openskp::Release::R2017)); // None for 2026 or built in code
 
 // 3. The record tree, for anything the setters do not cover.
 let mut root = doc.tree()?;                            // openskp::Record
@@ -339,9 +359,9 @@ starts with a dash.
 
 | command | output |
 |---|---|
-| `openskp convert [--to 2017\|2026] [--force] <in> [<out>]` | the file in the other container: a 2026 file as 2017 (for SketchUp 2017 and later), a 2017 file as 2026; `<out>` defaults to `<name>-2017.skp` or `<name>-2026.skp` beside the input |
+| `openskp convert [--to <release>] [--force] <in> [<out>]` | the file in another format: a 2026 file as 2017 (for SketchUp 2017 and later), any other as 2026; `--to` names 2026 or a release written by the 2017 container (`2017`, `2016`, `2015`, by year or number: `3` … `8`, `2013` … `2017`, `13` … `17`; any other release is refused); `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr |
 | `openskp model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
-| `openskp id <file>` | version, model GUID (2013–2017), container |
+| `openskp id <file>` | version, model GUID (2013–2017), container, and for the 2017 container the release and whether it is read and written |
 | `openskp json <file>` | the full model as JSON on stdout |
 | `openskp mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
 | `openskp verify [--records] <file>` | hold a file of either container to everything known of its format; `--records` prints every record |
@@ -385,6 +405,7 @@ if (m) {
     const char *mesh = openskp_mesh_json(m);      /* meshes + composed scene */
     openskp_write(m, "copy-2026.skp");             /* 0 on success */
     openskp_write_2017(m, "copy-2017.skp");        /* 0 on success */
+    openskp_write_release(m, "copy-2016.skp", 2016); /* 0; 3 = release not written */
     /* ... */
     openskp_free(m);
 }
@@ -451,7 +472,8 @@ world-space assembly in any language.
   added watermark (see `docs/SKP_FORMAT.md` §16.14). ZIP entries over
   1 GiB, or claiming more compression than DEFLATE can reach, are
   refused. 2018–2025 are
-  unobserved; releases 3 to 8 and 2013–2016 degrade loudly.
+  unobserved. Releases 3 to 8 and 2013–2016 read and write through the
+  same grammar as 2017 (`docs/SKP_FORMAT.md` §14).
 - **Writing.** Both containers. 2026: `Document::open(b).write() == b`
   for every corpus file, with and without re-encoding every entry;
   every corpus model writes and reads back equivalent under the same
@@ -465,3 +487,23 @@ world-space assembly in any language.
   read equivalent to what was written (`docs/WRITING.md`).
 - Some record contents remain unknown but are skipped with exact extents
   — see `docs/SKP_FORMAT.md` §15 and §16.9 for the inventory.
+
+## Writing older releases
+
+`Model::release()` is the release of the 2017 container a model was read
+from (`None` for 2026, or a model built in code). Before 2017 a file
+stores no persistent ids, so `pid` there is the store-map slot: unique and
+stable for that file, not across SketchUp saves. Writing such a model as
+2017 keeps the slot ids as pids. `Model::write_as` and `Model::to_release`
+return a note for each loss, among them the ids a release before 2017 does
+not store (`persistent ids are not stored by release N; SketchUp assigns
+new ones`), for a model whose ids were saved by SketchUp; a model read
+from an older release has no ids to lose. `openskp_write_release(model, path, release)` takes
+the release as the number in its version string (`3` … `8`, `13` … `17`)
+or as the year (`2013` … `2017`) and returns 0 (written), 1 (NULL
+argument or a path that is not UTF-8), 2 (I/O or model error) or 3
+(release not written: 9 to 12, 2018 and later, or any other number); the
+notes are not returned over the C ABI. Every release from 3 to 2017 is
+written, so a release 3 file, the oldest, takes the most notes (no
+attribute dictionaries, texture placements, styles, preview image and so
+on; `docs/SKP_FORMAT.md` §14.4).
