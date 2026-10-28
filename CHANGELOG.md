@@ -1,0 +1,453 @@
+# Changelog
+
+Every version is published to crates.io as the `openskp`, `openskp-cli`
+and `openskp-capi` crates, which share one version number. From 0.4.0
+on, each version also has a page under
+[GitHub releases](https://github.com/hew3d/openskp/releases).
+
+A minor version (0.x.0) may change the public Rust API, the C ABI or the
+JSON output; the entry says so under **Changed** or **Removed**.
+
+## [Unreleased]
+
+Every SketchUp release from 3 to 2017 is now read and written through
+the one grammar that held release 2017, and 2026 as before. The public
+API names the container a file is in, not one release of it.
+
+### Added
+
+- **Reader:** Files of releases 3 to 8 and 2013 to 2016 read whole by
+  the grammar that reads release 2017. `Release` describes each release
+  with one named predicate per measured layout difference, and every
+  release-dependent decision of the grammar, the model reader and the
+  writer goes through it. Each file reproduces byte for byte, and the
+  model of an older file is equivalent to the model of the same file
+  saved as 2017, with persistent ids synthesised from store-map slots
+  where a release stores none.
+- **Writer:** Any model writes as a file of any release 3 to 2017:
+  `Model::write_as` and `Model::to_release`, with `_with` forms that
+  take a `WriteEnv` for reproducible output, return notes on what the
+  target release cannot hold. `Model::release()` names a
+  stream-container model's release. Every written release was opened and
+  re-saved by SketchUp Make 2017 without a dialog, with matching
+  content; `docs/DEVELOPMENT.md` records the method.
+- **CLI:** `convert --to` takes a release by year (2013 to 2017) or
+  number (3 to 8, 13 to 17) as well as 2026, and refuses anything else
+  with a usage error. `id` names the release of a stream-container file
+  and whether it reads as a model.
+- **C ABI:** `openskp_write_release(m, path, release)`, returning 3 for
+  a release that is not written.
+- **Corpus:** Every release other than 2017 and 2026 has ten committed
+  files: the nine-file checkpoint set that covers every feature the 2017
+  corpus exercises, and `render-aa-off.skp`. Each was written by
+  SketchUp Make 2017 saving to that release. `corpus/model` holds
+  SketchUp's content dump of every 2017 file as a second oracle beside
+  the COLLADA exports. `corpus/years-run.sha256` pins the same-session
+  saves of the whole 2017 corpus in every release, which stay outside
+  the repository and are read when `OPENSKP_YEARS_DIR` names them.
+- **Tests:** A mutation test (`cargo test --release -p openskp
+  --features mutation --test mutation`) flips each per-release rule at
+  each release and requires a committed file to detect it.
+- **Spec:** §14 specifies releases 3 to 2016 as delta rules on the 2017
+  layout: numbered rules for 2013 to 2016, per-transition rules from
+  release 3 up to 8, a per-release summary, and Appendix C, the
+  schema-by-release class table. The Kaitai grammar gains
+  version-conditional fields.
+
+### Changed
+
+- **API:** `Document17` is `StreamDocument`, a file of any release 3 to
+  8 or 2013 to 2017, and its constructors take the release:
+  `StreamDocument::from_model(model, release)` and
+  `from_model_with(model, release, env)`. `Container::Carchive2017` is
+  `Container::Stream`, and `Model::to_json` reports `"stream"` where it
+  reported `"carchive2017"`. `Document` and `Model::write` stay the 2026
+  defaults.
+- **Format:** Two corrections to the 2017 base layout: the five bytes
+  before the style list are a pointer to the current view's matched
+  photo followed by a three-byte run, and the classification-schema
+  object is the last object of a file.
+- **Corpus:** The corpus is laid out by release: `corpus/3` to
+  `corpus/8` and `corpus/2013` to `corpus/2016` beside `corpus/2017` and
+  `corpus/2026`. The COLLADA exports moved from `corpus/2017` to
+  `corpus/model`.
+- **Docs:** Every document presents releases 3 to 8, 2013 to 2017 and
+  2026 as supported, names the two containers as the stream container
+  (releases 3 to 2017, spec §2–§14) and the 2026 container (§16), and
+  calls the walk for damaged files the byte-scan fallback rather than
+  "legacy". The specification's title drops its two-year parenthetical.
+  The clean-room policy admits SketchUp's Ruby console as an instrument
+  that operates SketchUp, never as evidence for a byte layout.
+
+### Removed
+
+- **API:** `Model::write_2017` (use `write_as(path, Release::R2017)`),
+  `Document17::from_model` and `from_model_with` without a release,
+  `from_model_for` and `from_model_for_with`, `Container::Carchive2017`,
+  and the C ABI's `openskp_write_2017` (use `openskp_write_release(m,
+  path, 2017)`).
+
+## [0.5.0] (2026-10-11)
+
+OpenSKP writes as well as reads, in both containers. A 2026 file opens
+as a lossless document and writes back byte for byte, any model writes
+as a 2026 or a 2017 file that SketchUp opens, and a 2017 file is read by
+a whole-file grammar that reproduces it byte for byte.
+
+### Added
+
+- **Writer:** A 2026 file opens as a lossless `Document`: the header
+  bytes, every archive entry with its original DEFLATE stream, and
+  `model.dat` as an editable record tree. Writing it back reproduces the
+  file byte for byte, also after every entry is re-encoded, through a
+  zlib-exact encoder. Any `Model` authors a 2026 file with
+  `Document::from_model` or `Model::write`, with persistent ids kept so
+  scenes still name their entities.
+- **Writer:** A 2017 file is written whole by a symmetric codec that
+  holds each record layout once. Any `Model` authors a 2017 file with
+  `Document17::from_model` or `Model::write_2017`; `Document17::verify`
+  checks that a file reproduces from its records and
+  `Document17::records` prints them. What the file could not take from
+  the model is listed in `Document17::notes`. `Model::default` starts a
+  model that writes to both containers.
+- **Writer:** Surgical edits that change one record and nothing else:
+  vertex coordinates, instance transforms, the hidden flag, layer
+  visibility, definition names, the camera and a solid material's colour
+  and opacity. `Document17` offers the same-length subset in place on a
+  2017 file.
+- **Writer:** `WriteEnv` carries the save time and a seed, and
+  `Document::from_model_with` and `Document17::from_model_with` use
+  them, so two writes of one model compare byte for byte and a target
+  without a clock, such as `wasm32-unknown-unknown`, writes instead of
+  panicking. `RenderingOptions::sketchup_default` and
+  `Units::sketchup_default` stand in where a model built in code gives
+  none, so it opens as SketchUp opens a new one.
+- **Reader:** A release 17 file is read once, from its header to its
+  last byte, by the grammar that reproduces SketchUp's files. The
+  continuous walk stays for a file the grammar refuses; which reader
+  served a file is a diagnostic (`WholeFile` or `WholeFileRefused` with
+  the reason). The strokes of a sketchy-edge style and a scene's matched
+  photo have layouts and read whole.
+- **Model:** What a 2017 file holds is carried through the model and
+  written by both writers: the active layer; the drawing base (layer,
+  material, hidden flag, shadow flags) of texts, dimensions, guides,
+  guide points and section planes; attribute dictionaries of the model,
+  definitions, materials, layers, faces, edges, curves, instances, image
+  placements, section planes, guides, texts, dimensions, vertices and
+  the display settings; previews of the model, each definition and each
+  scene; classification schemas; the definition flag; a placement's GUID
+  and its shadow and lock flags; the current paint material; every style
+  item; relationships between entities; each vertex's inches as the file
+  stores them; the selected scene; a watermark's load time.
+- **Model:** Radial dimensions (`Model::radial_dimensions`) and 3D
+  polylines (`GeometryRun::polylines`), read and written in both
+  containers. Curves and arcs, guide points, image placements and
+  definition kinds; vertex persistent ids and curve membership on an
+  edge; guide ids and bounds; section plane names and symbols; text and
+  dimension owners; anchor instance paths; watermark image bytes;
+  texture JPEG quality. The camera's Match Photo aspect ratio and
+  two-point-perspective pan and zoom; a font's model-units height; a
+  text's hidden leader. Attribute values of type `0x09` (seconds since
+  1970) and `0x12` (a direction) as `Value::Time` and
+  `Value::Direction`.
+- **CLI:** `write`, `copy` (`--repack` writes a file anew from its
+  content), `convert` (either container to the other) and `verify`
+  (`--records` prints the records). Help pages, global options and
+  documented exit statuses. An output is written beside its destination
+  and moved into place, so a failure leaves no partial file; a file
+  whose name is not UTF-8 is read and written like any other.
+- **C ABI:** `openskp_write` and `openskp_write_2017`.
+- **Corpus:** `corpus/pairs` holds the one-change pairs the
+  specification cites: SketchUp Make 2017 pairs, their web-app
+  conversions, the web-app edit chain and the written-and-re-saved
+  probes. Sixteen Make 2017 pairs and their conversions join
+  `corpus/2017` and `corpus/2026`, each isolating one of the new fields.
+- **Docs:** `docs/WRITING.md`: what a written file carries, what it
+  leaves behind, what SketchUp requires of a file, and what is unknown.
+
+### Changed
+
+- **API:** A material's opacity reads one minus the stored value, which
+  is its transparency; every writer stores one minus the opacity. Only a
+  value of 0.5 read the same either way, which is why the corpus never
+  showed the difference.
+- **API:** Guide coordinates, applied texture sizes and attribute values
+  keep the precision of the file; the JSON output rounds them as before.
+  `MeshFace`, `MeshEdge`, `SectionPlane`, `GuidePoint`, `Mesh`,
+  `ShadowInfo` and the other element types gain fields and a `Default`,
+  so code that builds one by listing every field must name the new ones
+  or use the default. A face whose normal is not a unit vector is
+  refused by both writers.
+- **Reader:** Texts and dimension anchors are walked as they stand
+  instead of located by a signature that assumed the default arrow.
+  Attributes that were strings followed by a byte that looked like a
+  value type are no longer read. A file whose first pointer is null has
+  no version map and is refused.
+- **Spec:** The grammar corrects the specification: the header offsets;
+  the JPEG quality belongs to the image object; a definition is an
+  entity container like the model; drawbase material and layer are
+  object pointers; a loop carries an outer and a convex flag and its
+  uses run head to tail; anchors name two entities with a path each;
+  styles hold RGBA values of type 5; attribute values of type 5 are f32;
+  release 17.0 declares the definition class with schema 11.
+- **CLI:** A model of a 2017 file that only the run-based path could
+  read is no longer written, since that path leaves out what it cannot
+  place. A file of SketchUp 2013 to 2016 or 2018 to 2020 is named as
+  such rather than reported as damaged.
+- **Docs:** The descriptions, READMEs, crate docs and SDK guide say that
+  OpenSKP writes as well as reads, in both containers. The C example
+  links `-lopenskp`. Each crate ships the license text.
+- **Build:** Clippy is clean on the current stable toolchain and the
+  tree is formatted with rustfmt. `scripts/verify.sh` runs with the
+  system `python3` when no project venv exists.
+
+### Fixed
+
+- **Reader:** Resolving a run's back-reference base on the continuous
+  walk voted every sampled constraint against every entity of its class,
+  which took over a minute on a file of thirty thousand lists. The vote
+  stays exact within a budget and samples beyond it, so every run the
+  corpus has seen resolves bit-identically.
+- **Reader:** A shadow study's attributes (two value types the reader
+  did not know) made the grammar give up on a 3D Warehouse bedroom,
+  leaving it to the heuristic walk with no definition names and no
+  placements. Both types are read and written.
+- **Writer:** Dimensions keep what they are attached to. The 2017 reader
+  decodes each anchor's instance path and both readers decode the second
+  entity of an anchor where two edges meet, without which the SketchUp
+  web app does not open the file. Both writers register curves by id, so
+  a dimension on an arc's centre keeps its target, and write the switch
+  that marks dimensions not anchored to vertices, which every rewrite
+  had lost.
+- **Writer:** The 2026 writer emits each definition after the
+  definitions it places, since the web app drops a definition that
+  places one written after it.
+
+## [0.4.1] (2026-09-28)
+
+### Added
+
+- **Reader:** The active section plane of an entity list, on both
+  containers, as `GeometryRun::active_section`: the pid of the plane
+  cutting that run, so a consumer can tell the cutting plane from planes
+  merely placed. A definition's own active plane is not decoded on 2017
+  and reads `None` there.
+
+## [0.4.0] (2026-09-28)
+
+OpenSKP reads the 2026 container, the one every current SketchUp release
+saves, into the same model as a 2017 file.
+
+### Added
+
+- **Reader:** The 2026 container (spec §16): the two header strings
+  followed by a ZIP whose `model.dat` is a tree of `u16 tag | u32 length
+  | payload` records, with materials as XML files beside their textures.
+  `read26.rs` builds the same `Model` as the 2017 path, so the CLI,
+  JSON, mesh output and C ABI read 2026 files unchanged. The ZIP reader
+  checks every CRC-32 and refuses entries claiming more than 1 GiB or
+  100:1 compression. A damaged record keeps everything before it and
+  records the loss as `Diagnostic::Skipped`; a tag the reader does not
+  know is reported, not dropped.
+- **Model:** Document settings as typed fields on both paths: camera,
+  rendering options, shadows, units, styles with their watermarks,
+  fonts, texts, dimensions, axes, text and dimension defaults, animation
+  and geo-location. Scenes carry their saved parts, definitions their
+  behaviour and timestamp. `model_guid` identifies the model from the
+  header (2017) or `meta/meta.dat` (2026).
+- **Model:** `Instance` and `PlacedInstance` carry their persistent id
+  and global map slot, `GeometryRun::sections` lists a run's section
+  planes, `Scene::hidden_layers` resolves the hidden-layer list, a text
+  or dimension `Anchor` names its entity, and `Guide` names its owning
+  definition.
+- **Corpus:** `corpus/2026`: every 2017 corpus file converted in the
+  SketchUp web app, plus the benchmark model, so the COLLADA, UV, curve,
+  guide, scene and settings oracles run on both containers.
+  `feature-pack.skp` puts a guide line, a guide point, a section plane,
+  leader and screen text, a dimension and a placed image back to back,
+  so each body length is pinned by the record that follows it.
+- **Tests:** An opt-in integration test over a directory named by
+  `OPENSKP_EXTERNAL_MODELS`: every 2017 file there must read on the
+  continuous walk without a desync, and every 2026 conversion beside its
+  original must read equivalent to it.
+- **Tools:** `tools/skp26.py` decodes the 2026 container and
+  `tools/skp26_check.py` compares it with the 2017 reader.
+
+### Changed
+
+- **API:** `Container` gains a `Zip` variant and `Model::parse` returns
+  a model for 2026 files instead of an error. `Model::format_guid` is
+  `Model::model_guid: Option<String>` (JSON `"model_guid"`).
+  `Model::scenes` is `Vec<Scene>`, and the settings that lived in the
+  attribute list are typed fields. `Instance` and `PlacedInstance` gain
+  `pid` and `slot`, `GeometryRun` gains `sections`, `Scene` gains
+  `hidden_layers`, `Guide` gains `def_index`.
+- **Dependencies:** `miniz_oxide` is the core crate's first runtime
+  dependency, for DEFLATE.
+- **Reader:** Materials are walked as the tagged list records they are,
+  which yields exact absolute slots and replaces the byte-scan anchor
+  solve as the first linking tier. The store map takes 64 bytes per slot
+  instead of 256, is sized from the model section and released before
+  textures are copied, and grows fallibly, so a host that cannot hold
+  the model gets an error naming its size instead of an abort.
+- **Corpus:** The loose texture images the COLLADA exporter wrote beside
+  the `.dae` files are gone; the texture bytes under test are the ones
+  in the `.skp` files. The third-party theater model is re-authored
+  without its screen image and with generic material names (78
+  materials, from 81). The corpus README states that embedded textures
+  are third-party content outside the GPL grant.
+- **Docs:** The READMEs, SDK guide, spec front matter, crate metadata
+  and CLI describe a reader of current (2026) SketchUp files that also
+  reads the 2017 format.
+
+### Fixed
+
+- **Reader:** Three third-party 2017 files, among them a 464 MB
+  furnished house, dropped the continuous walk into the lossy byte scan.
+  Each failure was a record whose extent had only been pinned at the end
+  of a list: `CRelationship` is a chain node with a nullable next
+  pointer, a definition prelude may declare index 0, `CLayer` ends in a
+  hidden byte, a u16 and a masked pid, `CSkFont` carries a full entity
+  preamble, the root tail opens with a small u32 and two nullable
+  pointers, scene and inline style records carry a pid, and attribute
+  type `0x11` is a 3 × f64 point.
+- **Reader:** `CConstructionPoint` ends in one byte after its anchor and
+  `CSectionPlane` at its fourth plane coefficient. With another entity
+  behind either, every later root entity vanished without a diagnostic.
+  The walk now requires the root tail's shape exactly where the root
+  list ends and otherwise falls back with a `ContinuousFallback`
+  diagnostic.
+- **Reader:** Guides on the 2017 path are collected from the store map
+  per run; the byte scan only ever found the first guide in a file.
+
+## [0.3.0] (2026-08-07)
+
+### Added
+
+- **Model:** `PlacedInstance::is_group` and `Node::is_group` carry
+  whether the placing entity is a group or a component instance,
+  threaded through `scene()` and reaching `Model::to_json` and
+  `Model::mesh_json`, so the C ABI and CLI see the distinction too.
+  `None` on the byte-scan path, which cannot tell the classes apart.
+- **Diagnostics:** `Diagnostic::UnresolvedSharedTexture` records a
+  shared-texture back-reference that could not be resolved to its owning
+  material's image bytes, on every path that can lose it, instead of
+  leaving `image_bytes` silently `None`.
+
+### Changed
+
+- **API:** `PlacedInstance` and `Node` gain `is_group`, and `Diagnostic`
+  gains a variant, so code that builds the structs by listing every
+  field or matches `Diagnostic` exhaustively must name them.
+
+## [0.2.0] (2026-07-08)
+
+### Added
+
+- **Model:** `Material::Textured` gains `opacity`, decoded from the
+  textured record's tail with the same rule as solids: the stored slider
+  value applies only when the use-opacity flag is set.
+- **Docs:** Each crate ships a README for its crates.io page.
+
+### Changed
+
+- **API:** The `opacity` field on `Material::Textured` changes the
+  public enum.
+
+### Fixed
+
+- **Reader:** A shared-texture material's back-reference, which names
+  the owning material's image slot, is resolved on the continuous path,
+  so the sharing material carries the owner's image bytes instead of
+  none. The byte-scan path has no global anchor and leaves it
+  unresolved.
+
+## [0.1.4] (2026-07-07)
+
+### Fixed
+
+- **Reader:** A solid material's opacity applies only when the flag byte
+  after it is set. The stored value is the opacity slider's last
+  position, so materials routinely carry a stale 0.0 or 0.5 with the
+  flag off and imported invisible or half-transparent.
+
+## [0.1.3] (2026-07-07)
+
+### Fixed
+
+- **Reader:** Face-material links on production models are exact. The
+  material region is walked as the record sequence it is, replacing slot
+  arithmetic that painted every face of a model with texture-placement
+  holders or renderer dictionaries with the wrong material or none.
+
+## [0.1.2] (2026-07-07)
+
+### Fixed
+
+- **Reader:** Records pinned on a single minimal-corpus instance broke
+  on a 57 MB production model: typed attribute arrays are per-element
+  typed; a `CImage` carries a layer pointer and a placement block and
+  ends at its GUID; `CRelationship` is a full provenance record; a
+  `CComponentDefinition` tail's provenance block is optional when a
+  relationship carries it; `CDimensionLinear`'s tail is structural, not
+  fixed; a `CConstructionLine` tail is 4 bytes, not 7. The continuous
+  walk completes on that model with no desyncs.
+
+## [0.1.1] (2026-07-06)
+
+### Security
+
+- **Reader:** A crafted `.skp` could crash or exhaust memory in the
+  parser: a `CFace` loop count drove an allocation directly, NaN vertex
+  coordinates panicked the outer-ring comparison, and the continuous
+  walk pre-padded its store map from an unbounded file-controlled count.
+  All three are bounded, with a regression test for the allocation
+  guard.
+
+## [0.1.0] (2026-07-06)
+
+The first release: a clean-room specification and reader for the
+SketchUp 2017 `.skp` format, with the evidence behind both.
+
+### Added
+
+- **Spec:** `docs/SKP_FORMAT.md`: the container and header, the MFC
+  `CArchive` object layer with its single shared store map, the document
+  layout, entity structure, the half-edge geometry kernel, components
+  and transforms, materials and textures, the projective UV model, scale
+  escalations and version scope. Every claim cites corpus evidence;
+  single-instance findings are marked as candidates. `ksy/skp.ksy`
+  parses the header and catalogues every decoded record type, and
+  `scripts/verify.sh` checks it and the reference parser against the
+  corpus.
+- **SDK:** The `openskp` crate, a zero-dependency Rust reader: the
+  `CArchive` tag protocol, the continuous single-archive walk with
+  slot-base calibration, per-class body readers with tiered degradation,
+  mesh materialisation with per-corner UVs, and world-space scene
+  composition. Anomalies are recorded as diagnostics, never silent.
+- **CLI:** `openskp id | model | json | mesh`: header identification for
+  any SketchUp file, a model summary with diagnostics, and JSON output
+  of the model and meshes.
+- **C ABI:** `libopenskp`, a handle-based API declared in
+  `include/openskp.h`, with JSON surfaces for any other language.
+- **Corpus:** Minimal-pair `.skp` files authored in SketchUp 2017 with
+  typed exact dimensions and their COLLADA exports as ground truth; the
+  same box saved by SketchUp 2013 to 2016 and by a post-2017 release;
+  and a full-scale home-theater benchmark with its export and entity
+  statistics.
+- **Tools:** The Python instruments the format was decoded with,
+  standard library only, including the frozen reference parser that
+  serves as the differential oracle.
+- **Docs:** The SDK guide and the development retrospective and roadmap.
+
+[Unreleased]: https://github.com/hew3d/openskp/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/hew3d/openskp/compare/v0.4.1...v0.5.0
+[0.4.1]: https://github.com/hew3d/openskp/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/hew3d/openskp/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/hew3d/openskp/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/hew3d/openskp/compare/v0.1.4...v0.2.0
+[0.1.4]: https://github.com/hew3d/openskp/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/hew3d/openskp/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/hew3d/openskp/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/hew3d/openskp/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/hew3d/openskp/releases/tag/v0.1.0
