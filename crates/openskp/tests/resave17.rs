@@ -7,7 +7,7 @@
 
 mod common;
 
-use openskp::{Container, Diagnostic, Document17, Model};
+use openskp::{Container, Diagnostic, Model, StreamDocument};
 
 #[test]
 fn sketchup_2017_resaves_read_equivalent_to_what_openskp_wrote() {
@@ -37,7 +37,7 @@ fn sketchup_2017_resaves_read_equivalent_to_what_openskp_wrote() {
         let outcome = std::panic::catch_unwind(|| {
             let a = Model::read(&ours).unwrap_or_else(|e| panic!("{what}: {e}"));
             let b = Model::read(&theirs).unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert_eq!(b.container, Container::Carchive2017, "{what}");
+            assert_eq!(b.container, Container::Stream, "{what}");
             assert!(
                 b.diagnostics
                     .iter()
@@ -45,7 +45,7 @@ fn sketchup_2017_resaves_read_equivalent_to_what_openskp_wrote() {
                 "{what}: {:?}",
                 b.diagnostics
             );
-            Document17::read(&theirs)
+            StreamDocument::read(&theirs)
                 .and_then(|d| d.verify())
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
             common::assert_equivalent_geometry(&a, &b, &what, true);

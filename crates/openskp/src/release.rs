@@ -848,7 +848,7 @@ impl Release {
     /// from the timestamp at 0xa47d to the thumbnail class at 0xa4a4;
     /// `corpus/4/box.skp` holds 38, from 0xc337 to 0xc361). **Candidate** for which
     /// of the zero bytes are absent. So does the run before the scene
-    /// list (§4): absent in release 3 ([`Release::shadow_tail_len`]).
+    /// list (§4): absent in release 3 ([`Release::model_shadow_tail_len`]).
     pub fn space_run_len(self) -> usize {
         if self >= Release::R4 {
             self.run_len(3)

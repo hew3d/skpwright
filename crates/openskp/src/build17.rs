@@ -1,4 +1,4 @@
-//! Authoring a 2017 file from a [`Model`] (`docs/WRITING.md`): the typed
+//! Authoring a stream-container file from a [`Model`] (`docs/WRITING.md`): the typed
 //! document of [`crate::file17`] filled from the model, every decoded
 //! field from the model's value and every undecoded field at the value
 //! SketchUp writes in a default document (`corpus/2017/empty.skp`).
@@ -2088,7 +2088,7 @@ impl<'m> Builder<'m> {
         // A 2017 scene's flags are its own; a 2026 scene's bits past 64
         // mean other things there (§16.10), so only the seven properties
         // of bits 1 to 64 carry over from one.
-        let flags = if model.container == crate::Container::Carchive2017 {
+        let flags = if model.container == crate::Container::Stream {
             s.saved.0
         } else {
             s.saved.0 & 0x7F
@@ -2212,7 +2212,7 @@ impl<'m> Builder<'m> {
         f.guid = self.guid(model.model_guid.as_deref().unwrap_or(""));
         // A 2017 model written as 2017 keeps its own version string.
         if release.keeps_own_version()
-            && model.container == crate::Container::Carchive2017
+            && model.container == crate::Container::Stream
             && model.version.starts_with("{17.")
         {
             f.version = S16::new(&model.version);

@@ -35,7 +35,7 @@ fn parse(p: &Path) -> Model {
 fn every_external_2017_model_reads_on_the_continuous_walk() {
     for p in models() {
         let m = parse(&p);
-        if m.container != Container::Carchive2017 {
+        if m.container != Container::Stream {
             continue;
         }
         let bad: Vec<_> = m.diagnostics.iter().filter(|d| d.is_desync()).collect();
@@ -64,7 +64,7 @@ fn every_external_2026_conversion_reads_equivalent_to_its_2017_original() {
             continue;
         }
         let (a, b) = (parse(&old), parse(new));
-        assert_eq!(a.container, Container::Carchive2017, "{}", old.display());
+        assert_eq!(a.container, Container::Stream, "{}", old.display());
         assert_eq!(b.container, Container::Zip, "{}", new.display());
         let what = new.display();
 

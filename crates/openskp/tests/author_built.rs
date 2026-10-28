@@ -3,8 +3,8 @@
 //! own geometry.
 
 use openskp::{
-    Container, Definition, DefinitionKind, Diagnostic, Document, Document17, GeometryRun, Layer,
-    Material, Mesh, MeshEdge, MeshFace, Model, PlacedInstance,
+    Container, Definition, DefinitionKind, Diagnostic, Document, GeometryRun, Layer, Material,
+    Mesh, MeshEdge, MeshFace, Model, PlacedInstance, StreamDocument,
 };
 
 /// A box of `size` metres with its corner at the origin: 8 vertices, 12
@@ -220,11 +220,11 @@ fn check(read: &Model, what: &str) {
 
 #[test]
 fn a_built_model_writes_as_2017() {
-    let doc = Document17::from_model(&built()).unwrap();
+    let doc = StreamDocument::from_model(&built(), openskp::Release::R2017).unwrap();
     assert_eq!(doc.notes(), Vec::<String>::new());
     doc.verify().unwrap();
     let read = Model::parse(&doc.write()).unwrap();
-    assert_eq!(read.container, Container::Carchive2017);
+    assert_eq!(read.container, Container::Stream);
     assert!(
         read.diagnostics.iter().all(|d| !d.is_desync()),
         "{:?}",
@@ -262,7 +262,7 @@ fn a_built_model_writes_as_2026() {
 #[test]
 fn an_empty_model_writes_to_both_containers() {
     let m = Model::default();
-    let doc = Document17::from_model(&m).unwrap();
+    let doc = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     doc.verify().unwrap();
     let read = Model::parse(&doc.write()).unwrap();
     assert!(
@@ -317,7 +317,7 @@ fn a_tinted_texture_keeps_its_tint() {
             })
             .collect()
     };
-    let as_2017 = Document17::from_model(&m).unwrap();
+    let as_2017 = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     assert_eq!(read(&as_2017.write()), vec![(Some(tint), true)]);
     let records = as_2017.records().unwrap();
     assert!(records.contains("kind: 2"), "the material's type");
@@ -329,7 +329,14 @@ fn a_tinted_texture_keeps_its_tint() {
     let as_2026 = Document::from_model(&m).unwrap().write().unwrap();
     assert_eq!(read(&as_2026), vec![(Some(tint), true)]);
     // Untinted, the material reads as it did.
-    assert!(!read(&Document17::from_model(&source).unwrap().write())[0].1);
+    assert!(
+        !read(
+            &StreamDocument::from_model(&source, openskp::Release::R2017)
+                .unwrap()
+                .write()
+        )[0]
+        .1
+    );
 }
 
 /// A model the run-based path read is a part of its file: it is not
@@ -340,14 +347,16 @@ fn a_model_read_in_part_is_not_written() {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/box.skp"),
     )
     .unwrap();
-    assert!(Document17::from_model(&m).is_ok());
+    assert!(StreamDocument::from_model(&m, openskp::Release::R2017).is_ok());
     m.diagnostics.push(openskp::Diagnostic::ContinuousFallback {
         stage: "definitions".into(),
         at: 0x9c84,
         detail: "CComponentDefinition".into(),
     });
     for e in [
-        Document17::from_model(&m).err().map(|e| e.to_string()),
+        StreamDocument::from_model(&m, openskp::Release::R2017)
+            .err()
+            .map(|e| e.to_string()),
         Document::from_model(&m).err().map(|e| e.to_string()),
     ] {
         let e = e.expect("refused");
@@ -377,8 +386,12 @@ fn a_supplied_environment_makes_the_file_reproducible() {
         .unwrap();
     assert_ne!(a, other, "another seed, other GUIDs");
     check(&Model::parse(&a).unwrap(), "2026 with an environment");
-    let a = Document17::from_model_with(&m, env).unwrap().write();
-    let b = Document17::from_model_with(&m, env).unwrap().write();
+    let a = StreamDocument::from_model_with(&m, openskp::Release::R2017, env)
+        .unwrap()
+        .write();
+    let b = StreamDocument::from_model_with(&m, openskp::Release::R2017, env)
+        .unwrap()
+        .write();
     assert_eq!(a, b, "2017");
     check(&Model::parse(&a).unwrap(), "2017 with an environment");
 }
@@ -434,7 +447,9 @@ fn a_definition_is_written_after_the_ones_it_places() {
     };
     let as_2026 = Document::from_model(&m).unwrap().write().unwrap();
     assert_eq!(order(&as_2026), ["Part", "Outer"]);
-    let as_2017 = Document17::from_model(&m).unwrap().write();
+    let as_2017 = StreamDocument::from_model(&m, openskp::Release::R2017)
+        .unwrap()
+        .write();
     assert_eq!(order(&as_2017), ["Part", "Outer"]);
 }
 
@@ -446,7 +461,9 @@ fn a_model_built_in_code_opens_as_a_new_sketchup_model_does() {
     let m = built();
     assert!(m.rendering.is_none() && m.styles.is_empty());
     let as_2026 = Document::from_model(&m).unwrap().write().unwrap();
-    let as_2017 = Document17::from_model(&m).unwrap().write();
+    let as_2017 = StreamDocument::from_model(&m, openskp::Release::R2017)
+        .unwrap()
+        .write();
     for (what, bytes) in [("2026", as_2026), ("2017", as_2017)] {
         let back = Model::parse(&bytes).unwrap();
         let view = back.rendering.as_ref().expect(what);
@@ -502,7 +519,9 @@ fn a_translucent_material_writes_its_transparency() {
         "{xml}"
     );
     let as_2026 = doc26.write().unwrap();
-    let as_2017 = Document17::from_model(&m).unwrap().write();
+    let as_2017 = StreamDocument::from_model(&m, openskp::Release::R2017)
+        .unwrap()
+        .write();
     for (what, bytes) in [("2026", as_2026), ("2017", as_2017)] {
         let back = Model::parse(&bytes).unwrap();
         let glass = back
@@ -557,7 +576,7 @@ fn a_dimension_anchored_on_a_curve_is_written() {
         x_axis: [1.0, 0.0, 0.0],
         ..Default::default()
     });
-    let doc = Document17::from_model(&m).unwrap();
+    let doc = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     assert!(
         doc.notes().iter().all(|n| !n.contains("left out")),
         "{:?}",
@@ -604,7 +623,12 @@ fn a_dimension_on_one_placement_of_a_definition_stays_on_it() {
             .collect()
     };
     assert_eq!(paths(&m), [vec![4809], vec![4809]]);
-    let w17 = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
+    let w17 = Model::parse(
+        &StreamDocument::from_model(&m, openskp::Release::R2017)
+            .unwrap()
+            .write(),
+    )
+    .unwrap();
     assert_eq!(paths(&w17), [vec![4809], vec![4809]], "2017");
     let w26 = Model::parse(&openskp::Document::from_model(&m).unwrap().write().unwrap()).unwrap();
     assert_eq!(paths(&w26), [vec![4809], vec![4809]], "2026");
@@ -653,7 +677,12 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
         ..Default::default()
     };
     m.dimensions = vec![dim(crossing(Some(e2)))];
-    let w17 = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
+    let w17 = Model::parse(
+        &StreamDocument::from_model(&m, openskp::Release::R2017)
+            .unwrap()
+            .write(),
+    )
+    .unwrap();
     let w26 = Model::parse(&openskp::Document::from_model(&m).unwrap().write().unwrap()).unwrap();
     for (back, container) in [(&w17, "2017"), (&w26, "2026")] {
         assert_eq!(back.dimensions.len(), 1, "{container}");
@@ -667,7 +696,7 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
 
     // Without its second edge: left out, with a note, in both.
     m.dimensions = vec![dim(crossing(None))];
-    let d17 = Document17::from_model(&m).unwrap();
+    let d17 = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     assert!(
         d17.notes().iter().any(|n| n.contains("left out")),
         "{:?}",
@@ -701,7 +730,9 @@ fn the_mark_on_dimensions_not_anchored_to_vertices_is_written() {
     );
     dd.highlight_non_associated = true;
     m.dimension_defaults = Some(dd);
-    let as_2017 = Document17::from_model(&m).unwrap().write();
+    let as_2017 = StreamDocument::from_model(&m, openskp::Release::R2017)
+        .unwrap()
+        .write();
     let as_2026 = Document::from_model(&m).unwrap().write().unwrap();
     for (bytes, label) in [(as_2017, "2017"), (as_2026, "2026")] {
         let back = Model::parse(&bytes).unwrap();
@@ -728,7 +759,9 @@ fn a_dimensions_undecoded_float_is_carried() {
     for (i, d) in m.dimensions.iter_mut().enumerate() {
         d.undecoded = 1.5 + i as f64;
     }
-    let as_2017 = Document17::from_model(&m).unwrap().write();
+    let as_2017 = StreamDocument::from_model(&m, openskp::Release::R2017)
+        .unwrap()
+        .write();
     let as_2026 = Document::from_model(&m).unwrap().write().unwrap();
     for (bytes, label) in [(as_2017, "2017"), (as_2026, "2026")] {
         let back = Model::parse(&bytes).unwrap();

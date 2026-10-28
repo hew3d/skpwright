@@ -147,7 +147,7 @@ fn corrupted_stream_resyncs_and_records_diagnostics() {
 /// Every 2017 file — the authored corpus plus the third-party benchmark —
 /// is served by the CONTINUOUS walk. A `ContinuousFallback` is not a desync
 /// diagnostic, so the zero-desync bar above would not notice a file quietly
-/// dropping to the legacy path; this does. Among other structural checks
+/// dropping to the byte-scan fallback; this does. Among other structural checks
 /// the walk requires the root list to end exactly at the §4l root tail, so
 /// a mis-sized entity body anywhere in a root list fails here.
 #[test]

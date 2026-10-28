@@ -20,8 +20,9 @@ pub struct Model {
     pub version: String,
     /// Which file layout the model came from.
     pub container: Container,
-    /// Per-model identifier from the 2013–2017 header (SKP_FORMAT §3): kept
-    /// across re-saves of the same model, distinct between models.
+    /// Per-model identifier from the stream container's header (releases 3
+    /// to 2017; SKP_FORMAT §3): kept across re-saves of the same model,
+    /// distinct between models.
     pub model_guid: Option<String>,
     pub definitions: Vec<Definition>,
     pub instances: Vec<Instance>,
@@ -44,8 +45,8 @@ pub struct Model {
     pub guides: Vec<Guide>,
     pub attributes: Vec<Attribute>,
     /// The attribute dictionaries of the model and its objects, by
-    /// owner, in the order the file holds them. The 2017 reader and
-    /// the 2026 reader fill it; `attributes` remains the flat list of
+    /// owner, in the order the file holds them. The stream-container reader
+    /// and the 2026 reader fill it; `attributes` remains the flat list of
     /// the numbers and switches among them and among the option sets.
     pub dictionaries: Vec<crate::Attributes>,
     /// The classification schemas stored with the model, in order.
@@ -79,7 +80,7 @@ pub struct Model {
     pub anti_aliased_textures: Option<bool>,
     /// The 2026 top-level `0x020d` (§16.16): 1 in a file the web app
     /// saved right after loading, 2 and 3 in files it saved later in the
-    /// same session; `None` where the file has none (a 2017 file).
+    /// same session; `None` where the file has none (a stream-container file).
     pub app_session_count: Option<u32>,
     pub animation: Animation,
     /// The model has a geographic location set.
@@ -100,8 +101,8 @@ pub struct Model {
     /// back-material.skp's .dae).
     pub material_links: Vec<(u16, usize)>,
     /// Every parse anomaly recorded during the walk (Phase 0.4). Empty on a
-    /// clean 2013–2017 file except for informational `RunFiltered` entries
-    /// on files with known false-positive/fragment runs.
+    /// clean file of releases 2013 to 2017 except for informational
+    /// `RunFiltered` entries on files with known false-positive/fragment runs.
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -179,10 +180,10 @@ pub struct Node {
     pub layer: u16,
     /// `Some(true)` = placed by a `CGroup`, `Some(false)` = by a
     /// `CComponentInstance` (§4s class identity, as on [`Instance`]);
-    /// `None` on the legacy byte-scan path, which cannot tell them apart.
+    /// `None` on the byte-scan fallback, which cannot tell them apart.
     pub is_group: Option<bool>,
     /// The placing object's GLOBAL map slot (§4s), the identity a scene's
-    /// hidden-entity list names; `None` on the legacy byte-scan path.
+    /// hidden-entity list names; `None` on the byte-scan fallback.
     pub slot: Option<usize>,
     pub children: Vec<Node>,
 }
@@ -347,7 +348,7 @@ impl Model {
     /// is the exact reading of the model section (one global store map, so
     /// cross-list back-refs resolve structurally — house.skp needs it). If
     /// its anchor/calibration fails, it dies mid-walk, or its result fails
-    /// the cross-checks, the legacy run-based path serves the file and the
+    /// the cross-checks, the byte-scan fallback serves the file and the
     /// abandoned attempt is recorded as a `ContinuousFallback` diagnostic —
     /// which path ran is never silent.
     pub fn parse(d: &[u8]) -> Result<Model, Error> {
@@ -355,7 +356,7 @@ impl Model {
         // own reader; anything unrecognized is refused cleanly instead of
         // walked. `header_info` still identifies such files.
         match crate::ctx::detect_container(d) {
-            crate::ctx::Container::Carchive2017 => {}
+            crate::ctx::Container::Stream => {}
             crate::ctx::Container::Zip => {
                 let (version, _) =
                     crate::header_info(d).ok_or_else(|| Error("malformed .skp header".into()))?;
@@ -363,8 +364,8 @@ impl Model {
             }
             crate::ctx::Container::Unknown => {
                 return Err(Error(
-                    "unsupported .skp container: neither the 2013–2017 MFC CArchive \
-                     layout nor the 2026 container layout"
+                    "unsupported .skp container: neither the stream container (the MFC CArchive \
+                     layout of releases 3 to 2017) nor the 2026 container"
                         .into(),
                 ))
             }
@@ -432,7 +433,7 @@ impl Model {
                 match Self::from_continuous(d, &hdr, cw, None) {
                     Some(m) => Ok(m),
                     None => {
-                        let mut m = Self::parse_legacy(d, hdr)?;
+                        let mut m = Self::parse_byte_scan(d, hdr)?;
                         m.diagnostics.push(Diagnostic::ContinuousFallback {
                             stage: "validation".into(),
                             at: end,
@@ -449,7 +450,7 @@ impl Model {
                 d.len()
             ))),
             Err(f) => {
-                let mut m = Self::parse_legacy(d, hdr)?;
+                let mut m = Self::parse_byte_scan(d, hdr)?;
                 m.diagnostics.push(Diagnostic::ContinuousFallback {
                     stage: f.stage.into(),
                     at: f.at,
@@ -460,9 +461,9 @@ impl Model {
         }
     }
 
-    /// The legacy run-based path (fresh per-run maps + byte-scan
+    /// The byte-scan fallback path (fresh per-run maps + byte-scan
     /// extractors) — every pre-§4s behavior, bit-identical.
-    fn parse_legacy(d: &[u8], hdr: header::Header) -> Result<Model, Error> {
+    fn parse_byte_scan(d: &[u8], hdr: header::Header) -> Result<Model, Error> {
         let (geometry, mut diagnostics) = geometry_runs_with_diagnostics(d);
         // Phase 1.2: linkage consumes the runs' declared map indexes; a
         // fallback to the positional zip is recorded, never silent.
@@ -522,7 +523,7 @@ impl Model {
         let geo_located = geo_located(&attributes);
         let s17 = crate::settings17::read(d, None, &[]);
         Ok(Model {
-            container: Container::Carchive2017,
+            container: Container::Stream,
             version: hdr.version,
             model_guid: Some(hdr.model_guid),
             definitions,
@@ -1219,7 +1220,7 @@ impl Model {
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
         Some(Model {
-            container: Container::Carchive2017,
+            container: Container::Stream,
             version: hdr.version.clone(),
             model_guid: Some(hdr.model_guid.clone()),
             definitions,
@@ -1391,22 +1392,15 @@ impl Model {
         }
     }
 
-    /// Write the model as a 2026 `.skp` file (`docs/WRITING.md`): the
-    /// same as `Document::from_model(self)?.write_to(path)`.
+    /// Write the model as a 2026 `.skp` file, the format current
+    /// SketchUp saves (`docs/WRITING.md`): the same as
+    /// `Document::from_model(self)?.write_to(path)`. For a file of any
+    /// release from 3 to 2017 use [`write_as`](Self::write_as).
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
         crate::Document::from_model(self)?.write_to(path)
     }
 
-    /// Write the model as a 2017 `.skp` file, the format SketchUp 2017
-    /// and every later release open (`docs/WRITING.md`): the same as
-    /// `Document17::from_model(self)?.write_to(path)`.
-    pub fn write_2017(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
-        crate::Document17::from_model(self)?
-            .write_to(path)
-            .map_err(|e| Error(e.to_string()))
-    }
-
-    /// The release of the `CArchive` container the model was read from
+    /// The release of the stream container the model was read from
     /// (`Release::R2016` for a `{16.0.1}` file), or `None` for a model
     /// of the 2026 container, one built in code, or a version that is
     /// no release of the container. For a release before 2017 the
@@ -1414,18 +1408,18 @@ impl Model {
     /// that file, not across SketchUp saves.
     pub fn release(&self) -> Option<crate::Release> {
         match self.container {
-            Container::Carchive2017 => crate::Release::of_version(&self.version),
+            Container::Stream => crate::Release::of_version(&self.version),
             _ => None,
         }
     }
 
-    /// The model as the bytes of a 2017-container file of `release`
-    /// (§14), with a note for each thing the release cannot hold:
-    /// persistent ids before 2017, and whatever the writer leaves out
-    /// ([`Document17::notes`](crate::Document17::notes)). Only the
+    /// The model as the bytes of a stream-container file of `release`
+    /// (§14), any release from 3 to 8 and 2013 to 2017, with a note for
+    /// each thing the release cannot hold: persistent ids before 2017,
+    /// and whatever the writer leaves out
+    /// ([`StreamDocument::notes`](crate::StreamDocument::notes)). Only the
     /// releases the grammar holds are written ([`crate::Release::grammar`]);
-    /// any other is an error naming them. The release 2017 is
-    /// [`write_2017`](Self::write_2017)'s.
+    /// any other is an error naming them.
     pub fn to_release(&self, release: crate::Release) -> Result<(Vec<u8>, Vec<String>), Error> {
         self.to_release_with(release, crate::WriteEnv::system())
     }
@@ -1438,7 +1432,7 @@ impl Model {
         release: crate::Release,
         env: crate::WriteEnv,
     ) -> Result<(Vec<u8>, Vec<String>), Error> {
-        let doc = crate::Document17::from_model_for_with(self, release, env)?;
+        let doc = crate::StreamDocument::from_model_with(self, release, env)?;
         let mut notes = Vec::new();
         // Slot ids of a release without ids are not ids SketchUp saved,
         // and a model without any has none to lose.
@@ -1482,8 +1476,11 @@ impl Model {
     }
 
     /// Write the model as a `.skp` file of `release` at `path`
-    /// ([`to_release`](Self::to_release)); returns the notes of what the
-    /// release could not hold.
+    /// ([`to_release`](Self::to_release)): `Release::R2017` for the file
+    /// SketchUp 2017 and every later release open, any other release the
+    /// grammar holds (3 to 8, 2013 to 2016) for a file of that release.
+    /// Returns the notes of what the release could not hold. For a 2026 file
+    /// use [`write`](Self::write).
     pub fn write_as(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -1519,7 +1516,7 @@ impl Model {
         j.m_str(
             "container",
             match self.container {
-                Container::Carchive2017 => "carchive2017",
+                Container::Stream => "stream",
                 Container::Zip => "zip",
                 Container::Unknown => "unknown",
             },
@@ -2319,7 +2316,7 @@ fn continuous_material_links(
             // above), so every shared-texture back-ref has nothing to
             // resolve against — recorded rather than a silent image loss.
             diags.extend(unresolved_shared_texture_diags(shared_refs.len()));
-            // The documented §4n relative-order rule (legacy shape).
+            // The documented §4n relative-order rule (byte-scan fallback shape).
             let links = if refs.len() <= materials.len() {
                 let first = materials.len() - refs.len();
                 refs.iter()
@@ -3045,15 +3042,15 @@ mod tests {
     }
 
     /// house.skp's "[Wood Floor Light]1" is a real shared-texture material;
-    /// the legacy byte-scan path can extract it (materials are pure
+    /// the byte-scan fallback can extract it (materials are pure
     /// byte-scan, independent of which path walked the geometry) but can
     /// never place its back-ref globally, so its image bytes stay
     /// unresolved — the loss must be flagged, not silent.
     #[test]
-    fn legacy_path_flags_unresolved_shared_textures() {
+    fn byte_scan_fallback_flags_unresolved_shared_textures() {
         let d = corpus("house.skp");
         let hdr = header::parse_header(&d).expect("house.skp header");
-        let m = Model::parse_legacy(&d, hdr).expect("legacy parse");
+        let m = Model::parse_byte_scan(&d, hdr).expect("byte-scan fallback parse");
         assert!(
             m.materials.iter().any(
                 |mat| matches!(mat, Material::Textured { name, .. } if name.contains("Wood Floor Light"))
@@ -3064,7 +3061,7 @@ mod tests {
             m.diagnostics
                 .iter()
                 .any(|d| matches!(d, Diagnostic::UnresolvedSharedTexture { count } if *count > 0)),
-            "the legacy path's shared-texture loss must be flagged, not silent: {:?}",
+            "the byte-scan fallback's shared-texture loss must be flagged, not silent: {:?}",
             m.diagnostics
         );
     }

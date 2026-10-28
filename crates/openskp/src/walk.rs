@@ -537,7 +537,7 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
             objs,
             diagnostics,
         });
-        // Chain: the legacy inter-run hop first (fragment discovery on
+        // Chain: the byte-scan fallback's inter-run hop first (fragment discovery on
         // under-read lists is pinned behavior); when it finds nothing, jump
         // to the next structural candidate past everything consumed.
         // (`candidates` is in file order, so the first one past `end` is a

@@ -1,4 +1,4 @@
-//! The whole 2017 file as typed records (`docs/WRITING.md`, SKP_FORMAT
+//! The whole stream-container file as typed records (`docs/WRITING.md`, SKP_FORMAT
 //! §2–§10): every object of the archive and every field between them,
 //! from the header to the last byte. Each layout is one function over the
 //! symmetric codec ([`crate::ar17`]), so [`File17::read`] followed by
@@ -1916,7 +1916,7 @@ pub(crate) struct OptionSet {
     pub entries: Vec<Entry>,
 }
 
-/// A 2017 file, whole.
+/// A stream-container file, whole.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct File17 {
     /// The release whose layouts the file holds: that of its version
@@ -2152,7 +2152,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
 }
 
 impl File17 {
-    /// Read a 2017 file. Every byte is framed: a class without a layout,
+    /// Read a stream-container file. Every byte is framed: a class without a layout,
     /// a reference that names no object, or bytes left after the last
     /// record are errors.
     pub fn read(d: &[u8]) -> R<File17> {
@@ -2160,7 +2160,7 @@ impl File17 {
         Self::read_with(Ar::reader(d, 0, release)).map(|(f, _)| f)
     }
 
-    /// Read a 2017 file for the model it holds: the fields between the
+    /// Read a stream-container file for the model it holds: the fields between the
     /// objects as a `File17` whose every pointer is a reference, and the
     /// objects as they were collected.
     pub fn collect(d: &[u8]) -> R<(File17, crate::ar17::Collected)> {
@@ -2173,11 +2173,11 @@ impl File17 {
     }
 
     /// The release of a file by its header, when the grammar holds its
-    /// layouts. A file of another release in the same container (2018 to
-    /// 2020) is named as such rather than reported as damaged.
+    /// layouts. A file of another release in the same container (2018 and
+    /// later) is named as such rather than reported as damaged.
     fn release_of(d: &[u8]) -> R<Release> {
-        if crate::detect_container(d) != crate::Container::Carchive2017 {
-            return Err(Error("not a 2017 .skp container".into()));
+        if crate::detect_container(d) != crate::Container::Stream {
+            return Err(Error("not a .skp file of the stream container".into()));
         }
         let version = crate::header::parse_header(d)
             .ok_or_else(|| Error("malformed .skp header".into()))?
@@ -2783,7 +2783,7 @@ mod tests {
         let mut head = [0u8; 0x60];
         let mut f = std::fs::File::open(p).ok()?;
         f.read_exact(&mut head).ok()?;
-        if crate::detect_container(&head) != crate::Container::Carchive2017 {
+        if crate::detect_container(&head) != crate::Container::Stream {
             return None;
         }
         let (version, _) = crate::header_info(&head)?;

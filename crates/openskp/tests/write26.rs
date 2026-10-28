@@ -107,7 +107,7 @@ fn every_corpus_model_reads_back_equivalent_after_writing() {
             .write()
             .unwrap();
         let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{name}: written file: {e}"));
-        let a_is_2017 = a.container == openskp::Container::Carchive2017;
+        let a_is_2017 = a.container == openskp::Container::Stream;
         common::assert_equivalent_geometry(&a, &b, &name, a_is_2017);
         common::assert_equivalent_settings(&a, &b, &name, a_is_2017);
         common::assert_equivalent_curves(&a, &b, &name, a_is_2017);

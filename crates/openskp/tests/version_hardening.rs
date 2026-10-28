@@ -5,8 +5,8 @@
 //! - 5.3 older versions: the release 3..8 and 2013..2016 boxes parse without panic — header-level
 //!   identification + extractors work; a release the grammar holds (2015,
 //!   2016) is read whole by it, the others are diagnosed degradation until
-//!   their layouts are decoded. Post-2017 containers are identified and
-//!   read by their own reader.
+//!   their layouts are decoded. Files of the 2026 container are identified
+//!   and read by their own reader.
 //! - 5.4 long strings: the MFC length escalation decodes real >255-char
 //!   strings (proves Phase 0.5 on authored data).
 
@@ -146,7 +146,7 @@ fn post_2017_container_identifies_and_reads() {
     }
 }
 
-/// A damaged post-2017 file is an error, never a panic or a silently
+/// A damaged 2026-container file is an error, never a panic or a silently
 /// different model: every truncation loses the ZIP end-of-directory record
 /// that must end the file, and every flipped byte inside the compressed
 /// model fails inflation or its CRC-32.
@@ -307,7 +307,7 @@ fn every_older_file_reads_without_panicking() {
     }
     assert!(
         panics.is_empty(),
-        "panicked on older files:\n{}",
+        "panicked on stream-container files:\n{}",
         panics.join("\n")
     );
 }

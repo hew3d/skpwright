@@ -33,7 +33,7 @@ pub enum Entity {
         y: f64,
         z: f64,
         /// File offset of the three coordinates (u32: the map slot must
-        /// stay at 64 bytes, and no 2017 file approaches 4 GiB).
+        /// stay at 64 bytes, and no stream-container file approaches 4 GiB).
         at: u32,
     },
     Edge {
@@ -67,7 +67,7 @@ pub enum Entity {
         loops: Vec<Child>,
         /// The preamble's attribute-container pointer (§4s) — on textured
         /// faces an inline `CAttributeContainer` holding the face's
-        /// `CFaceTextureCoords` (null on the legacy path's fixed read).
+        /// `CFaceTextureCoords` (null on the byte-scan fallback's fixed read).
         attrs: Child,
     },
     Loop {
@@ -505,7 +505,7 @@ impl Entity {
 /// On the CONTINUOUS path the pointer is read as a real object (textured
 /// faces carry `05 80` — an inline `CAttributeContainer` holding the
 /// face's `CFaceTextureCoords`; §4m's "class-ref #107 per-entity
-/// structure" was the same pointer non-null). On the legacy run-based
+/// structure" was the same pointer non-null). On the byte-scan fallback
 /// path the old fixed `00 00 <mask>` read is kept byte-for-byte so the
 /// long-pinned resync histograms (attributes.skp) stay stable.
 fn entity_preamble(ar: &mut CArchive) -> Result<u32, Stall> {
@@ -519,7 +519,7 @@ fn entity_preamble_with_attrs(ar: &mut CArchive) -> Result<(u32, Child), Stall> 
     let attrs = if ar.continuous {
         ar.read_object_expect("CAttributeContainer")?
     } else {
-        ar.take(2)?; // legacy: the two lead bytes (a null pointer in truth)
+        ar.take(2)?; // byte-scan fallback: the two lead bytes (a null pointer in truth)
         Child::Null
     };
     let pid = match pid_field(ar) {
@@ -588,8 +588,8 @@ const REGISTRY: &[(&str, std::ops::RangeInclusive<u32>, Reader)] = &[
 ];
 
 /// Continuous-walk reader registry (SKP_FORMAT §4s) — consulted FIRST when
-/// the archive is in continuous mode, and never on the legacy run-based
-/// path (whose long-pinned stall/resync behavior must stay bit-identical).
+/// the archive is in continuous mode, and never on the byte-scan
+/// fallback (whose long-pinned stall/resync behavior must stay bit-identical).
 /// Schema ranges are the house.skp/house-plus.skp declarations the readers
 /// were decoded against.
 const CONT_REGISTRY: &[(&str, std::ops::RangeInclusive<u32>, Reader)] = &[
@@ -602,7 +602,7 @@ const CONT_REGISTRY: &[(&str, std::ops::RangeInclusive<u32>, Reader)] = &[
     ("CAttributeContainer", 0..=0, r_cattributecontainer),
     ("CAttributeNamed", 1..=1, r_cattributenamed),
     ("CFaceTextureCoords", 4..=4, r_cfacetexturecoords),
-    // Continuous-only on purpose: the LEGACY path's pinned stall/resync
+    // Continuous-only on purpose: the byte-scan fallback's pinned stall/resync
     // histograms (attributes.skp counts one CCurve resync) must not move.
     ("CCurve", 4..=4, r_ccurve),
     ("CRelationship", 0..=0, r_crelationship),
@@ -1497,7 +1497,7 @@ fn r_cconstructionline(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// @0x80b1): preamble + u8 + u32 member-edge count. NO owned children —
 /// member edges are ordinary list/loop elements back-referencing the curve
 /// through their curve pointer (same direction as CArcCurve). Registered
-/// for the CONTINUOUS walk only: the legacy path's pinned attributes.skp
+/// for the CONTINUOUS walk only: the byte-scan fallback's pinned attributes.skp
 /// resync histogram counts a CCurve stall and must not move.
 fn r_ccurve(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;

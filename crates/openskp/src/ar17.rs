@@ -1,6 +1,6 @@
-//! The 2017 archive codec (`docs/WRITING.md`, SKP_FORMAT §3): one type
-//! that both reads and writes the MFC `CArchive` object stream, so every
-//! record layout in [`crate::file17`] is written once and serves both
+//! The stream container's archive codec (`docs/WRITING.md`, SKP_FORMAT §3):
+//! one type that both reads and writes the MFC `CArchive` object stream, so
+//! every record layout in [`crate::file17`] is written once and serves both
 //! directions. Reading fills a value from the stream; writing emits the
 //! value. A layout that reads a file and writes it back reproduces the
 //! bytes, because the two directions cannot disagree about a field.

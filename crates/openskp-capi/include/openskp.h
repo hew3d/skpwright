@@ -1,4 +1,5 @@
-/* openskp.h — C ABI for the skp SketchUp .skp reader.
+/* openskp.h — C ABI for reading and writing SketchUp .skp files of every
+ * release: 3 to 8, 2013 to 2017 and 2026.
  *
  * Link against libopenskp (staticlib or cdylib) built from crates/openskp-capi.
  * All decoding lives in the Rust core; this is a binding only.
@@ -42,21 +43,18 @@ const char *openskp_model_json(openskp_model *m);
  * + inherited material slot) for world-space assembly. NULL if m is NULL. */
 const char *openskp_mesh_json(openskp_model *m);
 
-/* Write the model as a SketchUp 2026 .skp file (a 2017 model is converted).
- * 0 on success, nonzero on error. */
+/* Write the model as a SketchUp 2026 .skp file, the format current SketchUp
+ * saves (a model read from any other release is converted). 0 on success,
+ * nonzero on error. */
 int openskp_write(const openskp_model *m, const char *path);
 
-/* Write the model as a SketchUp 2017 .skp file, which SketchUp 2017 and
- * every later release open (a 2026 model is converted). 0 on success,
- * nonzero on error. */
-int openskp_write_2017(const openskp_model *m, const char *path);
-
-/* Write the model as a .skp file of an older SketchUp release: `release`
- * is the year (2013 to 2017) or the number of its version string (3 to 8,
- * 13 to 17); any other value is refused. Returns 0 on success, 1 for a NULL
- * argument, 2 for an I/O or model error, 3 for a release that is not
- * written. Notes about what the release cannot hold (persistent ids
- * before 2017) are not returned; the CLI prints them. */
+/* Write the model as a .skp file of a SketchUp release from 3 to 2017:
+ * `release` is the year (2013 to 2017) or the number of its version string
+ * (3 to 8, 13 to 17); 2017 gives the file SketchUp 2017 and every later
+ * release open. Any other value is refused. Returns 0 on success, 1 for a
+ * NULL argument or a path that is not UTF-8, 2 for an I/O or model error,
+ * 3 for a release that is not written. Notes about what the release cannot
+ * hold (persistent ids before 2017) are not returned; the CLI prints them. */
 int openskp_write_release(const openskp_model *m, const char *path,
                           unsigned int release);
 

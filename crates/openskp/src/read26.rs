@@ -515,7 +515,7 @@ fn material(
 // ---------------------------------------------------------------- entities
 
 /// Dense u16 slots for 2026 ids (which exceed u16 on large models), so
-/// materials and layers link through the same slot tables as 2017 files.
+/// materials and layers link through the same slot tables as stream-container files.
 pub(crate) struct Slots {
     material: HashMap<u32, u16>,
     layer: HashMap<u32, u16>,

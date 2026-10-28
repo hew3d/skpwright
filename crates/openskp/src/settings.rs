@@ -1,4 +1,4 @@
-//! Typed document settings, shared by the 2017 and 2026 readers:
+//! Typed document settings, shared by the stream-container and 2026 readers:
 //! camera, rendering options, shadows, units, styles, watermarks and
 //! scenes (SKP_FORMAT §10.6–§10.10 for the 2017 records, §16.9–§16.15
 //! for the 2026 ones). Both readers fill the same structs, and
@@ -255,7 +255,7 @@ rendering_options! {
     model_axes: bool = Bool, 0x7343, Some(117), Some(7008);
     color_by_layer: bool = Bool, 0x7347, Some(29), Some(7011);
     hidden_geometry: bool = Bool, 0x7380, Some(56), Some(7017);
-    /// 2026 only; a 2017 file's single hidden-geometry setting fills
+    /// 2026 only; a stream-container file's single hidden-geometry setting fills
     /// both.
     hidden_objects: bool = Bool, 0x7381, Some(56), Some(7018);
     active_section_color: [u8; 4] = Rgba, 0x7370, Some(140), Some(7003);
@@ -660,13 +660,13 @@ pub struct Scene {
     pub style: Option<String>,
     pub shadows: Option<ShadowInfo>,
     pub axes: Option<Axes>,
-    /// Persistent ids of the entities the scene hides. Empty on the 2017
-    /// legacy byte-scan path, which cannot resolve the references.
+    /// Persistent ids of the entities the scene hides. Empty on the
+    /// byte-scan fallback, which cannot resolve the references.
     pub hidden_entities: Vec<u32>,
     /// Persistent ids of the active section planes.
     pub active_section_planes: Vec<u32>,
     /// Indices into `Model::layers` of the layers the scene hides. Empty
-    /// on the 2017 legacy byte-scan path.
+    /// on the byte-scan fallback.
     pub hidden_layers: Vec<usize>,
     pub in_animation: bool,
     /// The scene's preview image, a PNG, as the file holds it.

@@ -39,7 +39,8 @@ fn model_rel(rel: &str) -> openskp::Model {
 }
 
 /// The user drawing's run: the model-root entity list (last on the
-/// continuous path; single-run legacy files degenerate to the same).
+/// continuous path; single-run files on the byte-scan fallback degenerate
+/// to the same).
 fn user_run(m: &openskp::Model) -> &openskp::GeometryRun {
     m.geometry.last().expect("at least one geometry run")
 }

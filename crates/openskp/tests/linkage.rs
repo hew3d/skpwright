@@ -165,7 +165,7 @@ fn mixed_definition_links_structurally_with_the_inner_cube() {
             .find(|r| r.def_index == Some(cube_id))
             .expect("the 0.5 box definition's own run");
         // (Formerly pinned `cube.start == 0x2f01`, the entity LIST offset the
-        // legacy cluster heuristic used to miss; on the §4s continuous path a
+        // byte-scan fallback's cluster heuristic used to miss; on the §4s continuous path a
         // run's span starts at the definition's own record tag instead.)
         assert_eq!(
             (
@@ -180,13 +180,13 @@ fn mixed_definition_links_structurally_with_the_inner_cube() {
     }
 }
 
-/// long-name was the zip-fallback poster child on the legacy path (TWO
+/// long-name was the zip-fallback poster child on the byte-scan fallback (TWO
 /// cube serializations, ONE name record — an incomplete byte-scan
 /// pairing). The §4s CONTINUOUS walk supersedes that: def-refs are GLOBAL
 /// map slots read straight off the archive, so the instance links exactly
 /// with no positional zip and no HeuristicLinkage — the ContinuousWalk
 /// marker records which path ran. (The recorded zip fallback remains the
-/// legacy path's behavior, still exercised whenever the continuous walk
+/// byte-scan fallback's behavior, still exercised whenever the continuous walk
 /// dies — diagnostics.rs's corrupted-stream test covers that route.)
 #[test]
 fn long_name_links_exactly_on_the_continuous_path() {
@@ -210,7 +210,7 @@ fn long_name_links_exactly_on_the_continuous_path() {
         // The exact link lands on the definition the instance ACTUALLY
         // references (@0x13687-era serialization): the one carrying the
         // authored >255-char name — the escalated-length string record this
-        // file exists to exercise. (The legacy zip used to link the stale
+        // file exists to exercise. (The byte-scan fallback's zip used to link the stale
         // "Box Component" copy instead, because its byte-scan could only see
         // that one name record.)
         let links = linkage(&m);

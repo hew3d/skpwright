@@ -1,7 +1,7 @@
 //! `verify`, `records` and `repack` over the whole corpus, in both
 //! containers.
 
-use openskp::{detect_container, Container, Document, Document17, Release};
+use openskp::{detect_container, Container, Document, Release, StreamDocument};
 
 /// The corpus directory of a release: `2016` for 2016, `8` for 8.
 fn release_dir(r: Release) -> String {
@@ -51,7 +51,7 @@ fn every_corpus_file_verifies_and_repacks_to_itself() {
                 doc.write().unwrap()
             }
             _ => {
-                let mut doc = Document17::open(&d).unwrap();
+                let mut doc = StreamDocument::open(&d).unwrap();
                 doc.verify().unwrap_or_else(|e| panic!("{name}: {e}"));
                 doc.repack().unwrap_or_else(|e| panic!("{name}: {e}"));
                 doc.write()

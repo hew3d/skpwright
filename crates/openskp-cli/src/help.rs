@@ -10,8 +10,8 @@ pub(crate) fn top() -> String {
 }
 
 const TOP: &str = r#"
-Reads and writes current SketchUp 2026 .skp files as well as legacy
-SketchUp 2017 .skp files. Clean-room: no SketchUp code or SDK is involved.
+Reads and writes every SketchUp .skp release: 3 to 8, 2013 to 2017 and
+2026. Clean-room: no SketchUp code or SDK is involved.
 
 USAGE
     openskp [global options] <command> [options] <file>...
@@ -20,7 +20,7 @@ USAGE
     after it, and the files last.
 
 COMMANDS
-    convert    Write a file in another format: 2026 as 2017, any other as 2026, or as any release 3 to 2017
+    convert    Write a file as another release: 2026 as 2017, any other as 2026, or as any release 3 to 2017
     model      Summarise what a file holds
     id         Identify a file from its header alone
     json       Print the whole model as JSON
@@ -33,7 +33,7 @@ EXAMPLES
     # Writes chair-2017.skp next to it.
     openskp convert chair.skp
 
-    # An old model, for a current SketchUp.
+    # A model of any release, for a current SketchUp.
     openskp convert --to 2026 house.skp house-2026.skp
 
     # What is in this file?
@@ -63,10 +63,10 @@ pub(crate) const CONVERT: &str = r#"openskp convert — write a file in another 
 USAGE
     openskp convert [--to <release>] [--force] <in.skp> [<out.skp>]
 
-A 2026 file is written as a 2017 file, which SketchUp 2017 and every
+A 2026 file is written as a release 2017 file, which SketchUp 2017 and every
 later release open. A file of any other release is written as a 2026
 file. --to names the format instead of taking that one: 2026, or a
-release of the older container by year (2013 to 2017) or by number
+release of the stream container by year (2013 to 2017) or by number
 (3 to 8, 13 to 17).
 A release this tool does not write is refused, naming those it does.
 
@@ -116,8 +116,9 @@ USAGE
     openskp id <file.skp>
 
 Prints the version the file was saved by, the model's identifier when
-the header carries one, the container, and for the older container the
-release and whether this tool reads and writes it. Works on any .skp file,
+the header carries one, and the container. For a 2026 or unrecognised file
+it prints the container; for a stream-container file it prints the release
+and whether this tool reads and writes it. Works on any .skp file,
 including the releases this tool cannot read further.
 
 EXAMPLE
@@ -168,12 +169,12 @@ Reads everything the file holds, writes it back, and compares the result
 with the file. A file that passes is understood completely.
 
 A 2026 file is checked as its archive and as the record tree of its
-model. A file of the earlier container (releases 3 to 8 and 2013 to
+model. A file of the stream container (releases 3 to 8 and 2013 to
 2017) is checked as its records, from the header to the last byte,
 written back through a store map assigned anew; one that holds a
 structure this tool does not decode is named and exits 1, and so is a
-file of another release in that container (2018 to 2020), whose
-records are not decoded.
+file whose version is no release of the container (2018 and later),
+whose records are not decoded.
 
 EXAMPLES
     openskp verify house.skp
@@ -191,12 +192,12 @@ USAGE
 
 Writes the file back as the document it is. The output is the input,
 byte for byte. A 2026 file is opened as its archive, every entry read
-and checked; a 2017 file is one stream and is written as it stands, so
-it is --repack or `openskp verify` that checks one.
+and checked; a stream-container file is one stream and is written as it
+stands, so it is --repack or `openskp verify` that checks one.
 
 With --repack the file is written anew from its content: every archive
-entry of a 2026 file is encoded again, and a 2017 file is written from
-its records. That gives the same bytes on a file SketchUp saved: a check
+entry of a 2026 file is encoded again, and a stream-container file is
+written from its records. That gives the same bytes on a file SketchUp saved: a check
 of the writer.
 
 EXAMPLE

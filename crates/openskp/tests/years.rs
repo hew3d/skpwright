@@ -24,7 +24,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use openskp::{Container, Diagnostic, Document17, Model, Release};
+use openskp::{Container, Diagnostic, Model, Release, StreamDocument};
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -880,7 +880,7 @@ fn every_older_file_reads_as_its_2017_save() {
         let what = name(p);
         let a = read_whole(p);
         assert_eq!(Release::of_version(&a.version), Some(*r), "{what}");
-        assert_eq!(a.container, Container::Carchive2017, "{what}");
+        assert_eq!(a.container, Container::Stream, "{what}");
         assert_slot_ids(&a, &what);
         if !r.instance_has_guid() {
             assert!(
@@ -922,7 +922,7 @@ fn every_older_file_writes_back_as_its_release() {
         let a = read_whole(&p);
         for target in [r, Release::R2017] {
             let what = format!("{what} as {}", target.number());
-            let doc = Document17::from_model_for_with(&a, target, env)
+            let doc = StreamDocument::from_model_with(&a, target, env)
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
             doc.verify().unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_eq!(doc.notes(), Vec::<String>::new(), "{what}: notes");
@@ -941,12 +941,12 @@ fn every_older_file_writes_back_as_its_release() {
         let d17 = std::fs::read(&twin).unwrap();
         let m17 = Model::parse(&d17).unwrap();
         let base = m17.release().unwrap();
-        let same17 = Document17::from_model_for_with(&m17, base, env)
+        let same17 = StreamDocument::from_model_with(&m17, base, env)
             .map(|doc| doc.write() == d17)
             .unwrap_or(false);
         if same17 {
             let d = std::fs::read(&p).unwrap();
-            let doc = Document17::from_model_for_with(&a, r, env).unwrap();
+            let doc = StreamDocument::from_model_with(&a, r, env).unwrap();
             assert!(doc.write() == d, "{what}: not reproduced byte for byte");
             reproduced += 1;
         }
@@ -973,7 +973,7 @@ fn every_2017_model_writes_as_each_older_release() {
         let a = Model::read(p).unwrap_or_else(|e| panic!("{}: {e}", name(p)));
         for r in older() {
             let what = format!("{} as {}", name(p), r.number());
-            let doc = Document17::from_model_for_with(&a, r, env)
+            let doc = StreamDocument::from_model_with(&a, r, env)
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
             doc.verify().unwrap_or_else(|e| panic!("{what}: {e}"));
             let expected = downgrade_notes(&a, r);
@@ -1024,7 +1024,7 @@ fn an_older_file_is_edited_by_its_model_ids() {
             .unwrap();
         let before = root.mesh.vertices[i];
         let moved = [before[0] + 0.25, before[1], before[2]];
-        let mut doc = Document17::open(&d).unwrap();
+        let mut doc = StreamDocument::open(&d).unwrap();
         doc.set_vertex(pid, moved)
             .unwrap_or_else(|e| panic!("{}: {e}", name(&p)));
         doc.verify().unwrap();

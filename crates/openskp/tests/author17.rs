@@ -1,4 +1,4 @@
-//! Authoring the 2017 container (`docs/WRITING.md`): every corpus model,
+//! Authoring the stream container (`docs/WRITING.md`): every corpus model,
 //! read from either container, writes as a 2017 file that the continuous
 //! walk reads with zero desync and the same content.
 
@@ -7,7 +7,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use openskp::{Container, Diagnostic, Document17, Model};
+use openskp::{Container, Diagnostic, Model, StreamDocument};
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -73,7 +73,7 @@ fn shape(m: &Model) -> (BTreeMap<String, usize>, Vec<usize>) {
 /// The written file reads on the continuous walk, with nothing lost and
 /// nothing resynchronised.
 fn clean(m: &Model, name: &str) {
-    assert_eq!(m.container, Container::Carchive2017, "{name}");
+    assert_eq!(m.container, Container::Stream, "{name}");
     assert!(
         m.diagnostics.iter().all(|d| !d.is_desync()),
         "{name}: desync in the written file: {:?}",
@@ -104,7 +104,8 @@ fn every_corpus_model_writes_and_reads_back_with_the_same_shape() {
     for p in files() {
         let name = p.strip_prefix(corpus()).unwrap().display().to_string();
         let a = Model::read(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let doc = Document17::from_model(&a).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let doc = StreamDocument::from_model(&a, openskp::Release::R2017)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(doc.notes(), Vec::<String>::new(), "{name}: notes");
         let bytes = doc.write();
         let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{name}: written file: {e}"));
@@ -121,13 +122,13 @@ fn every_corpus_model_reads_back_equivalent_after_writing() {
     for p in files() {
         let name = p.strip_prefix(corpus()).unwrap().display().to_string();
         let a = Model::read(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let bytes = Document17::from_model(&a)
+        let bytes = StreamDocument::from_model(&a, openskp::Release::R2017)
             .unwrap_or_else(|e| panic!("{name}: {e}"))
             .write();
         let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{name}: written file: {e}"));
         // The harness holds a 2017 model to its 2026 twin; the written
         // file is the 2017 side.
-        if a.container == Container::Carchive2017 {
+        if a.container == Container::Stream {
             common::assert_equivalent_geometry(&a, &b, &name, true);
             common::assert_equivalent_settings(&a, &b, &name, true);
             common::assert_equivalent_curves(&a, &b, &name, true);
@@ -198,7 +199,8 @@ fn external_models_write_as_2017() {
             continue;
         }
         let outcome = (|| -> Result<(), String> {
-            let doc = Document17::from_model(&a).map_err(|e| e.to_string())?;
+            let doc = StreamDocument::from_model(&a, openskp::Release::R2017)
+                .map_err(|e| e.to_string())?;
             doc.verify().map_err(|e| e.to_string())?;
             let b = Model::parse(&doc.write()).map_err(|e| e.to_string())?;
             if b.diagnostics.iter().any(|d| d.is_desync())
@@ -246,7 +248,12 @@ fn the_engineering_format_survives() {
     let p = corpus().join("2017/units-engineering.skp");
     let a = Model::read(&p).unwrap();
     assert_eq!(a.units.length_format, 2);
-    let b = Model::parse(&Document17::from_model(&a).unwrap().write()).unwrap();
+    let b = Model::parse(
+        &StreamDocument::from_model(&a, openskp::Release::R2017)
+            .unwrap()
+            .write(),
+    )
+    .unwrap();
     assert_eq!(a.units, b.units);
 }
 
@@ -261,6 +268,9 @@ fn a_face_without_a_normal_is_refused() {
         .position(|r| r.def_index.is_none())
         .unwrap();
     m.geometry[root].mesh.faces[0].normal = [0.0; 3];
-    let err = Document17::from_model(&m).err().unwrap().to_string();
+    let err = StreamDocument::from_model(&m, openskp::Release::R2017)
+        .err()
+        .unwrap()
+        .to_string();
     assert!(err.contains("not a unit vector"), "{err}");
 }

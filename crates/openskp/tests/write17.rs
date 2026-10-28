@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use openskp::{Document17, Model};
+use openskp::{Model, StreamDocument};
 
 fn corpus(rel: &str) -> Vec<u8> {
     std::fs::read(
@@ -61,7 +61,7 @@ fn every_2017_corpus_file_copies_identically() {
     files.sort();
     for p in files {
         let d = std::fs::read(&p).unwrap();
-        let doc = Document17::open(&d).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let doc = StreamDocument::open(&d).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         assert!(doc.write() == d, "{}: copy differs", p.display());
     }
 }
@@ -71,7 +71,7 @@ fn moving_a_vertex_changes_24_bytes() {
     let d = corpus("2017/box.skp");
     let m = Model::parse(&d).unwrap();
     let pid = root_run(&m).mesh.vertex_pids[0];
-    let mut doc = Document17::open(&d).unwrap();
+    let mut doc = StreamDocument::open(&d).unwrap();
     doc.set_vertex(pid, [1.5, 2.5, 3.5]).unwrap();
     let out = doc.write();
     let ranges = changed_ranges(&d, &out);
@@ -94,7 +94,7 @@ fn hiding_an_edge_changes_one_byte() {
     let d = corpus("2017/box.skp");
     let m = Model::parse(&d).unwrap();
     let pid = root_run(&m).mesh.edges[0].pid;
-    let mut doc = Document17::open(&d).unwrap();
+    let mut doc = StreamDocument::open(&d).unwrap();
     doc.set_hidden(pid, true).unwrap();
     let out = doc.write();
     assert_eq!(changed_ranges(&d, &out).len(), 1);
@@ -122,7 +122,7 @@ fn moving_an_instance_changes_its_transform() {
     let inst = &m.instances[0];
     let mut t = inst.transform;
     t[9] += 100.0;
-    let mut doc = Document17::open(&d).unwrap();
+    let mut doc = StreamDocument::open(&d).unwrap();
     doc.set_transform(inst.pid, t).unwrap();
     let out = doc.write();
     let ranges = changed_ranges(&d, &out);
@@ -146,7 +146,7 @@ fn recolouring_a_material_changes_its_record() {
             _ => None,
         })
         .unwrap();
-    let mut doc = Document17::open(&d).unwrap();
+    let mut doc = StreamDocument::open(&d).unwrap();
     doc.set_material_color(&name, [10, 20, 30], 0.2).unwrap();
     let out = doc.write();
     let ranges = changed_ranges(&d, &out);
@@ -182,7 +182,7 @@ fn an_edited_2017_file_converts_to_2026() {
     let d = corpus("2017/box.skp");
     let m = Model::parse(&d).unwrap();
     let pid = root_run(&m).mesh.vertex_pids[0];
-    let mut doc = Document17::open(&d).unwrap();
+    let mut doc = StreamDocument::open(&d).unwrap();
     doc.set_vertex(pid, [9.0, 9.0, 9.0]).unwrap();
     let converted = openskp::Document::from_model(&doc.model().unwrap())
         .unwrap()
@@ -217,7 +217,7 @@ fn a_reused_id_is_refused() {
         }
     }
     let pid = dup.expect("house.skp reuses vertex ids across definitions");
-    let mut doc = Document17::open(&d).unwrap();
+    let mut doc = StreamDocument::open(&d).unwrap();
     let err = doc
         .set_vertex(pid, [0.0, 0.0, 0.0])
         .err()

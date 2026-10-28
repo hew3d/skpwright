@@ -1,14 +1,16 @@
-//! The 2017 document, tier 1 (`docs/WRITING.md`): a 2017 file kept byte
-//! for byte, with same-length in-place edits on the fields whose layout
-//! the continuous walk pins exactly — vertex coordinates, instance
+//! The stream-container document, tier 1 (`docs/WRITING.md`): a file of
+//! any release from 3 to 2017 kept byte for byte, with same-length
+//! in-place edits on the fields whose layout the grammar or the
+//! continuous walk pins exactly — vertex coordinates, instance
 //! transforms, the hidden flag of a drawing element, and a solid
 //! material's colour and opacity. Every other byte of the file stays;
 //! the store map, class tags and back-references are untouched because
 //! no record changes size.
 //!
-//! [`Document17::from_model`] authors a 2017 file from a [`Model`]: the
-//! whole file is written object by object through the archive writer
-//! (`docs/WRITING.md`), and the result takes the same in-place edits.
+//! [`StreamDocument::from_model`] authors a file of any release the
+//! grammar holds from a [`Model`]: the whole file is written object by
+//! object through the archive writer (`docs/WRITING.md`), and the result
+//! takes the same in-place edits.
 
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +40,7 @@ pub(crate) fn repacked(d: &[u8]) -> Result<Vec<u8>, Error> {
     crate::file17::File17::read(d)?.write()
 }
 
-/// [`Document17::verify`] of a file's bytes.
+/// [`StreamDocument::verify`] of a file's bytes.
 pub(crate) fn verify(d: &[u8]) -> Result<(), Error> {
     let written = repacked(d)?;
     if written == d {
@@ -54,20 +56,23 @@ pub(crate) fn verify(d: &[u8]) -> Result<(), Error> {
     )))
 }
 
-/// [`Document17::records`] of a file's bytes.
+/// [`StreamDocument::records`] of a file's bytes.
 pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
     crate::file17::File17::read(d).map(|f| crate::file17::describe(&f))
 }
 
-/// A SketchUp 2017 file, byte for byte, with in-place setters.
+/// A file of the stream container — any SketchUp release from 3 to 8
+/// and 2013 to 2017 (`SKP_FORMAT.md` §2–§14) — byte for byte, with
+/// in-place setters. The 2026 container's counterpart is
+/// [`Document`](crate::Document).
 #[derive(Debug, Clone)]
-pub struct Document17 {
+pub struct StreamDocument {
     bytes: Vec<u8>,
     /// Entity sites by persistent id.
     sites: HashMap<u32, Site>,
-    /// Ids that name more than one entity: a 2017 file can reuse an id
-    /// inside definitions (§10.10). Such an id cannot be edited, since
-    /// the setters could not tell which entity is meant.
+    /// Ids that name more than one entity: a file can reuse an id inside
+    /// definitions (§10.10). Such an id cannot be edited, since the
+    /// setters could not tell which entity is meant.
     ambiguous: HashSet<u32>,
     /// Solid materials: name → file offset of the RGBA bytes.
     materials: HashMap<String, usize>,
@@ -75,16 +80,16 @@ pub struct Document17 {
     notes: Vec<String>,
 }
 
-impl Document17 {
-    /// Open a 2017 file. It must read exactly, by the grammar or by the
-    /// continuous walk (§4s); a file that does not is refused, since no
-    /// field offset would be trustworthy.
-    pub fn open(d: &[u8]) -> Result<Document17, Error> {
-        if crate::detect_container(d) != crate::Container::Carchive2017 {
-            return Err(Error("not a 2017 .skp container".into()));
+impl StreamDocument {
+    /// Open a file of the stream container. It must read exactly, by the
+    /// grammar or by the continuous walk (§4s); a file that does not is
+    /// refused, since no field offset would be trustworthy.
+    pub fn open(d: &[u8]) -> Result<StreamDocument, Error> {
+        if crate::detect_container(d) != crate::Container::Stream {
+            return Err(Error("not a .skp file of the stream container".into()));
         }
         // The entities and where each lies: by the grammar, which reads
-        // a release 17 file whole, else by the walk.
+        // a file of any release it holds whole, else by the walk.
         let map = match crate::read17::read(d) {
             Ok(r) => r.walk.map,
             Err(refused) => crate::walk2::walk(d)
@@ -133,7 +138,7 @@ impl Document17 {
         let materials = crate::extract::solid_material_sites(d)
             .into_iter()
             .collect();
-        Ok(Document17 {
+        Ok(StreamDocument {
             bytes: d.to_vec(),
             sites,
             ambiguous,
@@ -142,38 +147,29 @@ impl Document17 {
         })
     }
 
-    /// A new 2017 document from a model (`docs/WRITING.md`). The model
-    /// may come from either container or from another program. Whatever
-    /// the model holds that a 2017 file cannot take from it is listed in
+    /// A new document from a model, as a file of `release`
+    /// (`docs/WRITING.md`, §14): any release the grammar holds
+    /// ([`crate::Release::grammar`]), `Release::R2017` for the file
+    /// SketchUp 2017 and every later release open; any other release is
+    /// refused, naming the releases that are written. The model may come
+    /// from either container or from another program. Whatever the model
+    /// holds that a file of `release` cannot take from it is listed in
     /// [`notes`](Self::notes).
-    pub fn from_model(model: &Model) -> Result<Document17, Error> {
-        Self::from_model_with(model, crate::WriteEnv::system())
+    pub fn from_model(model: &Model, release: crate::Release) -> Result<StreamDocument, Error> {
+        Self::from_model_with(model, release, crate::WriteEnv::system())
     }
 
     /// [`from_model`](Self::from_model) with the save time and seed taken
     /// from `env` rather than the system: a reproducible file, or one
     /// written where there is no system clock.
-    pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<Document17, Error> {
-        Self::from_model_for_with(model, crate::Release::R2017, env)
-    }
-
-    /// A new document from a model, as a file of `release` (§14): one
-    /// of the releases the grammar holds ([`crate::Release::grammar`]);
-    /// any other is refused, naming the releases that are written.
-    pub fn from_model_for(model: &Model, release: crate::Release) -> Result<Document17, Error> {
-        Self::from_model_for_with(model, release, crate::WriteEnv::system())
-    }
-
-    /// [`from_model_for`](Self::from_model_for) with the save time and
-    /// seed taken from `env`.
-    pub fn from_model_for_with(
+    pub fn from_model_with(
         model: &Model,
         release: crate::Release,
         env: crate::WriteEnv,
-    ) -> Result<Document17, Error> {
+    ) -> Result<StreamDocument, Error> {
         let built = crate::env::with_env(env, || crate::build17::from_model_for(model, release))?;
         let bytes = built.file.write()?;
-        let mut doc = Document17::open(&bytes)
+        let mut doc = StreamDocument::open(&bytes)
             .map_err(|e| Error(format!("the written file does not read back: {e}")))?;
         doc.notes = built.notes;
         Ok(doc)
@@ -197,7 +193,7 @@ impl Document17 {
         let written = repacked(&self.bytes)?;
         if written != self.bytes {
             // The document changes only once the new one stands.
-            let mut doc = Document17::open(&written)
+            let mut doc = StreamDocument::open(&written)
                 .map_err(|e| Error(format!("the written file does not read back: {e}")))?;
             doc.notes = std::mem::take(&mut self.notes);
             *self = doc;
@@ -220,9 +216,9 @@ impl Document17 {
     }
 
     /// [`open`](Self::open) from a path.
-    pub fn read(path: impl AsRef<std::path::Path>) -> Result<Document17, Error> {
+    pub fn read(path: impl AsRef<std::path::Path>) -> Result<StreamDocument, Error> {
         let d = std::fs::read(path).map_err(|e| Error(e.to_string()))?;
-        Document17::open(&d)
+        StreamDocument::open(&d)
     }
 
     /// The file's bytes.

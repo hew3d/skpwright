@@ -1,7 +1,8 @@
 //! The continuous single-archive walk of the model section (SKP_FORMAT §4s).
 //!
 //! **The entire `.skp` payload is ONE MFC `CArchive` from offset 0x50, with
-//! one shared 1-based store map.** The legacy per-run fresh-map walk
+//! one shared 1-based store map.** The per-run fresh-map walk of the
+//! byte-scan fallback
 //! ([`crate::walk`]) held on the minimal corpus only because each file's
 //! single entity list sat near its own anchor; house.skp (47 definitions,
 //! 58 groups) breaks it — its entity lists back-reference objects across
@@ -21,7 +22,7 @@
 //! ```
 //!
 //! Any structural surprise fails the whole attempt loudly (stage + offset)
-//! and `Model::parse` falls back to the legacy path — the continuous walk
+//! and `Model::parse` takes the byte-scan fallback — the continuous walk
 //! either follows the stream exactly or is not used at all.
 //!
 //! Port of `tools/contwalk.py` (frozen reference; zero desyncs on house.skp).
@@ -77,7 +78,7 @@ pub struct Continuous {
 }
 
 /// Why (and where) a continuous attempt died. `Model::parse` records it and
-/// falls back to the legacy walk.
+/// falls back to the byte-scan fallback walk.
 pub struct WalkFail {
     pub stage: &'static str,
     pub at: usize,
@@ -125,7 +126,7 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
     // so a legitimate base cannot exceed the file length. Reject an
     // implausible base before pre-padding the map with it (a crafted
     // default-layer pointer could otherwise force a huge placeholder
-    // allocation) — the legacy path serves the file instead.
+    // allocation) — the byte-scan fallback serves the file instead.
     if base >= d.len() {
         return Err(WalkFail {
             stage: "calibration",

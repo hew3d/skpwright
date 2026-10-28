@@ -450,7 +450,7 @@ mod specs {
         assert_eq!(walk_archive(&house, base).unwrap()[0].rel, 17);
     }
 
-    /// The 10.7 MB production model: all 81 manager materials walk
+    /// The 10.6 MB production model: all 81 manager materials walk
     /// record-adjacent (skips silently without the sibling clone).
     #[test]
     fn theater_region_walks_end_to_end() {

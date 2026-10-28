@@ -506,7 +506,7 @@ fn mesh(p: &Parsed, io: &mut Io) -> i32 {
 }
 
 /// The target of `convert --to`: `None` for the 2026 container, else a
-/// release of the 2017 container. A release is named by its year
+/// release of the stream container. A release is named by its year
 /// (`2013` to `2017`) or the number its version string goes by (`3` to
 /// `8`, `13` to `17`).
 fn target(name: &str) -> Result<Option<openskp::Release>, String> {
@@ -558,8 +558,8 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
     };
     let from = match (model.container, model.release()) {
         (openskp::Container::Zip, _) => "2026".to_string(),
-        (openskp::Container::Carchive2017, Some(r)) => release_name(r),
-        (openskp::Container::Carchive2017, None) => format!("version {}", model.version),
+        (openskp::Container::Stream, Some(r)) => release_name(r),
+        (openskp::Container::Stream, None) => format!("version {}", model.version),
         (openskp::Container::Unknown, _) => "unknown".to_string(),
     };
     // The default is the other container: a 2026 file as 2017, any
@@ -667,8 +667,9 @@ fn copied(data: &[u8], repack: bool) -> Result<(Vec<u8>, Vec<String>), String> {
             let doc = openskp::Document::open(data).map_err(failed)?;
             Ok((doc.write().map_err(failed)?, doc.notes().to_vec()))
         }
-        // A 2017 file is one stream: the document of it is its bytes.
-        openskp::Container::Carchive2017 => Ok((data.to_vec(), Vec::new())),
+        // A stream-container file is one stream: the document of it is its
+        // bytes.
+        openskp::Container::Stream => Ok((data.to_vec(), Vec::new())),
         openskp::Container::Unknown => Err("not a SketchUp .skp file".into()),
     }
 }

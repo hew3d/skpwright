@@ -21,7 +21,7 @@ pub fn corpus_bytes(rel: &str) -> Vec<u8> {
     std::fs::read(&p).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
-/// A 2017-container file with its header's version string replaced
+/// A stream-container file with its header's version string replaced
 /// (`{9.0.1}`, `{2018.0.0}`): the second string record, a UTF-16 string
 /// behind `ff fe ff` and a one-byte length. The body is untouched.
 pub fn relabel(d: &[u8], version: &str) -> Vec<u8> {
@@ -668,7 +668,7 @@ fn style_order(a: &Model, b: &Model, what: &str) -> Vec<usize> {
 
 pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: bool) {
     if a_is_2017 {
-        assert_eq!(a.container, openskp::Container::Carchive2017, "{what}");
+        assert_eq!(a.container, openskp::Container::Stream, "{what}");
     }
     same_camera(
         a.camera.as_ref().expect("2017 camera"),
@@ -694,7 +694,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     // converts to decimal feet.
     let mut ua = a.units.clone();
     let mut ub = b.units.clone();
-    let sketchup_2017_resave = b.container == openskp::Container::Carchive2017
+    let sketchup_2017_resave = b.container == openskp::Container::Stream
         && SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed);
     if ua.area_unit.is_none() || sketchup_2017_resave {
         (ua.area_unit, ub.area_unit) = (None, None);

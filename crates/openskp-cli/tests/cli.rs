@@ -313,7 +313,7 @@ fn global_options_come_before_the_command() {
 fn convert_writes_the_other_container_next_to_the_input() {
     let dir = scratch("convert");
     for (source, target, container) in [
-        ("2026/box.skp", "2017", openskp::Container::Carchive2017),
+        ("2026/box.skp", "2017", openskp::Container::Stream),
         ("2017/box.skp", "2026", openskp::Container::Zip),
     ] {
         let input = dir.join(format!("from-{target}.skp"));

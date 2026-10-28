@@ -1,4 +1,4 @@
-//! The model of a 2017 file, read by the whole-file grammar
+//! The model of a stream-container file, read by the whole-file grammar
 //! ([`crate::file17`], `docs/SKP_FORMAT.md` §2–§10): the file is read
 //! once from its header to its last byte, every object in the place the
 //! grammar gives it, and the model is built from what was read. Nothing
@@ -398,7 +398,7 @@ pub(crate) struct Read17 {
     pub classifications: Vec<crate::Classification>,
 }
 
-/// Read a 2017 file by the grammar. An error names what does not fit:
+/// Read a stream-container file by the grammar. An error names what does not fit:
 /// a structure that is not decoded, a file of another release, a file
 /// that is damaged.
 pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {

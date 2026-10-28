@@ -39,7 +39,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 use openskp::mutation::{self, Rule};
-use openskp::{Diagnostic, Document17, Model, Release, WriteEnv};
+use openskp::{Diagnostic, Model, Release, StreamDocument, WriteEnv};
 
 /// The save time and seed `tests/years.rs` writes a file back with.
 const ENV: WriteEnv = WriteEnv {
@@ -121,7 +121,7 @@ fn read_whole(d: &[u8]) -> Result<Model, String> {
 
 /// A model written as `r`, verified, with its notes and bytes.
 fn write_as(m: &Model, r: Release, what: &str) -> Result<(Vec<String>, Vec<u8>), String> {
-    let doc = Document17::from_model_for_with(m, r, ENV)
+    let doc = StreamDocument::from_model_with(m, r, ENV)
         .map_err(|e| format!("{what} as {}: {e}", r.number()))?;
     doc.verify()
         .map_err(|e| format!("{what} as {} verify: {e}", r.number()))?;

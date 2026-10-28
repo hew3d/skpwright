@@ -441,7 +441,7 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
     out
 }
 
-/// The solid materials of a 2017 file as `(name, file offset of the RGBA
+/// The solid materials of a stream-container file as `(name, file offset of the RGBA
 /// bytes)`: the transparency f64 follows at +16 and its use flag at +24
 /// (§8.1).
 /// The detection is the one `materials` applies to the solid shape.

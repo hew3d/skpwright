@@ -23,7 +23,7 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
         outln!(out, "model     {guid}");
     }
     match openskp::detect_container(data) {
-        openskp::Container::Carchive2017 => {
+        openskp::Container::Stream => {
             let classes = openskp::inventory(data).map(|v| v.len()).unwrap_or(0);
             outln!(out, "classes   {classes}");
             if let Some(r) = openskp::Release::of_version(&version) {
@@ -94,7 +94,7 @@ pub(crate) fn summary(path: &str, m: &openskp::Model, data: &[u8], out: &mut dyn
             openskp::Diagnostic::ContinuousFallback { stage, at, detail } => {
                 outln!(
                     out,
-                    "walk: legacy runs (continuous attempt died in {stage} @0x{at:x}: {detail})"
+                    "walk: byte-scan fallback (continuous attempt died in {stage} @0x{at:x}: {detail})"
                 );
             }
             openskp::Diagnostic::PadSlotBound { slot, class } => {

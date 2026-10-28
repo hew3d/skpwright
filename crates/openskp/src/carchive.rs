@@ -25,7 +25,7 @@ const DW_BIG_CLASS: u32 = 0x8000_0000;
 
 /// The stall class raised when the store map cannot grow (see
 /// [`CArchive::push_slot`]); `Model::parse` turns it into a hard error
-/// rather than a legacy-path fallback, which would only fail the same way.
+/// rather than a byte-scan fallback, which would only fail the same way.
 pub const OUT_OF_MEMORY: &str = "<out of memory>";
 
 /// Raised when the walker reaches a class with no registered body reader, or

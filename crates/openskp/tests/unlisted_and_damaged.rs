@@ -6,7 +6,7 @@
 
 mod common;
 
-use openskp::{Diagnostic, Document17, Model, Release};
+use openskp::{Diagnostic, Model, Release, StreamDocument};
 
 /// The header strings of a release the grammar does not hold, and a
 /// corpus file to put them on.
@@ -58,7 +58,7 @@ fn a_release_the_grammar_does_not_hold_is_not_written() {
             m.to_release_with(r, env).map(drop),
             m.write_as(&path, r).map(drop),
             m.write_as_with(&path, r, env).map(drop),
-            Document17::from_model_for(&m, r).map(drop),
+            StreamDocument::from_model(&m, r).map(drop),
         ];
         for result in said {
             let e = result.expect_err("an unlisted release was written").0;

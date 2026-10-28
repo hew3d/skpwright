@@ -1,4 +1,4 @@
-//! The third-party stress benchmark: theater-2017.skp (10.7 MB, 752 defs,
+//! The third-party stress benchmark: theater-2017.skp (10.6 MB, 752 defs,
 //! 72k edges — a real, multi-year production model) vs its COLLADA export.
 //!
 //! COLLADA exports are WYSIWYG: hidden entities, hidden subtrees and

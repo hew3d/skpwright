@@ -6,8 +6,8 @@
 //! the writers and readers do with what a program sets.
 
 use openskp::{
-    Attributes, Classification, Container, Dictionary, Document, Document17, Guide, GuidePoint,
-    Material, Model, Owner, SectionPlane, StyleItem, StyleValue, Value,
+    Attributes, Classification, Container, Dictionary, Document, Guide, GuidePoint, Material,
+    Model, Owner, SectionPlane, StreamDocument, StyleItem, StyleValue, Value,
 };
 
 fn corpus(name: &str) -> std::path::PathBuf {
@@ -509,7 +509,7 @@ fn check(m: &Model, b: &Model, what: &str) {
                 let e: Vec<String> = d
                     .entries
                     .iter()
-                    .filter(|(_, v)| *v != Value::Nil || b.container == Container::Carchive2017)
+                    .filter(|(_, v)| *v != Value::Nil || b.container == Container::Stream)
                     .map(|(k, v)| format!("{k}={v:?}"))
                     .collect();
                 out.entry(owner.clone()).or_default().push(format!(
@@ -575,10 +575,10 @@ fn check(m: &Model, b: &Model, what: &str) {
 #[test]
 fn every_carried_field_survives_a_2017_write() {
     let m = model();
-    let doc = Document17::from_model(&m).unwrap();
+    let doc = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     assert!(doc.notes().is_empty(), "{:?}", doc.notes());
     let b = Model::parse(&doc.write()).unwrap();
-    assert_eq!(b.container, Container::Carchive2017);
+    assert_eq!(b.container, Container::Stream);
     check(&m, &b, "2017");
 }
 
@@ -615,7 +615,7 @@ fn strokes_and_a_matched_photo_survive_both_writes() {
         scale: 1.0,
         points: vec![[0.1, 0.2, 0.0], [0.3, 0.4, 0.0]],
     });
-    let doc = Document17::from_model(&m).unwrap();
+    let doc = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     let b = Model::parse(&doc.write()).unwrap();
     assert_eq!(b.styles[0].strokes, m.styles[0].strokes, "strokes");
     assert_eq!(
@@ -673,7 +673,12 @@ fn the_last_scene_is_selected_by_default() {
     let mut m = Model::read(corpus("2017/two-scenes.skp")).unwrap();
     assert_eq!(m.scenes.len(), 2);
     m.selected_scene = None;
-    let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
+    let b = Model::parse(
+        &StreamDocument::from_model(&m, openskp::Release::R2017)
+            .unwrap()
+            .write(),
+    )
+    .unwrap();
     assert_eq!(b.selected_scene, Some(1), "2017");
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
     assert_eq!(b.selected_scene, Some(1), "2026");
@@ -688,7 +693,12 @@ fn area_and_volume_units_survive_both_writers() {
     m.units.volume_unit = Some(7);
     m.units.area_precision = Some(3);
     m.units.volume_precision = Some(1);
-    let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
+    let b = Model::parse(
+        &StreamDocument::from_model(&m, openskp::Release::R2017)
+            .unwrap()
+            .write(),
+    )
+    .unwrap();
     assert_eq!(
         (
             b.units.area_unit,
@@ -731,7 +741,7 @@ fn a_2026_only_style_value_is_noted_in_2017() {
         "{:?}",
         b.styles[0].items
     );
-    let doc = Document17::from_model(&m).unwrap();
+    let doc = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     assert!(
         doc.notes().iter().any(|n| n.contains("item 8102")),
         "{:?}",
@@ -744,7 +754,10 @@ fn a_2026_only_style_value_is_noted_in_2017() {
             text: "10".into(),
         },
     }];
-    assert!(Document17::from_model(&m).unwrap().notes().is_empty());
+    assert!(StreamDocument::from_model(&m, openskp::Release::R2017)
+        .unwrap()
+        .notes()
+        .is_empty());
 }
 
 /// Every vertex keeps the inches the file stores through a write to
@@ -771,7 +784,12 @@ fn vertices_keep_their_stored_inches() {
             v
         };
         for (which, bytes) in [
-            ("2017", Document17::from_model(&m).unwrap().write()),
+            (
+                "2017",
+                StreamDocument::from_model(&m, openskp::Release::R2017)
+                    .unwrap()
+                    .write(),
+            ),
             ("2026", Document::from_model(&m).unwrap().write().unwrap()),
         ] {
             let b = Model::parse(&bytes).unwrap();
@@ -828,7 +846,12 @@ fn behaviour_extra_and_container_flags() {
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
     assert_eq!(def(&b).behaviour.extra, 0x7a, "2026");
     assert_eq!(run(&b), Some(5), "2026");
-    let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
+    let b = Model::parse(
+        &StreamDocument::from_model(&m, openskp::Release::R2017)
+            .unwrap()
+            .write(),
+    )
+    .unwrap();
     assert_eq!(def(&b).behaviour.extra, 0x7a, "2017");
     assert_eq!(run(&b), None, "2017");
 }
@@ -982,7 +1005,12 @@ fn decoded_extras_survive_both_writes() {
             "{what}: polyline shadows"
         );
     };
-    let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
+    let b = Model::parse(
+        &StreamDocument::from_model(&m, openskp::Release::R2017)
+            .unwrap()
+            .write(),
+    )
+    .unwrap();
     check(&b, "2017");
     assert_eq!(
         b.definitions[0].point_m,
@@ -1028,7 +1056,7 @@ fn a_shadow_studys_time_and_direction_survive_a_2017_write() {
             dictionaries: vec![study.clone()],
         },
     ];
-    let doc = Document17::from_model(&m).unwrap();
+    let doc = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     assert!(doc.notes().is_empty(), "{:?}", doc.notes());
     let b = Model::parse(&doc.write()).unwrap();
     for owner in [Owner::Model, Owner::Definition(0)] {

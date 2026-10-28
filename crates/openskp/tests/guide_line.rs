@@ -1,4 +1,5 @@
-//! CConstructionLine acceptance (the last 2017 legacy-fallback file):
+//! CConstructionLine acceptance (once the last 2017 corpus file still served
+//! by the byte-scan fallback):
 //! guide.skp parses on the CONTINUOUS path with zero desyncs, and the
 //! decoded guide line matches the byte-scan extractor's ground truth —
 //! the authored tape-measure guide at y = 1 m, running along +X.

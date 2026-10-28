@@ -60,7 +60,8 @@ pub unsafe extern "C" fn openskp_parse(data: *const u8, len: usize) -> *mut Open
 }
 
 /// Write the model as a SketchUp 2026 `.skp` file at `path`
-/// (NUL-terminated UTF-8). A model read from a 2017 file is converted.
+/// (NUL-terminated UTF-8), the format current SketchUp saves. A model
+/// read from a file of any other release is converted.
 /// Returns 0 on success, nonzero on error (bad path, unwritable file).
 ///
 /// # Safety
@@ -80,36 +81,14 @@ pub unsafe extern "C" fn openskp_write(m: *const OpenSkpModel, path: *const c_ch
     }
 }
 
-/// Write the model as a SketchUp 2017 `.skp` file at `path`
-/// (NUL-terminated UTF-8), the format SketchUp 2017 and every later
-/// release open. A model read from a 2026 file is converted. Returns 0 on
-/// success, nonzero on error (bad path, unwritable file, a model that
-/// cannot be written).
-///
-/// # Safety
-/// `m` must be a handle returned by `openskp_open`/`openskp_parse` and not
-/// yet freed; `path` must be a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn openskp_write_2017(m: *const OpenSkpModel, path: *const c_char) -> i32 {
-    let (Some(handle), false) = (m.as_ref(), path.is_null()) else {
-        return 1;
-    };
-    let Ok(path) = CStr::from_ptr(path).to_str() else {
-        return 1;
-    };
-    match handle.model.write_2017(path) {
-        Ok(()) => 0,
-        Err(_) => 2,
-    }
-}
-
-/// Write the model as a `.skp` file of a release of the 2017 container at
-/// `path` (NUL-terminated UTF-8). `release` is the year (2013 to 2017)
+/// Write the model as a `.skp` file of a SketchUp release from 3 to 2017
+/// at `path` (NUL-terminated UTF-8). `release` is the year (2013 to 2017)
 /// or the number the release goes by in its version string (3 to 8, 13
-/// to 17); any other value, 2008 and 2012 included, is refused. Returns 0 on success, 1 for a
-/// NULL argument or a path that is not UTF-8, 3 for a release that is not
-/// written, 2 for any other error (unwritable file, a model that cannot
-/// be written).
+/// to 17); 2017 gives the file SketchUp 2017 and every later release
+/// open. Any other value, 2008 and 2012 included, is refused. Returns 0 on
+/// success, 1 for a NULL argument or a path that is not UTF-8, 3 for a
+/// release that is not written, 2 for any other error (unwritable file, a
+/// model that cannot be written).
 ///
 /// # Safety
 /// `m` must be a handle returned by `openskp_open`/`openskp_parse` and not
@@ -238,7 +217,7 @@ mod tests {
             assert!(s.contains("{17.3.116}"));
             // §4s continuous walk: box.skp's model is the default template's
             // figure definition (1, with its own run) + the drawn cube's
-            // ROOT run — the old 0/1 came from the legacy byte-scan path.
+            // ROOT run — the old 0/1 came from the byte-scan fallback.
             assert_eq!(openskp_definition_count(m), 1);
             assert_eq!(openskp_geometry_run_count(m), 2);
             // Phase 6.3: the mesh surface — the drawn cube's 8 vertices

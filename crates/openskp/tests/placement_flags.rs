@@ -4,7 +4,7 @@
 //! by SketchUp 2026, pin the flag bits; and the flags reach both public
 //! surfaces and both writers.
 
-use openskp::{Container, Document, Document17, Model};
+use openskp::{Container, Document, Model, StreamDocument};
 
 fn corpus(name: &str) -> Vec<u8> {
     let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -72,8 +72,13 @@ fn the_twins_pin_the_2026_flag_bits() {
 fn the_flags_survive_both_writers() {
     for (file, casts, receives, locked) in CASES {
         let m = Model::parse(&corpus(&format!("2017/{file}"))).unwrap();
-        let b = Model::parse(&Document17::from_model(&m).unwrap().write()).unwrap();
-        assert_eq!(b.container, Container::Carchive2017);
+        let b = Model::parse(
+            &StreamDocument::from_model(&m, openskp::Release::R2017)
+                .unwrap()
+                .write(),
+        )
+        .unwrap();
+        assert_eq!(b.container, Container::Stream);
         assert_eq!(
             flags(&b, file),
             (casts, receives, locked),

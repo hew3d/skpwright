@@ -2069,7 +2069,7 @@ fn written_units(model: &Model) -> crate::settings::Units {
 /// passes; one assembled by another program is checked here rather than
 /// written with dangling references or indexed out of bounds.
 ///
-/// A model of a 2017 file read by the run-based path
+/// A model of a stream-container file read by the run-based path
 /// (`Diagnostic::ContinuousFallback`) is refused: there that path is
 /// the fallback, which finds geometry and leaves out what it cannot
 /// place, and what it reads of the document's settings is not the
@@ -2334,7 +2334,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                     .map(xml26::image_ext)
                     .unwrap_or("jpg");
                 // The texture name can be the full path the image was
-                // loaded from (2017 files keep it); the archive entry is
+                // loaded from (stream-container files keep it); the archive entry is
                 // its basename, as SketchUp's conversion writes it.
                 let texture_name = texture.clone().filter(|s| !s.is_empty());
                 let file_name = texture_name
@@ -2550,7 +2550,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     // ---- entity containers
     // The model's own dictionaries: `ModelProperties` under the model
     // record, the rest with the root entity container (§16.8), as a
-    // 2017 file keeps them apart. A model without them takes a
+    // stream-container file keeps them apart. A model without them takes a
     // `GeoReference` built from its settings and the properties of a
     // new document.
     let own = tables

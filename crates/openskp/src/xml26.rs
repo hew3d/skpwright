@@ -149,7 +149,7 @@ fn solid_xml(name: &str, rgb: [u8; 3], trans: &str, use_trans: u8, colorize_type
 }
 
 /// A textured material's document. `texture_name` is the texture's name
-/// as the model carries it (a 2017 file keeps the path the image was
+/// as the model carries it (a stream-container file keeps the path the image was
 /// loaded from), `file_name` the archive file name; `image_path` is the archive path of
 /// the image, written folder-relative (`./<file>`) when it lives in this
 /// material's folder and archive-rooted otherwise (a shared image).

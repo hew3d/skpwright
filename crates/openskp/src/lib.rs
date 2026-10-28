@@ -1,11 +1,13 @@
-//! Clean-room reader and writer for the SketchUp `.skp` format: the 2026 container
-//! that current SketchUp saves (`{26.x}`, a ZIP archive of tagged records)
-//! and the 2017 binary format (`{17.x}`, one MFC `CArchive` stream). Both
-//! yield the same [`Model`]. Derived solely from observed `.skp` files and
-//! their COLLADA exports — no Trimble SDK. It writes both containers too:
-//! [`Model::write`] and [`Model::write_2017`] author a file from a model, and
-//! [`Document`] and [`Document17`] edit one in place. See `docs/SKP_FORMAT.md` for the
-//! format and `docs/SDK.md` for how to use this crate.
+//! Clean-room reader and writer for every release of the SketchUp `.skp`
+//! format: releases 3 to 8 and 2013 to 2017 (`{3.x}` to `{17.x}`, the
+//! stream container: one MFC `CArchive` object stream) and 2026 (`{26.x}`,
+//! the 2026 container: a ZIP archive of tagged records). Every release
+//! yields the same [`Model`]. Derived solely from observed `.skp` files and
+//! their COLLADA exports — no Trimble SDK. It writes every release too:
+//! [`Model::write`] authors a 2026 file from a model and [`Model::write_as`]
+//! a file of any release from 3 to 2017; [`Document`] and [`StreamDocument`]
+//! edit a file of either container in place. See `docs/SKP_FORMAT.md` for
+//! the format and `docs/SDK.md` for how to use this crate.
 
 mod ar17;
 mod build17;
@@ -39,7 +41,7 @@ mod zip;
 
 pub use carchive::{mfc_strlen, Stall};
 pub use ctx::{detect_container, Container, Ctx};
-pub use doc17::Document17;
+pub use doc17::StreamDocument;
 pub use doc26::Document;
 pub use env::WriteEnv;
 pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
@@ -56,31 +58,33 @@ pub use settings::{
 };
 
 /// Check a file of either container against everything known of its
-/// format: [`Document::verify`] for a 2026 file, [`Document17::verify`]
-/// for a 2017 one. A file that passes is understood completely. A 2017
-/// file is held to the grammar alone, so one that [`Document17::open`]
-/// refuses for its in-place setters can still pass.
+/// format: [`Document::verify`] for a 2026 file, [`StreamDocument::verify`]
+/// for a file of any release from 3 to 2017. A file that passes is
+/// understood completely. A stream-container file is held to the grammar
+/// alone, so one that [`StreamDocument::open`] refuses for its in-place
+/// setters can still pass.
 pub fn verify(d: &[u8]) -> Result<(), Error> {
     match detect_container(d) {
         Container::Zip => Document::open(d)?.verify(d),
-        Container::Carchive2017 => doc17::verify(d),
+        Container::Stream => doc17::verify(d),
         Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
     }
 }
 
 /// The records of a file of either container as text:
-/// [`Document::records`] or [`Document17::records`].
+/// [`Document::records`] or [`StreamDocument::records`].
 pub fn records(d: &[u8]) -> Result<String, Error> {
     match detect_container(d) {
         Container::Zip => Document::open(d)?.records(),
-        Container::Carchive2017 => doc17::records(d),
+        Container::Stream => doc17::records(d),
         Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
     }
 }
 
 /// A file of either container written anew from its content: every
-/// archive entry of a 2026 file encoded again, a 2017 file written from
-/// its records. The bytes are the file's own for a file SketchUp saved.
+/// archive entry of a 2026 file encoded again, a stream-container file
+/// written from its records. The bytes are the file's own for a file
+/// SketchUp saved.
 pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
     match detect_container(d) {
         Container::Zip => {
@@ -88,19 +92,19 @@ pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
             doc.repack();
             doc.write()
         }
-        Container::Carchive2017 => doc17::repacked(d),
+        Container::Stream => doc17::repacked(d),
         Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
     }
 }
 
 /// Header-only identification: `(version, model_guid)` — works even when the
-/// container is unreadable past the fixed header (e.g. 2026 files), so
-/// tooling can always say WHAT a file is before refusing it. The model GUID
-/// is a per-model identifier the 2013–2017 header carries (SKP_FORMAT §3);
+/// container is unreadable past the fixed header, so tooling can always
+/// say WHAT a file is before refusing it. The model GUID is a per-model
+/// identifier the stream container's header carries (SKP_FORMAT §2);
 /// it is `None` for any other container, whose header has no such field.
 pub fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
     let h = header::parse_header(d)?;
-    let guid = (detect_container(d) == Container::Carchive2017).then_some(h.model_guid);
+    let guid = (detect_container(d) == Container::Stream).then_some(h.model_guid);
     Some((h.version, guid))
 }
 
@@ -131,10 +135,10 @@ pub struct Definition {
     /// UNIX time of the definition's last edit; 0 when the reader could
     /// not see it.
     pub timestamp: u32,
-    /// The key instance def-refs carry: on the 2017 continuous path the
-    /// definition object's GLOBAL archive map slot (SKP_FORMAT §4s); on the
-    /// 2026 path the definition's entity-container persistent id
-    /// (§16.5). `None` on the legacy byte-scan path (which links
+    /// The key instance def-refs carry: on the stream container's
+    /// continuous walk the definition object's GLOBAL archive map slot
+    /// (SKP_FORMAT §4s); on the 2026 path the definition's entity-container
+    /// persistent id (§16.5). `None` on the byte-scan fallback (which links
     /// positionally through `Model::definition_links` instead).
     pub map_index: Option<usize>,
     /// The definition's preview image, a PNG or a JPEG, as the file
@@ -142,7 +146,7 @@ pub struct Definition {
     pub thumbnail: Option<Vec<u8>>,
     /// The camera the preview was rendered with.
     pub thumbnail_camera: Option<Camera>,
-    /// A point a 2017 file stores with a definition (§7.1), metres:
+    /// A point a stream-container file stores with a definition (§7.1), metres:
     /// zero in most files, and not the component's axes origin (Change
     /// Axes leaves it); its meaning is not decoded. A 2026 file has no
     /// place for it.
@@ -178,7 +182,7 @@ impl Default for Definition {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Instance {
     /// Persistent id of the placing object — the identity a scene's
-    /// `hidden_entities` names; 0 on the legacy byte-scan path.
+    /// `hidden_entities` names; 0 on the byte-scan fallback.
     pub pid: u32,
     /// Name of the definition this instance places (if resolvable).
     pub definition: Option<String>,
@@ -195,27 +199,28 @@ pub struct Instance {
     pub transform: [f64; 13],
     /// Drawbase matref (§4q) — material painted on the instance, inherited
     /// by default-material faces below it. `None` on the byte-scan path
-    /// (the legacy transform-anchored scan never sees the drawbase).
+    /// (the byte-scan fallback's transform-anchored scan never sees the
+    /// drawbase).
     pub material: Option<u16>,
     /// The instance's own name ("Slab", "Front Wall", …). `None` on the
-    /// legacy byte-scan path, which cannot see it.
+    /// byte-scan fallback, which cannot see it.
     pub name: Option<String>,
     /// `Some(true)` = a `CGroup`, `Some(false)` = a `CComponentInstance`
-    /// (§4s: identical layouts, distinct classes). `None` on the legacy
-    /// path, which cannot tell them apart.
+    /// (§4s: identical layouts, distinct classes). `None` on the
+    /// byte-scan fallback, which cannot tell them apart.
     pub is_group: Option<bool>,
-    /// §4q drawbase hidden flag; `None` on the legacy byte-scan path.
+    /// §4q drawbase hidden flag; `None` on the byte-scan fallback.
     pub hidden: Option<bool>,
-    /// §4q drawbase layer slot; `None` on the legacy byte-scan path.
+    /// §4q drawbase layer slot; `None` on the byte-scan fallback.
     pub layer: Option<u16>,
-    /// The placing object's GLOBAL map slot (§4s) on the 2017 continuous
-    /// walk; `None` on the 2017 byte-scan fallback and on 2026 files,
+    /// The placing object's GLOBAL map slot (§4s) on the stream container's
+    /// continuous walk; `None` on the byte-scan fallback and on 2026 files,
     /// which have no store map.
     pub slot: Option<usize>,
     /// The placement's own 16-byte GUID, hex; empty when unknown.
     pub guid: String,
     /// Whether the placement casts and receives shadows, and whether it
-    /// is locked (§5.2, §16.4); `None` on the legacy path.
+    /// is locked (§5.2, §16.4); `None` on the byte-scan fallback.
     pub casts_shadows: Option<bool>,
     pub receives_shadows: Option<bool>,
     pub locked: Option<bool>,
@@ -255,9 +260,9 @@ pub enum Material {
         /// own average.
         colorized: bool,
         /// The average colour of the image itself, as the file stores it.
-        /// A 2017 file has no place for it beside a tint: a colourised
-        /// texture holds the tint in both of its colours (§8.1) and
-        /// reads back with the tint here.
+        /// A release-2017 file has no place for it beside a tint: a
+        /// colourised texture holds the tint in both of its colours (§8.1)
+        /// and reads back with the tint here.
         texture_avg_rgba: Option<[u8; 4]>,
         /// The colorize type (§8.1, `colorizeType`).
         colorize_type: u32,
@@ -289,8 +294,8 @@ pub struct SectionPlane {
     pub pid: u32,
     pub plane: [f64; 4],
     pub hidden: bool,
-    /// Name and symbol (§16.4); empty on the 2017 path, which does not
-    /// decode them.
+    /// Name and symbol (§16.4); empty on the stream container's walk, which
+    /// does not decode them.
     pub name: String,
     pub symbol: String,
     /// The layer's archive slot (0 = the default layer); link via
@@ -423,7 +428,7 @@ impl Default for Polyline {
 }
 
 /// A placed image (§16.4 `0x1390`): an instance of an image definition
-/// ([`DefinitionKind::Image`]), read from both containers (a 2017
+/// ([`DefinitionKind::Image`]), read from both containers (a stream-container
 /// `CImage` carries an instance's layout, §10.4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImagePlacement {
@@ -444,12 +449,12 @@ pub struct ImagePlacement {
 pub struct Guide {
     /// The owning definition's `Definition::map_index`; `None` for a guide
     /// among the model's own entities. Coordinates are in the owner's
-    /// local frame. `None` on the legacy byte-scan path, which only finds
+    /// local frame. `None` on the byte-scan fallback, which only finds
     /// guides by class name.
     pub def_index: Option<usize>,
     pub point_m: [f64; 3],
     pub direction: [f64; 3],
-    /// Persistent id; 0 on the legacy byte-scan path.
+    /// Persistent id; 0 on the byte-scan fallback.
     pub pid: u32,
     /// Line-parameter bounds along `direction`, inches; ±1e30 = infinite.
     pub bounds: [f64; 2],
@@ -590,7 +595,7 @@ pub struct Image {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedInstance {
     /// Persistent id of the placing object — the identity a scene's
-    /// `hidden_entities` names; 0 on the legacy byte-scan path.
+    /// `hidden_entities` names; 0 on the byte-scan fallback.
     pub pid: u32,
     pub defref: u32,
     pub transform: [f64; 13],
@@ -607,8 +612,8 @@ pub struct PlacedInstance {
     /// §4q drawbase layer slot (0 = default layer); an instance on a
     /// hidden layer is not displayed/exported.
     pub layer: u16,
-    /// The placing object's GLOBAL map slot (§4s) on the 2017 continuous
-    /// walk; `None` on the 2017 byte-scan fallback and on 2026 files,
+    /// The placing object's GLOBAL map slot (§4s) on the stream container's
+    /// continuous walk; `None` on the byte-scan fallback and on 2026 files,
     /// which have no store map.
     pub slot: Option<usize>,
     /// The placement's own 16-byte GUID, hex; empty when unknown, and a
@@ -695,7 +700,7 @@ pub struct GeometryRun {
     pub placed: Vec<PlacedInstance>,
     /// Welded/freehand `CCurve` records in the run (§4t): the declared
     /// member-edge count of each, serialization order. Continuous-path
-    /// only (the legacy walk never decodes CCurve bodies).
+    /// only (the byte-scan fallback never decodes CCurve bodies).
     pub curve_members: Vec<u32>,
     /// Section planes placed in the run, serialization order (§10.3), in
     /// the run's local frame. Continuous-path only.
@@ -707,7 +712,7 @@ pub struct GeometryRun {
     pub guide_points: Vec<GuidePoint>,
     /// 3D polylines drawn in the run, local frame.
     pub polylines: Vec<Polyline>,
-    /// Placed images (2026 only; a 2017 file's are counted in
+    /// Placed images (2026 only; a stream-container file's are counted in
     /// `Topology::images_placed` but not decoded).
     pub images: Vec<ImagePlacement>,
     /// Persistent id of the run's ACTIVE section plane — the one cutting
@@ -716,7 +721,7 @@ pub struct GeometryRun {
     /// the root tail's first pointer names the ROOT list's active plane
     /// (§4l), so it is read for the root run; a definition's own active
     /// plane is not decoded there (definition tails have another shape)
-    /// and reads `None`. `None` on the legacy byte-scan path.
+    /// and reads `None`. `None` on the byte-scan fallback.
     pub active_section: Option<u32>,
     /// The run's relationships (`CRelationship`, §7.1; §16.4 `0x639c`):
     /// pairs of related entities by persistent id, in file order. The
@@ -728,13 +733,15 @@ pub struct GeometryRun {
     /// root), which is when SketchUp caches its bounds; a writer derives
     /// it. Bits 1 (2) and 2 (4) were seen set after a text and a section
     /// plane were first created, recording history rather than content,
-    /// and are written as carried. `None` from a 2017 file.
+    /// and are written as carried. `None` from a stream-container file.
     pub container_flags: Option<u8>,
 }
 
-/// A recorded parse anomaly (Phase 0.4). Clean 2013–2017 files parse with
-/// **zero desync diagnostics** (`Resync`/`Truncated`/`Skipped` — a standing
-/// regression test); `RunFiltered` is also recorded but fires by design on
+/// A recorded parse anomaly (Phase 0.4). Clean files of releases 2013 to
+/// 2017 parse with **zero desync diagnostics** on the continuous walk (every
+/// release from 3 is read by the grammar first; `Resync`/`Truncated`/
+/// `Skipped` — a standing regression test); `RunFiltered` is also recorded
+/// but fires by design on
 /// some clean files (thumbnail false-positive runs, dynamic-component
 /// fragments), so it is informational, not a desync signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -793,7 +800,7 @@ pub enum Diagnostic {
     ContinuousWalk { base: usize },
     /// The continuous walk was attempted and died at `at` during `stage`
     /// (anchor/calibration/layer-list/definitions/trailing-defs/root-list/
-    /// validation); the legacy run-based path served the file instead.
+    /// validation); the byte-scan fallback served the file instead.
     /// Informational: the fallback IS the long-validated behavior.
     ContinuousFallback {
         stage: String,
@@ -815,7 +822,7 @@ pub enum Diagnostic {
     /// resolved to their owning material's image bytes and keep
     /// `image_bytes: None` — the anchor an owner lookup needs was missing
     /// (the §4n suffix fallback placed no slots, or the file took the
-    /// legacy byte-scan path, which never establishes the §4s global
+    /// byte-scan fallback, which never establishes the §4s global
     /// anchor) or a specific owner lookup came up empty. Informational: the
     /// loss is recorded on `Model::diagnostics`, like every other fallback
     /// here, rather than left silent.
@@ -836,7 +843,8 @@ pub enum RunFilterReason {
 
 impl Diagnostic {
     /// Desync diagnostics indicate the walker lost and re-found (or lost and
-    /// gave up on) the stream — never expected on a clean 2013–2017 file.
+    /// gave up on) the stream — never expected on a clean file of releases
+    /// 2013 to 2017.
     pub fn is_desync(&self) -> bool {
         !matches!(
             self,
@@ -960,7 +968,7 @@ pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagno
                     _ => None,
                 })
                 .collect(),
-            curve_members: Vec::new(), // legacy walk never decodes CCurve
+            curve_members: Vec::new(), // byte-scan fallback never decodes CCurve
             sections: Vec::new(),
             curves: Vec::new(),
             guide_points: Vec::new(),
