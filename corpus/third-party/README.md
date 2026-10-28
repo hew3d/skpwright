@@ -8,7 +8,7 @@ they serve as stress and validation inputs rather than minimal pairs.
 A complete home-theater construction model, built from scratch in
 SketchUp 2017 over several years of real use and contributed to this
 project by its author. It is the project's third-party-scale benchmark:
-large enough (10.7 MB) to exercise format behavior that no minimal pair
+large enough (10.6 MB) to exercise format behavior that no minimal pair
 reaches — the MFC big-tag escape past 0x7FFF map slots, u16→u32 field
 escalations, shared/deduplicated texture data, nested inline definitions,
 and pinned texture projections on real faces.

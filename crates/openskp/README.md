@@ -1,8 +1,7 @@
 # openskp
 
-Clean-room reader and writer for the SketchUp `.skp` format: the 2026
-container that current SketchUp saves, and the 2017 binary format of
-older files.
+Clean-room reader and writer for the SketchUp `.skp` format, every
+release: 3, 4, 5, 6, 7, 8, 2013, 2014, 2015, 2016, 2017 and 2026.
 Reads meshes, materials (solid and textured, including embedded images
 and per-corner UVs), the component/group hierarchy with transforms,
 layers, scenes, guides, attribute dictionaries, and the document's
@@ -39,23 +38,45 @@ inherited materials, and visibility. Coordinates are exposed in metres
 (`openskp::INCH` converts from the file's f64 inches). `header_info`
 identifies any `.skp` from its header alone.
 
-**Supported:** SketchUp 2026 files (`{26.x}`, the format every current
-release saves) and SketchUp 2017 files (`{17.x}`, the last free desktop
-edition). Both produce the same `Model`; every 2017 corpus file has a
-2026 twin that reads equivalent to it, and the COLLADA-oracle tests run
-on both containers.
-Releases 2018–2025 are untested; a file whose header strings are
-followed by a ZIP archive is read as a 2026 file. Production-scale
-models read on both paths (a 464 MB 2017 house in 12 s and 2 GB); a
-process too small to hold a model gets a named out-of-memory error
-instead of aborting, and a damaged record is skipped and reported rather
-than failing the file. Writing is supported for both containers:
+**Supported:** every release, read and written. Releases 3 to 8 and 2013
+to 2017 (`{3.x}` to `{17.x}`) share the stream container, one MFC
+`CArchive` object stream; release 2026 (`{26.x}`, what current SketchUp
+saves) is a ZIP archive of tagged records. All produce the same `Model`,
+and `Model::release()` reports which stream-container release a model was
+read from. Every 2017 corpus file but `section-plane-deactivated.skp`
+has a 2026 twin that reads equivalent to it, and the COLLADA-oracle
+tests run on both containers. Production-scale models read on both paths
+(a 464 MB release-2017 house in 12 s and 2 GB, a local model outside the
+repository); a process too small to hold a model gets a named
+out-of-memory error instead of aborting, and a damaged record is skipped
+and reported rather than failing the file.
+
+## Writing a model
+
+```rust
+use openskp::Release;
+
+model.write("out.skp")?;                          // a 2026 file
+let notes = model.write_as("old.skp", Release::R2013)?;
+for note in &notes {
+    eprintln!("{note}");                          // what release 2013 could not hold
+}
+```
+
 `Document` round-trips a 2026 file byte for byte and takes surgical
-edits, `Model::write` / `Document::from_model` author a 2026 file from
-any model, and `Model::write_2017` / `Document17::from_model` author a
-2017 file, which SketchUp 2017 and later open; `Document17` also takes
-in-place edits on a 2017 file and checks one against the whole-file
-grammar.
+edits; `Document::from_model` authors a 2026 file from any model.
+`StreamDocument` does the same for a file of any release 3 to 2017
+(`StreamDocument::from_model(&model, Release::R2017)` authors one), takes
+in-place edits, and checks a file against the whole-file grammar with
+`verify()`. Writing to an earlier release drops what it cannot hold and
+reports each drop as a note.
+
+Releases 2018 to 2025 are unobserved; a file whose header strings are
+followed by a ZIP archive is read as a 2026 file. Every observed file of
+releases 3 to 6 and 2013 to 2016 was written by SketchUp Make 2017
+saving to that release, so a few layout details of those releases are
+marked candidate in the spec, and each release other than 2017 and 2026
+has a smaller evidence set (`corpus/README.md` in the repository).
 
 See [`docs/SDK.md`](https://github.com/hew3d/openskp/blob/main/docs/SDK.md)
 for the full guide, and the companion crates

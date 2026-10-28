@@ -64,7 +64,7 @@ continue-past-unknown parsing has to be architected, not patched in.
   - `read26.rs`, `settings26.rs`, `zip.rs` — the 2026 container: the ZIP
     reader and the tagged record tree; the path every current SketchUp
     file takes.
-  - `ar17.rs`, `file17.rs`, `read17.rs` — the 2017 container: the
+  - `ar17.rs`, `file17.rs`, `read17.rs` — the stream container: the
     symmetric codec, the grammar of the whole file, and the reader that
     builds the model from it; the path for every file of releases 3 to
     8 and 2013 to 2017, and the one the writer writes by for them.
@@ -74,9 +74,10 @@ continue-past-unknown parsing has to be architected, not patched in.
     slot-base calibration; serves a file of a release the grammar holds
     when the grammar refuses it (one holding a structure that is not
     decoded).
-  - `walk.rs` / `resolve.rs` — the legacy run-based walk and modal-base
-    back-reference voting; frozen, serves only a 2017-container file that
-    is no release the grammar holds (an unrecognised version string).
+  - `walk.rs` / `resolve.rs` — the byte-scan fallback's run-based walk and modal-base
+    back-reference voting; frozen, serves a stream-container file the
+    grammar refuses and the continuous walk cannot read (a damaged file,
+    or one of a version the grammar does not hold).
   - `entity.rs` — per-class body readers in a `(class, schema range)`
     registry with three tiers: Full (complete reader), Skip (exact
     extent), Resync (scan forward, loudly). Unexpected schema numbers
@@ -124,8 +125,9 @@ The current test suite is the acceptance record
 (`cargo test --workspace --release` + `scripts/verify.sh`):
 
 - Every 2017-era corpus file reads whole by the grammar, and reads the
-  same by the continuous walk with zero desync diagnostics; the legacy
-  fallback serves only files of an unrecognised release.
+  same by the continuous walk with zero desync diagnostics; the byte-scan
+  fallback serves only a file the grammar refuses and the continuous
+  walk cannot read.
 - `house.skp` ≡ `house.dae` in world space (vertices, face rings,
   materials, UVs, node tree); `house-plus.skp` ≡ `house.skp` with its
   annotations surfacing as data only.
@@ -136,9 +138,23 @@ The current test suite is the acceptance record
   format's own `CVersionMap` inventory.
 - Every remaining unknown byte range is catalogued in `SKP_FORMAT.md`
   §15.
-- Every 2017 corpus file reproduces byte for byte through the
-  whole-file grammar, and every corpus model of either container
-  writes as a 2017 and as a 2026 file that reads back equivalent.
+- Every corpus file of every release reproduces byte for byte through
+  the whole-file grammar, and every corpus model of either container
+  writes as a 2026 file and as a file of each release from 3 to 2017
+  that reads back equivalent.
+- SketchUp acceptance of written releases: for each release from 3 to
+  8 and 2013 to 2016, corpus models converted with `openskp convert
+  --to <release>` were opened in SketchUp Make 2017 (driven through the
+  accessibility API, as `docs/WRITING.md` describes for release 2017),
+  saved as a copy, and closed: every file opened without a dialog, every
+  copy passes `openskp verify`, and SketchUp's content dump of each
+  opened model (entity counts by type, vertices, materials, layers,
+  definitions, scenes) matched the dump of the 2017 original. Coverage:
+  every corpus model for releases 3 and 2013 to 2016 and the 2017
+  control; for releases 4 to 8 the five-model smoke set (`box`,
+  `layers`, `instance-scaled`, `annotation-order`, `match-photo`) plus
+  `dimension` and `dimension-radius-arc`. The saved copies and dumps are
+  kept outside the repository with the pinned save sets.
 
 Beyond the corpus, `crates/openskp/tests/external_models.rs` is an
 opt-in check against production-scale third-party `.skp` files that
@@ -152,7 +168,7 @@ OPENSKP_EXTERNAL_MODELS=/path/to/models cargo test --workspace --release
 — and every 2017 file there must read exactly, with no desync, and every `<name> (2026).skp` next to a `<name>.skp` must read
 equivalent to it. Unset (the default), the test passes vacuously.
 
-The releases before 2017 that the grammar holds (3 to 8 and 2013 to
+The releases before 2017 (3 to 8 and 2013 to
 2016) have a second opt-in check, `crates/openskp/tests/years.rs`. The
 committed checkpoint sets (`corpus/3` … `corpus/8`, `corpus/2013` …
 `corpus/2016`) are always read against `corpus/2017`;

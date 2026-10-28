@@ -1,6 +1,6 @@
 [package]
 name = "openskp-cli"
-description = "Command-line tool that reads, converts and writes SketchUp .skp files"
+description = "Reads, converts and writes SketchUp .skp files of every release: 3 to 8, 2013 to 2017 and 2026"
 readme = "README.md"
 keywords = ["sketchup", "skp", "cli", "converter", "3d"]
 categories = ["command-line-utilities"]

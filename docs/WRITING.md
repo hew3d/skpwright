@@ -16,14 +16,19 @@ and the contract its tests enforce.
    not byte-identical to what SketchUp would save from the same model, and
    is not meant to be.
 2. **Authoring a 2026 file from a `Model`.** Any `Model` — one read from a
-   2017 or 2026 file, or one built by another program — writes as a 2026
-   file that OpenSKP reads back equivalent, and that SketchUp opens.
+   stream-container or 2026 file, or one built by another program — writes
+   as a 2026 file that OpenSKP reads back equivalent, and that SketchUp
+   opens.
 3. **Surgical edits.** A file can be changed in one place (a colour, a
    transform, a name, a coordinate) with every other byte untouched.
-4. **2017 support.** The same three goals for the 2017 container: the
-   format SketchUp 2017 and every later release open, so a 2026 file or
-   a model built by another program can be finished in SketchUp Make
-   2017.
+4. **The stream container, every release.** The same three goals for the
+   stream container, as a peer of the 2026 container: a lossless round
+   trip and surgical edits of a file of any release 3 to 8 and 2013 to
+   2017, and authoring from a `Model` as any of those releases. Release
+   2017 is the one SketchUp 2017 and every later release open, so a 2026
+   file or a model built by another program can be finished in SketchUp
+   Make 2017; the other releases are written by the same code with the
+   per-release rules of `SKP_FORMAT.md` §14.
 
 A `.skp` written by OpenSKP must be indistinguishable, to SketchUp, from
 one SketchUp saved. The clean-room rule holds for writing exactly as for
@@ -39,8 +44,8 @@ from `Model` alone, and the writer is built in two layers:
 
 | layer | type | what it holds | guarantee |
 |---|---|---|---|
-| document | `Document` (2026), `Document17` | the whole file, losslessly: header bytes, every archive entry (raw stream and decoded content), the full `model.dat` record tree; for 2017 every object of the archive | `Document::open(b).write() == b` |
-| model | `Model` | the decoded meaning | `Model::parse(Document::from_model(m).write()) ≡ m`, and the same through `Document17::from_model` |
+| document | `Document` (2026), `StreamDocument` (releases 3 to 2017) | the whole file, losslessly: header bytes, every archive entry (raw stream and decoded content), the full `model.dat` record tree; for the stream container every object of the stream | `Document::open(b).write() == b` |
+| model | `Model` | the decoded meaning | `Model::parse(Document::from_model(m).write()) ≡ m`, and the same through `StreamDocument::from_model(m, release)` |
 
 The document layer is the substrate. Reading stays as it is: `Model::parse`
 is unchanged, and `Document::model()` produces the same `Model` from the
@@ -152,7 +157,7 @@ persistent id (so scene references written from the model still name
 it); materials, layers, fonts, styles, scenes, watermarks, line styles,
 definition containers and vertices without an id are numbered after the
 highest persistent id, each id written as narrow as its value (§16.2),
-with `0x01f5` past the last. A 2017 file can reuse a persistent id
+with `0x01f5` past the last. A stream-container file can reuse a persistent id
 inside definitions: where ids collide, the model's own entity is the one
 scene references and anchors resolve to, vertices never satisfy a scene
 reference, and instance paths resolve through instances only.
@@ -210,7 +215,7 @@ which closes these gaps in `Model` (API additions; 0.5.0):
 - **Texts/dimensions**: each carries its owning definition (`def_index`)
   and its anchor the instance path to an entity inside a group
   (`Anchor::path`, read on 2026 files, derived from the placement tree
-  when a 2017 model has none); the candidates (`0x55f7`, `0x5bd1`) are
+  when a stream-container model has none); the candidates (`0x55f7`, `0x5bd1`) are
   written at their observed values.
 - **Vertices** keep their persistent ids (`Mesh::vertex_pids`), which
   anchors name, and their attribute dictionaries (`Owner::Vertex`), which
@@ -220,21 +225,23 @@ Anything `Model` still does not expose (the undecoded bits of §16.16)
 is exactly what the document layer preserves; it is dropped only on
 the model-level path, and that is documented as such.
 
-## The 2017 container
+## The stream container
 
 One MFC `CArchive` stream with a single store map (`SKP_FORMAT.md` §3):
 classes are declared where an object of them is first written, every
 object takes the next slot, and every reference is a slot number. A
 region of such a file cannot be copied into another file, because the
 slots its references name belong to the file it came from. Writing a
-2017 file therefore means writing every object of it through one writer
-that assigns the map — which in turn means knowing every byte of the
+stream-container file therefore means writing every object of it through
+one writer that assigns the map — which in turn means knowing every byte of the
 format, not only the model section the reader walks.
 
 ### The whole-file grammar
 
 `SKP_FORMAT.md` §4 lists the file from the header to its last byte as
-records. The implementation holds that grammar once:
+records, as release 2017 writes it; §14 derives every other release from
+that layout as delta rules. The implementation holds the grammar once,
+parameterised by release:
 
 - **The codec** (`ar17.rs`) reads and writes with the same calls. A
   field method takes `&mut` to a value and fills it from the stream or
@@ -252,13 +259,13 @@ records. The implementation holds that grammar once:
 `File17::read` refuses a class without a layout, a reference that names
 no object, a field it cannot frame, and bytes left after the last
 record. `File17::write` assigns the store map anew. Reading a file and
-writing it back reproduces it byte for byte: every 2017 corpus file, a
+writing it back reproduces it byte for byte: every release-2017 corpus file, a
 test of every build. Measured once on files that are not part of the
 repository (the opt-in run of the same test, `docs/DEVELOPMENT.md`):
-320 of 323 further 2017 files, from one-change SketchUp Make 2017
+320 of 323 further release-2017 files, from one-change SketchUp Make 2017
 saves to a 464 MB model of 13.5 million slots. The three that do not
 read hold a structure that is not decoded (below), and are refused
-rather than misread. `Document17::verify` runs this check on any file.
+rather than misread. `StreamDocument::verify` runs this check on any file.
 
 That identity is what makes the grammar trustworthy as a writer: the
 layouts that write an authored file are the ones that reproduce
@@ -266,11 +273,11 @@ SketchUp's own files.
 
 ### Tier 1: lossless copy and in-place edits
 
-`Document17::open` keeps the bytes and the continuous walk's field
+`StreamDocument::open` keeps the bytes and the continuous walk's field
 offsets; `write()` returns the bytes unchanged. Same-length edits are
 typed setters on fields whose layout is exact: vertex coordinates,
 instance transforms, the hidden flag, and a solid material's colour and
-opacity. Entities are addressed by persistent id; a 2017 file can reuse
+opacity. Entities are addressed by persistent id; a stream-container file can reuse
 an id inside definitions (§10.10), and such an id is refused rather
 than resolved to one of its entities. Each setter is verified by writing
 the file and reading it back on the continuous walk with zero desync
@@ -278,8 +285,9 @@ the file and reading it back on the continuous walk with zero desync
 
 ### Tier 2: authoring from a `Model`
 
-`Document17::from_model` builds the typed document from a `Model`
-(`build17.rs`) and writes it. The document is built in stream order,
+`StreamDocument::from_model(&model, release)` builds the typed document
+from a `Model` (`build17.rs`) and writes it, as release 2017 or any
+other release the grammar holds. The document is built in stream order,
 because an object is written where it is first mentioned:
 
 | object | written | referred back to by |
@@ -314,7 +322,7 @@ Every field the model does not carry takes the value SketchUp writes in
 a default document (`corpus/2017/empty.skp`): the display settings
 block, the annotation default blocks, the option sets, the style items.
 
-### What a 2017 file holds, and what is written
+### What a stream-container file holds, and what is written
 
 The inventory below is the contract of the writer: what a file written
 from a `Model` carries, what it leaves behind, and what is not known.
@@ -350,7 +358,7 @@ a text was placed from; the previews of the document, the definitions
 and the scenes; the classification schemas; which scene is selected,
 which layer is active and which material is the current paint; the
 relationships between entities of a list; the time a watermark image
-was loaded; a 2017 definition's undecoded point (`Definition::point_m`,
+was loaded; a stream-container definition's undecoded point (`Definition::point_m`,
 which a 2026 file has no place for); a guide point's undecoded byte; the
 2026 top-level `0x020d` (`Model::app_session_count`).
 
@@ -385,8 +393,8 @@ neighbouring f64 of the one stored, where two stored values share a
 metre value, and a solid material's colour alpha is derived from its
 opacity. SketchUp reads both the same way.
 
-**In a 2026 file, without a 2017 counterpart.** Dropped when a 2026
-model is written as 2017: the split of hidden geometry from hidden
+**In a 2026 file, without a stream-container counterpart.** Dropped when
+a 2026 model is written as release 2017: the split of hidden geometry from hidden
 objects (one setting in 2017), scene property bits past 64, line
 styles, tag folders, and the records `SKP_FORMAT.md` §16.16 lists as
 undecoded. Area and volume units, section fill and its colour, and the
@@ -456,13 +464,13 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `doc26.rs` unit tests | `Document::open(b).write() == b` for every 2026 file, twice: with the original streams, and after invalidating every entry so it re-encodes from decoded content; the tree serializes back to `model.dat` after being fully parsed; a stored (method 0) entry is re-encoded rather than copied |
 | `tests/write26.rs` | `Model::parse(Document::from_model(&Model::parse(f)).write())` is equivalent to `Model::parse(f)` under the `read26.rs` harness, for every 2017 and 2026 corpus file and theater; written files read with zero diagnostics; a model with dangling indices or an unclosed face ring is refused with a message |
 | `tests/edit26.rs` | one-field edits change only the intended record; the rest of `model.dat` and every other entry are byte-identical |
-| `tests/write17.rs` | 2017 tier 1: copies are identical; each setter round-trips on the continuous walk with zero desync and converts to 2026 with the edit; an id the file reuses across definitions is refused |
-| `file17.rs` unit tests | the whole-file grammar: every 2017 corpus file reads to its last byte and writes back identical through a store map assigned anew; with `OPENSKP_WRITE_MODELS`, every local 2017 file too, a file with an undecoded structure counted and named |
-| `tests/author17.rs` | 2017 tier 2: `Document17::from_model` of every 2017 and 2026 corpus model and both theater files reads on the continuous walk with zero desync and no fallback, equivalent to its source under the reader's harness; opt-in, every local model writes, passes the grammar and reads back with the same shape |
+| `tests/write17.rs` | stream container, tier 1: copies are identical; each setter round-trips on the continuous walk with zero desync and converts to 2026 with the edit; an id the file reuses across definitions is refused |
+| `file17.rs` unit tests | the whole-file grammar: every release-2017 corpus file reads to its last byte and writes back identical through a store map assigned anew; with `OPENSKP_WRITE_MODELS`, every local release-2017 file too, a file with an undecoded structure counted and named |
+| `tests/author17.rs` | stream container, tier 2: `StreamDocument::from_model` (release 2017) of every 2017 and 2026 corpus model and both theater files reads on the continuous walk with zero desync and no fallback, equivalent to its source under the reader's harness; opt-in, every local model writes, passes the grammar and reads back with the same shape |
 | `tests/author_built.rs` | a model built in code, with no ids and no file behind it, writes to both containers and reads back; so does an empty model |
 | `tests/resave26.rs` (opt-in) | SketchUp's re-save of a written file reads equivalent to it, through the same harness |
-| `tests/resave17.rs` (opt-in) | SketchUp Make 2017's save of a written 2017 file reads equivalent to it and passes the whole-file grammar |
-| acceptance (SketchUp) | 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file OpenSKP wrote |
+| `tests/resave17.rs` (opt-in) | SketchUp Make 2017's save of a written release-2017 file reads equivalent to it and passes the whole-file grammar |
+| acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file OpenSKP wrote |
 
 Fuzz-shaped hardening carries over from the reader: the document layer
 refuses what the reader refuses (unframeable `model.dat`, bad CRCs,
@@ -482,20 +490,20 @@ let doc = openskp::Document::from_model(&model)?;
 std::fs::write("out.skp", doc.write()?)?;
 model.write("out.skp")?;                             // the same, in one call
 
-// 2017
-let mut d17 = openskp::Document17::open(&bytes)?;
-d17.set_vertex(pid, [x, y, z])?;                     // same-length edit
-d17.verify()?;                                       // the whole-file grammar
-let out = d17.write();
+// Stream container, a file of any release 3 to 2017
+let mut sd = openskp::StreamDocument::open(&bytes)?;
+sd.set_vertex(pid, [x, y, z])?;                      // same-length edit
+sd.verify()?;                                        // the whole-file grammar
+let out = sd.write();
 
-let d17 = openskp::Document17::from_model(&model)?;  // authoring
-for note in d17.notes() { /* what the file could not take */ }
-model.write_2017("out.skp")?;                        // the same, in one call
+let sd = openskp::StreamDocument::from_model(&model, openskp::Release::R2017)?;
+for note in sd.notes() { /* what the file could not take */ }
+let notes = model.write_as("out.skp", openskp::Release::R2017)?;  // the same, in one call
 
 // The save time and seed from the caller instead of the system
 let env = openskp::WriteEnv { unix_time, seed };
 let doc = openskp::Document::from_model_with(&model, env)?;
-let d17 = openskp::Document17::from_model_with(&model, env)?;
+let sd = openskp::StreamDocument::from_model_with(&model, openskp::Release::R2017, env)?;
 ```
 
 Authoring reads the system clock for the save time and draws entropy
@@ -505,13 +513,14 @@ caller without a system clock (WebAssembly in a browser, where the
 standard library's clock panics) passes its own. Without one, such a
 target writes time 0 and a counter-derived seed.
 
-The CLI has `openskp convert <in> [<out>]` (a file of either container
-written in the other, or in the one `--to` names), `openskp copy <in>
+The CLI has `openskp convert <in> [<out>]` (a file of any release
+written as 2026, or as release 2017 for a 2026 input, or as any release
+`--to` names), `openskp copy <in>
 <out>` (the lossless round trip for either container, re-encoding every
 entry or record under `--repack`) and `openskp verify <file>` (either
 container held to everything known of its format, and with `--records`
-the file's records as text). The C ABI has `openskp_write(model, path)` and
-`openskp_write_2017(model, path)`.
+the file's records as text). The C ABI has `openskp_write(model, path)` (2026) and
+`openskp_write_release(model, path, release)` (any release 3 to 2017).
 
 A model built by another program starts from `Model::default()`; ids
 may be left 0 and are assigned. `validate` refuses a model whose
@@ -544,9 +553,9 @@ oracle.
 - A style record's `0x6b70` lists the ids of its watermark records; the
   `<name>_1` style document carries the style's own name.
 - A texture image is stored under the basename of the texture's name
-  (2017 files keep the path the image was loaded from in the name).
+  (stream-container files keep the path the image was loaded from in the name).
 
-A converted `feature-pack.skp` (a 2017 file with a distorted texture,
+A converted `feature-pack.skp` (a release-2017 file with a distorted texture,
 an image, a dynamic component, guides, a section plane, texts, a
 dimension and scenes) re-saved by SketchUp reads back equivalent to the
 file OpenSKP wrote, with the exceptions the reader tests already allow
@@ -562,10 +571,13 @@ for SketchUp's own conversion.
    whole corpus, SketchUp acceptance of a set of written files. Done.
 4. **Surgical edits** — typed setters over the tree with the
    one-field-changes-one-record tests. Done.
-5. **2017 tier 1** — `Document17` copy and setters. Done.
-6. **2017 tier 2** — the whole-file grammar with its byte-identical
+5. **Stream container, tier 1** — `StreamDocument` copy and setters. Done.
+6. **Stream container, tier 2** — the whole-file grammar with its byte-identical
    round trip, authoring from a `Model`, `openskp convert`, acceptance
    by SketchUp Make 2017. Done.
+7. **Every release** — the per-release rules of `SKP_FORMAT.md` §14 in
+   one grammar, `Model::write_as` for releases 3 to 2017, the checkpoint
+   sets and the mutation test over them. Done.
 
 Each phase ends with the full gate (`cargo test --workspace --release`,
 `scripts/verify.sh`) and an adversarial review before the next begins.

@@ -2,14 +2,14 @@
 
 Command-line tool for SketchUp `.skp` files, built on
 [openskp](https://crates.io/crates/openskp) — clean-room, no Trimble
-SDK anywhere in its lineage. It reads the format SketchUp 2017 saves and
-the one SketchUp 2026 saves, and writes both. Installs as the `openskp`
-binary:
+SDK anywhere in its lineage. It reads and writes every SketchUp `.skp` release: 3 to 8, 2013 to
+2017 and 2026. Installs as the `openskp` binary:
 
 ```
 cargo install openskp-cli
 
 openskp convert chair.skp        # 2026 in, chair-2017.skp out (and the reverse)
+openskp convert --to 8 chair.skp # chair-8.skp, for SketchUp 8
 openskp model   house.skp        # what the file holds
 openskp id      house.skp        # version and model identifier, from the header
 openskp json    house.skp        # the whole model as JSON

@@ -1,20 +1,24 @@
-# The SketchUp `.skp` File Format (2026 and 2017)
+# The SketchUp `.skp` File Format
 
-This document specifies the two containers a SketchUp `.skp` file uses:
-the 2026 container that every current SketchUp release writes (a ZIP
-archive holding a self-describing record tree, §16) and the 2017 binary
-format (one MFC `CArchive` stream, §2–§13), as established by clean-room
-reverse engineering. Every statement derives from observing `.skp` files,
-SketchUp's own exports of them (COLLADA, or a model dump scripted in its
-Ruby console), or public knowledge of Microsoft MFC `CArchive`
-serialization and the ZIP format — never from the Trimble SDK. Facts that
-rest on a single observed instance are marked **candidate**; unknown
-regions are listed in §15 (2017) and §16.16 (2026).
+This document specifies every SketchUp `.skp` release, 3 through 2017 and
+2026, in the two containers they use: the stream container of releases 3
+to 8 and 2013 to 2017 (one MFC `CArchive` stream, §2–§14) and the 2026
+container that current SketchUp writes (a ZIP archive holding a
+self-describing record tree, §16). §2–§13 give the stream container's
+layout as release 2017 writes it; §14 derives every other release of it
+from that layout as delta rules. The specification is established by
+clean-room reverse engineering. Every statement derives from observing
+`.skp` files, SketchUp's own exports of them (COLLADA, or a model dump
+scripted in its Ruby console), or public knowledge of Microsoft MFC
+`CArchive` serialization and the ZIP format — never from the Trimble SDK.
+Facts that rest on a single observed instance are marked **candidate**;
+unknown regions are listed in §15 (stream container) and §16.16 (2026).
 
 To read files current SketchUp saves, start at §16; it is self-contained
-apart from the entity semantics it shares with the 2017 sections (§5–§10),
-which it cites. Section numbers are stable citation anchors and are not
-reordered.
+apart from the entity semantics it shares with the stream-container
+sections (§5–§10), which it cites. To read a file of any release 3 to
+2017, start at §2 and read §14 for the release's deltas. Section numbers are
+stable citation anchors and are not reordered.
 
 Together with the Kaitai Struct grammar [`ksy/skp.ksy`](../ksy/skp.ksy)
 (the deterministic header and the formal record-type catalogue), this
@@ -44,7 +48,8 @@ in [Appendix B](#appendix-b-anchor-index).
 
 ## 2. Container and header
 
-A 2017 `.skp` file is a fixed header followed by **one uncompressed MFC
+A stream-container `.skp` file (any release 3 to 2017; the version string
+varies by release) is a fixed header followed by **one uncompressed MFC
 `CArchive` object stream**; it is not CFBF/OLE2 and not ZIP. Files saved
 by SketchUp 2026 keep the header's string records and replace the stream
 with a ZIP archive (§16).
@@ -166,7 +171,7 @@ against the map's 10. The body is the one of §7.1.
 The archive is read from 0x50 to the last byte of the file as the
 records below, in this order. Nothing lies between them: every 2017
 corpus file reproduces byte for byte when these records are read and
-written back through a store map assigned anew (`Document17::verify`),
+written back through a store map assigned anew (`StreamDocument::verify`),
 and so do the production models of the opt-in test
 (`docs/DEVELOPMENT.md`).
 
@@ -1576,7 +1581,7 @@ that the checkpoint set does not hold, in the pinned external evidence
 (`corpus/years-run.sha256`; same-name file, `OPENSKP_YEARS_DIR` layout
 of `docs/DEVELOPMENT.md`). A rule was measured on all 92 files of
 each release it names. The files of releases 3 to 8 reproduce byte for
-byte from the grammar (92 same-session files and the 9 of each
+byte from the grammar (92 same-session files and the ten of each
 checkpoint set per release), and each reads to the same records as its
 2013 save but for the fields the rules name, so the table is exhaustive
 for the 92-file corpus; structures the corpus does not exercise are not
@@ -2625,7 +2630,7 @@ modeled; **Resync** = no body knowledge (scan to the next plausible
 header); **manager** = pre-model document/manager record the entity walk
 never meets (signature-based extractors recover any needed content).
 *Whole file* is the class's place in the whole-file grammar that reads
-and writes every byte (§4, `Document17::verify`): **object** = an
+and writes every byte (§4, `StreamDocument::verify`): **object** = an
 archive object with a layout, read and written; **inline** = a base
 class or manager that no file holds as an object, its fields being part
 of the stream or of another record; **undecoded** and **unobserved** =

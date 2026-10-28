@@ -1,6 +1,6 @@
 [package]
 name = "openskp-capi"
-description = "C ABI bindings for reading and writing SketchUp .skp files with openskp"
+description = "C ABI for reading and writing SketchUp .skp files of every release: 3 to 8, 2013 to 2017 and 2026"
 readme = "README.md"
 keywords = ["sketchup", "skp", "ffi", "cad", "3d"]
 categories = ["external-ffi-bindings"]

@@ -1,13 +1,18 @@
 meta:
   id: skp
-  title: SketchUp 2017 model (.skp) — clean-room grammar of the 2017 binary format (the 2026 container is specified in docs/SKP_FORMAT.md §16)
+  title: SketchUp model (.skp) — clean-room grammar of the stream container, releases 3 to 8 and 2013 to 2017 (the 2026 container is specified in docs/SKP_FORMAT.md §16)
   file-extension: skp
   endian: le
   encoding: UTF-16LE
 doc: |
-  SketchUp 2017 (v17.3.116) .skp = an uncompressed Microsoft MFC `CArchive`
-  serialization stream. Reverse-engineered clean-room from authored files +
-  their COLLADA exports (see ../docs/SKP_FORMAT.md). No Trimble SDK used.
+  A stream-container .skp (releases 3 to 8 and 2013 to 2017) = an
+  uncompressed Microsoft MFC `CArchive` serialization stream. The layout
+  below is release 2017 (v17.3.116); every other release of the container
+  is this grammar with release-dependent fields (the `release` instance and
+  the `if: _root.release >= N` conditionals; SKP_FORMAT §14). The 2026
+  container (a ZIP archive) is specified in ../docs/SKP_FORMAT.md §16.
+  Reverse-engineered clean-room from authored files + their COLLADA
+  exports (see ../docs/SKP_FORMAT.md). No Trimble SDK used.
 
   THE SINGLE-ARCHIVE MODEL (SKP_FORMAT §4s): the entire payload from offset
   0x50 is ONE MFC CArchive with a single shared 1-based store map (classes
