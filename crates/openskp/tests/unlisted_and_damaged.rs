@@ -10,10 +10,11 @@ use openskp::{Diagnostic, Model, Release, StreamDocument};
 
 /// The header strings of a release the grammar does not hold, and a
 /// corpus file to put them on.
-const UNLISTED: [&str; 4] = ["{9.0.1}", "{12.0.1}", "{18.3.116}", "{2018.0.0}"];
+const UNLISTED: [&str; 4] = ["{9.0.1}", "{12.0.1}", "{21.3.116}", "{2021.0.0}"];
 const HOLDERS: [&str; 3] = ["8/box.skp", "2017/box.skp", "2016/box.skp"];
 
-const GRAMMAR_IS: &str = "the grammar is that of releases 3, 4, 5, 6, 7, 8, 13, 14, 15, 16 and 17";
+const GRAMMAR_IS: &str =
+    "the grammar is that of releases 3, 4, 5, 6, 7, 8, 13, 14, 15, 16, 17, 18, 19 and 20";
 
 #[test]
 fn a_file_of_an_unlisted_release_is_named_as_such() {
@@ -50,7 +51,7 @@ fn a_release_the_grammar_does_not_hold_is_not_written() {
         seed: 1,
     };
     let path = std::env::temp_dir().join(format!("openskp-unlisted-{}.skp", std::process::id()));
-    for n in [2, 9, 12, 18] {
+    for n in [2, 9, 12, 21] {
         let r = Release::unlisted(n);
         assert!(!r.grammar());
         let said = [

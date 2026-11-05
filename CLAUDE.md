@@ -3,12 +3,13 @@
 ## What this project is
 
 A **clean-room** specification and reader for the SketchUp `.skp` format,
-for which no public spec exists. The deliverable is every release, 3 to 8,
-2013 to 2017 and 2026: the stream container of releases 3 to 8 and 2013
-to 2017 (`{3.x}` to `{17.x}`, spec §2–§14, laid out as release 2017
+for which no public spec exists. The deliverable is the stream container of releases 3 to 8 and
+2013 to 2020 (`{3.x}` to `{20.x}`, spec §2–§14, laid out as release 2017
 writes it with §14 deriving the others) and the 2026 container that
-current SketchUp saves (`{26.x}`, spec §16). All are first-class; both
-readers must produce the same `Model`.
+SketchUp 2026 and 2027 save (`{26.2.0}`, `{27.0.267}`, spec §16, with
+§16.17 to §16.26 for the features added after 2017). Releases 2021 to
+2025 have no observed files (README support matrix). Both containers are
+first-class; both readers must produce the same `Model`.
 Deliverables: the format spec (`docs/SKP_FORMAT.md` + `ksy/skp.ksy`), the
 Rust SDK (`crates/openskp` + CLI + C ABI), and the evidence corpus.
 
@@ -41,9 +42,10 @@ Rust SDK (`crates/openskp` + CLI + C ABI), and the evidence corpus.
 ## Layout
 
 ```
+corpus/2027/         one-change files saved by SketchUp 2027, one per post-2017 feature (README lists purposes)
 corpus/2026/         the 2026 corpus: 2017 corpus models saved by SketchUp 2026 (README lists purposes)
 corpus/2017/         authored minimal pairs (README lists purposes)
-corpus/3/ … 8/ 2013/ … 2016/   SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release, each holding the checkpoint set (corpus/README.md)
+corpus/3/ … 8/ 2013/ … 2016/ 2018/ … 2020/   SketchUp releases 3 to 8 and 2013–2016, 2018–2020 saves, one directory per release, each holding the checkpoint set (corpus/README.md)
 corpus/model/        ground truth keyed by 2017 file name: .dae (COLLADA), .json (content dump)
 corpus/third-party/  the benchmark model in both containers (stream and 2026)
 corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
@@ -76,6 +78,17 @@ scripts/verify.sh    Kaitai + reference-parser verification
   known containers (leaf payloads can tile as records). Persistent ids
   survive the 2017→2026 conversion except where the 2017 file held
   duplicates, so compare 2017/2026 pairs by content, not pid.
+- Post-2017 features (spec §16.17–§16.26): hatch patterns, layer
+  folders, line styles, physically based materials, environments, the
+  coordinate reference system, snaps, procedures. They read into
+  `Model.features` (`features.rs`, `read26x.rs`, `build26x.rs`); most of
+  their state is archive XML (`hatchpatterns/`, `environments/`,
+  `materials/`) beside a few `model.dat` records. A field authored once
+  is a candidate.
+- Releases 2018 to 2020 are the stream container (spec §14.5): the 2017
+  layout plus a section plane's name and symbol, a tail count, bytes in
+  the display settings, a layer's line-style pointer, the list of twelve
+  dash patterns and the layer-folder list after the active layer.
 
 ## Method
 
@@ -111,10 +124,10 @@ byte for byte from it, and parses zero-desync on the continuous path;
 space; the third-party benchmark matches its export exactly (vertices,
 face rings, materials, all textured faces' UVs); the spec's class
 catalogue is machine-checked against `CVersionMap`. Every release's committed files read whole by the one grammar and write
-back byte for byte, every release's written files were opened and re-saved
-by SketchUp Make 2017 with matching content, and the mutation test shows
-the committed files detect every per-release rule that reading them or
-writing them back consults. Every 2017 corpus file but `section-plane-deactivated.skp` has a 2026 twin, and every
+back byte for byte, the written files of every release up to 2017 were
+opened and re-saved by SketchUp Make 2017 with matching content, and the
+mutation test shows the committed files detect every per-release rule
+that reading them or writing them back consults. Every 2017 corpus file but `section-plane-deactivated.skp` has a 2026 twin, and every
 twin (and theater-2026) reads equivalent to its 2017 original (geometry, scene, materials, layers,
 UVs, scenes, guides, document settings; `images`/`attributes` differ by
 design), and
@@ -122,7 +135,12 @@ theater-2026 meets the theater
 COLLADA oracle. The stream-container reader also reads production-scale
 models beyond the corpus, checked by the opt-in
 `crates/openskp/tests/external_models.rs` against local third-party
-files. Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.9.
+files. The checkpoint sets of releases 2018 to 2020 read whole and write back
+byte for byte, and the files written for those releases and for the
+post-2017 features were opened and re-saved by SketchUp 2027 with
+matching content apart from the thumbnails it regenerates. SketchUp 2026
+and 2021 to 2025 have not been shown to open OpenSKP-written files. Remaining
+unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Commands
 

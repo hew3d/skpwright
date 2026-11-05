@@ -279,6 +279,10 @@ pub(crate) struct Layer17 {
     pub opacity: f64,
     pub use_opacity: u8,
     pub tail: u32,
+    /// From 2019 (§14): the layer's dash pattern, a `CCustomLineStyle`
+    /// pointer (null for none), new at its first user and a
+    /// back-reference after.
+    pub style: Ptr,
 }
 
 /// What the model and every definition share (§4, §7.1): the drawing
@@ -294,6 +298,9 @@ pub(crate) struct Space {
     pub b3: [u8; 3],
     pub layers: Vec<Ptr>,
     pub active_layer: Ptr,
+    /// Three bytes, a string and nine bytes after the active layer, from
+    /// 2020 (§14): all empty or zero in every file seen.
+    pub groups: ([u8; 3], S16, Vec<Ptr>, [u8; 5]),
     pub definitions: Vec<Ptr>,
     pub entities: Vec<Ptr>,
     /// `CRelationship` objects.
@@ -523,11 +530,36 @@ pub(crate) struct Polyline17 {
     pub points: Vec<[f64; 3]>,
 }
 
+/// A dash pattern of the line-style list (2019 and later, §14): the
+/// name, the pattern in model units as text, and three numbers.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct LineStyle17 {
+    pub pre: Pre,
+    pub zero: u16,
+    pub pid2: u32,
+    pub name: S16,
+    pub pattern: S16,
+    pub scales: [f64; 3],
+}
+
+/// A layer folder (2020, §14): its name, the folders directly in it, the
+/// layers directly in it and whether it is hidden.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct LayerGroup17 {
+    pub pre: Pre,
+    pub name: S16,
+    pub children: Vec<Ptr>,
+    pub layers: Vec<Ptr>,
+    pub hidden: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct SectionPlane17 {
     pub pre: Pre,
     pub drawbase: Drawbase,
     pub plane: [f64; 4],
+    /// The name and the symbol, from 2018 (§14).
+    pub names: [S16; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -850,6 +882,8 @@ pub(crate) enum Body {
     Polyline(Box<Polyline17>),
     Text(Box<Text17>),
     SectionPlane(Box<SectionPlane17>),
+    LineStyle(Box<LineStyle17>),
+    LayerGroup(Box<LayerGroup17>),
     GuidePoint(Box<GuidePoint17>),
     GuideLine(Box<GuideLine17>),
     Scene(Box<Scene17>),
@@ -888,6 +922,8 @@ const CLASSES: &[&str] = &[
     "CPolyline3d",
     "CText",
     "CSectionPlane",
+    "CCustomLineStyle",
+    "CLayerGroup",
     "CConstructionPoint",
     "CConstructionLine",
     "CViewPage",
@@ -923,6 +959,8 @@ impl Body {
             Body::Polyline(v) => &v.pre,
             Body::Text(v) => &v.pre,
             Body::SectionPlane(v) => &v.pre,
+            Body::LineStyle(v) => &v.pre,
+            Body::LayerGroup(v) => &v.pre,
             Body::GuidePoint(v) => &v.pre,
             Body::GuideLine(v) => &v.pre,
             Body::Scene(v) => &v.pre,
@@ -961,6 +999,8 @@ impl Body {
             Body::Polyline(v) => &mut v.pre,
             Body::Text(v) => &mut v.pre,
             Body::SectionPlane(v) => &mut v.pre,
+            Body::LineStyle(v) => &mut v.pre,
+            Body::LayerGroup(v) => &mut v.pre,
             Body::GuidePoint(v) => &mut v.pre,
             Body::GuideLine(v) => &mut v.pre,
             Body::Scene(v) => &mut v.pre,
@@ -1014,6 +1054,8 @@ impl Body {
             "CPolyline3d" => Body::Polyline(Default::default()),
             "CText" => Body::Text(Default::default()),
             "CSectionPlane" => Body::SectionPlane(Default::default()),
+            "CCustomLineStyle" => Body::LineStyle(Default::default()),
+            "CLayerGroup" => Body::LayerGroup(Default::default()),
             "CConstructionPoint" => Body::GuidePoint(Default::default()),
             "CConstructionLine" => Body::GuideLine(Default::default()),
             "CViewPage" => Body::Scene(Default::default()),
@@ -1056,6 +1098,8 @@ impl Body {
             Body::Polyline(_) => "CPolyline3d",
             Body::Text(_) => "CText",
             Body::SectionPlane(_) => "CSectionPlane",
+            Body::LineStyle(_) => "CCustomLineStyle",
+            Body::LayerGroup(_) => "CLayerGroup",
             Body::GuidePoint(_) => "CConstructionPoint",
             Body::GuideLine(_) => "CConstructionLine",
             Body::Scene(_) => "CViewPage",
@@ -1302,6 +1346,14 @@ fn layer(ar: &mut Ar, v: &mut Layer17) -> R {
     if words {
         ar.u32(&mut v.tail)?;
     }
+    if ar.release().layer_has_style() {
+        ar.ptr_to(&mut v.style, &["CCustomLineStyle"])?;
+    } else if !ar.reading() && v.style != Ptr::Null {
+        return Err(Error(format!(
+            "release {} stores no layer line style",
+            ar.release().number()
+        )));
+    }
     Ok(())
 }
 
@@ -1315,6 +1367,12 @@ fn space(ar: &mut Ar, v: &mut Space) -> R {
     ar.bytes(&mut v.b3[..n])?;
     ar.ptrs(&mut v.layers)?;
     ar.ptr_to(&mut v.active_layer, LAYER)?;
+    if ar.release().space_has_groups() {
+        ar.bytes(&mut v.groups.0)?;
+        ar.str(&mut v.groups.1)?;
+        ar.ptrs(&mut v.groups.2)?;
+        ar.bytes(&mut v.groups.3)?;
+    }
     ar.ptrs(&mut v.definitions)?;
     ar.mark(1);
     ar.mark_entities(true);
@@ -1873,10 +1931,32 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             ar.str(&mut v.content)?;
             ar.bytes(&mut v.tail)
         }
+        Body::LineStyle(v) => {
+            pre(ar, &mut v.pre)?;
+            if ar.release().line_style_has_second_id() {
+                ar.u16(&mut v.zero)?;
+                ar.pid(&mut v.pid2)?;
+            }
+            ar.str(&mut v.name)?;
+            ar.str(&mut v.pattern)?;
+            ar.f64s(&mut v.scales)
+        }
+        Body::LayerGroup(v) => {
+            pre(ar, &mut v.pre)?;
+            ar.str(&mut v.name)?;
+            ar.ptrs(&mut v.children)?;
+            ar.ptrs(&mut v.layers)?;
+            ar.u8(&mut v.hidden)
+        }
         Body::SectionPlane(v) => {
             pre(ar, &mut v.pre)?;
             drawbase(ar, &mut v.drawbase)?;
-            ar.f64s(&mut v.plane)
+            ar.f64s(&mut v.plane)?;
+            if ar.release().section_has_names() {
+                ar.str(&mut v.names[0])?;
+                ar.str(&mut v.names[1])?;
+            }
+            Ok(())
         }
         Body::GuidePoint(v) => {
             pre(ar, &mut v.pre)?;
@@ -1968,6 +2048,10 @@ pub(crate) struct File17 {
     pub view_photo: Ptr,
     pub z3: [u8; 3],
     pub styles: Vec<Ptr>,
+    /// The dash patterns, from 2019 (§14).
+    pub line_styles: Vec<Ptr>,
+    /// The zero bytes around the dash patterns.
+    pub ls_run: [u8; 3],
     pub active_style: Ptr,
     pub current_style: Ptr,
     pub style_changed: u32,
@@ -1977,6 +2061,8 @@ pub(crate) struct File17 {
     pub zero: u32,
     pub anti_aliased_textures: u8,
     pub schemas: Vec<Ptr>,
+    /// The count that ends a file of 2018 or later (§14).
+    pub tail_count: u32,
 }
 
 impl Default for File17 {
@@ -2018,12 +2104,15 @@ impl Default for File17 {
             view_photo: Ptr::Null,
             z3: [0; 3],
             styles: Vec::new(),
+            line_styles: Vec::new(),
+            ls_run: [0; 3],
             active_style: Ptr::Null,
             current_style: Ptr::Null,
             style_changed: 0,
             watermarks: Vec::new(),
             zero: 0,
             anti_aliased_textures: 1,
+            tail_count: 1,
             schemas: Vec::new(),
         }
     }
@@ -2119,6 +2208,13 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         return Ok(());
     }
     ar.ptr_to(&mut f.view_photo, &["CBackgroundImage"])?;
+    if rel.has_line_styles() {
+        // The dash patterns, with one zero byte before them and two
+        // after (§14, 2018 → 2019).
+        ar.bytes(&mut f.ls_run[..1])?;
+        ar.ptrs(&mut f.line_styles)?;
+        ar.bytes(&mut f.ls_run[1..])?;
+    }
     run(ar, &mut f.z3)?;
     ar.ptrs(&mut f.styles)?;
     ar.ptr_to(&mut f.active_style, &["CSkpStyle"])?;
@@ -2140,7 +2236,11 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     }
     ar.u8(&mut f.anti_aliased_textures)?;
     if rel.has_schema_list() {
-        ar.ptrs(&mut f.schemas)
+        ar.ptrs(&mut f.schemas)?;
+        if rel.has_tail_count() {
+            ar.u32(&mut f.tail_count)?;
+        }
+        Ok(())
     } else if !f.schemas.is_empty() {
         Err(Error(format!(
             "release {} holds no classification schema",
@@ -2283,6 +2383,7 @@ pub(crate) fn body_ptrs(b: &mut Body) -> Vec<&mut Ptr> {
         v.push(&mut s.current_material);
         v.extend(s.layers.iter_mut());
         v.push(&mut s.active_layer);
+        v.extend(s.groups.2.iter_mut());
         v.extend(s.definitions.iter_mut());
         v.extend(s.entities.iter_mut());
         v.extend(s.relationships.iter_mut());
@@ -2312,7 +2413,13 @@ pub(crate) fn body_ptrs(b: &mut Body) -> Vec<&mut Ptr> {
             }
             v
         }
-        Body::Layer(x) => vec![&mut x.pre.attrs],
+        Body::Layer(x) => vec![&mut x.pre.attrs, &mut x.style],
+        Body::LayerGroup(x) => {
+            let mut v = vec![&mut x.pre.attrs];
+            v.extend(x.children.iter_mut());
+            v.extend(x.layers.iter_mut());
+            v
+        }
         Body::Def(d) => {
             let mut v = space(&mut d.space);
             v.push(&mut d.thumbnail);
@@ -2393,6 +2500,7 @@ pub(crate) fn body_ptrs(b: &mut Body) -> Vec<&mut Ptr> {
             v.extend(anchor(&mut x.anchor));
             v
         }
+        Body::LineStyle(x) => vec![&mut x.pre.attrs],
         Body::SectionPlane(x) => vec![
             &mut x.pre.attrs,
             &mut x.drawbase.material,
@@ -2462,6 +2570,7 @@ pub(crate) fn file_ptrs(f: &mut File17) -> Vec<&mut Ptr> {
     v.push(&mut s.current_material);
     v.extend(s.layers.iter_mut());
     v.push(&mut s.active_layer);
+    v.extend(s.groups.2.iter_mut());
     v.extend(s.definitions.iter_mut());
     v.extend(s.entities.iter_mut());
     v.extend(s.relationships.iter_mut());
@@ -2780,9 +2889,13 @@ mod tests {
     /// The release of a file in the container, when the grammar holds it.
     fn grammar_release(p: &std::path::Path) -> Option<Release> {
         use std::io::Read;
-        let mut head = [0u8; 0x60];
-        let mut f = std::fs::File::open(p).ok()?;
-        f.read_exact(&mut head).ok()?;
+        // The header holds the path the model was saved from.
+        let mut head = Vec::new();
+        std::fs::File::open(p)
+            .ok()?
+            .take(0x400)
+            .read_to_end(&mut head)
+            .ok()?;
         if crate::detect_container(&head) != crate::Container::Stream {
             return None;
         }
@@ -3188,6 +3301,7 @@ mod tests {
                     ptr(&mut t.image, visit);
                 }
                 Body::Scene(s) => ptr(&mut s.style, visit),
+                Body::Layer(l) => ptr(&mut l.style, visit),
                 _ => {}
             }
         }

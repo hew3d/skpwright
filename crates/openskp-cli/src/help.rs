@@ -10,8 +10,9 @@ pub(crate) fn top() -> String {
 }
 
 const TOP: &str = r#"
-Reads and writes every SketchUp .skp release: 3 to 8, 2013 to 2017 and
-2026. Clean-room: no SketchUp code or SDK is involved.
+Reads and writes SketchUp .skp files: releases 3 to 8 and 2013 to 2020
+(the stream container) and the 2026 container that SketchUp 2026 and 2027
+save (see the support matrix in the README for the evidence per release). Clean-room: no SketchUp code or SDK is involved.
 
 USAGE
     openskp [global options] <command> [options] <file>...
@@ -20,7 +21,7 @@ USAGE
     after it, and the files last.
 
 COMMANDS
-    convert    Write a file as another release: 2026 as 2017, any other as 2026, or as any release 3 to 2017
+    convert    Write a file as another release: 2026 as 2017, any other as 2026, or as any release 3 to 2020
     model      Summarise what a file holds
     id         Identify a file from its header alone
     json       Print the whole model as JSON
@@ -33,7 +34,7 @@ EXAMPLES
     # Writes chair-2017.skp next to it.
     openskp convert chair.skp
 
-    # A model of any release, for a current SketchUp.
+    # A model of any release, in the container SketchUp 2026 and 2027 save.
     openskp convert --to 2026 house.skp house-2026.skp
 
     # What is in this file?
@@ -66,8 +67,8 @@ USAGE
 A 2026 file is written as a release 2017 file, which SketchUp 2017 and every
 later release open. A file of any other release is written as a 2026
 file. --to names the format instead of taking that one: 2026, or a
-release of the stream container by year (2013 to 2017) or by number
-(3 to 8, 13 to 17).
+release of the stream container by year (2013 to 2020) or by number
+(3 to 8, 13 to 20).
 A release this tool does not write is refused, naming those it does.
 
 Without <out.skp> the result goes next to the input, as <name>-2017.skp,
@@ -75,7 +76,7 @@ Without <out.skp> the result goes next to the input, as <name>-2017.skp,
 
 What the written file could not take from the model is listed on stderr,
 one note per item: persistent ids that a release before 2017 does not
-store, an annotation anchored to something the model does
+store, a feature after 2017 that a stream release cannot hold, an annotation anchored to something the model does
 not hold, a watermark without its image.
 
 EXAMPLES
@@ -86,8 +87,8 @@ EXAMPLES
     openskp --quiet convert --force house.skp house-2026.skp
 
 OPTIONS
-    --to <release>      The format to write: 2026, a year 2013 to 2017,
-                        or a release number 3 to 8 or 13 to 17.
+    --to <release>      The format to write: 2026, a year 2013 to 2020,
+                        or a release number 3 to 8 or 13 to 20.
                         Default: 2017 for a 2026 file, else 2026.
     -f, --force         Replace <out.skp> if it exists.
     -h, --help          Print this page
@@ -170,11 +171,10 @@ with the file. A file that passes is understood completely.
 
 A 2026 file is checked as its archive and as the record tree of its
 model. A file of the stream container (releases 3 to 8 and 2013 to
-2017) is checked as its records, from the header to the last byte,
+2020) is checked as its records, from the header to the last byte,
 written back through a store map assigned anew; one that holds a
 structure this tool does not decode is named and exits 1, and so is a
-file whose version is no release of the container (2018 and later),
-whose records are not decoded.
+file whose version is no release of either container.
 
 EXAMPLES
     openskp verify house.skp

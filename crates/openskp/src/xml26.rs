@@ -4,6 +4,7 @@
 //! `meta/meta.dat`. Every element, attribute and constant below is the
 //! one the corpus files carry (SKP_FORMAT §16.6, §16.14, §16.1).
 
+use crate::features::PbrMaterial;
 use crate::settings::{RenderingOptions, RoKind, RoValue, Watermark, RO_FIELDS};
 use crate::tree26::Record;
 
@@ -28,6 +29,11 @@ pub(crate) fn esc(s: &str) -> String {
 /// C's `%.17g`, which is how the style document prints its decimals
 /// (`0.65000000000000002`, `1`, `0.80000000000000004`).
 pub(crate) fn g17(v: f64) -> String {
+    g_digits(v, 17)
+}
+
+/// C's `%.<n>g`.
+pub(crate) fn g_digits(v: f64, n: i32) -> String {
     if v == 0.0 {
         return "0".into();
     }
@@ -37,8 +43,8 @@ pub(crate) fn g17(v: f64) -> String {
     if v.is_infinite() {
         return if v < 0.0 { "-inf" } else { "inf" }.into();
     }
-    // 17 significant digits in scientific form, then choose %g's style.
-    let sci = format!("{:.16e}", v); // d.dddddddddddddddde±x
+    // `n` significant digits in scientific form, then choose %g's style.
+    let sci = format!("{:.*e}", n as usize - 1, v); // d.ddde±x
     let (mant, exp) = sci.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
     let neg = mant.starts_with('-');
@@ -49,7 +55,7 @@ pub(crate) fn g17(v: f64) -> String {
     if neg {
         out.push('-');
     }
-    if !(-4..17).contains(&exp) {
+    if !(-4..n).contains(&exp) {
         out.push_str(&digits[..1]);
         if digits.len() > 1 {
             out.push('.');
@@ -84,23 +90,113 @@ pub(crate) fn g17(v: f64) -> String {
     out
 }
 
-/// The constant `<mat:pbrMR>` block every observed material carries.
-fn pbr(x: &str, y: &str) -> String {
-    format!(
-        "    <mat:pbrMR xScale=\"{x}\" yScale=\"{y}\">\n\
-         \x20     <mat:enable_metalness>0</mat:enable_metalness>\n\
-         \x20     <mat:enable_roughness>0</mat:enable_roughness>\n\
-         \x20     <mat:roughness_texture_invert>0</mat:roughness_texture_invert>\n\
-         \x20     <mat:enable_normal>0</mat:enable_normal>\n\
-         \x20     <mat:enable_occlusion>0</mat:enable_occlusion>\n\
-         \x20     <mat:metallicFactor>1</mat:metallicFactor>\n\
-         \x20     <mat:roughnessFactor>1</mat:roughnessFactor>\n\
-         \x20     <mat:normalMapStyle>1</mat:normalMapStyle>\n\
-         \x20     <mat:normalScale>1</mat:normalScale>\n\
-         \x20     <mat:occlusionStrength>1</mat:occlusionStrength>\n\
-         \x20     <mat:baseColorFactor>4294967295</mat:baseColorFactor>\n\
-         \x20   </mat:pbrMR>\n"
-    )
+/// The `<mat:pbrMR>` block (§16.6): the constant block of a plain
+/// material, or the one `p` describes. `x` and `y` are the material's own
+/// scale, which `p` may override.
+fn pbr(x: &str, y: &str, p: Option<&PbrMaterial>) -> String {
+    let d = PbrMaterial::default();
+    let p = p.unwrap_or(&d);
+    let (x, y) = match p.scale {
+        Some([sx, sy]) => (g17(sx), g17(sy)),
+        None => (x.to_string(), y.to_string()),
+    };
+    let f32t = |v: f32| g_digits(v as f64, 8);
+    let mut out = format!("    <mat:pbrMR xScale=\"{x}\" yScale=\"{y}\"");
+    for (k, v) in &p.other_pbr_attrs {
+        out.push_str(&format!(" {k}=\"{}\"", esc(v)));
+    }
+    out.push_str(">\n");
+    let mut line = |s: String| {
+        out.push_str("      ");
+        out.push_str(&s);
+        out.push('\n');
+    };
+    line(format!(
+        "<mat:enable_metalness>{}</mat:enable_metalness>",
+        p.enable_metalness as u8
+    ));
+    line(format!(
+        "<mat:enable_roughness>{}</mat:enable_roughness>",
+        p.enable_roughness as u8
+    ));
+    line(format!(
+        "<mat:roughness_texture_invert>{}</mat:roughness_texture_invert>",
+        p.roughness_texture_invert as u8
+    ));
+    line(format!(
+        "<mat:enable_normal>{}</mat:enable_normal>",
+        p.enable_normal as u8
+    ));
+    line(format!(
+        "<mat:enable_occlusion>{}</mat:enable_occlusion>",
+        p.enable_occlusion as u8
+    ));
+    for (name, t) in [
+        ("metallic_texture", &p.metallic),
+        ("roughness_texture", &p.roughness),
+        ("normal_texture", &p.normal),
+        ("occlusion_texture", &p.occlusion),
+    ] {
+        if let Some(t) = t {
+            let mut e = format!(
+                "<mat:{name} id=\"{}\" path=\"{}\" file_name=\"{}\"",
+                t.id,
+                esc(&t.path),
+                esc(&t.file_name)
+            );
+            for (k, v) in &t.other_attrs {
+                e.push_str(&format!(" {k}=\"{}\"", esc(v)));
+            }
+            e.push_str("/>");
+            line(e);
+        }
+    }
+    line(format!(
+        "<mat:metallicFactor>{}</mat:metallicFactor>",
+        f32t(p.metallic_factor)
+    ));
+    line(format!(
+        "<mat:roughnessFactor>{}</mat:roughnessFactor>",
+        f32t(p.roughness_factor)
+    ));
+    line(format!(
+        "<mat:normalMapStyle>{}</mat:normalMapStyle>",
+        p.normal_map_style
+    ));
+    line(format!(
+        "<mat:normalScale>{}</mat:normalScale>",
+        f32t(p.normal_scale)
+    ));
+    line(format!(
+        "<mat:occlusionStrength>{}</mat:occlusionStrength>",
+        f32t(p.occlusion_strength)
+    ));
+    line(format!(
+        "<mat:baseColorFactor>{}</mat:baseColorFactor>",
+        p.base_color_factor
+    ));
+    for e in &p.other_elements {
+        line(e.clone());
+    }
+    out.push_str("    </mat:pbrMR>\n");
+    out
+}
+
+/// The `workflow`, `pbrPromoState` and trailing attributes of
+/// `mat:material` for `p` (the plain values without it), and the `trans`
+/// text to use when the material is opaque.
+fn material_extras(p: Option<&PbrMaterial>) -> (u32, u32, String) {
+    match p {
+        Some(p) => (
+            p.workflow,
+            p.promo_state,
+            p.other_material_attrs
+                .iter()
+                .map(|(k, v)| format!(" {k}=\"{}\"", esc(v)))
+                .collect(),
+        ),
+        None => (0, 0, String::new()),
+    }
 }
 
 const MATERIAL_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n\
@@ -126,25 +222,43 @@ pub(crate) fn solid_material_xml(
     rgb: [u8; 3],
     opacity: f64,
     colorize_type: u32,
+    pbr: Option<&PbrMaterial>,
 ) -> String {
-    let (trans, use_trans) = trans_attrs(opacity);
-    solid_xml(name, rgb, &trans, use_trans, colorize_type)
+    let (trans, use_trans) = trans_attrs_for(opacity, pbr);
+    solid_xml(name, rgb, &trans, use_trans, colorize_type, pbr)
+}
+
+/// [`trans_attrs`], an opaque material taking the unused `trans` its
+/// physically based properties carry.
+fn trans_attrs_for(opacity: f64, pbr: Option<&PbrMaterial>) -> (String, u8) {
+    match pbr.and_then(|p| p.trans_unused) {
+        Some(t) if opacity >= 1.0 => (g17(t), 0),
+        _ => trans_attrs(opacity),
+    }
 }
 
 /// A layer colour's material document: opaque, written `trans="0"
 /// useTrans="0"`.
 pub(crate) fn layer_material_xml(name: &str, rgb: [u8; 3]) -> String {
-    solid_xml(name, rgb, "0", 0, 0)
+    solid_xml(name, rgb, "0", 0, 0, None)
 }
 
-fn solid_xml(name: &str, rgb: [u8; 3], trans: &str, use_trans: u8, colorize_type: u32) -> String {
+fn solid_xml(
+    name: &str,
+    rgb: [u8; 3],
+    trans: &str,
+    use_trans: u8,
+    colorize_type: u32,
+    p: Option<&PbrMaterial>,
+) -> String {
+    let (workflow, promo, extra) = material_extras(p);
     format!(
-        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"0\">\n{}  </mat:material>\n</materialDocument>\n",
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\" workflow=\"{workflow}\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"{promo}\" hasTexture=\"0\"{extra}>\n{}  </mat:material>\n</materialDocument>\n",
         esc(name),
         rgb[0],
         rgb[1],
         rgb[2],
-        pbr("1", "1")
+        pbr("1", "1", p)
     )
 }
 
@@ -168,9 +282,11 @@ pub(crate) fn textured_material_xml(
     size_in: (f64, f64),
     opacity: f64,
     colorize_type: u32,
+    p: Option<&PbrMaterial>,
 ) -> String {
     let kind = if colorized { 2 } else { 1 };
-    let (trans, use_trans) = trans_attrs(opacity);
+    let (trans, use_trans) = trans_attrs_for(opacity, p);
+    let (workflow, promo, extra) = material_extras(p);
     let own = format!("materials/{folder}/");
     let path = match image_path.strip_prefix(&own) {
         Some(rest) => format!("./{rest}"),
@@ -178,7 +294,7 @@ pub(crate) fn textured_material_xml(
     };
     let (x, y) = (g17(size_in.0), g17(size_in.1));
     format!(
-        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\" workflow=\"0\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"0\" hasTexture=\"1\">\n\
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\" workflow=\"{workflow}\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"{promo}\" hasTexture=\"1\"{extra}>\n\
          \x20   <mat:texture textureFilename=\"{}\" xScale=\"{x}\" yScale=\"{y}\" avgColor=\"{}\">\n\
          \x20     <mat:images>\n\
          \x20       <mat:image id=\"1\" path=\"{}\" file_name=\"{}\"/>\n\
@@ -192,13 +308,15 @@ pub(crate) fn textured_material_xml(
         u32::from_le_bytes(avg_rgba),
         esc(&path),
         esc(file_name),
-        pbr(&x, &y)
+        pbr(&x, &y, p)
     )
 }
 
 /// The items a 2026 style document holds beyond the rendering-option
 /// table, at the values every observed file gives them: (id, variant
-/// type, text).
+/// type, text). Items 4007 and 8100 to 8107 are rendering-option fields
+/// too (horizon colour, ambient occlusion); the entries here are the
+/// values a style written without those settings takes.
 pub(crate) const STYLE_CONSTANTS: [(u32, u32, &str); 8] = [
     (1016, 1, "1"),
     (4007, 4, "0"),
@@ -235,6 +353,7 @@ pub(crate) fn style_xml(
             RoValue::U32(x) => x,
             RoValue::Rgba(c) => u32::from_le_bytes(c),
             RoValue::F64(f) => f as u32,
+            RoValue::F32(f) => f as u32,
         };
         let (ty, text) = match field.kind {
             RoKind::Bool => (1, ((as_u32(v) != 0) as u8).to_string()),
@@ -246,6 +365,18 @@ pub(crate) fn style_xml(
                     other => g17(as_u32(other) as f64),
                 },
             ),
+            // A float item prints eight significant digits (`%.8g`).
+            RoKind::F32 => (
+                6,
+                match v {
+                    RoValue::F32(f) => g_digits(f as f64, 8),
+                    other => g_digits(as_u32(other) as f64, 8),
+                },
+            ),
+        };
+        let text = match (id, ro.edges_mode.filter(|_| ro.edges)) {
+            (1000, Some(m)) => (m as i32).to_string(),
+            _ => text,
         };
         items.push((id, ty, text));
     }
@@ -510,7 +641,17 @@ pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
 /// two thumbnail image records, the constant flags, the display unit
 /// name, a temporary path of the observed shape, and the save-history
 /// table with the write time.
-pub(crate) fn meta_dat(guid: &[u8; 16], unit_name: &str, temp_name: &str, when: u32) -> Vec<u8> {
+///
+/// `desktop` selects the family of SketchUp 2027 (`27.0.267`, meta
+/// revision 18, the writer line of the desktop client) over that of the
+/// web app and SketchUp 2026 (`26.2.0`, revision 17).
+pub(crate) fn meta_dat(
+    guid: &[u8; 16],
+    unit_name: &str,
+    temp_name: &str,
+    when: u32,
+    desktop: bool,
+) -> Vec<u8> {
     let image = |tag: u16, path: &str| {
         Record::kids(
             tag,
@@ -533,11 +674,11 @@ pub(crate) fn meta_dat(guid: &[u8; 16], unit_name: &str, temp_name: &str, when: 
     let top = Record::kids(
         0x0064,
         vec![
-            Record::string(0x0075, "26.2.0"),
+            Record::string(0x0075, if desktop { "27.0.267" } else { "26.2.0" }),
             Record::u16(0x0076, 26),
-            Record::u16(0x0077, 1),
+            Record::u16(0x0077, if desktop { 3 } else { 1 }),
             Record::u16(0x0073, 1),
-            Record::u16(0x0074, 17),
+            Record::u16(0x0074, if desktop { 18 } else { 17 }),
             Record::leaf(0x0066, guid.to_vec()),
             image(0x0067, "meta/model_thumbnail.png"),
             image(0x0068, "meta/preview_thumbnail.png"),
@@ -559,8 +700,24 @@ pub(crate) fn meta_dat(guid: &[u8; 16], unit_name: &str, temp_name: &str, when: 
                     vec![Record::kids(
                         0x00C9,
                         vec![
-                            history("Pre SU 2021", when, 0x6bef0ae6),
-                            history("SketchUp Web", when, 0x06ac60d8),
+                            history(
+                                "Pre SU 2021",
+                                when,
+                                if desktop {
+                                    0x235e_c0de_4405_8c27
+                                } else {
+                                    0x6bef0ae6
+                                },
+                            ),
+                            if desktop {
+                                history(
+                                    "SketchUp Client (MacQt) 27.0.267",
+                                    when,
+                                    0xb46a_5c8d_b7a4_1a4f,
+                                )
+                            } else {
+                                history("SketchUp Web", when, 0x06ac60d8)
+                            },
                         ],
                     )],
                 )],
@@ -568,6 +725,35 @@ pub(crate) fn meta_dat(guid: &[u8; 16], unit_name: &str, temp_name: &str, when: 
         ],
     );
     top.to_bytes()
+}
+
+/// An environment's `environment.xml`: the attributes in the order
+/// SketchUp writes them, then the `ibl_image` element.
+pub(crate) fn environment_xml(e: &crate::Environment) -> String {
+    let f32t = |v: f32| g_digits(v as f64, 8);
+    let mut a = format!(
+        "name=\"{}\" description=\"{}\" ibl_enabled=\"{}\" rotation_angle=\"{}\" skybox_enabled=\"{}\" skybox_gain=\"{}\" reflection_gain=\"{}\" shadow_light_enabled=\"{}\" shadow_light_positionX=\"{}\" shadow_light_positionY=\"{}\" ibl_filename=\"{}\"",
+        esc(&e.name),
+        esc(&e.description),
+        e.ibl_enabled as u8,
+        f32t(e.rotation_angle),
+        e.skybox_enabled as u8,
+        f32t(e.skybox_gain),
+        f32t(e.reflection_gain),
+        e.shadow_light_enabled as u8,
+        f32t(e.shadow_light_position[0]),
+        f32t(e.shadow_light_position[1]),
+        esc(&e.ibl_filename),
+    );
+    for (k, v) in &e.other_attrs {
+        a.push_str(&format!(" {k}=\"{}\"", esc(v)));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n<environmentDocument xmlns=\"http://sketchup.com/schemas/sketchup/1.0/environment\" xmlns:env=\"http://sketchup.com/schemas/sketchup/1.0/environment\">\n  <env:environment {a}>\n    <ibl_image id=\"{}\" path=\"{}\" file_name=\"{}\"/>\n  </env:environment>\n</environmentDocument>\n",
+        e.image.id,
+        esc(&e.image.path),
+        esc(&e.image.file_name)
+    )
 }
 
 #[cfg(test)]
@@ -587,6 +773,9 @@ mod tests {
         assert_eq!(g17(f64::NAN), "nan");
         assert_eq!(g17(f64::INFINITY), "inf");
         assert_eq!(g17(f64::NEG_INFINITY), "-inf");
+        assert_eq!(g_digits(0.8f32 as f64, 8), "0.80000001");
+        assert_eq!(g_digits(2.5, 8), "2.5");
+        assert_eq!(g_digits(10.0, 8), "10");
     }
 
     #[test]
@@ -622,7 +811,7 @@ mod tests {
 
     #[test]
     fn meta_dat_parses_as_records() {
-        let m = meta_dat(&[7u8; 16], "Inches", "x", 1);
+        let m = meta_dat(&[7u8; 16], "Inches", "x", 1, false);
         let mut notes = Vec::new();
         let r = Record::parse_model_dat(&m, &mut notes).unwrap();
         assert_eq!(r.tag, 0x64);

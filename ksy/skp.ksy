@@ -1,11 +1,11 @@
 meta:
   id: skp
-  title: SketchUp model (.skp) — clean-room grammar of the stream container, releases 3 to 8 and 2013 to 2017 (the 2026 container is specified in docs/SKP_FORMAT.md §16)
+  title: SketchUp model (.skp) — clean-room grammar of the stream container, releases 3 to 8 and 2013 to 2020 (the 2026 container is specified in docs/SKP_FORMAT.md §16)
   file-extension: skp
   endian: le
   encoding: UTF-16LE
 doc: |
-  A stream-container .skp (releases 3 to 8 and 2013 to 2017) = an
+  A stream-container .skp (releases 3 to 8 and 2013 to 2020) = an
   uncompressed Microsoft MFC `CArchive` serialization stream. The layout
   below is release 2017 (v17.3.116); every other release of the container
   is this grammar with release-dependent fields (the `release` instance and
@@ -48,7 +48,7 @@ doc: |
   depending on serialization history. Sequencing it requires a stateful
   `ReadObject` walker, which is outside Kaitai's declarative model. That
   RELEASES: the grammar below is the 2017 layout. The `release` instance
-  of the root gives the release (13 to 17 for `{13.0.1}` … `{17.x}`, the
+  of the root gives the release (13 to 20 for `{13.0.1}` … `{20.0.1}`, the
   digit for `{3.0.1}` … `{8.0.1}`); fields that a release before 2017
   lacks are conditional on it (`if: _root.release >= 17`, the persistent
   ids of §5.1 and the second CLayer id of §8.3) or, from 2014, on `>= 14`
@@ -62,7 +62,8 @@ doc: |
   header and the version map; the Rust grammar (`file17.rs`) covers
   them. The rules that give a release 3 to 8 file its own shape
   (SKP_FORMAT §14.4) are modelled only where they change a record this
-  grammar holds (`>= 4`, `>= 5`, `>= 6` below). Not modelled: the
+  grammar holds (`>= 4`, `>= 5`, `>= 6` below; the layer's u16 of
+  releases 2019 and 2020, `>= 19`, SKP_FORMAT §14.5). Not modelled: the
   object-less camera of release 3, the texture's in-place image before
   release 6, the curve end pointers of release 3, the display-settings
   block lengths, the zero-run lengths and the option sets' place before
@@ -443,6 +444,13 @@ types:
       - id: tail
         type: u4
         doc: 0 in every observed layer (the 2026 0x3c90)
+      - id: style
+        type: u2
+        if: _root.release >= 19
+        doc: |
+          releases 2019 and 2020 only: the layer's line style, an object
+          pointer (a CCustomLineStyle), null when the layer names none;
+          read here as the null case (SKP_FORMAT §14.5)
   ccamera_body:
     doc: |
       CCamera schema 5 (SKP_FORMAT §10.6): NO preamble — 137-byte body,

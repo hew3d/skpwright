@@ -1,17 +1,19 @@
-//! Clean-room reader and writer for every release of the SketchUp `.skp`
-//! format: releases 3 to 8 and 2013 to 2017 (`{3.x}` to `{17.x}`, the
-//! stream container: one MFC `CArchive` object stream) and 2026 (`{26.x}`,
-//! the 2026 container: a ZIP archive of tagged records). Every release
-//! yields the same [`Model`]. Derived solely from observed `.skp` files and
-//! their COLLADA exports — no Trimble SDK. It writes every release too:
+//! Clean-room reader and writer for the SketchUp `.skp` format: releases
+//! 3 to 8 and 2013 to 2020 (`{3.x}` to `{20.x}`, the stream container:
+//! one MFC `CArchive` object stream) and the container SketchUp 2026 and
+//! 2027 save (`{26.x}`, `{27.x}`: a ZIP archive of tagged records; saves
+//! of 2021 to 2025 are expected to read alike but none has been
+//! observed). Both containers yield the same [`Model`]. Derived solely from observed `.skp` files and
+//! their COLLADA exports — no Trimble SDK. It writes both containers:
 //! [`Model::write`] authors a 2026 file from a model and [`Model::write_as`]
-//! a file of any release from 3 to 2017; [`Document`] and [`StreamDocument`]
+//! a file of any release from 3 to 2020; [`Document`] and [`StreamDocument`]
 //! edit a file of either container in place. See `docs/SKP_FORMAT.md` for
 //! the format and `docs/SDK.md` for how to use this crate.
 
 mod ar17;
 mod build17;
 mod build26;
+mod build26x;
 mod carchive;
 pub mod ctx;
 mod deflate;
@@ -21,13 +23,17 @@ mod edit26;
 mod entity;
 mod env;
 mod extract;
+mod features;
 mod file17;
 mod header;
+mod integrity;
 mod matwalk;
 mod mesh;
 mod model;
+mod owners26;
 mod read17;
 mod read26;
+mod read26x;
 mod release;
 mod resolve;
 mod settings;
@@ -44,6 +50,11 @@ pub use ctx::{detect_container, Container, Ctx};
 pub use doc17::StreamDocument;
 pub use doc26::Document;
 pub use env::WriteEnv;
+pub use features::{
+    Crs, CurrentStyle, Environment, EnvironmentImage, Features, HatchLine, HatchPattern,
+    HatchTexture, LayerFolder, PageEnvironment, PageExtras, PbrMaterial, PbrTexture, Procedure,
+    ProcedureKind, ProcedureResult, RenderHatch, Snap,
+};
 pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
 pub use tree26::{Body, Record};
 // `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
@@ -59,7 +70,7 @@ pub use settings::{
 
 /// Check a file of either container against everything known of its
 /// format: [`Document::verify`] for a 2026 file, [`StreamDocument::verify`]
-/// for a file of any release from 3 to 2017. A file that passes is
+/// for a file of any release from 3 to 2020. A file that passes is
 /// understood completely. A stream-container file is held to the grammar
 /// alone, so one that [`StreamDocument::open`] refuses for its in-place
 /// setters can still pass.
@@ -294,8 +305,9 @@ pub struct SectionPlane {
     pub pid: u32,
     pub plane: [f64; 4],
     pub hidden: bool,
-    /// Name and symbol (§16.4); empty on the stream container's walk, which
-    /// does not decode them.
+    /// Name and symbol (§16.4; stream releases 2018 and later, §14); empty
+    /// for an earlier stream release and on the continuous walk, which does
+    /// not decode them.
     pub name: String,
     pub symbol: String,
     /// The layer's archive slot (0 = the default layer); link via
@@ -306,6 +318,10 @@ pub struct SectionPlane {
     /// Whether it casts and receives shadows (§5.2, §16.4).
     pub casts_shadows: bool,
     pub receives_shadows: bool,
+    /// The plane's hatch pattern (`0x4460`): an index into
+    /// `Model::features.hatch_patterns`; `None` on the stream container
+    /// and for a plane without one.
+    pub hatch: Option<usize>,
 }
 
 impl Default for SectionPlane {
@@ -322,6 +338,7 @@ impl Default for SectionPlane {
             material: None,
             casts_shadows: true,
             receives_shadows: true,
+            hatch: None,
         }
     }
 }
@@ -467,6 +484,10 @@ pub struct Guide {
     /// Whether it casts and receives shadows (§5.2, §16.4).
     pub casts_shadows: bool,
     pub receives_shadows: bool,
+    /// The dash pattern as a 16-bit mask: `0xFFFF` solid, `0x3333` dashed,
+    /// `0x8888` dotted, `0xF0F0` long dashes, `0x1C47` dash-dot-dash (the
+    /// four values SketchUp's patterns store; any mask round-trips).
+    pub stipple: u16,
 }
 
 /// A typed attribute-dictionary value.
@@ -553,6 +574,45 @@ pub enum Owner {
     /// The document's display settings, `Model::rendering` (§10.7): a
     /// renderer keeps its own settings there.
     RenderingOptions,
+    /// The document's current style settings (§16.10), kept apart from
+    /// the style list.
+    CurrentStyle,
+    /// The model's axes, `Model::axes` (§16.10).
+    Axes,
+    /// The model's shadow settings, `Model::shadows` (§16.10).
+    ShadowInfo,
+    /// Index into the line styles of the file (§16.10): the twelve stock
+    /// styles a written file holds, in their order.
+    LineStyle(usize),
+    /// Index into `Model::scenes`: the scene's own record (§16.10).
+    Scene(usize),
+    /// Index into `Model::scenes`: the scene's copy of the display
+    /// settings (§16.10).
+    SceneRendering(usize),
+    /// A layer folder of `Model::features.layer_folders`, by its place
+    /// in pre-order (§16.10): a folder before its own folders, the first
+    /// top folder being 0.
+    LayerFolder(usize),
+    /// Index into `Model::features.hatch_patterns` (§16.10).
+    HatchPattern(usize),
+}
+
+impl Owner {
+    /// An owner only the 2026 container holds: the model's settings
+    /// and lists rather than an object of its drawing.
+    pub(crate) fn is_settings(self) -> bool {
+        matches!(
+            self,
+            Owner::CurrentStyle
+                | Owner::Axes
+                | Owner::ShadowInfo
+                | Owner::LineStyle(_)
+                | Owner::Scene(_)
+                | Owner::SceneRendering(_)
+                | Owner::LayerFolder(_)
+                | Owner::HatchPattern(_)
+        )
+    }
 }
 
 /// A classification schema stored with the model (§4, §16.1): the
@@ -738,7 +798,7 @@ pub struct GeometryRun {
 }
 
 /// A recorded parse anomaly (Phase 0.4). Clean files of releases 2013 to
-/// 2017 parse with **zero desync diagnostics** on the continuous walk (every
+/// 2020 parse with **zero desync diagnostics** on the continuous walk (every
 /// release from 3 is read by the grammar first; `Resync`/`Truncated`/
 /// `Skipped` — a standing regression test); `RunFiltered` is also recorded
 /// but fires by design on
@@ -844,7 +904,7 @@ pub enum RunFilterReason {
 impl Diagnostic {
     /// Desync diagnostics indicate the walker lost and re-found (or lost and
     /// gave up on) the stream — never expected on a clean file of releases
-    /// 2013 to 2017.
+    /// 2013 to 2020.
     pub fn is_desync(&self) -> bool {
         !matches!(
             self,

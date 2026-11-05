@@ -61,11 +61,12 @@ fn release_dir(r: Release) -> String {
     }
 }
 
-/// The releases before 2017 that the grammar holds.
+/// The releases other than 2017 that the grammar holds: 3 to 8, 2013 to
+/// 2016 and 2018 to 2020 (2017 is the base the others are told from).
 fn older() -> Vec<Release> {
     Release::ALL
         .into_iter()
-        .filter(|r| r.grammar() && *r < Release::R2017)
+        .filter(|r| r.grammar() && *r != Release::R2017)
         .collect()
 }
 
@@ -248,8 +249,13 @@ fn baseline() -> (Vec<Case>, Asked) {
             let file = p.file_name().unwrap().to_string_lossy().into_owned();
             let name = format!("{}/{file}", release_dir(r));
             let bytes = std::fs::read(&p).unwrap();
-            let twin_bytes = std::fs::read(corpus().join("2017").join(&file))
-                .unwrap_or_else(|e| panic!("{name}: no 2017 twin: {e}"));
+            // A file of a post-2017 feature has no 2017 original; it was
+            // made from the box model, which serves as its twin.
+            let twin_path = Some(corpus().join("2017").join(&file))
+                .filter(|p| p.exists())
+                .unwrap_or_else(|| corpus().join("2017").join("box.skp"));
+            let twin_bytes =
+                std::fs::read(&twin_path).unwrap_or_else(|e| panic!("{name}: no 2017 twin: {e}"));
             let twin = Model::parse(&twin_bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             let (mut reached, mut writing) = (Vec::new(), Vec::new());
             let base = library(r, &bytes, &twin, &mut reached, &mut writing)

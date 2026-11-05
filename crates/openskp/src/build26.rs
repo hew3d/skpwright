@@ -293,7 +293,7 @@ fn camera_record(c: &Camera) -> Record {
             Record::u8(0x34C6, 1),
             Record::u8(0x34C7, 0),
             Record::empty(0x34C8),
-            Record::f64(0x34C9, 0.0),
+            Record::f64(0x34C9, c.image_width),
             Record::u8(0x34CA, c.two_point_perspective as u8),
             Record::f64(0x34CB, c.scale_2d),
             Record::f64(0x34CC, c.offset_2d[0]),
@@ -317,6 +317,7 @@ fn default_camera() -> Camera {
         aspect_ratio: 0.0,
         scale_2d: 1.0,
         offset_2d: [0.0; 2],
+        image_width: 0.0,
     }
 }
 
@@ -410,6 +411,15 @@ fn rendering_record(ro: &RenderingOptions, sketchy: bool) -> Record {
         f32v(0x7389, 1.0),
         col(0x738A, [0, 0, 0, 0xFF]),
     ];
+    // The default section fill style flag follows the section fill colour
+    // when the settings name it (2027 files); older files lack it.
+    if ro.default_section_fill_style.is_some() {
+        let at = fields
+            .iter()
+            .position(|(t, _)| *t == 0x7373)
+            .map_or(fields.len(), |p| p + 1);
+        fields.insert(at, u8v(0x738C, 0));
+    }
     for (field, (_, v)) in RO_FIELDS.iter().zip(ro.values()) {
         let Some(v) = v else { continue };
         // Encoded by the record's kind: a bool-typed setting can live in a
@@ -423,6 +433,12 @@ fn rendering_record(ro: &RenderingOptions, sketchy: bool) -> Record {
         let bytes = ro_bytes(field.kind, v);
         if let Some(slot) = fields.iter_mut().find(|(t, _)| *t == field.tag) {
             slot.1 = bytes;
+        }
+    }
+    // The mode applies while the edges are on (`edges` wins when off).
+    if let Some(m) = ro.edges_mode.filter(|_| ro.edges) {
+        if let Some(slot) = fields.iter_mut().find(|(t, _)| *t == 0x7341) {
+            slot.1 = m.to_le_bytes().to_vec();
         }
     }
     Record::kids(
@@ -441,12 +457,15 @@ fn ro_bytes(kind: RoKind, v: RoValue) -> Vec<u8> {
         RoValue::U32(x) => x,
         RoValue::Rgba(c) => u32::from_le_bytes(c),
         RoValue::F64(f) => f as u32,
+        RoValue::F32(f) => f as u32,
     };
     match (kind, v) {
         (RoKind::Bool, _) => vec![(n != 0) as u8],
         (RoKind::U32, _) | (RoKind::Rgba, _) => n.to_le_bytes().to_vec(),
         (RoKind::F64, RoValue::F64(f)) => f.to_le_bytes().to_vec(),
         (RoKind::F64, _) => (n as f64).to_le_bytes().to_vec(),
+        (RoKind::F32, RoValue::F32(f)) => f.to_le_bytes().to_vec(),
+        (RoKind::F32, _) => (n as f32).to_le_bytes().to_vec(),
     }
 }
 
@@ -675,6 +694,10 @@ struct Tables {
     /// Texts and dimensions with an anchor on where two edges meet whose
     /// second edge the file does not hold.
     lost_crossings: usize,
+    /// The id of each hatch pattern of the model's features.
+    hatch_ids: Vec<u64>,
+    /// The hatch pattern of an instance, by its place in its run.
+    instance_hatch: HashMap<crate::Owner, usize>,
 }
 
 impl Tables {
@@ -989,7 +1012,15 @@ fn container(
                         .unwrap_or_else(|| random_guid(seed))
                         .to_vec(),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                owner
+                    .and_then(|o| t.instance_hatch.get(&o))
+                    .and_then(|&h| t.hatch_ids.get(h))
+                    .map(|&id| Record::narrow(0x1969, id)),
+            )
+            .collect(),
         );
         (id, rec)
     };
@@ -1100,7 +1131,7 @@ fn container(
                         )],
                     ),
                     Record::f64s_of(0x426A, &v),
-                    Record::u16(0x426B, 0xFFFF),
+                    Record::u16(0x426B, g.stipple),
                 ],
             )
         })
@@ -1211,7 +1242,14 @@ fn container(
                     Record::f64s_of(0x445D, &s.plane),
                     Record::string(0x445E, &name),
                     Record::string(0x445F, &symbol),
-                ],
+                ]
+                .into_iter()
+                .chain(
+                    s.hatch
+                        .and_then(|h| t.hatch_ids.get(h))
+                        .map(|&id| Record::narrow(0x4460, id)),
+                )
+                .collect(),
             )
         })
         .collect();
@@ -1290,6 +1328,46 @@ fn container(
         }
     }
 
+    // Snaps (§16.19), of the container that holds them.
+    let mut snap_ids = Vec::new();
+    {
+        let here = model
+            .definitions
+            .iter()
+            .position(|d| run.def_index.is_some() && d.map_index == run.def_index);
+        let snaps: Vec<Record> = model
+            .features
+            .snaps
+            .iter()
+            .filter(|sn| {
+                if is_root {
+                    sn.definition.is_none()
+                } else {
+                    sn.definition.is_some() && sn.definition == here
+                }
+            })
+            .map(|sn| {
+                let id = ids.keep(sn.pid);
+                t.note(sn.pid, id, is_root);
+                snap_ids.push(id);
+                Record::kids(
+                    0x7530,
+                    vec![
+                        drawing(id, None, None, SHADOW_FLAGS, None),
+                        Record::f64s_of(0x7531, &v3_in(sn.position_m)),
+                        Record::f64s_of(0x7532, &sn.normal),
+                        Record::f64s_of(0x7533, &sn.third_axis),
+                        Record::f64s_of(0x7534, &sn.x_axis),
+                        Record::u32(0x7535, sn.kind),
+                    ],
+                )
+            })
+            .collect();
+        if !snaps.is_empty() {
+            kids.push(Record::kids(0x139D, snaps));
+        }
+    }
+
     kids.push(Record::empty(0x139E));
     let mut order: Vec<u64> = Vec::new();
     order.extend(&eids);
@@ -1304,6 +1382,7 @@ fn container(
     order.extend(&text_ids);
     order.extend(&dim_ids);
     order.extend(&radial_ids);
+    order.extend(&snap_ids);
     // An empty container lists no entities and holds no `0x138e`.
     if !order.is_empty() {
         kids.push(Record::id_list(0x138E, &order));
@@ -1367,7 +1446,86 @@ fn container(
             &[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]],
         ));
     }
+    // The result of the procedure that made this definition (§16.19).
+    let procedure = model.features.procedures.iter().find(|p| {
+        !is_root
+            && run.def_index.is_some()
+            && model.definitions[p.definition].map_index == run.def_index
+    });
+    if let Some(p) = procedure.filter(|p| !p.results.is_empty()) {
+        let mut comps = Vec::new();
+        let mut groups = Vec::new();
+        let mut result_ids = Vec::new();
+        let mut placements = Vec::new();
+        for r in &p.results {
+            let defref = defref_of(model, r.definition).unwrap_or(0);
+            let (id, rec) = instance(
+                r.pid,
+                defref,
+                &r.transform,
+                r.material,
+                r.hidden,
+                r.layer,
+                None,
+                Some((
+                    r.casts_shadows,
+                    r.receives_shadows,
+                    r.locked,
+                    r.guid.as_str(),
+                )),
+                ids,
+                t,
+            );
+            result_ids.push(id);
+            placements.push((defref, r.transform));
+            if r.is_group {
+                groups.push(Record::kids(0x1D4C, vec![rec]));
+            } else {
+                comps.push(rec);
+            }
+        }
+        let mut inner = vec![Record::kids(0x07D0, vec![Record::u8(0x07D3, SHADOW_FLAGS)])];
+        if !comps.is_empty() {
+            inner.push(Record::kids(0x138C, comps));
+        }
+        if !groups.is_empty() {
+            inner.push(Record::kids(0x138D, groups));
+        }
+        inner.push(Record::empty(0x139E));
+        inner.push(Record::id_list(0x138E, &result_ids));
+        inner.push(Record::kids(
+            0x139B,
+            vec![Record::kids(0x639F, vec![Record::empty(0x63A0)])],
+        ));
+        inner.push(Record::u8(0x139F, 1));
+        if let Some([lo, hi]) = add_placements(model, None, &placements, &mut t.bounds, 0) {
+            inner.push(Record::f64s_of(
+                0x13A0,
+                &[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]],
+            ));
+        }
+        kids.push(Record::kids(
+            0x13A4,
+            vec![Record::kids(0x13EC, vec![Record::kids(0x1388, inner)])],
+        ));
+    }
     Record::kids(0x1388, kids)
+}
+
+/// The reference a placement of definition `index` names it by.
+fn defref_of(model: &Model, index: usize) -> Option<u32> {
+    model
+        .definitions
+        .get(index)?
+        .map_index
+        .map(|m| m as u32)
+        .or_else(|| {
+            model
+                .definition_links
+                .iter()
+                .find(|l| l.1 == index)
+                .map(|l| l.0)
+        })
 }
 
 /// The run a placement's definition ref names.
@@ -1395,11 +1553,27 @@ fn live_runs(model: &Model) -> HashSet<usize> {
         .collect();
     while let Some(ri) = stack.pop() {
         let run = &model.geometry[ri];
+        // The placements in the wrapper of a procedure's result count.
+        let results = model
+            .features
+            .procedures
+            .iter()
+            .filter(|p| {
+                run.def_index.is_some()
+                    && model
+                        .definitions
+                        .get(p.definition)
+                        .and_then(|d| d.map_index)
+                        == run.def_index
+            })
+            .flat_map(|p| p.results.iter())
+            .filter_map(|r| defref_of(model, r.definition));
         let refs = run
             .placed
             .iter()
             .map(|p| p.defref)
-            .chain(run.images.iter().map(|i| i.defref));
+            .chain(run.images.iter().map(|i| i.defref))
+            .chain(results);
         for r in refs.filter_map(|d| run_of_ref(model, d)) {
             if live.insert(r) {
                 stack.push(r);
@@ -1427,13 +1601,28 @@ fn run_bounds(
     }
     cache.insert(ri, None);
     let run = &model.geometry[ri];
-    let mut b = bounds_in(run, model, &|d| d == run.def_index);
-    let placements = run
+    let b = bounds_in(run, model, &|d| d == run.def_index);
+    let placements: Vec<(u32, [f64; 13])> = run
         .placed
         .iter()
         .map(|p| (p.defref, p.transform))
-        .chain(run.images.iter().map(|i| (i.defref, i.transform)));
-    for (defref, t) in placements.collect::<Vec<_>>() {
+        .chain(run.images.iter().map(|i| (i.defref, i.transform)))
+        .collect();
+    let b = add_placements(model, b, &placements, cache, depth);
+    cache.insert(ri, b);
+    b
+}
+
+/// `b` grown by the eight corners of each placed definition's bounds
+/// under its placement transform.
+fn add_placements(
+    model: &Model,
+    mut b: Option<[[f64; 3]; 2]>,
+    placements: &[(u32, [f64; 13])],
+    cache: &mut HashMap<usize, Option<[[f64; 3]; 2]>>,
+    depth: usize,
+) -> Option<[[f64; 3]; 2]> {
+    for &(defref, t) in placements {
         let Some(child) =
             run_of_ref(model, defref).and_then(|c| run_bounds(model, c, cache, depth + 1))
         else {
@@ -1454,7 +1643,6 @@ fn run_bounds(
             });
         }
     }
-    cache.insert(ri, b);
     b
 }
 
@@ -2077,6 +2265,7 @@ fn written_units(model: &Model) -> crate::settings::Units {
 /// releases 3 to 8 or 2013 to 2016 has no other reader and is written as
 /// read.
 pub(crate) fn validate(model: &Model) -> Result<(), Error> {
+    crate::build26x::validate(model)?;
     let bad = |msg: String| Err(Error(format!("model cannot be written: {msg}")));
     let release: u32 = model
         .version
@@ -2204,7 +2393,20 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
 
 pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     validate(model)?;
-    let version = if model.version.starts_with("{26.") {
+    // The file declares the family whose sections it holds: what only
+    // SketchUp 2027 writes (hatch patterns, environments, snaps,
+    // procedures, a coordinate system ...) makes it a 2027 file; a model
+    // read from a 2026-container file keeps its own family.
+    let desktop = model.version.starts_with("{27.") || {
+        // A renamed current style is no more 2027's than a 2026 file's own
+        // settings; the modified flag is only observed in 2027's files.
+        let mut f = model.features.clone();
+        let modified = f.current_style.take().is_some_and(|c| c.modified);
+        !f.is_empty() || modified
+    };
+    let version = if desktop {
+        "{27.0.267}".to_string()
+    } else if model.version.starts_with("{26.") {
         model.version.clone()
     } else {
         "{26.2.0}".to_string()
@@ -2234,6 +2436,14 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         .chain(model.dimensions.iter().map(|d| d.pid))
         .chain(model.radial_dimensions.iter().map(|d| d.pid))
         .chain(model.guides.iter().map(|g| g.pid))
+        .chain(model.features.snaps.iter().map(|s| s.pid))
+        .chain(
+            model
+                .features
+                .procedures
+                .iter()
+                .flat_map(|p| p.results.iter().map(|r| r.pid)),
+        )
         .max()
         .unwrap_or(0);
     let mut ids = Ids {
@@ -2271,7 +2481,31 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         bounds: HashMap::new(),
         lost_radial_dimensions: 0,
         lost_crossings: 0,
+        hatch_ids: Vec::new(),
+        instance_hatch: HashMap::new(),
     };
+    // ---- hatch patterns: their ids come first, as SketchUp allocates them
+    tables.hatch_ids = model
+        .features
+        .hatch_patterns
+        .iter()
+        .map(|_| ids.fresh())
+        .collect();
+    {
+        // An instance is named by its place in `Model::instances`, which
+        // lists the runs' placements in run order.
+        let mut first = 0usize;
+        for (r, run) in model.geometry.iter().enumerate() {
+            for &(i, h) in &model.features.instance_hatch {
+                if (first..first + run.placed.len()).contains(&i) {
+                    tables
+                        .instance_hatch
+                        .insert(crate::Owner::Instance(r, i - first), h);
+                }
+            }
+            first += run.placed.len();
+        }
+    }
 
     // ---- materials: records, XML, image entries
     let mut taken = HashSet::new();
@@ -2299,6 +2533,15 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             ),
             Record::empty(0x32CB),
         ];
+        let pbr = model
+            .features
+            .material_pbr
+            .iter()
+            .find(|(m, _)| *m == material_ids.len() - 1)
+            .map(|(_, p)| p);
+        if let Some(p) = pbr {
+            crate::build26x::set_pbr_images(p, &folder, &mut doc);
+        }
         match mat {
             Material::Solid {
                 rgba,
@@ -2313,6 +2556,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                         [rgba[0], rgba[1], rgba[2]],
                         *opacity,
                         *colorize_type,
+                        pbr,
                     )
                     .into_bytes(),
                 );
@@ -2376,6 +2620,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                         applied_size_in.unwrap_or((1.0, 1.0)),
                         *opacity,
                         *colorize_type,
+                        pbr,
                     )
                     .into_bytes(),
                 );
@@ -2385,6 +2630,15 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                     rec.push(Record::u32(0x32CD, 70));
                 }
             }
+        }
+        // The hatch pattern the material uses (`0x32cf`), last.
+        if let Some(&(_, h)) = model
+            .features
+            .material_hatch
+            .iter()
+            .find(|(m, _)| *m == material_ids.len() - 1)
+        {
+            rec.push(Record::narrow(0x32CF, tables.hatch_ids[h]));
         }
         material_records.push(Record::kids(0x32C8, rec));
     }
@@ -2671,6 +2925,30 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 Record::string(0x157F, &d.description),
                 Record::string(0x1580, &d.source_path),
                 Record::u8(0x1582, d.flag as u8),
+            ]
+            .into_iter()
+            .chain(
+                model
+                    .features
+                    .procedures
+                    .iter()
+                    .find(|p| p.definition == i)
+                    .map(|p| {
+                        Record::kids(
+                            0x1588,
+                            vec![Record::kids(
+                                0x7EC2,
+                                vec![
+                                    Record::string(0x7EC3, &p.name),
+                                    Record::u32(0x7EC4, p.version),
+                                    Record::u32(0x7EC5, p.flags),
+                                    Record::string(0x7EC6, &p.parameters),
+                                ],
+                            )],
+                        )
+                    }),
+            )
+            .chain([
                 Record::u32(
                     0x1583,
                     match d.kind {
@@ -2682,7 +2960,8 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 Record::u32(0x1581, d.timestamp),
                 behaviour_record(b),
                 Record::kids(0x1585, vec![Record::kids(0x251C, thumbnail_kids)]),
-            ],
+            ])
+            .collect(),
         ));
     }
     let root_run = model.geometry.iter().find(|r| r.def_index.is_none());
@@ -2789,6 +3068,9 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             .into_iter()
             .map(|w| (w.0, w.1))
             .collect();
+    let current_name_default = current_name.clone();
+    let current_style = model.features.current_style.as_ref();
+    let current_name = current_style.map_or(current_name, |c| c.name.clone());
     let current_folder = folder_name(&current_name, &mut style_folders);
     // The current-settings document carries the style's own name: in every
     // observed file it is byte-identical to the active style's document,
@@ -2796,8 +3078,10 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     doc.set_entry(
         &format!("styles/{current_folder}/style.xml"),
         xml26::style_xml(
-            &current.name,
-            &current.description,
+            current_style
+                .filter(|c| c.name != current_name_default)
+                .map_or(&current.name, |c| &c.name),
+            current_style.map_or(&current.description, |c| &c.description),
             model.rendering.as_ref().unwrap_or(&current.settings),
             &current_wms,
             &current.items,
@@ -2824,7 +3108,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                         ],
                     )],
                 ),
-                Record::u8(0x697C, 0),
+                Record::u8(0x697C, current_style.is_some_and(|c| c.modified) as u8),
             ],
         )],
     );
@@ -2962,7 +3246,19 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         .enumerate()
         .map(|(k, s)| {
             let mut bits = s.saved.0 | 512;
-            if s.saved.has(SceneProperties::HIDDEN_GEOMETRY) {
+            // A page that does not save the environment property.
+            if model
+                .features
+                .scene_environment
+                .iter()
+                .any(|(i, p)| *i == k && !p.saved)
+            {
+                bits &= !512;
+            }
+            // A 2017 page saves one hidden-geometry property; 2026 splits
+            // it in two. A page that already holds a bit past the 2017 ones
+            // (a page read from a 2026 file) has its own.
+            if s.saved.has(SceneProperties::HIDDEN_GEOMETRY) && s.saved.0 < 128 {
                 bits |= SceneProperties::HIDDEN_GEOMETRY_2 | SceneProperties::HIDDEN_OBJECTS;
             }
             let mut kids = vec![
@@ -3004,19 +3300,21 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             if let Some(sh) = &s.shadows {
                 kids.push(Record::kids(0x714E, vec![shadow_record(sh)]));
             }
-            kids.push(Record::kids(
-                0x715B,
-                vec![
-                    Record::u8(0x7B0F, 0),
-                    Record::u8(0x7B10, 0),
-                    Record::u32(0x7B11, 0),
-                    Record::f32(0x7B12, 1.0),
-                    Record::f32(0x7B13, 1.0),
-                    Record::u8(0x7B14, 0),
-                    Record::u32(0x7B15, 0),
-                    Record::u32(0x7B16, 0),
-                ],
-            ));
+            if bits & 512 != 0 {
+                kids.push(Record::kids(
+                    0x715B,
+                    vec![
+                        Record::u8(0x7B0F, 0),
+                        Record::u8(0x7B10, 0),
+                        Record::u32(0x7B11, 0),
+                        Record::f32(0x7B12, 1.0),
+                        Record::f32(0x7B13, 1.0),
+                        Record::u8(0x7B14, 0),
+                        Record::u32(0x7B15, 0),
+                        Record::u32(0x7B16, 0),
+                    ],
+                ));
+            }
             if let Some(a) = &s.axes {
                 kids.push(Record::kids(0x714F, vec![axes_record(Some(a))]));
             }
@@ -3276,6 +3574,9 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                         k.insert(0, Record::kids(0x05DC, vec![a]));
                     }
                 }
+                if let Some(h) = &model.features.render_hatch {
+                    crate::build26x::insert_render_hatch(&mut ro, h);
+                }
                 vec![ro]
             }),
             Record::kids(
@@ -3400,10 +3701,28 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     );
     // `0x03e9` is the next id to allocate: past the line styles too.
     let mut top = top;
+    if let Some(list) = crate::build26x::hatch_list(model, &tables.hatch_ids, &mut doc) {
+        crate::build26x::insert_hatch_list(&mut top, list);
+    }
     if let (Some(id), crate::tree26::Body::Kids(kids)) = (current_photo, &mut top.body) {
         if let Some(at) = kids.iter().position(|r| r.tag == 0x0201) {
             kids.insert(at + 1, Record::narrow(0x0202, id));
         }
+    }
+    let folder_ids =
+        crate::build26x::apply_layer_features(model, &mut top, &layer_ids, &mut || ids.fresh());
+    crate::build26x::apply_page_extras(model, &mut top, &folder_ids);
+    let lost_owners = crate::owners26::write(model, &mut top, &mut |o| tables.attributes(o, None));
+    crate::build26x::apply_environments(model, &mut top, &mut doc, &mut || ids.fresh());
+    if let (false, crate::tree26::Body::Kids(kids)) =
+        (model.features.procedure_kinds.is_empty(), &mut top.body)
+    {
+        kids.push(crate::build26x::procedure_registry(
+            &model.features.procedure_kinds,
+        ));
+    }
+    if let (Some(c), crate::tree26::Body::Kids(kids)) = (&model.features.crs, &mut top.body) {
+        kids.push(crate::build26x::crs_section(c));
     }
     let last = ids.fresh();
     if let Some(r) = top.path_mut(&[0x01F5, 0x03E8, 0x03E9]) {
@@ -3434,7 +3753,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     let temp: String = guid.iter().map(|b| format!("{b:02x}")).collect();
     doc.set_entry(
         "meta/meta.dat",
-        xml26::meta_dat(&guid, unit_name, &temp, xml26::now_secs()),
+        xml26::meta_dat(&guid, unit_name, &temp, xml26::now_secs(), desktop),
     );
     doc.set_tree(&top);
     if previews_left_out > 0 {
@@ -3458,6 +3777,11 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         doc.notes.push(format!(
             "{} relationships name entities their list does not hold and are left out",
             tables.lost_relationships
+        ));
+    }
+    if lost_owners > 0 {
+        doc.notes.push(format!(
+            "{lost_owners} settings or lists with dictionaries have no record in the file and are left out"
         ));
     }
     if tables.lost_values > 0 {
@@ -3500,6 +3824,7 @@ fn thumbnail_camera() -> Camera {
         aspect_ratio: 0.0,
         scale_2d: 1.0,
         offset_2d: [0.0; 2],
+        image_width: 0.0,
     }
 }
 

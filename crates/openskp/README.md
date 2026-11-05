@@ -38,10 +38,11 @@ inherited materials, and visibility. Coordinates are exposed in metres
 (`openskp::INCH` converts from the file's f64 inches). `header_info`
 identifies any `.skp` from its header alone.
 
-**Supported:** every release, read and written. Releases 3 to 8 and 2013
-to 2017 (`{3.x}` to `{17.x}`) share the stream container, one MFC
-`CArchive` object stream; release 2026 (`{26.x}`, what current SketchUp
-saves) is a ZIP archive of tagged records. All produce the same `Model`,
+**Supported:** releases 3 to 8 and 2013 to 2020 (`{3.x}` to `{20.x}`),
+which share the stream container, one MFC `CArchive` object stream, and
+the 2026 container (`{26.2.0}`, `{27.0.267}` as observed), a ZIP archive
+of tagged records; both read and written. Releases 2021 to 2025 are
+unobserved. All produce the same `Model`,
 and `Model::release()` reports which stream-container release a model was
 read from. Every 2017 corpus file but `section-plane-deactivated.skp`
 has a 2026 twin that reads equivalent to it, and the COLLADA-oracle
@@ -65,14 +66,15 @@ for note in &notes {
 
 `Document` round-trips a 2026 file byte for byte and takes surgical
 edits; `Document::from_model` authors a 2026 file from any model.
-`StreamDocument` does the same for a file of any release 3 to 2017
+`StreamDocument` does the same for a file of any release 3 to 2020
 (`StreamDocument::from_model(&model, Release::R2017)` authors one), takes
 in-place edits, and checks a file against the whole-file grammar with
 `verify()`. Writing to an earlier release drops what it cannot hold and
 reports each drop as a note.
 
-Releases 2018 to 2025 are unobserved; a file whose header strings are
-followed by a ZIP archive is read as a 2026 file. Every observed file of
+Releases 2021 to 2025 are unobserved: a file whose header strings are
+followed by a ZIP archive is read as a 2026 file, expected to work and
+unverified. Every observed file of
 releases 3 to 6 and 2013 to 2016 was written by SketchUp Make 2017
 saving to that release, so a few layout details of those releases are
 marked candidate in the spec, and each release other than 2017 and 2026

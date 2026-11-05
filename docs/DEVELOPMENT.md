@@ -28,6 +28,21 @@ from three kinds of evidence:
    public behavior, which converted decoding from guessing into walking
    known conventions.
 
+The features added after 2017 (`SKP_FORMAT.md` §16.17 to §16.26) were
+decoded the same way, from files SketchUp 2027 saved. Each file adds one
+feature, or changes one setting, in a fixed base model. SketchUp's Ruby
+console is the instrument that makes the change, as the menus would; a
+script says only which value was typed, and no name or constant of the
+API is cited as evidence for a layout. The file is saved, its record tree
+(`tools/skp26.py tree`) and archive entries are diffed against the base,
+and the typed value (a name, a colour, a number chosen to be unique) is
+located in the changed bytes. A field that was authored once, with one
+value, is marked **candidate**; a field is settled by a second file that
+varies it alone (the `j-` and `k-` files of `corpus/2027`). Several
+attempts left no trace in the saved file (a diffusion image, the open
+group or component), and the specification records them as unknown
+rather than as absent.
+
 Record bodies were decoded smallest-first (vertex → edge → face → solids
 → components → materials → UVs), each promoted into the spec only with a
 corpus file and offsets as evidence. Three oracle tiers gate correctness:
@@ -62,12 +77,16 @@ continue-past-unknown parsing has to be architected, not patched in.
   - `carchive.rs` — the MFC tag protocol, one shared store map, big-tag
     escapes, escalated strings.
   - `read26.rs`, `settings26.rs`, `zip.rs` — the 2026 container: the ZIP
-    reader and the tagged record tree; the path every current SketchUp
-    file takes.
+    reader and the tagged record tree; the path every file of SketchUp
+    2026 and 2027 takes (2021 to 2025 unobserved).
+  - `features.rs`, `read26x.rs`, `build26x.rs` — the post-2017 features:
+    the `Features` types, the reader that fills them from the record tree
+    and the archive's XML entries, and the writer that puts them back
+    (`docs/WRITING.md`).
   - `ar17.rs`, `file17.rs`, `read17.rs` — the stream container: the
     symmetric codec, the grammar of the whole file, and the reader that
     builds the model from it; the path for every file of releases 3 to
-    8 and 2013 to 2017, and the one the writer writes by for them.
+    8 and 2013 to 2020, and the one the writer writes by for them.
     `release.rs` holds the release-dependent predicates and the version
     maps (`SKP_FORMAT.md` §14).
   - `walk2.rs` — the continuous single-archive walk with deterministic
@@ -118,6 +137,7 @@ continue-past-unknown parsing has to be architected, not patched in.
 | 6 | The single-archive model: the continuous walk, whole-model COLLADA equivalence, the third-party benchmark, and the C ABI mesh surface |
 | 7 | Writing: the lossless 2026 document, the zlib-exact encoder, authoring from a `Model`, surgical edits, SketchUp acceptance |
 | 8 | Writing 2017: the whole-file grammar on a symmetric codec, its byte-identical round trip, authoring from a `Model` |
+| 9 | Releases 2018 to 2020 in the same grammar, and the features of the 2026 container added after 2017 (`Model::features`) |
 
 ## Acceptance state
 
@@ -139,9 +159,16 @@ The current test suite is the acceptance record
 - Every remaining unknown byte range is catalogued in `SKP_FORMAT.md`
   §15.
 - Every corpus file of every release reproduces byte for byte through
-  the whole-file grammar, and every corpus model of either container
-  writes as a 2026 file and as a file of each release from 3 to 2017
-  that reads back equivalent.
+  the whole-file grammar, the checkpoint sets of 2018, 2019 and 2020
+  included, and every corpus model of either container writes as a 2026
+  file and as a file of each release from 3 to 2020 that reads back
+  equivalent.
+- The files of `corpus/2027` read as authored, `Document::open(b).write()
+  == b` for each, and each model writes to a file that reads back to an
+  equal `Features` (`crates/openskp/tests/post2017_hatch.rs`,
+  `post2017_layers_render.rs`, `post2017_pbr_env.rs`,
+  `post2017_pages_misc.rs`). Single-option files not in the corpus are
+  read from an authoring folder when it exists.
 - SketchUp acceptance of written releases: for each release from 3 to
   8 and 2013 to 2016, corpus models converted with `openskp convert
   --to <release>` were opened in SketchUp Make 2017 (driven through the
@@ -155,6 +182,13 @@ The current test suite is the acceptance record
   `layers`, `instance-scaled`, `annotation-order`, `match-photo`) plus
   `dimension` and `dimension-radius-arc`. The saved copies and dumps are
   kept outside the repository with the pinned save sets.
+- SketchUp 2027 acceptance of releases 2018, 2019 and 2020 and of the
+  post-2017 features: models written by `openskp convert --to <release>`
+  and files authored with `Model::features` were opened in SketchUp 2027
+  and re-saved, and the re-save matched the written file in content apart
+  from the thumbnails SketchUp regenerates. The checkpoint sets of
+  `corpus/2018` to `corpus/2020` were written by SketchUp 2027 itself
+  (`corpus/README.md`).
 
 Beyond the corpus, `crates/openskp/tests/external_models.rs` is an
 opt-in check against production-scale third-party `.skp` files that
@@ -217,6 +251,27 @@ SketchUp acceptance procedure (`docs/WRITING.md`) into a directory,
 and `OPENSKP_RESAVE17_PAIRS` compares SketchUp Make 2017's saves with
 the files they were saved from.
 
+## Finding fields the readers do not decode
+
+A completeness sweep with a SketchUp that can set properties from a script
+(an instrument; no API is evidence): from one saved base model, make a
+copy per property, change that one property, save it, and compare the
+typed model (`cargo run --release --example modeldump <file>` prints the
+whole `Model` with `Debug`) of the copy with the base's, a second save of
+the base subtracting what a save changes by itself (thumbnails, GUIDs).
+A copy whose file changed but whose typed model did not names a field not
+yet decoded. The same copies saved for 2018, 2019 and 2020 and compared
+the same way show which fields the stream container stores. The sweeps
+that found the post-2017 fields covered every key of the rendering
+options, the shadow settings, the units and page options, a property or
+two of every entity type, an attribute dictionary on every kind of
+owner, and the per-page rendering and shadow settings.
+
+`OPENSKP_POST2017_DIR` (SketchUp 2027's 2018, 2019 and 2020 saves of the
+2017 models, `tests/years.rs`) and `OPENSKP_TWINS27_DIR` (its 2026-container
+saves of the same models, `tests/twins27.rs`) name local evidence that is
+not committed.
+
 ## The mutation test
 
 The checkpoint sets must be enough to tell every release rule from a
@@ -228,9 +283,9 @@ cargo test --release -p openskp --features mutation --test mutation -- --nocaptu
 
 Each layout predicate of `Release` (`crates/openskp/src/release.rs`,
 one per measured difference of `SKP_FORMAT.md` §14) is a `Rule`. A
-cell is a rule at one release before 2017; the test makes one cell
-wrong at a time: a presence negated, a length or range end one byte
-longer, the display-settings parts of release 5 in place of those of
+cell is a rule at one release other than 2017 (3 to 8, 2013 to 2016 and
+2018 to 2020); the test makes one cell wrong at a time: a presence
+negated, a length or range end one byte longer, the display-settings parts of release 5 in place of those of
 6 and later (release 6's before). The cargo feature `mutation` holds
 the hooks: `openskp::mutation::set_mutation` picks the cell, and every
 rule records the cells it is asked at (`consulted`,
@@ -238,7 +293,7 @@ rule records the cells it is asked at (`consulted`,
 call that compiles away, and nothing else changes.
 
 A pass under the right rules handles every committed file of releases
-3 to 8 and 2013 to 2016: `verify` (the grammar reads the file and
+3 to 8, 2013 to 2016 and 2018 to 2020: `verify` (the grammar reads the file and
 writes it back to the same bytes) and the model read whole; the cells
 this asks are the reachable ones, and reachability is measured, never
 listed. The pass then writes the model back as its release and as 2017,
@@ -256,7 +311,7 @@ not counted; it is printed apart. The comparisons run under the right
 rules, so a kill is always the library's handling of a committed file.
 Every reachable cell must be killed by another criterion; the test
 prints how many files kill each cell, and which cells only one file
-kills. It takes about 30 seconds.
+kills. It takes about 45 seconds.
 
 A rule that is computed from others (`thumbnail_run_len`,
 `space_run_len` and `dimension_defaults_range` call `run_len`;
@@ -285,23 +340,26 @@ Those files are load-bearing. The exact-set assertion on the checkpoint
 names in `tests/years.rs` guards their presence, and the floor on the
 number of twins does not.
 
-Of the 430 cells, 374 are reachable and all are killed. The 56 others:
+Of the 637 cells, 548 are reachable and all are killed. The 89 others:
 
-- Asked only in writing (21): `has_schema_list` at 3 to 6 and
+- Asked only in writing (24): `has_schema_list` at 3 to 6 and
   `scene_has_thumbnail` at 3 to 5, which the twin's notes or its read
   back kill (every file kills the first; `annotation-order.skp` alone
-  the second); `keeps_own_version` at every older release, which every
-  file kills; `photo_has_size` at 3 to 5, shadowed by `scene_has_photo`
-  (no scene of those releases holds a matched photo), and
-  `camera_tail_len` at 3, shadowed by `camera_is_object` (the camera
+  the second); `keeps_own_version` at every release but 2017, which
+  every file kills; `photo_has_size` at 3 to 5, shadowed by
+  `scene_has_photo` (no scene of those releases holds a matched photo),
+  and `camera_tail_len` at 3, shadowed by `camera_is_object` (the camera
   has no tail there). No file kills these last four cells.
-- Never asked (35): `run_len` at 3, `texture_has_byte` at 3 to 5,
-  `photo_tail_len` at 3 to 6, `options_tail_len` at 7 to 2016 and
+- Never asked (65): `run_len` at 3, `texture_has_byte` at 3 to 5,
+  `photo_tail_len` at 3 to 6, `options_tail_len` at 7 to 2020 and
   `attribute_has_tail` at 3, each behind a rule that leaves the whole
-  structure out at that release; and `stores_dynamic_attributes` and
-  `camera_stores_aspect` at every older release, which only the content
-  comparison of the unit tests asks (they decide what SketchUp leaves
-  out of a file, not a layout).
+  structure out at that release; `has_tail_count` at 3 to 2013,
+  `has_line_styles` at 3 to 5 and `line_style_has_second_id` at 3 to
+  2016 and 2018, behind the rules that leave the whole structure out
+  (the schema list, the style list, the dash patterns); and
+  `stores_dynamic_attributes` and `camera_stores_aspect` at every
+  release but 2017, which only the content comparison of the unit tests
+  asks (they decide what SketchUp leaves out of a file, not a layout).
 
 ## Parked / future work
 
@@ -311,7 +369,7 @@ Roughly in order of likely value:
   other than JPEG and PNG have layouts read from production models that
   cannot be redistributed (`SKP_FORMAT.md` §8.2): each needs an authored
   file that varies one setting.
-- **Releases 2018–2025.** Unobserved. `detect_container` reads any file
+- **Releases 2021–2025.** Unobserved. `detect_container` reads any file
   whose header strings are followed by a ZIP archive as a 2026 file, and
   the 2026 reader reports record tags it does not know at the top level
   and in entity containers as diagnostics, so a file from those releases
@@ -319,7 +377,9 @@ Roughly in order of likely value:
 - **Remaining 2026 unknowns.** `docs/SKP_FORMAT.md` §16.16. New 2026
   evidence is cheapest as web-app conversions of 2017 corpus files
   (`corpus/2026/README.md`); settings the web app cannot edit come from
-  SketchUp Make 2017 pairs converted the same way.
+  SketchUp Make 2017 pairs converted the same way, and what only newer
+  releases hold from one-change files saved by SketchUp 2027
+  (`corpus/2027/README.md`).
 - **Releases 3 to 8: candidates.** The layouts are decoded and every
   file of the sets reproduces; the places `SKP_FORMAT.md` §14.4 marks as
   candidates (zero-run splits, the shadow record's absent byte, a

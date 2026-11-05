@@ -213,6 +213,19 @@ pub fn same_rendering(a: &openskp::RenderingOptions, b: &openskp::RenderingOptio
     b.section_fill = None;
     a.section_fill_color = None;
     b.section_fill_color = None;
+    for ro in [&mut a, &mut b] {
+        ro.horizon_color = None;
+        ro.default_section_fill_style = None;
+        ro.ambient_occlusion = None;
+        ro.ambient_occlusion_distance = None;
+        ro.ambient_occlusion_intensity = None;
+        ro.ambient_occlusion_color_enabled = None;
+        ro.ambient_occlusion_color = None;
+        ro.ambient_occlusion_multiplier = None;
+        ro.edges_mode = None;
+        ro.edge_type = None;
+        ro.profiles_only = None;
+    }
     if a != b {
         let (da, db) = (format!("{a:?}"), format!("{b:?}"));
         let diff: Vec<String> = da
@@ -241,7 +254,11 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     // Every geometry check applies to both containers.
     let _ = a_is_2017;
     if b.container == openskp::Container::Zip {
-        assert_eq!(b.version, "{26.2.0}", "{what}");
+        assert!(
+            b.version == "{26.2.0}" || b.version == "{27.0.267}",
+            "{what}: {}",
+            b.version
+        );
         // The conversion writes a fresh model GUID into meta/meta.dat.
         let guid = b.model_guid.as_deref().expect("2026 model GUID");
         assert!(
@@ -569,9 +586,26 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 openskp::Owner::Dimension(_) => "dimension",
                 openskp::Owner::RadialDimension(_) => "radial dimension",
                 openskp::Owner::RenderingOptions => "rendering options",
+                // Only the 2026 container holds these: compared between
+                // files of one container.
+                openskp::Owner::CurrentStyle
+                | openskp::Owner::Axes
+                | openskp::Owner::ShadowInfo
+                | openskp::Owner::LineStyle(_)
+                | openskp::Owner::Scene(_)
+                | openskp::Owner::SceneRendering(_)
+                | openskp::Owner::LayerFolder(_)
+                | openskp::Owner::HatchPattern(_) => {
+                    if same_container {
+                        "settings"
+                    } else {
+                        ""
+                    }
+                }
             };
             x.dictionaries
                 .iter()
+                .filter(move |_| !kind.is_empty())
                 .filter(move |d| {
                     same_container || !(d.name.starts_with("SU_") && d.name.ends_with("Set"))
                 })
@@ -579,6 +613,11 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                     let entries: Vec<String> = d
                         .entries
                         .iter()
+                        .filter(|(k, _v)| {
+                            !(SAVED_BY_2027.load(std::sync::atomic::Ordering::Relaxed)
+                                && d.name == "GSU_ContributorsInfo"
+                                && k == "LastModifiedByKey")
+                        })
                         .filter(|(k, v)| {
                             same_container
                                 || !(matches!(v, openskp::Value::Nil)
@@ -638,6 +677,10 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
 /// towards the camera as it saves, so such an instance is compared by
 /// where it stands.
 #[allow(dead_code)]
+/// Set by a test of files SketchUp 2027 saved: it records its own
+/// installation key as the last modifier of a model, so that entry is
+/// left out of the comparison.
+pub static SAVED_BY_2027: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static SAVED_BY_SKETCHUP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

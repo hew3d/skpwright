@@ -180,6 +180,35 @@ impl Pids {
     }
 }
 
+/// The dash patterns every file of 2019 and later lists (§14): name and
+/// pattern.
+const LINE_STYLES: [(&str, &str); 12] = [
+    ("Solid Basic", "16.0"),
+    ("Short dash", "6.0, -6.0"),
+    ("Dash", "12.0, -6.0"),
+    ("Dot", "1.0, -6.0"),
+    ("Dash dot", "12.0, -6.0, 1.0, -6.0"),
+    ("Dash double-dot", "12.0, -6.0, 1.0, -6.0, 1.0, -6.0"),
+    (
+        "Dash triple-dot",
+        "12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
+    ),
+    ("Double-dash dot", "12.0, -6.0, 12.0, -6.0, 1.0, -6.0"),
+    (
+        "Double-dash double-dot",
+        "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0",
+    ),
+    (
+        "Double-dash triple-dot",
+        "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
+    ),
+    ("Long-dash dash", "36.0, -10.0, 12.0, -10.0"),
+    (
+        "Long-dash double-dash",
+        "36.0, -10.0, 12.0, -10.0, 12.0, -10.0",
+    ),
+];
+
 struct Builder<'m> {
     model: &'m Model,
     /// The release the file is written as.
@@ -194,6 +223,7 @@ struct Builder<'m> {
     layer_of_slot: HashMap<u16, u32>,
     /// Layer index → object id.
     layer_ids: Vec<u32>,
+    stock_line_styles: Vec<Ptr>,
     /// Definition index → object id, once written.
     def_ids: Vec<Option<u32>>,
     fonts: Vec<Once>,
@@ -275,6 +305,7 @@ fn camera(c: &crate::Camera) -> Camera17 {
     put(b, 97, &inch(c.parallel_height_m).to_le_bytes());
     cam.description = S16::new(&c.description);
     put(b, 129, &c.aspect_ratio.to_le_bytes());
+    put(&mut cam.tail, 0, &c.image_width.to_le_bytes());
     cam.tail[8] = c.two_point_perspective as u8;
     put(&mut cam.tail, 9, &c.scale_2d.to_le_bytes());
     put(&mut cam.tail, 17, &c.offset_2d[0].to_le_bytes());
@@ -296,6 +327,7 @@ fn default_camera() -> crate::Camera {
         aspect_ratio: 0.0,
         scale_2d: 1.0,
         offset_2d: [0.0; 2],
+        image_width: 0.0,
     }
 }
 
@@ -325,12 +357,15 @@ fn ro_bytes(kind: RoKind, v: RoValue) -> Vec<u8> {
         RoValue::U32(x) => x,
         RoValue::Rgba(c) => u32::from_le_bytes(c),
         RoValue::F64(f) => f as u32,
+        RoValue::F32(f) => f as u32,
     };
     match (kind, v) {
         (RoKind::Bool, _) => vec![(n != 0) as u8],
         (RoKind::U32, _) | (RoKind::Rgba, _) => n.to_le_bytes().to_vec(),
         (RoKind::F64, RoValue::F64(f)) => f.to_le_bytes().to_vec(),
         (RoKind::F64, _) => (n as f64).to_le_bytes().to_vec(),
+        (RoKind::F32, RoValue::F32(f)) => f.to_le_bytes().to_vec(),
+        (RoKind::F32, _) => (n as f32).to_le_bytes().to_vec(),
     }
 }
 
@@ -357,9 +392,26 @@ fn rendering_lost(ro: &RenderingOptions, release: Release) -> Vec<&'static str> 
     RO_FIELDS
         .iter()
         .zip(ro.values().into_iter().zip(default.values()))
-        .filter(|(f, ((_, a), (_, b)))| f.off17.is_some_and(|o| !held(o)) && a.is_some() && a != b)
+        .filter(|(f, ((_, a), (_, b)))| {
+            (f.off17.is_some_and(|o| !held(o)) && a.is_some() && a != b)
+                || (f.off17.is_none()
+                    && f.item.is_none()
+                    && a.as_ref().is_some_and(|v| only_2026_set(f.name, v)))
+        })
         .map(|(f, _)| f.name)
+        .chain(
+            // A release before 2020 holds one switch for hidden geometry
+            // and hidden objects (§14.5).
+            (release < Release::R2020 && ro.hidden_objects != ro.hidden_geometry)
+                .then_some("hidden_objects"),
+        )
         .collect()
+}
+
+/// Whether a setting no 2017 block byte and no style item holds is set
+/// (`corpus/2027`).
+fn only_2026_set(name: &str, v: &RoValue) -> bool {
+    matches!((name, v), ("profiles_only", RoValue::Bool(true)))
 }
 
 /// The display settings block (§10.7) over the default document's, as
@@ -388,7 +440,19 @@ fn rendering_full(ro: Option<&RenderingOptions>, shadows_displayed: bool) -> Ren
             }
         }
     }
+    if let Some(m) = ro.and_then(|r| r.edges_mode.filter(|_| r.edges)) {
+        put(&mut fields, 7, &m.to_le_bytes());
+    }
     fields[SHADOWS_DISPLAYED] = shadows_displayed as u8;
+    // The bytes releases after 2017 add (§14.5): the section fill colour
+    // and switch, a byte of 2019, the hidden-objects switch of 2020.
+    let colour = ro
+        .and_then(|r| r.section_fill_color)
+        .unwrap_or([0xff, 0, 0, 0]);
+    fields.extend(colour);
+    fields.push(ro.and_then(|r| r.section_fill).unwrap_or(false) as u8);
+    fields.push(0x01);
+    fields.push(ro.is_some_and(|r| r.hidden_objects) as u8);
     Rendering17 {
         pre: Pre::default(),
         fields: Blob(fields),
@@ -563,6 +627,14 @@ pub(crate) fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
                 if j != i {
                     needs[i].push(j);
                 }
+            }
+        }
+    }
+    // The placements in the wrapper of a procedure's result count too.
+    for p in &model.features.procedures {
+        for r in &p.results {
+            if p.definition < n && r.definition < n && r.definition != p.definition {
+                needs[p.definition].push(r.definition);
             }
         }
     }
@@ -1077,7 +1149,58 @@ impl<'m> Builder<'m> {
             opacity: if l.name == "Layer0" { 0.0 } else { 0.5 },
             use_opacity: 0,
             tail: 0,
+            style: Ptr::Null,
         }
+    }
+
+    /// The twelve stock dash patterns, each a new object.
+    fn stock_styles(&mut self) -> Vec<Ptr> {
+        LINE_STYLES
+            .iter()
+            .map(|(name, pattern)| {
+                let pid = self.pids.fresh();
+                let id = self.id();
+                Ptr::new(
+                    id,
+                    Body::LineStyle(Box::new(crate::file17::LineStyle17 {
+                        pre: Pre {
+                            attrs: Ptr::Null,
+                            pid,
+                        },
+                        zero: 0,
+                        pid2: pid,
+                        name: S16::new(name),
+                        pattern: S16::new(pattern),
+                        scales: [1.0; 3],
+                    })),
+                )
+            })
+            .collect()
+    }
+
+    /// A layer folder with the folders and layers in it (2020, §14).
+    fn layer_folder(&mut self, g: &crate::LayerFolder) -> Ptr {
+        let pid = self.pids.fresh();
+        let id = self.id();
+        let children = g.folders.iter().map(|c| self.layer_folder(c)).collect();
+        let layers = g
+            .layers
+            .iter()
+            .filter_map(|&i| self.layer_ids.get(i).map(|&id| Ptr::Ref(id)))
+            .collect();
+        Ptr::new(
+            id,
+            Body::LayerGroup(Box::new(crate::file17::LayerGroup17 {
+                pre: Pre {
+                    attrs: Ptr::Null,
+                    pid,
+                },
+                name: S16::new(&g.name),
+                children,
+                layers,
+                hidden: g.hidden as u8,
+            })),
+        )
     }
 
     fn layers(&mut self) -> Vec<Ptr> {
@@ -1087,10 +1210,38 @@ impl<'m> Builder<'m> {
             layers.push(default_layer());
         }
         let mut out = Vec::with_capacity(layers.len());
+        if self.release.has_line_styles() {
+            self.stock_line_styles = self.stock_styles();
+        }
         for (index, l) in layers.iter().enumerate() {
             let id = self.id();
             self.layer_ids.push(id);
             let mut body = self.layer(l);
+            if self.release.layer_has_words() {
+                if let Some(&(_, v)) = model
+                    .features
+                    .layer_page_behaviour
+                    .iter()
+                    .find(|(li, _)| *li == index)
+                {
+                    body.tail = v;
+                }
+            }
+            if self.release.layer_has_style() {
+                if let Some(&(_, s)) = model
+                    .features
+                    .layer_line_styles
+                    .iter()
+                    .find(|(li, _)| *li == index)
+                {
+                    if let Some(slot) = self.stock_line_styles.get_mut(s) {
+                        // The first user holds the object, the rest and
+                        // the style list refer back to it.
+                        let sid = slot.id().unwrap_or(0);
+                        body.style = std::mem::replace(slot, Ptr::Ref(sid));
+                    }
+                }
+            }
             body.pre.attrs = self.container(crate::Owner::Layer(index), Vec::new());
             out.push(Ptr::new(id, Body::Layer(Box::new(body))));
         }
@@ -1566,7 +1717,11 @@ impl<'m> Builder<'m> {
                         ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
                     },
                     params,
-                    tail: [0; 4],
+                    tail: if self.release >= Release::R2018 {
+                        [g.stipple.to_le_bytes()[0], g.stipple.to_le_bytes()[1], 0, 0]
+                    } else {
+                        [0; 4]
+                    },
                 })),
             ));
         }
@@ -1642,6 +1797,11 @@ impl<'m> Builder<'m> {
                         ..self.drawbase(s.material.unwrap_or(0), s.hidden, s.layer)
                     },
                     plane: s.plane,
+                    names: if self.release.section_has_names() {
+                        [S16::new(&s.name), S16::new(&s.symbol)]
+                    } else {
+                        Default::default()
+                    },
                 })),
             ));
         }
@@ -1926,30 +2086,48 @@ impl<'m> Builder<'m> {
         // names only when such a SketchUp saved it (section fill, 7015
         // and 7016), then the items the model keeps as they are, each
         // among the items in the order of their ids.
-        let mut more: Vec<StyleItem> = RO_FIELDS
-            .iter()
-            .zip(&values)
-            .filter(|(f, _)| {
-                f.item.is_some() && !STYLE_ITEMS.iter().any(|(i, _)| Some(*i) == f.item)
-            })
-            .filter(|(f, _)| !matches!(f.name, "hidden_geometry" | "hidden_objects"))
-            .filter_map(|(f, (_, v))| {
-                let v = (*v)?;
-                let value = match (f.kind, stored(f.name, v)) {
-                    (RoKind::Bool, v) => StyleVal::U8(ro_bytes(RoKind::Bool, v)[0]),
-                    (RoKind::F64, RoValue::F64(x)) => StyleVal::F64(x),
-                    (_, v) => {
-                        let b = ro_bytes(RoKind::U32, v);
-                        StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        let mut more: Vec<StyleItem> = Vec::new();
+        for (f, (_, v)) in RO_FIELDS.iter().zip(&values) {
+            let (Some(id), Some(v)) = (f.item, *v) else {
+                continue;
+            };
+            if STYLE_ITEMS.iter().any(|(i, _)| *i == id)
+                || matches!(f.name, "hidden_geometry" | "hidden_objects")
+            {
+                continue;
+            }
+            let value = match (f.kind, stored(f.name, v)) {
+                (RoKind::Bool, v) => StyleVal::U8(ro_bytes(RoKind::Bool, v)[0]),
+                (RoKind::F64, RoValue::F64(x)) => StyleVal::F64(x),
+                (RoKind::F32, v) => {
+                    // A float item has no 2017 form; the value every
+                    // 2026 file gives it loses nothing.
+                    let text = match v {
+                        RoValue::F32(x) => crate::xml26::g_digits(x as f64, 8),
+                        _ => String::new(),
+                    };
+                    let constant = crate::xml26::STYLE_CONSTANTS
+                        .iter()
+                        .any(|(i, k, t)| *i == id && *k == 6 && *t == text);
+                    if !constant {
+                        self.notes.push(format!(
+                            "style {:?} item {id} is left out: its value type has no 2017 form",
+                            s.name
+                        ));
                     }
-                };
-                Some(StyleItem {
-                    id: f.item?,
-                    values: vec![value],
-                    strokes: None,
-                })
-            })
-            .collect();
+                    continue;
+                }
+                (_, v) => {
+                    let b = ro_bytes(RoKind::U32, v);
+                    StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                }
+            };
+            more.push(StyleItem {
+                id,
+                values: vec![value],
+                strokes: None,
+            });
+        }
         for x in &s.items {
             let value = match &x.value {
                 crate::StyleValue::Bool(b) => StyleVal::U8(*b as u8),
@@ -2099,7 +2277,25 @@ impl<'m> Builder<'m> {
             description: S16::new(&s.description),
             flags,
             in_animation: s.in_animation as u8,
-            f: [-1.0, -1.0],
+            f: {
+                // The page's own transition and delay times, -1 for the
+                // model's.
+                let k = model.scenes.iter().position(|x| std::ptr::eq(x, s));
+                let extra = k.and_then(|k| {
+                    model
+                        .features
+                        .scene_pages
+                        .iter()
+                        .find(|(i, _)| *i == k)
+                        .map(|(_, x)| x)
+                });
+                let time =
+                    |t: Option<f64>| t.filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(-1.0);
+                [
+                    time(extra.and_then(|x| x.transition_s)),
+                    time(extra.and_then(|x| x.delay_s)),
+                ]
+            },
             thumb_flags: if s.thumbnail.is_some() {
                 [1, 1]
             } else {
@@ -2230,6 +2426,13 @@ impl<'m> Builder<'m> {
                 release.number()
             ));
         }
+        let stippled = model.guides.iter().filter(|g| g.stipple != 0xFFFF).count();
+        if stippled > 0 && release < Release::R2018 {
+            self.notes.push(format!(
+                "guide dash patterns are not stored by release {}; {stippled} guides are written solid",
+                release.number()
+            ));
+        }
         let thumbnails = model
             .scenes
             .iter()
@@ -2241,6 +2444,79 @@ impl<'m> Builder<'m> {
                 release.number()
             ));
         }
+        let ft = &model.features;
+        let hatched = model
+            .geometry
+            .iter()
+            .flat_map(|r| &r.sections)
+            .filter(|s| s.hatch.is_some())
+            .count();
+        for (what, n) in [
+            ("hatch patterns", ft.hatch_patterns.len()),
+            ("material hatch patterns", ft.material_hatch.len()),
+            ("instance hatch patterns", ft.instance_hatch.len()),
+            ("section plane hatch patterns", hatched),
+            (
+                "the section hatch of the display settings",
+                ft.render_hatch.is_some() as usize,
+            ),
+            (
+                "layer folders",
+                if release.space_has_groups() {
+                    0
+                } else {
+                    ft.layer_folders.len()
+                },
+            ),
+            (
+                "layer line styles",
+                if release.layer_has_style() {
+                    0
+                } else {
+                    ft.layer_line_styles.len()
+                },
+            ),
+            (
+                "layer page behaviours",
+                if release.layer_has_words() {
+                    0
+                } else {
+                    ft.layer_page_behaviour.len()
+                },
+            ),
+            ("the coordinate reference system", ft.crs.is_some() as usize),
+            ("physically based materials", ft.material_pbr.len()),
+            ("environments", ft.environments.len()),
+            ("page environments", ft.scene_environment.len()),
+            (
+                "page extras",
+                ft.scene_pages
+                    .iter()
+                    .filter(|(_, x)| {
+                        x.display_name.is_some()
+                            || !x.hidden_layer_folders.is_empty()
+                            || (!release.scene_has_pair()
+                                && (x.transition_s.is_some() || x.delay_s.is_some()))
+                    })
+                    .count(),
+            ),
+            ("current style records", ft.current_style.is_some() as usize),
+            ("snaps", ft.snaps.len()),
+            ("procedures", ft.procedures.len()),
+            ("procedure kinds", ft.procedure_kinds.len()),
+        ] {
+            if n > 0 {
+                self.notes.push(format!(
+                    "{what} are not stored by release {}; {n} written without them",
+                    release.number()
+                ));
+            }
+        }
+        f.tail_count = 1 + model
+            .geometry
+            .iter()
+            .map(|r| r.sections.len() as u32)
+            .sum::<u32>();
         let mut lost: Vec<&str> = model
             .rendering
             .iter()
@@ -2254,6 +2530,17 @@ impl<'m> Builder<'m> {
                 "display settings are not stored by release {}: {} are written as the default document's",
                 release.number(),
                 lost.join(", ")
+            ));
+        }
+        let settings_owners = model
+            .dictionaries
+            .iter()
+            .filter(|a| a.owner.is_settings())
+            .count();
+        if settings_owners > 0 {
+            self.notes.push(format!(
+                "{settings_owners} dictionary sets of the current style, axes, shadow settings, line styles, scenes, layer folders and hatch patterns are not stored by release {}",
+                release.number()
             ));
         }
         if !release.has_option_sets() {
@@ -2611,6 +2898,14 @@ impl<'m> Builder<'m> {
         f.space.pre.attrs = space_attrs;
         f.space.materials = self.materials();
         f.space.layers = self.layers();
+        if release.space_has_groups() {
+            f.space.groups.2 = model
+                .features
+                .layer_folders
+                .iter()
+                .map(|g| self.layer_folder(g))
+                .collect();
+        }
         let active = model
             .active_layer
             .and_then(|i| self.layer_ids.get(i).copied())
@@ -2767,6 +3062,9 @@ impl<'m> Builder<'m> {
         f.styles = (0..self.styles.len())
             .map(|i| self.styles[i].ptr())
             .collect();
+        if release.has_line_styles() {
+            f.line_styles = std::mem::take(&mut self.stock_line_styles);
+        }
         f.active_style = Ptr::Ref(self.styles[active_style].id);
         let current = styles[active_style].clone();
         let (body, current_watermarks) = self.style(
@@ -2964,6 +3262,7 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
         material_of_slot: HashMap::new(),
         layer_of_slot: HashMap::new(),
         layer_ids: Vec::new(),
+        stock_line_styles: Vec::new(),
         def_ids: vec![None; model.definitions.len()],
         fonts: Vec::new(),
         styles: Vec::new(),
@@ -3175,6 +3474,7 @@ mod tests {
             aspect_ratio: 0.0,
             scale_2d: 1.0,
             offset_2d: [0.0; 2],
+            image_width: 0.0,
         };
         let check = |c: &crate::Camera| {
             let u = crate::build26::upright(c);

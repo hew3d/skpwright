@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features openskp/mutation -- -D warnings
+      - run: cargo test --workspace --release
+      - run: cargo test --release -p openskp --features mutation --test mutation
+      # scripts/verify.sh needs node (npm install for the Kaitai compiler) and
+      # the Python tooling; it runs on the Linux job only.
+      - if: matrix.os == 'ubuntu-latest'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - if: matrix.os == 'ubuntu-latest'
+        run: |
+          npm install
+          ./scripts/verify.sh

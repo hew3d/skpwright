@@ -507,8 +507,8 @@ fn mesh(p: &Parsed, io: &mut Io) -> i32 {
 
 /// The target of `convert --to`: `None` for the 2026 container, else a
 /// release of the stream container. A release is named by its year
-/// (`2013` to `2017`) or the number its version string goes by (`3` to
-/// `8`, `13` to `17`).
+/// (`2013` to `2020`) or the number its version string goes by (`3` to
+/// `8`, `13` to `20`).
 fn target(name: &str) -> Result<Option<openskp::Release>, String> {
     if name == "2026" {
         return Ok(None);
@@ -519,8 +519,8 @@ fn target(name: &str) -> Result<Option<openskp::Release>, String> {
         .and_then(openskp::Release::of_name)
         .ok_or_else(|| {
             format!(
-                "--to takes 2026, a year from 2013 to 2017, or a release number \
-                 (3 to 8, 13 to 17), not \"{name}\""
+                "--to takes 2026, a year from 2013 to 2020, or a release number \
+                 (3 to 8, 13 to 20), not \"{name}\""
             )
         })?;
     if release.grammar() {
@@ -645,6 +645,11 @@ fn verify(p: &Parsed, io: &mut Io) -> i32 {
             for name in doc.foreign_streams() {
                 io.note(&format!(
                     "note: {name} is compressed otherwise than SketchUp compresses it"
+                ));
+            }
+            for name in doc.carried_streams() {
+                io.note(&format!(
+                    "note: {name} is compressed at a level this encoder does not reproduce; it is carried unchanged"
                 ));
             }
         }

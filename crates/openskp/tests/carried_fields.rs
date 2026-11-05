@@ -69,11 +69,11 @@ fn model() -> Model {
                 value: StyleValue::Bool(false),
             },
             StyleItem {
-                id: 4007,
+                id: 4008,
                 value: StyleValue::Int(3),
             },
             StyleItem {
-                id: 8106,
+                id: 8104,
                 value: StyleValue::Int(-1),
             },
         ];
@@ -131,6 +131,7 @@ fn model() -> Model {
         hidden: true,
         casts_shadows: false,
         receives_shadows: true,
+        stipple: 0xFFFF,
     });
     m.geometry[root].guide_points.push(GuidePoint {
         pid: 0,
@@ -153,6 +154,7 @@ fn model() -> Model {
         material: Some(material_slot),
         casts_shadows: false,
         receives_shadows: true,
+        hatch: None,
     });
     // An edge painted.
     m.geometry[root].mesh.edges[0].material = Some(material_slot);
@@ -722,24 +724,27 @@ fn area_and_volume_units_survive_both_writers() {
     );
 }
 
-/// A style item whose value type has no 2017 form is written to a 2026
+/// A style setting whose value type has no 2017 form is written to a 2026
 /// file and left out of a 2017 one with a note, unless it holds the value
 /// every 2026 file gives it.
 #[test]
 fn a_2026_only_style_value_is_noted_in_2017() {
     let mut m = Model::read(corpus("2017/box.skp")).unwrap();
-    m.styles[0].items = vec![StyleItem {
-        id: 8102,
-        value: StyleValue::Other {
-            kind: 6,
-            text: "12".into(),
-        },
-    }];
+    let set = |m: &mut Model, d: f32| {
+        for ro in m
+            .styles
+            .iter_mut()
+            .map(|s| &mut s.settings)
+            .chain(m.rendering.as_mut())
+        {
+            ro.ambient_occlusion_distance = Some(d);
+        }
+    };
+    set(&mut m, 12.0);
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
-    assert!(
-        b.styles[0].items.contains(&m.styles[0].items[0]),
-        "{:?}",
-        b.styles[0].items
+    assert_eq!(
+        b.rendering.as_ref().unwrap().ambient_occlusion_distance,
+        Some(12.0)
     );
     let doc = StreamDocument::from_model(&m, openskp::Release::R2017).unwrap();
     assert!(
@@ -747,13 +752,7 @@ fn a_2026_only_style_value_is_noted_in_2017() {
         "{:?}",
         doc.notes()
     );
-    m.styles[0].items = vec![StyleItem {
-        id: 8102,
-        value: StyleValue::Other {
-            kind: 6,
-            text: "10".into(),
-        },
-    }];
+    set(&mut m, 10.0);
     assert!(StreamDocument::from_model(&m, openskp::Release::R2017)
         .unwrap()
         .notes()

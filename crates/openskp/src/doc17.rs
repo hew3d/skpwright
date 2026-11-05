@@ -1,5 +1,5 @@
 //! The stream-container document, tier 1 (`docs/WRITING.md`): a file of
-//! any release from 3 to 2017 kept byte for byte, with same-length
+//! any release from 3 to 2020 kept byte for byte, with same-length
 //! in-place edits on the fields whose layout the grammar or the
 //! continuous walk pins exactly — vertex coordinates, instance
 //! transforms, the hidden flag of a drawing element, and a solid
@@ -62,7 +62,7 @@ pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
 }
 
 /// A file of the stream container — any SketchUp release from 3 to 8
-/// and 2013 to 2017 (`SKP_FORMAT.md` §2–§14) — byte for byte, with
+/// and 2013 to 2020 (`SKP_FORMAT.md` §2–§14) — byte for byte, with
 /// in-place setters. The 2026 container's counterpart is
 /// [`Document`](crate::Document).
 #[derive(Debug, Clone)]

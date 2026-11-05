@@ -33,6 +33,10 @@ pub struct Camera {
     /// The 2D pan of a two-point perspective view, as fractions of the
     /// view: 0, 0 when unpanned.
     pub offset_2d: [f64; 2],
+    /// The width of the view in model units (inches) that a camera set to
+    /// an image width holds (`0x34c9`; in a stream-container file the first f64 of the camera tail; 0 while
+    /// unset).
+    pub image_width: f64,
 }
 
 impl Camera {
@@ -62,6 +66,7 @@ impl Camera {
             aspect_ratio: f(body + 129)?,
             scale_2d: f(tail + 9)?,
             offset_2d: [f(tail + 17)?, f(tail + 25)?],
+            image_width: f(tail)?,
         })
     }
 }
@@ -84,6 +89,8 @@ pub(crate) enum RoKind {
     U32,
     Rgba,
     F64,
+    /// A 4-byte float (2026 records and style items of variant type 6).
+    F32,
 }
 
 /// A decoded value for one rendering-option field.
@@ -93,6 +100,7 @@ pub(crate) enum RoValue {
     U32(u32),
     Rgba([u8; 4]),
     F64(f64),
+    F32(f32),
 }
 
 impl RoValue {
@@ -104,6 +112,7 @@ impl RoValue {
             RoKind::U32 => RoValue::U32(u32::from_le_bytes(b.get(..4)?.try_into().ok()?)),
             RoKind::Rgba => RoValue::Rgba(b.get(..4)?.try_into().ok()?),
             RoKind::F64 => RoValue::F64(f64::from_le_bytes(b.get(..8)?.try_into().ok()?)),
+            RoKind::F32 => RoValue::F32(f32::from_le_bytes(b.get(..4)?.try_into().ok()?)),
         })
     }
     /// Decode a style document item's text (`<t:variant>`): integers for
@@ -116,6 +125,7 @@ impl RoValue {
             RoKind::U32 => RoValue::U32(t.parse::<i64>().ok()? as u32),
             RoKind::Rgba => RoValue::Rgba((t.parse::<i64>().ok()? as u32).to_le_bytes()),
             RoKind::F64 => RoValue::F64(t.parse::<f64>().ok()?),
+            RoKind::F32 => RoValue::F32(t.parse::<f32>().ok()?),
         })
     }
 }
@@ -201,6 +211,17 @@ impl RoStore for f64 {
         Some(RoValue::F64(*self))
     }
 }
+impl RoStore for f32 {
+    fn from_value(v: RoValue) -> Option<Self> {
+        match v {
+            RoValue::F32(x) => Some(x),
+            _ => None,
+        }
+    }
+    fn to_value(&self) -> Option<RoValue> {
+        Some(RoValue::F32(*self))
+    }
+}
 impl<T: RoStore> RoStore for Option<T> {
     fn from_value(v: RoValue) -> Option<Self> {
         Some(T::from_value(v))
@@ -220,6 +241,19 @@ rendering_options! {
     textures: bool = Bool, 0x7340, Some(30), Some(2007);
     edges: bool = U32, 0x7341, Some(7), Some(1000);
     back_edges: bool = Bool, 0x7356, Some(187), Some(1015);
+    /// The value of `0x7341` (style item 1000) when it is neither 0 nor 1
+    /// (2 in a style that displays its edges another way; `edges` reads
+    /// true then). `None` while the setting is 0 or 1.
+    edges_mode: Option<u32> = U32, 0x0000, None, None;
+    /// 2026 and later only: the edge type (`0x7342`, style item 1001): 0
+    /// lines, 1 sketchy strokes. `None` follows the style's strokes.
+    edge_type: Option<u32> = U32, 0x7342, Some(113), None;
+    /// 2026 and later only: text is displayed (`0x7344`).
+    display_text: Option<bool> = Bool, 0x7344, Some(118), None;
+    /// 2026 and later only: dimensions are displayed (`0x7345`).
+    display_dimensions: Option<bool> = Bool, 0x7345, Some(119), None;
+    /// 2026 and later only: draw profiles only (`0x7355`).
+    profiles_only: Option<bool> = Bool, 0x7355, None, None;
     /// 0 by material, 1 all the same colour, 2 by axis.
     edge_color_mode: u32 = U32, 0x7348, Some(31), Some(1002);
     edge_color: [u8; 4] = Rgba, 0x7358, Some(15), Some(1014);
@@ -268,6 +302,27 @@ rendering_options! {
     section_fill: Option<bool> = Bool, 0x7376, None, Some(7015);
     /// 2026 only.
     section_fill_color: Option<[u8; 4]> = Rgba, 0x7373, None, Some(7016);
+    /// 2026 and later only; the style's horizon colour (transparent black
+    /// while unset).
+    horizon_color: Option<[u8; 4]> = Rgba, 0x7366, Some(125), Some(4007);
+    /// Default section fill style enabled (candidate name: the fill takes
+    /// the style's own colour and pattern instead of the section plane's);
+    /// 2027 and later only.
+    default_section_fill_style: Option<bool> = Bool, 0x738c, None, Some(7020);
+    /// Ambient occlusion on; 2026 and later only.
+    ambient_occlusion: Option<bool> = Bool, 0x7383, None, Some(8100);
+    /// Ambient occlusion distance, as typed (default 10); 2026 and later
+    /// only.
+    ambient_occlusion_distance: Option<f32> = F32, 0x7385, None, Some(8102);
+    /// Ambient occlusion intensity (default 0); 2026 and later only.
+    ambient_occlusion_intensity: Option<f32> = F32, 0x7386, None, Some(8103);
+    /// Ambient occlusion colour in use; 2026 and later only.
+    ambient_occlusion_color_enabled: Option<bool> = Bool, 0x738b, None, Some(8105);
+    /// Ambient occlusion colour (default opaque black); 2026 and later
+    /// only.
+    ambient_occlusion_color: Option<[u8; 4]> = Rgba, 0x738a, None, Some(8106);
+    /// Ambient occlusion multiplier (default 1); 2026 and later only.
+    ambient_occlusion_multiplier: Option<f32> = F32, 0x7389, None, Some(8107);
     fog: bool = Bool, 0x735f, Some(87), None;
     fog_color: [u8; 4] = Rgba, 0x7360, Some(88), None;
     fog_uses_background: bool = Bool, 0x7361, Some(92), None;
@@ -329,6 +384,13 @@ impl RenderingOptions {
             let v = RoValue::decode(f.kind, d.get(base + off..)?)?;
             ro.set(f.name, v);
         }
+        // A style that displays its edges another way stores 2 here.
+        if let Some(RoValue::U32(m)) = d
+            .get(base + 7..)
+            .and_then(|b| RoValue::decode(RoKind::U32, b))
+        {
+            ro.edges_mode = (m > 1).then_some(m);
+        }
         // fog distances are stored in inches
         ro.fog_start_m = inches_to_m_or_unset(ro.fog_start_m);
         ro.fog_end_m = inches_to_m_or_unset(ro.fog_end_m);
@@ -337,6 +399,11 @@ impl RenderingOptions {
 
     /// Store one 2026 `0x733c` child record.
     pub(crate) fn set_record(&mut self, tag: u16, b: &[u8]) {
+        if tag == 0x7341 {
+            if let Some(RoValue::U32(m)) = RoValue::decode(RoKind::U32, b) {
+                self.edges_mode = (m > 1).then_some(m);
+            }
+        }
         if let Some(f) = RO_FIELDS.iter().find(|f| f.tag == tag) {
             if let Some(v) = RoValue::decode(f.kind, b) {
                 let v = match (tag, v) {
@@ -350,6 +417,11 @@ impl RenderingOptions {
 
     /// Store one style item (`<sty:item id>` or a 2017 CSkpStyle item).
     pub(crate) fn set_item(&mut self, item: u32, v: RoValue) {
+        if item == 1000 {
+            if let RoValue::U32(m) = v {
+                self.edges_mode = (m > 1).then_some(m);
+            }
+        }
         for f in RO_FIELDS.iter().filter(|f| f.item == Some(item)) {
             self.set(f.name, v);
         }
@@ -632,6 +704,9 @@ pub struct SceneProperties(pub u32);
 
 impl SceneProperties {
     pub const CAMERA: u32 = 1;
+    /// Switching off either the style or the rendering options of a 2027
+    /// page clears this bit alone and drops the rendering record, so the
+    /// two options are not separable.
     pub const STYLE_AND_FOG: u32 = 2;
     pub const SHADOWS: u32 = 4;
     pub const AXES: u32 = 8;
@@ -639,9 +714,18 @@ impl SceneProperties {
     pub const HIDDEN_GEOMETRY: u32 = 16;
     pub const VISIBLE_LAYERS: u32 = 32;
     pub const ACTIVE_SECTION_PLANES: u32 = 64;
-    /// 2026: hidden geometry and hidden objects as separate bits.
+    /// 2026: hidden geometry and hidden objects as separate bits. In
+    /// SketchUp 2027 files each switches off alone (leaving bit 16 set);
+    /// switching off the page's plain "hidden" option clears 16, 128 and
+    /// 256 together.
     pub const HIDDEN_GEOMETRY_2: u32 = 128;
     pub const HIDDEN_OBJECTS: u32 = 256;
+    /// The page's environment (2027: the option clears this bit alone).
+    pub const ENVIRONMENT: u32 = 512;
+    /// The page's point cloud data (2027: the option clears this bit
+    /// alone). Bit 2048 is set in every page seen and no option clears
+    /// it.
+    pub const POINT_CLOUD_DATA: u32 = 1024;
     pub fn has(self, bit: u32) -> bool {
         self.0 & bit != 0
     }
@@ -723,7 +807,8 @@ impl Font {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Anchor {
     /// 0 none, 1 a point, 2 a vertex, 4 an edge's midpoint, 5 a point on
-    /// an edge, 9 where two edges meet (`entity` and `second`), 10 an
+    /// an edge, 7 a point on a face (a text; one 2027 sample, `entity` is
+    /// the face), 9 where two edges meet (`entity` and `second`), 10 an
     /// arc's center (§10.1).
     pub kind: u32,
     /// Metres; for kind 5 the first component is the edge parameter.

@@ -1,23 +1,27 @@
 # Using the OpenSKP SDK
 
-OpenSKP reads and writes SketchUp `.skp` files without the Trimble SDK,
-for every release: 3, 4, 5, 6, 7, 8, 2013, 2014, 2015, 2016, 2017 and
-2026. One library and one API serve all of them, and every file comes out
-as the same `Model`. Releases 3 to 8 and 2013 to 2017 share the stream
-container (`{3.x}` to `{17.x}`); the 2026 container (`{26.x}`) is what
-current SketchUp saves. The core is a pure-Rust library whose only
+OpenSKP reads and writes SketchUp `.skp` files without the Trimble SDK:
+releases 3 to 8 and 2013 to 2020 (the stream container) and the 2026
+container as SketchUp 2026 and 2027 save it. One library and one API
+serve both, and every file comes out as the same `Model`. Releases 2021
+to 2025 are unobserved (see the
+[support matrix](../README.md#support-matrix), which gives the evidence per
+release). The stream container is `{3.x}` to `{20.x}`; the 2026
+container is `{26.2.0}` and `{27.0.267}` in the observed files. The core is a pure-Rust library whose only
 dependency is a DEFLATE decoder; a CLI and a C ABI are built on top of
 it, and any language that can parse JSON can consume the C ABI's output.
 
 | release | container | read | written |
 |---|---|---|---|
 | 3, 4, 5, 6, 7, 8 | stream | yes | yes (`Model::write_as`, `openskp_write_release`) |
-| 2013, 2014, 2015, 2016, 2017 | stream | yes | yes (`Model::write_as`, `openskp_write_release`) |
-| 2026 | 2026 | yes | yes (`Model::write`, `openskp_write`) |
+| 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020 | stream | yes | yes (`Model::write_as`, `openskp_write_release`) |
+| 2026 and 2027 (`{26.2.0}`, `{27.0.267}`) | 2026 | yes | yes (`Model::write`, `openskp_write`) |
+| 2021 to 2025 desktop | 2026 (expected) | expected, unobserved | no release-specific writer |
 
 SketchUp numbered its releases 3 to 8 and then by year from 2013, so
-there are no releases 9 to 12. See "Caveats" at the end for the evidence
-behind each release.
+there are no releases 9 to 12. See the
+[support matrix](../README.md#support-matrix) and "Caveats" at the end
+for the evidence behind each release.
 
 Read support covers concrete meshes (world-space capable), the
 component/group hierarchy with transforms, materials (solid and textured,
@@ -26,10 +30,10 @@ visibility, scenes, guides, attribute dictionaries, annotations, and the
 document's settings, on both containers; the test suite checks every
 2026 corpus file against its release-2017 original and against the
 COLLADA export both share. Writing is supported for both containers: a
-lossless `Document` (2026) or `StreamDocument` (any release 3 to 2017)
+lossless `Document` (2026) or `StreamDocument` (any release 3 to 2020)
 that round-trips a file byte for byte and takes surgical edits, and
 `Model::write`, which authors a 2026 file, and `Model::write_as`, which
-authors a file of any release from 3 to 2017, both from any model,
+authors a file of any release from 3 to 2020, both from any model,
 including one read from another release (see "Writing"
 below and `docs/WRITING.md`).
 
@@ -63,6 +67,7 @@ println!("{} ({} definitions, {} materials)",
 | `geometry` | per-definition/root `GeometryRun`s: resolved `Topology` counts, a materialized `Mesh`, child `PlacedInstance`s, placed `SectionPlane`s, `GuidePoint`s and 3D `Polyline`s |
 | `materials`, `layers`, `guides`, `attributes`, `images` | appearance and document data |
 | `scenes` | the document's named views, as typed `Scene`s (see below) |
+| `features` | what only files saved after 2017 hold: hatch patterns, layer folders, environments, physically based materials, the coordinate reference system, snaps, procedures and the newer page settings (see "Post-2017 features") |
 | `camera`, `rendering`, `shadows`, `units` | the current view and document settings: `Camera`, `RenderingOptions`, `ShadowInfo`, `Units` |
 | `styles`, `active_style`, `watermarks` | saved `Style`s, the index into `styles` of the active one, and the current view's `Watermark`s |
 | `fonts`, `texts`, `dimensions`, `radial_dimensions` | annotation entities: `Font`s, and `Text`/`Dimension`/`RadialDimension` entities that index into `fonts` |
@@ -154,6 +159,14 @@ style records — component editing isn't one of them — and
 `section_planes()` / `section_cuts()` decode the packed section-display
 bits. A `Style` pairs a `RenderingOptions` with its own `Watermark`s.
 2026 records: `docs/SKP_FORMAT.md` §16.10; stream-container layout: §10.7.
+The options added after 2017 are `Option` fields, `None` for a
+stream-container file and `Some` in every 2026 or 2027 file: the horizon
+colour (`horizon_color`), the default section fill style
+(`default_section_fill_style`) and ambient occlusion
+(`ambient_occlusion`, `_distance`, `_intensity`, `_multiplier`,
+`_color_enabled`, `_color`; the three real values are `f32`, as stored).
+`SceneProperties` gains `ENVIRONMENT` (512) and `POINT_CLOUD_DATA` (1024),
+and `Anchor::kind` 7, a point on a face (§16.25).
 
 `Model::axes` is the model axes (`origin_m`, and unit vectors `x`, `y`,
 `z`), and `Model::text_defaults` / `Model::dimension_defaults` are the
@@ -193,7 +206,7 @@ entity's persistent id when one is stored — and a `font` index into
 cuts-opening, camera-facing, shadow flags) and `timestamp` (the
 definition's last-edit time, UNIX seconds, 0 when unavailable).
 
-A file of any release from 3 to 2017 is read whole by its grammar (`Diagnostic::WholeFile`):
+A file of any release from 3 to 2020 is read whole by its grammar (`Diagnostic::WholeFile`):
 every record in the place the format gives it, nothing searched for. A
 file the grammar refuses — one holding a structure that is not decoded,
 named in `Diagnostic::WholeFileRefused` — is served by the continuous
@@ -211,6 +224,64 @@ cannot resolve persistent ids or global map slots. `camera`, `rendering`,
 `text_defaults`/`dimension_defaults` comes back `None` unless the tail
 happens to redefine that font inline (fonts otherwise come from the
 map, which the fallback doesn't have).
+
+### Post-2017 features
+
+`Model::features` (`Features`) holds what only files saved after 2017
+contain (`docs/SKP_FORMAT.md` §16.17 to §16.26). It is empty for every
+stream-container file and for a 2026 file that uses none of it
+(`Features::is_empty`), and the JSON of such a model has no `features`
+key. Every reference inside it is an index: into `Features` itself (a
+hatch pattern, an environment), or into `Model::layers`,
+`materials`, `scenes`, `definitions` or `instances`. The writer refuses a
+model whose index is out of range (`docs/WRITING.md`).
+
+```rust
+let model = openskp::Model::read("model-2027.skp")?;
+let f = &model.features;
+for h in &f.hatch_patterns {
+    println!("{}: colour {:?}, {} line(s)", h.name, h.color, h.lines.len());
+}
+for &(layer, style) in &f.layer_line_styles {
+    println!("{} draws with line style {style}", model.layers[layer].name);
+}
+if let Some(crs) = &f.crs {
+    println!("{}: {} E, {} N", crs.name, crs.eastings, crs.northings);
+}
+
+// Authoring: a hatch pattern. A material, a section plane, an instance or
+// the display settings name it by its index in `hatch_patterns`.
+let mut m = openskp::Model::default();
+m.features.hatch_patterns.push(openskp::HatchPattern {
+    name: "Diagonal".into(),
+    color: [200, 30, 30],
+    ..Default::default()
+});
+m.write("hatched.skp")?;
+```
+
+| `Features` field | contents |
+|---|---|
+| `hatch_patterns` | `HatchPattern`s: `name`, `color` (RGB), `x_scale`, `y_scale`, `rotation` (degrees), `pat_name` (the `.pat` path, `None` without line data), `lines` (`HatchLine`: `angle`, `origin`, `shift`, `offset`, `dashes` as `(on, off)` pairs), `texture` (`HatchTexture`: `id`, `path`, `file_name`, `png`), `thumbnail` (the JPEG) |
+| `material_hatch`, `instance_hatch` | `(material index, pattern index)` and `(index into Model::instances, pattern index)` |
+| `SectionPlane::hatch` | the plane's pattern index, `Option<usize>` (a field of `Model::geometry[..].sections[..]`) |
+| `render_hatch` | `Option<RenderHatch>`: the display settings' section hatch (`color` RGBA, scales, `rotation`, `pat_name`, `lines`, `texture_slots`); `None` while the defaults |
+| `layer_folders` | `LayerFolder`s at the top of the tree: `name`, `hidden`, `hidden_on_new_pages`, `layers` (indices into `Model::layers`), `folders` (subfolders). A layer in no folder is listed nowhere |
+| `layer_line_styles` | `(layer index, line style index)`; the file's twelve stock styles are indices 0 to 11, 0 being `Solid Basic` |
+| `layer_page_behaviour` | `(layer index, value)` for the layers whose value is not 0 |
+| `crs` | `Option<Crs>`: `eastings`, `northings`, `height`, `x_axis` (2D), `scale`, `name`, `description`, `map_zone`, `unknown` (records not understood, kept as `(tag, bytes)`) |
+| `material_pbr` | `(material index, PbrMaterial)`: `workflow`, `promo_state`, `enable_*` flags, `metallic_factor`, `roughness_factor`, `normal_map_style` (0 OpenGL, 1 DirectX), `normal_scale`, `occlusion_strength`, `base_color_factor`, `scale`, four `Option<PbrTexture>` slots (`metallic`, `roughness`, `normal`, `occlusion`; each with `id`, `path`, `file_name`, `png`), and the attributes and elements the reader does not type. A plain material is not listed |
+| `environments`, `current_environment` | `Environment`s (`name`, `description`, `rotation_angle`, `skybox_gain`, `reflection_gain`, `ibl_enabled`, `skybox_enabled`, `shadow_light_enabled`, `shadow_light_position`, `ibl_filename`, `image`, `hdr` bytes, `thumbnail` JPEG) and the index of the current one |
+| `scene_environment` | `(scene index, PageEnvironment)`: `saved`, `environment`, `flag_a`, `flag_b`. A page that saves no environment choice is not listed |
+| `scene_pages` | `(scene index, PageExtras)`: `hidden_layer_folders` (indices in pre-order), `display_name`, `transition_s`, `delay_s` (`None` = the model's). A page at the defaults is not listed |
+| `snaps` | `Snap`s: `definition` (`None` for the model), `pid`, `position_m`, `normal`, `third_axis`, `x_axis`, `kind` |
+| `procedures`, `procedure_kinds` | `Procedure`s (`definition`, `name`, `version`, `flags`, `parameters` as the stored JSON, `results` as `ProcedureResult`s) and the registry's `ProcedureKind`s (`name`, `description`) |
+
+Fields marked candidate in the specification (`hidden_on_new_pages`,
+`flag_a` and `flag_b`, `third_axis`, `kind`, `version`, `flags`) carry
+the stored value without a stated meaning. Images and archive entries
+(`png`, `hdr`, `thumbnail`) are the bytes the archive holds; the writer
+writes them as given, and a missing one is left out of the file.
 
 ### Error handling and diagnostics
 
@@ -239,7 +310,7 @@ stream-container file the diagnostics are resyncs, skipped records, filtered run
 fallback decisions.
 
 `openskp::header_info` identifies any SketchUp file's version (and, for
-the stream container, releases 3 to 2017, its model GUID) from the header alone, even ones the
+the stream container, releases 3 to 2020, its model GUID) from the header alone, even ones the
 reader then refuses. `detect_container` tells the 2026 container
 (`Container::Zip`) from the stream container (`Container::Stream`); both
 read to the same `Model`. A 2026 file's `model_guid` comes from
@@ -247,15 +318,15 @@ read to the same `Model`. A 2026 file's `model_guid` comes from
 positions in the archive's `model.dat`, and `images` lists every PNG/JPEG
 entry in the archive.
 
-Every release of the stream container from 3 to 2017 (`{3.0.1}` … `{8.0.1}`,
-`{13.0.1}` … `{17.x}`) is read by the same grammar, parameterised by
+Every release of the stream container from 3 to 2020 (`{3.0.1}` … `{8.0.1}`,
+`{13.0.1}` … `{20.0.1}`) is read by the same grammar, parameterised by
 release, and gives the same `Model`; what a release cannot hold reads as the default document's value
 (`docs/SKP_FORMAT.md` §14.4, "Model-level defaults"), and the content
 differences that are SketchUp's behaviour, not layout, stay (no
 `dynamic_attributes` dictionary written by releases up to 6, camera aspect
-ratio 0 up to release 5, no scene hidden layers in release 3). A file whose version string is no release of the container (2018 and
-later; nothing of 2018 to 2025 has been observed) still reads, through
-the continuous walk, with `Model::release()` `None`; only `verify`,
+ratio 0 up to release 5, no scene hidden layers in release 3). A file whose version string is no release of the container (a number
+the stream container never used, such as 9 to 12 or 21 and later) still
+reads, through the continuous walk, with `Model::release()` `None`; only `verify`,
 `records`, `repack` and writing refuse it by its release.
 
 ## Writing
@@ -282,8 +353,8 @@ let model = openskp::Model::read("warehouse-2026.skp")?;
 model.write_as("for-make-2017.skp", openskp::Release::R2017)?;  // == StreamDocument::from_model(&model, Release::R2017)?.write_to(..)
 
 // A stream-container file of any release the grammar holds (3 to 8, 2013 to
-// 2017: `Release::ALL`). The notes list what the release cannot hold;
-// a release the container never had (2018 and later) is an error naming
+// 2020: `Release::ALL`). The notes list what the release cannot hold;
+// a release the container never had (2021 and later) is an error naming
 // those that are written.
 let notes = model.write_as("for-2016.skp", openskp::Release::R2016)?;   // Vec<String>
 let (bytes, notes) = model.to_release(openskp::Release::R2015)?;        // the same, in memory
@@ -375,7 +446,7 @@ starts with a dash.
 
 | command | output |
 |---|---|
-| `openskp convert [--to <release>] [--force] <in> [<out>]` | the file as another release: a 2026 file as release 2017 (which SketchUp 2017 and later open), any other as 2026; `--to` names 2026 or a release of the stream container (`2017`, `2016`, `2015`, by year or number: `3` … `8`, `2013` … `2017`, `13` … `17`; any other release is refused); `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr |
+| `openskp convert [--to <release>] [--force] <in> [<out>]` | the file as another release: a 2026 file as release 2017 (which SketchUp 2017 and later open), any other as 2026; `--to` names 2026 or a release of the stream container (`2020`, `2019`, `2018`, `2017`, `2016`, by year or number: `3` … `8`, `2013` … `2020`, `13` … `20`; any other release is refused); `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr |
 | `openskp model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
 | `openskp id <file>` | version and model GUID; for a 2026 or unrecognised file the container, for a stream-container file the release and whether it is read and written |
 | `openskp json <file>` | the full model as JSON on stdout |
@@ -420,7 +491,7 @@ if (m) {
     const char *json = openskp_model_json(m);     /* owned by m */
     const char *mesh = openskp_mesh_json(m);      /* meshes + composed scene */
     openskp_write(m, "copy-2026.skp");             /* 2026; 0 on success */
-    openskp_write_release(m, "copy-2017.skp", 2017); /* any release 3 to 2017; 0 on success */
+    openskp_write_release(m, "copy-2017.skp", 2017); /* any release 3 to 2020; 0 on success */
     openskp_write_release(m, "copy-2016.skp", 2016); /* 0; 3 = release not written */
     /* ... */
     openskp_free(m);
@@ -444,7 +515,7 @@ The JSON accessors are the portable surface — typed accessors are added
 as consumers need them.
 
 The C ABI covers reading, the JSON surfaces and writing a model as
-2026 or as any release 3 to 2017. It does not yet expose what the Rust crate adds
+2026 or as any release 3 to 2020. It does not yet expose what the Rust crate adds
 beyond that: `verify`, `records` and `repack`, a byte-for-byte copy,
 the document layers' in-place edits, or the notes a write produces.
 
@@ -462,7 +533,10 @@ in-animation flag), guides, attributes, images, the document's
 `geo_located`, `styles` (with their `active_style` index) and their
 watermarks, `watermarks` (the current view's), `fonts`, `texts`,
 `dimensions`, and any desync diagnostics. `container` is
-`"stream"`, `"zip"` or `"unknown"`.
+`"stream"`, `"zip"` or `"unknown"`. A `features` object (every list of
+`Model::features`, with image and archive entries reduced to their byte
+counts) is present only while the model uses a post-2017 feature, so the
+JSON of every earlier file is unchanged.
 
 `openskp_mesh_json` / `Model::mesh_json` emit render-ready data: per-run
 vertices (metres), edges, faces as index rings with per-side material
@@ -476,7 +550,8 @@ world-space assembly in any language.
   face-ring, material, and UV equivalence against SketchUp's own COLLADA
   exports, from minimal pairs up to a 10.6 MB production model
   (`cargo test --workspace --release`).
-- **Supported releases.** Releases 3 to 8, 2013 to 2017 and 2026; every
+- **Supported releases.** Releases 3 to 8, 2013 to 2020 and the 2026
+  container as observed in `{26.2.0}` and `{27.0.267}` files; every
   2026 corpus file reads equivalent to its release-2017 original in geometry, scene, materials, layers, UVs, scenes,
   guides, and document settings (camera, rendering options, shadows,
   units, styles, scenes' saved parts, axes, annotation defaults,
@@ -487,8 +562,9 @@ world-space assembly in any language.
   added watermark (see `docs/SKP_FORMAT.md` §16.14). ZIP entries over
   1 GiB, or claiming more compression than DEFLATE can reach, are
   refused. Every file of every release in the corpus reads whole by one
-  grammar and writes back byte for byte (`docs/SKP_FORMAT.md` §14).
-- **Writing.** Every release. 2026: `Document::open(b).write() == b`
+  grammar and writes back byte for byte (`docs/SKP_FORMAT.md` §14), the
+  checkpoint sets of 2018, 2019 and 2020 among them.
+- **Writing.** Releases 3 to 2020 and the 2026 container. 2026: `Document::open(b).write() == b`
   for every corpus file, with and without re-encoding every entry;
   every corpus model writes and reads back equivalent under the same
   harness that holds the two readers to each other; and SketchUp's
@@ -497,9 +573,12 @@ world-space assembly in any language.
   records through a store map assigned anew; every corpus model of
   either container writes as a file of each release that reads back
   equivalent; a file takes same-length in-place edits.
-  SketchUp Make 2017 opens the written files of every release, and its
-  saves of them read equivalent to what was written (`docs/WRITING.md`,
-  and the SketchUp acceptance record in `docs/DEVELOPMENT.md`).
+  SketchUp Make 2017 opens the written files of every release up to
+  2017, and its saves of them read equivalent to what was written;
+  SketchUp 2027 opened and re-saved the files written as 2018, 2019 and
+  2020 and those written with post-2017 features, with matching content
+  apart from the thumbnails it regenerates (`docs/WRITING.md`, and the
+  SketchUp acceptance record in `docs/DEVELOPMENT.md`).
 - Some record contents remain unknown but are skipped with exact extents
   — see `docs/SKP_FORMAT.md` §15 and §16.9 for the inventory.
 
@@ -514,11 +593,11 @@ return a note for each loss, among them the ids a release before 2017 does
 not store (`persistent ids are not stored by release N; SketchUp assigns
 new ones`), for a model whose ids were saved by SketchUp; a model read
 from a release before 2017 has no ids to lose. `openskp_write_release(model, path, release)` takes
-the release as the number in its version string (`3` … `8`, `13` … `17`)
-or as the year (`2013` … `2017`) and returns 0 (written), 1 (NULL
+the release as the number in its version string (`3` … `8`, `13` … `20`)
+or as the year (`2013` … `2020`) and returns 0 (written), 1 (NULL
 argument or a path that is not UTF-8), 2 (I/O or model error) or 3
-(release not written: 2018 and later, or any number no release used); the
-notes are not returned over the C ABI. Every release from 3 to 2017 is
+(release not written: 2021 and later, or any number no release used); the
+notes are not returned over the C ABI. Every release from 3 to 2020 is
 written, so a release 3 file, the oldest, takes the most notes (no
 attribute dictionaries, texture placements, styles, preview image and so
 on; `docs/SKP_FORMAT.md` §14.4).
@@ -528,12 +607,20 @@ on; `docs/SKP_FORMAT.md` §14.4).
 - **Provenance.** Every observed file of releases 3 to 6 and 2013 to 2016
   was written by SketchUp Make 2017 saving to that release; releases 7 and 8 have also been read from files SketchUp 7 and 8 themselves wrote, models outside the repository. Nothing written by SketchUp 3 to 6 has been seen, so a few
   layout details of those releases are marked candidate in the spec.
-  Releases 2018 to 2025 are unobserved.
+  Every observed file of 2018 to 2020 was written by SketchUp 2027 saving
+  to that release, and the post-2017 features are pinned by files saved
+  by SketchUp 2027 (`corpus/2027`). Releases 2021 to 2025 are unobserved:
+  a file of the 2026 container is read as such whatever its version
+  string, which is expected to work and unverified. SketchUp 2026 and
+  2021 to 2025 have not been shown to open OpenSKP-written files.
 - **Evidence depth.** Release 2017 has 92 authored minimal pairs, COLLADA
   oracles and production-scale third-party models; 2026 has a twin of
-  every 2017 file but one plus a production model; each other release has ten
-  committed files (the checkpoint set, `corpus/README.md`), a pinned
-  92-file same-session save set checked when `OPENSKP_YEARS_DIR` is set,
-  and a mutation test showing those files detect every per-release rule that reading them or writing them back consults (`docs/DEVELOPMENT.md`).
+  every 2017 file but one plus a production model, and the post-2017
+  features have one-change files of their own; each other release has ten
+  committed files (the checkpoint set, `corpus/README.md`; eleven from
+  2018), a mutation test showing those files detect every per-release rule
+  that reading them or writing them back consults (`docs/DEVELOPMENT.md`),
+  and, for the releases before 2017, a pinned 92-file same-session save
+  set checked when `OPENSKP_YEARS_DIR` is set.
   Reading is the same code path for all releases; the volume of evidence
   behind each is not equal.

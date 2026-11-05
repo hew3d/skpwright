@@ -150,6 +150,9 @@ pub enum Entity {
         pid: u32,
         plane: [f64; 4],
         drawn: Drawn,
+        /// The name and the symbol, from release 2018; empty before.
+        /// Boxed to keep the slot small.
+        names: Box<[String; 2]>,
     },
     /// A tape-measure guide point (Phase 2.2, typed-dimension-proven).
     ConstructionPoint {
@@ -172,6 +175,8 @@ pub enum Entity {
         /// point (3), unit direction (3), line-parameter bounds (2); boxed.
         params: Box<[f64; 8]>,
         drawn: Drawn,
+        /// The dash-pattern mask (first two bytes of the tail).
+        stipple: u16,
     },
     /// A placed image (SKP_FORMAT §10.4): the instance layout (§7.2) —
     /// drawbase, a pointer to the image's definition, the 13-f64
@@ -936,7 +941,12 @@ fn r_csectionplane(ar: &mut CArchive) -> Result<Entity, Stall> {
     for slot in plane.iter_mut() {
         *slot = ar.f8()?;
     }
-    Ok(Entity::SectionPlane { pid, plane, drawn })
+    Ok(Entity::SectionPlane {
+        pid,
+        plane,
+        drawn,
+        names: Box::default(),
+    })
 }
 
 /// `CConstructionPoint` schema 0 (SKP_FORMAT §4l): preamble + drawbase +
@@ -1490,6 +1500,7 @@ fn r_cconstructionline(ar: &mut CArchive) -> Result<Entity, Stall> {
         pid,
         params: Box::new(v),
         drawn,
+        stipple: 0xFFFF,
     })
 }
 

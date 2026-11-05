@@ -18,13 +18,14 @@ and the contract its tests enforce.
 2. **Authoring a 2026 file from a `Model`.** Any `Model` — one read from a
    stream-container or 2026 file, or one built by another program — writes
    as a 2026 file that OpenSKP reads back equivalent, and that SketchUp
-   opens.
+   2027 and the SketchUp web app opened and re-saved with matching
+   content (SketchUp 2026 and 2021 to 2025 are untried).
 3. **Surgical edits.** A file can be changed in one place (a colour, a
    transform, a name, a coordinate) with every other byte untouched.
-4. **The stream container, every release.** The same three goals for the
+4. **The stream container, releases 3 to 2020.** The same three goals for the
    stream container, as a peer of the 2026 container: a lossless round
    trip and surgical edits of a file of any release 3 to 8 and 2013 to
-   2017, and authoring from a `Model` as any of those releases. Release
+   2020, and authoring from a `Model` as any of those releases. Release
    2017 is the one SketchUp 2017 and every later release open, so a 2026
    file or a model built by another program can be finished in SketchUp
    Make 2017; the other releases are written by the same code with the
@@ -44,7 +45,7 @@ from `Model` alone, and the writer is built in two layers:
 
 | layer | type | what it holds | guarantee |
 |---|---|---|---|
-| document | `Document` (2026), `StreamDocument` (releases 3 to 2017) | the whole file, losslessly: header bytes, every archive entry (raw stream and decoded content), the full `model.dat` record tree; for the stream container every object of the stream | `Document::open(b).write() == b` |
+| document | `Document` (2026), `StreamDocument` (releases 3 to 2020) | the whole file, losslessly: header bytes, every archive entry (raw stream and decoded content), the full `model.dat` record tree; for the stream container every object of the stream | `Document::open(b).write() == b` |
 | model | `Model` | the decoded meaning | `Model::parse(Document::from_model(m).write()) ≡ m`, and the same through `StreamDocument::from_model(m, release)` |
 
 The document layer is the substrate. Reading stays as it is: `Model::parse`
@@ -72,13 +73,20 @@ bytes and requires the original file back:
   field: ZIP64 extended information (`0x0001`, length 16) holding two
   zero u64s. Entry names are UTF-8 with no flag bit 11.
 - **General-purpose flags**: `0x0006` (fastest compression) on `.dat` and
-  `.xml` entries, `0x0000` on `.png`, `.jpg` and `.skc` entries.
+  `.xml` entries, `0x0000` on `.png`, `.jpg` and `.skc` entries. Files
+  saved by SketchUp 2027 add two cases (`SKP_FORMAT.md` §16.1): every
+  entry under `environments/` is `0x0000`, its `environment.xml`
+  included, and `hatchpatterns/*/hatchpattern.xml` is `0x0002` (maximum
+  compression).
 - **Central directory**: version made by 0, version needed 20, the same
   flags/method/CRC/sizes, no extra field, no comment, external attributes
-  0; entries in the same order as the local headers, which follow the
-  order of the model (thumbnails, `meta/meta.dat`, materials, watermarks,
-  definition thumbnails, styles, scene thumbnails, classifications,
-  `model.dat` last).
+  0, internal attributes 1 on `.xml` entries whose flags are not 0 (the
+  stored `environment.xml` has 0); entries in the same order as the local
+  headers, which follow the order of the model (thumbnails,
+  `meta/meta.dat`, hatch patterns, materials, watermarks, definition
+  thumbnails, styles, scene thumbnails, classifications, `model.dat`
+  last). SketchUp 2027 places `environments/` between the styles and the
+  classifications; the writer places it after the classifications.
 - **End of central directory**: one disk, counts, size, offset, no
   comment. Offsets count from the archive's first byte (0x41), not the
   file's.
@@ -94,6 +102,12 @@ bytes and requires the original file back:
   in the caller's output buffer, which is 65,536 bytes, and finishes with
   an empty final block when the input ran out on a non-finishing call.
   Entries under 65,531 bytes are one final block.
+
+- Flag `0x0002` entries are zlib level 9. The encoder does not reproduce
+  them (below); a `Document` carries such an entry as the stream it was
+  read with, whatever `repack` is asked, and `openskp verify` says so in
+  a note. Replacing the entry's content gives it the flags of any other
+  `.xml` entry, `0x0006`.
 
 OpenSKP ships its own encoder for exactly these two configurations
 (`deflate.rs`): `deflate_fast` with zlib's hash chains, lazy-match
@@ -141,12 +155,11 @@ the current time, and a temporary path of the same shape.
 
 ### The 13 header bytes
 
-`56 46 46 08 00 01 00 11 00` and 4 bytes that differ per file
-(§16.16). They are not the CRC-32, CRC-32C, Adler-32, FNV, Murmur3 or
-xxHash32 of the archive, of any entry, of the central directory, of the
-GUID or of the header; two saves of the same model differ in them. A
-round trip keeps them; authoring writes 4 random bytes, and whether
-SketchUp checks them is an **open acceptance question** (below).
+`56 46 46 08 00 01 00 11 00` (`12 00` in a `{27.0.267}` file) and the
+integrity word (§16.1): a checksum of the archive's entries that SketchUp
+2027 verifies on opening. A round trip keeps the word; `Document::write`
+computes it afresh for a document that was built or edited. A file with a
+wrong word opens, after a warning dialog.
 
 ### Authoring from a `Model`
 
@@ -167,6 +180,7 @@ reference, and instance paths resolve through instances only.
 | attribute dictionaries `0x0209`, option sets `0x0200` | `Model::attributes`, `units`, `animation`, `geo_located` — `UnitsOptions`, `PageOptions`, `SlideshowOptions`, `GeoReference` and the generic dictionaries |
 | camera `0x01fa`, rendering `0x01fb`, shadows `0x0204`, axes `0x01fc` | the typed settings; undecoded records at their constant values |
 | line styles `0x0208` | the twelve stock patterns of every file |
+| hatch patterns `0x0211`, environments `0x0210`, procedure registry `0x0215`, coordinate reference system `0x0218` | `Model::features`; none of the four is written for a model without the features that need it (below) |
 | materials `0x01f7` | one `0x32c8` per material plus its `materials/<folder>/material.xml` and image entry; folder names as SketchUp derives them (`*N` → `_N`), shared images referenced by archive path |
 | layers `0x01f8` | one `0x3c8c` per layer with its embedded `Layer_<name>` colour material and XML |
 | fonts, text and dimension defaults | `Model::fonts`, `text_defaults`, `dimension_defaults` |
@@ -185,7 +199,8 @@ dimensions, the `0x138e` order list and the `0x13a0` bounding box.
 
 Material XML is written with the observed element set and attribute
 order; the `<mat:pbrMR>` block takes the values identical across all 323
-observed materials. Thumbnails are not required for reading, and the
+materials of the 2026 corpus, or the material's `PbrMaterial` in
+`Model::features`. Thumbnails are not required for reading, and the
 writer emits a small valid PNG for `meta/model_thumbnail.png` and
 `meta/preview_thumbnail.png` (a PNG encoder is a CRC-32 and stored
 DEFLATE, both already here) so `meta/meta.dat` references entries that
@@ -224,6 +239,70 @@ which closes these gaps in `Model` (API additions; 0.5.0):
 Anything `Model` still does not expose (the undecoded bits of §16.16)
 is exactly what the document layer preserves; it is dropped only on
 the model-level path, and that is documented as such.
+
+### Post-2017 features
+
+`Model::features` (`SDK.md`) carries what only files saved by releases
+after 2017 hold: hatch patterns, layer folders and line styles, physically
+based materials, environments, the coordinate reference system, snaps,
+procedures and the newer page settings (`SKP_FORMAT.md` §16.17 to
+§16.26). `Document::from_model` writes them, and `Document::model()`
+reads them back to an equal `Features`, for every file of `corpus/2027`
+(`tests/post2017_*.rs`).
+
+- **Nothing without a use.** A model whose features are empty writes none
+  of their records: no `0x0211`, `0x0215` or `0x0218` section, no
+  `hatchpatterns/` or `environments/` entry, no `0x32cf`, `0x3c91`,
+  `0x4460`, `0x1969`, `0x139d` or `0x1588` record, and the constant
+  `pbrMR` block in every material document. The rendering options keep
+  the 2026 shape (no `0x7388` or `0x738c`) while the settings do not name
+  the newer options. The reader returns empty `Features` for every
+  stream-container file and for every 2026 file that uses none, and the
+  JSON of such a model has no `features` key.
+- **References are indices, checked first.** Every reference in
+  `Features` is an index into a list of the model (a hatch pattern, a
+  material, a layer, a page, a definition, an environment, a folder) and
+  `Model::write` refuses a model in which one is out of range, before it
+  writes anything: a hatch pattern, material, instance, layer, line
+  style (past the twelve stock styles), page, definition or environment
+  that does not exist; a layer folder naming a layer that does not exist
+  or nested more than 64 deep; a texture or image path that leaves its
+  folder (`..`, a leading `/`, a backslash); an attribute name that is
+  not an XML name; a coordinate reference system holding a record of its
+  own tags out of place; two sets of properties for one material, page or
+  procedure; a page that does not save its environment property but names
+  an environment or sets its flags; a page that hides layer folders
+  without saving its hidden layers; a non-finite page time; a snap or a
+  procedure naming a definition that has no map index; definitions that
+  place each other through a procedure's result. The message names the
+  reference.
+- **Ids.** Hatch patterns take the first free ids, before the materials,
+  as SketchUp allocates them; environments and layer folders are numbered
+  after the highest id as the other records are, and a snap keeps its
+  persistent id.
+- **Archive entries.** A pattern's definition and preview go in
+  `hatchpatterns/<name>/` and `<name>_1/`, an environment's settings,
+  image and preview in `environments/<name>/`, a physically based
+  material's maps beside its `material.xml`; folder names are made as for
+  materials (`SKP_FORMAT.md` §16.6) and de-duplicated. Images are written
+  as held. A pattern or environment that holds no preview gets no preview
+  entry and no preview record (SketchUp's own files always have one; the
+  list item reads without it). The XML documents are written in the order
+  and with the attribute formats of SketchUp's own: for the files of
+  `corpus/2027` the hatch pattern, environment and material documents
+  equal the entries read, character for character.
+- **Flags.** A hatch pattern's definition is written with flags `0x0006`,
+  not SketchUp's `0x0002`: the encoder reproduces levels 0 and 1 only,
+  and every level is valid DEFLATE. `environment.xml` is `0x0000`, as in
+  SketchUp's files. An entry read with `0x0002` is carried as read.
+- **The stream container.** `StreamDocument::from_model` writes none of
+  `features`: the stream container has no place for them. Each kind that
+  the model holds adds a note (`hatch patterns are not stored by release
+  2017; 2 written without them`), as does a section plane's name and
+  symbol before 2018 (`section plane names are not stored by release 2017;
+  …`). Of the post-2017 layouts only the section plane's name and symbol
+  (from 2018), the dash patterns and a layer's line style (from 2019) and
+  the layer folders of 2020 exist in the stream container (`SKP_FORMAT.md` §14.5).
 
 ## The stream container
 
@@ -393,10 +472,26 @@ neighbouring f64 of the one stored, where two stored values share a
 metre value, and a solid material's colour alpha is derived from its
 opacity. SketchUp reads both the same way.
 
+**Releases 2018 to 2020.** The grammar writes the layouts of
+`SKP_FORMAT.md` §14.5: a section plane's name and symbol from the model
+(a note counts the planes whose names an earlier release cannot hold),
+the tail count as one plus the number of section planes, the twelve
+built-in dash patterns for 2019 and 2020 (a layer's line-style pointer
+written null unless the layer names a style, in which case the object is
+written inline at its first user and the list back-references it), the
+bytes the three releases add to the display settings at the values a
+default document shows (`ff 00 00 00 00`, `01`, `00`), and the 16 bytes
+of 2020 as three zero bytes, an empty string, the layer-folder list and
+five zero bytes (the 2026 folder flag "hidden on new pages" has no byte
+there and is dropped with a note). Class
+records declare the version map's schema numbers, not the four that
+SketchUp 2027 declares otherwise. Models written as 2018, 2019 and 2020
+open in SketchUp 2027 and re-save with matching content.
+
 **In a 2026 file, without a stream-container counterpart.** Dropped when
 a 2026 model is written as release 2017: the split of hidden geometry from hidden
-objects (one setting in 2017), scene property bits past 64, line
-styles, tag folders, and the records `SKP_FORMAT.md` §16.16 lists as
+objects (one setting in 2017), scene property bits past 64, `Model::features`
+(with a note per kind), and the records `SKP_FORMAT.md` §16.16 lists as
 undecoded. Area and volume units, section fill and its colour, and the
 style items a later SketchUp adds are written: a 2017 file holds them
 when a later SketchUp saved it, and SketchUp 2017 ignores what it does
@@ -468,9 +563,10 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `file17.rs` unit tests | the whole-file grammar: every release-2017 corpus file reads to its last byte and writes back identical through a store map assigned anew; with `OPENSKP_WRITE_MODELS`, every local release-2017 file too, a file with an undecoded structure counted and named |
 | `tests/author17.rs` | stream container, tier 2: `StreamDocument::from_model` (release 2017) of every 2017 and 2026 corpus model and both theater files reads on the continuous walk with zero desync and no fallback, equivalent to its source under the reader's harness; opt-in, every local model writes, passes the grammar and reads back with the same shape |
 | `tests/author_built.rs` | a model built in code, with no ids and no file behind it, writes to both containers and reads back; so does an empty model |
+| `tests/post2017_hatch.rs`, `post2017_layers_render.rs`, `post2017_pbr_env.rs`, `post2017_pages_misc.rs` | the files of `corpus/2027`: the authored values read as typed; `Document::open(b).write() == b`; model to file to model gives an equal `Features`; the side files written equal SketchUp's; a model without features writes none of the records; a reference that names nothing is refused; the JSON names the features. A few single-option files that are not in the corpus run when the authoring folder exists |
 | `tests/resave26.rs` (opt-in) | SketchUp's re-save of a written file reads equivalent to it, through the same harness |
 | `tests/resave17.rs` (opt-in) | SketchUp Make 2017's save of a written release-2017 file reads equivalent to it and passes the whole-file grammar |
-| acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file OpenSKP wrote |
+| acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file OpenSKP wrote. Releases 2018 to 2020 and the post-2017 features: files written by OpenSKP opened and re-saved in SketchUp 2027, whose content matched the written files apart from the thumbnails it regenerates |
 
 Fuzz-shaped hardening carries over from the reader: the document layer
 refuses what the reader refuses (unframeable `model.dat`, bad CRCs,
@@ -490,7 +586,7 @@ let doc = openskp::Document::from_model(&model)?;
 std::fs::write("out.skp", doc.write()?)?;
 model.write("out.skp")?;                             // the same, in one call
 
-// Stream container, a file of any release 3 to 2017
+// Stream container, a file of any release 3 to 2020
 let mut sd = openskp::StreamDocument::open(&bytes)?;
 sd.set_vertex(pid, [x, y, z])?;                      // same-length edit
 sd.verify()?;                                        // the whole-file grammar
@@ -515,12 +611,12 @@ target writes time 0 and a counter-derived seed.
 
 The CLI has `openskp convert <in> [<out>]` (a file of any release
 written as 2026, or as release 2017 for a 2026 input, or as any release
-`--to` names), `openskp copy <in>
+`--to` names, 2018, 2019 and 2020 included), `openskp copy <in>
 <out>` (the lossless round trip for either container, re-encoding every
 entry or record under `--repack`) and `openskp verify <file>` (either
 container held to everything known of its format, and with `--records`
 the file's records as text). The C ABI has `openskp_write(model, path)` (2026) and
-`openskp_write_release(model, path, release)` (any release 3 to 2017).
+`openskp_write_release(model, path, release)` (any release 3 to 2020).
 
 A model built by another program starts from `Model::default()`; ids
 may be left 0 and are assigned. `validate` refuses a model whose
@@ -536,8 +632,8 @@ through `OPENSKP_RESAVE_PAIRS`). SketchUp's re-save of an unmodified
 corpus file reads equivalent to that file, so the comparison is a sound
 oracle.
 
-- The 4 per-file header bytes are not checked: a file with them
-  replaced opens.
+- The integrity word is checked by SketchUp 2027 (§16.1): a file with a
+  wrong one opens after a "failed file integrity checks" warning.
 - `classifications/*.skc`, definition thumbnails and scene thumbnails
   are optional; `meta/meta.dat` and the two `meta/` thumbnails written by
   OpenSKP are accepted.
@@ -578,6 +674,10 @@ for SketchUp's own conversion.
 7. **Every release** — the per-release rules of `SKP_FORMAT.md` §14 in
    one grammar, `Model::write_as` for releases 3 to 2017, the checkpoint
    sets and the mutation test over them. Done.
+8. **Releases 2018 to 2020 and the post-2017 features** — the rules of
+   `SKP_FORMAT.md` §14.5 in the same grammar, `Model::features` and its
+   reader and writer for the 2026 container (§16.17 to §16.26), the
+   `corpus/2027` files and their tests. Done.
 
 Each phase ends with the full gate (`cargo test --workspace --release`,
 `scripts/verify.sh`) and an adversarial review before the next begins.

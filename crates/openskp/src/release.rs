@@ -1,5 +1,5 @@
 //! The releases of the `CArchive` container (SKP_FORMAT §14): 3 to 8 and
-//! 2013 to 2017. One grammar ([`crate::file17`]) serves every release it
+//! 2013 to 2020. One grammar ([`crate::file17`]) serves every release it
 //! covers; what a release changes is a field the grammar reads or skips,
 //! asked of the release by name. A layout never compares releases: it
 //! asks for the field (`has_scenes_pre`), and each predicate below is one
@@ -165,6 +165,43 @@ const DELTAS: &[(Release, &[Change])] = &[
     ),
 ];
 
+/// How each release after 2017 changes the version map of the release
+/// before it (§14), oldest first. Applied cumulatively upward from
+/// [`BASE`].
+const UPS: &[(Release, &[Change])] = &[
+    (
+        Release::R2018,
+        &[
+            ("CComponentDefinition", Some(11)),
+            ("CComponentInstance", Some(6)),
+            ("CRenderingOptions", Some(37)),
+            ("CSectionPlane", Some(3)),
+            ("CSketchUpModel", Some(28)),
+        ],
+    ),
+    (
+        Release::R2019,
+        &[
+            ("CCustomLineStyle", Some(2)),
+            ("CLayer", Some(3)),
+            ("CLineStyleManager", Some(1)),
+            ("CRenderingOptions", Some(38)),
+            ("CSketchUpModel", Some(29)),
+        ],
+    ),
+    (
+        Release::R2020,
+        &[
+            ("CCustomLineStyle", Some(3)),
+            ("CLayerGroup", Some(2)),
+            ("CLayerManager", Some(7)),
+            ("CRenderingOptions", Some(39)),
+            ("CSkpStyle", Some(2)),
+            ("CViewPage", Some(13)),
+        ],
+    ),
+];
+
 /// The releases whose every layout the grammar holds.
 const GRAMMAR: &[Release] = &[
     Release::R3,
@@ -178,6 +215,9 @@ const GRAMMAR: &[Release] = &[
     Release::R2015,
     Release::R2016,
     Release::R2017,
+    Release::R2018,
+    Release::R2019,
+    Release::R2020,
 ];
 
 /// The display-settings parts of the release numbered `n`
@@ -189,9 +229,43 @@ fn rendering_parts_of(n: u8) -> &'static [(usize, usize)] {
         5 => &[(0, 87), (121, 178)],
         6 => &[(0, 179)],
         7 => &[(0, 187)],
-        _ => &[(0, 206)],
+        8..=17 => &[(0, 206)],
+        // Later releases insert bytes into the 2017 block: 2018 five at
+        // +160 (the section fill colour and switch), 2019 one at +7, 2020
+        // one at +57 (the hidden-objects switch, after the hidden-geometry
+        // one; §14). They are the bytes from 206 on of the extended block
+        // ([`RENDERING_EXTRA`]).
+        18 => &[(0, 160), (206, 211), (160, 206)],
+        19 => &[(0, 7), (211, 212), (7, 160), (206, 211), (160, 206)],
+        _ => &[
+            (0, 7),
+            (211, 212),
+            (7, 57),
+            (212, 213),
+            (57, 160),
+            (206, 211),
+            (160, 206),
+        ],
     }
 }
+
+/// The block `full` with the bytes releases after 2017 add to it,
+/// those of [`RENDERING_EXTRA`] where it holds none.
+fn extended(full: &[u8]) -> Vec<u8> {
+    let mut out = full.to_vec();
+    if out.len() < 206 {
+        out.resize(206, 0);
+    }
+    let have = out.len() - 206;
+    out.extend_from_slice(&RENDERING_EXTRA[have.min(RENDERING_EXTRA.len())..]);
+    out
+}
+
+/// The bytes that releases after 2017 add to the display-settings block,
+/// in the order the releases added them, as the bytes from 206 on of the
+/// extended block `rendering_parts` addresses: the defaults of a new
+/// model (`ff 00 00 00 00`, `01`, `00`).
+pub(crate) const RENDERING_EXTRA: [u8; 7] = [0xff, 0, 0, 0, 0, 0x01, 0x00];
 
 macro_rules! rules {
     ($($rule:ident $name:ident,)*) => {
@@ -262,6 +336,12 @@ rules! {
     StoresDynamicAttributes stores_dynamic_attributes,
     CameraStoresAspect camera_stores_aspect,
     KeepsOwnVersion keeps_own_version,
+    HasTailCount has_tail_count,
+    SectionHasNames section_has_names,
+    LayerHasStyle layer_has_style,
+    HasLineStyles has_line_styles,
+    SpaceHasGroups space_has_groups,
+    LineStyleHasSecondId line_style_has_second_id,
 }
 
 /// A rule's answer at a release, as the predicates return it.
@@ -373,10 +453,13 @@ impl Release {
     pub const R2015: Release = Release(15);
     pub const R2016: Release = Release(16);
     pub const R2017: Release = Release(17);
+    pub const R2018: Release = Release(18);
+    pub const R2019: Release = Release(19);
+    pub const R2020: Release = Release(20);
 
     /// Every release of the container, oldest first. Releases 9 to 12
     /// are not offered as save targets and are unobserved (§14).
-    pub const ALL: [Release; 11] = [
+    pub const ALL: [Release; 14] = [
         Release::R3,
         Release::R4,
         Release::R5,
@@ -388,6 +471,9 @@ impl Release {
         Release::R2015,
         Release::R2016,
         Release::R2017,
+        Release::R2018,
+        Release::R2019,
+        Release::R2020,
     ];
 
     /// The release of a header's version string (`{16.0.1}` → 2016);
@@ -397,12 +483,12 @@ impl Release {
         Release::ALL.into_iter().find(|r| r.0 == major)
     }
 
-    /// The release a name picks out: its year (2013 to 2017) or the
-    /// number its version string goes by (3 to 8, 13 to 17); `None` for
+    /// The release a name picks out: its year (2013 to 2020) or the
+    /// number its version string goes by (3 to 8, 13 to 20); `None` for
     /// any other, including years SketchUp has no release for.
     pub fn of_name(n: u32) -> Option<Release> {
         let number = match n {
-            2013..=2017 => n - 2000,
+            2013..=2020 => n - 2000,
             n => n,
         };
         Release::ALL.into_iter().find(|r| u32::from(r.0) == number)
@@ -435,6 +521,9 @@ impl Release {
             14 => "{14.0.1}",
             15 => "{15.0.1}",
             16 => "{16.0.1}",
+            18 => "{18.0.1}",
+            19 => "{19.0.1}",
+            20 => "{20.0.1}",
             _ => "{17.3.116}",
         }
     }
@@ -566,6 +655,7 @@ impl Release {
 
     /// The release's block of the 2017 block `full`.
     pub(crate) fn rendering_of(self, full: &[u8]) -> Vec<u8> {
+        let full = extended(full);
         self.rendering_parts()
             .iter()
             .flat_map(|&(a, b)| full.get(a..b).unwrap_or(&[]).iter().copied())
@@ -573,9 +663,10 @@ impl Release {
     }
 
     /// The 2017 block of the release's block `held`, the bytes it does
-    /// not hold taken from `full`.
+    /// not hold taken from `full` (the bytes after 2017's, from
+    /// [`RENDERING_EXTRA`] unless `full` holds them).
     pub(crate) fn rendering_in(self, held: &[u8], full: &[u8]) -> Vec<u8> {
-        let mut out = full.to_vec();
+        let mut out = extended(full);
         let mut at = 0;
         for &(a, b) in self.rendering_parts() {
             let n = (b - a).min(held.len().saturating_sub(at));
@@ -984,15 +1075,59 @@ impl Release {
         (self == Release::R2017).mutated(Rule::KeepsOwnVersion, self)
     }
 
+    /// The u32 after the classification-schema list, the last four bytes
+    /// of the file, from 2018: 1 in a model with no section plane, 2
+    /// with one, 3 with two (§14, 2017 → 2018).
+    pub fn has_tail_count(self) -> bool {
+        (self >= Release::R2018).mutated(Rule::HasTailCount, self)
+    }
+
+    /// The name and the symbol a section plane holds after its plane,
+    /// from 2018 (`corpus/2018/section-plane.skp`: `Section 1`, `1`).
+    pub fn section_has_names(self) -> bool {
+        (self >= Release::R2018).mutated(Rule::SectionHasNames, self)
+    }
+
+    /// The u16 that ends a layer from 2019 (`corpus/2019/box.skp`: two
+    /// zero bytes more after the layer's 22 zero bytes, 0x2767; the
+    /// layer's line style, **candidate** for its place and its meaning,
+    /// all zero in the default layer).
+    pub fn layer_has_style(self) -> bool {
+        (self >= Release::R2019).mutated(Rule::LayerHasStyle, self)
+    }
+
+    /// The list of dash patterns ahead of the style list, from 2019
+    /// (`corpus/2019/box.skp` from 0x1272e: 12 `CCustomLineStyle`
+    /// objects, `Solid Basic` to `Long-dash double-dash`).
+    pub fn has_line_styles(self) -> bool {
+        (self >= Release::R2019).mutated(Rule::HasLineStyles, self)
+    }
+
+    /// What follows the active layer in the model and in every
+    /// definition from 2020: three zero bytes, an empty string and nine
+    /// zero bytes (`corpus/2020/layers.skp`: 16 bytes after the active
+    /// layer's `13 00`; **candidate** for its meaning, all empty or zero
+    /// in the corpus, where the layer-group class is declared and no
+    /// object of it is stored).
+    pub fn space_has_groups(self) -> bool {
+        (self >= Release::R2020).mutated(Rule::SpaceHasGroups, self)
+    }
+
+    /// The zero word and second id a dash pattern holds after its
+    /// preamble in 2019 and not from 2020 (`corpus/2019/box.skp` 0x12747,
+    /// `corpus/2020/box.skp`: `00 00 03 f5 12` twice against once).
+    pub fn line_style_has_second_id(self) -> bool {
+        (self < Release::R2020).mutated(Rule::LineStyleHasSecondId, self)
+    }
+
     /// The release's version map without its end marker: the 2017 map
     /// with every newer release's changes applied (§14), in the order a
     /// file lists the classes.
     pub fn version_map(self) -> Vec<(&'static str, u32)> {
         let mut map: Vec<(&'static str, u32)> = BASE.to_vec();
-        for (release, changes) in DELTAS {
-            if *release < self {
-                break;
-            }
+        let ups = UPS.iter().filter(|(r, _)| *r <= self);
+        let downs = DELTAS.iter().filter(|(r, _)| *r >= self);
+        for (_, changes) in ups.chain(downs) {
             for (class, schema) in changes.iter() {
                 let at = map.binary_search_by(|(c, _)| c.cmp(class));
                 match (at, schema) {
@@ -1023,7 +1158,7 @@ mod tests {
             "{2.0.1}",
             "{9.0.1}",
             "{12.0.1}",
-            "{18.0.1}",
+            "{21.0.1}",
             "{26.1.189}",
             "17.3",
             "",

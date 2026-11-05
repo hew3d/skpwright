@@ -1,7 +1,7 @@
 //! Version/container context (Phase 0.1; see `docs/DEVELOPMENT.md`).
 //!
 //! `detect_container` is the seam where outer-container changes land: the
-//! releases after 2017 abandoned the stream container's layout for a ZIP
+//! releases from 2021 abandoned the stream container's layout for a ZIP
 //! archive (evidence: `corpus/2026/` — a ZIP local header follows the two
 //! string records), so an arbitrary file is classified before either
 //! reader runs.
@@ -18,8 +18,8 @@ use crate::{header, inventory};
 /// The outer container of a `.skp` file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Container {
-    /// The stream container, SketchUp releases 3 to 8 and 2013 to 2017
-    /// (`{3.x}` to `{17.x}`): fixed UTF-16 string-record header, then an
+    /// The stream container, SketchUp releases 3 to 8 and 2013 to 2020
+    /// (`{3.x}` to `{20.x}`): fixed UTF-16 string-record header, then an
     /// uncompressed MFC `CArchive` object stream opening with the
     /// `CVersionMap` new-class record (SKP_FORMAT §2–§14).
     Stream,
@@ -35,7 +35,7 @@ pub enum Container {
 /// assumptions: the stream container's discriminator is that the fixed
 /// header's string-record chain parses AND the object stream opens with
 /// an MFC new-class tag (`FF FF` — `CVersionMap` in every observed file
-/// of releases 3 to 2017).
+/// of releases 3 to 2020).
 pub fn detect_container(d: &[u8]) -> Container {
     match header::object_stream_start(d) {
         Some(start) if start + 2 <= d.len() && d[start..start + 2] == [0xFF, 0xFF] => {

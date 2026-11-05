@@ -10,59 +10,143 @@ JSON output; the entry says so under **Changed** or **Removed**.
 
 ## [Unreleased]
 
-Every SketchUp release from 3 to 2017 is now read and written through
-the one grammar that held release 2017, and 2026 as before. The public
-API names the container a file is in, not one release of it.
+SketchUp releases 3 to 2020 are now read and written through the one
+grammar that held release 2017, and the 2026 container (observed as
+`{26.2.0}` and `{27.0.267}`) reads and writes as before, with the
+features it gained after 2017. Releases 2021 to 2025 have no observed
+files (see the support matrix in the README). The public API names the container a file is in, not one
+release of it.
 
 ### Added
 
-- **Reader:** Files of releases 3 to 8 and 2013 to 2016 read whole by
-  the grammar that reads release 2017. `Release` describes each release
-  with one named predicate per measured layout difference, and every
-  release-dependent decision of the grammar, the model reader and the
-  writer goes through it. Each file reproduces byte for byte, and the
-  model of an older file is equivalent to the model of the same file
-  saved as 2017, with persistent ids synthesised from store-map slots
-  where a release stores none.
-- **Writer:** Any model writes as a file of any release 3 to 2017:
+- **Reader:** Files of releases 3 to 8, 2013 to 2016 and 2018 to 2020
+  read whole by the grammar that reads release 2017. `Release`
+  describes each release with one named predicate per measured layout
+  difference, and every release-dependent decision of the grammar, the
+  model reader and the writer goes through it. Each file reproduces
+  byte for byte, and the model of a file of 3 to 2016 is equivalent to
+  the model of the same file saved as 2017, with persistent ids
+  synthesised from store-map slots where a release stores none.
+- **Writer:** Any model writes as a file of any release 3 to 2020:
   `Model::write_as` and `Model::to_release`, with `_with` forms that
   take a `WriteEnv` for reproducible output, return notes on what the
   target release cannot hold. `Model::release()` names a
-  stream-container model's release. Every written release was opened and
-  re-saved by SketchUp Make 2017 without a dialog, with matching
-  content; `docs/DEVELOPMENT.md` records the method.
-- **CLI:** `convert --to` takes a release by year (2013 to 2017) or
-  number (3 to 8, 13 to 17) as well as 2026, and refuses anything else
+  stream-container model's release. Every written release up to 2017
+  was opened and re-saved by SketchUp Make 2017 without a dialog, with
+  matching content, and the files written as 2018, 2019 and 2020 by
+  SketchUp 2027, with matching content apart from the thumbnails it
+  regenerates; `docs/DEVELOPMENT.md` records the method.
+- **CLI:** `convert --to` takes a release by year (2013 to 2020) or
+  number (3 to 8, 13 to 20) as well as 2026, and refuses anything else
   with a usage error. `id` names the release of a stream-container file
   and whether it reads as a model.
 - **C ABI:** `openskp_write_release(m, path, release)`, returning 3 for
   a release that is not written.
 - **Corpus:** Every release other than 2017 and 2026 has ten committed
-  files: the nine-file checkpoint set that covers every feature the 2017
-  corpus exercises, and `render-aa-off.skp`. Each was written by
-  SketchUp Make 2017 saving to that release. `corpus/model` holds
+  files (eleven from 2018): the nine-file checkpoint set that covers
+  every feature the 2017 corpus exercises, and `render-aa-off.skp`
+  (2018 to 2020 add `section-plane.skp`). Each was written by SketchUp
+  Make 2017 saving to that release, or by SketchUp 2027 for 2018 to
+  2020. `corpus/model` holds
   SketchUp's content dump of every 2017 file as a second oracle beside
   the COLLADA exports. `corpus/years-run.sha256` pins the same-session
   saves of the whole 2017 corpus in every release, which stay outside
   the repository and are read when `OPENSKP_YEARS_DIR` names them.
 - **Tests:** A mutation test (`cargo test --release -p openskp
   --features mutation --test mutation`) flips each per-release rule at
-  each release and requires a committed file to detect it.
+  each release other than 2017 and requires a committed file to detect
+  it.
 - **Spec:** §14 specifies releases 3 to 2016 as delta rules on the 2017
   layout: numbered rules for 2013 to 2016, per-transition rules from
   release 3 up to 8, a per-release summary, and Appendix C, the
   schema-by-release class table. The Kaitai grammar gains
   version-conditional fields.
+- **Reader and writer:** Releases 2018, 2019 and 2020 (`{18.0.1}`,
+  `{19.0.1}`, `{20.0.1}`) are the 2017 layout plus a section plane's
+  name and symbol, a count that ends the file, bytes in the display
+  settings (2018, 2019, 2020), a line-style pointer on every layer and the twelve
+  built-in dash patterns (2019), and the layer-folder list with fixed
+  bytes after the active layer (2020). `Release::R2018`, `R2019` and `R2020` join `Release::ALL`, six
+  more predicates carry the rules, and the section planes of those
+  releases read with their names. Spec §14.5; Appendix C lists their
+  version maps.
+- **Features:** `Model::features` (`Features`) holds what only files
+  saved after 2017 contain, read from and written to the 2026 container:
+  hatch patterns (and the materials, section planes, instances and
+  display settings that use them), layer folders, layer line styles and
+  page behaviour, physically based material properties, environments
+  and the page environments, the coordinate reference system, snaps,
+  Solid Tools results, and the newer page settings. It is empty for
+  every other file. Spec §16.17 to §16.26.
+- **Reader:** Rendering options gain ambient occlusion
+  (`ambient_occlusion`, `_distance`, `_intensity`, `_multiplier`,
+  `_color_enabled`, `_color`), `horizon_color` and
+  `default_section_fill_style`; `SceneProperties` gains `ENVIRONMENT`
+  and `POINT_CLOUD_DATA`; `SectionPlane` gains `hatch`; a text's anchor
+  reads kind 7 (a point on a face).
+- **Writer:** An archive entry stored at zlib level 9 (the hatch pattern
+  definitions SketchUp 2027 writes) is carried as read, so a file that
+  holds one still round-trips; `Document::carried_streams` lists them
+  and `openskp verify` notes them. Writing a model with features to a
+  stream-container release returns a note for each kind it drops.
+- **Writer:** The 2026 container's header carries an integrity word that
+  SketchUp 2027 verifies; `Document::write` computes it for a document
+  that was built or edited (spec §16.1), so files OpenSKP writes open in
+  SketchUp 2027 with no warning. The writer labels a file `{27.0.267}`
+  (revision 18) when it holds 2027-only data and `{26.2.0}` otherwise.
+- **Reader and writer:** Layer line styles and layer folders read and
+  write in the stream releases that hold them (2019, 2020); a layer's page
+  behaviour, a page's own transition and delay times, a camera's image
+  width and a guide's dash pattern (2018 on) in every stream release that
+  stores them; the display-settings block's inserted bytes are placed and
+  typed (the section fill colour and switch from 2018, hidden objects from
+  2020). Guides gain `stipple`, cameras `image_width`; rendering options
+  gain `display_text`, `display_dimensions`, `profiles_only`, `edge_type`
+  and `edges_mode`; `Crs` gains the datums, projection, map unit and unit
+  size, `tgl_id` and calibration file name; `Features` gains
+  `current_style` (the current-settings style record when it is not the
+  plain copy of the active style); attribute dictionaries are read and
+  written on the current style, axes, shadow settings, line styles,
+  scenes, scenes' display settings, layer folders and hatch patterns
+  (new `Owner` variants).
+- **Corpus:** Copy Along and Follow Me procedures, one-change files for
+  every field above, and SketchUp 2027's 2018, 2019 and 2020 saves of
+  every 2017 model stay outside the repository (`OPENSKP_POST2017_DIR`,
+  `OPENSKP_TWINS27_DIR`).
+- **Tooling:** `catch_unwind` around every C ABI function, a
+  mutation-fuzz robustness test, `fuzz/` targets for cargo-fuzz, a CI
+  workflow, and the `modeldump` example that prints a whole model for
+  comparing files.
+- **Corpus:** `corpus/2027` holds files saved by SketchUp 2027, each
+  adding one post-2017 feature or changing one setting of a base model;
+  `corpus/2018`, `corpus/2019` and `corpus/2020` hold the checkpoint
+  sets of those releases.
+- **Tests:** `post2017_hatch.rs`, `post2017_layers_render.rs`,
+  `post2017_pbr_env.rs` and `post2017_pages_misc.rs` check the files of
+  `corpus/2027` and the model-to-file-to-model round trip of every
+  feature.
 
 ### Changed
 
 - **API:** `Document17` is `StreamDocument`, a file of any release 3 to
-  8 or 2013 to 2017, and its constructors take the release:
+  8 or 2013 to 2020, and its constructors take the release:
   `StreamDocument::from_model(model, release)` and
   `from_model_with(model, release, env)`. `Container::Carchive2017` is
   `Container::Stream`, and `Model::to_json` reports `"stream"` where it
   reported `"carchive2017"`. `Document` and `Model::write` stay the 2026
   defaults.
+- **API:** `Model` gains the field `features`, and `RenderingOptions`
+  the eight fields above, so a struct literal that names every field of
+  either stops compiling; `SectionPlane` gains `hatch` (it has a
+  `Default`). The ambient occlusion distance, intensity and multiplier
+  are `f32`, as stored: the 2026 record `0x7386`, undecoded as a `u32`
+  before, is the intensity.
+- **JSON:** `Model::to_json` and `openskp json` gain a `features`
+  object, present only while the model uses a post-2017 feature, and
+  print the `f32` rendering options as the shortest decimal that reads
+  back.
+- **C ABI:** `openskp_write_release` writes releases 2018 to 2020 too
+  (years or numbers 18 to 20) and returns 3 from 2021 on.
 - **Format:** Two corrections to the 2017 base layout: the five bytes
   before the style list are a pointer to the current view's matched
   photo followed by a three-byte run, and the classification-schema
@@ -71,9 +155,11 @@ API names the container a file is in, not one release of it.
   `corpus/8` and `corpus/2013` to `corpus/2016` beside `corpus/2017` and
   `corpus/2026`. The COLLADA exports moved from `corpus/2017` to
   `corpus/model`.
-- **Docs:** Every document presents releases 3 to 8, 2013 to 2017 and
-  2026 as supported, names the two containers as the stream container
-  (releases 3 to 2017, spec §2–§14) and the 2026 container (§16), and
+- **Docs:** Every document presents releases 3 to 8 and 2013 to 2020 and
+  the observed 2026 container files as supported, with a support matrix
+  of the evidence per release, names the two containers as the stream
+  container (releases 3 to 2020, spec §2–§14) and the 2026 container
+  (`{26.2.0}`, `{27.0.267}`, §16), and
   calls the walk for damaged files the byte-scan fallback rather than
   "legacy". The specification's title drops its two-year parenthetical.
   The clean-room policy admits SketchUp's Ruby console as an instrument

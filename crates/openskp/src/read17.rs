@@ -84,6 +84,8 @@ pub(crate) fn kept(b: &Body) -> bool {
             | Body::BackgroundImage(_)
             | Body::SchemaZip(_)
             | Body::Def(_)
+            | Body::Layer(_)
+            | Body::LayerGroup(_)
     )
 }
 
@@ -349,6 +351,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             pid: pid(&v.pre),
             plane: v.plane,
             drawn: drawn(&v.drawbase),
+            names: Box::new([text16(&v.names[0]), text16(&v.names[1])]),
         },
         Body::GuidePoint(v) => Entity::ConstructionPoint {
             pid: pid(&v.pre),
@@ -360,11 +363,21 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             pid: pid(&v.pre),
             params: Box::new(v.params),
             drawn: drawn(&v.drawbase),
+            // The dash pattern is stored from 2018; a zero (a guide the
+            // save left as it was, and every guide before 2018) is the
+            // plain solid line (§14.5).
+            stipple: match u16::from_le_bytes([v.tail[0], v.tail[1]]) {
+                0 => 0xFFFF,
+                m if release >= crate::Release::R2018 => m,
+                _ => 0xFFFF,
+            },
         },
         Body::Scene(_)
         | Body::Style(_)
         | Body::Watermark(_)
         | Body::BackgroundImage(_)
+        | Body::LineStyle(_)
+        | Body::LayerGroup(_)
         | Body::SchemaZip(_) => Entity::Other(b.class_name().to_string()),
     }
 }
@@ -396,6 +409,9 @@ pub(crate) struct Read17 {
     /// slot.
     pub definition_thumbnails: HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
     pub classifications: Vec<crate::Classification>,
+    /// The post-2017 features this release stores (2019: layer line
+    /// styles, 2020: layer folders).
+    pub features: crate::Features,
 }
 
 /// Read a stream-container file by the grammar. An error names what does not fit:
@@ -491,8 +507,10 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
     let attributes = attributes(&f, &ids, &records);
     let images = images(&ids, &records);
     let settings = settings(&f, &ids, &records, &walk);
+    let features = features(&f, &records);
     Ok(Read17 {
         walk,
+        features,
         materials,
         material_links,
         attributes,
@@ -736,7 +754,23 @@ fn camera_of(p: &Ptr, records: &HashMap<u32, Body>, release: crate::Release) -> 
 fn rendering(r: &Rendering17, release: crate::Release) -> Option<(RenderingOptions, bool)> {
     let block = release.rendering_in(&r.fields.0, &crate::build17::RENDERING);
     let shown = block.get(27).is_some_and(|&b| b != 0);
-    Some((RenderingOptions::from_2017(&block, 0)?, shown))
+    let mut ro = RenderingOptions::from_2017(&block, 0)?;
+    // What releases after 2017 add to the block (§14.5): from 2018 the
+    // section fill colour and switch, from 2020 a hidden-objects switch
+    // apart from the hidden-geometry one. A block that holds the bytes a
+    // new model starts with leaves the settings unset.
+    if release >= crate::Release::R2018 {
+        let colour: [u8; 4] = block[206..210].try_into().ok()?;
+        let fill = block[210] != 0;
+        if colour != [0xff, 0, 0, 0] || fill {
+            ro.section_fill_color = Some(colour);
+            ro.section_fill = Some(fill);
+        }
+    }
+    if release >= crate::Release::R2020 {
+        ro.hidden_objects = block[212] != 0;
+    }
+    Some((ro, shown))
 }
 
 fn shadow(s: &Shadow17, displayed: bool) -> ShadowInfo {
@@ -1078,6 +1112,107 @@ fn settings(
         },
     });
     s
+}
+
+/// The layer line styles and layer folders a release 2019 or 2020 file
+/// holds, in the terms of `Model::features`: layers by their index in
+/// the layer list, line styles by their place in the file's style list.
+fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
+    use crate::LayerFolder;
+    let mut out = crate::Features::default();
+    let layer_ids: Vec<u32> = f.space.layers.iter().filter_map(|p| p.id()).collect();
+    let styles: Vec<u32> = f.line_styles.iter().filter_map(|p| p.id()).collect();
+    for (i, id) in layer_ids.iter().enumerate() {
+        let Some(Body::Layer(l)) = records.get(id) else {
+            continue;
+        };
+        if l.tail != 0 {
+            out.layer_page_behaviour.push((i, l.tail));
+        }
+        if let Some(s) = l
+            .style
+            .id()
+            .and_then(|id| styles.iter().position(|s| *s == id))
+        {
+            out.layer_line_styles.push((i, s));
+        }
+    }
+    for (k, p) in f.scenes.iter().enumerate() {
+        if !f.release.scene_has_pair() {
+            break;
+        }
+        let Some(Body::Scene(sc)) = p.id().and_then(|id| records.get(&id)) else {
+            continue;
+        };
+        let (t, d) = (
+            (sc.f[0] >= 0.0).then_some(sc.f[0]),
+            (sc.f[1] >= 0.0).then_some(sc.f[1]),
+        );
+        if t.is_some() || d.is_some() {
+            out.scene_pages.push((
+                k,
+                crate::PageExtras {
+                    transition_s: t,
+                    delay_s: d,
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    /// Folders nest a few levels in practice; a file that points a folder
+    /// at itself or at an ancestor, or fans out past what any file holds,
+    /// reads as far as `budget` allows.
+    fn folder(
+        id: u32,
+        layer_ids: &[u32],
+        records: &HashMap<u32, Body>,
+        path: &mut Vec<u32>,
+        budget: &mut usize,
+    ) -> Option<LayerFolder> {
+        let Some(Body::LayerGroup(g)) = records.get(&id) else {
+            return None;
+        };
+        if path.contains(&id) || *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        path.push(id);
+        let out = Some(LayerFolder {
+            name: g.name.text(),
+            hidden: g.hidden != 0,
+            hidden_on_new_pages: false,
+            layers: g
+                .layers
+                .iter()
+                .filter_map(|l| {
+                    l.id()
+                        .and_then(|id| layer_ids.iter().position(|x| *x == id))
+                })
+                .collect(),
+            folders: g
+                .children
+                .iter()
+                .filter_map(|c| {
+                    c.id()
+                        .and_then(|id| folder(id, layer_ids, records, path, budget))
+                })
+                .collect(),
+        });
+        path.pop();
+        out
+    }
+    let mut budget = 10_000;
+    out.layer_folders = f
+        .space
+        .groups
+        .2
+        .iter()
+        .filter_map(|p| {
+            p.id()
+                .and_then(|id| folder(id, &layer_ids, records, &mut Vec::new(), &mut budget))
+        })
+        .collect();
+    out
 }
 
 #[cfg(test)]

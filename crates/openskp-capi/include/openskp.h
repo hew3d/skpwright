@@ -1,5 +1,5 @@
 /* openskp.h — C ABI for reading and writing SketchUp .skp files of every
- * release: 3 to 8, 2013 to 2017 and 2026.
+ * release: 3 to 8, 2013 to 2020 and the 2026 container (2021 to 2027).
  *
  * Link against libopenskp (staticlib or cdylib) built from crates/openskp-capi.
  * All decoding lives in the Rust core; this is a binding only.
@@ -48,13 +48,13 @@ const char *openskp_mesh_json(openskp_model *m);
  * nonzero on error. */
 int openskp_write(const openskp_model *m, const char *path);
 
-/* Write the model as a .skp file of a SketchUp release from 3 to 2017:
- * `release` is the year (2013 to 2017) or the number of its version string
- * (3 to 8, 13 to 17); 2017 gives the file SketchUp 2017 and every later
+/* Write the model as a .skp file of a SketchUp release from 3 to 2020:
+ * `release` is the year (2013 to 2020) or the number of its version string
+ * (3 to 8, 13 to 20); 2017 gives the file SketchUp 2017 and every later
  * release open. Any other value is refused. Returns 0 on success, 1 for a
  * NULL argument or a path that is not UTF-8, 2 for an I/O or model error,
  * 3 for a release that is not written. Notes about what the release cannot
- * hold (persistent ids before 2017) are not returned; the CLI prints them. */
+ * hold (persistent ids before 2017, features after 2017) are not returned; the CLI prints them. */
 int openskp_write_release(const openskp_model *m, const char *path,
                           unsigned int release);
 

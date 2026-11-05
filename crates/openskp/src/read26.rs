@@ -62,18 +62,18 @@ pub(crate) fn records(data: &[u8], base: usize) -> Result<Vec<Rec<'_>>, Error> {
 const KNOWN_TOP: &[u16] = &[
     0x0063, 0x01F5, 0x01F6, 0x01F7, 0x01F8, 0x01F9, 0x01FA, 0x01FB, 0x01FC, 0x01FD, 0x01FE, 0x01FF,
     0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0209, 0x020A, 0x020C,
-    0x020D, 0x020E, 0x020F, 0x0210, 0x0213, 0x0214,
+    0x020D, 0x020E, 0x020F, 0x0210, 0x0211, 0x0213, 0x0214, 0x0215, 0x0218,
 ];
 
 /// Every child tag of an entity container observed (§16.4).
 const KNOWN_CONTAINER: &[u16] = &[
     0x07D0, 0x1389, 0x138A, 0x138B, 0x138C, 0x138D, 0x138E, 0x1390, 0x1391, 0x1392, 0x1393, 0x1394,
-    0x1395, 0x1396, 0x1397, 0x1398, 0x1399, 0x139A, 0x139B, 0x139E, 0x139F, 0x13A0,
+    0x1395, 0x1396, 0x1397, 0x1398, 0x1399, 0x139A, 0x139B, 0x139D, 0x139E, 0x139F, 0x13A0, 0x13A4,
 ];
 
 /// A pool of entities under `n`, read up to the first damaged record; the
 /// damage is recorded. `None` when the pool is absent.
-fn pool<'a>(n: &Node<'a>, tag: u16, diags: &mut Vec<Diagnostic>) -> Option<Node<'a>> {
+pub(crate) fn pool<'a>(n: &Node<'a>, tag: u16, diags: &mut Vec<Diagnostic>) -> Option<Node<'a>> {
     let r = n.get(tag)?;
     let (node, damaged) = Node::of_lenient(r);
     if let Some(at) = damaged {
@@ -88,7 +88,7 @@ fn pool<'a>(n: &Node<'a>, tag: u16, diags: &mut Vec<Diagnostic>) -> Option<Node<
 
 /// A section's list node reached through `path`, each level read up to
 /// the first damaged record (recorded). `None` when absent.
-fn section<'a>(
+pub(crate) fn section<'a>(
     top: &Node<'a>,
     tag: u16,
     path: &[u16],
@@ -102,7 +102,12 @@ fn section<'a>(
 }
 
 /// Record any child of `n` whose tag is not in `known`.
-fn report_unknown(n: &Node<'_>, known: &[u16], where_: &str, diags: &mut Vec<Diagnostic>) {
+pub(crate) fn report_unknown(
+    n: &Node<'_>,
+    known: &[u16],
+    where_: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
     for k in &n.kids {
         if !known.contains(&k.tag) {
             diags.push(Diagnostic::Skipped {
@@ -264,6 +269,7 @@ const ARC_CURVE: u16 = 0x4C2C; // wraps a curve + the arc frame
 const ARC_FRAME: u16 = 0x4C2D; // 16 f64: centre, normal, offset, x, y, radius, start, end
 const GUIDE_BASE: u16 = 0x4268; // guide line / point base: a drawing element
 const GUIDE_LINE: u16 = 0x4269;
+const GUIDE_LINE_STIPPLE: u16 = 0x426B;
 const GUIDE_LINE_GEOMETRY: u16 = 0x426A; // point, direction, bounds
 const GUIDE_POINT: u16 = 0x426C;
 const GUIDE_POINT_POINT: u16 = 0x426D;
@@ -369,10 +375,25 @@ pub(crate) fn id_list(b: &[u8]) -> usize {
 
 // ---------------------------------------------------------------- materials
 
+/// The offset of the `>` that ends the start tag `s` begins (or sits
+/// inside), skipping any `>` within a quoted attribute value.
+pub(crate) fn tag_end(s: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (None, '>') => return Some(i),
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The attributes of the first `<prefix …>` start tag in `xml`.
 pub(crate) fn xml_attrs(xml: &str, prefix: &str) -> Option<HashMap<String, String>> {
     let start = xml.find(prefix)? + prefix.len();
-    let tag = &xml[start..start + xml[start..].find('>')?];
+    let tag = &xml[start..start + tag_end(&xml[start..])?];
     let mut out = HashMap::new();
     let mut rest = tag;
     while let Some(eq) = rest.find("=\"") {
@@ -514,12 +535,21 @@ fn material(
 
 // ---------------------------------------------------------------- entities
 
+/// The 1-based u16 slot of the entry that follows `len` entries; `None`
+/// once the 65,535 slots a face or an entity can name are taken (the
+/// entry is then skipped, never given a wrapped slot).
+pub(crate) fn slot_of(len: usize) -> Option<u16> {
+    len.checked_add(1).and_then(|n| u16::try_from(n).ok())
+}
+
 /// Dense u16 slots for 2026 ids (which exceed u16 on large models), so
 /// materials and layers link through the same slot tables as stream-container files.
 pub(crate) struct Slots {
     material: HashMap<u32, u16>,
     layer: HashMap<u32, u16>,
     definition_name: HashMap<u32, String>,
+    /// Hatch pattern id -> index in `Features::hatch_patterns`.
+    hatch: HashMap<u32, usize>,
 }
 
 impl Slots {
@@ -591,11 +621,128 @@ fn texture(attrs: Option<Rec<'_>>) -> Result<Option<FaceTexture>, Error> {
     }))
 }
 
+/// The placement an instance record (`0x1964`) holds.
+fn placement(x: &Node<'_>, is_group: bool, s: &Slots) -> Result<PlacedInstance, Error> {
+    let h = drawing(x)?;
+    let defref = uint(x.get(INSTANCE_DEFINITION))
+        .ok_or_else(|| err(x.at, "instance without a definition"))?;
+    let t: [f64; 13] = f64s(x.get(INSTANCE_TRANSFORM), x.at)?;
+    Ok(PlacedInstance {
+        pid: h.id,
+        slot: None,
+        defref,
+        transform: t,
+        is_group,
+        material: s.material(h.material).unwrap_or(0),
+        hidden: h.flags & 0x01 != 0,
+        layer: s.layer(h.layer),
+        guid: x
+            .get(0x1968)
+            .map(|g| g.data.iter().map(|b| format!("{b:02x}")).collect())
+            .unwrap_or_default(),
+        casts_shadows: h.flags & 0x02 != 0,
+        receives_shadows: h.flags & 0x04 != 0,
+        locked: h.flags & 0x20 != 0,
+    })
+}
+
+/// The snaps list (`0x139d`) and a snap's records (§16.19).
+const SNAPS: u16 = 0x139D;
+const SNAP: u16 = 0x7530;
+const SNAP_POSITION: u16 = 0x7531;
+const SNAP_NORMAL: u16 = 0x7532;
+const SNAP_THIRD_AXIS: u16 = 0x7533;
+const SNAP_X_AXIS: u16 = 0x7534;
+const SNAP_KIND: u16 = 0x7535;
+/// The wrapper of a procedure's result in an entity container, and the
+/// record inside it that holds an entity container of its own.
+const PROCEDURE_RESULT: u16 = 0x13A4;
+const PROCEDURE_RESULT_ENTITIES: u16 = 0x13EC;
+
+/// The placements in the wrapper `w` (`0x13a4 > 0x13ec > 0x1388`). The
+/// inner container holds a bare drawing header, the placements and the
+/// container's usual bookkeeping; anything else is recorded.
+fn procedure_results(
+    w: Rec<'_>,
+    s: &Slots,
+    diags: &mut Vec<Diagnostic>,
+) -> Result<Vec<PlacedInstance>, Error> {
+    const INNER: &[u16] = &[
+        DRAWING, COMPONENTS, GROUPS, ORDER, 0x139B, 0x139E, 0x139F, 0x13A0,
+    ];
+    let w = Node::of(w)?;
+    report_unknown(&w, &[PROCEDURE_RESULT_ENTITIES], "procedure result", diags);
+    let mut out = Vec::new();
+    for e in w.nodes(PROCEDURE_RESULT_ENTITIES)? {
+        report_unknown(&e, &[ENTITIES], "procedure result", diags);
+        for inner in e.nodes(ENTITIES)? {
+            report_unknown(&inner, INNER, "procedure result", diags);
+            if let Some(pool) = pool(&inner, COMPONENTS, diags) {
+                for x in pool.nodes(INSTANCE)? {
+                    out.push(placement(&x, false, s)?);
+                }
+            }
+            if let Some(pool) = pool(&inner, GROUPS, diags) {
+                for g in pool.nodes(GROUP)? {
+                    out.push(placement(&g.need(INSTANCE)?, true, s)?);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The snaps of an entity container.
+fn snaps(n: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Result<Vec<crate::Snap>, Error> {
+    let mut out = Vec::new();
+    let Some(list) = pool(n, SNAPS, diags) else {
+        return Ok(out);
+    };
+    report_unknown(&list, &[SNAP], "snap list", diags);
+    for sn in list.nodes(SNAP)? {
+        report_unknown(
+            &sn,
+            &[
+                DRAWING,
+                SNAP_POSITION,
+                SNAP_NORMAL,
+                SNAP_THIRD_AXIS,
+                SNAP_X_AXIS,
+                SNAP_KIND,
+            ],
+            "snap",
+            diags,
+        );
+        let v = |tag: u16| f64s::<3>(sn.get(tag), sn.at);
+        out.push(crate::Snap {
+            definition: None,
+            pid: drawing(&sn)?.id,
+            position_m: v(SNAP_POSITION)?.map(|x| x * M_PER_INCH),
+            normal: v(SNAP_NORMAL)?,
+            third_axis: v(SNAP_THIRD_AXIS)?,
+            x_axis: v(SNAP_X_AXIS)?,
+            kind: uint(sn.get(SNAP_KIND)).unwrap_or(0),
+        });
+    }
+    Ok(out)
+}
+
+/// The id of an entity container, from its drawing header.
+pub(crate) fn container_id(n: &Node<'_>) -> Option<u32> {
+    drawing(n).ok().map(|h| h.id)
+}
+
 /// Everything the model needs from one entity container.
 struct Built {
     run: GeometryRun,
     /// (defref, instance record offset, name, placement) per instance.
     instances: Vec<(PlacedInstance, usize, String)>,
+    /// The hatch pattern id of each of `instances` (`0x1969`), by position.
+    instance_hatch: Vec<Option<u32>>,
+    /// The snaps (`0x139d`), without the definition they belong to.
+    snaps: Vec<crate::Snap>,
+    /// The placements in the wrapper of a procedure's result (`0x13a4`).
+    results: Vec<PlacedInstance>,
     guides: Vec<Guide>,
     /// The dictionaries of the container's objects, by the owner they
     /// get once the run has its index.
@@ -722,7 +869,7 @@ pub(crate) fn attrs_of_drawing<'a>(n: &Node<'a>) -> Option<Rec<'a>> {
 }
 
 /// The attribute record of an object that has an entity base.
-fn attrs_of<'a>(n: &Node<'a>) -> Option<Rec<'a>> {
+pub(crate) fn attrs_of<'a>(n: &Node<'a>) -> Option<Rec<'a>> {
     n.get(ENTITY)
         .and_then(|e| Node::of(e).ok()?.get(ENTITY_ATTRS))
 }
@@ -854,6 +1001,8 @@ fn container(
                 material: s.material(h.material),
                 name: text(sp.get(SECTION_PLANE_NAME)),
                 symbol: text(sp.get(SECTION_PLANE_SYMBOL)),
+                hatch: uint(sp.get(crate::read26x::SECTION_HATCH))
+                    .and_then(|id| s.hatch.get(&id).copied()),
             });
         }
     }
@@ -931,34 +1080,17 @@ fn container(
         }
     }
     let mut instances = Vec::new();
+    let mut instance_hatch = Vec::new();
     let mut placed = Vec::new();
     let mut place = |x: &Node<'_>, is_group: bool| -> Result<(), Error> {
         let h = drawing(x)?;
-        let defref = uint(x.get(INSTANCE_DEFINITION))
-            .ok_or_else(|| err(x.at, "instance without a definition"))?;
+        let p = placement(x, is_group, s)?;
         con += 1;
-        sat += usize::from(s.definition_name.contains_key(&defref));
-        let t: [f64; 13] = f64s(x.get(INSTANCE_TRANSFORM), x.at)?;
+        sat += usize::from(s.definition_name.contains_key(&p.defref));
         own(RunOwner::Instance(placed.len()), h.attrs);
-        let p = PlacedInstance {
-            pid: h.id,
-            slot: None,
-            defref,
-            transform: t,
-            is_group,
-            material: s.material(h.material).unwrap_or(0),
-            hidden: h.flags & 0x01 != 0,
-            layer: s.layer(h.layer),
-            guid: x
-                .get(0x1968)
-                .map(|g| g.data.iter().map(|b| format!("{b:02x}")).collect())
-                .unwrap_or_default(),
-            casts_shadows: h.flags & 0x02 != 0,
-            receives_shadows: h.flags & 0x04 != 0,
-            locked: h.flags & 0x20 != 0,
-        };
         placed.push(p.clone());
         instances.push((p, x.at, text(x.get(INSTANCE_NAME))));
+        instance_hatch.push(uint(x.get(crate::read26x::INSTANCE_HATCH)));
         Ok(())
     };
     if let Some(pool) = pool(n, COMPONENTS, diags) {
@@ -992,6 +1124,7 @@ fn container(
                 direction: [v[3], v[4], v[5]],
                 pid: drawing(&g.need(GUIDE_BASE)?)?.id,
                 bounds: [v[6], v[7]],
+                stipple: uint(g.get(GUIDE_LINE_STIPPLE)).map_or(0xFFFF, |x| x as u16),
             });
         }
     }
@@ -1126,6 +1259,12 @@ fn container(
             images,
         },
         instances,
+        instance_hatch,
+        snaps: snaps(n, diags)?,
+        results: match n.get(PROCEDURE_RESULT) {
+            Some(w) => procedure_results(w, s, diags)?,
+            None => Vec::new(),
+        },
         guides,
         dictionaries: owned,
     })
@@ -1246,6 +1385,10 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         .flatten()
         .and_then(|m| meta_guid(&m));
 
+    // The hatch patterns that section planes, materials, instances and the
+    // rendering options name (`read26x`).
+    let hatches = crate::read26x::hatch_patterns(&top, zip, &mut diagnostics);
+
     // Materials (dense slots 1..), layers (slot 0 = the default layer, the
     // list's first entry, as on the 2017 path).
     let mut materials = Vec::new();
@@ -1253,6 +1396,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         material: HashMap::new(),
         layer: HashMap::new(),
         definition_name: HashMap::new(),
+        hatch: hatches.index.clone(),
     };
     // A damaged material list keeps the materials before the damage; a
     // damaged material is skipped. Faces that used one fall back to the
@@ -1273,6 +1417,14 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                 });
                 continue;
             };
+            let Some(slot) = slot_of(materials.len()) else {
+                diagnostics.push(Diagnostic::Skipped {
+                    class: "material beyond the 65,535 slots a face can name".into(),
+                    at: r.off - 6,
+                    bytes: r.data.len() + 6,
+                });
+                continue;
+            };
             if let Ok(rec) = &node {
                 let d = read_dictionaries(attrs_of(rec));
                 if !d.is_empty() {
@@ -1282,7 +1434,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                     });
                 }
             }
-            slots.material.insert(id, materials.len() as u16 + 1);
+            slots.material.insert(id, slot);
             materials.push(m);
         }
     }
@@ -1332,6 +1484,14 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                 });
                 continue;
             };
+            let Some(slot) = slot_of(layers.len()) else {
+                diagnostics.push(Diagnostic::Skipped {
+                    class: "layer beyond the 65,535 slots an entity can name".into(),
+                    at: r.off - 6,
+                    bytes: r.data.len() + 6,
+                });
+                continue;
+            };
             if let Ok(l) = Node::of(r) {
                 let d = read_dictionaries(attrs_of(&l));
                 if !d.is_empty() {
@@ -1341,7 +1501,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                     });
                 }
             }
-            slots.layer.insert(id, layers.len() as u16 + 1);
+            slots.layer.insert(id, slot);
             layer_ids.push(id);
             layers.push(layer);
         }
@@ -1478,9 +1638,17 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
     let mut instances = Vec::new();
     let mut guides = Vec::new();
     let round5 = |x: f64| (x * 1e5).round() / 1e5;
+    let mut instance_hatch_ids: Vec<(usize, u32)> = Vec::new();
+    // The snaps, and the placements in the wrapper of a procedure's result
+    // by the definition's index.
+    let mut snap_list: Vec<crate::Snap> = Vec::new();
+    let mut result_list: Vec<(usize, Vec<PlacedInstance>)> = Vec::new();
     let mut take =
         |b: Built, geometry: &mut Vec<GeometryRun>, dictionaries: &mut Vec<crate::Attributes>| {
-            for (p, at, name) in b.instances {
+            for (k, (p, at, name)) in b.instances.into_iter().enumerate() {
+                if let Some(Some(h)) = b.instance_hatch.get(k) {
+                    instance_hatch_ids.push((instances.len(), *h));
+                }
                 instances.push(Instance {
                     pid: p.pid,
                     slot: None,
@@ -1609,7 +1777,17 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             &slots,
             &mut diagnostics,
         ) {
-            Ok(b) => take(b, &mut geometry, &mut dictionaries),
+            Ok(mut b) => {
+                let at = definitions.len() - 1;
+                snap_list.extend(b.snaps.drain(..).map(|s| crate::Snap {
+                    definition: Some(at),
+                    ..s
+                }));
+                if !b.results.is_empty() {
+                    result_list.push((at, std::mem::take(&mut b.results)));
+                }
+                take(b, &mut geometry, &mut dictionaries)
+            }
             Err(_) => skipped(&mut diagnostics),
         }
     }
@@ -1640,7 +1818,11 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             }
         }
         match container(&root, root.at, root.at, None, &slots, &mut diagnostics) {
-            Ok(b) => take(b, &mut geometry, &mut dictionaries),
+            Ok(mut b) => {
+                // The model's snaps come before the definitions'.
+                snap_list.splice(0..0, b.snaps.drain(..));
+                take(b, &mut geometry, &mut dictionaries)
+            }
             Err(_) => diagnostics.push(Diagnostic::Skipped {
                 class: "root entity container".into(),
                 at: root.at,
@@ -1813,6 +1995,8 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
             dictionaries: own,
         });
     }
+    // The settings' and lists' own dictionaries (§16.10).
+    dictionaries.extend(crate::owners26::read(&top, scenes.len(), &hatches.index));
 
     // Embedded images: every PNG/JPEG in the archive (thumbnails, textures).
     let mut images = Vec::new();
@@ -1833,6 +2017,20 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         });
     }
 
+    let mut features = crate::read26x::features(
+        &top,
+        zip,
+        &hatches,
+        &slots.material,
+        &slots.layer,
+        crate::read26x::Scanned {
+            instance_hatch: &instance_hatch_ids,
+            snaps: snap_list,
+            results: result_list,
+            definition_links: &definition_links,
+        },
+        &mut diagnostics,
+    );
     let units = crate::settings::Units::from_attributes(&attrs);
     let animation = crate::settings::Animation::from_attributes(&attrs);
     let geo_located = attrs.iter().any(|a| {
@@ -1842,6 +2040,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
                 crate::AttrValue::Bool(true) | crate::AttrValue::Int(1..)
             )
     });
+    features.current_style = st.current.clone();
     Ok(Model {
         container: crate::ctx::Container::Zip,
         version,
@@ -1897,6 +2096,7 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         dimension_defaults,
         anti_aliased_textures,
         app_session_count,
+        features,
         animation,
         geo_located,
         definition_links,
@@ -1984,6 +2184,7 @@ mod tests {
             material: HashMap::new(),
             layer: HashMap::new(),
             definition_name: HashMap::new(),
+            hatch: HashMap::new(),
         };
         let mut diags = Vec::new();
         let b = container(&n, 0, 0, None, &slots, &mut diags).unwrap();
@@ -2000,5 +2201,19 @@ mod tests {
             })
             .collect();
         assert_eq!(skipped, ["edge", "face"]);
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::slot_of;
+
+    #[test]
+    fn a_slot_never_wraps() {
+        assert_eq!(slot_of(0), Some(1));
+        assert_eq!(slot_of(65_533), Some(65_534));
+        assert_eq!(slot_of(65_534), Some(65_535));
+        assert_eq!(slot_of(65_535), None);
+        assert_eq!(slot_of(usize::MAX), None);
     }
 }

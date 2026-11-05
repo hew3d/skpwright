@@ -1,13 +1,14 @@
 # openskp-capi
 
 C ABI for [openskp](https://crates.io/crates/openskp), the clean-room
-reader and writer for SketchUp `.skp` files of every release: 3 to 8,
-2013 to 2017 and 2026. Builds `libopenskp` as a static and shared library
+reader and writer for SketchUp `.skp` files: stream-container releases
+3 to 8 and 2013 to 2020, and the 2026 container as saved by SketchUp 2026
+and 2027 (releases 2021 to 2025 are unobserved). Builds `libopenskp` as a static and shared library
 with a plain-C header
 ([`include/openskp.h`](https://github.com/hew3d/openskp/blob/main/crates/openskp-capi/include/openskp.h)),
 exposing model parsing, JSON output of the model and its meshes, and
-writing a model as a file of any release: `openskp_write` (2026) and
-`openskp_write_release` (any release 3 to 2017). Any language with a C
+writing a model as a file: `openskp_write` (2026 container) and
+`openskp_write_release` (any stream release 3 to 2020). Any language with a C
 FFI and a JSON parser can read and write `.skp` files through it.
 
 ```sh

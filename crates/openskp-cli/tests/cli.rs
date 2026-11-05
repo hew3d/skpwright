@@ -94,7 +94,7 @@ fn every_command_answers_help_with_its_own_page() {
     let r = openskp(&["convert", "--to", "-h", "a.skp"]);
     assert_eq!(r.code, USAGE);
     assert!(
-        r.err.contains("--to takes 2026, a year from 2013 to 2017"),
+        r.err.contains("--to takes 2026, a year from 2013 to 2020"),
         "{}",
         r.err
     );
@@ -362,10 +362,10 @@ fn convert_refuses_to_replace_a_file_without_force() {
 
 #[test]
 fn convert_takes_only_known_formats() {
-    let r = openskp(&["convert", "--to", "2018", &corpus("2026/box.skp")]);
+    let r = openskp(&["convert", "--to", "2021", &corpus("2026/box.skp")]);
     assert_eq!(r.code, USAGE);
     assert!(
-        r.err.contains("--to takes 2026, a year from 2013 to 2017"),
+        r.err.contains("--to takes 2026, a year from 2013 to 2020"),
         "{}",
         r.err
     );
@@ -592,16 +592,16 @@ fn convert_to_a_release_writes_that_release() {
 fn convert_refuses_a_release_it_does_not_write() {
     let dir = scratch("refused");
     let out = path(dir.join("out.skp"));
-    // No release 9 to 12, no year before 2013 or after 2017, and none by
+    // No release 9 to 12, no year before 2013 or after 2020, and none by
     // another name.
     for to in [
-        "0", "2", "9", "12", "18", "2003", "2008", "2012", "2018", "2020", "2025", "nine", "-3", "",
+        "0", "2", "9", "12", "21", "2003", "2008", "2012", "2021", "2025", "nine", "-3", "",
     ] {
         let r = openskp(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
         assert_eq!(r.code, USAGE, "{to}");
         assert!(
             r.err
-                .contains("--to takes 2026, a year from 2013 to 2017, or a release number"),
+                .contains("--to takes 2026, a year from 2013 to 2020, or a release number"),
             "{to}: {}",
             r.err
         );
@@ -633,13 +633,14 @@ fn convert_takes_a_release_by_year_or_number() {
 fn convert_names_a_version_that_is_no_release() {
     let dir = scratch("odd-version");
     let mut d = std::fs::read(corpus("2017/box.skp")).unwrap();
-    // {17.3.116} -> {18.3.116}: the same length, so the body is untouched.
+    // {17.3.116} -> {21.3.116}: the same length, so the body is untouched.
     let v: Vec<u8> = "{17.3"
         .encode_utf16()
         .flat_map(|u| u.to_le_bytes())
         .collect();
     let at = d.windows(v.len()).position(|w| w == v.as_slice()).unwrap();
-    d[at + 4..at + 6].copy_from_slice(&u16::to_le_bytes(b'8' as u16));
+    d[at + 2..at + 4].copy_from_slice(&u16::to_le_bytes(b'2' as u16));
+    d[at + 4..at + 6].copy_from_slice(&u16::to_le_bytes(b'1' as u16));
     let input = dir.join("odd.skp");
     std::fs::write(&input, d).unwrap();
     let r = openskp(&[
@@ -651,7 +652,7 @@ fn convert_names_a_version_that_is_no_release() {
     ]);
     assert_eq!(r.code, OK, "{}", r.err);
     assert!(
-        r.err.contains("(version {18.3.116}) written as"),
+        r.err.contains("(version {21.3.116}) written as"),
         "{}",
         r.err
     );

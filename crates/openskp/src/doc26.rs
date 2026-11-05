@@ -15,6 +15,9 @@ use crate::Model;
 /// (§16.1) — the per-file bytes are undecoded and written random.
 const HEADER_MAGIC: [u8; 9] = [0x56, 0x46, 0x46, 0x08, 0x00, 0x01, 0x00, 0x11, 0x00];
 
+/// The revision byte of a `{27.` file's header (`0x11` in `{26.`).
+const REVISION_27: u8 = 0x12;
+
 /// One archive entry: its decoded content, and the original compressed
 /// stream while the content is untouched.
 #[derive(Debug, Clone)]
@@ -36,6 +39,7 @@ pub(crate) fn flags_for(name: &str) -> u16 {
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
+        Some("xml") if name.starts_with("environments/") => 0x0,
         Some("dat" | "xml") => 0x6,
         _ => 0x0,
     }
@@ -49,6 +53,13 @@ fn level_of(flags: u16) -> u8 {
     }
 }
 
+/// Whether the flags name a zlib level the encoder does not reproduce:
+/// `0x2` (maximum, level 9, as on `hatchpatterns/*/hatchpattern.xml`) or
+/// `0x4`. Such an entry is carried as the original stream.
+fn unreproduced(flags: u16) -> bool {
+    matches!(flags & 0x6, 0x2 | 0x4)
+}
+
 /// A SketchUp 2026 file, losslessly.
 #[derive(Debug, Clone)]
 pub struct Document {
@@ -56,6 +67,10 @@ pub struct Document {
     version: String,
     entries: Vec<Entry>,
     pub(crate) notes: Vec<String>,
+    /// An entry was added, replaced or removed, so the header's integrity
+    /// word (§16.1) no longer matches and [`write`](Self::write) computes
+    /// it anew.
+    edited: bool,
 }
 
 impl Document {
@@ -92,6 +107,7 @@ impl Document {
             version,
             entries,
             notes: Vec::new(),
+            edited: false,
         })
     }
 
@@ -110,12 +126,17 @@ impl Document {
             header.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
         }
         header.extend(HEADER_MAGIC);
+        if version.starts_with("{27.") {
+            let at = header.len() - 2;
+            header[at] = REVISION_27;
+        }
         header.extend(crate::env::random_bytes());
         Document {
             header,
             version: version.to_string(),
             entries: Vec::new(),
             notes: Vec::new(),
+            edited: true,
         }
     }
 
@@ -148,11 +169,16 @@ impl Document {
     pub fn set_entry(&mut self, name: &str, content: Vec<u8>) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.name == name) {
             if e.content != content {
+                self.edited = true;
                 e.content = content;
                 e.raw = None;
+                if unreproduced(e.flags) {
+                    e.flags = flags_for(name);
+                }
             }
             return;
         }
+        self.edited = true;
         let e = Entry {
             name: name.to_string(),
             flags: flags_for(name),
@@ -169,7 +195,9 @@ impl Document {
     pub fn remove_entry(&mut self, name: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.name != name);
-        before != self.entries.len()
+        let removed = before != self.entries.len();
+        self.edited |= removed;
+        removed
     }
 
     /// The `model.dat` record tree.
@@ -190,9 +218,15 @@ impl Document {
 
     /// Forget every original compressed stream, so that [`write`](Self::write)
     /// re-encodes every entry from its content.
+    ///
+    /// An entry whose level the encoder does not reproduce (see
+    /// [`carried_streams`](Self::carried_streams)) keeps its original
+    /// stream: it has no other faithful encoding.
     pub fn repack(&mut self) {
         for e in &mut self.entries {
-            e.raw = None;
+            if !unreproduced(e.flags) {
+                e.raw = None;
+            }
         }
     }
 
@@ -221,8 +255,45 @@ impl Document {
             })
             .collect();
         let mut out = self.header.clone();
+        if self.edited {
+            let crcs: Vec<u32> = streams.iter().map(|(c, _)| *c).collect();
+            if let Some(w) = self.integrity_word(&crcs) {
+                let at = out.len() - 4;
+                out[at..].copy_from_slice(&w.to_le_bytes());
+            }
+        }
         out.extend(zip::write_archive(&out_entries).map_err(Error)?);
         Ok(out)
+    }
+
+    /// The header's integrity word (§16.1): the CRC-32 of the first
+    /// entry-listing bytes of `meta/meta.dat` (all but its last four)
+    /// followed by a table of 32-bit words, one per entry — the even
+    /// entries' first, then the odd — each the CRC-32 of the entry's
+    /// content, less 42 for an odd entry, and for `meta/meta.dat` (always
+    /// the third entry) a constant that depends on the entry count and on
+    /// the writer's version (`integrity::meta_word`). `None` where the
+    /// layout or the count is not one whose constant is known.
+    fn integrity_word(&self, crcs: &[u32]) -> Option<u32> {
+        let n = self.entries.len();
+        let meta = &self
+            .entries
+            .get(2)
+            .filter(|e| e.name == "meta/meta.dat")?
+            .content;
+        let desktop = self.version.starts_with("{27.");
+        let word = |i: usize| match i {
+            2 => crate::integrity::meta_word(n.div_ceil(2), desktop),
+            i if i % 2 == 1 => Some(crcs[i].wrapping_sub(42)),
+            i => Some(crcs[i]),
+        };
+        let mut table = Vec::with_capacity(4 * n);
+        for i in (0..n).step_by(2).chain((1..n).step_by(2)) {
+            table.extend(word(i)?.to_le_bytes());
+        }
+        let mut data = meta.get(..meta.len().checked_sub(4)?)?.to_vec();
+        data.extend(table);
+        Some(zip::crc32(&data))
     }
 
     /// [`write`](Self::write) to a path.
@@ -275,10 +346,24 @@ impl Document {
     pub fn foreign_streams(&self) -> Vec<&str> {
         self.entries
             .iter()
+            .filter(|e| !unreproduced(e.flags))
             .filter(|e| match &e.raw {
                 Some(raw) => *raw != crate::deflate::compress(&e.content, level_of(e.flags)),
                 None => false,
             })
+            .map(|e| e.name.as_str())
+            .collect()
+    }
+
+    /// The entries compressed at a zlib level this encoder does not
+    /// reproduce (flags `0x2`: the hatch pattern definitions). They are
+    /// written as the original stream, so a file that holds them still
+    /// round trips; once the content is replaced the entry takes the
+    /// level of any other `.xml` entry.
+    pub fn carried_streams(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .filter(|e| unreproduced(e.flags) && e.raw.is_some())
             .map(|e| e.name.as_str())
             .collect()
     }
@@ -339,7 +424,7 @@ impl Document {
     }
 
     /// Put the entries in the order SketchUp writes them: `meta/`,
-    /// materials, watermarks, thumbnails, styles, scene thumbnails,
+    /// hatch patterns, materials, watermarks, thumbnails, styles, scene thumbnails,
     /// classifications, then `model.dat` last.
     pub(crate) fn reorder_entries(&mut self) {
         let rank = |n: &str| -> u8 {
@@ -347,20 +432,22 @@ impl Document {
                 9
             } else if n.starts_with("meta/") {
                 0
-            } else if n.starts_with("materials/") {
+            } else if n.starts_with("hatchpatterns/") {
                 1
-            } else if n.starts_with("watermarks/") {
+            } else if n.starts_with("materials/") {
                 2
-            } else if n.starts_with("thumbnails/") {
+            } else if n.starts_with("watermarks/") {
                 3
-            } else if n.starts_with("styles/") {
+            } else if n.starts_with("thumbnails/") {
                 4
-            } else if n.starts_with("scene_thumbnails/") {
+            } else if n.starts_with("styles/") {
                 5
-            } else if n.starts_with("classifications/") {
+            } else if n.starts_with("scene_thumbnails/") {
                 6
-            } else {
+            } else if n.starts_with("classifications/") {
                 7
+            } else {
+                8
             }
         };
         self.entries.sort_by_key(|e| rank(&e.name));
@@ -440,6 +527,36 @@ mod tests {
             let b = doc.model().unwrap();
             assert_eq!(a.to_json(), b.to_json(), "{}", p.display());
         }
+    }
+
+    /// The integrity word recomputed from the entries is the one
+    /// SketchUp wrote, in every file whose entry count has a known
+    /// constant.
+    #[test]
+    fn the_integrity_word_is_reproduced() {
+        let corpus = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        let (mut n, mut skipped) = (0, 0);
+        for dir in ["2026", "2027"] {
+            for e in std::fs::read_dir(corpus.join(dir)).unwrap() {
+                let p = e.unwrap().path();
+                if p.extension().and_then(|x| x.to_str()) != Some("skp") {
+                    continue;
+                }
+                let d = std::fs::read(&p).unwrap();
+                let doc = Document::open(&d).unwrap();
+                let crcs: Vec<u32> = doc.entries.iter().map(|e| zip::crc32(&e.content)).collect();
+                match doc.integrity_word(&crcs) {
+                    Some(w) => {
+                        let at = doc.header.len() - 4;
+                        let stored = u32::from_le_bytes(doc.header[at..].try_into().unwrap());
+                        assert_eq!(w, stored, "{}", p.display());
+                        n += 1;
+                    }
+                    None => skipped += 1,
+                }
+            }
+        }
+        assert!(n >= 150 && skipped == 0, "{n} reproduced, {skipped} not");
     }
 
     #[test]

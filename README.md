@@ -1,14 +1,16 @@
 # OpenSKP
 
 **An open, clean-room reader, writer and specification for the SketchUp `.skp`
-file format, covering every release: 3, 4, 5, 6, 7, 8, 2013, 2014, 2015,
-2016, 2017 and 2026, each read and written through one library.**
+file format: releases 3 to 8 and 2013 to 2020 (the stream container) and
+the 2026 container that SketchUp 2026 and 2027 save, read and written
+through one library. Releases 2021 to 2025 are unobserved; see the
+[support matrix](#support-matrix).**
 
 SketchUp's native format has no public specification and, until now, no
 open-source reader; the only way to read a `.skp` has been Trimble's
-proprietary SDK. OpenSKP documents the two containers that hold every
-release, reads any file into one model, and writes that model back out as
-a file of any release:
+proprietary SDK. OpenSKP documents the two containers, reads any file
+into one model, and writes that model back out as a file of any stream
+release or of the 2026 container (see the [support matrix](#support-matrix)):
 
 - **A format specification** — [`docs/SKP_FORMAT.md`](docs/SKP_FORMAT.md)
   plus the Kaitai Struct grammar [`ksy/skp.ksy`](ksy/skp.ksy), detailed
@@ -18,9 +20,9 @@ a file of any release:
   materials, UVs, hierarchy, layers, scenes, attributes, and the
   document's settings (camera, rendering options, shadows, units,
   styles, watermarks, and text/dimension annotations), and writes a
-  model as a file of any release or edits a file in place.
-- **A CLI and a C ABI** — `openskp`, which converts a file between any
-  two releases, summarises it and prints it as JSON (`openskp --help`),
+  model as a file of a stream-container release or the 2026 container, or edits a file in place.
+- **A CLI and a C ABI** — `openskp`, which converts a file between the
+  supported releases, summarises it and prints it as JSON (`openskp --help`),
   and `libopenskp` with a plain-C header for every other language.
 - **An evidence corpus** — [`corpus/`](corpus/), the authored minimal
   pairs, per-release checkpoint sets and ground-truth exports behind
@@ -35,18 +37,19 @@ is only ever operated, never read — see the clean-room policy in
 
 ## The format in one paragraph
 
-Every release is stored in one of two containers. Both begin with the
+Every observed release is stored in one of two containers. Both begin with the
 same two UTF-16 string records, which carry the version string
-(`{3.x}` … `{17.x}`, `{26.x}`).
+(`{3.x}` … `{20.x}`, `{26.x}`, `{27.x}`).
 
-The **stream container** holds releases 3 to 8 and 2013 to 2017
-(`{3.x}` to `{17.x}`): after the header comes one uncompressed **MFC
+The **stream container** holds releases 3 to 8 and 2013 to 2020
+(`{3.x}` to `{20.x}`): after the header comes one uncompressed **MFC
 `CArchive` object stream** with a single shared object map, where classes
 are defined lazily inline and object references index that map. The
 layout in §2–§13 is written as release 2017 writes it; §14 derives every
 other release from it as delta rules.
 
-The **2026 container** (`{26.x}`, what current SketchUp saves) follows
+The **2026 container** (`{26.x}` and `{27.x}`, as saved by SketchUp 2026 and 2027; 2021 to 2025
+unobserved) follows
 the header strings with a ZIP archive. Its `model.dat` is a tree of
 tagged records (`u16 tag | u32 length | payload`) holding the entities,
 their persistent ids, transforms, and every document setting; materials
@@ -75,7 +78,7 @@ cargo run -p openskp-cli --release -- convert --to 2013 corpus/2026/box.skp out.
 As a library:
 
 ```rust
-let model = openskp::Model::read("model.skp")?;   // any release
+let model = openskp::Model::read("model.skp")?;   // any observed release
 for run in &model.geometry {
     // a 1 m box: 8 vertices / 12 edges / 6 faces
     println!("{:?}", run.topology);
@@ -113,29 +116,44 @@ cargo test --workspace --release     # the acceptance suite
 `verify.sh` needs a Python venv with `kaitaistruct` and an
 `npm install kaitai-struct-compiler js-yaml`.
 
-## Scope
+## Support matrix
 
-Every release below is read whole by one grammar (the stream container) or
-one record reader (the 2026 container) into the same `Model`, and written
-back from it.
+The stream container (releases 3 to 8 and 2013 to 2020) is read and written
+through one grammar, and every one of its releases has files SketchUp
+wrote. The 2026 container (a ZIP archive holding `model.dat`) has two
+observed versions: `{26.2.0}` (revision 17, SketchUp 2026 and its web app)
+and `{27.0.267}` (revision 18, SketchUp Pro 2027). SketchUp 2027's "save
+as 2021" option writes the same `{27.0.267}` format, so desktop saves of
+2021 to 2025 have not been observed. The reader is expected to read them
+(records are length-framed and unknown tags are reported), unverified.
+The writer emits `{26.2.0}` or `{27.0.267}`; SketchUp 2026 itself and
+SketchUp 2021 to 2025 have not been shown to open OpenSKP-written files.
 
-| Release | Version string | Container | Read | Written | Spec |
-|---|---|---|---|---|---|
-| 3 | `{3.x}` | stream | yes | yes | §14.4 |
-| 4 | `{4.x}` | stream | yes | yes | §14.4 |
-| 5 | `{5.x}` | stream | yes | yes | §14.4 |
-| 6 | `{6.x}` | stream | yes | yes | §14.4 |
-| 7 | `{7.x}` | stream | yes | yes | §14.4 |
-| 8 | `{8.x}` | stream | yes | yes | §14.4 |
-| 2013 | `{13.x}` | stream | yes | yes | §14.2 |
-| 2014 | `{14.x}` | stream | yes | yes | §14.2 |
-| 2015 | `{15.x}` | stream | yes | yes | §14.2 |
-| 2016 | `{16.x}` | stream | yes | yes | §14.2 |
-| 2017 | `{17.x}` | stream | yes | yes | §2–§13 |
-| 2026 | `{26.x}` | 2026 (ZIP) | yes | yes | §16 |
+Status words: *native files in corpus* (files a SketchUp release wrote are
+committed and read whole), *written by OpenSKP and accepted by SketchUp N*
+(a file OpenSKP wrote was opened and re-saved by SketchUp N with matching
+content), *expected, unobserved*.
 
-The stream-container rows share one grammar; §14.3 lists what each
-release adds or lacks.
+| release | container | read evidence | write evidence |
+|---|---|---|---|
+| 3, 4, 5, 6, 7, 8 | stream (§14.4) | native files in corpus (10 per release, written by SketchUp Make 2017 saving to the release) | written by OpenSKP and accepted by SketchUp Make 2017 |
+| 2013 to 2016 | stream (§14.2) | native files in corpus (10 per release, written by SketchUp Make 2017) | written by OpenSKP and accepted by SketchUp Make 2017 |
+| 2017 | stream (§2-§13) | native files in corpus (92 authored pairs, third-party models) | written by OpenSKP and accepted by SketchUp Make 2017 |
+| 2018 | stream (§14.5) | native files in corpus (SketchUp 2027's save of each of the 92 2017 models read equivalent, 15 committed) | written by OpenSKP (all 92 models) and accepted by SketchUp 2027 with matching content |
+| 2019 | stream (§14.5) | as 2018 (16 committed) | as 2018 |
+| 2020 | stream (§14.5) | as 2018 (20 committed) | as 2018 |
+| 2021 to 2025 desktop | 2026 (§16) | expected, unobserved | expected, unobserved |
+| 2026 (`{26.2.0}`) | 2026 (§16) | native files in corpus (91, SketchUp 2026 and its web app; no hatch, environment, CRS or procedure sections) | written by OpenSKP and accepted by the SketchUp web app and by SketchUp 2027 with no integrity warning |
+| 2027 (`{27.0.267}`) | 2026 (§16) | native files in corpus (88 one-change files, SketchUp Pro 2027; its saves of the 92 2017 models read equivalent) | written by OpenSKP (every corpus file) and accepted by SketchUp 2027 with no integrity warning |
+
+Notes: a file whose header strings are followed by a ZIP archive is read as
+the 2026 container whatever its version string. Releases before 2017 were
+checked against the full 92-file same-session save sets (outside the
+repository, pinned by hash) as well as the committed checkpoint sets.
+Writing to an earlier release drops what that release cannot hold and
+reports each drop as a note. Any `Model` writes as a stream-container
+release 3 to 2020 or as the 2026 container; writing a release 2021 to 2025
+is refused.
 
 - **Reading at scale.** Every 2017 corpus file but `section-plane-deactivated.skp` has a 2026 twin; each twin
   reads equivalent to its original (geometry, hierarchy, materials,
@@ -155,21 +173,31 @@ release adds or lacks.
 - **Writing 2026 files.** A 2026 file round-trips byte for byte through
   the lossless `Document` (its DEFLATE streams re-encoded exactly), any
   `Model` — read from either container or built by another program —
-  writes as a 2026 file with `Model::write` that SketchUp opens and that
-  reads back equivalent, and a `Document` takes surgical edits (a colour,
+  writes as a 2026 file with `Model::write` that SketchUp 2027 and the web
+  app opened and re-saved with matching content and that reads back
+  equivalent, and a `Document` takes surgical edits (a colour,
   a transform, a coordinate) that change one record and nothing else
   ([`docs/WRITING.md`](docs/WRITING.md)).
 - **Writing stream-container files.** Every byte of a stream-container
   file is read as records and written back identical through a store map
   assigned anew, so any `Model` also writes as a file of any release 3 to
-  2017 (`Model::write_as`, `openskp convert --to <release>`) and reads
-  back equivalent. Every written release was opened and re-saved by
-  SketchUp Make 2017 without a dialog, with matching content
+  2020 (`Model::write_as`, `openskp convert --to <release>`) and reads
+  back equivalent. Every written release up to 2017 was opened and
+  re-saved by SketchUp Make 2017 without a dialog, with matching content,
+  and the releases 2018 to 2020 by SketchUp 2027
   ([`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md), SketchUp acceptance). Writing to
   an earlier release drops what that release cannot hold and reports each
   drop as a note. A `StreamDocument` takes in-place edits byte for byte.
   What a written file carries, what it leaves behind and what is unknown
   is inventoried in [`docs/WRITING.md`](docs/WRITING.md).
+- **Post-2017 features.** What SketchUp 2027 adds to the 2026
+  container (hatch patterns, layer folders and line styles, physically
+  based materials, environments, ambient occlusion, a coordinate
+  reference system, snaps and Solid Tools results, and the newer page
+  settings) reads into `Model::features` and writes back, pinned by the
+  one-change files of [`corpus/2027`](corpus/2027/) and specified in
+  `docs/SKP_FORMAT.md` §16.17 to §16.26. A stream-container file holds
+  none of it, and writing one drops it with a note per kind.
 
 **Caveats.** Every observed file of releases 3 to 6 and 2013 to 2016 was
 written by SketchUp Make 2017 saving to that release; releases 7 and 8 have also been read from files SketchUp 7 and 8 themselves wrote, models outside the repository;
@@ -177,12 +205,17 @@ nothing written by SketchUp 3 to 6 themselves has been seen, so a few
 layout details of those releases are marked candidate in the spec. Release
 2017 has 92 authored minimal pairs, COLLADA oracles and production-scale
 third-party models, and 2026 has a twin of every 2017 file but one plus a
-production model; each other release has ten committed files (the
-checkpoint set, [`corpus/README.md`](corpus/README.md)), a pinned 92-file
-same-session save set checked when `OPENSKP_YEARS_DIR` is set, and a mutation test showing those files detect every per-release rule that reading them or writing them back consults (`docs/DEVELOPMENT.md`).
-Reading is the same code path for all; the volume of evidence behind each
-release is not equal. Releases 2018 to 2025 are unobserved; a file whose
-header strings are followed by a ZIP archive is read as a 2026 file.
+production model; each other release has ten committed files (eleven
+from 2018; the checkpoint set, [`corpus/README.md`](corpus/README.md)),
+a mutation test showing those files detect every per-release rule that
+reading them or writing them back consults (`docs/DEVELOPMENT.md`), and
+the releases before 2017 also a pinned 92-file same-session save set
+checked when `OPENSKP_YEARS_DIR` is set. The files of 2018 to 2020 were
+written by SketchUp 2027 saving to that release. Reading is the same code
+path for all; the volume of evidence behind each release is not equal.
+Releases 2021 to 2025 are unobserved: a file whose header strings are
+followed by a ZIP archive is read as a 2026 file, expected to work and
+unverified.
 
 ## Repository layout
 
@@ -192,7 +225,8 @@ ksy/        skp.ksy — Kaitai Struct grammar (header + record catalogue)
 crates/     openskp (core library) · openskp-cli · openskp-capi (C ABI)
 corpus/     the evidence base: authored 2017 minimal pairs and their 2026
             twins, a checkpoint set for each other release (3 to 8 and
-            2013–2016), ground-truth exports in model/, a full-scale
+            2013–2016, 2018–2020), one-change files saved by SketchUp
+            2027, ground-truth exports in model/, a full-scale
             third-party benchmark in both containers (see corpus/README.md)
 tools/      Python analysis instruments and the frozen reference parser
 scripts/    verify.sh

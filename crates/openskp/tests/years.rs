@@ -1,7 +1,7 @@
-//! Releases before 2017 that the grammar holds (SKP_FORMAT §14): each
-//! file reads to the model of its 2017 save, persistent ids aside, and a
-//! model writes as a file of each such release that verifies and reads
-//! back to the same model.
+//! Releases other than 2017 that the grammar holds (SKP_FORMAT §14), 3
+//! to 2016 and 2018 to 2020: each file reads to the model of its 2017
+//! save, persistent ids aside, and a model writes as a file of each such
+//! release that verifies and reads back to the same model.
 //!
 //! The checkpoint sets (`corpus/<release>`) are always read, against
 //! `corpus/2017`. With `OPENSKP_YEARS_DIR` naming the directory of
@@ -13,6 +13,12 @@
 //! which pins the external evidence without committing its bytes: every
 //! listed file present with its hash, no other `.skp` under `saves` or
 //! `v8run`.
+//!
+//! `OPENSKP_POST2017_DIR` names a directory with a `2018`, `2019` and
+//! `2020` subdirectory of files SketchUp 2027 saved from the `corpus/2017`
+//! models of the same names; each is read against that original. It is
+//! not pinned. A checkpoint file of a post-2017 feature (layer folders,
+//! line styles) has no 2017 original and is read against `box.skp`.
 //!
 //! What a release cannot hold (§14) is taken out of the newer model
 //! before the comparison (`as_held_by`), with what SketchUp leaves out
@@ -40,12 +46,57 @@ fn release_dir(r: Release) -> String {
     }
 }
 
-/// The releases before 2017 that the grammar holds.
+/// The releases other than 2017 that the grammar holds: those before
+/// 2017 and 2018 to 2020.
 fn older() -> Vec<Release> {
     Release::ALL
         .into_iter()
-        .filter(|r| r.grammar() && *r < Release::R2017)
+        .filter(|r| r.grammar() && *r != Release::R2017)
         .collect()
+}
+
+/// The names a release's checkpoint set holds: the common set, with the
+/// models of the features a release adds (`corpus/README.md`).
+fn checkpoint_set(r: Release) -> Vec<&'static str> {
+    let mut v = CHECKPOINT_SET.to_vec();
+    if r >= Release::R2018 {
+        v.extend([
+            "section-plane.skp",
+            "guide-stipple.skp",
+            "layer-pagebehavior.skp",
+            "page-times.skp",
+            "camera-width.skp",
+        ]);
+    }
+    if r >= Release::R2019 {
+        v.push("layer-linestyle.skp");
+    }
+    if r >= Release::R2020 {
+        v.extend([
+            "layer-folder-hidden.skp",
+            "layer-folder.skp",
+            "layer-folders-nested.skp",
+            "layer-folders-two.skp",
+        ]);
+    }
+    v.sort_unstable();
+    v
+}
+
+/// The directory `OPENSKP_POST2017_DIR` names, holding a `2018`, `2019`
+/// and `2020` subdirectory of files SketchUp saved from the `corpus/2017`
+/// models of the same names; these sit outside the `years-run` pinning.
+fn post2017_dir() -> Option<PathBuf> {
+    let d = PathBuf::from(std::env::var_os("OPENSKP_POST2017_DIR")?);
+    for r in [Release::R2018, Release::R2019, Release::R2020] {
+        assert!(
+            d.join(release_dir(r)).is_dir(),
+            "OPENSKP_POST2017_DIR: {} has no `{}` directory",
+            d.display(),
+            release_dir(r)
+        );
+    }
+    Some(d)
 }
 
 /// The names every release's checkpoint set holds (`corpus/README.md`).
@@ -149,7 +200,10 @@ fn twins() -> Vec<(Release, PathBuf, PathBuf)> {
     let mut out = Vec::new();
     for (root, base, bases) in sets {
         let checkpoints = root == corpus();
-        for r in older().into_iter().filter(|r| *r < base) {
+        for r in older()
+            .into_iter()
+            .filter(|r| *r < base || (checkpoints && *r > base))
+        {
             let dir = root.join(release_dir(r));
             // A session holds the releases it saved; the checkpoint sets
             // hold exactly the checkpoint files.
@@ -164,7 +218,7 @@ fn twins() -> Vec<(Release, PathBuf, PathBuf)> {
                     .collect();
                 assert_eq!(
                     names,
-                    CHECKPOINT_SET,
+                    checkpoint_set(r),
                     "{} is the checkpoint set",
                     dir.display()
                 );
@@ -175,8 +229,33 @@ fn twins() -> Vec<(Release, PathBuf, PathBuf)> {
                     .map(|b| b.join(p.file_name().unwrap()))
                     .filter(|t| t.exists())
                     .collect();
-                assert!(!twins.is_empty(), "{}: no newer save", p.display());
-                let twin = same_session(&p, &twins);
+                // A checkpoint file of a post-2017 feature has no 2017
+                // original; it was made from the box model, which serves
+                // as its twin (as in `tests/mutation.rs`).
+                let twin = if twins.is_empty() && checkpoints && r > base {
+                    corpus().join("2017/box.skp")
+                } else {
+                    assert!(!twins.is_empty(), "{}: no newer save", p.display());
+                    same_session(&p, &twins)
+                };
+                out.push((r, p, twin));
+            }
+        }
+    }
+    // SketchUp saves of the 2017 models for releases 2018 to 2020: the
+    // baseline of each is the `corpus/2017` original of the same name.
+    if let Some(dir) = post2017_dir() {
+        for r in [Release::R2018, Release::R2019, Release::R2020] {
+            let files = skp_files(&dir.join(release_dir(r)));
+            assert!(!files.is_empty(), "{}: no files", dir.display());
+            for p in files {
+                // `<name>~.skp` is the backup SketchUp keeps of a file it
+                // saved over; it is not a save.
+                if p.to_string_lossy().ends_with("~.skp") {
+                    continue;
+                }
+                let twin = corpus().join("2017").join(p.file_name().unwrap());
+                assert!(twin.exists(), "{}: no 2017 original", p.display());
                 out.push((r, p, twin));
             }
         }
@@ -584,6 +663,10 @@ fn as_held_by(mut m: Model, release: Release) -> Model {
 /// `m` is the model of: what the release holds (`as_held_by`), less what
 /// SketchUp leaves out of such a file though the layouts could hold it:
 /// the dynamic-component dictionaries before release 7 (§14, 6 → 7).
+/// For a save of 2018 to 2020, the comparison also drops what SketchUp
+/// 2027 changes in every save (`without_2027_additions`,
+/// `without_contributor_key`, `previews_held_only`,
+/// `stroke_images_held_only`, `definition_flags_only_gain`).
 fn as_saved_by(m: Model, release: Release) -> Model {
     let mut m = as_held_by(m, release);
     if release < Release::R7 {
@@ -595,7 +678,7 @@ fn as_saved_by(m: Model, release: Release) -> Model {
     // SketchUp writes 0.5 as the x-ray opacity of a file of releases 7 to
     // 2016 where its 2017 save of the same document holds 0.65 (§14); a
     // release before 7 has no byte, and reads as the default 0.65.
-    if release >= Release::R7 {
+    if release >= Release::R7 && release < Release::R2017 {
         for ro in m
             .rendering
             .iter_mut()
@@ -622,6 +705,96 @@ fn as_saved_by(m: Model, release: Release) -> Model {
         {
             c.aspect_ratio = 0.0;
         }
+    }
+    m
+}
+
+/// The model of a file SketchUp 2027 saved for a release after 2017,
+/// less what it adds to every such save and the 2017 original has no
+/// counterpart of: the `SU_DefinitionSet` and `SU_InstanceSet`
+/// dictionaries and the `IsLive` entry of the model's properties, as in
+/// its 2026 conversion.
+fn without_2027_additions(mut m: Model) -> Model {
+    for a in &mut m.dictionaries {
+        a.dictionaries
+            .retain(|d| !(d.name.starts_with("SU_") && d.name.ends_with("Set")));
+        for d in a
+            .dictionaries
+            .iter_mut()
+            .filter(|d| d.name == "ModelProperties")
+        {
+            d.entries.retain(|(k, _)| k != "IsLive");
+        }
+    }
+    m.dictionaries.retain(|a| !a.dictionaries.is_empty());
+    m
+}
+
+/// The model without the contributor key of its `GSU_ContributorsInfo`
+/// dictionary: SketchUp 2027 sets it to the key of the installation that
+/// saves, so a save differs from the original in it alone.
+fn without_contributor_key(mut m: Model) -> Model {
+    for x in &mut m.dictionaries {
+        for d in x
+            .dictionaries
+            .iter_mut()
+            .filter(|d| d.name == "GSU_ContributorsInfo")
+        {
+            d.entries.retain(|(k, _)| k != "LastModifiedByKey");
+        }
+    }
+    m
+}
+
+/// The model with the images of every style's strokes reduced to their
+/// count: SketchUp 2027 writes the built-in sketchy styles with its own
+/// stroke images (one image per length, repeated for each variant) where
+/// the original holds the 2017 set, though the parameters are the same
+/// (`style-sketchy.skp`, `[Marker Thin]`).
+fn stroke_images_held_only(mut m: Model) -> Model {
+    for st in &mut m.styles {
+        if let Some(sk) = &mut st.strokes {
+            for i in &mut sk.images {
+                *i = vec![0];
+            }
+        }
+    }
+    m
+}
+
+/// SketchUp 2027 recomputes the undecoded definition flag (§7.1,
+/// `0x1582`) when it saves: it stays set on every definition that has it
+/// set in the original and is set on more (`house.skp`: 26 of 48 set in
+/// the original, 41 in the 2018, 2019 and 2020 saves). The flags are
+/// checked to only gain, then set on both sides.
+fn definition_flags_only_gain(twin: &mut Model, new: &mut Model, what: &str) {
+    for d in &twin.definitions {
+        if d.flag {
+            let n = new.definitions.iter().find(|e| e.name == d.name);
+            assert!(n.is_some_and(|e| e.flag), "{what}: flag of {:?}", d.name);
+        }
+    }
+    for d in twin.definitions.iter_mut().chain(&mut new.definitions) {
+        d.flag = true;
+    }
+}
+
+/// The model with every preview image reduced to whether it is held:
+/// SketchUp 2027 renders them anew when it saves, so their bytes differ
+/// from the original's though the model they show is the same.
+fn previews_held_only(mut m: Model) -> Model {
+    let mark = |b: &mut Option<Vec<u8>>| {
+        if let Some(b) = b {
+            *b = vec![0];
+        }
+    };
+    mark(&mut m.thumbnail);
+    mark(&mut m.preview);
+    for d in &mut m.definitions {
+        mark(&mut d.thumbnail);
+    }
+    for s in &mut m.scenes {
+        mark(&mut s.thumbnail);
     }
     m
 }
@@ -897,10 +1070,39 @@ fn every_older_file_reads_as_its_2017_save() {
         }
         let b = read_whole(twin);
         assert!(
-            Release::of_version(&b.version).is_some_and(|t| t > *r),
+            Release::of_version(&b.version).is_some_and(|t| t != *r),
             "{what}"
         );
-        assert_equivalent(&as_saved_by(b, *r), &a, &what);
+        // A model of a post-2017 feature has no 2017 original; its twin is
+        // the box it was made from (`twins`), so the layers it adds are
+        // taken out of it before the comparison.
+        let a = if twin.file_name() != p.file_name() {
+            let mut a = a;
+            a.layers
+                .retain(|l| b.layers.iter().any(|t| t.name == l.name));
+            if b.guides.is_empty() {
+                a.guides.clear();
+            }
+            if b.scenes.is_empty() {
+                a.scenes.clear();
+            }
+            a
+        } else {
+            a
+        };
+        let (b, a) = if *r > Release::R2017 {
+            let mut b = previews_held_only(stroke_images_held_only(without_contributor_key(
+                as_saved_by(b, *r),
+            )));
+            let mut a = previews_held_only(stroke_images_held_only(without_contributor_key(
+                without_2027_additions(a),
+            )));
+            definition_flags_only_gain(&mut b, &mut a, &what);
+            (b, a)
+        } else {
+            (as_saved_by(b, *r), a)
+        };
+        assert_equivalent(&b, &a, &what);
     }
     eprintln!("{} files read as their 2017 saves", twins.len());
 }
@@ -925,7 +1127,19 @@ fn every_older_file_writes_back_as_its_release() {
             let doc = StreamDocument::from_model_with(&a, target, env)
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
             doc.verify().unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert_eq!(doc.notes(), Vec::<String>::new(), "{what}: notes");
+            if target < r {
+                // What 2018 to 2020 add, a 2017 file leaves out (§14).
+                for n in doc.notes() {
+                    assert!(
+                        ["layer folders", "layer line styles", "guide dash patterns"]
+                            .iter()
+                            .any(|k| n.starts_with(k)),
+                        "{what}: note {n:?}"
+                    );
+                }
+            } else {
+                assert_eq!(doc.notes(), Vec::<String>::new(), "{what}: notes");
+            }
             let bytes = doc.write();
             let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
             assert!(

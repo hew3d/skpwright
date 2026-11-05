@@ -23,21 +23,29 @@ fn flag(r: Option<Rec<'_>>) -> bool {
 }
 
 /// A packed id list (`<width:u8> <id>`, §16.2) as ids.
-fn ids(r: Option<Rec<'_>>) -> Vec<u32> {
+pub(crate) fn ids(r: Option<Rec<'_>>) -> Vec<u32> {
+    ids_checked(r).0
+}
+
+/// [`ids`] and whether the list was cut short: an id wider than 4 bytes
+/// (more than a persistent id holds) or running past the record ends it,
+/// and the rest of the record is not read.
+pub(crate) fn ids_checked(r: Option<Rec<'_>>) -> (Vec<u32>, bool) {
     let mut out = Vec::new();
     let Some(b) = r.map(|r| r.data) else {
-        return out;
+        return (out, false);
     };
     let mut o = 0;
     while o < b.len() {
         let w = b[o] as usize;
-        let Some(v) = b.get(o + 1..o + 1 + w) else {
-            break;
+        let v = match b.get(o + 1..o + 1 + w) {
+            Some(v) if w <= 4 => v,
+            _ => return (out, true),
         };
         out.push(v.iter().rev().fold(0u32, |a, &x| (a << 8) | x as u32));
         o += 1 + w;
     }
-    out
+    (out, false)
 }
 
 /// A `0x34bc` camera record (§16.9).
@@ -61,6 +69,7 @@ pub(crate) fn camera(n: &Node<'_>) -> Result<Camera, Error> {
             f64_at(n.get(0x34CC)).unwrap_or(0.0),
             f64_at(n.get(0x34CD)).unwrap_or(0.0),
         ],
+        image_width: f64_at(n.get(0x34C9)).unwrap_or(0.0),
     })
 }
 
@@ -319,6 +328,7 @@ fn style_settings(
             1 => RoKind::Bool,
             4 => RoKind::U32,
             7 => RoKind::F64,
+            6 => RoKind::F32,
             _ => continue,
         };
         if let Some(v) = RoValue::parse_item(kind, &value) {
@@ -335,6 +345,23 @@ fn style_settings(
     (ro, watermarks, extra, strokes)
 }
 
+/// The `desc` attribute of a style document's `<sty:style>`, unescaped.
+fn document_description(zip: &dyn Entries, name: &str) -> Option<String> {
+    let xml = zip.read(&format!("styles/{name}/style.xml")).ok()??;
+    let xml = String::from_utf8_lossy(&xml);
+    let at = xml.find("<sty:style")?;
+    let tag = &xml[at..at + xml[at..].find('>')?];
+    let i = tag.find(" desc=\"")? + 7;
+    let j = tag[i..].find('"')?;
+    Some(
+        tag[i..i + j]
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&"),
+    )
+}
+
 /// The styles of `0x0206` (§16.14): the saved styles, the active style's
 /// index, and the id → name map scenes refer to.
 #[derive(Default)]
@@ -344,6 +371,9 @@ pub(crate) struct Styles26 {
     pub names: HashMap<u32, String>,
     /// The current settings' watermarks (`0x697b`, the `<name>_1` document).
     pub current_watermarks: Vec<Watermark>,
+    /// The current-settings record when it is not the active style's
+    /// plain copy.
+    pub current: Option<crate::CurrentStyle>,
 }
 
 pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Error> {
@@ -351,12 +381,14 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
     let mut by_id = HashMap::new();
     let mut active = None;
     let mut current_watermarks = Vec::new();
+    let mut current_rec: Option<(String, String)> = None;
     let Some(sec) = top.node(0x0206)? else {
         return Ok(Styles26 {
             styles: out,
             active,
             names: by_id,
             current_watermarks,
+            current: None,
         });
     };
     let mgr = sec.need(0x6978)?;
@@ -364,8 +396,13 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
     if let Some(cur) = mgr.node(0x697B)? {
         if let Some(rec) = cur.node(0x6B6C)? {
             current_watermarks = style_settings(zip, &text(rec.get(0x6B6F))).1;
+            let name = text(rec.get(0x6B6F));
+            let description =
+                document_description(zip, &name).unwrap_or_else(|| text(rec.get(0x6B6E)));
+            current_rec = Some((name, description));
         }
     }
+    let modified = uint(mgr.get(0x697C)).unwrap_or(0) != 0;
     if let Some(list) = mgr.node(0x6979)? {
         for st in list.nodes(0x6B6C)? {
             let id = entity_id(&st)?;
@@ -389,11 +426,24 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
             });
         }
     }
+    let current = match (current_rec, active.and_then(|a| out.get(a))) {
+        (Some((name, description)), Some(a)) => {
+            let own = document_description(zip, &a.name).unwrap_or_else(|| a.description.clone());
+            let plain = name == format!("{}_1", a.name) && description == own;
+            (!plain || modified).then_some(crate::CurrentStyle {
+                name,
+                description,
+                modified,
+            })
+        }
+        _ => None,
+    };
     Ok(Styles26 {
         styles: out,
         active,
         names: by_id,
         current_watermarks,
+        current,
     })
 }
 

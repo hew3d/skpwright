@@ -8,15 +8,17 @@ and the SDK's acceptance tests parse all of them.
 
 | directory | contents |
 |---|---|
-| [`2026/`](2026/) | The 2026 corpus: every 2017 corpus model saved by SketchUp 2026, the format current releases write. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
+| [`2027/`](2027/) | Files saved by SketchUp 2027, each adding one feature of the 2026 container that did not exist in 2017 (hatch patterns, layer folders, physically based materials, environments and others) to one base model. Purposes in [`2027/README.md`](2027/README.md). |
+| [`2026/`](2026/) | The 2026 corpus: every 2017 corpus model saved by SketchUp 2026 (`{26.2.0}`), the 2026 container. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
 | [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. |
-| [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: whole-file read and write coverage for every release (the grammar of spec §14 holds 3 to 8 and 2013–2016). Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
+| [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: whole-file read and write coverage for every release (the grammar of spec §14 holds 3 to 8 and 2013–2020). Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
+| [`2018/`](2018/), [`2019/`](2019/), [`2020/`](2020/) | SketchUp 2018, 2019 and 2020 saves (spec §14.5), the checkpoint set below written by SketchUp 2027 with its save-copy option for the release, from the same-named 2017 models. |
 | [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
 
 ## Checkpoint set
 
-A release other than 2017 and 2026 is represented by ten files, not by
+A release other than 2017, 2026 and 2027 is represented by ten files (eleven from 2018), not by
 a twin of every 2017 file. The base set is the fewest 2017 models that
 together exercise every feature the whole 2017 corpus exercises (every
 class a file declares, every model feature SketchUp's content dump
@@ -42,6 +44,12 @@ writing the file back as its release changes.
 | `match-photo.skp` | a background image and a scene with a perspective camera |
 | `long-name.skp` | a string past 255 characters |
 | `render-aa-off.skp` | the only model whose anti-aliased-textures setting is not the default, so the only file whose model shows whether a release before 7 is read with that setting absent (the mutation test's write-back checks detect the same wrong rule from every file) |
+| `section-plane.skp` | releases 2018 to 2020 only: a section plane with the name and symbol those releases hold, and the tail count of a model with one plane (2) |
+| `layer-pagebehavior.skp`, `page-times.skp`, `camera-width.skp` | releases 2018 to 2020 only: a layer whose page behaviour is 1 (the layer's last u32), a page with its own transition 1.25 s and delay 3.5 s (the page's two f64 before the matched photo, −1 when unset), a camera with an image width of 50 inches (the first f64 of the camera tail) |
+| `guide-stipple.skp` | releases 2018 to 2020 only: four guide lines with dash patterns (`-`, `.`, `_`, `-.-`) in the first two bytes of the guide's tail |
+| `layer-linestyle.skp` | releases 2019 and 2020 only: two layers with a dash pattern (`Dash`, `Dot`), the first holding the pattern object the list of twelve refers back to |
+| `layer-folder.skp` | release 2020 only: a folder holding a layer and a hidden subfolder with one, and a layer in no folder |
+| `layer-folders-two.skp`, `layer-folders-nested.skp`, `layer-folder-hidden.skp` | release 2020 only: two top-level folders (one hidden, with two layers in the first), three folders nested with the middle one hidden, one hidden top-level folder |
 
 `pid-stress.skp` joins a release's set only when that release writes
 persistent ids, since its escalations (pid masks, the big-tag escape)
@@ -51,6 +59,23 @@ committed (the full saves are pinned by `years-run.sha256`, see
 `docs/DEVELOPMENT.md`); the spec cites offsets in committed files, and
 marks † the few structures only a full save holds, naming that
 manifest.
+
+## SketchUp 2027 files
+
+[`2027/`](2027/) is not a twin of the 2017 corpus. It holds files saved by
+SketchUp 2027 (`{27.0.267}`, the 2026 container) from one base model, the
+third-party `Chris` component and a unit cube, each adding one feature
+that did not exist in 2017 or changing one setting of it: a hatch pattern,
+a layer folder, a physically based property, an environment, an ambient
+occlusion value, a page option. A feature that needed an input file
+used a small one: a one- or three-line `.pat` file, a 4x4 PNG, a 4x2
+Radiance image. The files have no `.dae` or `.json` ground truth in
+[`model/`](model/): the values each one was authored with are in
+[`2027/README.md`](2027/README.md) and are asserted by
+`crates/openskp/tests/post2017_*.rs`, and spec §16.17 to §16.26 cites the
+offsets. Some authoring attempts left no trace in the saved file and have
+no file here (a diffusion image, an open group), which the spec records as
+unknown (§16.16).
 
 ## Authoring conventions
 

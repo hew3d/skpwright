@@ -248,7 +248,7 @@ pub(crate) struct OutEntry<'a> {
 /// (`docs/WRITING.md`): per entry a local header with version 45, method
 /// 8, time 0, date 0x0020, and a 20-byte all-zero ZIP64 extra field; a
 /// central directory with version-made-by 0, version-needed 20, no extra
-/// field, no comment, internal attribute 1 on `.xml` entries and no external
+/// field, no comment, internal attribute 1 on `.xml` entries with non-zero flags and no external
 /// attributes; a plain end-of-central-directory
 /// record. Offsets count from the archive's first byte.
 ///
@@ -313,9 +313,12 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
         z.extend(0u16.to_le_bytes()); // extra
         z.extend(0u16.to_le_bytes()); // comment
         z.extend(0u16.to_le_bytes()); // disk
-                                      // Internal attributes: 1 (text) on `.xml` entries only, in every
-                                      // corpus file (`.dat` entries are level 1 but not flagged text).
-        z.extend(u16::from(e.name.to_ascii_lowercase().ends_with(".xml")).to_le_bytes());
+                                      // Internal attributes: 1 (text) on `.xml` entries whose flags
+                                      // are non-zero, in every corpus file (`.dat` entries are level 1
+                                      // but not flagged text; a stored-level `.xml` is not either).
+        z.extend(
+            u16::from(e.flags != 0 && e.name.to_ascii_lowercase().ends_with(".xml")).to_le_bytes(),
+        );
         z.extend(0u32.to_le_bytes()); // external attributes
         z.extend(local.to_le_bytes());
         z.extend(e.name.as_bytes());

@@ -48,6 +48,9 @@ pub struct Model {
     /// owner, in the order the file holds them. The stream-container reader
     /// and the 2026 reader fill it; `attributes` remains the flat list of
     /// the numbers and switches among them and among the option sets.
+    /// The settings and lists of the 2026 container (the current style,
+    /// axes, shadow settings, line styles, scenes, layer folders, hatch
+    /// patterns) are owners too, `Owner::CurrentStyle` and the like.
     pub dictionaries: Vec<crate::Attributes>,
     /// The classification schemas stored with the model, in order.
     pub classifications: Vec<crate::Classification>,
@@ -82,6 +85,9 @@ pub struct Model {
     /// saved right after loading, 2 and 3 in files it saved later in the
     /// same session; `None` where the file has none (a stream-container file).
     pub app_session_count: Option<u32>,
+    /// The features only releases after 2017 write (empty for every
+    /// stream-container file).
+    pub features: crate::Features,
     pub animation: Animation,
     /// The model has a geographic location set.
     pub geo_located: bool,
@@ -101,7 +107,7 @@ pub struct Model {
     /// back-material.skp's .dae).
     pub material_links: Vec<(u16, usize)>,
     /// Every parse anomaly recorded during the walk (Phase 0.4). Empty on a
-    /// clean file of releases 2013 to 2017 except for informational
+    /// clean file of releases 2013 to 2020 except for informational
     /// `RunFiltered` entries on files with known false-positive/fragment runs.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -147,6 +153,7 @@ impl Default for Model {
             dimension_defaults: None,
             anti_aliased_textures: None,
             app_session_count: None,
+            features: crate::Features::default(),
             animation: Animation::default(),
             geo_located: false,
             definition_links: Vec::new(),
@@ -328,6 +335,7 @@ pub(crate) struct Typed {
     pub preview: Option<Vec<u8>>,
     pub definition_thumbnails: std::collections::HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
     pub classifications: Vec<crate::Classification>,
+    pub features: crate::Features,
 }
 
 /// A read/parse error.
@@ -365,7 +373,7 @@ impl Model {
             crate::ctx::Container::Unknown => {
                 return Err(Error(
                     "unsupported .skp container: neither the stream container (the MFC CArchive \
-                     layout of releases 3 to 2017) nor the 2026 container"
+                     layout of releases 3 to 2020) nor the 2026 container"
                         .into(),
                 ))
             }
@@ -408,6 +416,7 @@ impl Model {
             preview: r.preview,
             definition_thumbnails: r.definition_thumbnails,
             classifications: r.classifications,
+            features: r.features,
         };
         let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed))
             .ok_or("an instance names a definition the file does not hold")?;
@@ -558,6 +567,7 @@ impl Model {
             dimension_defaults: s17.dimension_defaults,
             anti_aliased_textures: s17.anti_aliased_textures,
             app_session_count: None,
+            features: crate::Features::default(),
             animation,
             geo_located,
             definition_links,
@@ -693,7 +703,13 @@ impl Model {
                 if let Slot::Object(Entity::ConstructionLine { .. }) = s {
                     own.insert(slot, crate::Owner::Guide(guides.len()));
                 }
-                if let Slot::Object(Entity::ConstructionLine { pid, params, drawn }) = s {
+                if let Slot::Object(Entity::ConstructionLine {
+                    pid,
+                    params,
+                    drawn,
+                    stipple,
+                }) = s
+                {
                     guides.push(Guide {
                         def_index,
                         point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
@@ -705,6 +721,7 @@ impl Model {
                         hidden: drawn.hidden,
                         casts_shadows: drawn.casts_shadows,
                         receives_shadows: drawn.receives_shadows,
+                        stipple: *stipple,
                     });
                 }
             }
@@ -844,19 +861,23 @@ impl Model {
                 container_flags: None,
                 sections: slots()
                     .filter_map(|(_, s)| match s {
-                        Slot::Object(Entity::SectionPlane { pid, plane, drawn }) => {
-                            Some(SectionPlane {
-                                pid: *pid,
-                                plane: *plane,
-                                hidden: drawn.hidden,
-                                casts_shadows: drawn.casts_shadows,
-                                receives_shadows: drawn.receives_shadows,
-                                layer: drawn.layer,
-                                material: (drawn.material != 0).then_some(drawn.material),
-                                name: String::new(),
-                                symbol: String::new(),
-                            })
-                        }
+                        Slot::Object(Entity::SectionPlane {
+                            pid,
+                            plane,
+                            drawn,
+                            names,
+                        }) => Some(SectionPlane {
+                            pid: *pid,
+                            plane: *plane,
+                            hidden: drawn.hidden,
+                            casts_shadows: drawn.casts_shadows,
+                            receives_shadows: drawn.receives_shadows,
+                            layer: drawn.layer,
+                            material: (drawn.material != 0).then_some(drawn.material),
+                            name: names[0].clone(),
+                            symbol: names[1].clone(),
+                            hatch: None,
+                        }),
                         _ => None,
                     })
                     .collect(),
@@ -1258,6 +1279,10 @@ impl Model {
             dimension_defaults: s17.dimension_defaults,
             anti_aliased_textures: s17.anti_aliased_textures,
             app_session_count: None,
+            features: typed
+                .as_mut()
+                .map(|t| std::mem::take(&mut t.features))
+                .unwrap_or_default(),
             animation,
             geo_located,
             definition_links,
@@ -1395,7 +1420,7 @@ impl Model {
     /// Write the model as a 2026 `.skp` file, the format current
     /// SketchUp saves (`docs/WRITING.md`): the same as
     /// `Document::from_model(self)?.write_to(path)`. For a file of any
-    /// release from 3 to 2017 use [`write_as`](Self::write_as).
+    /// release from 3 to 2020 use [`write_as`](Self::write_as).
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
         crate::Document::from_model(self)?.write_to(path)
     }
@@ -1414,7 +1439,7 @@ impl Model {
     }
 
     /// The model as the bytes of a stream-container file of `release`
-    /// (§14), any release from 3 to 8 and 2013 to 2017, with a note for
+    /// (§14), any release from 3 to 8 and 2013 to 2020, with a note for
     /// each thing the release cannot hold: persistent ids before 2017,
     /// and whatever the writer leaves out
     /// ([`StreamDocument::notes`](crate::StreamDocument::notes)). Only the
@@ -1924,6 +1949,12 @@ impl Model {
         j.m_bool("loop_slideshow", self.animation.loop_slideshow);
         j.end_obj();
         j.m_bool("geo_located", self.geo_located);
+        // Absent while the model uses none of the post-2017 features, so
+        // the JSON of every earlier file is unchanged.
+        if !self.features.is_empty() {
+            j.key("features");
+            features_json(&mut j, &self.features, &self.geometry);
+        }
 
         // Only DESYNC diagnostics reach the JSON, and only when present: the
         // frozen Python-reference oracle predates diagnostics, and CLEAN
@@ -2434,6 +2465,14 @@ fn owner_json(j: &mut Json, o: crate::Owner) {
         Owner::Dimension(i) => ("dimension", &[i]),
         Owner::RadialDimension(i) => ("radial_dimension", &[i]),
         Owner::RenderingOptions => ("rendering_options", &[]),
+        Owner::CurrentStyle => ("current_style", &[]),
+        Owner::Axes => ("axes", &[]),
+        Owner::ShadowInfo => ("shadow_info", &[]),
+        Owner::LineStyle(i) => ("line_style", &[i]),
+        Owner::Scene(i) => ("scene", &[i]),
+        Owner::SceneRendering(i) => ("scene_rendering", &[i]),
+        Owner::LayerFolder(i) => ("layer_folder", &[i]),
+        Owner::HatchPattern(i) => ("hatch_pattern", &[i]),
     };
     j.begin_arr();
     j.comma();
@@ -2569,6 +2608,8 @@ fn rendering_json(j: &mut Json, ro: &RenderingOptions) {
             Some(RoValue::Bool(b)) => j.m_bool(name, b),
             Some(RoValue::U32(x)) => j.m_usize(name, x as usize),
             Some(RoValue::F64(x)) => j.m_f64(name, x),
+            // The shortest decimal that reads back as the same f32.
+            Some(RoValue::F32(x)) => j.m_f64(name, x.to_string().parse().unwrap_or(x as f64)),
             Some(RoValue::Rgba(c)) => {
                 j.key(name);
                 j.u8_arr(&c);
@@ -2785,6 +2826,329 @@ fn dimension_json(j: &mut Json, d: &Dimension) {
         None => j.raw_null(),
     }
     j.end_obj();
+}
+
+fn hatch_lines_json(j: &mut Json, lines: &[crate::HatchLine]) {
+    j.arr(lines, |j, l| {
+        j.begin_obj();
+        j.m_f64("angle", l.angle as f64);
+        j.key("origin");
+        j.f64_arr(&[l.origin[0] as f64, l.origin[1] as f64]);
+        j.m_f64("shift", l.shift as f64);
+        j.m_f64("offset", l.offset as f64);
+        j.key("dashes");
+        j.arr(&l.dashes, |j, d| j.f64_arr(&[d.0 as f64, d.1 as f64]));
+        j.end_obj();
+    });
+}
+
+fn features_json(j: &mut Json, f: &crate::Features, runs: &[crate::GeometryRun]) {
+    j.begin_obj();
+    j.key("hatch_patterns");
+    j.arr(&f.hatch_patterns, |j, h| {
+        j.begin_obj();
+        j.m_str("name", &h.name);
+        j.key("color");
+        j.u8_arr(&h.color);
+        j.m_f64("x_scale", h.x_scale);
+        j.m_f64("y_scale", h.y_scale);
+        j.m_f64("rotation", h.rotation);
+        j.key("pat_name");
+        match &h.pat_name {
+            Some(p) => j.raw_str(p),
+            None => j.raw_null(),
+        }
+        j.key("lines");
+        hatch_lines_json(j, &h.lines);
+        j.key("texture");
+        match &h.texture {
+            Some(t) => {
+                j.begin_obj();
+                j.m_usize("id", t.id as usize);
+                j.m_str("path", &t.path);
+                j.m_str("file_name", &t.file_name);
+                j.m_usize("bytes", t.png.len());
+                j.end_obj();
+            }
+            None => j.raw_null(),
+        }
+        j.key("thumbnail");
+        match &h.thumbnail {
+            Some(b) => j.raw_usize(b.len()),
+            None => j.raw_null(),
+        }
+        j.end_obj();
+    });
+    let pairs = |j: &mut Json, v: &[(usize, usize)], a: &str, b: &str| {
+        j.arr(v, |j, p| {
+            j.begin_obj();
+            j.m_usize(a, p.0);
+            j.m_usize(b, p.1);
+            j.end_obj();
+        });
+    };
+    j.key("material_hatch");
+    pairs(j, &f.material_hatch, "material", "hatch");
+    j.key("instance_hatch");
+    pairs(j, &f.instance_hatch, "instance", "hatch");
+    // `(run, section plane within the run)` -> hatch pattern.
+    let sections: Vec<(usize, usize, usize)> = runs
+        .iter()
+        .enumerate()
+        .flat_map(|(r, run)| {
+            run.sections
+                .iter()
+                .enumerate()
+                .filter_map(move |(k, s)| s.hatch.map(|h| (r, k, h)))
+        })
+        .collect();
+    j.key("section_hatch");
+    j.arr(&sections, |j, s| {
+        j.begin_obj();
+        j.m_usize("run", s.0);
+        j.m_usize("section", s.1);
+        j.m_usize("hatch", s.2);
+        j.end_obj();
+    });
+    j.key("layer_folders");
+    layer_folders_json(j, &f.layer_folders);
+    let pairs_named = |j: &mut Json, v: &[(usize, usize)], b: &str| {
+        j.arr(v, |j, p| {
+            j.begin_obj();
+            j.m_usize("layer", p.0);
+            j.m_usize(b, p.1);
+            j.end_obj();
+        });
+    };
+    j.key("layer_line_styles");
+    pairs_named(j, &f.layer_line_styles, "line_style");
+    j.key("layer_page_behaviour");
+    j.arr(&f.layer_page_behaviour, |j, p| {
+        j.begin_obj();
+        j.m_usize("layer", p.0);
+        j.m_usize("value", p.1 as usize);
+        j.end_obj();
+    });
+    j.key("crs");
+    match &f.crs {
+        Some(c) => {
+            j.begin_obj();
+            j.m_f64("eastings", c.eastings);
+            j.m_f64("northings", c.northings);
+            j.m_f64("height", c.height);
+            j.key("x_axis");
+            j.f64_arr(&c.x_axis);
+            j.m_f64("scale", c.scale);
+            j.m_str("name", &c.name);
+            j.m_str("description", &c.description);
+            j.m_str("map_zone", &c.map_zone);
+            j.key("unknown");
+            j.arr(&c.unknown, |j, u| {
+                j.begin_obj();
+                j.m_usize("tag", u.0 as usize);
+                j.m_usize("bytes", u.1.len());
+                j.end_obj();
+            });
+            j.end_obj();
+        }
+        None => j.raw_null(),
+    }
+    j.key("material_pbr");
+    j.arr(&f.material_pbr, |j, (m, p)| {
+        j.begin_obj();
+        j.m_usize("material", *m);
+        j.m_usize("workflow", p.workflow as usize);
+        j.m_usize("promo_state", p.promo_state as usize);
+        j.key("trans_unused");
+        match p.trans_unused {
+            Some(t) => j.raw_f64(t),
+            None => j.raw_null(),
+        }
+        j.m_bool("enable_metalness", p.enable_metalness);
+        j.m_bool("enable_roughness", p.enable_roughness);
+        j.m_bool("enable_normal", p.enable_normal);
+        j.m_bool("enable_occlusion", p.enable_occlusion);
+        j.m_bool("roughness_texture_invert", p.roughness_texture_invert);
+        j.m_f64("metallic_factor", p.metallic_factor as f64);
+        j.m_f64("roughness_factor", p.roughness_factor as f64);
+        j.m_usize("normal_map_style", p.normal_map_style as usize);
+        j.m_f64("normal_scale", p.normal_scale as f64);
+        j.m_f64("occlusion_strength", p.occlusion_strength as f64);
+        j.m_usize("base_color_factor", p.base_color_factor as usize);
+        j.key("scale");
+        match p.scale {
+            Some(s) => j.f64_arr(&s),
+            None => j.raw_null(),
+        }
+        for (k, t) in [
+            ("metallic", &p.metallic),
+            ("roughness", &p.roughness),
+            ("normal", &p.normal),
+            ("occlusion", &p.occlusion),
+        ] {
+            j.key(k);
+            match t {
+                Some(t) => {
+                    j.begin_obj();
+                    j.m_usize("id", t.id as usize);
+                    j.m_str("path", &t.path);
+                    j.m_str("file_name", &t.file_name);
+                    j.m_usize("bytes", t.png.len());
+                    j.end_obj();
+                }
+                None => j.raw_null(),
+            }
+        }
+        j.end_obj();
+    });
+    j.key("environments");
+    j.arr(&f.environments, |j, e| {
+        j.begin_obj();
+        j.m_str("name", &e.name);
+        j.m_str("description", &e.description);
+        j.m_bool("ibl_enabled", e.ibl_enabled);
+        j.m_f64("rotation_angle", e.rotation_angle as f64);
+        j.m_bool("skybox_enabled", e.skybox_enabled);
+        j.m_f64("skybox_gain", e.skybox_gain as f64);
+        j.m_f64("reflection_gain", e.reflection_gain as f64);
+        j.m_bool("shadow_light_enabled", e.shadow_light_enabled);
+        j.key("shadow_light_position");
+        j.f64_arr(&[
+            e.shadow_light_position[0] as f64,
+            e.shadow_light_position[1] as f64,
+        ]);
+        j.m_str("ibl_filename", &e.ibl_filename);
+        j.m_str("image_path", &e.image.path);
+        j.m_usize("image_bytes", e.hdr.len());
+        j.key("thumbnail");
+        match &e.thumbnail {
+            Some(b) => j.raw_usize(b.len()),
+            None => j.raw_null(),
+        }
+        j.end_obj();
+    });
+    j.key("current_environment");
+    match f.current_environment {
+        Some(c) => j.raw_usize(c),
+        None => j.raw_null(),
+    }
+    j.key("scene_environment");
+    j.arr(&f.scene_environment, |j, (i, p)| {
+        j.begin_obj();
+        j.m_usize("scene", *i);
+        j.m_bool("saved", p.saved);
+        j.key("environment");
+        match p.environment {
+            Some(e) => j.raw_usize(e),
+            None => j.raw_null(),
+        }
+        j.m_bool("flag_a", p.flag_a);
+        j.m_bool("flag_b", p.flag_b);
+        j.end_obj();
+    });
+    j.key("scene_pages");
+    j.arr(&f.scene_pages, |j, (i, p)| {
+        j.begin_obj();
+        j.m_usize("scene", *i);
+        j.key("hidden_layer_folders");
+        j.arr(&p.hidden_layer_folders, |j, k| j.raw_usize(*k));
+        j.key("display_name");
+        match &p.display_name {
+            Some(n) => j.raw_str(n),
+            None => j.raw_null(),
+        }
+        j.key("transition_s");
+        match p.transition_s {
+            Some(v) => j.raw_f64(v),
+            None => j.raw_null(),
+        }
+        j.key("delay_s");
+        match p.delay_s {
+            Some(v) => j.raw_f64(v),
+            None => j.raw_null(),
+        }
+        j.end_obj();
+    });
+    j.key("snaps");
+    j.arr(&f.snaps, |j, s| {
+        j.begin_obj();
+        j.key("definition");
+        match s.definition {
+            Some(d) => j.raw_usize(d),
+            None => j.raw_null(),
+        }
+        j.m_usize("pid", s.pid as usize);
+        j.key("position_m");
+        j.f64_arr(&s.position_m);
+        j.key("normal");
+        j.f64_arr(&s.normal);
+        j.key("third_axis");
+        j.f64_arr(&s.third_axis);
+        j.key("x_axis");
+        j.f64_arr(&s.x_axis);
+        j.m_usize("kind", s.kind as usize);
+        j.end_obj();
+    });
+    j.key("procedures");
+    j.arr(&f.procedures, |j, p| {
+        j.begin_obj();
+        j.m_usize("definition", p.definition);
+        j.m_str("name", &p.name);
+        j.m_usize("version", p.version as usize);
+        j.m_usize("flags", p.flags as usize);
+        j.m_str("parameters", &p.parameters);
+        j.key("results");
+        j.arr(&p.results, |j, r| {
+            j.begin_obj();
+            j.m_usize("pid", r.pid as usize);
+            j.m_usize("definition", r.definition);
+            j.m_bool("is_group", r.is_group);
+            j.key("transform");
+            j.f64_arr(&r.transform);
+            j.end_obj();
+        });
+        j.end_obj();
+    });
+    j.key("procedure_kinds");
+    j.arr(&f.procedure_kinds, |j, k| {
+        j.begin_obj();
+        j.m_str("name", &k.name);
+        j.m_str("description", &k.description);
+        j.end_obj();
+    });
+    j.key("render_hatch");
+    match &f.render_hatch {
+        Some(r) => {
+            j.begin_obj();
+            j.key("color");
+            j.u8_arr(&r.color);
+            j.m_f64("x_scale", r.x_scale as f64);
+            j.m_f64("y_scale", r.y_scale as f64);
+            j.m_f64("rotation", r.rotation as f64);
+            j.m_str("pat_name", &r.pat_name);
+            j.key("lines");
+            hatch_lines_json(j, &r.lines);
+            j.key("texture_slots");
+            j.arr(&r.texture_slots, |j, s| j.raw_usize(s.len()));
+            j.end_obj();
+        }
+        None => j.raw_null(),
+    }
+    j.end_obj();
+}
+
+fn layer_folders_json(j: &mut Json, folders: &[crate::LayerFolder]) {
+    j.arr(folders, |j, f| {
+        j.begin_obj();
+        j.m_str("name", &f.name);
+        j.m_bool("hidden", f.hidden);
+        j.m_bool("hidden_on_new_pages", f.hidden_on_new_pages);
+        j.key("layers");
+        j.arr(&f.layers, |j, l| j.raw_usize(*l));
+        j.key("folders");
+        layer_folders_json(j, &f.folders);
+        j.end_obj();
+    });
 }
 
 fn behaviour_json(j: &mut Json, b: &crate::settings::Behaviour) {

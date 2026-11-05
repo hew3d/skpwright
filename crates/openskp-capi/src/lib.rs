@@ -6,6 +6,21 @@
 //! handle and valid until `openskp_free`.
 
 use std::ffi::{c_char, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// Run `f`, mapping a panic to `on_panic` so no unwind crosses the FFI
+/// boundary. The panic message is the Rust panic hook's output on stderr;
+/// the caller sees the same value the function returns for any failure.
+fn guard<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        // A failed write to stderr must not panic again here.
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"openskp: internal error (panic caught at the C ABI boundary)\n",
+        );
+        on_panic
+    })
+}
 
 /// Opaque handle: the parsed model plus a cache for the JSON string so the
 /// pointer returned by `openskp_model_json` stays valid until `openskp_free`.
@@ -22,21 +37,23 @@ pub struct OpenSkpModel {
 /// `path` must be a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn openskp_open(path: *const c_char) -> *mut OpenSkpModel {
-    if path.is_null() {
-        return std::ptr::null_mut();
-    }
-    let path = match CStr::from_ptr(path).to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    match openskp::Model::read(path) {
-        Ok(model) => Box::into_raw(Box::new(OpenSkpModel {
-            model,
-            json: None,
-            mesh_json: None,
-        })),
-        Err(_) => std::ptr::null_mut(),
-    }
+    guard(std::ptr::null_mut(), || {
+        if path.is_null() {
+            return std::ptr::null_mut();
+        }
+        let path = match CStr::from_ptr(path).to_str() {
+            Ok(s) => s,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        match openskp::Model::read(path) {
+            Ok(model) => Box::into_raw(Box::new(OpenSkpModel {
+                model,
+                json: None,
+                mesh_json: None,
+            })),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Parse a `.skp` from an in-memory buffer. Returns NULL on error.
@@ -45,18 +62,20 @@ pub unsafe extern "C" fn openskp_open(path: *const c_char) -> *mut OpenSkpModel 
 /// `data` must point to at least `len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn openskp_parse(data: *const u8, len: usize) -> *mut OpenSkpModel {
-    if data.is_null() {
-        return std::ptr::null_mut();
-    }
-    let bytes = std::slice::from_raw_parts(data, len);
-    match openskp::Model::parse(bytes) {
-        Ok(model) => Box::into_raw(Box::new(OpenSkpModel {
-            model,
-            json: None,
-            mesh_json: None,
-        })),
-        Err(_) => std::ptr::null_mut(),
-    }
+    guard(std::ptr::null_mut(), || {
+        if data.is_null() {
+            return std::ptr::null_mut();
+        }
+        let bytes = std::slice::from_raw_parts(data, len);
+        match openskp::Model::parse(bytes) {
+            Ok(model) => Box::into_raw(Box::new(OpenSkpModel {
+                model,
+                json: None,
+                mesh_json: None,
+            })),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Write the model as a SketchUp 2026 `.skp` file at `path`
@@ -69,23 +88,25 @@ pub unsafe extern "C" fn openskp_parse(data: *const u8, len: usize) -> *mut Open
 /// yet freed; `path` must be a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn openskp_write(m: *const OpenSkpModel, path: *const c_char) -> i32 {
-    let (Some(handle), false) = (m.as_ref(), path.is_null()) else {
-        return 1;
-    };
-    let Ok(path) = CStr::from_ptr(path).to_str() else {
-        return 1;
-    };
-    match handle.model.write(path) {
-        Ok(()) => 0,
-        Err(_) => 2,
-    }
+    guard(2, || {
+        let (Some(handle), false) = (m.as_ref(), path.is_null()) else {
+            return 1;
+        };
+        let Ok(path) = CStr::from_ptr(path).to_str() else {
+            return 1;
+        };
+        match handle.model.write(path) {
+            Ok(()) => 0,
+            Err(_) => 2,
+        }
+    })
 }
 
-/// Write the model as a `.skp` file of a SketchUp release from 3 to 2017
-/// at `path` (NUL-terminated UTF-8). `release` is the year (2013 to 2017)
+/// Write the model as a `.skp` file of a SketchUp release from 3 to 2020
+/// at `path` (NUL-terminated UTF-8). `release` is the year (2013 to 2020)
 /// or the number the release goes by in its version string (3 to 8, 13
-/// to 17); 2017 gives the file SketchUp 2017 and every later release
-/// open. Any other value, 2008 and 2012 included, is refused. Returns 0 on
+/// to 20); 2017 gives the file SketchUp 2017 and every later release
+/// open. Any other value, 2008, 2012 and 2021 included, is refused. Returns 0 on
 /// success, 1 for a NULL argument or a path that is not UTF-8, 3 for a
 /// release that is not written, 2 for any other error (unwritable file, a
 /// model that cannot be written).
@@ -99,19 +120,21 @@ pub unsafe extern "C" fn openskp_write_release(
     path: *const c_char,
     release: u32,
 ) -> i32 {
-    let (Some(handle), false) = (m.as_ref(), path.is_null()) else {
-        return 1;
-    };
-    let Ok(path) = CStr::from_ptr(path).to_str() else {
-        return 1;
-    };
-    let Some(release) = openskp::Release::of_name(release).filter(|r| r.grammar()) else {
-        return 3;
-    };
-    match handle.model.write_as(path, release) {
-        Ok(_) => 0,
-        Err(_) => 2,
-    }
+    guard(2, || {
+        let (Some(handle), false) = (m.as_ref(), path.is_null()) else {
+            return 1;
+        };
+        let Ok(path) = CStr::from_ptr(path).to_str() else {
+            return 1;
+        };
+        let Some(release) = openskp::Release::of_name(release).filter(|r| r.grammar()) else {
+            return 3;
+        };
+        match handle.model.write_as(path, release) {
+            Ok(_) => 0,
+            Err(_) => 2,
+        }
+    })
 }
 
 /// The whole model as a NUL-terminated UTF-8 JSON string, owned by `m` (valid
@@ -121,18 +144,20 @@ pub unsafe extern "C" fn openskp_write_release(
 /// `m` must be a handle returned by `openskp_open`/`openskp_parse` and not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn openskp_model_json(m: *mut OpenSkpModel) -> *const c_char {
-    let handle = match m.as_mut() {
-        Some(h) => h,
-        None => return std::ptr::null(),
-    };
-    if handle.json.is_none() {
-        // to_json() never contains interior NUL (JSON escapes control chars).
-        handle.json = CString::new(handle.model.to_json()).ok();
-    }
-    match &handle.json {
-        Some(c) => c.as_ptr(),
-        None => std::ptr::null(),
-    }
+    guard(std::ptr::null(), || {
+        let handle = match m.as_mut() {
+            Some(h) => h,
+            None => return std::ptr::null(),
+        };
+        if handle.json.is_none() {
+            // to_json() never contains interior NUL (JSON escapes control chars).
+            handle.json = CString::new(handle.model.to_json()).ok();
+        }
+        match &handle.json {
+            Some(c) => c.as_ptr(),
+            None => std::ptr::null(),
+        }
+    })
 }
 
 /// The concrete mesh as NUL-terminated UTF-8 JSON, owned by `m` (valid until
@@ -145,17 +170,19 @@ pub unsafe extern "C" fn openskp_model_json(m: *mut OpenSkpModel) -> *const c_ch
 /// `m` must be a handle returned by `openskp_open`/`openskp_parse` and not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn openskp_mesh_json(m: *mut OpenSkpModel) -> *const c_char {
-    let handle = match m.as_mut() {
-        Some(h) => h,
-        None => return std::ptr::null(),
-    };
-    if handle.mesh_json.is_none() {
-        handle.mesh_json = CString::new(handle.model.mesh_json()).ok();
-    }
-    match &handle.mesh_json {
-        Some(c) => c.as_ptr(),
-        None => std::ptr::null(),
-    }
+    guard(std::ptr::null(), || {
+        let handle = match m.as_mut() {
+            Some(h) => h,
+            None => return std::ptr::null(),
+        };
+        if handle.mesh_json.is_none() {
+            handle.mesh_json = CString::new(handle.model.mesh_json()).ok();
+        }
+        match &handle.mesh_json {
+            Some(c) => c.as_ptr(),
+            None => std::ptr::null(),
+        }
+    })
 }
 
 /// Number of component/group definitions. 0 if `m` is NULL.
@@ -164,10 +191,10 @@ pub unsafe extern "C" fn openskp_mesh_json(m: *mut OpenSkpModel) -> *const c_cha
 /// `m` must be a valid handle or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn openskp_definition_count(m: *const OpenSkpModel) -> usize {
-    match m.as_ref() {
+    guard(0, || match m.as_ref() {
         Some(h) => h.model.definitions.len(),
         None => 0,
-    }
+    })
 }
 
 /// Number of decoded geometry runs. 0 if `m` is NULL.
@@ -176,10 +203,10 @@ pub unsafe extern "C" fn openskp_definition_count(m: *const OpenSkpModel) -> usi
 /// `m` must be a valid handle or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn openskp_geometry_run_count(m: *const OpenSkpModel) -> usize {
-    match m.as_ref() {
+    guard(0, || match m.as_ref() {
         Some(h) => h.model.geometry.len(),
         None => 0,
-    }
+    })
 }
 
 /// Release a handle from `openskp_open`/`openskp_parse`. NULL is ignored.
@@ -188,9 +215,11 @@ pub unsafe extern "C" fn openskp_geometry_run_count(m: *const OpenSkpModel) -> u
 /// `m` must have come from `openskp_open`/`openskp_parse` and not been freed already.
 #[no_mangle]
 pub unsafe extern "C" fn openskp_free(m: *mut OpenSkpModel) {
-    if !m.is_null() {
-        drop(Box::from_raw(m));
-    }
+    guard((), || {
+        if !m.is_null() {
+            drop(Box::from_raw(m));
+        }
+    })
 }
 
 #[cfg(test)]
@@ -202,6 +231,27 @@ mod tests {
         p.push("../../corpus/2017");
         p.push(name);
         std::fs::read(p).unwrap()
+    }
+
+    #[test]
+    fn guard_maps_panic_to_error_value() {
+        let r: i32 = guard(2, || panic!("provoked"));
+        assert_eq!(r, 2);
+        let p: *mut OpenSkpModel = guard(std::ptr::null_mut(), || panic!("provoked"));
+        assert!(p.is_null());
+        assert_eq!(guard(2, || 0), 0);
+    }
+
+    #[test]
+    fn hostile_input_never_unwinds() {
+        // Truncated and garbled buffers return NULL or a handle, never unwind.
+        let data = corpus("box.skp");
+        for n in [0usize, 1, 7, 80, 200, data.len() / 2] {
+            unsafe {
+                let m = openskp_parse(data.as_ptr(), n);
+                openskp_free(m);
+            }
+        }
     }
 
     #[test]
@@ -241,7 +291,7 @@ mod tests {
             assert_eq!(openskp_write_release(m, c.as_ptr(), 2012), 3);
             assert_eq!(openskp_write_release(m, c.as_ptr(), 2008), 3);
             assert_eq!(openskp_write_release(m, c.as_ptr(), 2003), 3);
-            assert_eq!(openskp_write_release(m, c.as_ptr(), 2018), 3);
+            assert_eq!(openskp_write_release(m, c.as_ptr(), 2021), 3);
             assert_eq!(openskp_write_release(m, c.as_ptr(), 99), 3);
             assert_eq!(openskp_write_release(m, std::ptr::null(), 2016), 1);
             assert_eq!(openskp_write_release(std::ptr::null(), c.as_ptr(), 2016), 1);
