@@ -1,0 +1,812 @@
+//! The `skpwright` command line (`docs/SDK.md`).
+//!
+//! ```text
+//! skpwright [global options] <command> [options] <file>...
+//! ```
+//!
+//! Global options come before the command and apply to every command;
+//! a command's own options come after it; the files come last. A help
+//! page is output: `--help` prints to stdout and exits 0. A usage error
+//! prints what was wrong and the page to stderr and exits 2. A file that
+//! cannot be read or written exits 1. `--help` is help where an option
+//! may stand; after a file it is an option out of place.
+
+mod help;
+mod report;
+
+use std::ffi::{OsStr, OsString};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// The command ran.
+pub const OK: i32 = 0;
+/// A file could not be read, converted, verified or written.
+pub const FAILED: i32 = 1;
+/// The command line was not understood.
+pub const USAGE: i32 = 2;
+
+/// Where a command writes, and how much.
+struct Io<'a> {
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+    /// `--quiet`: no notes and no status lines, errors only.
+    quiet: bool,
+}
+
+impl Io<'_> {
+    /// An error: always printed.
+    fn error(&mut self, message: &str) {
+        let _ = writeln!(self.err, "skpwright: {message}");
+    }
+    /// A note or a status line: printed unless `--quiet`.
+    fn note(&mut self, message: &str) {
+        if !self.quiet {
+            let _ = writeln!(self.err, "skpwright: {message}");
+        }
+    }
+    /// What was wrong with the command line, then the page that says how
+    /// it should read.
+    fn usage(&mut self, message: &str, page: &str) -> i32 {
+        let _ = writeln!(self.err, "skpwright: {message}\n");
+        let _ = write!(self.err, "{page}");
+        USAGE
+    }
+}
+
+/// One command: its name, the line the top-level page lists it with, its
+/// own page, the options it takes and the files it expects.
+struct Command {
+    name: &'static str,
+    page: &'static str,
+    /// Options as `(long, short, takes a value)`.
+    options: &'static [(&'static str, Option<char>, bool)],
+    /// Fewest and most files.
+    files: (usize, usize),
+    /// What the files are, for the message when one is missing.
+    expects: &'static str,
+    run: fn(&Parsed, &mut Io) -> i32,
+}
+
+const COMMANDS: &[Command] = &[
+    Command {
+        name: "convert",
+        page: help::CONVERT,
+        options: &[("to", None, true), ("force", Some('f'), false)],
+        files: (1, 2),
+        expects: "<in.skp> [<out.skp>]",
+        run: convert,
+    },
+    Command {
+        name: "model",
+        page: help::MODEL,
+        options: &[],
+        files: (1, 1),
+        expects: "<file.skp>",
+        run: model,
+    },
+    Command {
+        name: "id",
+        page: help::ID,
+        options: &[],
+        files: (1, 1),
+        expects: "<file.skp>",
+        run: id,
+    },
+    Command {
+        name: "json",
+        page: help::JSON,
+        options: &[],
+        files: (1, 1),
+        expects: "<file.skp>",
+        run: json,
+    },
+    Command {
+        name: "mesh",
+        page: help::MESH,
+        options: &[],
+        files: (1, 1),
+        expects: "<file.skp>",
+        run: mesh,
+    },
+    Command {
+        name: "verify",
+        page: help::VERIFY,
+        options: &[("records", None, false)],
+        files: (1, 1),
+        expects: "<file.skp>",
+        run: verify,
+    },
+    Command {
+        name: "copy",
+        page: help::COPY,
+        options: &[("repack", None, false), ("force", Some('f'), false)],
+        files: (2, 2),
+        expects: "<in.skp> <out.skp>",
+        run: copy,
+    },
+];
+
+/// A command's arguments, parsed.
+struct Parsed {
+    /// Options given, by long name, with the value of those that take one.
+    options: Vec<(&'static str, Option<String>)>,
+    /// The files, as the system gave their names: a name need not be
+    /// text.
+    files: Vec<PathBuf>,
+}
+
+/// Why a command's arguments did not parse.
+enum Stop {
+    /// Help was asked for.
+    Help,
+    /// The command line is wrong, in these words.
+    Wrong(String),
+}
+
+impl Parsed {
+    fn has(&self, name: &str) -> bool {
+        self.options.iter().any(|(n, _)| *n == name)
+    }
+    fn value(&self, name: &str) -> Option<&str> {
+        self.options
+            .iter()
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, v)| v.as_deref())
+    }
+}
+
+/// Parse a command's arguments: its options, then its files. An option
+/// after the first file is an error, so that a file name is never taken
+/// for an option's value or the reverse; `--` ends the options for a
+/// file whose name starts with a dash. `--help` is an option like any
+/// other: it is help where an option may stand, and not as the value of
+/// another option or after a file.
+fn parse(command: &Command, args: &[OsString]) -> Result<Parsed, Stop> {
+    let name = command.name;
+    let wrong = |message: String| Err(Stop::Wrong(message));
+    let mut parsed = Parsed {
+        options: Vec::new(),
+        files: Vec::new(),
+    };
+    let mut only_files = false;
+    let mut i = 0;
+    while i < args.len() {
+        let raw = &args[i];
+        i += 1;
+        // An argument that is not text can only be a file name.
+        let arg = match raw.to_str() {
+            Some(a) if !only_files && a.starts_with('-') && a != "-" => a,
+            _ => {
+                parsed.files.push(PathBuf::from(raw));
+                continue;
+            }
+        };
+        if arg == "--" {
+            only_files = true;
+            continue;
+        }
+        if !parsed.files.is_empty() {
+            return wrong(format!(
+                "{name}: option \"{arg}\" comes after a file; options go before the files"
+            ));
+        }
+        if arg == "-h" || arg == "--help" {
+            return Err(Stop::Help);
+        }
+        let (key, inline) = match arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v.to_string())),
+            _ => (arg, None),
+        };
+        if key == "--help" {
+            return wrong(format!("{name}: --help takes no value"));
+        }
+        let found = command.options.iter().find(|(long, short, _)| {
+            key.strip_prefix("--") == Some(*long)
+                || (key.len() == 2 && key.chars().nth(1) == *short && short.is_some())
+        });
+        let Some((long, _, takes_value)) = found else {
+            return wrong(format!("{name}: unrecognized option \"{key}\""));
+        };
+        if parsed.has(long) {
+            return wrong(format!("{name}: option --{long} is given twice"));
+        }
+        let value = match (takes_value, inline) {
+            (true, Some(v)) => Some(v),
+            (true, None) => {
+                let Some(v) = args.get(i) else {
+                    return wrong(format!("{name}: --{long} needs a value"));
+                };
+                i += 1;
+                Some(v.to_string_lossy().into_owned())
+            }
+            (false, Some(_)) => return wrong(format!("{name}: --{long} takes no value")),
+            (false, None) => None,
+        };
+        parsed.options.push((long, value));
+    }
+    let (least, most) = command.files;
+    if parsed.files.len() < least {
+        return wrong(format!("{name}: missing {}", command.expects));
+    }
+    if parsed.files.len() > most {
+        return wrong(format!(
+            "{name}: unexpected argument \"{}\"",
+            parsed.files[most].display()
+        ));
+    }
+    Ok(parsed)
+}
+
+/// A mistyped command names the nearest real one.
+fn unknown_command(typed: &str) -> String {
+    // A short word is near every short name: the fewer its letters, the
+    // fewer may differ.
+    let allowed = match typed.chars().count() {
+        0 | 1 => 0,
+        2..=4 => 1,
+        _ => 2,
+    };
+    let nearest = COMMANDS
+        .iter()
+        .map(|c| (edit_distance(typed, c.name), c.name))
+        .filter(|(d, _)| *d <= allowed)
+        .min_by_key(|(d, _)| *d);
+    match nearest {
+        Some((_, guess)) => format!("unknown command \"{typed}\". Did you mean \"{guess}\"?"),
+        None => format!("unknown command \"{typed}\""),
+    }
+}
+
+/// Levenshtein distance, for [`unknown_command`].
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut row = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            row[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(row[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut row);
+    }
+    prev[b.len()]
+}
+
+/// Run the command line `args` (without the program name) and return the
+/// exit status.
+pub fn run<S: AsRef<OsStr>>(args: &[S], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let args: Vec<OsString> = args.iter().map(|a| a.as_ref().to_os_string()).collect();
+    run_os(&args, out, err)
+}
+
+fn run_os(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let mut io = Io {
+        out,
+        err,
+        quiet: false,
+    };
+    // Global options, up to the command.
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        match arg.to_str().unwrap_or("") {
+            "-q" | "--quiet" => io.quiet = true,
+            "-h" | "--help" => {
+                let _ = write!(io.out, "{}", help::top());
+                return OK;
+            }
+            "-V" | "--version" => {
+                let _ = writeln!(io.out, "skpwright {}", env!("CARGO_PKG_VERSION"));
+                return OK;
+            }
+            "--" => {
+                // The end of the options: the command is next.
+                i += 1;
+                break;
+            }
+            a if a.starts_with('-') && a != "-" => {
+                let message = match a.split_once('=') {
+                    Some((k @ ("--quiet" | "--help" | "--version"), _)) => {
+                        format!("{k} takes no value")
+                    }
+                    _ => format!("unrecognized global option \"{a}\""),
+                };
+                return io.usage(&message, &help::top());
+            }
+            _ => break,
+        }
+        i += 1;
+    }
+    let Some(name) = args.get(i) else {
+        return io.usage("missing command", &help::top());
+    };
+    let name = name.to_string_lossy();
+    let rest = &args[i + 1..];
+    if name == "help" {
+        // `skpwright help <command>` reads as `skpwright <command> --help`.
+        let words: Vec<String> = rest
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        return match words.as_slice() {
+            [] => {
+                let _ = write!(io.out, "{}", help::top());
+                OK
+            }
+            [h] if h == "-h" || h == "--help" || h == "help" => {
+                let _ = write!(io.out, "{}", help::top());
+                OK
+            }
+            [c] => match COMMANDS.iter().find(|x| x.name == c) {
+                Some(command) => {
+                    let _ = write!(io.out, "{}", command.page);
+                    OK
+                }
+                None => io.usage(&unknown_command(c), &help::top()),
+            },
+            [_, extra, ..] => io.usage(
+                &format!("help: unexpected argument \"{extra}\"; help takes one command"),
+                &help::top(),
+            ),
+        };
+    }
+    let Some(command) = COMMANDS.iter().find(|c| c.name == name) else {
+        return io.usage(&unknown_command(&name), &help::top());
+    };
+    match parse(command, rest) {
+        Ok(parsed) => (command.run)(&parsed, &mut io),
+        Err(Stop::Help) => {
+            let _ = write!(io.out, "{}", command.page);
+            OK
+        }
+        Err(Stop::Wrong(message)) => io.usage(&message, command.page),
+    }
+}
+
+// ---- the commands
+
+fn read(path: &Path, io: &mut Io) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            io.error(&format!("cannot read {}: {e}", path.display()));
+            None
+        }
+    }
+}
+
+fn read_model(path: &Path, io: &mut Io) -> Option<(Vec<u8>, skpwright::Model)> {
+    let data = read(path, io)?;
+    match skpwright::Model::parse(&data) {
+        Ok(m) => Some((data, m)),
+        Err(e) => {
+            io.error(&format!("{}: {e}", path.display()));
+            None
+        }
+    }
+}
+
+/// Whether `output` may be written: nothing is there, or `--force`
+/// allows replacing it. A link counts as something, whether or not what
+/// it points at exists.
+fn may_write(output: &Path, force: bool, io: &mut Io) -> bool {
+    if force || std::fs::symlink_metadata(output).is_err() {
+        return true;
+    }
+    io.error(&format!(
+        "{} exists; pass --force to replace it, or name another file",
+        output.display()
+    ));
+    false
+}
+
+/// Whether two paths name one file: the same path once resolved, or, by
+/// another name, the same file on disk.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if let (Ok(x), Ok(y)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        if x == y {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    false
+}
+
+/// Write `bytes` as `output`: to a file of another name beside it, which
+/// then takes its place. A failure leaves no part of a file behind, and
+/// what `output` was before — a link, another name of some file — is
+/// replaced, not written through.
+///
+/// A file that is replaced hands its permissions to the one that takes
+/// its place. Two outputs are written in place instead: one that is no
+/// file at all (a device, a pipe), and a file in a directory that takes
+/// no new file.
+fn write_file(output: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if output.file_name().is_none() {
+        return Err(std::io::Error::other("the output names no file"));
+    }
+    let was = std::fs::symlink_metadata(output).ok();
+    let kind = was.as_ref().map(|m| m.file_type());
+    if kind.is_some_and(|k| !k.is_file() && !k.is_symlink()) {
+        return std::fs::write(output, bytes);
+    }
+    let replaces_a_file = kind.is_some_and(|k| k.is_file());
+    // A name of its own length, whatever the output's.
+    let part = output.with_file_name(format!(".skpwright-{}.part", std::process::id()));
+    let written = (|| {
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part);
+        let mut file = match made {
+            Ok(file) => file,
+            Err(e) if replaces_a_file && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return std::fs::write(output, bytes);
+            }
+            Err(e) => return Err(e),
+        };
+        let filled = file
+            .write_all(bytes)
+            .and_then(|()| match &was {
+                Some(m) if replaces_a_file => file.set_permissions(m.permissions()),
+                _ => Ok(()),
+            })
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let placed = filled.and_then(|()| std::fs::rename(&part, output));
+        if placed.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        placed
+    })();
+    written
+}
+
+fn id(p: &Parsed, io: &mut Io) -> i32 {
+    let Some(data) = read(&p.files[0], io) else {
+        return FAILED;
+    };
+    match report::id(&data, io.out) {
+        Ok(()) => OK,
+        Err(e) => {
+            io.error(&format!("{}: {e}", p.files[0].display()));
+            FAILED
+        }
+    }
+}
+
+fn model(p: &Parsed, io: &mut Io) -> i32 {
+    let Some((data, m)) = read_model(&p.files[0], io) else {
+        return FAILED;
+    };
+    report::summary(&p.files[0].to_string_lossy(), &m, &data, io.out);
+    OK
+}
+
+fn json(p: &Parsed, io: &mut Io) -> i32 {
+    let Some((_, m)) = read_model(&p.files[0], io) else {
+        return FAILED;
+    };
+    let _ = writeln!(io.out, "{}", m.to_json());
+    OK
+}
+
+fn mesh(p: &Parsed, io: &mut Io) -> i32 {
+    let Some((_, m)) = read_model(&p.files[0], io) else {
+        return FAILED;
+    };
+    let _ = writeln!(io.out, "{}", m.mesh_json());
+    OK
+}
+
+/// The target of `convert --to`: `None` for the 2026 container, else a
+/// release of the stream container. A release is named by its year
+/// (`2013` to `2020`) or the number its version string goes by (`3` to
+/// `8`, `13` to `20`).
+fn target(name: &str) -> Result<Option<skpwright::Release>, String> {
+    if name == "2026" {
+        return Ok(None);
+    }
+    let release = name
+        .parse::<u32>()
+        .ok()
+        .and_then(skpwright::Release::of_name)
+        .ok_or_else(|| {
+            format!(
+                "--to takes 2026, a year from 2013 to 2020, or a release number \
+                 (3 to 8, 13 to 20), not \"{name}\""
+            )
+        })?;
+    if release.grammar() {
+        return Ok(Some(release));
+    }
+    let covered: Vec<String> = skpwright::Release::ALL
+        .into_iter()
+        .filter(|r| r.grammar())
+        .map(release_name)
+        .collect();
+    Err(format!(
+        "release {} is not written; --to takes 2026 or one of {}",
+        release_name(release),
+        covered.join(", ")
+    ))
+}
+
+/// A release as SketchUp names it: `2016`, `8`.
+fn release_name(r: skpwright::Release) -> String {
+    match r.number() {
+        n if n >= 13 => format!("20{n}"),
+        n => n.to_string(),
+    }
+}
+
+fn convert(p: &Parsed, io: &mut Io) -> i32 {
+    let input = p.files[0].as_path();
+    let to = match p.value("to").map(target) {
+        None => None,
+        Some(Ok(t)) => Some(t),
+        Some(Err(e)) => return io.usage(&format!("convert: {e}"), help::CONVERT),
+    };
+    let Some((_, model)) = read_model(input, io) else {
+        return FAILED;
+    };
+    let from = match (model.container, model.release()) {
+        (skpwright::Container::Zip, _) => "2026".to_string(),
+        (skpwright::Container::Stream, Some(r)) => release_name(r),
+        (skpwright::Container::Stream, None) => format!("version {}", model.version),
+        (skpwright::Container::Unknown, _) => "unknown".to_string(),
+    };
+    // The default is the other container: a 2026 file as 2017, any
+    // other as 2026.
+    let to = to.unwrap_or(match model.container {
+        skpwright::Container::Zip => Some(skpwright::Release::R2017),
+        _ => None,
+    });
+    let target = to.map_or("2026".to_string(), release_name);
+    let output = match p.files.get(1) {
+        Some(o) => o.clone(),
+        None => {
+            let mut name = input
+                .file_stem()
+                .unwrap_or(OsStr::new("model"))
+                .to_os_string();
+            name.push(format!("-{target}.skp"));
+            input.with_file_name(name)
+        }
+    };
+    if same_file(input, &output) {
+        io.error(&format!(
+            "{} is the input; name another output",
+            output.display()
+        ));
+        return FAILED;
+    }
+    if !may_write(&output, p.has("force"), io) {
+        return FAILED;
+    }
+    let bytes = match to {
+        Some(release) => model.to_release(release).map(|(bytes, notes)| {
+            for n in &notes {
+                io.note(&format!("note: {n}"));
+            }
+            bytes
+        }),
+        None => skpwright::Document::from_model(&model)
+            .and_then(|doc| doc.write())
+            .map_err(|e| skpwright::Error(e.to_string())),
+    };
+    let written = bytes
+        .map_err(|e| e.to_string())
+        .and_then(|b| write_file(&output, &b).map_err(|e| e.to_string()));
+    match written {
+        Ok(()) => {
+            io.note(&format!(
+                "{} ({from}) written as {} ({target})",
+                input.display(),
+                output.display()
+            ));
+            OK
+        }
+        Err(e) => {
+            io.error(&format!("cannot write {}: {e}", output.display()));
+            FAILED
+        }
+    }
+}
+
+fn verify(p: &Parsed, io: &mut Io) -> i32 {
+    let input = p.files[0].as_path();
+    let Some(data) = read(input, io) else {
+        return FAILED;
+    };
+    if p.has("records") {
+        match skpwright::records(&data) {
+            Ok(text) => {
+                let _ = write!(io.out, "{text}");
+            }
+            Err(e) => {
+                io.error(&format!("{}: {e}", input.display()));
+                return FAILED;
+            }
+        }
+    }
+    if let Err(e) = skpwright::verify(&data) {
+        io.error(&format!("{}: {e}", input.display()));
+        return FAILED;
+    }
+    if skpwright::detect_container(&data) == skpwright::Container::Zip {
+        if let Ok(doc) = skpwright::Document::open(&data) {
+            for name in doc.foreign_streams() {
+                io.note(&format!(
+                    "note: {name} is compressed otherwise than SketchUp compresses it"
+                ));
+            }
+            for name in doc.carried_streams() {
+                io.note(&format!(
+                    "note: {name} is compressed at a level this encoder does not reproduce; it is carried unchanged"
+                ));
+            }
+        }
+    }
+    io.note(&format!(
+        "{}: every record reads and reproduces",
+        input.display()
+    ));
+    OK
+}
+
+/// The bytes `copy` writes for `data`, and what there is to say of them.
+fn copied(data: &[u8], repack: bool) -> Result<(Vec<u8>, Vec<String>), String> {
+    let failed = |e: skpwright::Error| e.to_string();
+    if repack {
+        return Ok((skpwright::repack(data).map_err(failed)?, Vec::new()));
+    }
+    match skpwright::detect_container(data) {
+        skpwright::Container::Zip => {
+            let doc = skpwright::Document::open(data).map_err(failed)?;
+            Ok((doc.write().map_err(failed)?, doc.notes().to_vec()))
+        }
+        // A stream-container file is one stream: the document of it is its
+        // bytes.
+        skpwright::Container::Stream => Ok((data.to_vec(), Vec::new())),
+        skpwright::Container::Unknown => Err("not a SketchUp .skp file".into()),
+    }
+}
+
+fn copy(p: &Parsed, io: &mut Io) -> i32 {
+    let (input, output) = (p.files[0].as_path(), p.files[1].as_path());
+    let Some(data) = read(input, io) else {
+        return FAILED;
+    };
+    let (bytes, notes) = match copied(&data, p.has("repack")) {
+        Ok(done) => done,
+        Err(e) => {
+            io.error(&format!("{}: {e}", input.display()));
+            return FAILED;
+        }
+    };
+    if same_file(input, output) {
+        io.error(&format!(
+            "{} is the input; name another output",
+            output.display()
+        ));
+        return FAILED;
+    }
+    if !may_write(output, p.has("force"), io) {
+        return FAILED;
+    }
+    for n in notes {
+        io.note(&format!("note: {n}"));
+    }
+    match write_file(output, &bytes) {
+        Ok(()) => OK,
+        Err(e) => {
+            io.error(&format!("cannot write {}: {e}", output.display()));
+            FAILED
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mistyped_command_suggests_the_real_one() {
+        assert!(unknown_command("convrt").contains(r#"Did you mean "convert""#));
+        assert!(unknown_command("modle").contains(r#"Did you mean "model""#));
+        assert!(unknown_command("verfy").contains(r#"Did you mean "verify""#));
+        let far = unknown_command("frobnicate");
+        assert!(far.contains("frobnicate") && !far.contains("Did you mean"));
+        // A word too short to be near anything in particular.
+        for short in ["", "x", "js", "di"] {
+            assert!(
+                !unknown_command(short).contains("Did you mean"),
+                "{short:?}"
+            );
+        }
+        assert!(unknown_command("idd").contains(r#"Did you mean "id""#));
+    }
+
+    /// An argument that is not text is a file name, kept byte for byte,
+    /// whatever the file system of the machine accepts.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_that_is_not_text_is_kept() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = OsStr::from_bytes(b"caf\xe9.skp");
+        let command = COMMANDS.iter().find(|c| c.name == "convert").unwrap();
+        let args = [OsString::from("--to"), "2017".into(), name.to_os_string()];
+        let Ok(parsed) = parse(command, &args) else {
+            panic!("the arguments are refused");
+        };
+        assert_eq!(parsed.files, [PathBuf::from(name)]);
+        assert_eq!(parsed.files[0].as_os_str().as_bytes(), b"caf\xe9.skp");
+    }
+
+    #[test]
+    fn edit_distance_counts_single_character_edits() {
+        assert_eq!(edit_distance("copy", "copy"), 0);
+        assert_eq!(edit_distance("cop", "copy"), 1);
+        assert_eq!(edit_distance("", "id"), 2);
+    }
+
+    /// The top-level page answers what this is, how to start and where
+    /// to look next, and lists every command.
+    #[test]
+    fn the_top_page_lists_every_command() {
+        let page = help::top();
+        assert!(
+            page.starts_with("skpwright "),
+            "leads with name and version"
+        );
+        for section in [
+            "USAGE",
+            "COMMANDS",
+            "EXAMPLES",
+            "GLOBAL OPTIONS",
+            "EXIT STATUS",
+            "LEARN MORE",
+        ] {
+            assert!(page.contains(section), "top-level help needs {section}");
+        }
+        for c in COMMANDS {
+            assert!(
+                page.lines().any(|l| l.trim_start().starts_with(c.name)),
+                "{} is not listed",
+                c.name
+            );
+        }
+        assert!(page.contains("skpwright <command> --help"));
+    }
+
+    /// A command's page shows the command being used and documents every
+    /// option it takes.
+    #[test]
+    fn every_command_has_its_own_page() {
+        for c in COMMANDS {
+            let page = c.page;
+            assert!(
+                page.starts_with(&format!("skpwright {} ", c.name)),
+                "{}",
+                c.name
+            );
+            assert!(page.contains("USAGE"), "{}", c.name);
+            assert!(page.contains("EXAMPLE"), "{}", c.name);
+            assert!(page.contains("OPTIONS"), "{}", c.name);
+            assert!(page.contains("-h, --help"), "{}", c.name);
+            for (long, short, _) in c.options {
+                assert!(page.contains(&format!("--{long}")), "{} --{long}", c.name);
+                if let Some(s) = short {
+                    assert!(page.contains(&format!("-{s}, ")), "{} -{s}", c.name);
+                }
+            }
+        }
+    }
+}

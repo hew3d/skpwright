@@ -1,0 +1,24 @@
+[package]
+name = "skpwright-cli"
+description = "Reads, converts and writes SketchUp .skp files: stream-container releases 3 to 8 and 2013 to 2020 and the 2026 container as saved by SketchUp 2026 and 2027"
+readme = "README.md"
+keywords = ["sketchup", "skp", "cli", "converter", "3d"]
+categories = ["command-line-utilities"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "skpwright_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "skpwright"
+path = "src/main.rs"
+# The library `skpwright` documents under this name.
+doc = false
+
+[dependencies]
+skpwright = { path = "../skpwright", version = "0.5.0" }

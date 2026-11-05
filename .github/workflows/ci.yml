@@ -22,9 +22,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy --workspace --all-targets --features openskp/mutation -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features skpwright/mutation -- -D warnings
       - run: cargo test --workspace --release
-      - run: cargo test --release -p openskp --features mutation --test mutation
+      - run: cargo test --release -p skpwright --features mutation --test mutation
       # scripts/verify.sh needs node (npm install for the Kaitai compiler) and
       # the Python tooling; it runs on the Linux job only.
       - if: matrix.os == 'ubuntu-latest'

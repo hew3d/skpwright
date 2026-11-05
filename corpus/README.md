@@ -62,20 +62,20 @@ manifest.
 
 ## SketchUp 2027 files
 
-[`2027/`](2027/) is not a twin of the 2017 corpus. It holds files saved by
-SketchUp 2027 (`{27.0.267}`, the 2026 container) from one base model, the
-third-party `Chris` component and a unit cube, each adding one feature
-that did not exist in 2017 or changing one setting of it: a hatch pattern,
-a layer folder, a physically based property, an environment, an ambient
-occlusion value, a page option. A feature that needed an input file
-used a small one: a one- or three-line `.pat` file, a 4x4 PNG, a 4x2
-Radiance image. The files have no `.dae` or `.json` ground truth in
-[`model/`](model/): the values each one was authored with are in
-[`2027/README.md`](2027/README.md) and are asserted by
-`crates/openskp/tests/post2017_*.rs`, and spec §16.17 to §16.26 cites the
-offsets. Some authoring attempts left no trace in the saved file and have
-no file here (a diffusion image, an open group), which the spec records as
-unknown (§16.16).
+[`2027/`](2027/) is not a twin of the 2017 corpus. It holds files saved
+by SketchUp 2027 (`{27.0.267}`, the 2026 container) from one base model,
+the third-party `Chris` component and a unit cube, each adding one
+feature that did not exist in 2017 or changing one setting of it: a
+hatch pattern, a layer folder, a physically based property, an
+environment, an ambient occlusion value, a page option. A feature that
+needed an input file used a small one: a one- or three-line `.pat` file,
+a 4x4 PNG, a 4x2 Radiance image. The files have no `.dae` or `.json`
+ground truth in [`model/`](model/): the values each one was authored
+with are in [`2027/README.md`](2027/README.md) and are asserted by
+`crates/skpwright/tests/post2017_*.rs`, and spec §16.17 to §16.26 cites
+the offsets. Some authoring attempts left no trace in the saved file and
+have no file here (a diffusion image, an open group), which the spec
+records as unknown (§16.16).
 
 ## Authoring conventions
 

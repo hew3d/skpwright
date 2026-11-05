@@ -69,7 +69,7 @@ doc: |
   block lengths, the zero-run lengths and the option sets' place before
   release 7.
 
-  walk lives in ../crates/openskp (walk2.rs, the shipped reader) with
+  walk lives in ../crates/skpwright (walk2.rs, the shipped reader) with
   ../tools/contwalk.py as the RE prototype.
 seq:
   - id: model_tag
@@ -92,7 +92,7 @@ seq:
     doc: first MFC class definition; always CVersionMap
   - id: rest
     size-eos: true
-    doc: remainder of the MFC CArchive object stream (walk with crates/openskp)
+    doc: remainder of the MFC CArchive object stream (walk with crates/skpwright)
 instances:
   release:
     value: >-
@@ -622,7 +622,7 @@ types:
     seq:
       - id: opaque
         size: 0
-        doc: fully stateful — documented above, decoded in crates/openskp
+        doc: fully stateful — documented above, decoded in crates/skpwright
   cversionmap_entry:
     doc: |
       CVersionMap body = a list of these (class name + schema) terminated

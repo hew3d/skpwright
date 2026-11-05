@@ -4,18 +4,18 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    if let Ok(m) = openskp::Model::parse(data) {
+    if let Ok(m) = skpwright::Model::parse(data) {
         let _ = m.to_json();
         let _ = m.mesh_json();
     }
-    let _ = openskp::verify(data);
-    let _ = openskp::header_info(data);
-    let _ = openskp::records(data);
-    if let Ok(doc) = openskp::StreamDocument::open(data) {
+    let _ = skpwright::verify(data);
+    let _ = skpwright::header_info(data);
+    let _ = skpwright::records(data);
+    if let Ok(doc) = skpwright::StreamDocument::open(data) {
         let _ = doc.verify();
         let _ = doc.model();
     }
-    if let Ok(mut doc) = openskp::Document::open(data) {
+    if let Ok(mut doc) = skpwright::Document::open(data) {
         let _ = doc.verify(data);
         let _ = doc.model();
         let _ = doc.tree();

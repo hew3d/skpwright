@@ -1,13 +1,13 @@
-# Contributing to OpenSKP
+# Contributing to Skpwright
 
-Thank you for your interest in OpenSKP. Contributions are welcome, but this
-project has two unusual constraints — a clean-room evidence policy and a
-licensing grant — that every contribution must satisfy. Please read this
-whole document before opening a pull request.
+Thank you for your interest in Skpwright. Contributions are welcome, but
+this project has two unusual constraints — a clean-room evidence policy
+and a licensing grant — that every contribution must satisfy. Please
+read this whole document before opening a pull request.
 
 ## The clean-room rule (non-negotiable)
 
-OpenSKP documents and reads the `.skp` format **without** the Trimble
+Skpwright documents and reads the `.skp` format **without** the Trimble
 SketchUp SDK. Every format fact in this repository derives from one of:
 
 - observing `.skp` files (authored samples or contributed third-party files),
@@ -49,7 +49,7 @@ Practical consequences:
 
 ## Licensing and the contributor grant
 
-OpenSKP is licensed under the **GNU General Public License v3.0 only**
+Skpwright is licensed under the **GNU General Public License v3.0 only**
 (`GPL-3.0-only`, see `LICENSE`). The project additionally reserves the
 right to offer the code under separate commercial license terms in the
 future (dual licensing).

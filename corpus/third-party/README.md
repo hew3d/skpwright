@@ -25,7 +25,7 @@ Scale: 72,074 edges, 27,594 faces, 497 component instances, 920 groups,
 were supplied by its author; the exporter's texture folder is not kept
 (see [`../README.md`](../README.md)).
 
-The acceptance benchmark (`crates/openskp/tests/theater_dae.rs`) proves
+The acceptance benchmark (`crates/skpwright/tests/theater_dae.rs`) proves
 world-space equivalence against the export: 41,725 world vertices and
 26,918 canonical face rings match exactly in both directions, every
 exported diffuse color is an extracted material, and all 7,649 textured

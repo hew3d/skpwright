@@ -1,9 +1,12 @@
 # Changelog
 
-Every version is published to crates.io as the `openskp`, `openskp-cli`
-and `openskp-capi` crates, which share one version number. From 0.4.0
-on, each version also has a page under
-[GitHub releases](https://github.com/hew3d/openskp/releases).
+Every version is published to crates.io as the `skpwright`,
+`skpwright-cli` and `skpwright-capi` crates, which share one version
+number. Versions up to 0.5.0 were published under the project's earlier
+name, as the `openskp`, `openskp-cli` and `openskp-capi` crates, and
+their entries below keep the names they shipped with. From 0.4.0 on,
+each version also has a page under
+[GitHub releases](https://github.com/hew3d/skpwright/releases).
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the
 JSON output; the entry says so under **Changed** or **Removed**.
@@ -40,7 +43,7 @@ release of it.
   number (3 to 8, 13 to 20) as well as 2026, and refuses anything else
   with a usage error. `id` names the release of a stream-container file
   and whether it reads as a model.
-- **C ABI:** `openskp_write_release(m, path, release)`, returning 3 for
+- **C ABI:** `skpwright_write_release(m, path, release)`, returning 3 for
   a release that is not written.
 - **Corpus:** Every release other than 2017 and 2026 has ten committed
   files (eleven from 2018): the nine-file checkpoint set that covers
@@ -51,8 +54,8 @@ release of it.
   SketchUp's content dump of every 2017 file as a second oracle beside
   the COLLADA exports. `corpus/years-run.sha256` pins the same-session
   saves of the whole 2017 corpus in every release, which stay outside
-  the repository and are read when `OPENSKP_YEARS_DIR` names them.
-- **Tests:** A mutation test (`cargo test --release -p openskp
+  the repository and are read when `SKPWRIGHT_YEARS_DIR` names them.
+- **Tests:** A mutation test (`cargo test --release -p skpwright
   --features mutation --test mutation`) flips each per-release rule at
   each release other than 2017 and requires a committed file to detect
   it.
@@ -87,11 +90,11 @@ release of it.
 - **Writer:** An archive entry stored at zlib level 9 (the hatch pattern
   definitions SketchUp 2027 writes) is carried as read, so a file that
   holds one still round-trips; `Document::carried_streams` lists them
-  and `openskp verify` notes them. Writing a model with features to a
+  and `skpwright verify` notes them. Writing a model with features to a
   stream-container release returns a note for each kind it drops.
 - **Writer:** The 2026 container's header carries an integrity word that
   SketchUp 2027 verifies; `Document::write` computes it for a document
-  that was built or edited (spec §16.1), so files OpenSKP writes open in
+  that was built or edited (spec §16.1), so files Skpwright writes open in
   SketchUp 2027 with no warning. The writer labels a file `{27.0.267}`
   (revision 18) when it holds 2027-only data and `{26.2.0}` otherwise.
 - **Reader and writer:** Layer line styles and layer folders read and
@@ -111,8 +114,8 @@ release of it.
   (new `Owner` variants).
 - **Corpus:** Copy Along and Follow Me procedures, one-change files for
   every field above, and SketchUp 2027's 2018, 2019 and 2020 saves of
-  every 2017 model stay outside the repository (`OPENSKP_POST2017_DIR`,
-  `OPENSKP_TWINS27_DIR`).
+  every 2017 model stay outside the repository (`SKPWRIGHT_POST2017_DIR`,
+  `SKPWRIGHT_TWINS27_DIR`).
 - **Tooling:** `catch_unwind` around every C ABI function, a
   mutation-fuzz robustness test, `fuzz/` targets for cargo-fuzz, a CI
   workflow, and the `modeldump` example that prints a whole model for
@@ -128,6 +131,14 @@ release of it.
 
 ### Changed
 
+- **Name:** The project is named Skpwright, not OpenSKP. The crates
+  are `skpwright`, `skpwright-cli` and `skpwright-capi`; the command is
+  `skpwright`; the C library is `libskpwright`, its header
+  `include/skpwright.h`, and every C function and type takes the
+  `skpwright_` prefix in place of `openskp_`; the environment variables
+  the tests read start with `SKPWRIGHT_`. Nothing else about any of
+  them changes. The versions already published stay on crates.io as
+  the `openskp` crates.
 - **API:** `Document17` is `StreamDocument`, a file of any release 3 to
   8 or 2013 to 2020, and its constructors take the release:
   `StreamDocument::from_model(model, release)` and
@@ -141,11 +152,11 @@ release of it.
   `Default`). The ambient occlusion distance, intensity and multiplier
   are `f32`, as stored: the 2026 record `0x7386`, undecoded as a `u32`
   before, is the intensity.
-- **JSON:** `Model::to_json` and `openskp json` gain a `features`
+- **JSON:** `Model::to_json` and `skpwright json` gain a `features`
   object, present only while the model uses a post-2017 feature, and
   print the `f32` rendering options as the shortest decimal that reads
   back.
-- **C ABI:** `openskp_write_release` writes releases 2018 to 2020 too
+- **C ABI:** `skpwright_write_release` writes releases 2018 to 2020 too
   (years or numbers 18 to 20) and returns 3 from 2021 on.
 - **Format:** Two corrections to the 2017 base layout: the five bytes
   before the style list are a pointer to the current view's matched
@@ -170,7 +181,7 @@ release of it.
 - **API:** `Model::write_2017` (use `write_as(path, Release::R2017)`),
   `Document17::from_model` and `from_model_with` without a release,
   `from_model_for` and `from_model_for_with`, `Container::Carchive2017`,
-  and the C ABI's `openskp_write_2017` (use `openskp_write_release(m,
+  and the C ABI's `openskp_write_2017` (use `skpwright_write_release(m,
   path, 2017)`).
 
 ## [0.5.0] (2026-10-11)
@@ -526,14 +537,14 @@ SketchUp 2017 `.skp` format, with the evidence behind both.
   serves as the differential oracle.
 - **Docs:** The SDK guide and the development retrospective and roadmap.
 
-[Unreleased]: https://github.com/hew3d/openskp/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/hew3d/openskp/compare/v0.4.1...v0.5.0
-[0.4.1]: https://github.com/hew3d/openskp/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/hew3d/openskp/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/hew3d/openskp/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/hew3d/openskp/compare/v0.1.4...v0.2.0
-[0.1.4]: https://github.com/hew3d/openskp/compare/v0.1.3...v0.1.4
-[0.1.3]: https://github.com/hew3d/openskp/compare/v0.1.2...v0.1.3
-[0.1.2]: https://github.com/hew3d/openskp/compare/v0.1.1...v0.1.2
-[0.1.1]: https://github.com/hew3d/openskp/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/hew3d/openskp/releases/tag/v0.1.0
+[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/hew3d/skpwright/compare/v0.4.1...v0.5.0
+[0.4.1]: https://github.com/hew3d/skpwright/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/hew3d/skpwright/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/hew3d/skpwright/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/hew3d/skpwright/compare/v0.1.4...v0.2.0
+[0.1.4]: https://github.com/hew3d/skpwright/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/hew3d/skpwright/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/hew3d/skpwright/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/hew3d/skpwright/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/hew3d/skpwright/releases/tag/v0.1.0

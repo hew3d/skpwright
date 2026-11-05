@@ -26,7 +26,7 @@ cited in the same-session saves, pinned by `corpus/years-run.sha256`.
 - Writer: `from_model_for(model, R8)` writes `{8.0.1}` with the release
   8 map and the 2013 downgrade notes (instance identifiers,
   classifications).
-- Tests: `OPENSKP_YEARS_DIR` now also finds `v8run` (inside the named
+- Tests: `SKPWRIGHT_YEARS_DIR` now also finds `v8run` (inside the named
   directory, or beside it when the directory is `saves`), whose
   baseline is its `2013` set. 874 files round-trip; 460 are compared
   record by record with their baselines; `years.rs` reads 505 files as

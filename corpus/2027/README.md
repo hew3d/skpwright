@@ -122,4 +122,4 @@ The `h-` files and `g-def-thumbcam`, `g-page-*` and `g-sections-two` use the sam
 | `proc-followme.skp` | a square profile extruded along a two-segment path by Procedures ▸ Follow Me with the profile and the path selected beforehand: the procedure `SU.Extrude` with an empty parameter string and one result group `Extrusion` |
 | `proc-solid-union.skp`, `proc-solid-subtract.skp` | the two cubes combined by Solid Tools, union and subtract |
 
-The other single-option page files (`k-page-<option>-off`, one per page option) each clear one bit of the saved-properties word; the committed ones pin the camera, hidden-geometry and environment bits (`crates/openskp/tests/post2017_pages_misc.rs`).
+The other single-option page files (`k-page-<option>-off`, one per page option) each clear one bit of the saved-properties word; the committed ones pin the camera, hidden-geometry and environment bits (`crates/skpwright/tests/post2017_pages_misc.rs`).

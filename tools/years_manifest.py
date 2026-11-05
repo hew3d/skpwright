@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SHA-256 manifest of the same-session saves a years-run directory holds
-(`OPENSKP_YEARS_DIR`, docs/DEVELOPMENT.md): every .skp under saves/<year>/
+(`SKPWRIGHT_YEARS_DIR`, docs/DEVELOPMENT.md): every .skp under saves/<year>/
 and v8run/<release>/, as `<sha256>  <relpath>` lines with relative paths,
 sorted. The committed manifest is corpus/years-run.sha256; tests/years.rs
 checks the files it reads against it, so the external evidence is pinned

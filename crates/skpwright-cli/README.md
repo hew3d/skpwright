@@ -1,0 +1,37 @@
+# skpwright-cli
+
+Command-line tool for SketchUp `.skp` files, built on
+[skpwright](https://crates.io/crates/skpwright) — clean-room, no Trimble
+SDK anywhere in its lineage. It reads and writes every SketchUp `.skp` release: 3 to 8, 2013 to
+2017 and 2026. Installs as the `skpwright` binary:
+
+```
+cargo install skpwright-cli
+
+skpwright convert chair.skp        # 2026 in, chair-2017.skp out (and the reverse)
+skpwright convert --to 8 chair.skp # chair-8.skp, for SketchUp 8
+skpwright model   house.skp        # what the file holds
+skpwright id      house.skp        # version and model identifier, from the header
+skpwright json    house.skp        # the whole model as JSON
+skpwright mesh    house.skp        # meshes and the composed scene as JSON
+skpwright verify  house.skp        # check a file record by record
+skpwright copy    in.skp out.skp   # rewrite a file byte for byte
+```
+
+```
+skpwright [global options] <command> [options] <file>...
+```
+
+Global options (`--quiet`, `--help`, `--version`) come before the
+command, a command's own options after it, and the files last.
+`skpwright --help` lists the commands; `skpwright <command> --help` says
+what each takes and shows it in use. The exit status is 0 when the
+command ran, 1 when a file could not be read or written, and 2 when the
+command line was not understood.
+
+The format specification and evidence corpus live in the
+[repository](https://github.com/hew3d/skpwright).
+
+## License
+
+GPL-3.0-only.

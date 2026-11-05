@@ -1,4 +1,4 @@
-# OpenSKP — Agent Instructions
+# Skpwright — Agent Instructions
 
 ## What this project is
 
@@ -11,7 +11,7 @@ SketchUp 2026 and 2027 save (`{26.2.0}`, `{27.0.267}`, spec §16, with
 2025 have no observed files (README support matrix). Both containers are
 first-class; both readers must produce the same `Model`.
 Deliverables: the format spec (`docs/SKP_FORMAT.md` + `ksy/skp.ksy`), the
-Rust SDK (`crates/openskp` + CLI + C ABI), and the evidence corpus.
+Rust SDK (`crates/skpwright` + CLI + C ABI), and the evidence corpus.
 
 ## Hard rules (non-negotiable)
 
@@ -51,7 +51,7 @@ corpus/third-party/  the benchmark model in both containers (stream and 2026)
 corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
 docs/                SKP_FORMAT.md (the spec — read first), SDK.md, DEVELOPMENT.md
 ksy/                 skp.ksy — Kaitai grammar (header + record catalogue)
-crates/              openskp (core), openskp-cli, openskp-capi
+crates/              skpwright (core), skpwright-cli, skpwright-capi
 tools/               Python instruments; frozen reference parser (differential oracle)
 scripts/verify.sh    Kaitai + reference-parser verification
 ```
@@ -95,16 +95,16 @@ scripts/verify.sh    Kaitai + reference-parser verification
 - Diff minimal pairs, but byte-diffs only align for same-length in-place
   edits; structural changes shift all later offsets — anchor on typed
   exact coordinates searched as f64 inches instead.
-- A stream-container structure is a layout in `crates/openskp/src/file17.rs`: the
-  grammar reads the whole file and writes it back, so a layout is right
-  when every file that holds the structure reproduces byte for byte.
-  The model is built from the grammar (`read17.rs`); `walk2.rs` +
-  `entity.rs` serve only files the grammar refuses. For
-  the 2026 container: `tools/skp26.py` (+ `skp26_check.py` against the
-  2017 decode), ported in `read26.rs`.
+- A stream-container structure is a layout in
+  `crates/skpwright/src/file17.rs`: the grammar reads the whole file and
+  writes it back, so a layout is right when every file that holds the
+  structure reproduces byte for byte. The model is built from the
+  grammar (`read17.rs`); `walk2.rs` + `entity.rs` serve only files the
+  grammar refuses. For the 2026 container: `tools/skp26.py` (+
+  `skp26_check.py` against the 2017 decode), ported in `read26.rs`.
 - `tools/carchive.py` / `skpwalk.py` / `skpparse.py` are FROZEN — they
-  are the differential oracle (`crates/openskp/tests/oracle.json`), not a
-  place for new capability.
+  are the differential oracle (`crates/skpwright/tests/oracle.json`),
+  not a place for new capability.
 - `tools/skptool.py` is the byte-level analysis CLI. CAUTION: its
   `window` command has printed wrong regions before — cross-check with
   `xxd -s <offset>`.
@@ -134,20 +134,20 @@ design), and
 theater-2026 meets the theater
 COLLADA oracle. The stream-container reader also reads production-scale
 models beyond the corpus, checked by the opt-in
-`crates/openskp/tests/external_models.rs` against local third-party
-files. The checkpoint sets of releases 2018 to 2020 read whole and write back
-byte for byte, and the files written for those releases and for the
+`crates/skpwright/tests/external_models.rs` against local third-party
+files. The checkpoint sets of releases 2018 to 2020 read whole and write
+back byte for byte, and the files written for those releases and for the
 post-2017 features were opened and re-saved by SketchUp 2027 with
 matching content apart from the thumbnails it regenerates. SketchUp 2026
-and 2021 to 2025 have not been shown to open OpenSKP-written files. Remaining
-unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
+and 2021 to 2025 have not been shown to open Skpwright-written files.
+Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Commands
 
 - Build/test: `cargo test --workspace --release`
-- Lint: `cargo clippy --workspace --all-targets -- -D warnings` (kept clean on current stable); also with `--features openskp/mutation`
-- Mutation matrix (release rules vs the checkpoint sets): `cargo test --release -p openskp --features mutation --test mutation`
+- Lint: `cargo clippy --workspace --all-targets -- -D warnings` (kept clean on current stable); also with `--features skpwright/mutation`
+- Mutation matrix (release rules vs the checkpoint sets): `cargo test --release -p skpwright --features mutation --test mutation`
 - Verify grammar + reference parser: `./scripts/verify.sh`
 - Analyze bytes: `python3 tools/skptool.py <cmd> corpus/2017/<file>.skp`
   (Python tooling is stdlib-only)
-- Test against local production-scale files (never committed): `OPENSKP_EXTERNAL_MODELS=<dir> cargo test --workspace --release`
+- Test against local production-scale files (never committed): `SKPWRIGHT_EXTERNAL_MODELS=<dir> cargo test --workspace --release`

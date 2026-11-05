@@ -1,4 +1,4 @@
-# OpenSKP
+# Skpwright
 
 **An open, clean-room reader, writer and specification for the SketchUp `.skp`
 file format: releases 3 to 8 and 2013 to 2020 (the stream container) and
@@ -8,22 +8,23 @@ through one library. Releases 2021 to 2025 are unobserved; see the
 
 SketchUp's native format has no public specification and, until now, no
 open-source reader; the only way to read a `.skp` has been Trimble's
-proprietary SDK. OpenSKP documents the two containers, reads any file
+proprietary SDK. Skpwright documents the two containers, reads any file
 into one model, and writes that model back out as a file of any stream
 release or of the 2026 container (see the [support matrix](#support-matrix)):
 
 - **A format specification** — [`docs/SKP_FORMAT.md`](docs/SKP_FORMAT.md)
   plus the Kaitai Struct grammar [`ksy/skp.ksy`](ksy/skp.ksy), detailed
   enough to build an independent parser.
-- **A Rust SDK** — [`crates/openskp`](crates/openskp), a pure-Rust
+- **A Rust SDK** — [`crates/skpwright`](crates/skpwright), a pure-Rust
   library (its only dependency is a DEFLATE decoder) that reads meshes,
   materials, UVs, hierarchy, layers, scenes, attributes, and the
   document's settings (camera, rendering options, shadows, units,
   styles, watermarks, and text/dimension annotations), and writes a
   model as a file of a stream-container release or the 2026 container, or edits a file in place.
-- **A CLI and a C ABI** — `openskp`, which converts a file between the
-  supported releases, summarises it and prints it as JSON (`openskp --help`),
-  and `libopenskp` with a plain-C header for every other language.
+- **A CLI and a C ABI** — `skpwright`, which converts a file between the
+  supported releases, summarises it and prints it as JSON
+  (`skpwright --help`), and `libskpwright` with a plain-C header for
+  every other language.
 - **An evidence corpus** — [`corpus/`](corpus/), the authored minimal
   pairs, per-release checkpoint sets and ground-truth exports behind
   every format claim, doubling as the test suite's oracle.
@@ -65,20 +66,20 @@ container, §16 for the 2026 container.
 ## Quick start
 
 ```sh
-git clone https://github.com/hew3d/openskp
-cd openskp
+git clone https://github.com/hew3d/skpwright
+cd skpwright
 
-cargo run -p openskp-cli --release -- model corpus/2026/house-plus.skp
-cargo run -p openskp-cli --release -- mesh  corpus/2026/box.skp   # JSON out
-cargo run -p openskp-cli --release -- model corpus/2017/house.skp  # stream container, release 2017
-cargo run -p openskp-cli --release -- model corpus/8/box.skp       # stream container, release 8
-cargo run -p openskp-cli --release -- convert --to 2013 corpus/2026/box.skp out.skp
+cargo run -p skpwright-cli --release -- model corpus/2026/house-plus.skp
+cargo run -p skpwright-cli --release -- mesh  corpus/2026/box.skp   # JSON out
+cargo run -p skpwright-cli --release -- model corpus/2017/house.skp  # stream container, release 2017
+cargo run -p skpwright-cli --release -- model corpus/8/box.skp       # stream container, release 8
+cargo run -p skpwright-cli --release -- convert --to 2013 corpus/2026/box.skp out.skp
 ```
 
 As a library:
 
 ```rust
-let model = openskp::Model::read("model.skp")?;   // any observed release
+let model = skpwright::Model::read("model.skp")?;   // any observed release
 for run in &model.geometry {
     // a 1 m box: 8 vertices / 12 edges / 6 faces
     println!("{:?}", run.topology);
@@ -91,9 +92,9 @@ for node in model.scene() {
 From C (or anything that speaks JSON):
 
 ```c
-openskp_model *m = openskp_open("model.skp");
-puts(openskp_mesh_json(m));    /* meshes + composed scene */
-openskp_free(m);
+skpwright_model *m = skpwright_open("model.skp");
+puts(skpwright_mesh_json(m));    /* meshes + composed scene */
+skpwright_free(m);
 ```
 
 See [`docs/SDK.md`](docs/SDK.md) for the full API tour.
@@ -127,24 +128,24 @@ as 2021" option writes the same `{27.0.267}` format, so desktop saves of
 2021 to 2025 have not been observed. The reader is expected to read them
 (records are length-framed and unknown tags are reported), unverified.
 The writer emits `{26.2.0}` or `{27.0.267}`; SketchUp 2026 itself and
-SketchUp 2021 to 2025 have not been shown to open OpenSKP-written files.
+SketchUp 2021 to 2025 have not been shown to open Skpwright-written files.
 
-Status words: *native files in corpus* (files a SketchUp release wrote are
-committed and read whole), *written by OpenSKP and accepted by SketchUp N*
-(a file OpenSKP wrote was opened and re-saved by SketchUp N with matching
-content), *expected, unobserved*.
+Status words: *native files in corpus* (files a SketchUp release wrote
+are committed and read whole), *written by Skpwright and accepted by
+SketchUp N* (a file Skpwright wrote was opened and re-saved by SketchUp
+N with matching content), *expected, unobserved*.
 
 | release | container | read evidence | write evidence |
 |---|---|---|---|
-| 3, 4, 5, 6, 7, 8 | stream (§14.4) | native files in corpus (10 per release, written by SketchUp Make 2017 saving to the release) | written by OpenSKP and accepted by SketchUp Make 2017 |
-| 2013 to 2016 | stream (§14.2) | native files in corpus (10 per release, written by SketchUp Make 2017) | written by OpenSKP and accepted by SketchUp Make 2017 |
-| 2017 | stream (§2-§13) | native files in corpus (92 authored pairs, third-party models) | written by OpenSKP and accepted by SketchUp Make 2017 |
-| 2018 | stream (§14.5) | native files in corpus (SketchUp 2027's save of each of the 92 2017 models read equivalent, 15 committed) | written by OpenSKP (all 92 models) and accepted by SketchUp 2027 with matching content |
+| 3, 4, 5, 6, 7, 8 | stream (§14.4) | native files in corpus (10 per release, written by SketchUp Make 2017 saving to the release) | written by Skpwright and accepted by SketchUp Make 2017 |
+| 2013 to 2016 | stream (§14.2) | native files in corpus (10 per release, written by SketchUp Make 2017) | written by Skpwright and accepted by SketchUp Make 2017 |
+| 2017 | stream (§2-§13) | native files in corpus (92 authored pairs, third-party models) | written by Skpwright and accepted by SketchUp Make 2017 |
+| 2018 | stream (§14.5) | native files in corpus (SketchUp 2027's save of each of the 92 2017 models read equivalent, 15 committed) | written by Skpwright (all 92 models) and accepted by SketchUp 2027 with matching content |
 | 2019 | stream (§14.5) | as 2018 (16 committed) | as 2018 |
 | 2020 | stream (§14.5) | as 2018 (20 committed) | as 2018 |
 | 2021 to 2025 desktop | 2026 (§16) | expected, unobserved | expected, unobserved |
-| 2026 (`{26.2.0}`) | 2026 (§16) | native files in corpus (91, SketchUp 2026 and its web app; no hatch, environment, CRS or procedure sections) | written by OpenSKP and accepted by the SketchUp web app and by SketchUp 2027 with no integrity warning |
-| 2027 (`{27.0.267}`) | 2026 (§16) | native files in corpus (88 one-change files, SketchUp Pro 2027; its saves of the 92 2017 models read equivalent) | written by OpenSKP (every corpus file) and accepted by SketchUp 2027 with no integrity warning |
+| 2026 (`{26.2.0}`) | 2026 (§16) | native files in corpus (91, SketchUp 2026 and its web app; no hatch, environment, CRS or procedure sections) | written by Skpwright and accepted by the SketchUp web app and by SketchUp 2027 with no integrity warning |
+| 2027 (`{27.0.267}`) | 2026 (§16) | native files in corpus (88 one-change files, SketchUp Pro 2027; its saves of the 92 2017 models read equivalent) | written by Skpwright (every corpus file) and accepted by SketchUp 2027 with no integrity warning |
 
 Notes: a file whose header strings are followed by a ZIP archive is read as
 the 2026 container whatever its version string. Releases before 2017 were
@@ -163,7 +164,7 @@ is refused.
   file, 2.2 s and 544 MB as the release 2017 original). The stream
   container's walk reads production-scale models well beyond the corpus
   (a 464 MB third-party house in 12 s and 2 GB; these are local models
-  outside the repository, see `OPENSKP_EXTERNAL_MODELS` in
+  outside the repository, see `SKPWRIGHT_EXTERNAL_MODELS` in
   [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)) with no desync; a process
   that cannot hold the model gets a named out-of-memory error instead of
   aborting.
@@ -181,7 +182,7 @@ is refused.
 - **Writing stream-container files.** Every byte of a stream-container
   file is read as records and written back identical through a store map
   assigned anew, so any `Model` also writes as a file of any release 3 to
-  2020 (`Model::write_as`, `openskp convert --to <release>`) and reads
+  2020 (`Model::write_as`, `skpwright convert --to <release>`) and reads
   back equivalent. Every written release up to 2017 was opened and
   re-saved by SketchUp Make 2017 without a dialog, with matching content,
   and the releases 2018 to 2020 by SketchUp 2027
@@ -210,7 +211,7 @@ from 2018; the checkpoint set, [`corpus/README.md`](corpus/README.md)),
 a mutation test showing those files detect every per-release rule that
 reading them or writing them back consults (`docs/DEVELOPMENT.md`), and
 the releases before 2017 also a pinned 92-file same-session save set
-checked when `OPENSKP_YEARS_DIR` is set. The files of 2018 to 2020 were
+checked when `SKPWRIGHT_YEARS_DIR` is set. The files of 2018 to 2020 were
 written by SketchUp 2027 saving to that release. Reading is the same code
 path for all; the volume of evidence behind each release is not equal.
 Releases 2021 to 2025 are unobserved: a file whose header strings are
@@ -222,7 +223,7 @@ unverified.
 ```
 docs/       SKP_FORMAT.md (the spec) · SDK.md (using the SDK) · DEVELOPMENT.md
 ksy/        skp.ksy — Kaitai Struct grammar (header + record catalogue)
-crates/     openskp (core library) · openskp-cli · openskp-capi (C ABI)
+crates/     skpwright (core library) · skpwright-cli · skpwright-capi (C ABI)
 corpus/     the evidence base: authored 2017 minimal pairs and their 2026
             twins, a checkpoint set for each other release (3 to 8 and
             2013–2016, 2018–2020), one-change files saved by SketchUp

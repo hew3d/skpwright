@@ -1,5 +1,5 @@
 [package]
-name = "openskp-fuzz"
+name = "skpwright-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-openskp = { path = "../crates/openskp" }
+skpwright = { path = "../crates/skpwright" }
 
 # Its own workspace root: the fuzz package is not a member of the main workspace.
 [workspace]

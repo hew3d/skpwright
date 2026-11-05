@@ -1,6 +1,6 @@
 # Write support
 
-How OpenSKP writes `.skp` files: the guarantees, the layering, and the
+How Skpwright writes `.skp` files: the guarantees, the layering, and the
 evidence each part rests on. The format itself is specified in
 [`SKP_FORMAT.md`](SKP_FORMAT.md); consuming the API is in
 [`SDK.md`](SDK.md). This document is the design record for the writer
@@ -17,7 +17,7 @@ and the contract its tests enforce.
    is not meant to be.
 2. **Authoring a 2026 file from a `Model`.** Any `Model` — one read from a
    stream-container or 2026 file, or one built by another program — writes
-   as a 2026 file that OpenSKP reads back equivalent, and that SketchUp
+   as a 2026 file that Skpwright reads back equivalent, and that SketchUp
    2027 and the SketchUp web app opened and re-saved with matching
    content (SketchUp 2026 and 2021 to 2025 are untried).
 3. **Surgical edits.** A file can be changed in one place (a colour, a
@@ -31,7 +31,7 @@ and the contract its tests enforce.
    Make 2017; the other releases are written by the same code with the
    per-release rules of `SKP_FORMAT.md` §14.
 
-A `.skp` written by OpenSKP must be indistinguishable, to SketchUp, from
+A `.skp` written by Skpwright must be indistinguishable, to SketchUp, from
 one SketchUp saved. The clean-room rule holds for writing exactly as for
 reading: every byte the writer emits is justified by observed files or by
 public zlib/ZIP/PNG behaviour, never by the Trimble SDK.
@@ -105,11 +105,11 @@ bytes and requires the original file back:
 
 - Flag `0x0002` entries are zlib level 9. The encoder does not reproduce
   them (below); a `Document` carries such an entry as the stream it was
-  read with, whatever `repack` is asked, and `openskp verify` says so in
+  read with, whatever `repack` is asked, and `skpwright verify` says so in
   a note. Replacing the entry's content gives it the flags of any other
   `.xml` entry, `0x0006`.
 
-OpenSKP ships its own encoder for exactly these two configurations
+Skpwright ships its own encoder for exactly these two configurations
 (`deflate.rs`): `deflate_fast` with zlib's hash chains, lazy-match
 parameters `{4, 4, 8, 4}`, 16 K-symbol block flushing and its tree
 construction (`build_tree`, `gen_bitlen` with the overflow rule,
@@ -518,13 +518,13 @@ does, and that is therefore neither read nor written:
 Established by opening files in SketchUp Make 2017, saving each again
 from SketchUp and comparing the save with the file that was written,
 under the reader's equivalence harness (`tests/resave17.rs`, opt-in
-through `OPENSKP_RESAVE17_PAIRS`). SketchUp's save of one of its own
+through `SKPWRIGHT_RESAVE17_PAIRS`). SketchUp's save of one of its own
 files reads equivalent to that file (feature-pack, theater-2017), so
 the comparison is a sound oracle: a difference is the writer's.
 
 Each choice the writer makes that no SketchUp save does was tried
 alone, in a file SketchUp saved with that one choice applied
-(`OPENSKP_VARIANTS_DIR=<dir> cargo test -p openskp --release --lib
+(`SKPWRIGHT_VARIANTS_DIR=<dir> cargo test -p skpwright --release --lib
 variants` writes them, with a control). SketchUp opens every one
 without a dialog:
 
@@ -560,13 +560,13 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `tests/write26.rs` | `Model::parse(Document::from_model(&Model::parse(f)).write())` is equivalent to `Model::parse(f)` under the `read26.rs` harness, for every 2017 and 2026 corpus file and theater; written files read with zero diagnostics; a model with dangling indices or an unclosed face ring is refused with a message |
 | `tests/edit26.rs` | one-field edits change only the intended record; the rest of `model.dat` and every other entry are byte-identical |
 | `tests/write17.rs` | stream container, tier 1: copies are identical; each setter round-trips on the continuous walk with zero desync and converts to 2026 with the edit; an id the file reuses across definitions is refused |
-| `file17.rs` unit tests | the whole-file grammar: every release-2017 corpus file reads to its last byte and writes back identical through a store map assigned anew; with `OPENSKP_WRITE_MODELS`, every local release-2017 file too, a file with an undecoded structure counted and named |
+| `file17.rs` unit tests | the whole-file grammar: every release-2017 corpus file reads to its last byte and writes back identical through a store map assigned anew; with `SKPWRIGHT_WRITE_MODELS`, every local release-2017 file too, a file with an undecoded structure counted and named |
 | `tests/author17.rs` | stream container, tier 2: `StreamDocument::from_model` (release 2017) of every 2017 and 2026 corpus model and both theater files reads on the continuous walk with zero desync and no fallback, equivalent to its source under the reader's harness; opt-in, every local model writes, passes the grammar and reads back with the same shape |
 | `tests/author_built.rs` | a model built in code, with no ids and no file behind it, writes to both containers and reads back; so does an empty model |
 | `tests/post2017_hatch.rs`, `post2017_layers_render.rs`, `post2017_pbr_env.rs`, `post2017_pages_misc.rs` | the files of `corpus/2027`: the authored values read as typed; `Document::open(b).write() == b`; model to file to model gives an equal `Features`; the side files written equal SketchUp's; a model without features writes none of the records; a reference that names nothing is refused; the JSON names the features. A few single-option files that are not in the corpus run when the authoring folder exists |
 | `tests/resave26.rs` (opt-in) | SketchUp's re-save of a written file reads equivalent to it, through the same harness |
 | `tests/resave17.rs` (opt-in) | SketchUp Make 2017's save of a written release-2017 file reads equivalent to it and passes the whole-file grammar |
-| acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file OpenSKP wrote. Releases 2018 to 2020 and the post-2017 features: files written by OpenSKP opened and re-saved in SketchUp 2027, whose content matched the written files apart from the thumbnails it regenerates |
+| acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file Skpwright wrote. Releases 2018 to 2020 and the post-2017 features: files written by Skpwright opened and re-saved in SketchUp 2027, whose content matched the written files apart from the thumbnails it regenerates |
 
 Fuzz-shaped hardening carries over from the reader: the document layer
 refuses what the reader refuses (unframeable `model.dat`, bad CRCs,
@@ -576,30 +576,30 @@ implausible sizes) and never panics on hostile input.
 
 ```rust
 // Lossless document (2026)
-let mut doc = openskp::Document::open(&bytes)?;      // or Document::read(path)
-let model = doc.model()?;                            // the same Model as Model::parse
+let mut doc = skpwright::Document::open(&bytes)?;      // or Document::read(path)
+let model = doc.model()?;                              // the same Model as Model::parse
 doc.set_material_color("Wall", [200, 30, 30], 1.0)?; // a surgical edit
 let out = doc.write()?;                              // Vec<u8>
 
 // Authoring
-let doc = openskp::Document::from_model(&model)?;
+let doc = skpwright::Document::from_model(&model)?;
 std::fs::write("out.skp", doc.write()?)?;
 model.write("out.skp")?;                             // the same, in one call
 
 // Stream container, a file of any release 3 to 2020
-let mut sd = openskp::StreamDocument::open(&bytes)?;
+let mut sd = skpwright::StreamDocument::open(&bytes)?;
 sd.set_vertex(pid, [x, y, z])?;                      // same-length edit
 sd.verify()?;                                        // the whole-file grammar
 let out = sd.write();
 
-let sd = openskp::StreamDocument::from_model(&model, openskp::Release::R2017)?;
+let sd = skpwright::StreamDocument::from_model(&model, skpwright::Release::R2017)?;
 for note in sd.notes() { /* what the file could not take */ }
-let notes = model.write_as("out.skp", openskp::Release::R2017)?;  // the same, in one call
+let notes = model.write_as("out.skp", skpwright::Release::R2017)?;  // the same, in one call
 
 // The save time and seed from the caller instead of the system
-let env = openskp::WriteEnv { unix_time, seed };
-let doc = openskp::Document::from_model_with(&model, env)?;
-let sd = openskp::StreamDocument::from_model_with(&model, openskp::Release::R2017, env)?;
+let env = skpwright::WriteEnv { unix_time, seed };
+let doc = skpwright::Document::from_model_with(&model, env)?;
+let sd = skpwright::StreamDocument::from_model_with(&model, skpwright::Release::R2017, env)?;
 ```
 
 Authoring reads the system clock for the save time and draws entropy
@@ -609,14 +609,15 @@ caller without a system clock (WebAssembly in a browser, where the
 standard library's clock panics) passes its own. Without one, such a
 target writes time 0 and a counter-derived seed.
 
-The CLI has `openskp convert <in> [<out>]` (a file of any release
+The CLI has `skpwright convert <in> [<out>]` (a file of any release
 written as 2026, or as release 2017 for a 2026 input, or as any release
-`--to` names, 2018, 2019 and 2020 included), `openskp copy <in>
+`--to` names, 2018, 2019 and 2020 included), `skpwright copy <in>
 <out>` (the lossless round trip for either container, re-encoding every
-entry or record under `--repack`) and `openskp verify <file>` (either
-container held to everything known of its format, and with `--records`
-the file's records as text). The C ABI has `openskp_write(model, path)` (2026) and
-`openskp_write_release(model, path, release)` (any release 3 to 2020).
+entry or record under `--repack`) and `skpwright verify <file>`
+(either container held to everything known of its format, and with
+`--records` the file's records as text). The C ABI has
+`skpwright_write(model, path)` (2026) and
+`skpwright_write_release(model, path, release)` (any release 3 to 2020).
 
 A model built by another program starts from `Model::default()`; ids
 may be left 0 and are assigned. `validate` refuses a model whose
@@ -625,10 +626,10 @@ indices do not fit together before either writer runs.
 ## What SketchUp accepts
 
 Established by opening files in the SketchUp web app: single-change
-variants of `box.skp`, then whole files OpenSKP wrote, each re-saved by
+variants of `box.skp`, then whole files Skpwright wrote, each re-saved by
 SketchUp and the re-save compared to the written file with the same
 equivalence harness the reader tests use (`tests/resave26.rs`, opt-in
-through `OPENSKP_RESAVE_PAIRS`). SketchUp's re-save of an unmodified
+through `SKPWRIGHT_RESAVE_PAIRS`). SketchUp's re-save of an unmodified
 corpus file reads equivalent to that file, so the comparison is a sound
 oracle.
 
@@ -636,8 +637,8 @@ oracle.
   wrong one opens after a "failed file integrity checks" warning.
 - `classifications/*.skc`, definition thumbnails and scene thumbnails
   are optional; `meta/meta.dat` and the two `meta/` thumbnails written by
-  OpenSKP are accepted.
-- Ids need only be unique; OpenSKP keeps persistent ids and numbers the
+  Skpwright are accepted.
+- Ids need only be unique; Skpwright keeps persistent ids and numbers the
   rest after them.
 - A file is refused as "not a SketchUp model" when a face loop is
   inconsistent: use *k* names the edge from ring[k−1] to ring[k], forward
@@ -654,22 +655,22 @@ oracle.
 A converted `feature-pack.skp` (a release-2017 file with a distorted texture,
 an image, a dynamic component, guides, a section plane, texts, a
 dimension and scenes) re-saved by SketchUp reads back equivalent to the
-file OpenSKP wrote, with the exceptions the reader tests already allow
+file Skpwright wrote, with the exceptions the reader tests already allow
 for SketchUp's own conversion.
 
 ## Phases
 
 1. **zlib-exact DEFLATE and the ZIP writer** — corpus re-pack identity. Done.
 2. **Lossless `Document`** — tree, entries, `open`/`write`/`model`, the
-   round-trip tests, `openskp copy`. Done.
+   round-trip tests, `skpwright copy`. Done.
 3. **Authoring** — `Document::from_model`, XML and PNG writers, the
-   `Model` additions, `openskp convert`, the equivalence tests over the
+   `Model` additions, `skpwright convert`, the equivalence tests over the
    whole corpus, SketchUp acceptance of a set of written files. Done.
 4. **Surgical edits** — typed setters over the tree with the
    one-field-changes-one-record tests. Done.
 5. **Stream container, tier 1** — `StreamDocument` copy and setters. Done.
 6. **Stream container, tier 2** — the whole-file grammar with its byte-identical
-   round trip, authoring from a `Model`, `openskp convert`, acceptance
+   round trip, authoring from a `Model`, `skpwright convert`, acceptance
    by SketchUp Make 2017. Done.
 7. **Every release** — the per-release rules of `SKP_FORMAT.md` §14 in
    one grammar, `Model::write_as` for releases 3 to 2017, the checkpoint

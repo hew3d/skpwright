@@ -5,8 +5,8 @@ The evidence behind the specification's "SketchUp Make 2017 pairs" and
 from its base by one setting, so a byte or record diff between the two
 isolates that setting's field. Pairs promoted to `corpus/2017` and
 `corpus/2026` under descriptive names are not repeated here (the table at
-the end maps them). `crates/openskp/tests/pairs.rs` reads every file here
-whole, and every converted Make 2017 pair equivalent to its web-app
+the end maps them). `crates/skpwright/tests/pairs.rs` reads every file
+here whole, and every converted Make 2017 pair equivalent to its web-app
 conversion.
 
 All files are saves of `corpus/2017/box.skp` or `corpus/2026/box.skp`
@@ -98,8 +98,8 @@ with the Dimension tool, saved as a copy (§10.1):
 
 | files | what | spec |
 |---|---|---|
-| `rendering-dictionary.skp`, `-26` | A box written by OpenSKP whose display settings carry an attribute dictionary, and the web app's save of it | §10.7, §16.10 |
-| `shadow-probe.skp`, `-26` | A box written by OpenSKP with daylight saving on, north turned to (0.6, 0.8, 0) and north shown, and the web app's save of it | §10.9, §16.11 |
+| `rendering-dictionary.skp`, `-26` | A box written by Skpwright whose display settings carry an attribute dictionary, and the web app's save of it | §10.7, §16.10 |
+| `shadow-probe.skp`, `-26` | A box written by Skpwright with daylight saving on, north turned to (0.6, 0.8, 0) and north shown, and the web app's save of it | §10.9, §16.11 |
 | `true-north-web.skp` | `box.skp` with Display ▸ True North turned on in the web app | §16.11 |
 
 ## Promoted pairs

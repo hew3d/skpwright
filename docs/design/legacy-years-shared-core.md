@@ -46,7 +46,7 @@ Checked by reading the code and probing bytes (offsets in committed files):
   `Document17::open` keys its setters by pid and skips pid 0; a 2016
   file read today would have no editable entity.
 - Evidence sets. Full 92-file same-session saves exist read-only in
-  `openskp-evidence/years-run/saves/{2013,2014,2017}` and
+  `skpwright-evidence/years-run/saves/{2013,2014,2017}` and
   `v8run/{3,4,5,6,7,8,2013}`. **No full 2015 or 2016 set exists
   anywhere persistent**: `report/adj_2014_2015.json` and
   `adj_2015_2016.json` (92 entries each) survive from a scratchpad run,
@@ -56,8 +56,8 @@ Checked by reading the code and probing bytes (offsets in committed files):
 
 ## 1. The grammar, parameterised by a `Release`
 
-New module `crates/openskp/src/release.rs`, re-exported as
-`openskp::Release`:
+New module `crates/skpwright/src/release.rs`, re-exported as
+`skpwright::Release`:
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -92,7 +92,7 @@ Rules:
   base; a `const DELTAS: &[(Release, &[(&str, Option<u32>)])]` applies
   cumulatively downward (`None` removes a class; the list stays
   alphabetical, which is the order every release uses). A unit test
-  asserts `Release::version_map(r)` equals `openskp::inventory` of
+  asserts `Release::version_map(r)` equals `skpwright::inventory` of
   `corpus/<r>/box.skp` for every release, order included.
 
 Codec (`ar17.rs`): `Ar` gains `release: Release`; `Ar::reader(d, pos,
@@ -154,7 +154,7 @@ first-class input and keeping the 92-file sets opt-in.
 - `file17.rs` test `every_2017_file_round_trips_byte_for_byte` →
   `every_grammar_release_file_round_trips_byte_for_byte`: `files()` adds
   `corpus/<r>` for every `r` with `grammar()`, and every `.skp` two
-  levels under `OPENSKP_YEARS_DIR` (the evidence checkout's `years-run`:
+  levels under `SKPWRIGHT_YEARS_DIR` (the evidence checkout's `years-run`:
   `saves/<year>/*.skp`, `v8run/<release>/*.skp`), bucketed by header
   version and filtered to grammar releases. `is_2017` → `is_grammar`.
 - `verify_both.rs`: `corpus()` adds the grammar release dirs;
@@ -165,14 +165,14 @@ first-class input and keeping the 92-file sets opt-in.
   assertions for the rest; `every_older_file_reads_without_panicking`
   keeps its nine-name checkpoint assertion unchanged (no legacy release
   writes pids, so `pid-stress.skp` never joins a set).
-- New `crates/openskp/tests/years.rs`: for every grammar release and
+- New `crates/skpwright/tests/years.rs`: for every grammar release and
   checkpoint file, (a) `Model` ≡ the 2017 original by content through
   `common::assert_equivalent_geometry/_settings/_curves` with pids
   ignored (as the 2026 twins are compared), plus the per-release
   allowances of §4 below; (b) `Document17::from_model_for(Model(2017
   file), r)` verifies, reads back equivalent, and reports `release() ==
   r`; (c) a 2016 → Model → 2016 → Model round trip is equivalent. With
-  `OPENSKP_YEARS_DIR`, (a) and (b) run over the full sets.
+  `SKPWRIGHT_YEARS_DIR`, (a) and (b) run over the full sets.
 - `oracle.json` / `differential.rs` stay 2017-only: the frozen reference
   has no geometry for other releases, and the twin equivalence plus
   `corpus/model/<name>.dae|.json` (keyed by name, serving every year)
@@ -185,7 +185,7 @@ first-class input and keeping the 92-file sets opt-in.
   opened and save-copied by SketchUp Make 2017 through the
   `sketchup-make-2017` skill, and the re-save must read equivalent.
 - The public repo holds checkpoint sets only. The full sets are read
-  from `OPENSKP_YEARS_DIR`; the missing 2015/2016 sets are regenerated
+  from `SKPWRIGHT_YEARS_DIR`; the missing 2015/2016 sets are regenerated
   into the evidence repo (WP0) with a same-session 2017 baseline kept
   beside them.
 
@@ -236,7 +236,7 @@ pid conditional.
   meaning 2017. `Model::write_as(path, release)`. CLI: `convert --to
   <release>` takes `2026`, `2017`, `2016`, … `3` (grammar releases only;
   others are refused naming the covered set). C ABI:
-  `openskp_write_release(m, path, release: u32)`. `openskp id` prints
+  `skpwright_write_release(m, path, release: u32)`. `skpwright id` prints
   the release and whether the grammar covers it.
 - Downgrade is a report, not a refusal (`Document17::notes()`), one note
   per loss: ids when `!has_pids()` ("persistent ids are not stored by
@@ -262,11 +262,11 @@ Haiku-finder tier). No package runs git; the lead commits.
 
 | # | package | model | depends on | acceptance |
 |---|---|---|---|---|
-| WP0 | Regenerate the 2015 and 2016 full sets: drive SketchUp Make 2017 over all 92 `corpus/2017` files (one open document, save-copy as 2015, 2016 and a 2017 baseline) into `openskp-evidence/years-run/saves/{2015,2016,2017-b}`; run `tools/adj.py` 2015↔2016 and 2014↔2015 | Haiku (driving, fixed script); Sonnet checks a surprising FAIL | Kurt's desktop and his OK to write into the evidence repo | 92 + 92 files, `openskp id` gives `{15.0.1}`/`{16.0.1}`; the adjacency classifier reproduces the vmap-only result of the saved reports |
+| WP0 | Regenerate the 2015 and 2016 full sets: drive SketchUp Make 2017 over all 92 `corpus/2017` files (one open document, save-copy as 2015, 2016 and a 2017 baseline) into `skpwright-evidence/years-run/saves/{2015,2016,2017-b}`; run `tools/adj.py` 2015↔2016 and 2014↔2015 | Haiku (driving, fixed script); Sonnet checks a surprising FAIL | Kurt's desktop and his OK to write into the evidence repo | 92 + 92 files, `skpwright id` gives `{15.0.1}`/`{16.0.1}`; the adjacency classifier reproduces the vmap-only result of the saved reports |
 | WP1 | `Release` + parameterised codec and grammar, 2017 unchanged: `release.rs`, `Ar.release` and `pid` no-op, `File17.release`, conditional fields in `archive`/`space`/`Instance`, `read17::entity` slot ids, `Model::parse` dispatch, `doc17::grammar` guard removed, `from_model_for`; `grammar()` true for 17 only | Opus | — | gate green; every 2017 file still byte-identical; `version_map(r)` == `inventory(corpus/<r>/box.skp)` for all ten releases |
-| WP2 | Turn on 2016 and 2015: `grammar()` true for 16, 15; round-trip test over `corpus/2015`, `corpus/2016` (+ `OPENSKP_YEARS_DIR`); fix what the round trip names; `years.rs` (a)–(c); `version_hardening`/`verify_both` updates | Opus | WP1 | 18 checkpoint files byte-identical; each ≡ its 2017 original by content; 2016 and 2015 files written from every 2017 corpus model verify and read back equivalent |
-| WP3 | API and tools: `from_model_for(_with)`, `Model::write_as`, `convert --to <release>`, `openskp_write_release`, `id` output, SDK.md | Sonnet | WP2 | CLI tests for each `--to`; refusal message names covered releases |
-| WP4 | SketchUp acceptance of written 2016/2015: write the checkpoint models as 2016 and 2015, open and save-copy each in Make 2017, compare through `resave17.rs` extended to any grammar release | Haiku (driving) + Sonnet (comparison, triage) | WP2, WP3 | every written file opens; every re-save reads equivalent to what was written; `OPENSKP_RESAVE17_PAIRS` run recorded |
+| WP2 | Turn on 2016 and 2015: `grammar()` true for 16, 15; round-trip test over `corpus/2015`, `corpus/2016` (+ `SKPWRIGHT_YEARS_DIR`); fix what the round trip names; `years.rs` (a)–(c); `version_hardening`/`verify_both` updates | Opus | WP1 | 18 checkpoint files byte-identical; each ≡ its 2017 original by content; 2016 and 2015 files written from every 2017 corpus model verify and read back equivalent |
+| WP3 | API and tools: `from_model_for(_with)`, `Model::write_as`, `convert --to <release>`, `skpwright_write_release`, `id` output, SDK.md | Sonnet | WP2 | CLI tests for each `--to`; refusal message names covered releases |
+| WP4 | SketchUp acceptance of written 2016/2015: write the checkpoint models as 2016 and 2015, open and save-copy each in Make 2017, compare through `resave17.rs` extended to any grammar release | Haiku (driving) + Sonnet (comparison, triage) | WP2, WP3 | every written file opens; every re-save reads equivalent to what was written; `SKPWRIGHT_RESAVE17_PAIRS` run recorded |
 | WP5 | Spec and grammar for the family: §14 restructure, release notes on §4/§5.1/§7.2/§8.3 lines, Appendix C + `tools/version_maps.py` (new) + `class_tiers.rs` extension, the "before the scene list" correction, ksy `release` instance and conditional fields, `clayer_body` fix, `verify.sh` over all checkpoint files, corpus READMEs | Sonnet (text, ksy) + Haiku (table rows, README rows, offsets check) | WP2 | `verify.sh` green on all 90 + 92 corpus files; `class_tiers` passes for all releases; every offset cited is in a committed file |
 | WP6 | 2013 and 2014: `instance_has_guid`, `has_schema_list`, the three class deltas; round trip over `corpus/2013`, `corpus/2014`, `saves/2013`, `saves/2014` (202 files); downgrade notes for GUIDs and classifications; `years.rs` allowances; Make 2017 acceptance of written 2013/2014 | Opus (grammar) + Haiku (driving) | WP2 | all files byte-identical; ≡ twin minus GUIDs/classifications; written files open and re-save equivalent |
 | WP7 | Release 8: version string, `CArcCurve` 1; round trip over `corpus/8` + `v8run/8` (101 files) | Opus | WP6 | as WP6; the spec's "reopened describes the same model" claim re-checked on the written files |
@@ -318,7 +318,7 @@ Risks:
   file saved by SketchUp 2013–2016 itself may hold structures Make 2017
   never writes (e.g. a classification schema in a real 2014 file). The
   grammar refuses what it cannot frame and names it, so the failure
-  mode is a refusal, not a misread; `OPENSKP_WRITE_MODELS`-style opt-in
+  mode is a refusal, not a misread; `SKPWRIGHT_WRITE_MODELS`-style opt-in
   runs on any such files are the mitigation.
 - Whether SketchUp 2016/2015 (the applications) open our files is
   unverifiable here; Make 2017 opening them is the oracle available.

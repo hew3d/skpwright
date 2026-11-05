@@ -1,6 +1,6 @@
-# Using the OpenSKP SDK
+# Using the Skpwright SDK
 
-OpenSKP reads and writes SketchUp `.skp` files without the Trimble SDK:
+Skpwright reads and writes SketchUp `.skp` files without the Trimble SDK:
 releases 3 to 8 and 2013 to 2020 (the stream container) and the 2026
 container as SketchUp 2026 and 2027 save it. One library and one API
 serve both, and every file comes out as the same `Model`. Releases 2021
@@ -13,9 +13,9 @@ it, and any language that can parse JSON can consume the C ABI's output.
 
 | release | container | read | written |
 |---|---|---|---|
-| 3, 4, 5, 6, 7, 8 | stream | yes | yes (`Model::write_as`, `openskp_write_release`) |
-| 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020 | stream | yes | yes (`Model::write_as`, `openskp_write_release`) |
-| 2026 and 2027 (`{26.2.0}`, `{27.0.267}`) | 2026 | yes | yes (`Model::write`, `openskp_write`) |
+| 3, 4, 5, 6, 7, 8 | stream | yes | yes (`Model::write_as`, `skpwright_write_release`) |
+| 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020 | stream | yes | yes (`Model::write_as`, `skpwright_write_release`) |
+| 2026 and 2027 (`{26.2.0}`, `{27.0.267}`) | 2026 | yes | yes (`Model::write`, `skpwright_write`) |
 | 2021 to 2025 desktop | 2026 (expected) | expected, unobserved | no release-specific writer |
 
 SketchUp numbered its releases 3 to 8 and then by year from 2013, so
@@ -41,7 +41,7 @@ below and `docs/WRITING.md`).
 
 ```toml
 [dependencies]
-openskp = "0.5"
+skpwright = "0.5"
 ```
 
 The core crate's only runtime dependency is a pure-Rust DEFLATE decoder.
@@ -49,8 +49,8 @@ The core crate's only runtime dependency is a pure-Rust DEFLATE decoder.
 ### Reading a model
 
 ```rust
-let model = openskp::Model::read("model.skp")?;          // from a path
-let model = openskp::Model::parse(&bytes)?;              // from memory
+let model = skpwright::Model::read("model.skp")?;          // from a path
+let model = skpwright::Model::parse(&bytes)?;              // from memory
 
 println!("{} ({} definitions, {} materials)",
          model.version, model.definitions.len(), model.materials.len());
@@ -79,7 +79,7 @@ println!("{} ({} definitions, {} materials)",
 ### Geometry
 
 Coordinates are exposed in **metres** (the file stores f64 inches;
-`openskp::INCH` is the conversion constant). A `Mesh` holds vertices,
+`skpwright::INCH` is the conversion constant). A `Mesh` holds vertices,
 edges with soft/smooth flags, and faces as ordered vertex rings (outer
 ring plus hole rings, wound to agree with the decoded plane normal).
 `Mesh::vertices_in` keeps each vertex's inches as the file stores them:
@@ -237,7 +237,7 @@ hatch pattern, an environment), or into `Model::layers`,
 model whose index is out of range (`docs/WRITING.md`).
 
 ```rust
-let model = openskp::Model::read("model-2027.skp")?;
+let model = skpwright::Model::read("model-2027.skp")?;
 let f = &model.features;
 for h in &f.hatch_patterns {
     println!("{}: colour {:?}, {} line(s)", h.name, h.color, h.lines.len());
@@ -251,8 +251,8 @@ if let Some(crs) = &f.crs {
 
 // Authoring: a hatch pattern. A material, a section plane, an instance or
 // the display settings name it by its index in `hatch_patterns`.
-let mut m = openskp::Model::default();
-m.features.hatch_patterns.push(openskp::HatchPattern {
+let mut m = skpwright::Model::default();
+m.features.hatch_patterns.push(skpwright::HatchPattern {
     name: "Diagonal".into(),
     color: [200, 30, 30],
     ..Default::default()
@@ -309,7 +309,7 @@ are not reported. On a
 stream-container file the diagnostics are resyncs, skipped records, filtered runs and
 fallback decisions.
 
-`openskp::header_info` identifies any SketchUp file's version (and, for
+`skpwright::header_info` identifies any SketchUp file's version (and, for
 the stream container, releases 3 to 2020, its model GUID) from the header alone, even ones the
 reader then refuses. `detect_container` tells the 2026 container
 (`Container::Zip`) from the stream container (`Container::Stream`); both
@@ -335,38 +335,38 @@ Three levels, all in `docs/WRITING.md`:
 
 ```rust
 // 1. Lossless document: the same bytes back, and surgical edits.
-let mut doc = openskp::Document::read("model.skp")?;   // 2026 files only
-doc.set_material_color("Wall", [200, 30, 30], 1.0)?;   // one document attribute
-doc.set_vertex(pid, [1.0, 2.0, 0.5])?;                 // one record (metres)
-doc.set_transform(instance_pid, transform)?;           // one record
+let mut doc = skpwright::Document::read("model.skp")?;   // 2026 files only
+doc.set_material_color("Wall", [200, 30, 30], 1.0)?;     // one document attribute
+doc.set_vertex(pid, [1.0, 2.0, 0.5])?;                   // one record (metres)
+doc.set_transform(instance_pid, transform)?;             // one record
 doc.set_hidden(pid, true)?;
 doc.set_layer_visible("Furniture", false)?;
 doc.rename_definition("Chair", "Stool")?;
 doc.set_camera(&camera)?;
-doc.write_to("edited.skp")?;                           // every other byte unchanged
+doc.write_to("edited.skp")?;                             // every other byte unchanged
 
 // 2. Authoring from a Model, as any release: a file converts, a
 //    Model built in code (from Model::default()) writes.
-let model = openskp::Model::read("model-2017.skp")?;
+let model = skpwright::Model::read("model-2017.skp")?;
 model.write("new-2026.skp")?;                          // == Document::from_model(&model)?.write_to(..)
-let model = openskp::Model::read("warehouse-2026.skp")?;
-model.write_as("for-make-2017.skp", openskp::Release::R2017)?;  // == StreamDocument::from_model(&model, Release::R2017)?.write_to(..)
+let model = skpwright::Model::read("warehouse-2026.skp")?;
+model.write_as("for-make-2017.skp", skpwright::Release::R2017)?;  // == StreamDocument::from_model(&model, Release::R2017)?.write_to(..)
 
 // A stream-container file of any release the grammar holds (3 to 8, 2013 to
 // 2020: `Release::ALL`). The notes list what the release cannot hold;
 // a release the container never had (2021 and later) is an error naming
 // those that are written.
-let notes = model.write_as("for-2016.skp", openskp::Release::R2016)?;   // Vec<String>
-let (bytes, notes) = model.to_release(openskp::Release::R2015)?;        // the same, in memory
+let notes = model.write_as("for-2016.skp", skpwright::Release::R2016)?;   // Vec<String>
+let (bytes, notes) = model.to_release(skpwright::Release::R2015)?;        // the same, in memory
 // With the save time and seed given, the same model and release write the same
 // bytes (otherwise each call draws a new seed for the GUIDs it makes):
-let env = openskp::WriteEnv { unix_time: 1_700_000_000, seed: 42 };
-let (bytes, notes) = model.to_release_with(openskp::Release::R2015, env)?;  // also write_as_with
-let sd = openskp::StreamDocument::from_model(&model, openskp::Release::R2016)?;
+let env = skpwright::WriteEnv { unix_time: 1_700_000_000, seed: 42 };
+let (bytes, notes) = model.to_release_with(skpwright::Release::R2015, env)?;  // also write_as_with
+let sd = skpwright::StreamDocument::from_model(&model, skpwright::Release::R2016)?;
 assert_eq!(model.release(), None);   // read from a 2026 file; Some(Release::R2017) for model-2017.skp
 
 // 3. The record tree, for anything the setters do not cover.
-let mut root = doc.tree()?;                            // openskp::Record
+let mut root = doc.tree()?;                            // skpwright::Record
 root.path_mut(&[0x01fa, 0x34bc])...;
 doc.set_tree(&root);
 ```
@@ -397,7 +397,7 @@ grammar, `StreamDocument::records()` prints its records, and
 `StreamDocument::repack()` writes the file anew from them.
 `Document::verify(file)` and `Document::records()` do the same for a
 2026 file, held to its archive and to the record tree of `model.dat`;
-`openskp::verify(bytes)` and `openskp::records(bytes)` take a file of
+`skpwright::verify(bytes)` and `skpwright::records(bytes)` take a file of
 either container. What a
 stream-container file written from a model carries and leaves behind is listed in
 `docs/WRITING.md`, with what SketchUp Make 2017 was found to accept.
@@ -432,11 +432,11 @@ literal that names every field.
 ## The command-line tool
 
 ```sh
-cargo run -p openskp-cli --release -- <command> [options] <file>...
+cargo run -p skpwright-cli --release -- <command> [options] <file>...
 ```
 
 ```
-openskp [global options] <command> [options] <file>...
+skpwright [global options] <command> [options] <file>...
 ```
 
 Global options come before the command and apply to every command; a
@@ -446,13 +446,13 @@ starts with a dash.
 
 | command | output |
 |---|---|
-| `openskp convert [--to <release>] [--force] <in> [<out>]` | the file as another release: a 2026 file as release 2017 (which SketchUp 2017 and later open), any other as 2026; `--to` names 2026 or a release of the stream container (`2020`, `2019`, `2018`, `2017`, `2016`, by year or number: `3` … `8`, `2013` … `2020`, `13` … `20`; any other release is refused); `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr |
-| `openskp model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
-| `openskp id <file>` | version and model GUID; for a 2026 or unrecognised file the container, for a stream-container file the release and whether it is read and written |
-| `openskp json <file>` | the full model as JSON on stdout |
-| `openskp mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
-| `openskp verify [--records] <file>` | hold a file of either container to everything known of its format; `--records` prints every record |
-| `openskp copy [--repack] [--force] <in> <out>` | the same bytes back, for either container (a stream-container file is written as it stands); `--repack` writes the file anew from its content |
+| `skpwright convert [--to <release>] [--force] <in> [<out>]` | the file as another release: a 2026 file as release 2017 (which SketchUp 2017 and later open), any other as 2026; `--to` names 2026 or a release of the stream container (`2020`, `2019`, `2018`, `2017`, `2016`, by year or number: `3` … `8`, `2013` … `2020`, `13` … `20`; any other release is refused); `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr |
+| `skpwright model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
+| `skpwright id <file>` | version and model GUID; for a 2026 or unrecognised file the container, for a stream-container file the release and whether it is read and written |
+| `skpwright json <file>` | the full model as JSON on stdout |
+| `skpwright mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
+| `skpwright verify [--records] <file>` | hold a file of either container to everything known of its format; `--records` prints every record |
+| `skpwright copy [--repack] [--force] <in> <out>` | the same bytes back, for either container (a stream-container file is written as it stands); `--repack` writes the file anew from its content |
 
 | global option | |
 |---|---|
@@ -471,8 +471,8 @@ refuse to replace a file unless `--force` is given.
 | 1 | a file could not be read, converted, verified or written |
 | 2 | the command line was not understood |
 
-The commands are the `openskp_cli` library's (`openskp_cli::run`), which
-the binary calls with its arguments.
+The commands are the `skpwright_cli` library's (`skpwright_cli::run`),
+which the binary calls with its arguments.
 
 The tool has no command for the in-place edits the library offers
 (`StreamDocument` and `Document`: move a vertex, hide an edge, recolour a
@@ -480,37 +480,38 @@ material, set the camera); a program uses the library for those.
 
 ## The C ABI
 
-`openskp-capi` builds `libopenskp` as both a static and a dynamic library
-with the header [`crates/openskp-capi/include/openskp.h`](../crates/openskp-capi/include/openskp.h):
+`skpwright-capi` builds `libskpwright` as both a static and a dynamic
+library with the header
+[`crates/skpwright-capi/include/skpwright.h`](../crates/skpwright-capi/include/skpwright.h):
 
 ```c
-#include "openskp.h"
+#include "skpwright.h"
 
-openskp_model *m = openskp_open("model.skp");     /* or openskp_parse(buf, len) */
+skpwright_model *m = skpwright_open("model.skp");     /* or skpwright_parse(buf, len) */
 if (m) {
-    const char *json = openskp_model_json(m);     /* owned by m */
-    const char *mesh = openskp_mesh_json(m);      /* meshes + composed scene */
-    openskp_write(m, "copy-2026.skp");             /* 2026; 0 on success */
-    openskp_write_release(m, "copy-2017.skp", 2017); /* any release 3 to 2020; 0 on success */
-    openskp_write_release(m, "copy-2016.skp", 2016); /* 0; 3 = release not written */
+    const char *json = skpwright_model_json(m);     /* owned by m */
+    const char *mesh = skpwright_mesh_json(m);      /* meshes + composed scene */
+    skpwright_write(m, "copy-2026.skp");             /* 2026; 0 on success */
+    skpwright_write_release(m, "copy-2017.skp", 2017); /* any release 3 to 2020; 0 on success */
+    skpwright_write_release(m, "copy-2016.skp", 2016); /* 0; 3 = release not written */
     /* ... */
-    openskp_free(m);
+    skpwright_free(m);
 }
 ```
 
 Build and run the bundled smoke test:
 
 ```sh
-cargo build -p openskp-capi --release
-cc crates/openskp-capi/examples/smoke.c \
-   -I crates/openskp-capi/include \
-   -L target/release -lopenskp \
-   -o /tmp/openskp_smoke
-/tmp/openskp_smoke corpus/2017/box.skp
+cargo build -p skpwright-capi --release
+cc crates/skpwright-capi/examples/smoke.c \
+   -I crates/skpwright-capi/include \
+   -L target/release -lskpwright \
+   -o /tmp/skpwright_smoke
+/tmp/skpwright_smoke corpus/2017/box.skp
 ```
 
 All decoding lives in the Rust core; the C layer is a binding only.
-Returned strings are owned by the handle and valid until `openskp_free`.
+Returned strings are owned by the handle and valid until `skpwright_free`.
 The JSON accessors are the portable surface — typed accessors are added
 as consumers need them.
 
@@ -521,24 +522,24 @@ the document layers' in-place edits, or the notes a write produces.
 
 ### The JSON surfaces
 
-`openskp_model_json` / `Model::to_json` emit the document: version, GUID,
-definitions (name, guid, timestamp, behaviour), instances (persistent
-id, definition, translation, group flag), geometry-run topology,
-materials (with texture metadata), layers, scenes (name, description,
-saved-property bits, camera, rendering, style name, shadows, axes,
-hidden-entity, active-section-plane and hidden-layer index lists,
-in-animation flag), guides, attributes, images, the document's
-`camera`, `rendering`, `shadows`, `units`, `axes`, `text_defaults`,
-`dimension_defaults`, `anti_aliased_textures`, `animation`, and
-`geo_located`, `styles` (with their `active_style` index) and their
-watermarks, `watermarks` (the current view's), `fonts`, `texts`,
-`dimensions`, and any desync diagnostics. `container` is
+`skpwright_model_json` / `Model::to_json` emit the document: version,
+GUID, definitions (name, guid, timestamp, behaviour), instances
+(persistent id, definition, translation, group flag), geometry-run
+topology, materials (with texture metadata), layers, scenes (name,
+description, saved-property bits, camera, rendering, style name,
+shadows, axes, hidden-entity, active-section-plane and hidden-layer
+index lists, in-animation flag), guides, attributes, images, the
+document's `camera`, `rendering`, `shadows`, `units`, `axes`,
+`text_defaults`, `dimension_defaults`, `anti_aliased_textures`,
+`animation`, and `geo_located`, `styles` (with their `active_style`
+index) and their watermarks, `watermarks` (the current view's), `fonts`,
+`texts`, `dimensions`, and any desync diagnostics. `container` is
 `"stream"`, `"zip"` or `"unknown"`. A `features` object (every list of
 `Model::features`, with image and archive entries reduced to their byte
 counts) is present only while the model uses a post-2017 feature, so the
 JSON of every earlier file is unchanged.
 
-`openskp_mesh_json` / `Model::mesh_json` emit render-ready data: per-run
+`skpwright_mesh_json` / `Model::mesh_json` emit render-ready data: per-run
 vertices (metres), edges, faces as index rings with per-side material
 slots and UV transforms, plus a `scene` array of leaves — run index,
 row-major 4×4 world matrix, and the inherited material slot — for
@@ -586,19 +587,21 @@ world-space assembly in any language.
 
 `Model::release()` is the release of the stream container a model was read
 from (`None` for 2026, or a model built in code). Before 2017 a file
-stores no persistent ids, so `pid` there is the store-map slot: unique and
-stable for that file, not across SketchUp saves. Writing such a model as
-release 2017 keeps the slot ids as pids. `Model::write_as` and `Model::to_release`
-return a note for each loss, among them the ids a release before 2017 does
-not store (`persistent ids are not stored by release N; SketchUp assigns
-new ones`), for a model whose ids were saved by SketchUp; a model read
-from a release before 2017 has no ids to lose. `openskp_write_release(model, path, release)` takes
-the release as the number in its version string (`3` … `8`, `13` … `20`)
-or as the year (`2013` … `2020`) and returns 0 (written), 1 (NULL
-argument or a path that is not UTF-8), 2 (I/O or model error) or 3
-(release not written: 2021 and later, or any number no release used); the
-notes are not returned over the C ABI. Every release from 3 to 2020 is
-written, so a release 3 file, the oldest, takes the most notes (no
+stores no persistent ids, so `pid` there is the store-map slot: unique
+and stable for that file, not across SketchUp saves. Writing such a
+model as release 2017 keeps the slot ids as pids. `Model::write_as` and
+`Model::to_release` return a note for each loss, among them the ids a
+release before 2017 does not store
+(`persistent ids are not stored by release N; SketchUp assigns new ones`),
+for a model whose ids were saved by SketchUp; a model read from a
+release before 2017 has no ids to lose.
+`skpwright_write_release(model, path, release)` takes the release as the
+number in its version string (`3` … `8`, `13` … `20`) or as the year
+(`2013` … `2020`) and returns 0 (written), 1
+(NULL argument or a path that is not UTF-8), 2 (I/O or model error) or 3
+(release not written: 2021 and later, or any number no release used);
+the notes are not returned over the C ABI. Every release from 3 to 2020
+is written, so a release 3 file, the oldest, takes the most notes (no
 attribute dictionaries, texture placements, styles, preview image and so
 on; `docs/SKP_FORMAT.md` §14.4).
 
@@ -612,7 +615,7 @@ on; `docs/SKP_FORMAT.md` §14.4).
   by SketchUp 2027 (`corpus/2027`). Releases 2021 to 2025 are unobserved:
   a file of the 2026 container is read as such whatever its version
   string, which is expected to work and unverified. SketchUp 2026 and
-  2021 to 2025 have not been shown to open OpenSKP-written files.
+  2021 to 2025 have not been shown to open Skpwright-written files.
 - **Evidence depth.** Release 2017 has 92 authored minimal pairs, COLLADA
   oracles and production-scale third-party models; 2026 has a twin of
   every 2017 file but one plus a production model, and the post-2017
@@ -621,6 +624,6 @@ on; `docs/SKP_FORMAT.md` §14.4).
   2018), a mutation test showing those files detect every per-release rule
   that reading them or writing them back consults (`docs/DEVELOPMENT.md`),
   and, for the releases before 2017, a pinned 92-file same-session save
-  set checked when `OPENSKP_YEARS_DIR` is set.
+  set checked when `SKPWRIGHT_YEARS_DIR` is set.
   Reading is the same code path for all releases; the volume of evidence
   behind each is not equal.

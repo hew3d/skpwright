@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """skp26_check — compare a 2026 save against its decoded 2017 original.
 
-The 2017 side comes from the shipped reader (`openskp mesh`), the 2026 side
+The 2017 side comes from the shipped reader (`skpwright mesh`), the 2026 side
 from tools/skp26.py. Every entity container (a definition's or the model's
 entities) is reduced to a content signature — its faces' vertex rings (with
 winding), holes and hidden flag, and its edges' endpoints with soft, smooth
@@ -9,7 +9,7 @@ and hidden flags — and the multisets of container signatures must be equal.
 Persistent ids mostly survive the conversion but are renumbered where the
 2017 file held duplicates, so content, not pid, is the pairing.
 
-Usage: python3 tools/skp26_check.py <2017.skp> <2026.skp> [openskp-binary]
+Usage: python3 tools/skp26_check.py <2017.skp> <2026.skp> [skpwright-binary]
 """
 import collections
 import json
@@ -155,7 +155,7 @@ def appearance(oracle, m26):
 
 def main(argv):
     old, new = argv[1], argv[2]
-    exe = argv[3] if len(argv) > 3 else os.path.join(os.path.dirname(__file__), "../target/release/openskp")
+    exe = argv[3] if len(argv) > 3 else os.path.join(os.path.dirname(__file__), "../target/release/skpwright")
     mesh = json.loads(subprocess.run([exe, "mesh", old], capture_output=True, text=True, check=True).stdout)
     m26 = skp26.read(new)
 

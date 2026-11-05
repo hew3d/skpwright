@@ -1,6 +1,6 @@
 # Development
 
-How OpenSKP was built, how its pieces fit together, and what is
+How Skpwright was built, how its pieces fit together, and what is
 deliberately parked. The format itself is specified in
 [`SKP_FORMAT.md`](SKP_FORMAT.md); how to consume the SDK is in
 [`SDK.md`](SDK.md).
@@ -73,7 +73,7 @@ continue-past-unknown parsing has to be architected, not patched in.
   stateful object graph (running map indexes, lazily defined classes)
   outside Kaitai's declarative model, so the grammar documents types
   while the hand-written walker does the decode.
-- **`crates/openskp`** — the reference implementation. Key seams:
+- **`crates/skpwright`** — the reference implementation. Key seams:
   - `carchive.rs` — the MFC tag protocol, one shared store map, big-tag
     escapes, escalated strings.
   - `read26.rs`, `settings26.rs`, `zip.rs` — the 2026 container: the ZIP
@@ -115,8 +115,8 @@ continue-past-unknown parsing has to be architected, not patched in.
   - Diagnostics are load-bearing: anomalies are recorded, never silent,
     and "zero desync diagnostics on every 2017 corpus file" is a standing
     regression test.
-- **`crates/openskp-cli`**, **`crates/openskp-capi`** — thin consumers of
-  the core (see `SDK.md`).
+- **`crates/skpwright-cli`**, **`crates/skpwright-capi`** — thin
+  consumers of the core (see `SDK.md`).
 
 ## Provenance conventions in source comments
 
@@ -165,16 +165,16 @@ The current test suite is the acceptance record
   equivalent.
 - The files of `corpus/2027` read as authored, `Document::open(b).write()
   == b` for each, and each model writes to a file that reads back to an
-  equal `Features` (`crates/openskp/tests/post2017_hatch.rs`,
+  equal `Features` (`crates/skpwright/tests/post2017_hatch.rs`,
   `post2017_layers_render.rs`, `post2017_pbr_env.rs`,
   `post2017_pages_misc.rs`). Single-option files not in the corpus are
   read from an authoring folder when it exists.
 - SketchUp acceptance of written releases: for each release from 3 to
-  8 and 2013 to 2016, corpus models converted with `openskp convert
+  8 and 2013 to 2016, corpus models converted with `skpwright convert
   --to <release>` were opened in SketchUp Make 2017 (driven through the
   accessibility API, as `docs/WRITING.md` describes for release 2017),
   saved as a copy, and closed: every file opened without a dialog, every
-  copy passes `openskp verify`, and SketchUp's content dump of each
+  copy passes `skpwright verify`, and SketchUp's content dump of each
   opened model (entity counts by type, vertices, materials, layers,
   definitions, scenes) matched the dump of the 2017 original. Coverage:
   every corpus model for releases 3 and 2013 to 2016 and the 2017
@@ -183,33 +183,33 @@ The current test suite is the acceptance record
   `dimension` and `dimension-radius-arc`. The saved copies and dumps are
   kept outside the repository with the pinned save sets.
 - SketchUp 2027 acceptance of releases 2018, 2019 and 2020 and of the
-  post-2017 features: models written by `openskp convert --to <release>`
+  post-2017 features: models written by `skpwright convert --to <release>`
   and files authored with `Model::features` were opened in SketchUp 2027
   and re-saved, and the re-save matched the written file in content apart
   from the thumbnails SketchUp regenerates. The checkpoint sets of
   `corpus/2018` to `corpus/2020` were written by SketchUp 2027 itself
   (`corpus/README.md`).
 
-Beyond the corpus, `crates/openskp/tests/external_models.rs` is an
+Beyond the corpus, `crates/skpwright/tests/external_models.rs` is an
 opt-in check against production-scale third-party `.skp` files that
 cannot be redistributed and must never be added to the repository or
-corpus. Point `OPENSKP_EXTERNAL_MODELS` at a local directory of them —
+corpus. Point `SKPWRIGHT_EXTERNAL_MODELS` at a local directory of them —
 
 ```sh
-OPENSKP_EXTERNAL_MODELS=/path/to/models cargo test --workspace --release
+SKPWRIGHT_EXTERNAL_MODELS=/path/to/models cargo test --workspace --release
 ```
 
 — and every 2017 file there must read exactly, with no desync, and every `<name> (2026).skp` next to a `<name>.skp` must read
 equivalent to it. Unset (the default), the test passes vacuously.
 
 The releases before 2017 (3 to 8 and 2013 to
-2016) have a second opt-in check, `crates/openskp/tests/years.rs`. The
+2016) have a second opt-in check, `crates/skpwright/tests/years.rs`. The
 committed checkpoint sets (`corpus/3` … `corpus/8`, `corpus/2013` …
 `corpus/2016`) are always read against `corpus/2017`;
-`OPENSKP_YEARS_DIR` adds the full same-session sets —
+`SKPWRIGHT_YEARS_DIR` adds the full same-session sets —
 
 ```sh
-OPENSKP_YEARS_DIR=/path/to/years cargo test --workspace --release --test years
+SKPWRIGHT_YEARS_DIR=/path/to/years cargo test --workspace --release --test years
 ```
 
 — a list of evidence roots (separated as `PATH` is), each holding both
@@ -240,15 +240,15 @@ pins the external evidence without committing its bytes: a changed
 file, an unlisted file, or a listed file or directory that is missing
 fails the test naming it.
 
-The writer has the same kind of check on `OPENSKP_WRITE_MODELS`, a
+The writer has the same kind of check on `SKPWRIGHT_WRITE_MODELS`, a
 list of directories (separated as `PATH` is), each searched one level
 deep: every 2017 file there must reproduce byte for byte through the
 whole-file grammar, a file with an undecoded structure being named and
 counted, and every model must write as a 2017 file that passes the
-grammar and reads back. `OPENSKP_WRITE_MAX_BYTES` bounds the size of
-the files read. `OPENSKP_VARIANTS_DIR` writes the files of the
+grammar and reads back. `SKPWRIGHT_WRITE_MAX_BYTES` bounds the size of
+the files read. `SKPWRIGHT_VARIANTS_DIR` writes the files of the
 SketchUp acceptance procedure (`docs/WRITING.md`) into a directory,
-and `OPENSKP_RESAVE17_PAIRS` compares SketchUp Make 2017's saves with
+and `SKPWRIGHT_RESAVE17_PAIRS` compares SketchUp Make 2017's saves with
 the files they were saved from.
 
 ## Finding fields the readers do not decode
@@ -267,10 +267,10 @@ options, the shadow settings, the units and page options, a property or
 two of every entity type, an attribute dictionary on every kind of
 owner, and the per-page rendering and shadow settings.
 
-`OPENSKP_POST2017_DIR` (SketchUp 2027's 2018, 2019 and 2020 saves of the
-2017 models, `tests/years.rs`) and `OPENSKP_TWINS27_DIR` (its 2026-container
-saves of the same models, `tests/twins27.rs`) name local evidence that is
-not committed.
+`SKPWRIGHT_POST2017_DIR` (SketchUp 2027's 2018, 2019 and 2020 saves of the
+2017 models, `tests/years.rs`) and `SKPWRIGHT_TWINS27_DIR`
+(its 2026-container saves of the same models, `tests/twins27.rs`) name
+local evidence that is not committed.
 
 ## The mutation test
 
@@ -278,16 +278,16 @@ The checkpoint sets must be enough to tell every release rule from a
 wrong one. `tests/mutation.rs` checks it:
 
 ```sh
-cargo test --release -p openskp --features mutation --test mutation -- --nocapture
+cargo test --release -p skpwright --features mutation --test mutation -- --nocapture
 ```
 
-Each layout predicate of `Release` (`crates/openskp/src/release.rs`,
+Each layout predicate of `Release` (`crates/skpwright/src/release.rs`,
 one per measured difference of `SKP_FORMAT.md` §14) is a `Rule`. A
 cell is a rule at one release other than 2017 (3 to 8, 2013 to 2016 and
 2018 to 2020); the test makes one cell wrong at a time: a presence
 negated, a length or range end one byte longer, the display-settings parts of release 5 in place of those of
 6 and later (release 6's before). The cargo feature `mutation` holds
-the hooks: `openskp::mutation::set_mutation` picks the cell, and every
+the hooks: `skpwright::mutation::set_mutation` picks the cell, and every
 rule records the cells it is asked at (`consulted`,
 `reset_consulted`). Without the feature each rule ends in an identity
 call that compiles away, and nothing else changes.

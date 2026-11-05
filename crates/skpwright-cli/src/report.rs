@@ -1,0 +1,320 @@
+//! What the reading commands print: `id` and `model`.
+
+use std::io::Write;
+
+/// A line on the command's output. A closed pipe ends the output, not
+/// the program.
+macro_rules! outln {
+    ($out:expr, $($arg:tt)*) => {{
+        let _ = writeln!($out, $($arg)*);
+    }};
+}
+
+/// What `id` prints: the header's identification, which works on any
+/// `.skp` file, readable here or not.
+pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
+    // Header-only identification first: `id` must say WHAT a file is even
+    // when the container is one this crate cannot read.
+    let Some((version, guid)) = skpwright::header_info(data) else {
+        return Err("malformed .skp header".into());
+    };
+    outln!(out, "version   {version}");
+    if let Some(guid) = guid {
+        outln!(out, "model     {guid}");
+    }
+    match skpwright::detect_container(data) {
+        skpwright::Container::Stream => {
+            let classes = skpwright::inventory(data).map(|v| v.len()).unwrap_or(0);
+            outln!(out, "classes   {classes}");
+            if let Some(r) = skpwright::Release::of_version(&version) {
+                let held = if r.grammar() {
+                    "read and written"
+                } else {
+                    "not read as a model"
+                };
+                outln!(out, "release   {} ({held})", release_label(r));
+            }
+        }
+        skpwright::Container::Zip => {
+            outln!(
+                out,
+                "container SketchUp 2026 (ZIP archive, model.dat record tree)"
+            );
+        }
+        skpwright::Container::Unknown => {
+            outln!(out, "container unknown — id only; not readable here");
+        }
+    }
+    Ok(())
+}
+
+/// A release as SketchUp names it: `2016`, `8`.
+fn release_label(r: skpwright::Release) -> String {
+    match r.number() {
+        n if n >= 13 => format!("20{n}"),
+        n => n.to_string(),
+    }
+}
+
+/// The summary `model` prints.
+pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut dyn Write) {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    outln!(out, "== {name} ==  version {}", m.version);
+    if skpwright::detect_container(data) == skpwright::Container::Zip {
+        // Geometry offsets below are positions in the archive's model.dat.
+        outln!(
+            out,
+            "container: SketchUp 2026 (ZIP archive, model.dat record tree)"
+        );
+    } else {
+        outln!(
+            out,
+            "inventory: {} classes",
+            skpwright::inventory(data).map(|v| v.len()).unwrap_or(0)
+        );
+    }
+    // Which walk served the file (SKP_FORMAT §4s) — never silent.
+    for d in &m.diagnostics {
+        match d {
+            skpwright::Diagnostic::WholeFile => {
+                outln!(out, "read: whole file, record by record");
+            }
+            skpwright::Diagnostic::WholeFileRefused { detail } => {
+                outln!(out, "read: not by the grammar ({detail})");
+            }
+            skpwright::Diagnostic::ContinuousWalk { base } => {
+                outln!(
+                    out,
+                    "walk: continuous single-archive (base {base} pre-model slots)"
+                );
+            }
+            skpwright::Diagnostic::ContinuousFallback { stage, at, detail } => {
+                outln!(
+                    out,
+                    "walk: byte-scan fallback (continuous attempt died in {stage} @0x{at:x}: {detail})"
+                );
+            }
+            skpwright::Diagnostic::PadSlotBound { slot, class } => {
+                outln!(out, "  pad slot {slot} bound -> {class}");
+            }
+            skpwright::Diagnostic::MaterialLinkFallback {
+                declared,
+                extracted,
+            } => {
+                outln!(out, "  material slot arithmetic fell back to suffix alignment (declared {declared}, extracted {extracted})");
+            }
+            _ => {}
+        }
+    }
+    // Phase 0.4: anomalies are never silent. Desync diagnostics are loud;
+    // informational run-filtering is summarized in one line.
+    let desync: Vec<_> = m.diagnostics.iter().filter(|d| d.is_desync()).collect();
+    if !desync.is_empty() {
+        outln!(out, "DIAGNOSTICS: {} desync event(s):", desync.len());
+        for d in desync.iter().take(8) {
+            outln!(out, "  {d:?}");
+        }
+        if desync.len() > 8 {
+            outln!(out, "  … {} more", desync.len() - 8);
+        }
+    }
+    let filtered = m
+        .diagnostics
+        .iter()
+        .filter(|d| matches!(d, skpwright::Diagnostic::RunFiltered { .. }))
+        .count();
+    if filtered > 0 {
+        outln!(
+            out,
+            "note: {filtered} candidate run(s) filtered (degenerate/low-confidence)"
+        );
+    }
+    if !m.definitions.is_empty() {
+        let names: Vec<_> = m
+            .definitions
+            .iter()
+            .map(|d| format!("{:?}", d.name))
+            .collect();
+        outln!(out, "definitions: {}", names.join(", "));
+    }
+    for i in &m.instances {
+        let kind = match i.is_group {
+            Some(true) => "group",
+            Some(false) => "component",
+            None => "instance",
+        };
+        match i.name.as_deref() {
+            Some(n) if !n.is_empty() => outln!(
+                out,
+                "  {kind}: {n:?} places {:?} @ T={:?} m",
+                i.definition,
+                i.translation_m
+            ),
+            _ => outln!(
+                out,
+                "  {kind}: {:?} @ T={:?} m",
+                i.definition,
+                i.translation_m
+            ),
+        }
+    }
+    for r in &m.geometry {
+        let t = &r.topology;
+        outln!(
+            out,
+            "  geometry @0x{:x}: {}V {}E {}F {}L {}EU {}C  (back-refs {}/{})",
+            r.start,
+            t.vertices,
+            t.edges,
+            t.faces,
+            t.loops,
+            t.edge_uses,
+            t.curves,
+            r.resolved.0,
+            r.resolved.1
+        );
+    }
+    if !m.materials.is_empty() {
+        outln!(out, "materials: {}", m.materials.len());
+        for mat in &m.materials {
+            match mat {
+                skpwright::Material::Solid {
+                    name,
+                    rgba,
+                    opacity,
+                    ..
+                } => {
+                    outln!(out, "  {name:?} solid rgba={rgba:?} opacity={opacity}");
+                }
+                skpwright::Material::Textured {
+                    name,
+                    texture,
+                    image_bytes: _,
+                    avg_rgba: _,
+                    jpeg_quality: _,
+                    applied_size_in,
+                    opacity,
+                    ..
+                } => {
+                    outln!(
+                        out,
+                        "  {name:?} textured texture={texture:?} size={applied_size_in:?} \
+                         opacity={opacity}"
+                    );
+                }
+            }
+        }
+    }
+    if !m.layers.is_empty() {
+        let names: Vec<_> = m.layers.iter().map(|l| l.name.clone()).collect();
+        outln!(out, "layers: {names:?}");
+    }
+    if let Some(c) = &m.camera {
+        outln!(
+            out,
+            "camera: eye {:?} target {:?} {} fov {:.1}",
+            round3(c.eye_m),
+            round3(c.target_m),
+            if c.perspective {
+                "perspective"
+            } else {
+                "parallel"
+            },
+            c.fov_deg
+        );
+    }
+    if let Some(r) = &m.rendering {
+        outln!(
+            out,
+            "rendering: face style {} edges {} profiles {} sky {} ground {} shadows {}",
+            r.face_style,
+            r.edges,
+            r.profiles,
+            r.sky,
+            r.ground,
+            m.shadows.as_ref().is_some_and(|s| s.displayed)
+        );
+    }
+    if let Some(s) = &m.shadows {
+        outln!(
+            out,
+            "shadows: {} {} ({:.4}, {:.4}) UTC{:+} light {} dark {}",
+            s.city,
+            s.country,
+            s.latitude,
+            s.longitude,
+            s.tz_offset_h,
+            s.light,
+            s.dark
+        );
+    }
+    outln!(
+        out,
+        "units: format {} unit {} precision {} snap {}",
+        m.units.length_format,
+        m.units.length_unit,
+        m.units.length_precision,
+        m.units.length_snap
+    );
+    if !m.styles.is_empty() {
+        for (i, st) in m.styles.iter().enumerate() {
+            outln!(
+                out,
+                "style {i}{}: {:?} watermarks {}",
+                if Some(i) == m.active_style {
+                    " (active)"
+                } else {
+                    ""
+                },
+                st.name,
+                st.watermarks.len()
+            );
+        }
+    }
+    for sc in &m.scenes {
+        outln!(
+            out,
+            "scene: {:?} saved {:#x}{}{}{}{}",
+            sc.name,
+            sc.saved.0,
+            if sc.camera.is_some() { " camera" } else { "" },
+            if sc.rendering.is_some() { " style" } else { "" },
+            if sc.shadows.is_some() { " shadows" } else { "" },
+            if sc.axes.is_some() { " axes" } else { "" },
+        );
+    }
+    if !m.fonts.is_empty() || !m.texts.is_empty() || !m.dimensions.is_empty() {
+        outln!(
+            out,
+            "annotations: {} fonts, {} texts, {} dimensions, {} radial dimensions",
+            m.fonts.len(),
+            m.texts.len(),
+            m.dimensions.len(),
+            m.radial_dimensions.len()
+        );
+    }
+    if !m.guides.is_empty() {
+        outln!(out, "guides: {}", m.guides.len());
+    }
+    let polylines: usize = m.geometry.iter().map(|r| r.polylines.len()).sum();
+    if polylines > 0 {
+        outln!(out, "3D polylines: {polylines}");
+    }
+    if !m.attributes.is_empty() {
+        outln!(out, "attributes: {} key/values", m.attributes.len());
+    }
+    let kinds: Vec<_> = m.images.iter().map(|i| i.kind.clone()).collect();
+    outln!(
+        out,
+        "images: {} embedded ({})",
+        m.images.len(),
+        kinds.join(", ")
+    );
+}
+
+fn round3(v: [f64; 3]) -> [f64; 3] {
+    v.map(|x| (x * 1e3).round() / 1e3)
+}

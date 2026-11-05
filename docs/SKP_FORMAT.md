@@ -24,8 +24,8 @@ stable citation anchors and are not reordered.
 Together with the Kaitai Struct grammar [`ksy/skp.ksy`](../ksy/skp.ksy)
 (the deterministic header and the formal record-type catalogue), this
 specification is sufficient to implement an independent reader. The Rust
-implementation in [`crates/openskp`](../crates/openskp) is the reference;
-the corpus in [`corpus/`](../corpus) is the evidence base.
+implementation in [`crates/skpwright`](../crates/skpwright) is the
+reference; the corpus in [`corpus/`](../corpus) is the evidence base.
 
 **Anchors.** Headings carry bracketed labels like `[§4s]`. These are stable
 citation anchors used throughout the repository's source comments and
@@ -1386,7 +1386,7 @@ The base is the 2017 layout of §3–§13. A release from 2013 to 2016 is
 that layout minus or plus the delta rules of §14.2, a release from 3
 to 8 is the 2013 layout minus or plus those of §14.4, and a release from
 2018 to 2020 is that layout plus those of §14.5; the whole-file
-grammar (`crates/openskp/src/file17.rs`, with the predicates and version
+grammar (`crates/skpwright/src/file17.rs`, with the predicates and version
 maps in `release.rs`) takes each rule as one release-dependent field. A
 release's version map (Appendix C) fixes which classes the file lists;
 it is the first thing read and identifies the release's schemas.
@@ -1578,14 +1578,14 @@ and edge order is compared by content, not record by record). For 2013 to 2016 t
 separate: each file reads equivalent to its 2017 twin (geometry,
 scene, materials, layers, UVs, scenes, guides, document settings) but
 for the persistent ids (R1) and the x-ray opacity default.
-`OPENSKP_YEARS_DIR` extends the checks to the full same-session sets
+`SKPWRIGHT_YEARS_DIR` extends the checks to the full same-session sets
 (`docs/DEVELOPMENT.md`).
 
 ### 14.4 Releases 3 to 8
 
 Releases 3 to 8 are the 2013 layout (§14.2) minus or plus the rules
 below, one release-dependent field each; the grammar
-(`crates/openskp/src/file17.rs`, predicates in `release.rs`) reads and
+(`crates/skpwright/src/file17.rs`, predicates in `release.rs`) reads and
 writes every one of them. R1 to R5 and R8 of §14.2 hold in all six (no
 persistent ids, constant runs one byte shorter, no texture byte,
 header and version map by release), R6 and R7 do not (no instance GUID,
@@ -1602,7 +1602,7 @@ lists the releases whose layout differs from release 8's; offsets are in
 the committed file of the first release named, from `corpus/<release>/`
 unless marked †, which is the same-session save of a 2017 corpus model
 that the checkpoint set does not hold, in the pinned external evidence
-(`corpus/years-run.sha256`; same-name file, `OPENSKP_YEARS_DIR` layout
+(`corpus/years-run.sha256`; same-name file, `SKPWRIGHT_YEARS_DIR` layout
 of `docs/DEVELOPMENT.md`). A rule was measured on all 92 files of
 each release it names. The files of releases 3 to 8 reproduce byte for
 byte from the grammar (92 same-session files and the ten of each
@@ -1958,7 +1958,7 @@ unobserved.
 
 Releases 2018, 2019 and 2020 are the 2017 layout of §2–§13 plus the
 rules below, one release-dependent field each; the grammar
-(`crates/openskp/src/file17.rs`, predicates in `release.rs`) reads and
+(`crates/skpwright/src/file17.rs`, predicates in `release.rs`) reads and
 writes every committed file of the three releases byte for byte. A rule
 holds from the release that introduces it through 2020 unless the table
 says otherwise. The header has the shape of 2013–2016's (§2) and each
@@ -2240,7 +2240,7 @@ changed (`corpus/2027/README.md`); they pin everything added after 2017,
 §16.17 to §16.26, and the format is otherwise the one of the 2026 files. Persistent ids survive the conversion (renumbered only where
 the 2017 file held duplicates), so every field below is pinned to the
 value the 2017 decode gives for the same entity. `tools/skp26.py` is the
-instrument; `crates/openskp/tests/read26.rs` checks every corpus pair
+instrument; `crates/skpwright/tests/read26.rs` checks every corpus pair
 equivalent, and the COLLADA-oracle tests run on the 2026 files as well as
 on their originals.
 
@@ -3601,7 +3601,7 @@ archive object with a layout, read and written; **inline** = a base
 class or manager that no file holds as an object, its fields being part
 of the stream or of another record; **undecoded** and **unobserved** =
 §15. This table is machine-checked against `CVersionMap` by
-`crates/openskp/tests/class_tiers.rs`.
+`crates/skpwright/tests/class_tiers.rs`.
 
 | class | schema | where it lives | coverage | whole file | notes |
 |---|---|---|---|---|---|
@@ -3704,7 +3704,7 @@ Citation anchors used in source comments, mapped to this document:
 
 The schema number each release's `CVersionMap` lists per class (§14.2
 R8, §14.4, §14.5). `-` means the class is not listed. Generated from the
-code of record (`crates/openskp/src/release.rs`) by a throwaway script;
+code of record (`crates/skpwright/src/release.rs`) by a throwaway script;
 each release's column is also what the committed
 `corpus/<release>/box.skp` lists. Classes with one schema number in all
 fourteen releases are not repeated.
