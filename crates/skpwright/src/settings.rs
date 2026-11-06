@@ -958,6 +958,10 @@ pub struct RadialDimension {
     /// The persistent id of an edge of the measured arc or circle, in
     /// the same entity list.
     pub edge: Option<u32>,
+    /// The measured arc itself, in the owning list's frame, when the
+    /// dimension names no edge: a 2017 file then holds the arc's
+    /// geometry in the dimension (§10.12). `None` when `edge` names one.
+    pub arc: Option<crate::Arc>,
     /// A diameter (else a radius).
     pub diameter: bool,
     /// The leader: its angle on the curve, radians, in the frame of the
@@ -992,6 +996,7 @@ impl Default for RadialDimension {
             pid: 0,
             def_index: None,
             edge: None,
+            arc: None,
             diameter: false,
             leader: [0.0; 2],
             text_override: String::new(),

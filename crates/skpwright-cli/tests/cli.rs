@@ -334,6 +334,40 @@ fn convert_writes_the_other_container_next_to_the_input() {
 }
 
 #[test]
+fn convert_prints_the_writer_note_for_an_edgeless_radial() {
+    let dir = scratch("edgeless-radial");
+    let input = dir.join("edgeless.skp");
+    // The measured edge of a corpus radial, dropped and replaced by its
+    // arc: a radial that names no edge (§10.12).
+    let mut m = skpwright::Model::read(corpus("2017/dimension-radius-arc.skp")).unwrap();
+    let edge = m.radial_dimensions[0].edge.expect("the measured edge");
+    let arc = m
+        .geometry
+        .iter()
+        .find_map(|r| {
+            let e = r.mesh.edges.iter().find(|e| e.pid == edge)?;
+            r.curves.get(e.curve? as usize)?.arc.clone()
+        })
+        .expect("the measured arc");
+    m.radial_dimensions[0].edge = None;
+    m.radial_dimensions[0].arc = Some(arc);
+    let (bytes, _) = m.to_release(skpwright::Release::R2017).unwrap();
+    std::fs::write(&input, bytes).unwrap();
+
+    let r = skpwright(&["convert", &path(&input)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(
+        r.err
+            .contains("note: 1 radial dimensions hold their arc instead of naming an edge"),
+        "{}",
+        r.err
+    );
+    let written = dir.join("edgeless-2026.skp");
+    let m = skpwright::Model::read(&written).unwrap();
+    assert_eq!(m.container, skpwright::Container::Zip);
+}
+
+#[test]
 fn convert_refuses_to_replace_a_file_without_force() {
     let dir = scratch("force");
     let out = path(dir.join("out.skp"));

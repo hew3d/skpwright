@@ -264,6 +264,22 @@ fn slots_of<'a>(
     })
 }
 
+/// An arc from the 14 f64 of a `CArcCurve` (§6.4), inches: centre,
+/// normal, x axis, start and end angle, y axis.
+pub(crate) fn arc_of(p: &[f64; 14]) -> crate::Arc {
+    let m = |v: [f64; 3]| v.map(|x| x / INCH);
+    let x = [p[6], p[7], p[8]];
+    crate::Arc {
+        center_m: m([p[0], p[1], p[2]]),
+        normal: [p[3], p[4], p[5]],
+        x_axis_m: m(x),
+        y_axis_m: m([p[11], p[12], p[13]]),
+        radius_m: (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() / INCH,
+        start_rad: p[9],
+        end_rad: crate::read26::full_circle_end(p[9], p[10]),
+    }
+}
+
 /// The curves of the map slots of `ranges`, serialization order, each arc's
 /// 14-f64 body (§6.4: centre, normal, x axis, start, end, y axis) turned
 /// into an [`Arc`]. An arc's member count is the number of edges naming it.
@@ -291,20 +307,10 @@ fn curves_of(
             Slot::Object(Entity::ArcCurve { pid, params: p }) => {
                 index_of_slot.insert(i, out.len());
                 slots_out.push(i);
-                let m = |v: [f64; 3]| v.map(|x| x / INCH);
-                let x = [p[6], p[7], p[8]];
                 out.push(crate::Curve {
                     pid: *pid,
                     members: 0,
-                    arc: Some(crate::Arc {
-                        center_m: m([p[0], p[1], p[2]]),
-                        normal: [p[3], p[4], p[5]],
-                        x_axis_m: m(x),
-                        y_axis_m: m([p[11], p[12], p[13]]),
-                        radius_m: (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() / INCH,
-                        start_rad: p[9],
-                        end_rad: crate::read26::full_circle_end(p[9], p[10]),
-                    }),
+                    arc: Some(arc_of(p)),
                 });
             }
             _ => {}
@@ -1997,6 +2003,25 @@ impl Model {
             j.m_bool("diameter", d.diameter);
             j.key("leader");
             j.f64_arr(&d.leader);
+            j.key("arc");
+            match &d.arc {
+                Some(a) => {
+                    j.begin_obj();
+                    j.key("center_m");
+                    j.f64_arr(&a.center_m);
+                    j.key("normal");
+                    j.f64_arr(&a.normal);
+                    j.key("x_axis_m");
+                    j.f64_arr(&a.x_axis_m);
+                    j.key("y_axis_m");
+                    j.f64_arr(&a.y_axis_m);
+                    j.m_f64("radius_m", a.radius_m);
+                    j.m_f64("start_rad", a.start_rad);
+                    j.m_f64("end_rad", a.end_rad);
+                    j.end_obj();
+                }
+                None => j.raw_null(),
+            }
             j.m_str("text_override", &d.text_override);
             j.m_bool("aligned", d.aligned);
             j.m_usize("arrow", d.arrow as usize);

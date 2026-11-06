@@ -1347,6 +1347,8 @@ object reference      an edge of the measured arc or circle    [0x5dc1]
 f64                   the leader's angle on the curve, radians [0x5dc3]
 f64                   the leader end's offset from the curve   [0x5dc4]
 u8                    1 a diameter (the circle), 0 a radius (the arc) [0x5dc5]
+14 f64                only when the edge reference is null: the measured
+                      arc, laid out as a CArcCurve's (§6.4)
 ```
 
 The reference names a `CEdge`, not the curve: the circle's measured
@@ -1369,6 +1371,37 @@ authored after the rule was found, reads 4.3711 and −79.211; the rule
 puts its end at (93.191, −33.103), and its twin's bounds reach exactly
 there. A radial dimension lives in the entity list like a linear one;
 each of these files ends its root list with it.
+
+A radial dimension whose edge reference is null holds the measured arc
+itself: after the diameter byte come the 14 f64 of a `CArcCurve` (§6.4),
+centre, normal, radius-scaled x axis, start and end angle, y axis, in
+inches in the frame of the dimension's entity list. Seen on one
+third-party 2017 model (`{17.1.173}`, 920,694 bytes, the dimension in
+a component definition's entity list; the record at 0x981be, after the
+class definition at 0x981a5): pid 2761, edge `00 00` at 0x981d7,
+leader (1.0249, 0.6626), radius byte 0 at 0x981e9, then from 0x981ea
+the 14 f64: centre (0.7330, 0, 1.7550), normal (0, 1, 0), x axis
+(0, 0, 4), angles 0 and π/2, y axis (4, 0, 0). This is a quarter arc
+of radius 4, and `y = normal × x` holds. The 14 f64 span 112 bytes,
+0x981ea to 0x98259, so the next record, a `CDimensionLinear`, starts
+at 0x9825a, the byte after the 14th f64 (at 0x98252).
+
+Every radial dimension of the corpus (`dimension-radial`,
+`dimension-radial-2`, `dimension-radius-arc` and `annotation-order` of
+every release) names an edge and holds no arc. Read without the arc,
+the 112 bytes after the diameter byte were taken for records.
+
+The dimension's list holds no edges. The group that holds it is placed
+at (−0.7330, 0, −1.7550) inches, which puts the arc's centre on the
+origin of the list that places the group. Three component definitions
+of the model hold quarter arcs of radius 4 centred on their own
+origin, with the same normal, x axis and angles. The arc is therefore
+likely a copy of an arc in another entity list, which the edge
+reference cannot name: it has no instance path (unlike a linear
+dimension's anchors, §10.1). Which edit leaves a dimension
+without its edge, and how the 2026 container stores one (no `0x5dc2` has
+been seen), are not known: the condition (a null edge) and the arc's
+presence are taken from this one model and are a **candidate**.
 
 ### 10.13 CPolyline3d (schema 0)
 
@@ -3869,7 +3902,7 @@ of the stream or of another record; **undecoded** and **unobserved** =
 | CGroup | 1 | entity lists | Full | object | byte-identical to CComponentInstance (§7.2) |
 | CDimension | 1 | (base class) | Resync | inline | never observed standalone |
 | CDimensionLinear | 6 | entity lists | Full | object | exact layout; two-entity anchors (§10.1) |
-| CDimensionRadial | 2 | entity lists | Full | object | a curve's radius or diameter, by one of its edges (§10.12) |
+| CDimensionRadial | 2 | entity lists | Full | object | a curve's radius or diameter, by one of its edges or by the arc it holds (§10.12) |
 | CText | 9 | entity lists | Full | object | both variants; exact layout (§10.2) |
 | CSectionPlane | 2 | entity lists | Full | object | plane equation in the list's local frame; exact extent (§10.3) |
 | CImage | 1 | entity lists | Full | object | instance layout: definition pointer + transform (§10.4) |

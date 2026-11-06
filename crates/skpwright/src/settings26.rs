@@ -752,6 +752,8 @@ pub(crate) fn radial_dimensions(
                 aligned: flag(base.get(0x59DB)),
                 font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
                 edge: uint(d.get(0x5DC1)),
+                // No 2026 dimension without an edge has been observed.
+                arc: None,
                 leader: [
                     f64_at(d.get(0x5DC3)).unwrap_or(0.0),
                     f64_at(d.get(0x5DC4)).unwrap_or(0.0),

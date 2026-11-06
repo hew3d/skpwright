@@ -289,6 +289,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
                 edge: child(&v.edge),
                 leader: v.leader,
                 diameter: v.diameter != 0,
+                arc: v.arc,
             }),
         },
         Body::Polyline(v) => Entity::Polyline {

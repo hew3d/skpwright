@@ -1,7 +1,8 @@
 //! Production-scale models that cannot ship in the corpus (third-party
 //! files without redistribution rights). Point `SKPWRIGHT_EXTERNAL_MODELS`
 //! at a directory of `.skp` files to run; without it the test passes
-//! vacuously. Every 2017 file there must read on the continuous walk
+//! vacuously. Every stream-container file there must read whole by the
+//! grammar, write back byte for byte, and read on the continuous walk
 //! without a desync, and every `<name> (2026).skp` next to a `<name>.skp`
 //! must read equivalent to it (geometry counts, definitions, materials,
 //! layers, scenes with their hidden layers, section planes).
@@ -9,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use skpwright::{Container, Model};
+use skpwright::{Container, Diagnostic, Model};
 
 fn models() -> Vec<PathBuf> {
     let Some(dir) = std::env::var_os("SKPWRIGHT_EXTERNAL_MODELS") else {
@@ -48,6 +49,40 @@ fn every_external_2017_model_reads_on_the_continuous_walk() {
         );
         assert!(!m.definitions.is_empty(), "{}: no definitions", p.display());
         assert!(m.camera.is_some(), "{}: no camera", p.display());
+    }
+}
+
+#[test]
+fn every_external_stream_model_reads_whole_and_writes_back() {
+    for p in models() {
+        let data = std::fs::read(&p).unwrap();
+        if skpwright::detect_container(&data) != Container::Stream {
+            continue;
+        }
+        let m = Model::parse(&data).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let refused = m.diagnostics.iter().find_map(|d| match d {
+            Diagnostic::WholeFileRefused { detail } => Some(detail.clone()),
+            _ => None,
+        });
+        assert_eq!(refused, None, "{}: not read by the grammar", p.display());
+        assert!(
+            m.diagnostics
+                .iter()
+                .any(|d| matches!(d, Diagnostic::WholeFile)),
+            "{}: not read whole",
+            p.display()
+        );
+        skpwright::verify(&data).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        // A radial dimension names an edge of the measured curve, or holds
+        // the arc itself (§10.12).
+        for d in &m.radial_dimensions {
+            assert!(
+                d.edge.is_some() || d.arc.as_ref().is_some_and(|a| a.radius_m > 0.0),
+                "{}: radial dimension {} names neither an edge nor an arc",
+                p.display(),
+                d.pid
+            );
+        }
     }
 }
 

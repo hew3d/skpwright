@@ -691,6 +691,9 @@ struct Tables {
     bounds: HashMap<usize, Option<[[f64; 3]; 2]>>,
     /// Radial dimensions whose edge the container does not hold.
     lost_radial_dimensions: usize,
+    /// Radial dimensions holding their arc rather than an edge (§10.12),
+    /// a form not observed in the 2026 container.
+    lost_edgeless_radials: usize,
     /// Texts and dimensions with an anchor on where two edges meet whose
     /// second edge the file does not hold.
     lost_crossings: usize,
@@ -1314,7 +1317,11 @@ fn container(
             .filter(|(_, d)| owns(d.def_index))
             .filter_map(|(di, d)| {
                 let Some(&edge) = d.edge.and_then(|p| edge_id.get(&p)) else {
-                    t.lost_radial_dimensions += 1;
+                    if d.edge.is_none() && d.arc.is_some() {
+                        t.lost_edgeless_radials += 1;
+                    } else {
+                        t.lost_radial_dimensions += 1;
+                    }
                     return None;
                 };
                 let id = ids.keep(d.pid);
@@ -2511,6 +2518,7 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
         live: live_runs(model),
         bounds: HashMap::new(),
         lost_radial_dimensions: 0,
+        lost_edgeless_radials: 0,
         lost_crossings: 0,
         hatch_ids: Vec::new(),
         instance_hatch: HashMap::new(),
@@ -3824,6 +3832,12 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
         doc.notes.push(format!(
             "{} radial dimensions measure an edge their entity list does not hold and are left out",
             tables.lost_radial_dimensions
+        ));
+    }
+    if tables.lost_edgeless_radials > 0 {
+        doc.notes.push(format!(
+            "{} radial dimensions hold their arc instead of naming an edge, which this writer cannot express in the 2026 container, and are left out",
+            tables.lost_edgeless_radials
         ));
     }
     if tables.lost_relationships > 0 {

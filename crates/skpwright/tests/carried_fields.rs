@@ -1072,3 +1072,75 @@ fn a_shadow_studys_time_and_direction_survive_a_2017_write() {
         assert_eq!(found.entries, study.entries, "{owner:?}");
     }
 }
+
+/// A radial dimension that names no edge holds the measured arc itself,
+/// as a `CArcCurve`'s 14 f64 after the diameter byte (§10.12, read from
+/// a third-party 2017 model): the arc survives a 2017 write, and the file
+/// reads whole, reproduces byte for byte and walks without a desync.
+#[test]
+fn radial_dimension_without_an_edge_carries_its_arc() {
+    let mut m = Model::read(corpus("2017/dimension-radius-arc.skp")).unwrap();
+    assert_eq!(m.radial_dimensions.len(), 1);
+    let edge = m.radial_dimensions[0].edge.expect("the measured edge");
+    let arc = m
+        .geometry
+        .iter()
+        .find_map(|r| {
+            let e = r.mesh.edges.iter().find(|e| e.pid == edge)?;
+            r.curves.get(e.curve? as usize)?.arc.clone()
+        })
+        .expect("the measured arc");
+    let d = &mut m.radial_dimensions[0];
+    d.edge = None;
+    d.arc = Some(arc.clone());
+
+    let (bytes, notes) = m.to_release(skpwright::Release::R2017).unwrap();
+    assert!(
+        !notes.iter().any(|n| n.contains("radial")),
+        "notes: {notes:?}"
+    );
+    skpwright::verify(&bytes).unwrap();
+    let b = Model::parse(&bytes).unwrap();
+    assert!(
+        b.diagnostics
+            .iter()
+            .any(|d| matches!(d, skpwright::Diagnostic::WholeFile)),
+        "{:?}",
+        b.diagnostics
+    );
+    assert!(!b.diagnostics.iter().any(|d| d.is_desync()));
+    assert_eq!(b.radial_dimensions.len(), 1);
+    let y = &b.radial_dimensions[0];
+    assert_eq!(y.edge, None);
+    let a = y.arc.as_ref().expect("the arc read back");
+    let close = |p: &[f64], q: &[f64]| p.iter().zip(q).all(|(x, y)| (x - y).abs() < 1e-12);
+    assert!(
+        close(&a.center_m, &arc.center_m)
+            && close(&a.normal, &arc.normal)
+            && close(&a.x_axis_m, &arc.x_axis_m)
+            && close(&a.y_axis_m, &arc.y_axis_m)
+            && close(
+                &[a.radius_m, a.start_rad, a.end_rad],
+                &[arc.radius_m, arc.start_rad, arc.end_rad]
+            ),
+        "{a:?} != {arc:?}"
+    );
+    assert_eq!(
+        (y.leader, y.diameter),
+        (
+            m.radial_dimensions[0].leader,
+            m.radial_dimensions[0].diameter
+        )
+    );
+
+    // The 2026 form of such a dimension is unobserved: the writer leaves
+    // it out and says so.
+    let doc = Document::from_model(&m).unwrap();
+    assert!(
+        doc.notes()
+            .iter()
+            .any(|n| n.contains("hold their arc instead of naming an edge")),
+        "{:?}",
+        doc.notes()
+    );
+}

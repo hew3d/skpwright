@@ -261,6 +261,27 @@ release of it.
   and the C ABI's `openskp_write_2017` (use `skpwright_write_release(m,
   path, 2017)`).
 
+### Fixed
+
+- **Grammar:** A radial dimension that names no edge holds the measured
+  arc after its diameter byte, as the 14 f64 of a `CArcCurve` (spec
+  §10.12, **candidate**, from one third-party 2017 model). The grammar
+  refused a file holding one, and the model fell to the byte-scan
+  fallback with most of its geometry lost; such a file now reads
+  whole and writes back byte for byte. `RadialDimension` gains `arc`
+  (`Option<Arc>`, `None` when `edge` names one; the struct has a
+  `Default`), the JSON a radial dimension's `arc`, and the stream
+  writer writes the arc of a dimension without an edge. The 2026 writer
+  leaves such a dimension out with a note, its 2026 form being
+  unobserved.
+- **CLI:** `convert` to the 2026 container prints the writer's notes on
+  what the file could not take, as a conversion to a stream release
+  does.
+- **Tests:** The opt-in `external_models` test requires every
+  stream-container model to read whole by the grammar and to write back
+  byte for byte, and every radial dimension to name an edge or hold an
+  arc.
+
 ## [0.5.0] (2026-10-11)
 
 OpenSKP writes as well as reads, in both containers. A 2026 file opens

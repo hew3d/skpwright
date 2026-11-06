@@ -598,7 +598,12 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
             bytes
         }),
         None => skpwright::Document::from_model(&model)
-            .and_then(|doc| doc.write())
+            .and_then(|doc| {
+                for n in doc.notes() {
+                    io.note(&format!("note: {n}"));
+                }
+                doc.write()
+            })
             .map_err(|e| skpwright::Error(e.to_string())),
     };
     let written = bytes

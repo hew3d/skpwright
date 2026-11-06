@@ -283,6 +283,19 @@ fn inches(m: [f64; 3]) -> [f64; 3] {
     m.map(inch)
 }
 
+/// An arc as the 14 f64 of a `CArcCurve` (§6.4), inches: centre,
+/// normal, x axis, start and end angle, y axis.
+fn arc_params(a: &crate::Arc) -> [f64; 14] {
+    let mut p = [0.0f64; 14];
+    p[..3].copy_from_slice(&inches(a.center_m));
+    p[3..6].copy_from_slice(&a.normal);
+    p[6..9].copy_from_slice(&inches(a.x_axis_m));
+    p[9] = a.start_rad;
+    p[10] = a.end_rad;
+    p[11..].copy_from_slice(&inches(a.y_axis_m));
+    p
+}
+
 fn put(dst: &mut [u8], at: usize, src: &[u8]) {
     dst[at..at + src.len()].copy_from_slice(src);
 }
@@ -1411,14 +1424,7 @@ impl<'m> Builder<'m> {
                     members: count,
                 }),
                 Some(a) => {
-                    // §6.4: centre, normal, x axis, start, end, y axis.
-                    let mut p = [0.0f64; 14];
-                    p[..3].copy_from_slice(&inches(a.center_m));
-                    p[3..6].copy_from_slice(&a.normal);
-                    p[6..9].copy_from_slice(&inches(a.x_axis_m));
-                    p[9] = a.start_rad;
-                    p[10] = a.end_rad;
-                    p[11..].copy_from_slice(&inches(a.y_axis_m));
+                    let p = arc_params(a);
                     let mut head = [0u8; 5];
                     put(&mut head, 1, &count.to_le_bytes());
                     Body::ArcCurve(Box::new(ArcCurve17 {
@@ -1926,17 +1932,29 @@ impl<'m> Builder<'m> {
             .enumerate()
             .filter(|(_, d)| owns(d.def_index))
         {
-            // The measured edge, in the same entity list.
+            // The measured edge, in the same entity list; without one,
+            // the measured arc itself (§10.12).
             let edge = d
                 .edge
                 .and_then(|p| self.locate(ri, p, false, &[]))
                 .filter(|(_, path)| path.is_empty());
-            let Some((edge, _)) = edge else {
-                self.notes.push(format!(
-                    "radial dimension {} measures an edge its entity list does not hold and is left out",
-                    d.pid
-                ));
-                continue;
+            let (edge, arc) = match (edge, &d.arc) {
+                (Some((edge, _)), _) => (Ptr::Ref(edge), None),
+                (None, Some(a)) if d.edge.is_none() => (Ptr::Null, Some(arc_params(a))),
+                (None, None) if d.edge.is_none() => {
+                    self.notes.push(format!(
+                        "radial dimension {} names no edge and holds no arc and is left out",
+                        d.pid
+                    ));
+                    continue;
+                }
+                _ => {
+                    self.notes.push(format!(
+                        "radial dimension {} measures an edge its entity list does not hold and is left out",
+                        d.pid
+                    ));
+                    continue;
+                }
             };
             let id = self.id();
             let pid = self.pids.keep(d.pid);
@@ -1957,9 +1975,10 @@ impl<'m> Builder<'m> {
                     font: self.dimension_font(d.font),
                     aligned: d.aligned as u8,
                     arrow: d.arrow,
-                    edge: Ptr::Ref(edge),
+                    edge,
                     leader: d.leader,
                     diameter: d.diameter as u8,
+                    arc,
                 })),
             ));
         }

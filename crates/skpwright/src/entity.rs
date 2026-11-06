@@ -386,6 +386,9 @@ pub struct RadialDimensionBody {
     /// The leader's angle on the curve and its end's offset (§10.12).
     pub leader: [f64; 2],
     pub diameter: bool,
+    /// The measured arc, held when the edge pointer is null: the 14 f64
+    /// of a `CArcCurve` (§6.4), inches.
+    pub arc: Option<[f64; 14]>,
 }
 
 /// A text annotation's payload (§10.2), boxed behind [`Entity::Text`].
@@ -980,7 +983,8 @@ fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// `CDimensionRadial` schema 2 (SKP_FORMAT §10.12): preamble + drawbase +
 /// text-override string + font object + u8 aligned + u32 arrow + the
 /// pointer to an edge of the measured arc or circle + 2 f64 (leader
-/// placement) + u8 diameter.
+/// placement) + u8 diameter, then, when the edge pointer is null, the
+/// measured arc as the 14 f64 of a `CArcCurve`.
 fn r_cdimensionradial(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
     let drawn = Drawn::of(ar.take(10)?);
@@ -991,6 +995,16 @@ fn r_cdimensionradial(ar: &mut CArchive) -> Result<Entity, Stall> {
     let edge = ar.read_object()?;
     let leader = [ar.f8()?, ar.f8()?];
     let diameter = ar.take(1)?[0] != 0;
+    let arc = match edge {
+        Child::Null => {
+            let mut p = [0.0f64; 14];
+            for x in p.iter_mut() {
+                *x = ar.f8()?;
+            }
+            Some(p)
+        }
+        _ => None,
+    };
     Ok(Entity::RadialDimension {
         pid,
         body: Box::new(RadialDimensionBody {
@@ -1002,6 +1016,7 @@ fn r_cdimensionradial(ar: &mut CArchive) -> Result<Entity, Stall> {
             edge,
             leader,
             diameter,
+            arc,
         }),
     })
 }

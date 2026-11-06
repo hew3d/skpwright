@@ -977,6 +977,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     },
                     diameter: rd.diameter,
                     leader: rd.leader,
+                    arc: rd.arc.as_ref().map(crate::model::arc_of),
                     text_override: rd.text_override.clone(),
                     font: font_of(&rd.font),
                     aligned: rd.aligned,

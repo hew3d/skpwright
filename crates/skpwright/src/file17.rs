@@ -522,6 +522,9 @@ pub(crate) struct RadialDimension17 {
     pub leader: [f64; 2],
     /// 1 for a diameter, 0 for a radius.
     pub diameter: u8,
+    /// The measured arc when no edge is named (§10.12): the 14 f64 of a
+    /// `CArcCurve` (centre, normal, x axis, start and end angle, y axis).
+    pub arc: Option<[f64; 14]>,
 }
 
 /// A 3D polyline (§10.13): a chain of points.
@@ -1900,7 +1903,13 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             dimension_style(ar, &mut v.font, &mut v.aligned, &mut v.arrow)?;
             ar.ptr_to(&mut v.edge, &["CEdge"])?;
             ar.f64s(&mut v.leader)?;
-            ar.u8(&mut v.diameter)
+            ar.u8(&mut v.diameter)?;
+            if matches!(v.edge, Ptr::Null) {
+                ar.f64s(v.arc.get_or_insert([0.0; 14]))?;
+            } else {
+                v.arc = None;
+            }
+            Ok(())
         }
         Body::Polyline(v) => {
             pre(ar, &mut v.pre)?;
