@@ -198,8 +198,10 @@ fn every_container_flag_and_bound_matches_sketchup() {
                 .unwrap_or(&[])
                 .to_vec();
             let bounds = c.get(0x13A0).and_then(|r| r.bytes()).map(|b| {
-                b.chunks_exact(8)
-                    .map(|x| (f64::from_le_bytes(x.try_into().unwrap()) * 1e6).round() as i64)
+                b.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|x| (f64::from_le_bytes(*x) * 1e6).round() as i64)
                     .collect()
             });
             (flag, bounds)

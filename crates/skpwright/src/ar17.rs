@@ -425,8 +425,10 @@ impl<'a> Ar<'a> {
             let mut raw = vec![0u8; n * 2];
             self.bytes(&mut raw)?;
             v.0 = raw
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
         } else {
             let n = v.0.len();

@@ -804,8 +804,10 @@ pub(crate) fn pattern_lines(b: &[u8]) -> Option<Vec<HatchLine>> {
         return None;
     }
     let f: Vec<f32> = b
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     let mut lines = Vec::new();
     let mut i = 0;
@@ -822,7 +824,12 @@ pub(crate) fn pattern_lines(b: &[u8]) -> Option<Vec<HatchLine>> {
             origin: [head[1], head[2]],
             shift: head[3],
             offset: head[4],
-            dashes: pairs.chunks_exact(2).map(|p| (p[0], p[1])).collect(),
+            dashes: pairs
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| (p[0], p[1]))
+                .collect(),
         });
         i += 6 + 2 * n;
     }

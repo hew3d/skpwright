@@ -246,7 +246,9 @@ fn parse_dae(name: &str) -> Dae {
         // one position source per SketchUp geometry
         let pos_src = vpos.values().next().expect("geometry without POSITION");
         g.pos = sources[pos_src]
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| [c[0], c[1], c[2]])
             .collect();
 

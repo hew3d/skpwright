@@ -1160,7 +1160,9 @@ fn container(
                 return Err(err(pl.at, "polyline points are not whole 3-f64 points"));
             }
             let points_m = data
-                .chunks_exact(24)
+                .as_chunks::<24>()
+                .0
+                .iter()
                 .map(|c| {
                     let f = |k: usize| f64::from_le_bytes(c[k * 8..k * 8 + 8].try_into().unwrap());
                     [f(0) / INCH, f(1) / INCH, f(2) / INCH]

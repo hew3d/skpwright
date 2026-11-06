@@ -194,8 +194,10 @@ fn long_name_escalated_strings_decode() {
             if let Some((n, at)) = skpwright::mfc_strlen(&d, i) {
                 if (255..0xFFFF).contains(&n) && at + n * 2 <= d.len() {
                     let units: Vec<u16> = d[at..at + n * 2]
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
                         .collect();
                     if let Ok(s) = String::from_utf16(&units) {
                         found.push(s);

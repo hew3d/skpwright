@@ -207,10 +207,7 @@ fn parse_dae(name: &str) -> Dae {
             }
         }
         let pos_src = vpos.values().next().expect("geometry without POSITION");
-        g.pos = sources[pos_src]
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect();
+        g.pos = sources[pos_src].as_chunks::<3>().0.to_vec();
 
         for (_, pb) in blocks(&gb, "polylist") {
             let mut voff = 0usize;

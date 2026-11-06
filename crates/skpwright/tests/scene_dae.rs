@@ -224,10 +224,7 @@ fn dae_leaf_sets(name: &str) -> Vec<BTreeSet<[i64; 3]>> {
             .split_ascii_whitespace()
             .map(|t| t.parse().unwrap())
             .collect();
-        geoms.insert(
-            gid,
-            vals.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
-        );
+        geoms.insert(gid, vals.as_chunks::<3>().0.to_vec());
         from = gend;
     }
 

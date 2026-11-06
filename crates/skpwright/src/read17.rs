@@ -1599,7 +1599,7 @@ mod tests {
                             format!(
                                 "{}x {}",
                                 n - o.get(k).copied().unwrap_or(0),
-                                &k[part.len()..].chars().take(90).collect::<String>()
+                                k[part.len()..].chars().take(90).collect::<String>()
                             )
                         })
                         .collect();

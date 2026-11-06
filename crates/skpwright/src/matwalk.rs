@@ -354,8 +354,10 @@ fn utf16(d: &[u8], p: usize) -> Option<(String, usize)> {
     let end = chars_at + n * 2;
     let raw = d.get(chars_at..end)?;
     let s: String = char::decode_utf16(
-        raw.chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]])),
+        raw.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c)),
     )
     .map(|c| c.unwrap_or('\u{FFFD}'))
     .collect();
