@@ -34,4 +34,5 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: |
           npm install
+          python3 -m pip install kaitaistruct
           ./scripts/verify.sh
