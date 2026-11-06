@@ -69,7 +69,12 @@ fn checkpoint_set(r: Release) -> Vec<&'static str> {
         ]);
     }
     if r >= Release::R2019 {
-        v.push("layer-linestyle.skp");
+        v.extend([
+            "layer-linestyle.skp",
+            "settings-dictionaries.skp",
+            "edge-dashes-off.skp",
+            "annotation-defaults.skp",
+        ]);
     }
     if r >= Release::R2020 {
         v.extend([
@@ -463,6 +468,9 @@ fn rendering_as_held_by(ro: &mut skpwright::RenderingOptions, release: Release) 
         ro.background_photo_opacity = d.background_photo_opacity;
         ro.foreground_photo = d.foreground_photo;
         ro.foreground_photo_opacity = d.foreground_photo_opacity;
+    }
+    if release < Release::R2019 {
+        ro.dashes = None;
     }
     if release.rendering_len() <= 179 {
         ro.xray_opacity = d.xray_opacity;
@@ -1086,6 +1094,23 @@ fn every_older_file_reads_as_its_2017_save() {
             if b.scenes.is_empty() {
                 a.scenes.clear();
             }
+            // ... and the dictionaries, annotation defaults and dashes
+            // switch it sets on the box's settings.
+            a.dictionaries
+                .retain(|x| b.dictionaries.iter().any(|y| y.owner == x.owner));
+            if let (Some(t), Some(u)) = (a.text_defaults.as_mut(), b.text_defaults.as_ref()) {
+                t.leader = u.leader;
+            }
+            if let (Some(d), Some(e)) =
+                (a.dimension_defaults.as_mut(), b.dimension_defaults.as_ref())
+            {
+                d.radius_prefix = e.radius_prefix;
+                d.hide_foreshortened = e.hide_foreshortened;
+                d.hide_small = e.hide_small;
+            }
+            if let Some(r) = a.rendering.as_mut() {
+                r.dashes = None;
+            }
             a
         } else {
             a
@@ -1133,7 +1158,9 @@ fn every_older_file_writes_back_as_its_release() {
                     assert!(
                         ["layer folders", "layer line styles", "guide dash patterns"]
                             .iter()
-                            .any(|k| n.starts_with(k)),
+                            .any(|k| n.starts_with(k))
+                            || n.ends_with("dashes are written as the default document's")
+                            || n.contains("dictionary sets of lists or settings"),
                         "{what}: note {n:?}"
                     );
                 }
@@ -1149,7 +1176,19 @@ fn every_older_file_writes_back_as_its_release() {
             );
             assert_eq!(b.version, target.version_string(), "{what}");
             // Written to a release that holds instance identifiers, a
-            // model without them gets new ones.
+            // model without them gets new ones. The dictionaries of line
+            // styles and layer folders stay out of an earlier release.
+            let mut a = a.clone();
+            if target < r {
+                a.dictionaries.retain(|x| {
+                    !matches!(
+                        x.owner,
+                        skpwright::Owner::LineStyles
+                            | skpwright::Owner::LineStyle(_)
+                            | skpwright::Owner::LayerFolder(_)
+                    )
+                });
+            }
             assert_equivalent(&a, &as_held_by(b, r), &what);
         }
         let d17 = std::fs::read(&twin).unwrap();

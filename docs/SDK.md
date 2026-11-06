@@ -4,7 +4,7 @@ Skpwright reads and writes SketchUp `.skp` files without the Trimble SDK:
 releases 3 to 8 and 2013 to 2020 (the stream container) and the 2026
 container as SketchUp 2026 and 2027 save it. One library and one API
 serve both, and every file comes out as the same `Model`. Releases 2021
-to 2025 are unobserved (see the
+to 2025 are supported through the 2026 container (see the
 [support matrix](../README.md#support-matrix), which gives the evidence per
 release). The stream container is `{3.x}` to `{20.x}`; the 2026
 container is `{26.2.0}` and `{27.0.267}` in the observed files. The core is a pure-Rust library whose only
@@ -15,8 +15,8 @@ it, and any language that can parse JSON can consume the C ABI's output.
 |---|---|---|---|
 | 3, 4, 5, 6, 7, 8 | stream | yes | yes (`Model::write_as`, `skpwright_write_release`) |
 | 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020 | stream | yes | yes (`Model::write_as`, `skpwright_write_release`) |
-| 2026 and 2027 (`{26.2.0}`, `{27.0.267}`) | 2026 | yes | yes (`Model::write`, `skpwright_write`) |
-| 2021 to 2025 desktop | 2026 (expected) | expected, unobserved | no release-specific writer |
+| 2026 and 2027 (`{26.2.0}`, `{27.0.267}`) | 2026, revisions 17 and 18 | yes | yes (`Model::write`, `Model::to_archive`, `skpwright_write`) |
+| 2021 to 2025 desktop | 2026 | supported through the shared container; any revision reads; no real file observed | revision 17 files; not independently opened in those apps; no release-specific writer |
 
 SketchUp numbered its releases 3 to 8 and then by year from 2013, so
 there are no releases 9 to 12. See the
@@ -283,6 +283,45 @@ the stored value without a stated meaning. Images and archive entries
 (`png`, `hdr`, `thumbnail`) are the bytes the archive holds; the writer
 writes them as given, and a missing one is left out of the file.
 
+### Revisions
+
+A 2026-container file declares a model revision (`docs/SKP_FORMAT.md`
+§16.27): 17 for the web app's files (`{26.2.0}`), 18 for SketchUp 2027's
+(`{27.0.267}`). SketchUp 2027 opens a file of revision 18
+or lower whatever its version label; its desktop app refuses a hand-edited file of a higher one (the web app accepted it; no real file above 18 exists). Every post-2017 feature is treated as needing revision 18
+(`Feature::since`) except the current-settings record of a renamed style
+(`CurrentStyle`), which needs 17; this is the writer's convention, and
+SketchUp 2027's opening of a revision-17 file with a hatch pattern
+(`corpus/2027/rev-r74-17-hatch.skp`) shows revision does not gate it there.
+
+```rust
+use skpwright::{ArchiveTarget, Revision};
+let model = skpwright::Model::read("model-2026.skp")?;
+assert_eq!(model.revision(), Some(Revision::R17));  // None for a stream-container model
+for e in model.save_history() {                     // &[SaveEntry]: app, time, build
+    println!("{} at {}", e.app, e.time);
+}
+println!("{:?} need {}", model.features_used(), model.min_revision());
+// The lowest revision that holds the model, no lower than its own (what
+// Model::write writes); or exactly 17 (dropping what only 18 holds, with
+// notes) or 18. Any other revision is an error.
+let (bytes, notes) = model.to_archive(ArchiveTarget::ByContent)?;
+let (bytes, notes) = model.to_archive(ArchiveTarget::Revision(Revision::R17))?;
+let doc = skpwright::Document::from_model_for(&model, ArchiveTarget::Revision(Revision::R18))?;
+assert_eq!(doc.revision(), Some(Revision::R18));    // the file's own value, newer ones included
+```
+
+A file of a revision above 18 (SketchUp 2027 desktop refuses a hand-edited
+one; no real file exists) reads as 18 with
+`Diagnostic::NewerRevision { revision, read_as, unknown_records }`; a
+header revision byte that differs from `meta/meta.dat`'s is
+`Diagnostic::RevisionMismatch { meta, header }`; a missing or damaged
+`meta/meta.dat` is `Diagnostic::MalformedMeta { detail }`. All three are
+informational (not `is_desync`), and are listed in the JSON `diagnostics`
+(`newer_revision`, `revision_mismatch`, `malformed_meta`) of a file that has
+them. `Features::min_revision` covers the `Features` fields only; use
+`Model::min_revision` for section-plane hatch and the default section fill style.
+
 ### Error handling and diagnostics
 
 `Model::parse` fails only when the container is unrecognized or
@@ -423,7 +462,8 @@ its settings do not name; a `Material` its
 `leader_hidden`; a `Font` its `model_height` and `height_m`; a
 `Camera` its `aspect_ratio`, `scale_2d` and `offset_2d`; the model its
 `thumbnail` and `preview`, `classifications`, `active_layer`,
-`current_material`, `selected_scene` and `app_session_count`. Each of
+`current_material`, `selected_scene`, `app_session_count`, `revision`
+and `save_history`. Each of
 these types except `Attributes`, `Guide`, `ImagePlacement`, `Material`,
 `Style`, `Font` and `Camera` has a `Default`, so a program builds one by
 naming the fields it sets; the fields added in 0.5.0 break a struct
@@ -533,7 +573,8 @@ document's `camera`, `rendering`, `shadows`, `units`, `axes`,
 `text_defaults`, `dimension_defaults`, `anti_aliased_textures`,
 `animation`, and `geo_located`, `styles` (with their `active_style`
 index) and their watermarks, `watermarks` (the current view's), `fonts`,
-`texts`, `dimensions`, and any desync diagnostics. `container` is
+`texts`, `dimensions`, `revision` (the 2026 container's model revision,
+`null` for any other model), and any desync diagnostics. `container` is
 `"stream"`, `"zip"` or `"unknown"`. A `features` object (every list of
 `Model::features`, with image and archive entries reduced to their byte
 counts) is present only while the model uses a post-2017 feature, so the
@@ -580,6 +621,18 @@ world-space assembly in any language.
   2020 and those written with post-2017 features, with matching content
   apart from the thumbnails it regenerates (`docs/WRITING.md`, and the
   SketchUp acceptance record in `docs/DEVELOPMENT.md`).
+- **Known limits of the 2026 style writer.** (1) The active style's
+  saved document is rewritten from the model's current rendering
+  options (as SketchUp's own conversion does), so a `styles` entry for
+  the active style that differs from `Model::rendering` is not kept as
+  given; the other styles are written as given. (2) Style archive
+  folders are made unique case-insensitively with a numeric suffix. A
+  style whose folder name already ends in `_1`, or two names that differ
+  only in case, get a suffixed folder (`Name1`, `Name_11`) rather than
+  the `<name>_1` folder SketchUp would write for the current-settings
+  document; the folder is recorded in the style record, and the reader
+  does not depend on the `_1` suffix, but whether SketchUp does for a
+  colliding name is unobserved.
 - Some record contents remain unknown but are skipped with exact extents
   — see `docs/SKP_FORMAT.md` §15 and §16.9 for the inventory.
 
@@ -612,10 +665,9 @@ on; `docs/SKP_FORMAT.md` §14.4).
   layout details of those releases are marked candidate in the spec.
   Every observed file of 2018 to 2020 was written by SketchUp 2027 saving
   to that release, and the post-2017 features are pinned by files saved
-  by SketchUp 2027 (`corpus/2027`). Releases 2021 to 2025 are unobserved:
+  by SketchUp 2027 (`corpus/2027`). Releases 2021 to 2025 are supported:
   a file of the 2026 container is read as such whatever its version
-  string, which is expected to work and unverified. SketchUp 2026 and
-  2021 to 2025 have not been shown to open Skpwright-written files.
+  string, and files written at revision 17 are the ones to hand them.
 - **Evidence depth.** Release 2017 has 92 authored minimal pairs, COLLADA
   oracles and production-scale third-party models; 2026 has a twin of
   every 2017 file but one plus a production model, and the post-2017

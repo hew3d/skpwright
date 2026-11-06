@@ -78,7 +78,7 @@ continue-past-unknown parsing has to be architected, not patched in.
     escapes, escalated strings.
   - `read26.rs`, `settings26.rs`, `zip.rs` — the 2026 container: the ZIP
     reader and the tagged record tree; the path every file of SketchUp
-    2026 and 2027 takes (2021 to 2025 unobserved).
+    2026 and 2027 takes, and releases 2021 to 2025 with them.
   - `features.rs`, `read26x.rs`, `build26x.rs` — the post-2017 features:
     the `Features` types, the reader that fills them from the record tree
     and the archive's XML entries, and the writer that puts them back
@@ -169,6 +169,10 @@ The current test suite is the acceptance record
   `post2017_layers_render.rs`, `post2017_pbr_env.rs`,
   `post2017_pages_misc.rs`). Single-option files not in the corpus are
   read from an authoring folder when it exists.
+- Every 2026-container file reads with its model revision, a revision
+  above 18 as 18 with a diagnostic (SketchUp 2027 desktop refuses a hand-edited one; no real file exists), and a model writes at the lowest
+  revision that holds it or at the one asked for, 17 leaving out what
+  only 18 holds (`crates/skpwright/tests/revision26.rs`, spec §16.27).
 - SketchUp acceptance of written releases: for each release from 3 to
   8 and 2013 to 2016, corpus models converted with `skpwright convert
   --to <release>` were opened in SketchUp Make 2017 (driven through the
@@ -369,11 +373,13 @@ Roughly in order of likely value:
   other than JPEG and PNG have layouts read from production models that
   cannot be redistributed (`SKP_FORMAT.md` §8.2): each needs an authored
   file that varies one setting.
-- **Releases 2021–2025.** Unobserved. `detect_container` reads any file
+- **Releases 2021–2025.** Supported. `detect_container` reads any file
   whose header strings are followed by a ZIP archive as a 2026 file, and
   the 2026 reader reports record tags it does not know at the top level
   and in entity containers as diagnostics, so a file from those releases
-  would parse with its structural differences listed rather than fail. Evidence would need saves from those releases.
+  parses with its structural differences listed rather than failing. No
+  real file of them is in the corpus; saves from those releases would
+  widen the evidence.
 - **Remaining 2026 unknowns.** `docs/SKP_FORMAT.md` §16.16. New 2026
   evidence is cheapest as web-app conversions of 2017 corpus files
   (`corpus/2026/README.md`); settings the web app cannot edit come from

@@ -1,9 +1,9 @@
 //! Clean-room reader and writer for the SketchUp `.skp` format: releases
 //! 3 to 8 and 2013 to 2020 (`{3.x}` to `{20.x}`, the stream container:
 //! one MFC `CArchive` object stream) and the container SketchUp 2026 and
-//! 2027 save (`{26.x}`, `{27.x}`: a ZIP archive of tagged records; saves
-//! of 2021 to 2025 are expected to read alike but none has been
-//! observed). Both containers yield the same [`Model`]. Derived solely from observed `.skp` files and
+//! 2027 save (`{26.x}`, `{27.x}`: a ZIP archive of tagged records; releases
+//! 2021 to 2025 use it too). Both containers yield the same [`Model`].
+//! Derived solely from observed `.skp` files and
 //! their COLLADA exports — no Trimble SDK. It writes both containers:
 //! [`Model::write`] authors a 2026 file from a model and [`Model::write_as`]
 //! a file of any release from 3 to 2020; [`Document`] and [`StreamDocument`]
@@ -36,6 +36,7 @@ mod read26;
 mod read26x;
 mod release;
 mod resolve;
+mod revision;
 mod settings;
 mod settings17;
 mod settings26;
@@ -51,7 +52,7 @@ pub use doc17::StreamDocument;
 pub use doc26::Document;
 pub use env::WriteEnv;
 pub use features::{
-    Crs, CurrentStyle, Environment, EnvironmentImage, Features, HatchLine, HatchPattern,
+    Crs, CurrentStyle, Environment, EnvironmentImage, Feature, Features, HatchLine, HatchPattern,
     HatchTexture, LayerFolder, PageEnvironment, PageExtras, PbrMaterial, PbrTexture, Procedure,
     ProcedureKind, ProcedureResult, RenderHatch, Snap,
 };
@@ -62,6 +63,7 @@ pub use model::{Error, Model, Node};
 #[cfg(feature = "mutation")]
 pub use release::mutation;
 pub use release::Release;
+pub use revision::{ArchiveTarget, Revision, SaveEntry};
 pub use settings::{
     Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,
     MatchPhoto, RadialDimension, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes,
@@ -595,11 +597,39 @@ pub enum Owner {
     LayerFolder(usize),
     /// Index into `Model::features.hatch_patterns` (§16.10).
     HatchPattern(usize),
+    /// Index into `Model::styles`: a style of the list, apart from the
+    /// current settings (§16.8).
+    Style(usize),
+    /// Index into `Model::scenes`: the scene's copy of the shadow
+    /// settings (§16.8).
+    SceneShadowInfo(usize),
+    /// Index into `Model::scenes`: the scene's copy of the axes (§16.8).
+    SceneAxes(usize),
+    /// The material list itself (§16.8).
+    Materials,
+    /// The layer list itself (§16.8).
+    Layers,
+    /// The definition list itself; the stream container does not hold
+    /// its dictionaries (§16.8).
+    Definitions,
+    /// The scene list itself (§16.8).
+    Scenes,
+    /// The style list itself (§16.8).
+    Styles,
+    /// The line-style list itself (§16.8).
+    LineStyles,
+    /// The hatch-pattern list itself; 2026 container only (§16.8).
+    HatchPatterns,
+    /// The environment list itself; 2026 container only (§16.8).
+    Environments,
 }
 
 impl Owner {
-    /// An owner only the 2026 container holds: the model's settings
-    /// and lists rather than an object of its drawing.
+    /// A settings or list owner: the model's settings and lists rather
+    /// than an object of its drawing. The 2026 container holds all of
+    /// them; the stream container holds those its release has a record
+    /// for (`Definitions`, `HatchPatterns`, `Environments` and
+    /// `HatchPattern` in none).
     pub(crate) fn is_settings(self) -> bool {
         matches!(
             self,
@@ -611,6 +641,17 @@ impl Owner {
                 | Owner::SceneRendering(_)
                 | Owner::LayerFolder(_)
                 | Owner::HatchPattern(_)
+                | Owner::Style(_)
+                | Owner::SceneShadowInfo(_)
+                | Owner::SceneAxes(_)
+                | Owner::Materials
+                | Owner::Layers
+                | Owner::Definitions
+                | Owner::Scenes
+                | Owner::Styles
+                | Owner::LineStyles
+                | Owner::HatchPatterns
+                | Owner::Environments
         )
     }
 }
@@ -887,6 +928,27 @@ pub enum Diagnostic {
     /// loss is recorded on `Model::diagnostics`, like every other fallback
     /// here, rather than left silent.
     UnresolvedSharedTexture { count: usize },
+    /// A 2026-container file whose header revision byte (§16.27) is not
+    /// the revision `meta/meta.dat` holds; the model takes the latter.
+    /// SketchUp 2027 opens such a file (`corpus/2027/rev-hdr-99.skp`).
+    /// Informational.
+    RevisionMismatch { meta: u16, header: u8 },
+    /// A 2026-container file of a revision newer than any this crate
+    /// knows (§16.27): read as `read_as`, the newest known. The record
+    /// tree describes itself, so the records of the newer revision that
+    /// the reader does not know are skipped: `unknown_records` of them,
+    /// counted where the reader checks for unknown tags. Informational.
+    NewerRevision {
+        revision: u16,
+        read_as: u16,
+        unknown_records: usize,
+    },
+    /// `meta/meta.dat` of a 2026-container file is absent, damaged or
+    /// lacks a record the reader takes the revision or the save history
+    /// from (the revision then falls back to the header byte, the history
+    /// to what could be read). One diagnostic per problem. Informational:
+    /// the model's content is not affected.
+    MalformedMeta { detail: String },
 }
 
 /// Why a candidate run was filtered out of [`geometry_runs`].
@@ -919,6 +981,9 @@ impl Diagnostic {
                 | Diagnostic::PadSlotBound { .. }
                 | Diagnostic::MaterialLinkFallback { .. }
                 | Diagnostic::UnresolvedSharedTexture { .. }
+                | Diagnostic::RevisionMismatch { .. }
+                | Diagnostic::NewerRevision { .. }
+                | Diagnostic::MalformedMeta { .. }
         )
     }
 }

@@ -107,7 +107,7 @@ The `h-` files and `g-def-thumbcam`, `g-page-*` and `g-sections-two` use the sam
 | `j-guide-stipple.skp` | four guide lines with the dash patterns `-`, `.`, `_`, `-.-` (masks 0x3333, 0x8888, 0xF0F0, 0x1C47 at `0x426b`) |
 | `j-ro-display-text-off.skp`, `j-ro-display-dims-off.skp`, `j-ro-profiles-only.skp` | one display option each changed from the box model: text off (`0x7344`), dimensions off (`0x7345`), draw profiles only (`0x7355`) |
 | `j-ro-edge-type-1.skp`, `j-ro-edge-mode-2.skp` | the edge type 1 (`0x7342`, style item 1001) and the edge display mode 2 (`0x7341`, style item 1000) |
-| `j-attr-style.skp` | a dictionary `d` (`k` = `v`) on the style; held by the current-settings record only (`0x01f4 > 0x0206 > 0x6978 > 0x697b > 0x6b6c`), not by the list entry |
+| `j-attr-style.skp` | a dictionary `d` (`k` = `v`) on the style's current settings (`0x01f4 > 0x0206 > 0x6978 > 0x697b > 0x6b6c`); the list entry stays without |
 | `j-attr-axes.skp` | a dictionary on the axes (`0x01fc > 0x4650 > 0x07d0`) |
 | `j-attr-shadow.skp` | a dictionary on the shadow settings (`0x0204 > 0x6590`) |
 | `j-attr-linestyle.skp` | a dictionary on the first line style (`0x0208 > 0x4074 > 0x4075 > 0x4076`) |
@@ -122,4 +122,57 @@ The `h-` files and `g-def-thumbcam`, `g-page-*` and `g-sections-two` use the sam
 | `proc-followme.skp` | a square profile extruded along a two-segment path by Procedures ▸ Follow Me with the profile and the path selected beforehand: the procedure `SU.Extrude` with an empty parameter string and one result group `Extrusion` |
 | `proc-solid-union.skp`, `proc-solid-subtract.skp` | the two cubes combined by Solid Tools, union and subtract |
 
+
+## Annotation defaults, dashes, style flag and the lists' dictionaries
+
+| file | purpose |
+|---|---|
+| `n-base.skp` | the base model saved unchanged, for the files that change nothing |
+| `n-text-leader-viewbased.skp` | Model Info ▸ Text ▸ Leader: View Based (`0x57ea` 1) |
+| `n-dim-no-prefix.skp`, `n-dim-hide-foreshortened.skp`, `n-dim-hide-small.skp`, `n-dim-highlight.skp` | Expert Dimension Settings, one switch each: Show radius/diam prefix off (`0x5fbf`), Hide when foreshortened on (`0x5fc0`), Hide when too small on (`0x5fc2`), Highlight non-associated dimensions on (`0x5fbd`) |
+| `n-ro-dashes-off.skp` | Styles ▸ Edit ▸ Edge Settings ▸ Dashes off (`0x734c`, style item 1016; the style's modified flag `0x697c` set) |
+| `n-style-edge-colour.skp` | the edge colour mode set to 2 (by axis) without updating the style: `0x697c` 1 |
+| `n-style-edge-colour-restored.skp` | the same mode set and set back before saving: `0x697c` 0 |
+| `n-style-edge-colour-updated.skp` | the same mode set and the style updated: `0x697c` 0 |
+| `n-ro-fog.skp` | fog on, a setting no style item holds: `0x697c` 0 |
+| `n-diffusion-image.skp`, `n-overlay.skp` | a diffusion image added with opacity 0.3; an overlay registered and enabled: both hold `n-base.skp`'s entries but `meta.dat` |
+| `n-attr-style-entry.skp` | a dictionary `d` (`k` = `v`) on the style of the list (`0x0206 > 0x6978 > 0x6979 > 0x6b6c`) |
+| `n-attr-page-shadow.skp`, `n-attr-page-axes.skp` | a dictionary on page `S1`'s shadow settings (`0x7148 > 0x714e > 0x6590`) and on its axes (`0x7148 > 0x714f > 0x4650 > 0x07d0`) |
+| `n-attr-materials.skp`, `n-attr-layers.skp`, `n-attr-definitions.skp`, `n-attr-pages.skp`, `n-attr-styles.skp`, `n-attr-linestyles.skp`, `n-attr-hatchpatterns.skp`, `n-attr-environments.skp` | a dictionary on a list itself, in an entity base that leads the list record: materials `0x30d4`, layers `0x3a98`, definitions `0x1770` (after its `0x0063`), pages `0x6d60` (with page `S1`), styles `0x6978`, line styles `0x4074`, hatch patterns `0x7d00`, environments `0x7918` |
+
 The other single-option page files (`k-page-<option>-off`, one per page option) each clear one bit of the saved-properties word; the committed ones pin the camera, hidden-geometry and environment bits (`crates/skpwright/tests/post2017_pages_misc.rs`).
+
+## Model revision (spec §16.27)
+
+The `rev-resave-` files are SketchUp 2027's saves of an unmodified
+source. The other `rev-` files are not authored: each is a SketchUp file
+with one version field changed and nothing else, made with
+`crates/skpwright/examples/stamp.rs` (the `meta/meta.dat` records,
+rewritten at the same length with the integrity word recomputed, and the
+header byte) or by rewriting the header label in place (same length,
+outside the integrity word). The source is `f-hatch-pattern.skp`
+(revision 18, `{27.0.267}`, one hatch pattern) or `corpus/2026/box.skp`
+(revision 17, `{26.2.0}`). The last column is what SketchUp 2027
+(27.0.267) did when the file was opened and saved again.
+
+| file | source | changed | SketchUp 2027 |
+|---|---|---|---|
+| `rev-r74-0-box.skp` | `2026/box.skp` | `meta.dat` `0x74` 17 → 0 (header byte left at 17) | opens |
+| `rev-r74-17-hatch.skp` | `f-hatch-pattern.skp` | `0x74` and header byte 18 → 17 | opens with the hatch pattern kept |
+| `rev-r74-19-refused.skp` | `f-hatch-pattern.skp` | `0x74` 18 → 19 | does not open |
+| `rev-hdr-99.skp` | `f-hatch-pattern.skp` | header byte 18 → 99 | opens |
+| `rev-ver-25.skp` | `f-hatch-pattern.skp` | header label `{27.0.267}` → `{25.0.000}` | opens with the hatch pattern kept |
+| `rev-r76-99.skp` | `f-hatch-pattern.skp` | `0x76` 26 → 99 | opens |
+| `rev-r77-9.skp` | `f-hatch-pattern.skp` | `0x77` 3 → 9 | opens |
+| `rev-resave-box.skp` | `2026/box.skp` | SketchUp 2027's save of the source | revision 18, `{27.0.267}`, the sections `0x0211`, `0x0215`, `0x0218` added empty; history `Pre SU 2021`, `SketchUp Web`, `SketchUp Client (MacQt) 27.0.267` |
+| `rev-resave-hatch.skp` | `f-hatch-pattern.skp` | SketchUp 2027's save of the source | the history's last entry keeps its place with a new time; nothing appended |
+
+Saves by SketchUp 2027 of the three files above that were stamped
+(`rev-r74-0-box`, `rev-r74-17-hatch`, `rev-ver-25`) wrote revision 18 and
+`{27.0.267}`; those saves were not committed.
+
+The same run on files not committed: `0x74` 1, 5, 10, 14 and 16 on
+`box.skp` open; 20, 40 and 99 on `f-hatch-pattern.skp` are refused, also
+with the header byte set to the same value; header bytes 19, 20 and 40
+open; the labels `{21.…}`, `{28.…}` and `{99.…}` on both sources open;
+`0x76` 21 and 27 and `0x77` 1 open.

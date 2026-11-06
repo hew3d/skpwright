@@ -292,10 +292,13 @@ pub(crate) struct Layer17 {
 pub(crate) struct Space {
     pub pre: Pre,
     pub drawbase: Drawbase,
-    pub a3: [u8; 3],
+    /// The material list's entity preamble (§5.1): where the list's
+    /// dictionaries sit.
+    pub materials_pre: Pre,
     pub materials: Vec<Ptr>,
     pub current_material: Ptr,
-    pub b3: [u8; 3],
+    /// The layer list's entity preamble.
+    pub layers_pre: Pre,
     pub layers: Vec<Ptr>,
     pub active_layer: Ptr,
     /// Three bytes, a string and nine bytes after the active layer, from
@@ -1360,11 +1363,13 @@ fn layer(ar: &mut Ar, v: &mut Layer17) -> R {
 fn space(ar: &mut Ar, v: &mut Space) -> R {
     pre(ar, &mut v.pre)?;
     drawbase(ar, &mut v.drawbase)?;
-    let n = ar.release().space_run_len();
-    ar.bytes(&mut v.a3[..n])?;
+    // The material and the layer list each open with an entity preamble
+    // (§4, §5.1): absent before release 4, the attribute-container
+    // pointer up to 2016.
+    pre(ar, &mut v.materials_pre)?;
     ar.ptrs(&mut v.materials)?;
     ar.ptr_to(&mut v.current_material, MATERIAL)?;
-    ar.bytes(&mut v.b3[..n])?;
+    pre(ar, &mut v.layers_pre)?;
     ar.ptrs(&mut v.layers)?;
     ar.ptr_to(&mut v.active_layer, LAYER)?;
     if ar.release().space_has_groups() {
@@ -1431,8 +1436,8 @@ fn anchor(ar: &mut Ar, v: &mut Anchor17) -> R {
     ar.ptrs(&mut v.second_path)
 }
 
-/// A shadow record; the document's (`model`) is a byte shorter before
-/// release 4 (§14, [`Release::model_shadow_tail_len`]).
+/// A shadow record; the document's (`model`) holds 13 bytes after the
+/// north vector, a scene's 14 (§10.9).
 fn shadow(ar: &mut Ar, v: &mut Shadow17, model: bool) -> R {
     pre(ar, &mut v.pre)?;
     ar.u32(&mut v.time)?;
@@ -1443,11 +1448,7 @@ fn shadow(ar: &mut Ar, v: &mut Shadow17, model: bool) -> R {
     ar.f64(&mut v.latitude)?;
     ar.f64(&mut v.tz_offset)?;
     ar.f64s(&mut v.north)?;
-    let n = if model {
-        ar.release().model_shadow_tail_len()
-    } else {
-        v.tail.len()
-    };
+    let n = if model { 13 } else { v.tail.len() };
     ar.bytes(&mut v.tail[..n])
 }
 
@@ -2031,7 +2032,8 @@ pub(crate) struct File17 {
     /// The model: its materials, layers, definitions and entities.
     pub space: Space,
     pub shadow: Shadow17,
-    pub scenes_pre: [u8; 2],
+    /// The scene list's entity preamble.
+    pub scenes_pre: Pre,
     pub scenes: Vec<Ptr>,
     pub selected_scene: Ptr,
     pub axes: Axes17,
@@ -2046,12 +2048,12 @@ pub(crate) struct File17 {
     /// The matched photo of the current view: a back-reference to a
     /// scene's `CBackgroundImage` (null in every file without one).
     pub view_photo: Ptr,
-    pub z3: [u8; 3],
+    /// The style list's entity preamble.
+    pub styles_pre: Pre,
     pub styles: Vec<Ptr>,
-    /// The dash patterns, from 2019 (§14).
+    /// The dash patterns' list preamble and the patterns, from 2019 (§14).
+    pub line_styles_pre: Pre,
     pub line_styles: Vec<Ptr>,
-    /// The zero bytes around the dash patterns.
-    pub ls_run: [u8; 3],
     pub active_style: Ptr,
     pub current_style: Ptr,
     pub style_changed: u32,
@@ -2089,7 +2091,7 @@ impl Default for File17 {
             rendering_tail: [0, 0, 0, 0, 1, 0, 0, 0],
             space: Space::default(),
             shadow: Shadow17::default(),
-            scenes_pre: [0; 2],
+            scenes_pre: Pre::default(),
             scenes: Vec::new(),
             selected_scene: Ptr::Null,
             axes: Axes17::default(),
@@ -2102,10 +2104,10 @@ impl Default for File17 {
             fonts_pre: [0; 3],
             fonts: Vec::new(),
             view_photo: Ptr::Null,
-            z3: [0; 3],
+            styles_pre: Pre::default(),
             styles: Vec::new(),
             line_styles: Vec::new(),
-            ls_run: [0; 3],
+            line_styles_pre: Pre::default(),
             active_style: Ptr::Null,
             current_style: Ptr::Null,
             style_changed: 0,
@@ -2163,11 +2165,8 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     ar.bytes(&mut f.rendering_tail[..n])?;
     space(ar, &mut f.space)?;
     shadow(ar, &mut f.shadow, true)?;
-    // The run before the scene list is absent with the container runs
-    // (§14, [`Release::space_run_len`]).
-    if rel.space_run_len() > 0 {
-        run(ar, &mut f.scenes_pre)?;
-    }
+    // The scene list's entity preamble (§4, §5.1).
+    pre(ar, &mut f.scenes_pre)?;
     ar.ptrs(&mut f.scenes)?;
     if rel.has_selected_scene() {
         ar.ptr_to(&mut f.selected_scene, &["CViewPage"])?;
@@ -2207,15 +2206,20 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         }
         return Ok(());
     }
-    ar.ptr_to(&mut f.view_photo, &["CBackgroundImage"])?;
     if rel.has_line_styles() {
-        // The dash patterns, with one zero byte before them and two
-        // after (§14, 2018 → 2019).
-        ar.bytes(&mut f.ls_run[..1])?;
+        // The dash patterns, a list with its own preamble, come before
+        // the matched photo (§14, 2018 → 2019).
+        pre(ar, &mut f.line_styles_pre)?;
         ar.ptrs(&mut f.line_styles)?;
-        ar.bytes(&mut f.ls_run[1..])?;
+    } else if !ar.reading() && (!f.line_styles.is_empty() || f.line_styles_pre != Pre::default()) {
+        return Err(Error(format!(
+            "release {} stores no line styles",
+            rel.number()
+        )));
     }
-    run(ar, &mut f.z3)?;
+    ar.ptr_to(&mut f.view_photo, &["CBackgroundImage"])?;
+    // The style list's entity preamble (§4, §5.1).
+    pre(ar, &mut f.styles_pre)?;
     ar.ptrs(&mut f.styles)?;
     ar.ptr_to(&mut f.active_style, &["CSkpStyle"])?;
     ar.ptr_to(&mut f.current_style, &["CSkpStyle"])?;
@@ -2378,9 +2382,11 @@ pub(crate) fn body_ptrs(b: &mut Body) -> Vec<&mut Ptr> {
             &mut s.pre.attrs,
             &mut s.drawbase.material,
             &mut s.drawbase.layer,
+            &mut s.materials_pre.attrs,
         ];
         v.extend(s.materials.iter_mut());
         v.push(&mut s.current_material);
+        v.push(&mut s.layers_pre.attrs);
         v.extend(s.layers.iter_mut());
         v.push(&mut s.active_layer);
         v.extend(s.groups.2.iter_mut());
@@ -2565,9 +2571,11 @@ pub(crate) fn file_ptrs(f: &mut File17) -> Vec<&mut Ptr> {
         &mut s.pre.attrs,
         &mut s.drawbase.material,
         &mut s.drawbase.layer,
+        &mut s.materials_pre.attrs,
     ];
     v.extend(s.materials.iter_mut());
     v.push(&mut s.current_material);
+    v.push(&mut s.layers_pre.attrs);
     v.extend(s.layers.iter_mut());
     v.push(&mut s.active_layer);
     v.extend(s.groups.2.iter_mut());
@@ -2576,6 +2584,7 @@ pub(crate) fn file_ptrs(f: &mut File17) -> Vec<&mut Ptr> {
     v.extend(s.relationships.iter_mut());
     v.push(&mut s.active_section);
     v.push(&mut f.shadow.pre.attrs);
+    v.push(&mut f.scenes_pre.attrs);
     v.extend(f.scenes.iter_mut());
     v.push(&mut f.selected_scene);
     v.push(&mut f.axes.pre.attrs);
@@ -2585,7 +2594,9 @@ pub(crate) fn file_ptrs(f: &mut File17) -> Vec<&mut Ptr> {
     v.push(&mut f.text_font);
     v.push(&mut f.screen_font);
     v.extend(f.fonts.iter_mut());
+    v.push(&mut f.line_styles_pre.attrs);
     v.push(&mut f.view_photo);
+    v.push(&mut f.styles_pre.attrs);
     v.extend(f.styles.iter_mut());
     v.push(&mut f.active_style);
     v.push(&mut f.current_style);

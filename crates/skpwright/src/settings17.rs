@@ -120,6 +120,9 @@ fn document_tail(
         arrow: u32le(d, b + 14)?,
         text_position: u32le(d, b + 54)?,
         highlight_non_associated: *d.get(b + 22)? != 0,
+        radius_prefix: *d.get(b + 27)? != 0,
+        hide_foreshortened: *d.get(b + 28)? != 0,
+        hide_small: *d.get(b + 37)? != 0,
         color: rgba(b + 46)?,
     };
     let (font, t) = font_ref(d, b + 61, map, s)?;
@@ -130,6 +133,7 @@ fn document_tail(
         arrow: u32le(d, t + 9)?,
         leader_text_color: rgba(t + 14)?,
         screen_text_color: rgba(t + 18)?,
+        leader: u32le(d, t)?,
     });
     s.dimension_defaults = Some(dims);
     Some(())

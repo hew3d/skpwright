@@ -9,7 +9,7 @@ and the SDK's acceptance tests parse all of them.
 | directory | contents |
 |---|---|
 | [`2027/`](2027/) | Files saved by SketchUp 2027, each adding one feature of the 2026 container that did not exist in 2017 (hatch patterns, layer folders, physically based materials, environments and others) to one base model. Purposes in [`2027/README.md`](2027/README.md). |
-| [`2026/`](2026/) | The 2026 corpus: every 2017 corpus model saved by SketchUp 2026 (`{26.2.0}`), the 2026 container. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
+| [`2026/`](2026/) | The 2026 corpus: every 2017 corpus model saved by the SketchUp web app (`{26.2.0}`), the 2026 container. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
 | [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. |
 | [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: whole-file read and write coverage for every release (the grammar of spec §14 holds 3 to 8 and 2013–2020). Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
 | [`2018/`](2018/), [`2019/`](2019/), [`2020/`](2020/) | SketchUp 2018, 2019 and 2020 saves (spec §14.5), the checkpoint set below written by SketchUp 2027 with its save-copy option for the release, from the same-named 2017 models. |
@@ -48,6 +48,9 @@ writing the file back as its release changes.
 | `layer-pagebehavior.skp`, `page-times.skp`, `camera-width.skp` | releases 2018 to 2020 only: a layer whose page behaviour is 1 (the layer's last u32), a page with its own transition 1.25 s and delay 3.5 s (the page's two f64 before the matched photo, −1 when unset), a camera with an image width of 50 inches (the first f64 of the camera tail) |
 | `guide-stipple.skp` | releases 2018 to 2020 only: four guide lines with dash patterns (`-`, `.`, `_`, `-.-`) in the first two bytes of the guide's tail |
 | `layer-linestyle.skp` | releases 2019 and 2020 only: two layers with a dash pattern (`Dash`, `Dot`), the first holding the pattern object the list of twelve refers back to |
+| `settings-dictionaries.skp` | releases 2019 and 2020 only, from the box model: a dictionary `d` whose entry `k` names its owner on the material, layer, scene, style and line-style lists, a style of the list, the current settings, the axes, the shadow settings, a line style, page `S1` and its display, shadow and axes settings, the display settings, and (2020) a layer folder `F`: the entity preambles of §4 and §16.8 |
+| `edge-dashes-off.skp` | releases 2019 and 2020 only, from the box model: Styles ▸ Edit ▸ Edge Settings ▸ Dashes off, the display-settings byte 2019 adds at +7, and the style's changed flag |
+| `annotation-defaults.skp` | releases 2019 and 2020 only, from the box model: Model Info ▸ Text ▸ Leader View Based and the Expert Dimension Settings Show radius/diam prefix off, Hide when foreshortened on, Hide when too small on (§10.11) |
 | `layer-folder.skp` | release 2020 only: a folder holding a layer and a hidden subfolder with one, and a layer in no folder |
 | `layer-folders-two.skp`, `layer-folders-nested.skp`, `layer-folder-hidden.skp` | release 2020 only: two top-level folders (one hidden, with two layers in the first), three folders nested with the middle one hidden, one hidden top-level folder |
 
@@ -76,6 +79,13 @@ with are in [`2027/README.md`](2027/README.md) and are asserted by
 the offsets. Some authoring attempts left no trace in the saved file and
 have no file here (a diffusion image, an open group), which the spec
 records as unknown (§16.16).
+
+Beside them, the `rev-` files are one of those files or
+`2026/box.skp` with one version field of the container changed (the
+model revision, the header's revision byte or label, a `meta/meta.dat`
+field), each with what SketchUp 2027 did on opening it, and SketchUp
+2027's re-saves of the two sources; they pin the model revision of spec
+§16.27 and are asserted by `crates/skpwright/tests/revision26.rs`.
 
 ## Authoring conventions
 

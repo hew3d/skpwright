@@ -2391,27 +2391,58 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
+/// The revision `target` names for `model` (§16.27), or the error for
+/// one that is not written.
+fn target_revision(model: &Model, target: crate::ArchiveTarget) -> Result<crate::Revision, Error> {
+    use crate::{ArchiveTarget, Revision};
+    match target {
+        // The lowest revision that holds the content, and no lower than
+        // the one the model was read with (or, for a model built in code,
+        // the one its version label names): a re-save keeps the revision
+        // of its file unless an edit added a feature that needs more.
+        ArchiveTarget::ByContent => {
+            let own = model
+                .revision
+                .or_else(|| model.version.starts_with("{27.").then_some(Revision::R18));
+            Ok(own
+                .unwrap_or(Revision::R17)
+                .max(model.min_revision())
+                .clamp(Revision::R17, Revision::NEWEST))
+        }
+        ArchiveTarget::Revision(r) if Revision::WRITTEN.contains(&r) => Ok(r),
+        ArchiveTarget::Revision(r) => Err(Error(format!(
+            "revision {r} is not written: a 2026-container file is written at revision {} or {}",
+            Revision::R17,
+            Revision::R18
+        ))),
+    }
+}
+
+pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<Document, Error> {
     validate(model)?;
-    // The file declares the family whose sections it holds: what only
-    // SketchUp 2027 writes (hatch patterns, environments, snaps,
-    // procedures, a coordinate system ...) makes it a 2027 file; a model
-    // read from a 2026-container file keeps its own family.
-    let desktop = model.version.starts_with("{27.") || {
-        // A renamed current style is no more 2027's than a 2026 file's own
-        // settings; the modified flag is only observed in 2027's files.
-        let mut f = model.features.clone();
-        let modified = f.current_style.take().is_some_and(|c| c.modified);
-        !f.is_empty() || modified
-    };
-    let version = if desktop {
+    let revision = target_revision(model, target)?;
+    if revision == crate::Revision::R17 {
+        if let Some((kept, notes)) = crate::build26x::strip_to_r17(model) {
+            let mut doc = build(&kept, revision)?;
+            doc.notes.splice(0..0, notes);
+            return Ok(doc);
+        }
+    }
+    build(model, revision)
+}
+
+/// The document of `model` at `revision`, which holds everything the
+/// model has: the version label and the meta fields are the ones of the
+/// writer line of that revision. `model` is validated.
+fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
+    let version = if revision.desktop() {
         "{27.0.267}".to_string()
     } else if model.version.starts_with("{26.") {
         model.version.clone()
     } else {
         "{26.2.0}".to_string()
     };
-    let mut doc = Document::blank(&version);
+    let mut doc = Document::blank(&version, revision);
     let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
     // Ids start past every persistent id the model carries.
@@ -3074,7 +3105,18 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     let current_folder = folder_name(&current_name, &mut style_folders);
     // The current-settings document carries the style's own name: in every
     // observed file it is byte-identical to the active style's document,
-    // only its folder ends in `_1`.
+    // only its folder ends in `_1`. Its item 1016 is the dashes switch of
+    // the current settings (`n-ro-dashes-off`, §16.10).
+    let mut current_items = current.items.clone();
+    if let Some(on) = model.rendering.as_ref().and_then(|r| r.dashes) {
+        match current_items.iter_mut().find(|i| i.id == 1016) {
+            Some(it) => it.value = crate::StyleValue::Bool(on),
+            None => current_items.push(crate::StyleItem {
+                id: 1016,
+                value: crate::StyleValue::Bool(on),
+            }),
+        }
+    }
     doc.set_entry(
         &format!("styles/{current_folder}/style.xml"),
         xml26::style_xml(
@@ -3084,7 +3126,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             current_style.map_or(&current.description, |c| &c.description),
             model.rendering.as_ref().unwrap_or(&current.settings),
             &current_wms,
-            &current.items,
+            &current_items,
             current.strokes.as_ref(),
         )
         .into_bytes(),
@@ -3487,6 +3529,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
         arrow: 3,
         leader_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
         screen_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
+        leader: 2,
     });
     let dd = model
         .dimension_defaults
@@ -3498,6 +3541,9 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
             text_position: 3,
             color: [0x3F, 0x3F, 0x3F, 0xFF],
             highlight_non_associated: false,
+            radius_prefix: true,
+            hide_foreshortened: false,
+            hide_small: false,
         });
     let text_defaults = Record::kids(
         0x01FE,
@@ -3509,7 +3555,7 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 Record::u32(0x57E7, td.arrow),
                 Record::u32(0x57E8, 1),
                 Record::u8(0x57E9, 0),
-                Record::u32(0x57EA, 2),
+                Record::u32(0x57EA, td.leader),
                 Record::u8(0x57EB, 1),
                 rgba(0x57EC, td.leader_text_color),
                 rgba(0x57ED, td.screen_text_color),
@@ -3531,10 +3577,10 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
                 Record::u32(0x5FBC, 10),
                 Record::u8(0x5FBD, dd.highlight_non_associated as u8),
                 rgba(0x5FBE, [0xFF, 0, 0, 0xFF]),
-                Record::u8(0x5FBF, 1),
-                Record::u8(0x5FC0, 0),
+                Record::u8(0x5FBF, dd.radius_prefix as u8),
+                Record::u8(0x5FC0, dd.hide_foreshortened as u8),
                 Record::f64(0x5FC1, 0.6),
-                Record::u8(0x5FC2, 0),
+                Record::u8(0x5FC2, dd.hide_small as u8),
                 Record::f64(0x5FC3, 10.0),
                 rgba(0x5FC4, dd.color),
                 rgba(0x5FC5, [0, 0, 0, 0xFF]),
@@ -3753,7 +3799,14 @@ pub(crate) fn from_model(model: &Model) -> Result<Document, Error> {
     let temp: String = guid.iter().map(|b| format!("{b:02x}")).collect();
     doc.set_entry(
         "meta/meta.dat",
-        xml26::meta_dat(&guid, unit_name, &temp, xml26::now_secs(), desktop),
+        xml26::meta_dat(
+            &guid,
+            unit_name,
+            &temp,
+            xml26::now_secs(),
+            revision,
+            &model.save_history,
+        ),
     );
     doc.set_tree(&top);
     if previews_left_out > 0 {

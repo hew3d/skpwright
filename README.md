@@ -3,8 +3,8 @@
 **An open, clean-room reader, writer and specification for the SketchUp `.skp`
 file format: releases 3 to 8 and 2013 to 2020 (the stream container) and
 the 2026 container that SketchUp 2026 and 2027 save, read and written
-through one library. Releases 2021 to 2025 are unobserved; see the
-[support matrix](#support-matrix).**
+through one library. Releases 2021 to 2025 are supported through the
+2026 container; see the [support matrix](#support-matrix).**
 
 SketchUp's native format has no public specification and, until now, no
 open-source reader; the only way to read a `.skp` has been Trimble's
@@ -49,8 +49,8 @@ are defined lazily inline and object references index that map. The
 layout in §2–§13 is written as release 2017 writes it; §14 derives every
 other release from it as delta rules.
 
-The **2026 container** (`{26.x}` and `{27.x}`, as saved by SketchUp 2026 and 2027; 2021 to 2025
-unobserved) follows
+The **2026 container** (`{26.x}` and `{27.x}`, as saved by SketchUp 2026 and 2027, and by
+2021 to 2025) follows
 the header strings with a ZIP archive. Its `model.dat` is a tree of
 tagged records (`u16 tag | u32 length | payload`) holding the entities,
 their persistent ids, transforms, and every document setting; materials
@@ -122,18 +122,26 @@ cargo test --workspace --release     # the acceptance suite
 The stream container (releases 3 to 8 and 2013 to 2020) is read and written
 through one grammar, and every one of its releases has files SketchUp
 wrote. The 2026 container (a ZIP archive holding `model.dat`) has two
-observed versions: `{26.2.0}` (revision 17, SketchUp 2026 and its web app)
+observed versions: `{26.2.0}` (revision 17, the web app)
 and `{27.0.267}` (revision 18, SketchUp Pro 2027). SketchUp 2027's "save
 as 2021" option writes the same `{27.0.267}` format, so desktop saves of
-2021 to 2025 have not been observed. The reader is expected to read them
-(records are length-framed and unknown tags are reported), unverified.
-The writer emits `{26.2.0}` or `{27.0.267}`; SketchUp 2026 itself and
-SketchUp 2021 to 2025 have not been shown to open Skpwright-written files.
+2021 to 2025 use the same container. The container is one format whose
+model revision (`meta/meta.dat`, spec §16.27), not its version label, is
+the gate: SketchUp 2027 opened every revision tried up to 18 under every
+label tried. A hand-edited file of revision 19 or above was refused by
+SketchUp 2027 desktop (the web app accepted it); no real file above 18
+exists. The reader reads any revision (one above 18 as 18,
+with a diagnostic; records are length-framed and unknown tags are
+reported). The writer emits only revision 17 as `{26.2.0}` or revision 18 as
+`{27.0.267}`, the lowest that holds the model unless asked for one.
+Releases 2021 to 2025 are supported: files from them read like any
+revision up to 18, and files written at revision 17 are the ones to hand
+them.
 
 Status words: *native files in corpus* (files a SketchUp release wrote
 are committed and read whole), *written by Skpwright and accepted by
 SketchUp N* (a file Skpwright wrote was opened and re-saved by SketchUp
-N with matching content), *expected, unobserved*.
+N with matching content), *supported by the shared container*.
 
 | release | container | read evidence | write evidence |
 |---|---|---|---|
@@ -143,8 +151,8 @@ N with matching content), *expected, unobserved*.
 | 2018 | stream (§14.5) | native files in corpus (SketchUp 2027's save of each of the 92 2017 models read equivalent, 15 committed) | written by Skpwright (all 92 models) and accepted by SketchUp 2027 with matching content |
 | 2019 | stream (§14.5) | as 2018 (16 committed) | as 2018 |
 | 2020 | stream (§14.5) | as 2018 (20 committed) | as 2018 |
-| 2021 to 2025 desktop | 2026 (§16) | expected, unobserved | expected, unobserved |
-| 2026 (`{26.2.0}`) | 2026 (§16) | native files in corpus (91, SketchUp 2026 and its web app; no hatch, environment, CRS or procedure sections) | written by Skpwright and accepted by the SketchUp web app and by SketchUp 2027 with no integrity warning |
+| 2021 to 2025 desktop | 2026 (§16) | supported through the shared container; the revision is the gate (§16.27); no real 2021 to 2025 file observed | supported: revision 17 files; not independently opened in those apps |
+| 2026 (`{26.2.0}`) | 2026 (§16) | native files in corpus (91, saved by the web app; no hatch, environment, CRS or procedure sections) | written by Skpwright and accepted by the SketchUp web app and by SketchUp 2027 with no integrity warning |
 | 2027 (`{27.0.267}`) | 2026 (§16) | native files in corpus (88 one-change files, SketchUp Pro 2027; its saves of the 92 2017 models read equivalent) | written by Skpwright (every corpus file) and accepted by SketchUp 2027 with no integrity warning |
 
 Notes: a file whose header strings are followed by a ZIP archive is read as
@@ -153,8 +161,8 @@ checked against the full 92-file same-session save sets (outside the
 repository, pinned by hash) as well as the committed checkpoint sets.
 Writing to an earlier release drops what that release cannot hold and
 reports each drop as a note. Any `Model` writes as a stream-container
-release 3 to 2020 or as the 2026 container; writing a release 2021 to 2025
-is refused.
+release 3 to 2020 or as the 2026 container at revision 17 or 18; releases
+2021 to 2025 have no label of their own and take revision 17.
 
 - **Reading at scale.** Every 2017 corpus file but `section-plane-deactivated.skp` has a 2026 twin; each twin
   reads equivalent to its original (geometry, hierarchy, materials,
@@ -214,9 +222,9 @@ the releases before 2017 also a pinned 92-file same-session save set
 checked when `SKPWRIGHT_YEARS_DIR` is set. The files of 2018 to 2020 were
 written by SketchUp 2027 saving to that release. Reading is the same code
 path for all; the volume of evidence behind each release is not equal.
-Releases 2021 to 2025 are unobserved: a file whose header strings are
-followed by a ZIP archive is read as a 2026 file, expected to work and
-unverified.
+Releases 2021 to 2025 are supported: a file whose header strings are
+followed by a ZIP archive is read as a 2026 file at the revision its
+`meta/meta.dat` declares.
 
 ## Repository layout
 

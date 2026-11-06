@@ -637,21 +637,27 @@ pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
 
 // ---------------------------------------------------------------- meta.dat
 
-/// `meta/meta.dat` (§16.1): the version fields, a fresh model GUID, the
-/// two thumbnail image records, the constant flags, the display unit
-/// name, a temporary path of the observed shape, and the save-history
-/// table with the write time.
+/// `meta/meta.dat` (§16.1, §16.27): the version fields, a fresh model
+/// GUID, the two thumbnail image records, the constant flags, the display
+/// unit name, a temporary path of the observed shape, and the save
+/// history with the write time.
 ///
-/// `desktop` selects the family of SketchUp 2027 (`27.0.267`, meta
-/// revision 18, the writer line of the desktop client) over that of the
-/// web app and SketchUp 2026 (`26.2.0`, revision 17).
+/// `revision` 18 selects the family of SketchUp 2027 (`27.0.267`, the
+/// writer line of the desktop client), 17 that of the web app and
+/// SketchUp 2026 (`26.2.0`). An empty `history` writes the history of a
+/// model converted from a stream-container file and saved once; otherwise
+/// the history is carried and this save is recorded as SketchUp does: the
+/// last entry's time is updated when it names the writing application,
+/// else an entry is appended.
 pub(crate) fn meta_dat(
     guid: &[u8; 16],
     unit_name: &str,
     temp_name: &str,
     when: u32,
-    desktop: bool,
+    revision: crate::Revision,
+    history: &[crate::SaveEntry],
 ) -> Vec<u8> {
+    let desktop = revision.desktop();
     let image = |tag: u16, path: &str| {
         Record::kids(
             tag,
@@ -661,16 +667,38 @@ pub(crate) fn meta_dat(
             )],
         )
     };
-    let history = |name: &str, when: u32, tail: u64| {
-        Record::kids(
-            0x00CA,
-            vec![
-                Record::string(0x00CB, name),
-                Record::u32(0x00CC, when),
-                Record::leaf(0x00CD, tail.to_le_bytes().to_vec()),
-            ],
-        )
+    let entry = |app: &str, time: u32, build: u64| crate::SaveEntry {
+        app: app.to_string(),
+        time,
+        build,
     };
+    let this_save = if desktop {
+        entry(
+            "SketchUp Client (MacQt) 27.0.267",
+            when,
+            0xb46a_5c8d_b7a4_1a4f,
+        )
+    } else {
+        entry("SketchUp Web", when, 0x06ac60d8)
+    };
+    // Known difference: SketchUp rewrites the carried entries' `0xcd` on a
+    // save by another application (§16.27, `rev-resave-box.skp`); the
+    // writer carries them unchanged.
+    let mut entries = history.to_vec();
+    if entries.is_empty() {
+        let pre = if desktop {
+            0x235e_c0de_4405_8c27
+        } else {
+            0x6bef0ae6
+        };
+        entries.push(entry("Pre SU 2021", when, pre));
+        entries.push(this_save);
+    } else {
+        match entries.last_mut() {
+            Some(last) if last.app == this_save.app => last.time = when,
+            _ => entries.push(this_save),
+        }
+    }
     let top = Record::kids(
         0x0064,
         vec![
@@ -678,7 +706,7 @@ pub(crate) fn meta_dat(
             Record::u16(0x0076, 26),
             Record::u16(0x0077, if desktop { 3 } else { 1 }),
             Record::u16(0x0073, 1),
-            Record::u16(0x0074, if desktop { 18 } else { 17 }),
+            Record::u16(0x0074, revision.number()),
             Record::leaf(0x0066, guid.to_vec()),
             image(0x0067, "meta/model_thumbnail.png"),
             image(0x0068, "meta/preview_thumbnail.png"),
@@ -699,26 +727,19 @@ pub(crate) fn meta_dat(
                     0x00C8,
                     vec![Record::kids(
                         0x00C9,
-                        vec![
-                            history(
-                                "Pre SU 2021",
-                                when,
-                                if desktop {
-                                    0x235e_c0de_4405_8c27
-                                } else {
-                                    0x6bef0ae6
-                                },
-                            ),
-                            if desktop {
-                                history(
-                                    "SketchUp Client (MacQt) 27.0.267",
-                                    when,
-                                    0xb46a_5c8d_b7a4_1a4f,
+                        entries
+                            .iter()
+                            .map(|e| {
+                                Record::kids(
+                                    0x00CA,
+                                    vec![
+                                        Record::string(0x00CB, &e.app),
+                                        Record::u32(0x00CC, e.time),
+                                        Record::leaf(0x00CD, e.build.to_le_bytes().to_vec()),
+                                    ],
                                 )
-                            } else {
-                                history("SketchUp Web", when, 0x06ac60d8)
-                            },
-                        ],
+                            })
+                            .collect(),
                     )],
                 )],
             ),
@@ -811,7 +832,7 @@ mod tests {
 
     #[test]
     fn meta_dat_parses_as_records() {
-        let m = meta_dat(&[7u8; 16], "Inches", "x", 1, false);
+        let m = meta_dat(&[7u8; 16], "Inches", "x", 1, crate::Revision::R17, &[]);
         let mut notes = Vec::new();
         let r = Record::parse_model_dat(&m, &mut notes).unwrap();
         assert_eq!(r.tag, 0x64);

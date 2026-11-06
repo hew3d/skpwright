@@ -5,7 +5,7 @@ the files SketchUp 2026 and 2027 save, in the two containers they use:
 the stream container of releases 3 to 8 and 2013 to 2020 (one MFC
 `CArchive` stream, §2–§14) and the 2026 container (a ZIP archive holding a
 self-describing record tree, §16; observed as `{26.2.0}` and `{27.0.267}`
-only, releases 2021 to 2025 unobserved). §2–§13 give the stream
+only; releases 2021 to 2025 use the same container). §2–§13 give the stream
 container's layout as release 2017 writes it; §14 derives every other
 release of it from that layout as delta rules. The specification is established by
 clean-room reverse engineering. Every statement derives from observing
@@ -197,8 +197,9 @@ option sets                 utf16 (empty), u32 2, u32 count, count × set:
 display settings            an entity preamble, then the 206 bytes of §10.7
 8 bytes                     00 00 00 00 01 00 00 00
 THE MODEL                   an entity container (below)
-shadow settings             §10.9
-u16                         0 (one byte before 2017: §14 R2)
+shadow settings             §10.9 (the document's record ends with the
+                            use-the-sun byte)
+entity preamble             the scene list's (§5.1, below)
 u32 count, count × <pointer>   the scenes: CViewPage objects (§10.10)
 <pointer>                   the selected scene
 the axes                    §10.10, 110 bytes
@@ -209,9 +210,11 @@ the axes                    §10.10, 110 bytes
 22 bytes                    text defaults (§10.11)
 <pointer>                   CSkFont: the default screen-text font
 3 bytes, u32 count, count × <pointer>   the fonts (2 bytes before 2017: §14 R2)
-<pointer>, 3 bytes          the current view's matched photo (a CBackgroundImage,
-                            §10.10; null in every file but a Match Photo view's),
-                            then zeros (2 before 2017: §14 R2)
+entity preamble, u32 count, count × <pointer>   from 2019: the line-style
+                            list's preamble and its CCustomLineStyle objects (§14.5)
+<pointer>                   the current view's matched photo (a CBackgroundImage,
+                            §10.10; null in every file but a Match Photo view's)
+entity preamble             the style list's (§5.1, below)
 u32 count, count × <pointer>   the styles: CSkpStyle objects (§10.8)
 <pointer>                   the active style
 <pointer>                   CSkpStyle: the current settings
@@ -230,11 +233,11 @@ share:
 entity preamble             §5.1; the model's attribute pointer holds its
                             dictionaries (`GeoReference`, …)
 drawing-element base        §5.2
-3 bytes                     zeros (2 before 2017: §14 R2)
+entity preamble             the material list's (§5.1, below)
 u32 count, count × <pointer>   materials: CMaterial objects (§8.1); none in a
                             definition
 <pointer>                   the current material (null in a definition)
-3 bytes                     zeros (2 before 2017: §14 R2)
+entity preamble             the layer list's (§5.1, below)
 u32 count, count × <pointer>   layers: CLayer objects (§8.3); a definition holds
                             one, its own copy of the default layer
 <pointer>                   the active layer: the one new entities are drawn
@@ -245,6 +248,19 @@ u32 count, count × <pointer>   THE ENTITY LIST
 u32 count, count × <pointer>   CRelationship objects (§7.1)
 <pointer>                   the list's active section plane (§10.3)
 ```
+
+The material list, the layer list, the scene list, the line-style list
+and the style list each open with an entity preamble (§5.1) of their own:
+`00 00 00` (the attribute pointer alone, `00 00`, before 2017; nothing
+in release 3), whose attribute pointer holds the list's dictionaries
+(§16.8). `corpus/2020/settings-dictionaries.skp` (a dictionary `d` whose
+entry `k` names its owner on each) holds them inline there: the entry
+values `materials` at 0x270b, `layers` at 0x278e, `pages` at 0x126f3,
+`line-styles` at 0x13080 and `styles` at 0x136aa; `corpus/2019` holds the
+same file but the layer folder. Without dictionaries their zero bytes
+look like parts of their neighbours: the scene list's like the last byte
+of the document's shadow record and a u16, the line-style and style
+lists' like zero runs around the matched-photo pointer (§14.5).
 
 Every definition of the file is in the model's definition list, written
 after the definitions it places, so an instance always refers back to
@@ -1120,12 +1136,17 @@ u8               shadows from edges               [0x659d]
 u32              light, 0–100                     [0x659e]
 u32              dark, 0–100                      [0x659f]
 u8               use the sun for shading          [0x65a0]
-u8               0 in every observed file
+u8               0 in every observed scene's record; absent from the
+                 document's
 ```
 
 Whether shadows are displayed is rendering-options byte +27 (§10.7),
 not part of this record. The document's own record is the first in the
-file.
+file; the scene list's preamble follows its use-the-sun byte (§4). In
+`corpus/2020/settings-dictionaries.skp` the dictionary of that
+preamble starts where a scene's record holds its last byte (the entry
+value `pages` at 0x126f3), and the record's own dictionary sits in its
+leading three bytes, its preamble (`shadow` at 0x12655).
 
 Evidence: SketchUp Make 2017 pairs from the Shadows panel (date, time,
 light, dark, use sun for shading, and with shadows displayed: on faces,
@@ -1259,14 +1280,21 @@ blocks:
 |---|---|---|---|
 | dimension defaults | +0 | u8 | text aligned to the dimension line [`0x5fb6`] |
 | | +14 | u32 | arrow: 0 none, 1 slash, 2 dot, 3 closed, 4 open [`0x5fbb`] |
-| | +22 | u8 | mark dimensions not anchored to vertices [`0x5fbd`]: on, SketchUp prefixes their text with `~` and highlights them in the colour at +23 [`0x5fbe`] (255, 0, 0 by default). An Expert Dimension Settings switch; which, by its label, is a **candidate** |
+| | +22 | u8 | Expert Dimension Settings ▸ Highlight non-associated dimensions [`0x5fbd`]: on, SketchUp prefixes the text of a dimension not anchored to vertices with `~` and highlights it in the colour at +23 [`0x5fbe`] (255, 0, 0 by default) |
+| | +27 | u8 | Show radius/diam prefix, 1 by default [`0x5fbf`] |
+| | +28 | u8 | Hide when foreshortened [`0x5fc0`] |
+| | +37 | u8 | Hide when too small [`0x5fc2`] |
 | | +46 | RGBA | colour [`0x5fc4`] |
 | | +54 | u32 | text position: 0 above, 1 centred, 3 outside [`0x5fc6`] |
-| text defaults | +9 | u32 | arrow, same values [`0x57e7`] |
+| text defaults | +0 | u32 | leader: 1 view based, 2 pushpin (the default) [`0x57ea`] |
+| | +9 | u32 | arrow, same values [`0x57e7`] |
 | | +14 | RGBA | leader text colour [`0x57ec`] |
 | | +18 | RGBA | screen text colour [`0x57ed`] |
 
-The other bytes of both blocks are undecoded. After the style
+The other bytes of both blocks are undecoded: among them the f64 at +29
+(0.6) and at +38 (10.0) of the dimension defaults, each after one of the
+two hide switches, which the dialog's sliders beside those switches did
+not change when moved from the keyboard. After the style
 manager's watermark list (§10.8) come a u32 (0) and the byte of Model
 Info ▸ Rendering's anti-aliased textures [`0x020c`] — byte 12 after
 the current settings' style record in a file without watermarks. The
@@ -1285,7 +1313,23 @@ shows none of them, and its 2026 save carrying `0x5fbd` 1; Text (both
 endpoints, both colours), Rendering, Components, Animation and
 Geo-location pages, each converted by the web app; every decoded value
 equals its 2026 record. The text endpoint "Closed Arrow" is the
-default (arrow 3), so that pair changes nothing.
+default (arrow 3), so that pair changes nothing. SketchUp 2027 pairs
+from Model Info ▸ Text (Leader: View Based) and Expert Dimension
+Settings (each switch alone), saved in both containers: in the 2026
+container `corpus/2027/n-text-leader-viewbased.skp` (`0x57ea` 1 at
+0x10a8 of `model.dat`), `n-dim-no-prefix` (`0x5fbf` 0 at 0x1132),
+`n-dim-hide-foreshortened` (`0x5fc0` 1 at 0x1139), `n-dim-hide-small`
+(`0x5fc2` 1 at 0x114e) and `n-dim-highlight` (`0x5fbd` 1 at 0x1121),
+each changing that record alone; in the stream container the four
+leader and expert changes together, `corpus/2020/annotation-defaults.skp`
+(dimension defaults from 0x12696: +27 0 at 0x126b1, +28 1 at 0x126b2,
++37 1 at 0x126bb; text defaults from 0x126d5, leader 1) and
+`corpus/2019/annotation-defaults.skp` (0x12672, 0x12673, 0x1267c,
+0x12696), against the same model's other 2019 and 2020 saves
+(`settings-dictionaries.skp`, `edge-dashes-off.skp`), which hold the
+defaults; the one-change 2026 files tell the four bytes apart.
+`corpus/5/box.skp` holds the leader 2 at the start of its
+18-byte text defaults (0xf8fc).
 
 ### 10.12 CDimensionRadial (schema 2)
 
@@ -1449,7 +1493,9 @@ committed 2016 file, then the 2017 file, of the file named.
      opens `CMaterial`); the definition that holds the template's
      scale figure shows the same two bytes before its layer count
      (0x2e37, 0x2e58). A byte diff slides an inserted zero along a
-     zero run, so a diff places these anywhere in the run;
+     zero run, so a diff places these anywhere in the run. Both runs
+     are the lists' entity preambles (§4), and the byte 2016 lacks is
+     the persistent-id mask (R1);
   3. the 3 zero bytes after a definition's point (§7.1) → 2, so the
      43-byte block after the timestamp is 42 bytes (**candidate**
      for the exact place: bounded within +1..+27 of the block, the
@@ -1458,8 +1504,9 @@ committed 2016 file, then the 2017 file, of the file named.
   4. the u16 0 before the scene list (§4) → one byte (`corpus/
      2016/match-photo.skp` scene count at 0x10eed, 2017 at 0x124c6;
      three zero bytes between the shadow pair `50 00 00 00 2d 00 00
-     00` and the count in 2016, four in 2017). The u16 is shortened
-     to a byte, not absent;
+     00` and the count in 2016, four in 2017). With the byte before it
+     these are the scene list's entity preamble (§4), whose id mask
+     2016 lacks (R1);
   5. the 70 zero bytes after the axes (§4) → 69 (`corpus/2016/
      box.skp`: the maximal zero run is 70 bytes at 0x10e0f, 71 at
      0x123e9 in 2017, the neighbouring byte being a zero too);
@@ -1472,7 +1519,8 @@ committed 2016 file, then the 2017 file, of the file named.
      view holds a matched photo the pointer is not null, `corpus/2017/
      match-photo.skp` 0x13125 `4e 0a`, slot 2638, the scene's
      `CBackgroundImage` declared at 0x1262f, then `00 00 00` and the
-     style count);
+     style count). The run is the style list's entity preamble (§4),
+     whose id mask 2016 lacks (R1);
   9. the u32 0 before the anti-aliased-textures byte → 3 bytes (box
      0x11675, 0x12c57, the position of that byte; **candidate** for
      which of the two zero words before it, this one or the
@@ -1566,7 +1614,7 @@ are writer defaults, not layout changes (see the note after R4).
 | 2018 | `{18.0.1}` | read and write via the shared grammar: the 2017 layout with the rules of §14.5 |
 | 2019 | `{19.0.1}` | read and write via the shared grammar: 2018 plus the rules of §14.5 that name 2019 |
 | 2020 | `{20.0.1}` | read and write via the shared grammar: 2019 plus the rules of §14.5 that name 2020, minus the dash pattern's second id |
-| 2026, 2027 (2021 to 2025 unobserved) | `{26.2.0}`, `{27.0.267}` | the container of the observed files of 2026 and 2027: a ZIP archive after the leading string records, holding a self-describing record tree; §16 specifies it (`corpus/2026/`, `corpus/2027/`). No corpus file carries a version string of 2021 to 2025; a file whose string records are followed by a ZIP archive is read as §16 whatever its version string |
+| 2026, 2027 (2021 to 2025 share the container) | `{26.2.0}`, `{27.0.267}` | the container of the observed files of 2026 and 2027, which releases 2021 to 2025 also use: a ZIP archive after the leading string records, holding a self-describing record tree; §16 specifies it (`corpus/2026/`, `corpus/2027/`). No corpus file carries a version string of 2021 to 2025 (no such file has been observed, which is the evidence column of this row, not a limit on support); a file whose string records are followed by a ZIP archive is read as §16 whatever its version string |
 
 For 2013 to 2016 and for releases 3 to 8 the grammar reproduces every
 committed file, and every file of the same-session sets (92 per
@@ -1636,7 +1684,7 @@ claimed.
 | `scene_has_photo` | scene photo pointer | 3 to 5 |
 | `drawbase_has_locked` | locked byte | 3, 4 |
 | `instance_has_name` | instance name | 3, 4 |
-| release 3 only | `has_attributes`, `camera_is_object`, `space_run_len`, `definition_has_bits`, `layer_has_words`, `curve_has_ends`, `model_shadow_tail_len`, `has_selected_scene`, `scene_has_pair`, `guide_has_tail`, `options_tail_len`, `dimension_defaults_range` | 3 |
+| release 3 only | `has_attributes`, `camera_is_object`, `space_run_len`, `definition_has_bits`, `layer_has_words`, `curve_has_ends`, `has_selected_scene`, `scene_has_pair`, `guide_has_tail`, `options_tail_len`, `dimension_defaults_range` | 3 |
 
 Each transition below names the version-map changes that come with it
 (Appendix C). A schema number is the release's own label; no layout
@@ -1836,10 +1884,11 @@ bumps `CComponentBehavior` 3 → 4, `CConstructionLine` 0 → 1, `CCurve`
   +56..+86, +121..+124 and +129..+173 (125 bytes): the 4 bytes between
   the sky and ground colours are absent too (`corpus/3/box.skp`: sky
   `c6 cd d0 ff` then ground `d2 d0 b9 ff` at 0xdf4).
-- **`space_run_len` (§4, §7.1).** No zero runs in an entity container
-  (the model's drawing base at 0xe25, the material count at 0xe2e),
-  none after a definition's point, none before the scene list or the
-  font list. A release 3 definition holds 35 bytes after its timestamp,
+- **`space_run_len` (§4, §7.1).** No zero run after a definition's
+  point or before the font list; the list preambles of an entity
+  container and the scene list's are absent with the attribute pointer
+  (`has_attributes`: the model's drawing base at 0xe25, the material
+  count at 0xe2e). A release 3 definition holds 35 bytes after its timestamp,
   3 fewer than release 4's (the template figure's definition of `corpus/3/box.skp`: the timestamp
   at 0xa47d and the thumbnail class at 0xa4a4, `corpus/4/box.skp` 38
   bytes from 0xc337 to 0xc361). **Candidate** for which bytes are absent.
@@ -1860,13 +1909,16 @@ bumps `CComponentBehavior` 3 → 4, `CConstructionLine` 0 → 1, `CCurve`
   pointers are confirmed only on single-edge curves and on `arc.skp`;
   for a longer curve the second is taken as the last edge in stream
   order (**candidate**).
-- **`model_shadow_tail_len` (§10.9).** The document's shadow record holds
-  13 bytes after the north vector, a scene's 14. `corpus/3/match-photo.skp`: the document's record
-  `50 00 00 00 2d 00 00 00` at 0xd433 ends `00` and the scene count
-  follows at 0xd43c; `corpus/4/match-photo.skp` holds `00 00` and the
-  byte before the scene list, the count at 0xf387. A scene's record is in
-  `scene-no-camera.skp`† (`years-run.sha256`: times at 0xd2af and
-  0xd3c1). **Candidate** for the absent byte.
+- **The scene list's preamble (§4, `has_attributes`).** The document's
+  shadow record holds 13 bytes after the north vector in every release, a
+  scene's 14; the scene list's entity preamble follows the document's,
+  and release 3 has none. `corpus/3/match-photo.skp`: the document's
+  record `50 00 00 00 2d 00 00 00` at 0xd433 ends `00` and the scene
+  count follows at 0xd43c; `corpus/4/match-photo.skp` holds `00 00`, the
+  preamble's attribute pointer, before the count at 0xf387. A scene's
+  record is in `scene-no-camera.skp`† (`years-run.sha256`: times at
+  0xd2af and 0xd3c1). That the two bytes are a preamble shows in
+  `corpus/2020/settings-dictionaries.skp` (§4).
 - **`has_selected_scene` (§4).** No `CPageList`, so no selected-scene
   pointer; the scene count `00 00 00 00` at 0xd317 of
   `corpus/3/box.skp` is followed by the model axes.
@@ -1923,7 +1975,7 @@ drops in a note and writes the rest.
 **Candidates.** The grammar fixes a place or a reading for each of
 these, and the corpus cannot tell it from another: the place of the 4
 bytes of `photo_tail_len`, the split of the zero run around the option
-sets (`option_sets_after_axes`), the absent byte of `model_shadow_tail_len` (13 against 14), the
+sets (`option_sets_after_axes`), the
 scene byte of `scene_has_photo`, the zero bytes of `space_run_len`, of
 `rendering_parts` (release 4's first gap) and of `has_view_watermarks`,
 and the second end pointer of a multi-edge `curve_has_ends`.
@@ -2063,15 +2115,22 @@ numbers, and the files it writes open in SketchUp 2027.
   `corpus/2019/layer-linestyle.skp` and `corpus/2020/layer-linestyle.skp`.
   The 2026 container stores the same field as a reference to a dash
   pattern (§16.18).
-- **Dash patterns** (`has_line_styles`). Between the current view's
-  matched-photo pointer and the style list (§4) the file lists the twelve
-  built-in dash patterns, `CCustomLineStyle` objects: one zero byte, a u32
-  count (12), the 12 objects, then two zero bytes, in front of the
-  three-byte run that already precedes the style count (five zero bytes
-  in all, 0x12d1a to 0x12d1e, and the style count at 0x12d1f). In
-  `corpus/2019/box.skp`: the null photo pointer at 0x1272f, the zero byte
-  at 0x12731, the count at 0x12732, the first object at 0x1274c and the
-  last at 0x12c7e. An object is
+- **Dash patterns** (`has_line_styles`). After the fonts and in front of
+  the current view's matched-photo pointer (§4) the file lists the twelve
+  built-in dash patterns, `CCustomLineStyle` objects: the list's entity
+  preamble (`00 00 00`), a u32 count (12) and the 12 objects; then come
+  the matched-photo pointer and the style list's preamble. In
+  `corpus/2019/box.skp`: the preamble at 0x1272f, the count at 0x12732,
+  the first object at 0x1274c and the last at 0x12c7e. Where a file of
+  2017 holds the photo pointer, a file of 2019 holds the list's
+  preamble: `corpus/2019/match-photo.skp` has `00 00 00` at 0x133a9
+  before the count and the back-reference `4f 0a` to the scene's
+  `CBackgroundImage` at 0x13994, after the last pattern and in front of
+  the style list's preamble at 0x13996 (in
+  `corpus/2020/match-photo.skp` the back-reference is at 0x13998 and the
+  preamble at 0x1399a); in
+  `corpus/2019/settings-dictionaries.skp` the list's preamble holds the
+  list's dictionary (the entry value `line-styles` at 0x12fe8). An object is
 
   ```
   <preamble>   attribute pointer (00 00) + the persistent id (§5.1)
@@ -2111,11 +2170,18 @@ numbers, and the files it writes open in SketchUp 2027.
   back-reference to that object at the style's index instead of writing it
   again, and the object of the class declaration moves to that layer
   (`layer-linestyle.skp` of 2019 and 2020).
-- **Display settings** (`rendering_parts`). One byte `01` is inserted at
-  +7, in front of the edges u32 (`box.skp`: block at 0x23cc, the byte at
-  0x23d3), making the block 212 bytes; the bytes from +4 are `00 01 00 01
-  01 00 00 00`, so the byte is fixed up to the two equal `01`. It is the
-  same in all eleven files and **undecoded**.
+- **Display settings** (`rendering_parts`). One byte is inserted at +7,
+  in front of the edges u32 (`box.skp`: block at 0x23cc, the byte at
+  0x23d3), making the block 212 bytes: Styles ▸ Edit ▸ Edge Settings ▸
+  Dashes, 1 by default, the 2026 record `0x734c` (§16.10). Turning
+  Dashes off in SketchUp 2027 and saving as 2019 changes that byte to 0
+  (`corpus/2019/edge-dashes-off.skp`: block at 0x2354, the byte at 0x235b;
+  `annotation-defaults.skp` of the same model holds 1 there), and the same
+  byte, at 0x2379, in the 2020 save; the 2026 save
+  (`corpus/2027/n-ro-dashes-off.skp`) changes `0x734c` to 0 at 0x5bc of
+  `model.dat`. Candidate: a sweep of the Model Info and Styles panel
+  settings, each saved as 2019, found no other that changes the byte (the
+  sweep files are not committed).
 
 #### 2019 → 2020
 
@@ -2237,7 +2303,9 @@ production models converted the same way and kept outside the
 repository. The files of `corpus/2027/` (`{27.0.267}`) are SketchUp 2027
 saves, each the same base model with one feature added or one setting
 changed (`corpus/2027/README.md`); they pin everything added after 2017,
-§16.17 to §16.26, and the format is otherwise the one of the 2026 files. Persistent ids survive the conversion (renumbered only where
+§16.17 to §16.26, and the format is otherwise the one of the 2026 files.
+Its `rev-` files, SketchUp files with one version field changed, pin the
+model revision (§16.27). Persistent ids survive the conversion (renumbered only where
 the 2017 file held duplicates), so every field below is pinned to the
 value the 2017 decode gives for the same entity. `tools/skp26.py` is the
 instrument; `crates/skpwright/tests/read26.rs` checks every corpus pair
@@ -2258,7 +2326,7 @@ brackets. Colours are 4 bytes R, G, B, A (`12 34 56 FF` for RGB
 ```
 0x00  FF FE FF 0E + "SketchUp Model"     string record (§2.1)
 0x20  FF FE FF 08 + "{26.2.0}"           version string record ({27.0.267}: FF FE FF 0A …)
-0x34  13 bytes                            56 46 46 08 00 01 00 11 00 + the integrity word (below; 12 00 in place of 11 00 in a {27.0.267} file, at 0x38)
+0x34  13 bytes                            56 46 46 08 00 01 00 + u16 revision (11 00; §16.27) + the integrity word (§16.15; at 0x38 in a {27.0.267} file, revision 12 00)
 0x41  ZIP archive                         PK\x03\x04 …, EOCD at the end
 ```
 
@@ -2268,7 +2336,7 @@ stored or DEFLATE-compressed with valid CRC-32s:
 | entry | contents |
 |---|---|
 | `model.dat` | the model: a record tree (§16.2) |
-| `meta/meta.dat` | the same record format (§16.2) with one-byte tag values: a `0x64` container holding `0x75` the version string (`26.2.0`), `0x76` u16 (26), `0x77`/`0x73`/`0x74` u16 (1, 1, 17; a `{27.0.267}` file holds `27.0.267`, 26, 3, 1, 18), `0x66` the model GUID (16 bytes, new on every save), and `0x67` the archive entry table |
+| `meta/meta.dat` | the same record format (§16.2) with one-byte tag values: a `0x64` container holding `0x75` the version string (`26.2.0`), `0x76` u16 (26), `0x77`/`0x73` u16 (1, 1), `0x74` u16 the model revision (17; §16.27), `0x66` the model GUID (16 bytes, new on every save), `0x67`/`0x68` the two preview image records, and last `0x78` the save history (§16.27); a `{27.0.267}` file holds `27.0.267`, 26, 3, 1, 18 |
 | `materials/<name>/material.xml` | one per material and per layer (`Layer_<name>`); §16.6 |
 | `materials/<name>/<image>` | texture images, byte-identical to the 2017 embedded images; a physically based material's maps are re-encoded PNGs (§16.20) |
 | `hatchpatterns/<name>/hatchpattern.xml`, `hatchpatterns/<name>_1/thumbnail.jpg` | a hatch pattern's definition, and its preview (§16.17) |
@@ -2292,8 +2360,9 @@ written at. In the files of `corpus/2027/` (every entry method 8):
 The entries are listed in this order: `meta/`, `hatchpatterns/`,
 `materials/`, `thumbnails/`, `styles/`, `environments/`,
 `classifications/`, and `model.dat` last (`corpus/2027/i-hatch-texture.skp`,
-`g-env.skp`, `g-pbr-full.skp`). A level-9 stream is not reproduced by
-this project's encoder, which writes levels 0 and 1 (`docs/WRITING.md`).
+`g-env.skp`, `g-pbr-full.skp`). A level-9 stream (all 25 in the corpus) is
+reproduced by zlib 1.2.12 at level 9, and by this project's encoder
+(`docs/WRITING.md`).
 
 ### 16.2 The record tree
 
@@ -2356,9 +2425,10 @@ tags known to be containers.
 `0x0210`, `0x0211`, `0x0215` and `0x0218` are the last sections of a 2027
 file, in the order `0x0206`, `0x0210`, `0x0213`, `0x0207`, `0x0205`,
 `0x020e`, `0x020f`, `0x0215`, `0x0218` (`corpus/2027/g-crs.skp`; `0x0211`
-follows `0x0208`). `0x0211`, `0x0215` and `0x0218` are absent from all 92
-files of `corpus/2026`; every file of `corpus/2027` holds all four, empty
-when the feature is unused. `0x0210 > 0x7918 > 0x7919` is empty in the
+follows `0x0208`). `0x0211`, `0x0215` and `0x0218` are absent from all 91
+files of `corpus/2026` (and from `theater-2026.skp`); every SketchUp 2027 file of `corpus/2027` holds
+all four, empty when the feature is unused (`rev-r74-0-box.skp` is a
+web-app file with one field changed, §16.27). `0x0210 > 0x7918 > 0x7919` is empty in the
 2026 files.
 
 ### 16.4 Entities
@@ -2551,12 +2621,49 @@ current style settings (`0x0206 > 0x6978 > 0x697b > 0x6b6c`, not the
 list entry `0x6979 > 0x6b6c`, which stayed without), the axes (`0x01fc >
 0x4650 > 0x07d0`), the shadow settings (`0x0204 > 0x6590`), a line style
 (`0x4076`), a page (`0x7148 > 0x6f54`) and its display settings
-(`0x7148 > 0x714d > 0x733c`), a layer folder (`0x3e80` below the root;
-the root, and the pages' own shadow and axes records, are not observed)
-and a hatch pattern (`0x7d0a`). The library reads them as the owners
-`CurrentStyle`, `Axes`, `ShadowInfo`, `LineStyle`, `Scene`,
-`SceneRendering`, `LayerFolder` (pre-order) and `HatchPattern`; the
-stream container holds none of them, and a write to it notes the loss.
+(`0x7148 > 0x714d > 0x733c`), a layer folder (`0x3e80` below the root)
+and a hatch pattern (`0x7d0a`). So do (`corpus/2027/n-attr-*.skp`, the
+model.dat offset of the `0x05dd` record in brackets) a style of the list
+(`0x6979 > 0x6b6c`, `n-attr-style-entry` [0x1c0c9]), a page's shadow
+settings (`0x7148 > 0x714e > 0x6590`, `n-attr-page-shadow` [0x1c5fb]) and
+axes (`0x7148 > 0x714f > 0x4650 > 0x07d0`, `n-attr-page-axes` [0x1c70c]),
+and the lists themselves, in an entity base without an id that leads
+the list record (after its `0x0063` word in the definition list): the
+materials `0x01f7 > 0x30d4` [0xf34], the layers `0x01f8 > 0x3a98`
+[0xf74] (where a dictionary set on the layer collection lands, not on
+the root folder `0x3a9b > 0x3e80`), the definitions `0x01f9 > 0x1770`
+[0x11c9], the pages `0x0207 > 0x6d60` [0x1c19e], the styles `0x0206 >
+0x6978` [0x1c0b5], the line styles `0x0208 > 0x4074` [0x993], the hatch
+patterns `0x0211 > 0x7d00` [0xf22] and the environments `0x0210 >
+0x7918` [0x1c17a]. The library reads them as the owners `CurrentStyle`,
+`Style`, `Axes`, `ShadowInfo`, `LineStyle`, `Scene`, `SceneRendering`,
+`SceneShadowInfo`, `SceneAxes`, `LayerFolder` (pre-order),
+`HatchPattern`, `Materials`, `Layers`, `Definitions`, `Scenes`,
+`Styles`, `LineStyles`, `HatchPatterns` and `Environments`.
+
+The stream container holds the same dictionaries in the preambles
+(§5.1) of the same objects: the current settings' and the listed
+styles' `CSkpStyle`, the axes, the shadow record, each
+`CCustomLineStyle`, each `CViewPage` and its display, shadow and axes
+records, each `CLayerGroup`, and the list preambles of §4
+(`corpus/2020/settings-dictionaries.skp` and its 2019 save, one
+dictionary on each, entry values `current-style` at 0x136ea, `style`
+at 0x1295a, `axes` at 0x12f0c, `shadow` at 0x12655, `line-style` at
+0x1311f, `page` at 0x1273a, `page-rendering` at 0x12830,
+`page-shadow` at 0x12d99, `page-axes` at 0x12e42, `folder` at 0x284a).
+In a 2019 `CCustomLineStyle` the u16 of the second id (§14.5) is an
+attribute pointer as well: SketchUp 2027's 2019 save of a line style
+with a dictionary writes a back-reference to the preamble's container
+there (`corpus/2019/settings-dictionaries.skp`: `6d 0a` at 0x130b1,
+before the second id `03 f6 12`), and SketchUp 2027 refuses to open that
+save ("Unexpected file format"). A 2019 file with 0 there opens, and
+SketchUp 2027 reads every other dictionary of it but not the line
+style's; the writer writes 0. The 2020 layout has no second id.
+
+No stream record is known to hold the dictionaries of the definition,
+hatch-pattern and environment lists or of a hatch pattern; a stream
+write notes those as lost, with what a release has no record for (line
+styles before 2019, layer folders before 2020, styles before 6).
 
 ### 16.9 Camera
 
@@ -2621,7 +2728,7 @@ this order:
 | `0x7380` | u8 | hidden geometry [7017] |
 | `0x7381` | u8 | hidden objects [7010, 7018]; a 2017 file's single "hidden geometry" setting converts to both |
 | `0x734b` | u8 | jitter [1012] |
-| `0x734c` | u8 | 1 (undecoded) |
+| `0x734c` | u8 | Edge Settings ▸ Dashes, 1 by default; style item 1016 (`n-ro-dashes-off`, 0 at 0x5bc; the byte at +7 of a 2019 block, §14.5) |
 | `0x734d` / `0x734e` | u8 / u32 | extension / its length [1004 / 1005] |
 | `0x734f` / `0x7350` | u8 / u32 | profiles / their width [1006 / 1007] |
 | `0x7351` / `0x7352` | u8 / u32 | depth cue / its width [1008 / 1009] |
@@ -2805,12 +2912,16 @@ No `0x5dc2` is written in either twin.
 
 Defaults for new texts `0x57e4` (`0x01fe`): leader-text and
 screen-text fonts `0x57e5` / `0x57e6`, arrow `0x57e7` (the text values),
-leader text colour `0x57ec`, screen text colour `0x57ed`; `0x57e8` (1),
-`0x57e9` (0), `0x57ea` (2) and `0x57eb` (1) are undecoded. Defaults for
+leader text colour `0x57ec`, screen text colour `0x57ed`, leader
+`0x57ea` (1 view based, 2 pushpin); `0x57e8` (1), `0x57e9` (0) and
+`0x57eb` (1) are undecoded. Defaults for
 new dimensions `0x5fb4` (`0x01ff`): font `0x5fb5`, aligned to the line
-`0x5fb6`, arrow `0x5fbb`, colour `0x5fc4`, text position `0x5fc6`;
-`0x5fb7`–`0x5fba`, `0x5fbc`, `0x5fbe`–`0x5fc3` and `0x5fc5` are undecoded; `0x5fbd` marks dimensions not anchored to vertices (§10.11). The
-2017 layout of both is §10.11.
+`0x5fb6`, arrow `0x5fbb`, colour `0x5fc4`, text position `0x5fc6`, and
+the Expert Dimension Settings: highlight non-associated dimensions
+`0x5fbd` with its colour `0x5fbe`, show radius/diam prefix `0x5fbf`,
+hide when foreshortened `0x5fc0`, hide when too small `0x5fc2`;
+`0x5fb7`–`0x5fba`, `0x5fbc`, `0x5fc1`, `0x5fc3` and `0x5fc5` are
+undecoded. The 2017 layout of both, and the one-change files, are §10.11.
 
 Evidence: web-app pairs creating a screen text, a leader text on an
 edge and a dimension, then changing each font, style, arrow, leader and
@@ -2826,14 +2937,26 @@ Styles `0x6978` (`0x0206`): `0x6979` lists style records `0x6b6c`
 ids of the style's watermark records `0x6b70` (`box`: its one `0x2ee0`
 record's id)}; `0x697a` is the active style id, `0x697b` a
 style record for the active style's current settings (`<name>_1`),
-and `0x697c` a u8. That u8 is 0 in every 2026 file, including the
-conversions of 2017 files whose unsaved-changes flag is set, and in the
-2027 files that change no rendering option. It is 1 in the eight files of
-`corpus/2027` that set a rendering option (`g-render-ao`, `j-ao-vals`,
+and `0x697c` a u8: 1 while the current settings (`0x697b`) differ from
+the active style in a setting the style holds, the 2026 form of the
+stream's u32 after the current settings (§10.8). In `corpus/2027` it is
+1 where a style setting was changed: `g-render-ao`, `j-ao-vals`,
 `j-horizon`, `j-sec-defaultfill`, `j-sec-fillcolor`, `g-render-hidden`,
-`g-render-hatch`, `i-render-hatch`; 0x1c167 in the single-option files),
-and in no other. Reading it as the unsaved-changes flag (§10.8) of the
-current settings (`0x697b`) is a **candidate**. Each style's settings are
+`g-render-hatch`, `i-render-hatch`, `j-ro-edge-mode-2` and
+`j-ro-edge-type-1` (the flag is the byte at 0x1c167 in the single-option files),
+`n-style-edge-colour` (1 at 0x1c167) and `n-ro-dashes-off` (1 at
+0x1c19d). It is 0
+where the setting changed has no style item: `j-ro-display-text-off`,
+`j-ro-display-dims-off`, `j-ro-profiles-only` and `n-ro-fog` (fog). It
+compares the settings rather than records an edit: the edge colour
+changed and changed back before saving leaves it 0
+(`n-style-edge-colour-restored`, 0 at 0x1c167), as does the change
+followed by updating the style (`n-style-edge-colour-updated`). It is 0
+in every 2026 file of the web app, including the conversions of 2017
+files whose stream flag is set. The stream's u32 follows the same
+rule: 1 in `corpus/2019/edge-dashes-off.skp` (0x134d8; 0x134dc in the
+2020 save), 0 at the same place in `annotation-defaults.skp`, whose
+changes no style holds. Each style's settings are
 its `styles/<name>/style.xml` (§16.10). A sketchy-edge style's strokes
 are item 1013 there, a type-13 variant `<nprEdge dropoutLength
 fadeFactor width useHalo haloLength numProtos>` with its `<lengths>`
@@ -2930,13 +3053,20 @@ table   = word(0) word(2) word(4) … word(1) word(3) …   (u32 LE, evens first
 word    = CRC-32( meta[0 .. len−4] ‖ table )
 ```
 
-The last four bytes of `meta.dat` are not covered. `V(1) = 0xFFFFFFFF`,
+The last four bytes of `meta.dat` are not covered by the CRC; they enter
+`word(2)` instead: `word(2) = V(⌈n/2⌉) ⊕ R(tail)`, `tail` those four
+bytes and `R` the reflected CRC-32 register after them, started at 0 and
+without the checksum's inversions. `V(1) = 0xFFFFFFFF`,
 `V(2) = 0`, and `V(k+1)` is `V(k)` complemented and run back through four
 zero bytes of the reflected CRC-32 register (`r ← ((r ⊕ T[i]) << 8) | i`
-four times, `i` the table index whose entry has `r`'s top byte); a
-`{27.0.267}` file's `V(k)` is that value ⊕ `0x298B4D8A`. The recurrence
-reproduces the constant read off every file of `corpus/2026` and
-`corpus/2027` (156 files), 92 SketchUp 2027 saves of the 2017 models, 45
+four times, `i` the table index whose entry has `r`'s top byte). The tail
+is the high half of the last save-history entry's u64 (§16.27): `00 00 00
+00` in the web-app files (every `{26.2.0}` file of the corpus), so `word(2) = V(k)`;
+`8d 5c 6a b4` in SketchUp 2027's, `R = 0x298B4D8A`. The header's version
+string and revision byte are not covered: `corpus/2027/rev-ver-25.skp`
+(label `{25.0.000}`) and `rev-hdr-99.skp` (revision byte 99) keep the word
+of `f-hatch-pattern.skp`, from which they differ only there. The rule
+reproduces the word of every file of `corpus/2026` and `corpus/2027`, 92 SketchUp 2027 saves of the 2017 models, 45
 saves of one model with 0 to 44 added materials and about a thousand
 saves of one model that differ only in `meta.dat` (its GUID, time and
 temporary path). Recompressing, storing or reordering nothing changes the
@@ -2947,10 +3077,13 @@ computes it for a document that was edited or built.
 
 ### 16.16 Known unknowns
 
-- The 13 header bytes after the version string: `VFF`, u16 8, u16 1,
-  u16 17 in every `{26.2.0}` file (18 in the `{27.0.267}` files), then the
-  integrity word (§16.1, reproduced exactly; why it is built so is not
-  known).
+- The 13 header bytes after the version string: `VFF`, u16 8 and u16 1
+  (constant), the revision (§16.27), then the integrity word (§16.15,
+  reproduced exactly; why it is built so is not known).
+- `meta/meta.dat`: `0x73`, `0x76` and `0x77` (`0x76` and `0x77` did not
+  change whether SketchUp 2027 opened a file, §16.27; `0x73` was not
+  varied), the save-history u64 `0xcd`, and the maximum revision of
+  SketchUp 2026, the web app and releases 2021 to 2025 (all supported).
 - Top level: the constant sections listed in §16.3; the model-axes
   reading of `0x01fc` (never moved); which photo `0x0202` names when a
   file holds more than one.
@@ -2966,8 +3099,11 @@ computes it for a document that was edited or built.
   as 7.5, with no unit conversion), and the record that holds the
   draw-horizon flag (the horizon colour file leaves it at its default).
 - Texts: `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff`, the `0x55f7` reading.
-  Dimensions: `0x5bd3`, text position 2. Text defaults `0x57e8`–`0x57eb`; dimension defaults
-  `0x5fb7`–`0x5fba`, `0x5fbc`, `0x5fbe`–`0x5fc3`, `0x5fc5`. Anchors: the
+  Dimensions: `0x5bd3`, text position 2. Text defaults `0x57e8`,
+  `0x57e9`, `0x57eb`; dimension defaults `0x5fb7`–`0x5fba`, `0x5fbc`,
+  `0x5fc1` and `0x5fc3` (0.6 and 10.0, each after one of the hide
+  switches; the sliders beside them, moved from the keyboard, change
+  neither), `0x5fc5`. Anchors: the
   kinds other than 0, 1, 2, 5, 7 and 9, the attachments of a dimension to
   an edge or a face, and the unit and frame of `0x520a` on a face (§16.25).
   Fonts: `0x501a`, 10.0 on the default font and 1.0 on a 14-point bold
@@ -2987,9 +3123,9 @@ computes it for a document that was edited or built.
   fills `0x7d0d` and `0x7d12`), several `textureName` elements, a
   pattern line with an odd number of dash entries, equal or illegal names
   for the archive folder, and whether `0x7d15` and `0x7d0b` can differ.
-  The encoder does not reproduce the zlib level of
-  `hatchpattern.xml` (flags `0x0002`, level 9); the entry is carried as
-  read.
+  `hatchpattern.xml` is zlib level 9 (flags `0x0002`); it is
+  reproduced byte for byte by zlib's `deflate_slow` with a 64 KiB output
+  buffer (§16.1).
 - Physically based materials: the meaning of `pbrPromoState`,
   `roughness_texture_invert`, the `pbrMR` scale and `baseColorFactor`
   (none varied), `workflow` values past 1, and the unused `trans` of 0.5
@@ -2997,8 +3133,14 @@ computes it for a document that was edited or built.
 - Environments: which of `ibl_enabled`, `skybox_enabled` and
   `shadow_light_enabled` follows which of the three options that were
   switched off together (§16.21), the shadow light position, and what an
-  environment thumbnail depends on. A diffusion image is not stored by
-  the authoring attempted: the saved file is the base file's.
+  environment thumbnail depends on. A diffusion image and an overlay
+  leave no trace: `corpus/2027/n-diffusion-image.skp` (a diffusion image
+  added, its opacity set to 0.3) and `n-overlay.skp` (an overlay
+  registered and enabled) hold the `model.dat`, style documents and
+  other entries of `n-base.skp` byte for byte (only `meta.dat` differs,
+  as between two saves of one model), and their saves as 2020
+  (`corpus/pairs/save2020`) equal that of the base apart from the 16-byte
+  id at 0x34 and the byte at 0xc4 of the header.
 - Coordinate reference system: the units of the eastings, northings and
   height (§16.23).
 - Snap `0x7535` (2 in every sample); procedures: `0x7ec4`, `0x7ec5`, the
@@ -3008,9 +3150,10 @@ computes it for a document that was edited or built.
 - `UnitsOptions` `LengthFormat` 2 (engineering) is not offered by the web
   app and does not survive conversion (§16.12), so whether a 2026
   file can hold it is unknown.
-- Releases 2021–2025: unobserved. `detect_container` accepts any file
+- Releases 2021–2025: supported. `detect_container` accepts any file
   whose string records are followed by a ZIP archive, so the reader
-  applies §16 to them; untested.
+  applies §16 to them, whatever revision they declare (§16.27). No real
+  file of those releases is in the corpus.
 
 ### 16.17 Hatch patterns
 
@@ -3314,8 +3457,8 @@ Evidence: `g-render-ao`, `j-ao-vals`, `j-horizon`, `j-sec-fillcolor`,
 `i-render-hatch`, each against the base file; every record named is in
 `0x01f4 > 0x01fb > 0x733c` and the same value is in the style document
 `styles/[…]_1/style.xml` as the item named. The records `0x7383` to
-`0x738b` and `0x7366` exist at their defaults in the 2026 files; the
-section records `0x7388` and `0x738c` are new.
+`0x738b` and `0x7366` exist at their defaults in the 2026 files (revision 17: present in
+`corpus/2026/box.skp`); the section records `0x7388` and `0x738c` are new.
 
 **Ambient occlusion.** `g-render-ao.skp` (on, distance 2.5, intensity 0.8,
 multiplier 1.5, colour in use, colour (10, 20, 30)) changes six records
@@ -3362,9 +3505,10 @@ namespace of the hatch document, the text form of `0x7388 > 0x7d0a`
 (§16.17); `patName` and `patData` appear with `hasPat="1"`.
 
 **Modified-style flag.** `0x0206 > 0x6978 > 0x697c` is 1 in exactly the
-eight files above that set a rendering option and 0 in every other 2027
-file (0x1c167 in the single-option files), and the `_1` style document is
-the one that changes (§16.14).
+files listed in §16.14 (the byte is at 0x1c167 in the single-option files,
+the tag at 0x1c161) and 0 in every other 2027 file, and the `_1` style
+document is the one that changes; it is 1 while the current settings
+differ from the active style in a style setting (§16.14).
 
 **The current-settings record.** `0x0206 > 0x6978 > 0x697b > 0x6b6c` holds a
 name (`0x6b6f`, the folder of its `styles/<name>/style.xml`, the active
@@ -3585,6 +3729,115 @@ any value for any key (`count`, `distribution` `count`, `distance`, `fill`,
 `orientation` `follow`, `fixed`, `stairlike`, `margin_mode`
 `relative`, `smooth_corners`, `exact_spacing`), so the accepted values are
 not a closed set known from files.
+
+### 16.27 Model revision and save history
+
+Evidence: `corpus/2026/box.skp` (the web app, `{26.2.0}`) and
+`corpus/2027/f-hatch-pattern.skp` (SketchUp 2027, `{27.0.267}`, a hatch
+pattern), the `rev-` files of `corpus/2027` derived from them, and
+SketchUp 2027 (`27.0.267`) opening each file and saving it again
+(`corpus/2027/README.md`). A `rev-` file differs from its source only in
+the field its name gives: the header bytes rewritten in place, or the
+records of `meta/meta.dat` rewritten at the same length with the
+integrity word recomputed (§16.15; `crates/skpwright/examples/stamp.rs`).
+
+**The revision.** `meta/meta.dat` `0x74` is a u16, the model revision:
+17 in every file of `corpus/2026` and in `theater-2026.skp`, 18 in every
+SketchUp 2027 file (the record at 0x2a of `box.skp`'s `meta.dat`, at
+0x2c of `f-hatch-pattern.skp`'s). The header repeats it as the u16 before the
+integrity word (0x3b in `box.skp`, 0x3f in `f-hatch-pattern.skp`). The
+revision decides whether SketchUp 2027 opens the file:
+
+| file | changed | SketchUp 2027 |
+|---|---|---|
+| `rev-r74-0-box.skp` | `0x74` 17 → 0 (header byte 17) | opens |
+| `rev-r74-17-hatch.skp` | `0x74` and header byte 18 → 17 | opens, the hatch pattern kept |
+| `rev-r74-19-refused.skp` | `0x74` 18 → 19 | desktop refuses: the file does not open (the web app accepted it) |
+| `rev-hdr-99.skp` | header byte 18 → 99 | opens |
+| `rev-ver-25.skp` | header label `{27.0.267}` → `{25.0.000}` | opens, the hatch pattern kept |
+| `rev-r76-99.skp` | `0x76` 26 → 99 | opens |
+| `rev-r77-9.skp` | `0x77` 3 → 9 | opens |
+
+Saves of `rev-r74-0-box.skp`, `rev-r74-17-hatch.skp` and `rev-ver-25.skp`
+by SketchUp 2027 were observed to write revision 18 and `{27.0.267}`, but
+those saves are not committed; the committed saves are of the unmodified
+sources (`rev-resave-box.skp`, `rev-resave-hatch.skp`).
+
+The same experiment on files not committed widens each row: `0x74` 0, 1,
+5, 10, 14 and 16 on `box.skp` open; 19, 20, 40 and 99 on
+`f-hatch-pattern.skp` are refused, with or without the header byte
+changed alike; header bytes 19, 20, 40 and 99 open; header labels
+`{21.0.0}`, `{25.0.0}`, `{28.0.0}` and `{99.0.0}` on `box.skp` and
+`{21.0.000}`, `{25.0.000}`, `{28.0.000}` and `{99.0.000}` on
+`f-hatch-pattern.skp` open, the hatch pattern kept; `0x76` 21, 27, 99 and
+`0x77` 1, 9 open; `0x75` `25.0.267` with `0x76` 25 opens. None of these
+files is in the corpus.
+
+**Candidates** (one application observed, SketchUp 2027): it opens the
+revisions it was tried with (0, 1, 5, 10, 14, 16, 17 and 18), and refuses
+19, 20, 40 and 99; that it opens every revision up to its own and refuses
+every newer one is inferred. The header label, the header byte, `0x75`,
+`0x76` and `0x77` did not change whether the file opened in the files
+tried above (`0x73` was not varied). SketchUp 2026, the web app and releases 2021 to 2025 share the container,
+so the revision gate (18 and below) applies to them; revision 17 is the
+one to hand them, and files written at it are expected to open there.
+The file above of revision 17 with a hatch pattern is one that holds the
+features of §16.17 to §16.26 at revision 17.
+`rev-r74-17-hatch.skp` is such a file (revision 17 with a hatch pattern);
+SketchUp 2027 opens it and keeps the pattern, so for SketchUp 2027 the
+revision does not gate a hatch pattern.
+
+**What a revision holds.** The files of SketchUp 2027 are the only ones
+that hold data of §16.17 to §16.26 in use, and the `{26.2.0}` files of the
+corpus hold none of it in use (some records exist there at their defaults,
+§16.22). The writer therefore treats each such feature as needing
+revision 18 (`Feature::since`; a convention, not an observed gate: see
+the candidates above). The current-settings record of a renamed style
+(§16.14) is in both, so it needs only revision 17. SketchUp 2027's save
+of `box.skp` (`rev-resave-box.skp`) writes revision 18 and `{27.0.267}`
+and adds the sections `0x0211`, `0x0215` and `0x0218` (§16.3) empty when
+the model does not use them.
+
+**Reading.** The reader takes `0x74` (the header byte when the record is
+missing) and records a header byte that differs as a diagnostic. A
+revision above 18 is read as 18: the record tree describes itself
+(§16.2), so what a newer revision adds is skipped as unknown records and
+counted in the diagnostic. `rev-r74-19-refused.skp` reads whole. SketchUp
+2027 desktop refuses such a hand-edited file (the web app accepted it);
+no real file above 18 exists.
+
+**Writing.** A file is written at revision 17 (`{26.2.0}`, the meta
+fields and history entry of the web app) or 18 (`{27.0.267}`, those of
+SketchUp 2027), the header byte equal to `0x74`. Revision 17 is written
+only without the features of revision 18; no other revision and no
+label specific to 2021 to 2025 is written: those releases share the
+container and take revision 17.
+
+**Save history.** `0x78 > 0xc8 > 0xc9` holds one entry `0xca` per
+application that saved the model, oldest first: `0xcb` the application
+(string), `0xcc` u32 the save time (seconds since 1970), `0xcd` a u64
+(undecoded; candidate: a build identifier; the same for one application
+in every file except the re-save of `box.skp`, below).
+
+| `0xcb` | `0xcd` | in |
+|---|---|---|
+| `Pre SU 2021` | `0x6bef0ae6` (web-app files), `0x235ec0de44058c27` (SketchUp 2027 files) | the first entry of every file in `corpus/2026`, `corpus/2027` and `theater-2026.skp` except `rev-resave-box.skp`: models made before the 2026 container |
+| `SketchUp Web` | `0x06ac60d8` | the last entry of every web-app file |
+| `SketchUp Client (MacQt) 27.0.267` | `0xb46a5c8db7a41a4f` | the last entry of every SketchUp 2027 file |
+
+A save by the application of the last entry updates that entry's time
+(`rev-resave-hatch.skp`: the second entry's time 1793835798 → 1793910168,
+nothing appended); a save by another application appends an entry
+(`rev-resave-box.skp`: `Pre SU 2021`, `SketchUp Web`, then `SketchUp
+Client (MacQt) 27.0.267`). That save also rewrote the carried entries'
+`0xcd`, keeping each one's low byte (`0x6bef0ae6` → `0x235ec0de44058ce6`,
+`0x06ac60d8` → `0xd4011a64e46081d8`) and kept their times (1790350883,
+1790350914, those of `box.skp`); the save of `rev-resave-hatch.skp`,
+which appended nothing, changed no `0xcd`. The writer copies carried
+`0xcd` values unchanged. The u64's high half
+is the tail of `meta.dat` that enters the integrity word (§16.15). The
+writer carries a model's history and records its own save the same way;
+a model without one gets the two entries of a converted model.
 
 ## Appendix A. Class catalogue
 

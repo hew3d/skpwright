@@ -202,15 +202,10 @@ fn the_document_round_trips_byte_for_byte() {
         let d = bytes(f);
         let mut doc = Document::open(&d).unwrap();
         assert_eq!(doc.write().unwrap(), d, "{f}: untouched copy");
-        // The definition is level 9, which the encoder does not
-        // reproduce: it is carried, never reported as foreign.
+        // The definition is zlib level 9, which the encoder reproduces:
+        // nothing is carried and nothing is foreign.
         assert!(doc.foreign_streams().is_empty(), "{f}");
-        let carried = doc.carried_streams();
-        assert!(!carried.is_empty(), "{f}");
-        assert!(
-            carried.iter().all(|n| n.ends_with("hatchpattern.xml")),
-            "{f}"
-        );
+        assert!(doc.carried_streams().is_empty(), "{f}");
         doc.repack();
         assert_eq!(doc.write().unwrap(), d, "{f}: re-encoded copy");
         let tree = doc.tree().unwrap();
@@ -233,8 +228,11 @@ fn a_changed_definition_is_written_at_the_xml_level() {
             .into_bytes(),
     );
     assert!(doc.carried_streams().is_empty());
-    let back = Document::open(&doc.write().unwrap()).unwrap();
+    let written = doc.write().unwrap();
+    let back = Document::open(&written).unwrap();
     assert!(back.foreign_streams().is_empty());
+    // Written again it is stable (the entry kept level 9).
+    assert_eq!(back.write().unwrap(), written);
     assert_eq!(
         back.model().unwrap().features.hatch_patterns[0].color,
         [7, 30, 30]

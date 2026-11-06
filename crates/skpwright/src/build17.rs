@@ -232,6 +232,8 @@ struct Builder<'m> {
     /// Dictionaries and texture placements a release without attributes
     /// left out (§14, 3 → 4).
     lost_dictionaries: usize,
+    /// Dictionaries of a scene's sub-record the scene does not save.
+    lost_unsaved: usize,
     lost_placements: usize,
     /// Objects by persistent id, for scenes; the model's own entity wins
     /// over one inside a definition.
@@ -405,6 +407,8 @@ fn rendering_lost(ro: &RenderingOptions, release: Release) -> Vec<&'static str> 
             (release < Release::R2020 && ro.hidden_objects != ro.hidden_geometry)
                 .then_some("hidden_objects"),
         )
+        // Dashes off has no byte before 2019 (§14.5).
+        .chain((release < Release::R2019 && ro.dashes == Some(false)).then_some("dashes"))
         .collect()
 }
 
@@ -445,13 +449,14 @@ fn rendering_full(ro: Option<&RenderingOptions>, shadows_displayed: bool) -> Ren
     }
     fields[SHADOWS_DISPLAYED] = shadows_displayed as u8;
     // The bytes releases after 2017 add (§14.5): the section fill colour
-    // and switch, a byte of 2019, the hidden-objects switch of 2020.
+    // and switch, the dashes switch of 2019, the hidden-objects switch of
+    // 2020.
     let colour = ro
         .and_then(|r| r.section_fill_color)
         .unwrap_or([0xff, 0, 0, 0]);
     fields.extend(colour);
     fields.push(ro.and_then(|r| r.section_fill).unwrap_or(false) as u8);
-    fields.push(0x01);
+    fields.push(ro.and_then(|r| r.dashes).unwrap_or(true) as u8);
     fields.push(ro.is_some_and(|r| r.hidden_objects) as u8);
     Rendering17 {
         pre: Pre::default(),
@@ -1157,16 +1162,15 @@ impl<'m> Builder<'m> {
     fn stock_styles(&mut self) -> Vec<Ptr> {
         LINE_STYLES
             .iter()
-            .map(|(name, pattern)| {
+            .enumerate()
+            .map(|(k, (name, pattern))| {
                 let pid = self.pids.fresh();
                 let id = self.id();
+                let attrs = self.container(crate::Owner::LineStyle(k), Vec::new());
                 Ptr::new(
                     id,
                     Body::LineStyle(Box::new(crate::file17::LineStyle17 {
-                        pre: Pre {
-                            attrs: Ptr::Null,
-                            pid,
-                        },
+                        pre: Pre { attrs, pid },
                         zero: 0,
                         pid2: pid,
                         name: S16::new(name),
@@ -1178,11 +1182,18 @@ impl<'m> Builder<'m> {
             .collect()
     }
 
-    /// A layer folder with the folders and layers in it (2020, §14).
-    fn layer_folder(&mut self, g: &crate::LayerFolder) -> Ptr {
+    /// A layer folder with the folders and layers in it (2020, §14);
+    /// `next` is its place in pre-order, which names its dictionaries.
+    fn layer_folder(&mut self, g: &crate::LayerFolder, next: &mut usize) -> Ptr {
         let pid = self.pids.fresh();
         let id = self.id();
-        let children = g.folders.iter().map(|c| self.layer_folder(c)).collect();
+        let attrs = self.container(crate::Owner::LayerFolder(*next), Vec::new());
+        *next += 1;
+        let children = g
+            .folders
+            .iter()
+            .map(|c| self.layer_folder(c, next))
+            .collect();
         let layers = g
             .layers
             .iter()
@@ -1191,10 +1202,7 @@ impl<'m> Builder<'m> {
         Ptr::new(
             id,
             Body::LayerGroup(Box::new(crate::file17::LayerGroup17 {
-                pre: Pre {
-                    attrs: Ptr::Null,
-                    pid,
-                },
+                pre: Pre { attrs, pid },
                 name: S16::new(&g.name),
                 children,
                 layers,
@@ -1212,6 +1220,15 @@ impl<'m> Builder<'m> {
         let mut out = Vec::with_capacity(layers.len());
         if self.release.has_line_styles() {
             self.stock_line_styles = self.stock_styles();
+            // Only the twelve stock styles are written; the dictionaries
+            // of any other line style are left out and counted.
+            let extra: usize = self
+                .dicts
+                .iter()
+                .filter(|(o, _)| matches!(o, crate::Owner::LineStyle(k) if *k >= LINE_STYLES.len()))
+                .map(|(_, d)| d.len())
+                .sum();
+            self.lost_dictionaries += extra;
         }
         for (index, l) in layers.iter().enumerate() {
             let id = self.id();
@@ -2261,16 +2278,21 @@ impl<'m> Builder<'m> {
         background
     }
 
+    /// The saved-property flags a scene is written with.
+    fn scene_flags(&self, s: &Scene) -> u32 {
+        if self.model.container == crate::Container::Stream {
+            s.saved.0
+        } else {
+            s.saved.0 & 0x7F
+        }
+    }
+
     fn scene(&mut self, s: &Scene, style: Ptr, scene_id: u32) -> Ptr {
         let model = self.model;
         // A 2017 scene's flags are its own; a 2026 scene's bits past 64
         // mean other things there (§16.10), so only the seven properties
         // of bits 1 to 64 carry over from one.
-        let flags = if model.container == crate::Container::Stream {
-            s.saved.0
-        } else {
-            s.saved.0 & 0x7F
-        };
+        let flags = self.scene_flags(s);
         let has = |bit: u32| flags & bit != 0;
         let mut body = Scene17 {
             name: S16::new(&s.name),
@@ -2399,6 +2421,14 @@ impl<'m> Builder<'m> {
     fn build(mut self) -> Result<Built, Error> {
         let model = self.model;
         let release = self.release;
+        if release.space_has_groups()
+            && crate::features::folders_too_deep(&model.features.layer_folders, 0)
+        {
+            return Err(Error(format!(
+                "layer folders are nested more than {} deep",
+                crate::features::FOLDER_DEPTH
+            )));
+        }
         let mut f = File17 {
             release,
             version: S16::new(release.version_string()),
@@ -2532,14 +2562,37 @@ impl<'m> Builder<'m> {
                 lost.join(", ")
             ));
         }
+        // The settings and lists a stream file has no record for (§16.8):
+        // the definition, hatch-pattern and environment lists and the
+        // hatch patterns always, the line styles before 2019, the layer
+        // folders before 2020, the styles before release 6. A release
+        // without attributes is counted with the other objects.
+        let unheld = |o: crate::Owner| {
+            use crate::Owner;
+            match o {
+                Owner::Definitions
+                | Owner::HatchPatterns
+                | Owner::Environments
+                | Owner::HatchPattern(_) => true,
+                Owner::LineStyles | Owner::LineStyle(_) => !release.has_line_styles(),
+                Owner::LayerFolder(_) => !release.space_has_groups(),
+                Owner::Styles | Owner::Style(_) | Owner::CurrentStyle => !release.has_styles(),
+                _ => false,
+            }
+        };
+        // Owners, not entries: one that holds a dictionary, counted once.
+        // None of them is visited by `container`, so a release without
+        // attributes counts them here too.
         let settings_owners = model
             .dictionaries
             .iter()
-            .filter(|a| a.owner.is_settings())
-            .count();
+            .filter(|a| a.owner.is_settings() && unheld(a.owner) && !a.dictionaries.is_empty())
+            .map(|a| a.owner)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
         if settings_owners > 0 {
             self.notes.push(format!(
-                "{settings_owners} dictionary sets of the current style, axes, shadow settings, line styles, scenes, layer folders and hatch patterns are not stored by release {}",
+                "{settings_owners} dictionary sets of lists or settings (the definition, hatch pattern or environment list, hatch patterns, or what the release lacks: line styles, layer folders, styles) are not stored by release {}",
                 release.number()
             ));
         }
@@ -2896,14 +2949,17 @@ impl<'m> Builder<'m> {
 
         // ---- the model
         f.space.pre.attrs = space_attrs;
+        f.space.materials_pre.attrs = self.container(crate::Owner::Materials, Vec::new());
         f.space.materials = self.materials();
+        f.space.layers_pre.attrs = self.container(crate::Owner::Layers, Vec::new());
         f.space.layers = self.layers();
         if release.space_has_groups() {
+            let mut next = 0;
             f.space.groups.2 = model
                 .features
                 .layer_folders
                 .iter()
-                .map(|g| self.layer_folder(g))
+                .map(|g| self.layer_folder(g, &mut next))
                 .collect();
         }
         let active = model
@@ -2947,6 +3003,7 @@ impl<'m> Builder<'m> {
 
         // ---- after the model
         f.shadow = shadow(&shadows);
+        f.shadow.pre.attrs = self.container(crate::Owner::ShadowInfo, Vec::new());
         let mut written = HashMap::new();
         let mut styles: Vec<crate::Style> = model.styles.clone();
         if styles.is_empty() {
@@ -2965,13 +3022,25 @@ impl<'m> Builder<'m> {
         }
         // A style keeps one identifier: the current settings name the
         // active style by it.
+        // A stream file lists a style once per identifier, so a second
+        // style with the same identifier gets a new one.
+        let mut guids: std::collections::HashSet<[u8; 16]> = std::collections::HashSet::new();
+        let mut renewed = 0;
         for s in styles.iter_mut() {
-            if crate::build26::guid_bytes(&s.guid).is_none() {
-                s.guid = crate::build26::random_guid(&mut self.seed)
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
+            match crate::build26::guid_bytes(&s.guid) {
+                Some(g) if guids.insert(g) => {}
+                kept => {
+                    renewed += kept.is_some() as usize;
+                    let g = crate::build26::random_guid(&mut self.seed);
+                    guids.insert(g);
+                    s.guid = g.iter().map(|b| format!("{b:02x}")).collect();
+                }
             }
+        }
+        if renewed > 0 {
+            self.notes.push(format!(
+                "{renewed} styles shared an identifier with an earlier style and are written with new ones"
+            ));
         }
         let active_style = model
             .active_style
@@ -3005,7 +3074,8 @@ impl<'m> Builder<'m> {
         let mut bodies: Vec<Option<Once>> = (0..styles.len()).map(|_| None).collect();
         for &i in &order {
             let s = styles[i].clone();
-            let (body, _) = self.style(&s, &s.settings, &s.watermarks, &mut written);
+            let (mut body, _) = self.style(&s, &s.settings, &s.watermarks, &mut written);
+            body.pre.attrs = self.container(crate::Owner::Style(i), Vec::new());
             bodies[i] = Some(Once {
                 id: self.id(),
                 body: Some(Body::Style(Box::new(body))),
@@ -3018,9 +3088,35 @@ impl<'m> Builder<'m> {
                 Some(i) if release.has_styles() => self.styles[i].ptr(),
                 _ => Ptr::Null,
             };
-            let scene = self.scene(s, style, scene_ids[k]);
+            let mut scene = self.scene(s, style, scene_ids[k]);
+            if let Ptr::New(o) = &mut scene {
+                if let Body::Scene(b) = &mut o.body {
+                    b.pre.attrs = self.container(crate::Owner::Scene(k), Vec::new());
+                    // A scene writes a sub-record only for a saved property
+                    // (style and fog 2, shadows 4, axes 8); the dictionaries
+                    // of one it does not write are left out and counted.
+                    let flags = self.scene_flags(s);
+                    for (bit, owner) in [
+                        (2, crate::Owner::SceneRendering(k)),
+                        (4, crate::Owner::SceneShadowInfo(k)),
+                        (8, crate::Owner::SceneAxes(k)),
+                    ] {
+                        if flags & bit == 0 {
+                            self.lost_unsaved += self.dicts.get(&owner).map_or(0, |d| d.len());
+                            continue;
+                        }
+                        let attrs = self.container(owner, Vec::new());
+                        match owner {
+                            crate::Owner::SceneRendering(_) => b.rendering.pre.attrs = attrs,
+                            crate::Owner::SceneShadowInfo(_) => b.shadow.pre.attrs = attrs,
+                            _ => b.axes.pre.attrs = attrs,
+                        }
+                    }
+                }
+            }
             f.scenes.push(scene);
         }
+        f.scenes_pre.attrs = self.container(crate::Owner::Scenes, Vec::new());
         f.selected_scene = model
             .selected_scene
             .and_then(|i| scene_ids.get(i))
@@ -3028,6 +3124,7 @@ impl<'m> Builder<'m> {
             .map(|&id| Ptr::Ref(id))
             .unwrap_or(Ptr::Null);
         f.axes = axes(model.axes.as_ref(), 0);
+        f.axes.pre.attrs = self.container(crate::Owner::Axes, Vec::new());
 
         let dd = model.dimension_defaults.clone();
         let td = model.text_defaults.clone();
@@ -3036,6 +3133,9 @@ impl<'m> Builder<'m> {
         if let Some(d) = &dd {
             f.dimension_defaults[0] = d.aligned as u8;
             f.dimension_defaults[22] = d.highlight_non_associated as u8;
+            f.dimension_defaults[27] = d.radius_prefix as u8;
+            f.dimension_defaults[28] = d.hide_foreshortened as u8;
+            f.dimension_defaults[37] = d.hide_small as u8;
             put(&mut f.dimension_defaults, 14, &d.arrow.to_le_bytes());
             put(&mut f.dimension_defaults, 46, &d.color);
             put(
@@ -3047,6 +3147,7 @@ impl<'m> Builder<'m> {
         f.text_font = self.font_ptr(td.as_ref().and_then(|t| t.font));
         f.text_defaults = TEXT_DEFAULTS;
         if let Some(t) = &td {
+            put(&mut f.text_defaults, 0, &t.leader.to_le_bytes());
             put(&mut f.text_defaults, 9, &t.arrow.to_le_bytes());
             put(&mut f.text_defaults, 14, &t.leader_text_color);
             put(&mut f.text_defaults, 18, &t.screen_text_color);
@@ -3059,10 +3160,12 @@ impl<'m> Builder<'m> {
             return self.finish(f);
         }
 
+        f.styles_pre.attrs = self.container(crate::Owner::Styles, Vec::new());
         f.styles = (0..self.styles.len())
             .map(|i| self.styles[i].ptr())
             .collect();
         if release.has_line_styles() {
+            f.line_styles_pre.attrs = self.container(crate::Owner::LineStyles, Vec::new());
             f.line_styles = std::mem::take(&mut self.stock_line_styles);
         }
         f.active_style = Ptr::Ref(self.styles[active_style].id);
@@ -3073,6 +3176,8 @@ impl<'m> Builder<'m> {
             &model.watermarks,
             &mut written,
         );
+        let mut body = body;
+        body.pre.attrs = self.container(crate::Owner::CurrentStyle, Vec::new());
         f.current_style = Ptr::new(self.id(), Body::Style(Box::new(body)));
         f.style_changed = (model.watermarks != current.watermarks
             || model
@@ -3116,6 +3221,12 @@ impl<'m> Builder<'m> {
                 "attribute dictionaries are not stored by release {}; {} are left out",
                 release.number(),
                 self.lost_dictionaries
+            ));
+        }
+        if self.lost_unsaved > 0 {
+            self.notes.push(format!(
+                "{} dictionaries of scene style, shadow or axes settings are left out: the scene does not save that property",
+                self.lost_unsaved
             ));
         }
         if self.lost_placements > 0 {
@@ -3267,6 +3378,7 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
         fonts: Vec::new(),
         styles: Vec::new(),
         lost_dictionaries: 0,
+        lost_unsaved: 0,
         lost_placements: 0,
         instance_names: model
             .instances

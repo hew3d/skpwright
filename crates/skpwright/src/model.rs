@@ -85,6 +85,17 @@ pub struct Model {
     /// saved right after loading, 2 and 3 in files it saved later in the
     /// same session; `None` where the file has none (a stream-container file).
     pub app_session_count: Option<u32>,
+    /// The model revision of a 2026-container file (`meta/meta.dat`
+    /// `0x74`, §16.27): 17 for SketchUp 2026 and the web app, 18 for
+    /// SketchUp 2027. A revision newer than 18 is read as 18 (with a
+    /// `Diagnostic::NewerRevision`). `None` for a stream-container file
+    /// and a model built in code. A writer keeps it unless the content
+    /// needs more ([`ArchiveTarget::ByContent`](crate::ArchiveTarget)).
+    pub revision: Option<crate::Revision>,
+    /// The save history of a 2026-container file (`meta/meta.dat`
+    /// `0x78`, §16.27), oldest first; empty for a stream-container file.
+    /// A writer carries it and records its own save.
+    pub save_history: Vec<crate::SaveEntry>,
     /// The features only releases after 2017 write (empty for every
     /// stream-container file).
     pub features: crate::Features,
@@ -153,6 +164,8 @@ impl Default for Model {
             dimension_defaults: None,
             anti_aliased_textures: None,
             app_session_count: None,
+            revision: None,
+            save_history: Vec::new(),
             features: crate::Features::default(),
             animation: Animation::default(),
             geo_located: false,
@@ -331,6 +344,8 @@ pub(crate) struct Typed {
     pub model_dictionaries: Vec<crate::Dictionary>,
     /// The dictionaries of the display settings record.
     pub rendering_dictionaries: Vec<crate::Dictionary>,
+    /// The dictionaries of the document's settings and lists (§16.8).
+    pub settings_dictionaries: Vec<(crate::Owner, Vec<crate::Dictionary>)>,
     pub thumbnail: Option<Vec<u8>>,
     pub preview: Option<Vec<u8>>,
     pub definition_thumbnails: std::collections::HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
@@ -412,6 +427,7 @@ impl Model {
             dictionaries: r.dictionaries,
             model_dictionaries: r.model_dictionaries,
             rendering_dictionaries: r.rendering_dictionaries,
+            settings_dictionaries: r.settings_dictionaries,
             thumbnail: r.thumbnail,
             preview: r.preview,
             definition_thumbnails: r.definition_thumbnails,
@@ -567,6 +583,8 @@ impl Model {
             dimension_defaults: s17.dimension_defaults,
             anti_aliased_textures: s17.anti_aliased_textures,
             app_session_count: None,
+            revision: None,
+            save_history: Vec::new(),
             features: crate::Features::default(),
             animation,
             geo_located,
@@ -1177,6 +1195,12 @@ impl Model {
                     dictionaries: rendering_own,
                 });
             }
+            for (owner, dicts) in std::mem::take(&mut t.settings_dictionaries) {
+                dictionaries.push(crate::Attributes {
+                    owner,
+                    dictionaries: dicts,
+                });
+            }
             for (slot, dicts) in std::mem::take(&mut t.dictionaries) {
                 if let Some(&owner) = owners.get(&slot) {
                     dictionaries.push(crate::Attributes {
@@ -1279,6 +1303,8 @@ impl Model {
             dimension_defaults: s17.dimension_defaults,
             anti_aliased_textures: s17.anti_aliased_textures,
             app_session_count: None,
+            revision: None,
+            save_history: Vec::new(),
             features: typed
                 .as_mut()
                 .map(|t| std::mem::take(&mut t.features))
@@ -1471,6 +1497,84 @@ impl Model {
         }
         notes.extend(doc.notes().iter().cloned());
         Ok((doc.write(), notes))
+    }
+
+    /// The model revision of the 2026-container file it was read from
+    /// (§16.27): 17 for SketchUp 2026 and the web app, 18 for SketchUp
+    /// 2027; a newer revision reads as 18 with a
+    /// [`Diagnostic::NewerRevision`](crate::Diagnostic::NewerRevision).
+    /// `None` for a stream-container file and a model built in code.
+    pub fn revision(&self) -> Option<crate::Revision> {
+        self.revision
+    }
+
+    /// The save history of the 2026-container file it was read from
+    /// (§16.27), oldest first; empty for any other model.
+    pub fn save_history(&self) -> &[crate::SaveEntry] {
+        &self.save_history
+    }
+
+    /// The kinds of post-2017 content in use: those of
+    /// [`Features::used`](crate::Features::used), the hatch patterns of
+    /// section planes and a default section fill style switched on in the
+    /// display settings, in the order of [`Feature`](crate::Feature).
+    pub fn features_used(&self) -> Vec<crate::Feature> {
+        let mut out = self.features.used();
+        if self
+            .geometry
+            .iter()
+            .flat_map(|r| &r.sections)
+            .any(|s| s.hatch.is_some())
+        {
+            out.push(crate::Feature::SectionHatch);
+        }
+        if self
+            .rendering
+            .iter()
+            .chain(self.scenes.iter().filter_map(|s| s.rendering.as_ref()))
+            .any(|r| r.default_section_fill_style == Some(true))
+        {
+            out.push(crate::Feature::DefaultSectionFillStyle);
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// The lowest revision of the 2026 container (§16.27) that holds the
+    /// model's content: 17 unless a feature in use needs 18
+    /// ([`Feature::since`](crate::Feature::since)).
+    pub fn min_revision(&self) -> crate::Revision {
+        self.features_used()
+            .into_iter()
+            .map(crate::Feature::since)
+            .max()
+            .unwrap_or(crate::Revision::R17)
+    }
+
+    /// The model as the bytes of a 2026-container file of the revision
+    /// `target` names (§16.27), with a note for each kind of thing the
+    /// revision cannot hold and whatever else the writer leaves out
+    /// ([`Document::from_model_for`](crate::Document::from_model_for)).
+    /// [`write`](Self::write) writes `ArchiveTarget::ByContent`.
+    pub fn to_archive(
+        &self,
+        target: crate::ArchiveTarget,
+    ) -> Result<(Vec<u8>, Vec<String>), Error> {
+        self.to_archive_with(target, crate::WriteEnv::system())
+    }
+
+    /// [`to_archive`](Self::to_archive) with the save time and seed taken
+    /// from `env` rather than the system: the same model, target and
+    /// `env` give the same bytes.
+    pub fn to_archive_with(
+        &self,
+        target: crate::ArchiveTarget,
+        env: crate::WriteEnv,
+    ) -> Result<(Vec<u8>, Vec<String>), Error> {
+        crate::env::with_env(env, || {
+            let doc = crate::Document::from_model_for(self, target)?;
+            Ok((doc.write()?, doc.notes().to_vec()))
+        })
     }
 
     /// The largest persistent id any entity of the model holds, 0 for a
@@ -1917,6 +2021,7 @@ impl Model {
             j.u8_arr(&t.leader_text_color);
             j.key("screen_text_color");
             j.u8_arr(&t.screen_text_color);
+            j.m_usize("leader", t.leader as usize);
             j.end_obj();
         });
         j.key("dimension_defaults");
@@ -1929,6 +2034,10 @@ impl Model {
             j.m_usize("text_position", d.text_position as usize);
             j.key("color");
             j.u8_arr(&d.color);
+            j.m_bool("highlight_non_associated", d.highlight_non_associated);
+            j.m_bool("radius_prefix", d.radius_prefix);
+            j.m_bool("hide_foreshortened", d.hide_foreshortened);
+            j.m_bool("hide_small", d.hide_small);
             j.end_obj();
         });
         j.key("anti_aliased_textures");
@@ -1939,6 +2048,11 @@ impl Model {
         j.key("app_session_count");
         match self.app_session_count {
             Some(n) => j.raw_usize(n as usize),
+            None => j.raw_null(),
+        }
+        j.key("revision");
+        match self.revision {
+            Some(r) => j.raw_usize(r.number() as usize),
             None => j.raw_null(),
         }
         j.key("animation");
@@ -1963,10 +2077,24 @@ impl Model {
         // (attributes.skp's fragment filtering). The zero-desync invariant
         // makes absence the norm; RunFiltered stays API-level on
         // `Model::diagnostics`.
+        //
+        // The revision diagnostics are the exception: they are
+        // informational, but without them a JSON consumer cannot tell a
+        // newer revision clamped to 18 from a real revision-18 file, or a
+        // damaged `meta.dat` from a sound one. They occur only in files
+        // that depart from SketchUp's own, so the corpus JSON is unchanged.
         let desync: Vec<Diagnostic> = self
             .diagnostics
             .iter()
-            .filter(|di| di.is_desync())
+            .filter(|di| {
+                di.is_desync()
+                    || matches!(
+                        di,
+                        Diagnostic::RevisionMismatch { .. }
+                            | Diagnostic::NewerRevision { .. }
+                            | Diagnostic::MalformedMeta { .. }
+                    )
+            })
             .cloned()
             .collect();
         if !desync.is_empty() {
@@ -2053,6 +2181,28 @@ impl Model {
                         // above — serialized here only for match completeness.
                         j.m_str("kind", "unresolved_shared_texture");
                         j.m_usize("count", *count);
+                    }
+                    Diagnostic::RevisionMismatch { meta, header } => {
+                        // Informational; serialized (see the filter above).
+                        j.m_str("kind", "revision_mismatch");
+                        j.m_usize("meta", *meta as usize);
+                        j.m_usize("header", *header as usize);
+                    }
+                    Diagnostic::NewerRevision {
+                        revision,
+                        read_as,
+                        unknown_records,
+                    } => {
+                        // Informational; serialized (see the filter above).
+                        j.m_str("kind", "newer_revision");
+                        j.m_usize("revision", *revision as usize);
+                        j.m_usize("read_as", *read_as as usize);
+                        j.m_usize("unknown_records", *unknown_records);
+                    }
+                    Diagnostic::MalformedMeta { detail } => {
+                        // Informational; serialized (see the filter above).
+                        j.m_str("kind", "malformed_meta");
+                        j.m_str("detail", detail);
                     }
                     Diagnostic::RunFiltered { start, reason } => {
                         j.m_str("kind", "run_filtered");
@@ -2473,6 +2623,17 @@ fn owner_json(j: &mut Json, o: crate::Owner) {
         Owner::SceneRendering(i) => ("scene_rendering", &[i]),
         Owner::LayerFolder(i) => ("layer_folder", &[i]),
         Owner::HatchPattern(i) => ("hatch_pattern", &[i]),
+        Owner::Style(i) => ("style", &[i]),
+        Owner::SceneShadowInfo(i) => ("scene_shadow_info", &[i]),
+        Owner::SceneAxes(i) => ("scene_axes", &[i]),
+        Owner::Materials => ("materials", &[]),
+        Owner::Layers => ("layers", &[]),
+        Owner::Definitions => ("definitions", &[]),
+        Owner::Scenes => ("scenes", &[]),
+        Owner::Styles => ("styles", &[]),
+        Owner::LineStyles => ("line_styles", &[]),
+        Owner::HatchPatterns => ("hatch_patterns", &[]),
+        Owner::Environments => ("environments", &[]),
     };
     j.begin_arr();
     j.comma();

@@ -19,7 +19,8 @@ and the contract its tests enforce.
    stream-container or 2026 file, or one built by another program — writes
    as a 2026 file that Skpwright reads back equivalent, and that SketchUp
    2027 and the SketchUp web app opened and re-saved with matching
-   content (SketchUp 2026 and 2021 to 2025 are untried).
+   content. Releases 2021 to 2025 are supported: files written at
+   revision 17 are the ones to hand them.
 3. **Surgical edits.** A file can be changed in one place (a colour, a
    transform, a name, a coordinate) with every other byte untouched.
 4. **The stream container, releases 3 to 2020.** The same three goals for the
@@ -58,7 +59,7 @@ serializer as the round trip, so there is one writer, not two.
 ### What the file is
 
 Two UTF-16 header string records, 13 bytes, and a ZIP archive
-(`SKP_FORMAT.md` §16.1). Every fact below comes from the 74 files of
+(`SKP_FORMAT.md` §16.1). Every fact below comes from the files of
 `corpus/2026/` and `corpus/third-party/theater-2026.skp` (1,224 archive
 entries).
 
@@ -103,17 +104,20 @@ bytes and requires the original file back:
   an empty final block when the input ran out on a non-finishing call.
   Entries under 65,531 bytes are one final block.
 
-- Flag `0x0002` entries are zlib level 9. The encoder does not reproduce
-  them (below); a `Document` carries such an entry as the stream it was
-  read with, whatever `repack` is asked, and `skpwright verify` says so in
-  a note. Replacing the entry's content gives it the flags of any other
-  `.xml` entry, `0x0006`.
+- Flag `0x0002` entries (`hatchpatterns/*/hatchpattern.xml`) are zlib
+  level 9 (`deflate_slow`, parameters `{32, 258, 258, 4096}`, the same
+  64 KiB output buffer). Every one in the corpus (25 streams) re-encodes to its original bytes, so
+  a changed definition is written back at level 9 with flags `0x0002`.
+  Only flags `0x0004`, which no file seen uses, is still carried as the
+  stream it was read with.
 
-Skpwright ships its own encoder for exactly these two configurations
+Skpwright ships its own encoder for exactly three configurations
 (`deflate.rs`): `deflate_fast` with zlib's hash chains, lazy-match
 parameters `{4, 4, 8, 4}`, 16 K-symbol block flushing and its tree
 construction (`build_tree`, `gen_bitlen` with the overflow rule,
-`gen_codes`, the static/dynamic/stored block choice), and `deflate_stored`
+`gen_codes`, the static/dynamic/stored block choice), `deflate_slow` (lazy
+matching, 4096-deep chains, the too-far rule for 3-byte matches) for level
+9, and `deflate_stored`
 driven with a 65,536-byte output buffer. The corpus is the oracle: every
 one of the 1,224 streams must come back identical, and the tests fail on
 the first that does not. `miniz_oxide` remains the decoder only; no
@@ -137,29 +141,57 @@ implement, so `Document::model()` and `Model::parse` are one function.
 
 ### `meta/meta.dat`
 
-The same record format (§16.1). Fields, from the 74 files:
+The same record format (§16.1). Fields, from the files of `corpus/2026`:
 
 | tag | value |
 |---|---|
 | `0x0075` | version string `26.2.0` |
-| `0x0076`, `0x0077`, `0x0073`, `0x0074` | u16 26, 1, 1, 17 |
+| `0x0076`, `0x0077`, `0x0073` | u16 26, 1, 1 |
+| `0x0074` | u16 17: the model revision (`SKP_FORMAT.md` §16.27) |
 | `0x0066` | model GUID, 16 bytes, new on every save |
 | `0x0067`, `0x0068` | image records (`0x2328`: type 4 = PNG, path) for `meta/model_thumbnail.png` and `meta/preview_thumbnail.png` |
 | `0x0069`, `0x0070` | u8 1; `0x0071`, `0x0072`, `0x0079` u8 0; `0x006a`–`0x006c`, `0x006e` empty |
 | `0x006d` | `Inches` |
 | `0x006f` | the saving process's temporary path (`/tmp/<uuid>.skp`); per save |
-| `0x0078` | a table (`0x00c8` > `0x00c9`, `0x00ca`, `0x00cb` `Pre SU 2021`, `0x00cc` u32 save time, `0x00cd` u64) whose only varying field is the save time |
+| `0x0078` | the save history (`0x00c8` > `0x00c9` > `0x00ca` ×N, oldest first): per entry `0x00cb` the application, `0x00cc` u32 its save time, `0x00cd` u64; `Pre SU 2021` then `SketchUp Web` in every file here (§16.27) |
+
+SketchUp 2027's files hold `27.0.267`, 26, 3, 1 and revision 18, and
+end the history with `SketchUp Client (MacQt) 27.0.267`.
 
 A round trip keeps the record verbatim. Authoring writes a fresh GUID,
-the current time, and a temporary path of the same shape.
+the current time, a temporary path of the same shape, the revision's
+version fields, and the model's save history with this save recorded as
+SketchUp records one: the last entry's time updated when it names the
+writing line's application, an entry appended otherwise; a model without
+a history gets `Pre SU 2021` and the writing line's entry.
 
 ### The 13 header bytes
 
-`56 46 46 08 00 01 00 11 00` (`12 00` in a `{27.0.267}` file) and the
-integrity word (§16.1): a checksum of the archive's entries that SketchUp
-2027 verifies on opening. A round trip keeps the word; `Document::write`
-computes it afresh for a document that was built or edited. A file with a
-wrong word opens, after a warning dialog.
+`56 46 46 08 00 01 00`, the u16 revision (`11 00`; `12 00` in a
+`{27.0.267}` file; §16.27) and the integrity word (§16.15): a checksum of
+the archive's entries that SketchUp 2027 verifies on opening. A round
+trip keeps the word; `Document::write` computes it afresh for a document
+that was built or edited. A file with a wrong word opens, after a warning
+dialog. Neither the version label nor the revision byte enters the word;
+the last four bytes of `meta/meta.dat` do.
+
+### The revision
+
+SketchUp 2027 opened the files tried of revision 18 or lower, whatever
+the version label said (§16.27). It refused a hand-edited file of 19 or
+above (the web app accepted it); no real file above 18 exists. Skpwright
+reads any revision (one above 18 as 18, with a diagnostic) and writes
+only 17 or 18. `Document::from_model`
+writes the lowest revision that holds the model, and no lower than the
+revision of the file the model was read from (`ArchiveTarget::ByContent`):
+17 (`{26.2.0}`, the web app's meta fields) unless a feature of §16.17 to
+§16.26 is in use (`Model::min_revision`, `Feature::since`; a convention, since SketchUp 2027 opens a revision-17 file with a hatch pattern), else 18
+(`{27.0.267}`, SketchUp 2027's). `Document::from_model_for` and
+`Model::to_archive` take `ArchiveTarget::Revision(r)` for 17 or 18
+exactly; 17 leaves out what only 18 holds, with a note per kind of thing
+left out. No other revision, and no label specific to releases 2021 to 2025, is
+written: those releases share the 2026 container and take revision 17. A `Document` edited in place keeps the file's revision: none of
+its setters adds a revision-18 feature.
 
 ### Authoring from a `Model`
 
@@ -555,7 +587,7 @@ Every claim above is a test; the corpus is the oracle throughout.
 
 | test | what it proves |
 |---|---|
-| `deflate.rs` unit tests | each of the 1,224 corpus streams re-encodes to its original bytes (level 1 and stored); every stream inflates back with `miniz_oxide` |
+| `deflate.rs` unit tests | each of the 1,224 corpus streams re-encodes to its original bytes (level 1, level 9 and stored; the 2027 corpus included); every stream inflates back with `miniz_oxide` |
 | `doc26.rs` unit tests | `Document::open(b).write() == b` for every 2026 file, twice: with the original streams, and after invalidating every entry so it re-encodes from decoded content; the tree serializes back to `model.dat` after being fully parsed; a stored (method 0) entry is re-encoded rather than copied |
 | `tests/write26.rs` | `Model::parse(Document::from_model(&Model::parse(f)).write())` is equivalent to `Model::parse(f)` under the `read26.rs` harness, for every 2017 and 2026 corpus file and theater; written files read with zero diagnostics; a model with dangling indices or an unclosed face ring is refused with a message |
 | `tests/edit26.rs` | one-field edits change only the intended record; the rest of `model.dat` and every other entry are byte-identical |
@@ -564,6 +596,7 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `tests/author17.rs` | stream container, tier 2: `StreamDocument::from_model` (release 2017) of every 2017 and 2026 corpus model and both theater files reads on the continuous walk with zero desync and no fallback, equivalent to its source under the reader's harness; opt-in, every local model writes, passes the grammar and reads back with the same shape |
 | `tests/author_built.rs` | a model built in code, with no ids and no file behind it, writes to both containers and reads back; so does an empty model |
 | `tests/post2017_hatch.rs`, `post2017_layers_render.rs`, `post2017_pbr_env.rs`, `post2017_pages_misc.rs` | the files of `corpus/2027`: the authored values read as typed; `Document::open(b).write() == b`; model to file to model gives an equal `Features`; the side files written equal SketchUp's; a model without features writes none of the records; a reference that names nothing is refused; the JSON names the features. A few single-option files that are not in the corpus run when the authoring folder exists |
+| `tests/revision26.rs` | the model revision (§16.27): 17 for every file of `corpus/2026`, 18 for every SketchUp 2027 file; the `rev-` files read at their stamped revision, a revision above 18 (the corpus file and a synthetic one with an unknown record) as 18 with its diagnostic; `ByContent` picks 17 or 18 by content and keeps a file's own revision; `Revision(R17)` leaves each kind of revision-18 feature out with a note; only 17 and 18 are written; the save history read, carried and recorded |
 | `tests/resave26.rs` (opt-in) | SketchUp's re-save of a written file reads equivalent to it, through the same harness |
 | `tests/resave17.rs` (opt-in) | SketchUp Make 2017's save of a written release-2017 file reads equivalent to it and passes the whole-file grammar |
 | acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file Skpwright wrote. Releases 2018 to 2020 and the post-2017 features: files written by Skpwright opened and re-saved in SketchUp 2027, whose content matched the written files apart from the thumbnails it regenerates |
@@ -633,7 +666,7 @@ through `SKPWRIGHT_RESAVE_PAIRS`). SketchUp's re-save of an unmodified
 corpus file reads equivalent to that file, so the comparison is a sound
 oracle.
 
-- The integrity word is checked by SketchUp 2027 (§16.1): a file with a
+- The integrity word is checked by SketchUp 2027 (§16.15): a file with a
   wrong one opens after a "failed file integrity checks" warning.
 - `classifications/*.skc`, definition thumbnails and scene thumbnails
   are optional; `meta/meta.dat` and the two `meta/` thumbnails written by

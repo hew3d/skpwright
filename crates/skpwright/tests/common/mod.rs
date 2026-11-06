@@ -229,6 +229,7 @@ pub fn same_rendering(
         ro.edges_mode = None;
         ro.edge_type = None;
         ro.profiles_only = None;
+        ro.dashes = None;
     }
     if a != b {
         let (da, db) = (format!("{a:?}"), format!("{b:?}"));
@@ -590,8 +591,8 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 skpwright::Owner::Dimension(_) => "dimension",
                 skpwright::Owner::RadialDimension(_) => "radial dimension",
                 skpwright::Owner::RenderingOptions => "rendering options",
-                // Only the 2026 container holds these: compared between
-                // files of one container.
+                // The settings and lists: compared between files of one
+                // container (no 2017 file of the corpus holds any).
                 skpwright::Owner::CurrentStyle
                 | skpwright::Owner::Axes
                 | skpwright::Owner::ShadowInfo
@@ -599,7 +600,18 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 | skpwright::Owner::Scene(_)
                 | skpwright::Owner::SceneRendering(_)
                 | skpwright::Owner::LayerFolder(_)
-                | skpwright::Owner::HatchPattern(_) => {
+                | skpwright::Owner::HatchPattern(_)
+                | skpwright::Owner::Style(_)
+                | skpwright::Owner::SceneShadowInfo(_)
+                | skpwright::Owner::SceneAxes(_)
+                | skpwright::Owner::Materials
+                | skpwright::Owner::Layers
+                | skpwright::Owner::Definitions
+                | skpwright::Owner::Scenes
+                | skpwright::Owner::Styles
+                | skpwright::Owner::LineStyles
+                | skpwright::Owner::HatchPatterns
+                | skpwright::Owner::Environments => {
                     if same_container {
                         "settings"
                     } else {
@@ -785,6 +797,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         b.text_defaults.as_ref().expect("2026 text defaults"),
     );
     assert_eq!(ta.arrow, tb.arrow, "{what}: text default arrow");
+    assert_eq!(ta.leader, tb.leader, "{what}: text default leader");
     assert_eq!(
         ta.leader_text_color, tb.leader_text_color,
         "{what}: leader text colour"
@@ -813,6 +826,21 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         "{what}: dimension default text position"
     );
     assert_eq!(da.color, db.color, "{what}: dimension default colour");
+    assert_eq!(
+        (
+            da.highlight_non_associated,
+            da.radius_prefix,
+            da.hide_foreshortened,
+            da.hide_small
+        ),
+        (
+            db.highlight_non_associated,
+            db.radius_prefix,
+            db.hide_foreshortened,
+            db.hide_small
+        ),
+        "{what}: expert dimension settings"
+    );
     assert_eq!(
         font_of(a, da.font),
         font_of(b, db.font),

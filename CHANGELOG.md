@@ -16,8 +16,8 @@ JSON output; the entry says so under **Changed** or **Removed**.
 SketchUp releases 3 to 2020 are now read and written through the one
 grammar that held release 2017, and the 2026 container (observed as
 `{26.2.0}` and `{27.0.267}`) reads and writes as before, with the
-features it gained after 2017. Releases 2021 to 2025 have no observed
-files (see the support matrix in the README). The public API names the container a file is in, not one
+features it gained after 2017. Releases 2021 to 2025 are supported through
+the 2026 container (see the support matrix in the README). The public API names the container a file is in, not one
 release of it.
 
 ### Added
@@ -87,16 +87,43 @@ release of it.
   `default_section_fill_style`; `SceneProperties` gains `ENVIRONMENT`
   and `POINT_CLOUD_DATA`; `SectionPlane` gains `hatch`; a text's anchor
   reads kind 7 (a point on a face).
-- **Writer:** An archive entry stored at zlib level 9 (the hatch pattern
-  definitions SketchUp 2027 writes) is carried as read, so a file that
-  holds one still round-trips; `Document::carried_streams` lists them
-  and `skpwright verify` notes them. Writing a model with features to a
+- **Writer:** The encoder reproduces zlib level 9 (the hatch pattern
+  definitions SketchUp 2027 writes) byte for byte, so a changed
+  definition is written back at that level; `Document::carried_streams`
+  now lists only entries at the unobserved flag `0x0004`. Writing a model with features to a
   stream-container release returns a note for each kind it drops.
 - **Writer:** The 2026 container's header carries an integrity word that
   SketchUp 2027 verifies; `Document::write` computes it for a document
-  that was built or edited (spec §16.1), so files Skpwright writes open in
-  SketchUp 2027 with no warning. The writer labels a file `{27.0.267}`
-  (revision 18) when it holds 2027-only data and `{26.2.0}` otherwise.
+  that was built or edited (spec §16.15), so files Skpwright writes open in
+  SketchUp 2027 with no warning. The word's `meta.dat` term follows the
+  last four bytes of `meta.dat`, not the version label, so an edited file
+  with any label keeps a valid word.
+- **Reader and writer:** The 2026 container's model revision (spec
+  §16.27), the gate SketchUp 2027 applies on opening (the revisions tried,
+  0 to 18, opened under any version label tried; a hand-edited file of
+  19 or above was refused by the desktop app and accepted by the web
+  app; no real file above 18 exists).
+  `Model::revision()` and `Document::revision()` give it (`Revision`,
+  with `R17` and `R18`); a newer revision reads as 18 with
+  `Diagnostic::NewerRevision`, and a header byte that disagrees with
+  `meta/meta.dat` is `Diagnostic::RevisionMismatch`.
+  `Model::save_history()` reads the save history (`SaveEntry`: `app`,
+  `time`, `build`), and the writer carries it and records its own save.
+  `Feature` names each kind of post-2017 content with the revision that
+  holds it (`Feature::since`); `Features::used`, `Model::features_used`
+  and `Features::min_revision` / `Model::min_revision` derive the lowest
+  revision a model needs. `Model::to_archive` / `to_archive_with` and
+  `Document::from_model_for` take an `ArchiveTarget`: `ByContent` (what
+  `Model::write` writes: the lowest revision that holds the model, and no
+  lower than the one it was read with) or `Revision(r)` for exactly 17
+  (`{26.2.0}`, leaving out what only 18 holds, with a note per kind) or
+  18 (`{27.0.267}`); any other revision is an error. The header byte of
+  a written file equals its `0x74`.
+- **Corpus:** `corpus/2027/rev-*.skp`: `f-hatch-pattern.skp` and
+  `corpus/2026/box.skp` with one version field changed (the revision, the
+  header byte, the header label, `0x76`, `0x77`), each recorded with what
+  SketchUp 2027 does on opening it, and SketchUp 2027's re-saves of both;
+  `crates/skpwright/examples/stamp.rs` is the instrument that made them.
 - **Reader and writer:** Layer line styles and layer folders read and
   write in the stream releases that hold them (2019, 2020); a layer's page
   behaviour, a page's own transition and delay times, a camera's image
@@ -124,6 +151,30 @@ release of it.
   adding one post-2017 feature or changing one setting of a base model;
   `corpus/2018`, `corpus/2019` and `corpus/2020` hold the checkpoint
   sets of those releases.
+- **Reader and writer:** `TextDefaults` gains `leader` (Model Info ▸
+  Text ▸ Leader, view based or pushpin) and `DimensionDefaults` gains
+  `radius_prefix`, `hide_foreshortened` and `hide_small` (Expert
+  Dimension Settings), in both containers and every stream release;
+  `RenderingOptions` gains `dashes` (Edge Settings ▸ Dashes, the byte
+  2019 adds to the stream's display settings and the 2026 record
+  `0x734c`): both containers read `Some(on)` (a release before 2019
+  reads `None`) and write `None` as on.
+- **Reader and writer:** Attribute dictionaries read and write on the
+  styles of the list, the scenes' shadow and axes settings and on the
+  material, layer, definition, scene, style, line-style, hatch-pattern
+  and environment lists themselves (new `Owner` variants), and the
+  stream container now reads and writes the dictionaries of every
+  settings owner it holds: the list preambles, styles, axes, shadow
+  settings, line styles, scenes and their copies, and layer folders.
+  A stream write notes only the owners no stream record holds.
+  SketchUp 2027 opens the 2019, 2020 and 2026-container files written
+  with them and reads every dictionary back, but a 2019 line style's.
+- **Corpus:** `corpus/2027/n-*.skp` (annotation defaults, the dashes
+  switch, the style's modified flag, a diffusion image and an overlay,
+  the dictionaries of the lists); `settings-dictionaries.skp`,
+  `edge-dashes-off.skp` and `annotation-defaults.skp` join the 2019 and
+  2020 checkpoint sets; `corpus/pairs/save2020` holds the 2020 saves of
+  `n-base`, `n-diffusion-image` and `n-overlay`.
 - **Tests:** `post2017_hatch.rs`, `post2017_layers_render.rs`,
   `post2017_pbr_env.rs` and `post2017_pages_misc.rs` check the files of
   `corpus/2027` and the model-to-file-to-model round trip of every
@@ -131,6 +182,13 @@ release of it.
 
 ### Changed
 
+- **Grammar:** The material, layer, scene, line-style and style lists of
+  the stream container open with entity preambles (§4), which the
+  grammar read as zero runs and a byte of the document's shadow record;
+  the `model_shadow_tail_len` release rule is gone. In 2019 and 2020 the
+  current view's matched-photo pointer follows the line-style list, as
+  `match-photo.skp` of those releases shows; it was read from the bytes
+  in front of the list.
 - **Name:** The project is named Skpwright, not OpenSKP. The crates
   are `skpwright`, `skpwright-cli` and `skpwright-capi`; the command is
   `skpwright`; the C library is `libskpwright`, its header
@@ -152,6 +210,25 @@ release of it.
   `Default`). The ambient occlusion distance, intensity and multiplier
   are `f32`, as stored: the 2026 record `0x7386`, undecoded as a `u32`
   before, is the intensity.
+- **API:** `Model` gains `revision` and `save_history`, and
+  `Diagnostic` the variants `RevisionMismatch`, `NewerRevision` and
+  `MalformedMeta` (all informational, and listed in the JSON
+  `diagnostics` of the file that has them), so a
+  struct literal that names every field of `Model` or an exhaustive
+  `match` on `Diagnostic` stops compiling. A model that was read from a
+  2026-container file is written at the revision of that file unless it
+  needs a newer one; one with a `{27.` version label but read at revision
+  17 is written as `{26.2.0}` when nothing in it needs 18.
+- **Spec:** `meta/meta.dat` `0x78` is the save history, one entry per
+  application that saved the model, not a fixed table; `0x67` is a
+  preview image record, not an entry table (§16.1, §16.27).
+- **Reader and writer:** a missing or damaged `meta/meta.dat` is a
+  `Diagnostic::MalformedMeta`, not silence; `Document::write` of an edited
+  document whose `meta/meta.dat` is no longer the third entry (after
+  `remove_entry` of an earlier one) is an error, as the integrity word is
+  not known for that layout.
+- **JSON:** `Model::to_json` and `skpwright json` gain `revision`
+  (a number for a 2026-container model, else `null`).
 - **JSON:** `Model::to_json` and `skpwright json` gain a `features`
   object, present only while the model uses a post-2017 feature, and
   print the `f32` rendering options as the shortest decimal that reads

@@ -102,6 +102,13 @@ with the Dimension tool, saved as a copy (§10.1):
 | `shadow-probe.skp`, `-26` | A box written by Skpwright with daylight saving on, north turned to (0.6, 0.8, 0) and north shown, and the web app's save of it | §10.9, §16.11 |
 | `true-north-web.skp` | `box.skp` with Display ▸ True North turned on in the web app | §16.11 |
 
+## `save2020/` — 2020 saves (release 20)
+
+`n-base.skp`, `n-diffusion-image.skp` and `n-overlay.skp` are SketchUp
+2027 saves, with its save-copy option for the 2020 format, of the files of
+the same names in `corpus/2027`. The three differ only in the 16-byte id
+at 0x34 and the byte at 0xc4 of the header (spec §16.22).
+
 ## Promoted pairs
 
 These pairs are in the corpus under descriptive names, each with its 2026

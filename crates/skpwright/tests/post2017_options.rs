@@ -295,3 +295,180 @@ fn a_coordinate_system_keeps_its_datum_projection_unit_and_names() {
         assert_eq!(back.features.crs, m.features.crs, "{file}");
     }
 }
+
+/// Model Info ▸ Text's leader and Model Info ▸ Dimensions' Expert
+/// Dimension Settings (`corpus/2027/n-text-*`, `n-dim-*`; the four
+/// changes together in the 2019 and 2020 `annotation-defaults.skp`).
+#[test]
+fn annotation_defaults_read_and_write_in_both_containers() {
+    let base = read("2027/f-hatch-pattern.skp");
+    let (t, d) = (
+        base.text_defaults.clone().unwrap(),
+        base.dimension_defaults.clone().unwrap(),
+    );
+    assert_eq!(t.leader, 2);
+    assert!(d.radius_prefix && !d.hide_foreshortened && !d.hide_small);
+    assert!(!d.highlight_non_associated);
+    let one = |f: &str| {
+        let m = read(&format!("2027/{f}.skp"));
+        (m.text_defaults.unwrap(), m.dimension_defaults.unwrap())
+    };
+    assert_eq!(one("n-text-leader-viewbased").0.leader, 1);
+    let (_, x) = one("n-dim-no-prefix");
+    assert!(!x.radius_prefix && !x.hide_foreshortened && !x.hide_small);
+    let (_, x) = one("n-dim-hide-foreshortened");
+    assert!(x.radius_prefix && x.hide_foreshortened && !x.hide_small);
+    let (_, x) = one("n-dim-hide-small");
+    assert!(x.radius_prefix && !x.hide_foreshortened && x.hide_small);
+    let (_, x) = one("n-dim-highlight");
+    assert!(x.highlight_non_associated && x.radius_prefix);
+    for y in ["2019", "2020"] {
+        let m = read(&format!("{y}/annotation-defaults.skp"));
+        let (t, d) = (
+            m.text_defaults.clone().unwrap(),
+            m.dimension_defaults.clone().unwrap(),
+        );
+        assert_eq!(t.leader, 1, "{y}");
+        assert!(
+            !d.radius_prefix && d.hide_foreshortened && d.hide_small,
+            "{y}"
+        );
+        // Written to the other container and to a stream release, and
+        // read back.
+        let back = Model::parse(&write(&m)).unwrap();
+        assert_eq!(back.text_defaults.unwrap().leader, 1, "{y} as 2026");
+        assert_eq!(back.dimension_defaults, m.dimension_defaults, "{y} as 2026");
+        for r in [Release::R6, Release::R2017] {
+            let doc = skpwright::StreamDocument::from_model(&m, r).unwrap();
+            let back = Model::parse(&doc.write()).unwrap();
+            assert_eq!(
+                back.text_defaults.unwrap().leader,
+                1,
+                "{y} as {}",
+                r.number()
+            );
+            assert_eq!(
+                back.dimension_defaults,
+                m.dimension_defaults,
+                "{y} as {}",
+                r.number()
+            );
+        }
+    }
+}
+
+/// Styles ▸ Edit ▸ Edge Settings ▸ Dashes (`0x734c`; the byte 2019 adds
+/// to the display settings).
+#[test]
+fn the_dashes_switch_reads_and_writes() {
+    assert_eq!(
+        read("2027/f-hatch-pattern.skp").rendering.unwrap().dashes,
+        Some(true)
+    );
+    let m = read("2027/n-ro-dashes-off.skp");
+    assert_eq!(m.rendering.as_ref().unwrap().dashes, Some(false));
+    let bytes = write(&m);
+    let back = Model::parse(&bytes).unwrap();
+    assert_eq!(back.rendering.unwrap().dashes, Some(false));
+    // The current-settings document holds the switch as item 1016, as
+    // SketchUp writes it.
+    let doc = Document::open(&bytes).unwrap();
+    let name = doc
+        .entry_names()
+        .into_iter()
+        .find(|n| n.ends_with("_1/style.xml"))
+        .unwrap()
+        .to_string();
+    let xml = String::from_utf8(doc.entry(&name).unwrap().to_vec()).unwrap();
+    let at = xml.find("<sty:item id=\"1016\">").unwrap();
+    assert!(xml[at..at + 80].contains(">0<"), "{}", &xml[at..at + 80]);
+    for y in ["2019", "2020"] {
+        let m = read(&format!("{y}/edge-dashes-off.skp"));
+        assert_eq!(m.rendering.as_ref().unwrap().dashes, Some(false), "{y}");
+        assert_eq!(
+            read(&format!("{y}/box.skp")).rendering.unwrap().dashes,
+            Some(true),
+            "{y}"
+        );
+        let back = Model::parse(&write(&m)).unwrap();
+        assert_eq!(back.rendering.unwrap().dashes, Some(false), "{y} as 2026");
+        for (r, kept) in [
+            (Release::R2018, false),
+            (Release::R2019, true),
+            (Release::R2020, true),
+        ] {
+            let doc = skpwright::StreamDocument::from_model(&m, r).unwrap();
+            let noted = doc.notes().iter().any(|n| n.contains("dashes"));
+            assert_eq!(noted, !kept, "{y} as {}: {:?}", r.number(), doc.notes());
+            let back = Model::parse(&doc.write()).unwrap();
+            let want = if kept { Some(false) } else { None };
+            assert_eq!(
+                back.rendering.unwrap().dashes,
+                want,
+                "{y} as {}",
+                r.number()
+            );
+        }
+    }
+}
+
+/// The current style's modified flag (`0x697c`, the stream's u32 after
+/// the current settings) follows whether the current settings differ
+/// from the active style: set by a style setting changed, clear once it
+/// is changed back or the style is updated, untouched by a display
+/// setting no style item holds (fog).
+#[test]
+fn the_style_modified_flag_follows_the_difference() {
+    let modified = |f: &str| {
+        read(&format!("2027/{f}.skp"))
+            .features
+            .current_style
+            .is_some_and(|c| c.modified)
+    };
+    assert!(modified("n-style-edge-colour"));
+    assert!(modified("n-ro-dashes-off"));
+    assert!(!modified("n-style-edge-colour-restored"));
+    assert!(!modified("n-style-edge-colour-updated"));
+    assert!(!modified("n-ro-fog"));
+    assert!(!modified("f-hatch-pattern"));
+}
+
+/// A diffusion image and an overlay are not stored: the files that add
+/// one hold the base file's entries apart from `meta/meta.dat`.
+#[test]
+fn diffusion_images_and_overlays_leave_no_trace() {
+    let entries = |f: &str| {
+        let d = std::fs::read(corpus(&format!("2027/{f}.skp"))).unwrap();
+        let doc = Document::open(&d).unwrap();
+        let mut v: Vec<(String, Vec<u8>)> = doc
+            .entry_names()
+            .into_iter()
+            .filter(|n| *n != "meta/meta.dat")
+            .map(|n| (n.to_string(), doc.entry(n).unwrap().to_vec()))
+            .collect();
+        v.sort();
+        v
+    };
+    let base = entries("n-base");
+    assert!(base.iter().any(|(n, _)| n == "model.dat"));
+    for f in ["n-diffusion-image", "n-overlay"] {
+        assert!(entries(f) == base, "{f}");
+    }
+}
+
+/// The 2020 saves of the files that add a diffusion image or an overlay
+/// equal the 2020 save of the base apart from the 16-byte id at 0x34
+/// and the byte at 0xc4 of the header (`corpus/pairs/save2020`).
+#[test]
+fn diffusion_images_and_overlays_leave_no_trace_in_2020_saves() {
+    let base = std::fs::read(corpus("pairs/save2020/n-base.skp")).unwrap();
+    for f in ["n-diffusion-image", "n-overlay"] {
+        let d = std::fs::read(corpus(&format!("pairs/save2020/{f}.skp"))).unwrap();
+        assert_eq!(d.len(), base.len(), "{f}");
+        let diff: Vec<usize> = (0..d.len()).filter(|&i| d[i] != base[i]).collect();
+        assert!(
+            diff.iter().all(|&i| (0x34..0x44).contains(&i) || i == 0xc4),
+            "{f}: {diff:x?}"
+        );
+    }
+}

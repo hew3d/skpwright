@@ -132,6 +132,7 @@ fn matches_python_reference() {
             "dimensions",
             "radial_dimensions",
             "app_session_count",
+            "revision",
         ] {
             act.as_object_mut().unwrap().remove(k);
         }

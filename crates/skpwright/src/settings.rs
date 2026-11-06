@@ -266,6 +266,12 @@ rendering_options! {
     endpoints: bool = Bool, 0x7353, Some(50), Some(1010);
     endpoints_length: u32 = U32, 0x7354, Some(51), Some(1011);
     jitter: bool = Bool, 0x734b, Some(6), Some(1012);
+    /// Edge settings ▸ Dashes: layer line styles drawn dashed (`0x734c`;
+    /// in the stream container from 2019, §14.5). Both containers read
+    /// `Some(on)`; a stream file of a release before 2019 has no such
+    /// setting and reads `None`. `None` written means on, as in a new
+    /// model; `Some(false)` is written off in both containers.
+    dashes: Option<bool> = Bool, 0x734c, None, None;
     front_color: [u8; 4] = Rgba, 0x735c, Some(61), Some(2002);
     back_color: [u8; 4] = Rgba, 0x735d, Some(65), Some(2003);
     /// 0 faster, 2 nicer.
@@ -1084,6 +1090,9 @@ pub struct TextDefaults {
     pub arrow: u32,
     pub leader_text_color: [u8; 4],
     pub screen_text_color: [u8; 4],
+    /// The leader of new texts (Model Info ▸ Text ▸ Leader): 1 view
+    /// based, 2 pushpin, which a new document holds.
+    pub leader: u32,
 }
 
 /// Defaults for new dimensions (§10.11, §16.13).
@@ -1098,10 +1107,16 @@ pub struct DimensionDefaults {
     /// 0 above, 1 centred, 3 outside the dimension line.
     pub text_position: u32,
     pub color: [u8; 4],
-    /// Dimensions not anchored to vertices are marked: SketchUp prefixes
-    /// their text with `~` (and highlights them in the colour that
-    /// follows this flag in the record, `0x5fbe`). The flag sits with the
-    /// Expert Dimension Settings; which of them it is in the dialog is a
-    /// candidate (§10.11). Off in a new document.
+    /// Expert Dimension Settings ▸ Highlight non-associated dimensions:
+    /// SketchUp prefixes the text of a dimension not anchored to vertices
+    /// with `~` (and highlights it in the colour that follows this flag in
+    /// the record, `0x5fbe`). Off in a new document.
     pub highlight_non_associated: bool,
+    /// Expert Dimension Settings ▸ Show radius/diam prefix: on in a new
+    /// document.
+    pub radius_prefix: bool,
+    /// Expert Dimension Settings ▸ Hide when foreshortened.
+    pub hide_foreshortened: bool,
+    /// Expert Dimension Settings ▸ Hide when too small.
+    pub hide_small: bool,
 }

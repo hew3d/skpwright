@@ -231,7 +231,8 @@ fn rendering_parts_of(n: u8) -> &'static [(usize, usize)] {
         7 => &[(0, 187)],
         8..=17 => &[(0, 206)],
         // Later releases insert bytes into the 2017 block: 2018 five at
-        // +160 (the section fill colour and switch), 2019 one at +7, 2020
+        // +160 (the section fill colour and switch), 2019 one at +7 (the
+        // dashes switch, after the jitter one), 2020
         // one at +57 (the hidden-objects switch, after the hidden-geometry
         // one; §14). They are the bytes from 206 on of the extended block
         // ([`RENDERING_EXTRA`]).
@@ -328,7 +329,6 @@ rules! {
     LayerHasWords layer_has_words,
     CurveHasEnds curve_has_ends,
     DefinitionHasBits definition_has_bits,
-    ModelShadowTailLen model_shadow_tail_len,
     HasSelectedScene has_selected_scene,
     DimensionDefaultsRange dimension_defaults_range,
     SceneHasPair scene_has_pair,
@@ -458,7 +458,7 @@ impl Release {
     pub const R2020: Release = Release(20);
 
     /// Every release of the container, oldest first. Releases 9 to 12
-    /// are not offered as save targets and are unobserved (§14).
+    /// are not offered as save targets, and no file of them is observed (§14).
     pub const ALL: [Release; 14] = [
         Release::R3,
         Release::R4,
@@ -570,12 +570,12 @@ impl Release {
     /// The length in this release of a constant run that is `len17`
     /// bytes long in 2017. Each such run ends in a zero byte that
     /// releases before 2017 do not hold (§14, 2016). The runs: the 15
-    /// bytes after the document thumbnail, the two 3-byte runs of an
-    /// entity container, the 3 zero bytes after a definition's point,
-    /// the u16 before the scene list, the 70 zero bytes after the axes,
-    /// the 61 bytes of dimension defaults, the 3 bytes before the font
-    /// list, the 5 before the style list, and the u32 before the
-    /// anti-aliased-textures byte.
+    /// bytes after the document thumbnail, the 3 zero bytes after a
+    /// definition's point, the 70 zero bytes after the axes, the 61
+    /// bytes of dimension defaults, the 3 bytes before the font list and
+    /// the u32 before the anti-aliased-textures byte. (The list
+    /// preambles a 2017 file holds where earlier ones hold a byte less
+    /// are entity preambles, [`Release::has_pids`].)
     pub fn run_len(self, len17: usize) -> usize {
         if self >= Release::R2017 {
             len17
@@ -926,20 +926,21 @@ impl Release {
         (self >= Release::R4).mutated(Rule::HasAttributes, self)
     }
 
-    /// The two zero runs of an entity container (§4) before its
-    /// material and layer lists: 3 bytes each in 2017, 2 from release 4
-    /// to 2016 (§14 R2), absent in release 3 (§14, 3 → 4:
-    /// `corpus/3/box.skp` the model's drawing base `00 00 00 01 01 00 00
-    /// 00 00` from 0xe25 followed by the material count at 0xe2e).
-    ///
-    /// The zero run after a definition's point (§7.1) follows the same
-    /// rule (with [`Release::definition_has_bits`], a release 3
-    /// definition holds 35 bytes after its timestamp, 3 fewer than
-    /// release 4's: `corpus/3/box.skp` the template figure's definition,
-    /// from the timestamp at 0xa47d to the thumbnail class at 0xa4a4;
-    /// `corpus/4/box.skp` holds 38, from 0xc337 to 0xc361). **Candidate** for which
-    /// of the zero bytes are absent. So does the run before the scene
-    /// list (§4): absent in release 3 ([`Release::model_shadow_tail_len`]).
+    /// The zero run after a definition's point (§7.1) and the one before
+    /// the font list (§10.11): 3 bytes in 2017, 2 from release 4 to 2016
+    /// (§14 R2), absent in release 3. With
+    /// [`Release::definition_has_bits`], a release 3 definition holds 35
+    /// bytes after its timestamp, 3 fewer than release 4's:
+    /// `corpus/3/box.skp` the template figure's definition, from the
+    /// timestamp at 0xa47d to the thumbnail class at 0xa4a4;
+    /// `corpus/4/box.skp` holds 38, from 0xc337 to 0xc361. **Candidate**
+    /// for which of the zero bytes are absent. The lists of an entity
+    /// container and the document's scene, line-style and style lists
+    /// open with an entity preamble instead, whose length follows
+    /// [`Release::has_attributes`] and [`Release::has_pids`] the same
+    /// way (`corpus/3/box.skp`: the model's drawing base `00 00 00 01 01
+    /// 00 00 00 00` from 0xe25 is followed by the material count at
+    /// 0xe2e).
     pub fn space_run_len(self) -> usize {
         if self >= Release::R4 {
             self.run_len(3)
@@ -981,21 +982,6 @@ impl Release {
     /// after its timestamp at 0xa47d, the thumbnail at 0xa4a4).
     pub fn definition_has_bits(self) -> bool {
         (self >= Release::R4).mutated(Rule::DefinitionHasBits, self)
-    }
-
-    /// The length of the bytes after the document's shadow record's
-    /// north vector (§10.9): 14 from release 4, 13 before, where a
-    /// scene's shadow record still holds 14 (§14, 3 → 4:
-    /// `corpus/3/match-photo.skp`: the document's record `50 00 00 00 2d
-    /// 00 00 00` at 0xd433 ends `00` and the scene count `01 00 00 00`
-    /// follows at 0xd43c; `corpus/4/match-photo.skp` holds `00 00` and
-    /// the byte before the scene list, the count at 0xf387. The scene's
-    /// record is in `v8run/3/scene-no-camera.skp` (pinned external
-    /// evidence, `years-run.sha256`): time at 0xd3c1, ends `2d 00 00 00
-    /// 00 00` and the axes follow, the same in release 4).
-    /// **Candidate** for which byte of the record is absent.
-    pub fn model_shadow_tail_len(self) -> usize {
-        (if self >= Release::R4 { 14 } else { 13 }).mutated(Rule::ModelShadowTailLen, self)
     }
 
     /// The selected-scene pointer after the scene list (§4); absent

@@ -78,6 +78,10 @@ scripts/verify.sh    Kaitai + reference-parser verification
   known containers (leaf payloads can tile as records). Persistent ids
   survive the 2017→2026 conversion except where the 2017 file held
   duplicates, so compare 2017/2026 pairs by content, not pid.
+- The 2021+ container's open gate is the model-revision record (meta
+  `0x74`): <=18 opens in SketchUp 2027, >=19 is refused. Header version
+  strings/labels and meta `0x76`/`0x77` are ignored (spec §16.27;
+  `corpus/2027/rev-*`, `n-*`).
 - Post-2017 features (spec §16.17–§16.26): hatch patterns, layer
   folders, line styles, physically based materials, environments, the
   coordinate reference system, snaps, procedures. They read into
@@ -138,8 +142,9 @@ models beyond the corpus, checked by the opt-in
 files. The checkpoint sets of releases 2018 to 2020 read whole and write
 back byte for byte, and the files written for those releases and for the
 post-2017 features were opened and re-saved by SketchUp 2027 with
-matching content apart from the thumbnails it regenerates. SketchUp 2026
-and 2021 to 2025 have not been shown to open Skpwright-written files.
+matching content apart from the thumbnails it regenerates. Releases 2021
+to 2025 are supported: they use the 2026 container, whose gate is the
+model revision, and files written at revision 17 are the ones to hand them.
 Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Commands

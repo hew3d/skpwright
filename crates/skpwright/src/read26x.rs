@@ -67,8 +67,7 @@ const FOLDER_HIDDEN: u16 = 0x3E82;
 const FOLDER_FOLDERS: u16 = 0x3E83;
 const FOLDER_LAYERS: u16 = 0x3E84;
 const FOLDER_NEW_PAGES: u16 = 0x3E85;
-/// The deepest folder nesting read; a deeper tree is cut and recorded.
-const FOLDER_DEPTH: usize = 64;
+use crate::features::FOLDER_DEPTH;
 
 /// The line style list (`0x0208 > 0x4074 > 0x4075`) of `0x4076` items.
 const LINE_STYLES: u16 = 0x0208;

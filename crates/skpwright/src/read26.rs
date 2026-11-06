@@ -1352,12 +1352,66 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
     let start =
         crate::ctx::zip_start(d).ok_or_else(|| Error("no ZIP archive after the header".into()))?;
     let zip = Archive::open(d, start).map_err(Error)?;
-    parse_entries(&zip, version)
+    parse_entries(&zip, version, crate::revision::header_revision(&d[..start]))
 }
 
 /// Parse a 2026 model from its archive entries — a file's ZIP, or a
-/// [`crate::Document`] in memory.
-pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model, Error> {
+/// [`crate::Document`] in memory. `header_revision` is the header's
+/// revision byte, checked against the revision of `meta/meta.dat`.
+pub(crate) fn parse_entries(
+    zip: &dyn Entries,
+    version: String,
+    header_revision: Option<u8>,
+) -> Result<Model, Error> {
+    let mut m = parse_tree(zip, version)?;
+    let (meta, problems) = match zip.read("meta/meta.dat").ok().flatten() {
+        Some(b) => crate::revision::read_meta(&b),
+        None => (
+            Default::default(),
+            vec!["meta/meta.dat is absent or unreadable".to_string()],
+        ),
+    };
+    m.diagnostics.extend(
+        problems
+            .into_iter()
+            .map(|detail| Diagnostic::MalformedMeta { detail }),
+    );
+    m.save_history = meta.history;
+    // The revision is `0x74`; the header byte repeats it in every file
+    // SketchUp wrote, and SketchUp 2027 reads past a header byte that
+    // disagrees (§16.27), so the meta record is the one taken.
+    if let (Some(r), Some(h)) = (meta.revision, header_revision) {
+        if r != h as u16 {
+            m.diagnostics
+                .push(Diagnostic::RevisionMismatch { meta: r, header: h });
+        }
+    }
+    m.revision = meta
+        .revision
+        .or(header_revision.map(u16::from))
+        .map(crate::Revision);
+    if let Some(r) = m.revision.filter(|r| *r > crate::Revision::NEWEST) {
+        // The tree describes itself: what the newer revision added is
+        // skipped as unknown records, and everything known is read.
+        let unknown_records = m
+            .diagnostics
+            .iter()
+            .filter(
+                |d| matches!(d, Diagnostic::Skipped { class, .. } if class.starts_with("unknown ")),
+            )
+            .count();
+        m.diagnostics.push(Diagnostic::NewerRevision {
+            revision: r.number(),
+            read_as: crate::Revision::NEWEST.number(),
+            unknown_records,
+        });
+        m.revision = Some(crate::Revision::NEWEST);
+    }
+    Ok(m)
+}
+
+/// The model of `model.dat` and the entries it names.
+fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     let dat = zip
         .read("model.dat")
         .map_err(Error)?
@@ -2096,6 +2150,8 @@ pub(crate) fn parse_entries(zip: &dyn Entries, version: String) -> Result<Model,
         dimension_defaults,
         anti_aliased_textures,
         app_session_count,
+        revision: None,
+        save_history: Vec::new(),
         features,
         animation,
         geo_located,

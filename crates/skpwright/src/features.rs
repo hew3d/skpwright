@@ -84,6 +84,156 @@ impl Features {
     pub fn is_empty(&self) -> bool {
         *self == Features::default()
     }
+
+    /// The kinds of feature in use, each once, in the order of [`Feature`].
+    pub fn used(&self) -> Vec<Feature> {
+        let mut out = Vec::new();
+        let mut add = |f: Feature, on: bool| {
+            if on {
+                out.push(f);
+            }
+        };
+        add(Feature::HatchPatterns, !self.hatch_patterns.is_empty());
+        add(Feature::MaterialHatch, !self.material_hatch.is_empty());
+        add(Feature::InstanceHatch, !self.instance_hatch.is_empty());
+        add(Feature::RenderHatch, self.render_hatch.is_some());
+        add(Feature::LayerFolders, !self.layer_folders.is_empty());
+        add(Feature::CurrentStyle, self.current_style.is_some());
+        add(
+            Feature::ModifiedStyle,
+            self.current_style.as_ref().is_some_and(|c| c.modified),
+        );
+        add(Feature::LayerLineStyles, !self.layer_line_styles.is_empty());
+        add(
+            Feature::LayerPageBehaviour,
+            !self.layer_page_behaviour.is_empty(),
+        );
+        add(Feature::Crs, self.crs.is_some());
+        add(Feature::PbrMaterials, !self.material_pbr.is_empty());
+        add(
+            Feature::Environments,
+            !self.environments.is_empty() || self.current_environment.is_some(),
+        );
+        add(
+            Feature::PageEnvironments,
+            !self.scene_environment.is_empty(),
+        );
+        add(Feature::PageExtras, !self.scene_pages.is_empty());
+        add(Feature::Snaps, !self.snaps.is_empty());
+        add(Feature::Procedures, !self.procedures.is_empty());
+        add(Feature::ProcedureKinds, !self.procedure_kinds.is_empty());
+        out
+    }
+
+    /// The lowest revision of the 2026 container (§16.27) that holds every
+    /// feature of *these fields* in use: [`Revision::R17`](crate::Revision::R17)
+    /// when none needs more, else the newest [`Feature::since`] among them.
+    /// Two features live outside `Features`, on the section planes and in
+    /// the display settings ([`Feature::SectionHatch`],
+    /// [`Feature::DefaultSectionFillStyle`]); this method cannot see them,
+    /// so for a whole model use
+    /// [`Model::min_revision`](crate::Model::min_revision).
+    pub fn min_revision(&self) -> crate::Revision {
+        self.used()
+            .into_iter()
+            .map(Feature::since)
+            .max()
+            .unwrap_or(crate::Revision::R17)
+    }
+}
+
+/// A kind of post-2017 content, for the revision that holds it
+/// ([`since`](Self::since)) and the notes of a writer that leaves it out.
+/// Most are fields of [`Features`]; [`SectionHatch`](Self::SectionHatch)
+/// and [`DefaultSectionFillStyle`](Self::DefaultSectionFillStyle) are on
+/// the section planes and the display settings
+/// ([`Model::features_used`](crate::Model::features_used)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Feature {
+    /// `Features::hatch_patterns` (§16.17).
+    HatchPatterns,
+    /// `Features::material_hatch`.
+    MaterialHatch,
+    /// `Features::instance_hatch`.
+    InstanceHatch,
+    /// `SectionPlane::hatch` (§16.19).
+    SectionHatch,
+    /// `Features::render_hatch` (§16.22).
+    RenderHatch,
+    /// `Features::layer_folders` (§16.18).
+    LayerFolders,
+    /// `Features::current_style`: the current-settings style record apart
+    /// from the active style's (§16.14).
+    CurrentStyle,
+    /// The modified flag of `Features::current_style`, observed only in
+    /// SketchUp 2027's files.
+    ModifiedStyle,
+    /// `Features::layer_line_styles` (§16.18).
+    LayerLineStyles,
+    /// `Features::layer_page_behaviour` (§16.18).
+    LayerPageBehaviour,
+    /// `Features::crs` (§16.23).
+    Crs,
+    /// `Features::material_pbr` (§16.20).
+    PbrMaterials,
+    /// `Features::environments` and `current_environment` (§16.21).
+    Environments,
+    /// `Features::scene_environment` (§16.24).
+    PageEnvironments,
+    /// `Features::scene_pages` (§16.24).
+    PageExtras,
+    /// `Features::snaps` (§16.25).
+    Snaps,
+    /// `Features::procedures` (§16.26).
+    Procedures,
+    /// `Features::procedure_kinds` (§16.26).
+    ProcedureKinds,
+    /// `RenderingOptions::default_section_fill_style` set (`0x738c`,
+    /// §16.22), in the model's display settings or a scene's.
+    DefaultSectionFillStyle,
+}
+
+impl Feature {
+    /// The first revision of the 2026 container known to hold the
+    /// feature (§16.27). A convention of this crate, not an observed gate:
+    /// 18 for everything of §16.17 to §16.26, which the `{26.2.0}` files of
+    /// `corpus/2026` do not use and SketchUp 2027's files do; 17 for the
+    /// current-settings record of a renamed style, which both hold.
+    /// SketchUp 2027 opens a revision-17 file that holds a hatch pattern
+    /// (`corpus/2027/rev-r74-17-hatch.skp`); whether SketchUp 2026 or the
+    /// web app open a revision-17 file with a revision-18 feature is not
+    /// known.
+    pub fn since(self) -> crate::Revision {
+        match self {
+            Feature::CurrentStyle => crate::Revision::R17,
+            _ => crate::Revision::R18,
+        }
+    }
+
+    /// What the feature is, in the plural, for a note.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Feature::HatchPatterns => "hatch patterns",
+            Feature::MaterialHatch => "material hatch patterns",
+            Feature::InstanceHatch => "instance hatch patterns",
+            Feature::SectionHatch => "section plane hatch patterns",
+            Feature::RenderHatch => "the section hatch of the display settings",
+            Feature::LayerFolders => "layer folders",
+            Feature::CurrentStyle => "current style records",
+            Feature::ModifiedStyle => "the modified flag of the current style",
+            Feature::LayerLineStyles => "layer line styles",
+            Feature::LayerPageBehaviour => "layer page behaviours",
+            Feature::Crs => "the coordinate reference system",
+            Feature::PbrMaterials => "physically based materials",
+            Feature::Environments => "environments",
+            Feature::PageEnvironments => "page environments",
+            Feature::PageExtras => "page extras",
+            Feature::Snaps => "snaps",
+            Feature::Procedures => "procedures",
+            Feature::ProcedureKinds => "procedure kinds",
+            Feature::DefaultSectionFillStyle => "the default section fill style",
+        }
+    }
 }
 
 /// The current-settings style record (§16.14) of a model whose current
@@ -94,8 +244,9 @@ pub struct CurrentStyle {
     /// the active style's name followed by `_1` unless it was renamed.
     pub name: String,
     pub description: String,
-    /// The u8 `0x697c`: 1 once a rendering option was changed since the
-    /// style was saved (a candidate reading, §16.14).
+    /// The u8 `0x697c`: set while the current settings differ from the
+    /// active style in a setting the style holds; a setting changed and
+    /// changed back, or the style updated, clears it (§16.14).
     pub modified: bool,
 }
 
@@ -438,6 +589,18 @@ pub struct ProcedureKind {
     pub name: String,
     /// `0x7d84`.
     pub description: String,
+}
+
+/// The deepest layer-folder nesting read or written: a folder at this
+/// depth (the top level being 0) is cut by the readers and refused by the
+/// writers, so a pre-order index names the same folder in both.
+pub(crate) const FOLDER_DEPTH: usize = 64;
+
+/// Whether any folder of `list` (at `depth`) lies at or past
+/// [`FOLDER_DEPTH`].
+pub(crate) fn folders_too_deep(list: &[LayerFolder], depth: usize) -> bool {
+    !list.is_empty()
+        && (depth >= FOLDER_DEPTH || list.iter().any(|f| folders_too_deep(&f.folders, depth + 1)))
 }
 
 /// A layer folder (`0x3e80`): a name, the layers directly in it and its

@@ -69,6 +69,9 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
             out,
             "container: SketchUp 2026 (ZIP archive, model.dat record tree)"
         );
+        if let Some(r) = m.revision() {
+            outln!(out, "revision: {r}");
+        }
     } else {
         outln!(
             out,
@@ -99,6 +102,30 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
             }
             skpwright::Diagnostic::PadSlotBound { slot, class } => {
                 outln!(out, "  pad slot {slot} bound -> {class}");
+            }
+            skpwright::Diagnostic::NewerRevision {
+                revision,
+                read_as,
+                unknown_records,
+            } => {
+                // Everything known was read; only the records this crate
+                // does not know are skipped, so this is a note, and a
+                // warning only when something was skipped.
+                let level = if *unknown_records == 0 {
+                    "note"
+                } else {
+                    "warning"
+                };
+                outln!(out, "{level}: revision {revision} is newer than any known; read as {read_as} ({unknown_records} unknown records skipped)");
+            }
+            skpwright::Diagnostic::MalformedMeta { detail } => {
+                outln!(out, "note: {detail}");
+            }
+            skpwright::Diagnostic::RevisionMismatch { meta, header } => {
+                outln!(
+                    out,
+                    "note: the header's revision byte is {header}, meta.dat's revision {meta}"
+                );
             }
             skpwright::Diagnostic::MaterialLinkFallback {
                 declared,

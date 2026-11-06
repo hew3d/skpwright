@@ -1,8 +1,9 @@
-//! The attribute dictionaries of the model's settings and lists (§16.10):
-//! the current style, axes, shadow settings, line styles, scenes, layer folders
-//! and hatch patterns. Each such record holds its dictionaries in the
-//! entity base `0x05dc > 0x05dd`, which leads the record and has no id for
-//! the settings that are not listed entities.
+//! The attribute dictionaries of the model's settings and lists (§16.8):
+//! the current style, the styles, axes, shadow settings, line styles,
+//! scenes and their display, shadow and axes settings, layer folders,
+//! hatch patterns, and the lists themselves. Each such record holds its
+//! dictionaries in the entity base `0x05dc > 0x05dd`, which leads the
+//! record and has no id for the settings that are not listed entities.
 
 use std::collections::HashMap;
 
@@ -12,7 +13,20 @@ use crate::{Attributes, Owner};
 
 const FOLDER: u16 = 0x3E80;
 const FOLDER_FOLDERS: u16 = 0x3E83;
-const FOLDER_DEPTH: usize = 64;
+use crate::features::FOLDER_DEPTH;
+
+/// The list records, each the second record of its section of the
+/// model (`0x01f4`), with the owner of their own dictionaries.
+const LISTS: [(Owner, [u16; 2]); 8] = [
+    (Owner::Materials, [0x01F7, 0x30D4]),
+    (Owner::Layers, [0x01F8, 0x3A98]),
+    (Owner::Definitions, [0x01F9, 0x1770]),
+    (Owner::Scenes, [0x0207, 0x6D60]),
+    (Owner::Styles, [0x0206, 0x6978]),
+    (Owner::LineStyles, [0x0208, 0x4074]),
+    (Owner::HatchPatterns, [0x0211, 0x7D00]),
+    (Owner::Environments, [0x0210, 0x7918]),
+];
 
 fn node<'a>(n: &Node<'a>, tag: u16) -> Option<Node<'a>> {
     n.node(tag).ok().flatten()
@@ -39,12 +53,20 @@ pub(crate) fn read(
             });
         }
     };
-    // The current style settings; a list entry holds none in the files seen.
+    for (owner, [sec, list]) in LISTS {
+        add(owner, node(top, sec).and_then(|s| s.get(list)));
+    }
+    // The current style settings, then the styles of the list.
     if let Some(mgr) = node(top, 0x0206).and_then(|s| node(&s, 0x6978)) {
         add(
             Owner::CurrentStyle,
             node(&mgr, 0x697B).and_then(|c| c.get(0x6B6C)),
         );
+        if let Some(list) = node(&mgr, 0x6979) {
+            for (i, r) in list.all(0x6B6C).enumerate() {
+                add(Owner::Style(i), Some(r));
+            }
+        }
     }
     add(
         Owner::Axes,
@@ -74,6 +96,16 @@ pub(crate) fn read(
             add(
                 Owner::SceneRendering(i),
                 node(&pg, 0x714D).and_then(|o| o.get(0x733C)),
+            );
+            add(
+                Owner::SceneShadowInfo(i),
+                node(&pg, 0x714E).and_then(|o| o.get(0x6590)),
+            );
+            add(
+                Owner::SceneAxes(i),
+                node(&pg, 0x714F)
+                    .and_then(|o| node(&o, 0x4650))
+                    .and_then(|a| a.get(0x07D0)),
             );
         }
     }
@@ -128,8 +160,12 @@ fn locate(top: &mut Record, owner: Owner) -> Option<&mut Record> {
             .filter(|r| r.tag == tag)
             .nth(i)
     }
+    if let Some((_, path)) = LISTS.iter().find(|(o, _)| *o == owner) {
+        return top.path_mut(path);
+    }
     match owner {
         Owner::CurrentStyle => top.path_mut(&[0x0206, 0x6978, 0x697B, 0x6B6C]),
+        Owner::Style(i) => nth(top.path_mut(&[0x0206, 0x6978, 0x6979])?, 0x6B6C, i),
         Owner::Axes => top.path_mut(&[0x01FC, 0x4650, 0x07D0]),
         Owner::ShadowInfo => top.path_mut(&[0x0204, 0x6590]),
         Owner::LineStyle(i) => nth(top.path_mut(&[0x0208, 0x4074, 0x4075])?, 0x4076, i),
@@ -139,6 +175,11 @@ fn locate(top: &mut Record, owner: Owner) -> Option<&mut Record> {
         Owner::SceneRendering(i) => {
             nth(top.path_mut(&[0x0207, 0x6D60, 0x6D61])?, 0x7148, i)?.path_mut(&[0x714D, 0x733C])
         }
+        Owner::SceneShadowInfo(i) => {
+            nth(top.path_mut(&[0x0207, 0x6D60, 0x6D61])?, 0x7148, i)?.path_mut(&[0x714E, 0x6590])
+        }
+        Owner::SceneAxes(i) => nth(top.path_mut(&[0x0207, 0x6D60, 0x6D61])?, 0x7148, i)?
+            .path_mut(&[0x714F, 0x4650, 0x07D0]),
         Owner::HatchPattern(i) => nth(top.path_mut(&[0x0211, 0x7D00, 0x7D01])?, 0x7D0A, i),
         Owner::LayerFolder(i) => {
             let mut next = 0;
@@ -168,7 +209,8 @@ fn folder_at<'a>(n: &'a mut Record, want: usize, next: &mut usize) -> Option<&'a
 }
 
 /// Put `attrs` (a `0x05dd` record) into the entity base of `rec`: in
-/// the base it has, else in a new one that leads the record.
+/// the base it has, else in a new one that leads the record (after the
+/// `0x0063` word that opens the definition list, `n-attr-definitions`).
 fn attach(rec: &mut Record, attrs: Record) {
     let Some(kids) = rec.children_mut() else {
         return;
@@ -178,7 +220,10 @@ fn attach(rec: &mut Record, attrs: Record) {
             base.remove(0x05DD);
             base.set(attrs);
         }
-        None => kids.insert(0, Record::kids(0x05DC, vec![attrs])),
+        None => {
+            let at = kids.iter().take_while(|r| r.tag == 0x0063).count();
+            kids.insert(at, Record::kids(0x05DC, vec![attrs]))
+        }
     }
 }
 

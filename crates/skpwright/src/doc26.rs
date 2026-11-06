@@ -11,12 +11,9 @@ use crate::zip::{self, Entries, OutEntry};
 use crate::Model;
 
 /// The bytes before the archive of every observed 2026 file: the two
-/// string records, then `VFF`, u16 8, u16 1, u16 17 and 4 per-file bytes
-/// (§16.1) — the per-file bytes are undecoded and written random.
+/// string records, then `VFF`, u16 8, u16 1, the u16 revision (§16.27;
+/// 17 here, set by [`Document::blank`]) and the integrity word (§16.1).
 const HEADER_MAGIC: [u8; 9] = [0x56, 0x46, 0x46, 0x08, 0x00, 0x01, 0x00, 0x11, 0x00];
-
-/// The revision byte of a `{27.` file's header (`0x11` in `{26.`).
-const REVISION_27: u8 = 0x12;
 
 /// One archive entry: its decoded content, and the original compressed
 /// stream while the content is untouched.
@@ -40,24 +37,25 @@ pub(crate) fn flags_for(name: &str) -> u16 {
         .as_deref()
     {
         Some("xml") if name.starts_with("environments/") => 0x0,
+        Some("xml") if name.starts_with("hatchpatterns/") => 0x2,
         Some("dat" | "xml") => 0x6,
         _ => 0x0,
     }
 }
 
 fn level_of(flags: u16) -> u8 {
-    if flags & 0x6 == 0x6 {
-        1
-    } else {
-        0
+    match flags & 0x6 {
+        0x6 => 1,
+        0x2 => 9,
+        _ => 0,
     }
 }
 
 /// Whether the flags name a zlib level the encoder does not reproduce:
-/// `0x2` (maximum, level 9, as on `hatchpatterns/*/hatchpattern.xml`) or
-/// `0x4`. Such an entry is carried as the original stream.
+/// `0x4`, which no file seen uses (`0x2`, level 9, is reproduced). Such an
+/// entry is carried as the original stream.
 fn unreproduced(flags: u16) -> bool {
-    matches!(flags & 0x6, 0x2 | 0x4)
+    flags & 0x6 == 0x4
 }
 
 /// A SketchUp 2026 file, losslessly.
@@ -118,18 +116,17 @@ impl Document {
     }
 
     /// A new, empty document with the standard header for `version`
-    /// (e.g. `{26.2.0}`) and no entries; the authoring path fills it.
-    pub(crate) fn blank(version: &str) -> Document {
+    /// (e.g. `{26.2.0}`) and `revision`, and no entries; the authoring
+    /// path fills it.
+    pub(crate) fn blank(version: &str, revision: crate::Revision) -> Document {
         let mut header = Vec::new();
         for s in ["SketchUp Model", version] {
             header.extend([0xFF, 0xFE, 0xFF, s.encode_utf16().count() as u8]);
             header.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
         }
         header.extend(HEADER_MAGIC);
-        if version.starts_with("{27.") {
-            let at = header.len() - 2;
-            header[at] = REVISION_27;
-        }
+        let at = header.len() - 2;
+        header[at..].copy_from_slice(&revision.number().to_le_bytes());
         header.extend(crate::env::random_bytes());
         Document {
             header,
@@ -143,6 +140,19 @@ impl Document {
     /// The header's version string, e.g. `{26.2.0}`.
     pub fn version(&self) -> &str {
         &self.version
+    }
+
+    /// The model revision (§16.27): `0x74` of `meta/meta.dat`, else the
+    /// header's revision byte; `None` when the file holds neither. The
+    /// value is the file's own, a revision newer than
+    /// [`Revision::NEWEST`](crate::Revision::NEWEST) included (the
+    /// [`model`](Self::model) reads such a file as the newest). Edits keep
+    /// it: none of the in-place setters adds a feature of a newer revision.
+    pub fn revision(&self) -> Option<crate::Revision> {
+        self.entry("meta/meta.dat")
+            .and_then(|m| crate::revision::read_meta(m).0.revision)
+            .or_else(|| crate::revision::header_revision(&self.header).map(u16::from))
+            .map(crate::Revision)
     }
 
     /// Anything the parse had to work around (a listed container that did
@@ -191,7 +201,10 @@ impl Document {
         }
     }
 
-    /// Remove an entry; `true` when it existed.
+    /// Remove an entry; `true` when it existed. Removing an entry before
+    /// `meta/meta.dat` moves it off the third place, the one layout the
+    /// integrity word is known for: [`write`](Self::write) then fails
+    /// rather than keep a stale word.
     pub fn remove_entry(&mut self, name: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.name != name);
@@ -257,23 +270,36 @@ impl Document {
         let mut out = self.header.clone();
         if self.edited {
             let crcs: Vec<u32> = streams.iter().map(|(c, _)| *c).collect();
-            if let Some(w) = self.integrity_word(&crcs) {
-                let at = out.len() - 4;
-                out[at..].copy_from_slice(&w.to_le_bytes());
+            match self.integrity_word(&crcs) {
+                Some(w) => {
+                    let at = out.len() - 4;
+                    out[at..].copy_from_slice(&w.to_le_bytes());
+                }
+                // The word is known only for `meta/meta.dat` as the third
+                // entry; keeping the header's old word would write a file
+                // SketchUp reports as failing its integrity checks.
+                None if self.entries.iter().any(|e| e.name == "meta/meta.dat") => {
+                    return Err(Error(
+                        "the integrity word is unknown for this entry layout (meta/meta.dat \
+                         must be the third entry of an edited document)"
+                            .into(),
+                    ));
+                }
+                None => {}
             }
         }
         out.extend(zip::write_archive(&out_entries).map_err(Error)?);
         Ok(out)
     }
 
-    /// The header's integrity word (§16.1): the CRC-32 of the first
+    /// The header's integrity word (§16.15): the CRC-32 of the first
     /// entry-listing bytes of `meta/meta.dat` (all but its last four)
     /// followed by a table of 32-bit words, one per entry — the even
     /// entries' first, then the odd — each the CRC-32 of the entry's
     /// content, less 42 for an odd entry, and for `meta/meta.dat` (always
-    /// the third entry) a constant that depends on the entry count and on
-    /// the writer's version (`integrity::meta_word`). `None` where the
-    /// layout or the count is not one whose constant is known.
+    /// the third entry) a word that depends on the entry count and on the
+    /// last four bytes of `meta.dat` (`integrity::meta_word`). `None`
+    /// where the layout or the count is not one whose word is known.
     fn integrity_word(&self, crcs: &[u32]) -> Option<u32> {
         let n = self.entries.len();
         let meta = &self
@@ -281,9 +307,9 @@ impl Document {
             .get(2)
             .filter(|e| e.name == "meta/meta.dat")?
             .content;
-        let desktop = self.version.starts_with("{27.");
+        let tail: [u8; 4] = meta.get(meta.len().checked_sub(4)?..)?.try_into().ok()?;
         let word = |i: usize| match i {
-            2 => crate::integrity::meta_word(n.div_ceil(2), desktop),
+            2 => crate::integrity::meta_word(n.div_ceil(2), tail),
             i if i % 2 == 1 => Some(crcs[i].wrapping_sub(42)),
             i => Some(crcs[i]),
         };
@@ -356,10 +382,10 @@ impl Document {
     }
 
     /// The entries compressed at a zlib level this encoder does not
-    /// reproduce (flags `0x2`: the hatch pattern definitions). They are
-    /// written as the original stream, so a file that holds them still
-    /// round trips; once the content is replaced the entry takes the
-    /// level of any other `.xml` entry.
+    /// reproduce (flags `0x4`; none in any file seen, the hatch pattern
+    /// definitions' level 9 being reproduced). They are written as the
+    /// original stream, so a file that holds them still round trips; once
+    /// the content is replaced the entry takes the flags its name gets.
     pub fn carried_streams(&self) -> Vec<&str> {
         self.entries
             .iter()
@@ -405,22 +431,40 @@ impl Document {
 
     /// The document as a [`Model`] — the same decode as [`Model::parse`].
     pub fn model(&self) -> Result<Model, Error> {
-        crate::read26::parse_entries(self, self.version.clone())
+        crate::read26::parse_entries(
+            self,
+            self.version.clone(),
+            crate::revision::header_revision(&self.header),
+        )
     }
 
     /// A new document from a model (`docs/WRITING.md`): every section
     /// SketchUp 2026 writes, filled from the model, with the archive
     /// entries the records refer to. The model may come from either
-    /// container or from another program.
+    /// container or from another program. The revision is the lowest
+    /// that holds the content and no lower than the model's own
+    /// ([`ArchiveTarget::ByContent`](crate::ArchiveTarget::ByContent)).
     pub fn from_model(model: &Model) -> Result<Document, Error> {
-        crate::build26::from_model(model)
+        crate::build26::from_model(model, crate::ArchiveTarget::ByContent)
     }
 
     /// [`from_model`](Self::from_model) with the save time and seed taken
     /// from `env` rather than the system: a reproducible file, or one
     /// written where there is no system clock.
     pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<Document, Error> {
-        crate::env::with_env(env, || crate::build26::from_model(model))
+        crate::env::with_env(env, || {
+            crate::build26::from_model(model, crate::ArchiveTarget::ByContent)
+        })
+    }
+
+    /// [`from_model`](Self::from_model) at the revision `target` names
+    /// (§16.27): `ArchiveTarget::Revision(Revision::R17)` writes a file of
+    /// SketchUp 2026 and the web app (`{26.2.0}`), leaving out what only
+    /// revision 18 holds with a note for each kind of thing left out
+    /// ([`notes`](Self::notes)); `Revision::R18` a file of SketchUp 2027
+    /// (`{27.0.267}`). Any other revision is an error.
+    pub fn from_model_for(model: &Model, target: crate::ArchiveTarget) -> Result<Document, Error> {
+        crate::build26::from_model(model, target)
     }
 
     /// Put the entries in the order SketchUp writes them: `meta/`,
@@ -561,9 +605,11 @@ mod tests {
 
     #[test]
     fn blank_header_matches_the_corpus_shape() {
-        let doc = Document::blank("{26.2.0}");
+        let doc = Document::blank("{26.2.0}", crate::Revision::R17);
         assert_eq!(doc.header.len(), 0x41);
         assert_eq!(&doc.header[0x34..0x3d], &HEADER_MAGIC);
+        let r18 = Document::blank("{27.0.267}", crate::Revision::R18);
+        assert_eq!(crate::revision::header_revision(&r18.header), Some(0x12));
         assert_eq!(&doc.header[0x20..0x24], &[0xFF, 0xFE, 0xFF, 8]);
         assert_eq!(
             &doc.header[0x24..0x34],

@@ -799,6 +799,7 @@ pub(crate) fn text_defaults(
         font: uint(r.get(0x57E5)).and_then(|id| fonts.get(&id).copied()),
         screen_font: uint(r.get(0x57E6)).and_then(|id| fonts.get(&id).copied()),
         arrow: uint(r.get(0x57E7)).unwrap_or(0),
+        leader: uint(r.get(0x57EA)).unwrap_or(2),
         leader_text_color: rgba(0x57EC),
         screen_text_color: rgba(0x57ED),
     }))
@@ -821,6 +822,9 @@ pub(crate) fn dimension_defaults(
         arrow: uint(r.get(0x5FBB)).unwrap_or(0),
         text_position: uint(r.get(0x5FC6)).unwrap_or(0),
         highlight_non_associated: flag(r.get(0x5FBD)),
+        radius_prefix: r.get(0x5FBF).is_none_or(|q| q.data.first() != Some(&0)),
+        hide_foreshortened: flag(r.get(0x5FC0)),
+        hide_small: flag(r.get(0x5FC2)),
         color: r
             .get(0x5FC4)
             .and_then(|q| q.data.try_into().ok())

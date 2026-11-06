@@ -42,7 +42,7 @@ identifies any `.skp` from its header alone.
 which share the stream container, one MFC `CArchive` object stream, and
 the 2026 container (`{26.2.0}`, `{27.0.267}` as observed), a ZIP archive
 of tagged records; both read and written. Releases 2021 to 2025 are
-unobserved. All produce the same `Model`,
+supported through the 2026 container. All produce the same `Model`,
 and `Model::release()` reports which stream-container release a model was
 read from. Every 2017 corpus file but `section-plane-deactivated.skp`
 has a 2026 twin that reads equivalent to it, and the COLLADA-oracle
@@ -72,9 +72,8 @@ in-place edits, and checks a file against the whole-file grammar with
 `verify()`. Writing to an earlier release drops what it cannot hold and
 reports each drop as a note.
 
-Releases 2021 to 2025 are unobserved: a file whose header strings are
-followed by a ZIP archive is read as a 2026 file, expected to work and
-unverified. Every observed file of
+Releases 2021 to 2025 are supported: a file whose header strings are
+followed by a ZIP archive is read as a 2026 file. Every observed file of
 releases 3 to 6 and 2013 to 2016 was written by SketchUp Make 2017
 saving to that release, so a few layout details of those releases are
 marked candidate in the spec, and each release other than 2017 and 2026

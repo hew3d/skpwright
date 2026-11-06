@@ -86,6 +86,7 @@ pub(crate) fn kept(b: &Body) -> bool {
             | Body::Def(_)
             | Body::Layer(_)
             | Body::LayerGroup(_)
+            | Body::LineStyle(_)
     )
 }
 
@@ -402,6 +403,10 @@ pub(crate) struct Read17 {
     pub model_dictionaries: Vec<crate::Dictionary>,
     /// The dictionaries of the display settings record.
     pub rendering_dictionaries: Vec<crate::Dictionary>,
+    /// The dictionaries of the document's settings and lists (§16.8):
+    /// the lists, the styles, the axes, the shadow settings, the line
+    /// styles, the scenes and their copies, and the layer folders.
+    pub settings_dictionaries: Vec<(crate::Owner, Vec<crate::Dictionary>)>,
     /// The model's preview images.
     pub thumbnail: Option<Vec<u8>>,
     pub preview: Option<Vec<u8>>,
@@ -508,6 +513,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
     let images = images(&ids, &records);
     let settings = settings(&f, &ids, &records, &walk);
     let features = features(&f, &records);
+    let settings_dictionaries = settings_dictionaries(&f, &records, &settings.styles);
     Ok(Read17 {
         walk,
         features,
@@ -525,6 +531,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
                 (!dicts.is_empty()).then_some((owner as usize, dicts))
             })
             .collect(),
+        settings_dictionaries,
         rendering_dictionaries: f
             .rendering
             .pre
@@ -591,6 +598,96 @@ fn value(v: &AttrVal) -> crate::Value {
 /// The dictionaries of the attribute container at `container` (§10.5),
 /// in order; a face's texture placement in the same container is not
 /// one.
+/// The dictionaries of the document's settings and lists, by owner, in
+/// the order of `owners26::read` (§16.8): each such record's preamble
+/// (§5.1) points at them.
+fn settings_dictionaries(
+    f: &File17,
+    records: &HashMap<u32, Body>,
+    styles: &[Style],
+) -> Vec<(crate::Owner, Vec<crate::Dictionary>)> {
+    use crate::Owner;
+    let mut out = Vec::new();
+    let mut add = |owner: Owner, pre: &Pre| {
+        if let Some(id) = pre.attrs.id() {
+            let d = dictionaries_of(id, records);
+            if !d.is_empty() {
+                out.push((owner, d));
+            }
+        }
+    };
+    let body = |p: &Ptr| p.id().and_then(|id| records.get(&id));
+    add(Owner::Materials, &f.space.materials_pre);
+    add(Owner::Layers, &f.space.layers_pre);
+    add(Owner::Scenes, &f.scenes_pre);
+    add(Owner::Styles, &f.styles_pre);
+    add(Owner::LineStyles, &f.line_styles_pre);
+    if let Some(Body::Style(st)) = body(&f.current_style) {
+        add(Owner::CurrentStyle, &st.pre);
+    }
+    // A style of the list by its place in `Model::styles`, which holds
+    // each identifier once.
+    let mut seen = Vec::new();
+    for p in &f.styles {
+        let Some(Body::Style(st)) = body(p) else {
+            continue;
+        };
+        let guid = hex(&st.guid);
+        if let Some(i) = styles.iter().position(|s| s.guid == guid) {
+            if !seen.contains(&i) {
+                seen.push(i);
+                add(Owner::Style(i), &st.pre);
+            }
+        }
+    }
+    add(Owner::Axes, &f.axes.pre);
+    add(Owner::ShadowInfo, &f.shadow.pre);
+    for (i, p) in f.line_styles.iter().enumerate() {
+        if let Some(Body::LineStyle(l)) = body(p) {
+            add(Owner::LineStyle(i), &l.pre);
+        }
+    }
+    for (i, p) in f.scenes.iter().enumerate() {
+        if let Some(Body::Scene(sc)) = body(p) {
+            add(Owner::Scene(i), &sc.pre);
+            add(Owner::SceneRendering(i), &sc.rendering.pre);
+            add(Owner::SceneShadowInfo(i), &sc.shadow.pre);
+            add(Owner::SceneAxes(i), &sc.axes.pre);
+        }
+    }
+    // The layer folders in pre-order, as `features` lists them.
+    fn folders(
+        ids: &[Ptr],
+        records: &HashMap<u32, Body>,
+        path: &mut Vec<u32>,
+        next: &mut usize,
+        add: &mut dyn FnMut(Owner, &Pre),
+    ) {
+        for p in ids {
+            let Some(id) = p.id() else { continue };
+            let Some(Body::LayerGroup(g)) = records.get(&id) else {
+                continue;
+            };
+            if path.contains(&id) || path.len() >= crate::features::FOLDER_DEPTH {
+                continue;
+            }
+            add(Owner::LayerFolder(*next), &g.pre);
+            *next += 1;
+            path.push(id);
+            folders(&g.children, records, path, next, add);
+            path.pop();
+        }
+    }
+    folders(
+        &f.space.groups.2,
+        records,
+        &mut Vec::new(),
+        &mut 0,
+        &mut add,
+    );
+    out
+}
+
 fn dictionaries_of(container: u32, records: &HashMap<u32, Body>) -> Vec<crate::Dictionary> {
     let Some(Body::AttrContainer(c)) = records.get(&container) else {
         return Vec::new();
@@ -766,6 +863,9 @@ fn rendering(r: &Rendering17, release: crate::Release) -> Option<(RenderingOptio
             ro.section_fill_color = Some(colour);
             ro.section_fill = Some(fill);
         }
+    }
+    if release >= crate::Release::R2019 {
+        ro.dashes = Some(block[211] != 0);
     }
     if release >= crate::Release::R2020 {
         ro.hidden_objects = block[212] != 0;
@@ -1095,6 +1195,9 @@ fn settings(
         font: font(&f.dimension_font),
         aligned: dd[0] != 0,
         highlight_non_associated: dd[22] != 0,
+        radius_prefix: dd[27] != 0,
+        hide_foreshortened: dd[28] != 0,
+        hide_small: dd[37] != 0,
         arrow: u32at(dd, 14),
         text_position: u32at(dd, 54),
         color: rgba(dd, 46),
@@ -1103,6 +1206,7 @@ fn settings(
         font: font(&f.text_font),
         screen_font: font(&f.screen_font),
         arrow: u32at(td, 9),
+        leader: u32at(td, 0),
         leader_text_color: rgba(td, 14),
         // A release before 6 holds no screen text colour: the default.
         screen_text_color: if f.release.has_screen_text() {
@@ -1405,8 +1509,8 @@ mod tests {
                 }
                 let (a, b) = (w.text_defaults.unwrap(), g.text_defaults.unwrap());
                 assert_eq!(
-                    (a.arrow, a.leader_text_color, a.screen_text_color),
-                    (b.arrow, b.leader_text_color, b.screen_text_color),
+                    (a.arrow, a.leader_text_color, a.screen_text_color, a.leader),
+                    (b.arrow, b.leader_text_color, b.screen_text_color, b.leader),
                     "{name}"
                 );
                 assert!(b.font.is_some() && b.screen_font.is_some(), "{name}");

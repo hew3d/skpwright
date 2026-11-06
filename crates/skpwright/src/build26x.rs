@@ -78,8 +78,11 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
         }
     }
     fn folders_ok(list: &[LayerFolder], layers: usize, depth: usize) -> Result<(), Error> {
-        if depth > 64 {
-            return Err(Error("layer folders are nested more than 64 deep".into()));
+        if crate::features::folders_too_deep(list, depth) {
+            return Err(Error(format!(
+                "layer folders are nested more than {} deep",
+                crate::features::FOLDER_DEPTH
+            )));
         }
         for fo in list {
             if let Some(l) = fo.layers.iter().find(|l| **l >= layers) {
@@ -517,7 +520,8 @@ pub(crate) fn pattern_xml(h: &HatchPattern) -> String {
 /// The top-level hatch list (`0x0211`) for the model's patterns, `ids`
 /// being the id of each, and their archive entries: per pattern the
 /// definition (and its texture image) in `hatchpatterns/<folder>/` and the
-/// preview in `hatchpatterns/<folder>_1/`. `None` without patterns.
+/// preview in `hatchpatterns/<folder>_1/`. `None` without patterns,
+/// unless the list itself holds dictionaries (`n-attr-hatchpatterns`).
 ///
 /// The definition is written at the zlib level of any other `.xml` entry
 /// (flags `0x6`), not at the maximum level SketchUp uses for it: the
@@ -525,7 +529,12 @@ pub(crate) fn pattern_xml(h: &HatchPattern) -> String {
 /// DEFLATE. A pattern without a preview gets no thumbnail record.
 pub(crate) fn hatch_list(model: &Model, ids: &[u64], doc: &mut Document) -> Option<Record> {
     let patterns = &model.features.hatch_patterns;
-    if patterns.is_empty() {
+    if patterns.is_empty()
+        && !model
+            .dictionaries
+            .iter()
+            .any(|a| a.owner == crate::Owner::HatchPatterns)
+    {
         return None;
     }
     let mut taken = HashSet::new();
@@ -737,4 +746,109 @@ pub(crate) fn crs_section(c: &Crs) -> Record {
                 .collect(),
         )],
     )
+}
+
+/// A copy of `model` without what revision 17 (§16.27) does not hold,
+/// and a note for each kind of thing left out; `None` when the model
+/// holds nothing of the kind. Every feature but the current-settings
+/// style record is of revision 18 (`Feature::since`), so the copy keeps
+/// that record (without its modified flag) and nothing else of
+/// `Model::features`; section plane hatches, the default section fill
+/// style and the dictionaries of hatch patterns and layer folders go with
+/// them.
+pub(crate) fn strip_to_r17(model: &Model) -> Option<(Model, Vec<String>)> {
+    use crate::{Feature, Owner, Revision};
+    let newer: Vec<Feature> = model
+        .features_used()
+        .into_iter()
+        .filter(|f| f.since() > Revision::R17)
+        .collect();
+    let renderings = || {
+        model
+            .rendering
+            .iter()
+            .chain(model.scenes.iter().filter_map(|s| s.rendering.as_ref()))
+    };
+    // `Some(false)` is the value every SketchUp 2027 file holds; a
+    // revision-17 file has no such record, so it goes without a note.
+    let fill_style = renderings().any(|r| r.default_section_fill_style.is_some());
+    if newer.is_empty() && !fill_style {
+        return None;
+    }
+    fn folders(list: &[LayerFolder]) -> usize {
+        list.iter().map(|f| 1 + folders(&f.folders)).sum()
+    }
+    let f = &model.features;
+    let count = |x: Feature| -> usize {
+        match x {
+            Feature::HatchPatterns => f.hatch_patterns.len(),
+            Feature::MaterialHatch => f.material_hatch.len(),
+            Feature::InstanceHatch => f.instance_hatch.len(),
+            Feature::SectionHatch => model
+                .geometry
+                .iter()
+                .flat_map(|r| &r.sections)
+                .filter(|s| s.hatch.is_some())
+                .count(),
+            Feature::LayerFolders => folders(&f.layer_folders),
+            Feature::LayerLineStyles => f.layer_line_styles.len(),
+            Feature::LayerPageBehaviour => f.layer_page_behaviour.len(),
+            Feature::PbrMaterials => f.material_pbr.len(),
+            Feature::Environments => f.environments.len().max(1),
+            Feature::PageEnvironments => f.scene_environment.len(),
+            Feature::PageExtras => f.scene_pages.len(),
+            Feature::Snaps => f.snaps.len(),
+            Feature::Procedures => f.procedures.len(),
+            Feature::ProcedureKinds => f.procedure_kinds.len(),
+            Feature::DefaultSectionFillStyle => renderings()
+                .filter(|r| r.default_section_fill_style == Some(true))
+                .count(),
+            Feature::RenderHatch
+            | Feature::ModifiedStyle
+            | Feature::Crs
+            | Feature::CurrentStyle => 1,
+        }
+    };
+    let mut notes: Vec<String> = newer
+        .iter()
+        .map(|&x| {
+            format!(
+                "revision 17 does not hold {}; {} left out",
+                x.describe(),
+                count(x)
+            )
+        })
+        .collect();
+    let feature_owned = |o: Owner| matches!(o, Owner::HatchPattern(_) | Owner::LayerFolder(_));
+    let dictionaries = model
+        .dictionaries
+        .iter()
+        .filter(|a| feature_owned(a.owner))
+        .count();
+    if dictionaries > 0 {
+        notes.push(format!(
+            "revision 17 does not hold the dictionaries of hatch patterns and layer folders; {dictionaries} sets left out"
+        ));
+    }
+    let mut m = model.clone();
+    let current_style = m.features.current_style.take().map(|mut c| {
+        c.modified = false;
+        c
+    });
+    m.features = crate::Features {
+        current_style,
+        ..Default::default()
+    };
+    for s in m.geometry.iter_mut().flat_map(|r| r.sections.iter_mut()) {
+        s.hatch = None;
+    }
+    for r in m
+        .rendering
+        .iter_mut()
+        .chain(m.scenes.iter_mut().filter_map(|s| s.rendering.as_mut()))
+    {
+        r.default_section_fill_style = None;
+    }
+    m.dictionaries.retain(|a| !feature_owned(a.owner));
+    Some((m, notes))
 }

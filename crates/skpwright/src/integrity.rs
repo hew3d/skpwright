@@ -1,12 +1,16 @@
-//! The constant `meta/meta.dat` contributes to the header's integrity
-//! word (§16.1). It depends only on the number of archive entries, as
-//! `k = ceil(entries / 2)`, and on the writer's revision: `V(1)` is
+//! The word `meta/meta.dat` contributes to the header's integrity word
+//! (§16.15). It depends on the number of archive entries, as
+//! `k = ceil(entries / 2)`, and on the last four bytes of `meta.dat`
+//! (the ones the integrity word's CRC leaves out): `V(1)` is
 //! `0xFFFFFFFF`, `V(2)` is 0 and every further `V(k + 1)` is `V(k)`
 //! complemented and run back through four zero bytes of the reflected
-//! CRC-32 register (multiplied by x⁻³² modulo the CRC polynomial); a
-//! `{27.` writer's values differ from a `{26.` writer's by `0x298B4D8A`.
-//! The recurrence reproduces every value read off SketchUp's files
-//! (`docs/SKP_FORMAT.md` §16.1).
+//! CRC-32 register (multiplied by x⁻³² modulo the CRC polynomial); the
+//! word is `V(k)` xor the register after those four bytes, from 0 and
+//! without the CRC's inversions. The bytes are 0 in the files of SketchUp
+//! 2026 and the web app (the high half of their last history entry's
+//! u64), which leaves `V(k)`; SketchUp 2027's `8d 5c 6a b4` give
+//! `0x298B4D8A`. The rule reproduces every value read off SketchUp's
+//! files (`docs/SKP_FORMAT.md` §16.15).
 
 /// The reflected CRC-32 table (polynomial `0xEDB88320`).
 fn table() -> [u32; 256] {
@@ -25,9 +29,18 @@ fn table() -> [u32; 256] {
     t
 }
 
-/// The constant for `k = ceil(entries / 2)`; `desktop` for a `{27.`
-/// writer.
-pub(crate) fn meta_word(k: usize, desktop: bool) -> Option<u32> {
+/// The register of the reflected CRC-32 after `bytes`, from 0 and
+/// without the pre- and post-inversion of the checksum.
+fn register(bytes: &[u8]) -> u32 {
+    let t = table();
+    bytes
+        .iter()
+        .fold(0u32, |r, &b| (r >> 8) ^ t[((r ^ b as u32) & 0xFF) as usize])
+}
+
+/// The word for `k = ceil(entries / 2)` and `tail`, the last four bytes
+/// of `meta.dat`.
+pub(crate) fn meta_word(k: usize, tail: [u8; 4]) -> Option<u32> {
     if k == 0 {
         return None;
     }
@@ -50,12 +63,22 @@ pub(crate) fn meta_word(k: usize, desktop: bool) -> Option<u32> {
     for _ in 2..k {
         v = unshift(v ^ 0xFFFF_FFFF);
     }
-    Some(if desktop { v ^ 0x298B_4D8A } else { v })
+    Some(v ^ register(&tail))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::meta_word;
+    use super::{meta_word, register};
+
+    /// The last four bytes of a `meta.dat` of each writer line.
+    const WEB: [u8; 4] = [0; 4];
+    const DESKTOP: [u8; 4] = [0x8d, 0x5c, 0x6a, 0xb4];
+
+    #[test]
+    fn the_desktop_tail_gives_the_observed_difference() {
+        assert_eq!(register(&DESKTOP), 0x298B_4D8A);
+        assert_eq!(register(&WEB), 0);
+    }
 
     /// Values read off files SketchUp wrote.
     #[test]
@@ -69,7 +92,7 @@ mod tests {
             (18, 0x9e2e_941c),
             (21, 0x94a5_71dd),
         ] {
-            assert_eq!(meta_word(k, false), Some(v), "{{26. k={k}");
+            assert_eq!(meta_word(k, WEB), Some(v), "{{26. k={k}");
         }
         for (k, v) in [
             (4, 0x5449_6847),
@@ -97,7 +120,7 @@ mod tests {
             (26, 0x4463_3dc8),
             (27, 0x70ff_bd55),
         ] {
-            assert_eq!(meta_word(k, true), Some(v), "{{27. k={k}");
+            assert_eq!(meta_word(k, DESKTOP), Some(v), "{{27. k={k}");
         }
     }
 }

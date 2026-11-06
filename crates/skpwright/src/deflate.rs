@@ -1,6 +1,7 @@
 //! A DEFLATE encoder that reproduces zlib bit for bit at the two settings
 //! SketchUp uses for its 2026 archive (`docs/WRITING.md`): level 1
-//! (`deflate_fast`) for `.dat` and `.xml` entries and level 0 (stored
+//! (`deflate_fast`) for `.dat` and `.xml` entries, level 9
+//! (`deflate_slow`) for hatch pattern definitions and level 0 (stored
 //! blocks) for images and `.skc` entries, with the caller's 64 KiB output
 //! buffer, whose size shapes the stored blocks. Every stream in the corpus
 //! re-encodes to its original bytes (the unit tests below), which is what
@@ -10,7 +11,7 @@
 //! hash chains, block flushing by symbol count, the tree-length overflow
 //! rule, the stored/static/dynamic choice), written out here rather than
 //! taken from a compression crate because no crate promises zlib's exact
-//! output. Only these two configurations are implemented; the encoder is
+//! output. Only these three configurations are implemented; the encoder is
 //! not general-purpose.
 
 const W_BITS: usize = 15;
@@ -34,11 +35,17 @@ const WIN_INIT: usize = MAX_MATCH;
 const MAX_STORED: usize = 65535;
 const NIL: u16 = 0;
 
-// Level 1 of zlib's configuration table: good, lazy, nice, chain.
-const GOOD_MATCH: usize = 4;
-const MAX_LAZY: usize = 4;
-const NICE_MATCH: usize = 8;
-const MAX_CHAIN: usize = 4;
+/// zlib's configuration table for the levels reproduced: good, lazy,
+/// nice, chain. Level 1 runs `deflate_fast`, level 9 `deflate_slow`.
+fn config(level: u8) -> (usize, usize, usize, usize) {
+    match level {
+        9 => (32, 258, 258, 4096),
+        _ => (4, 4, 8, 4),
+    }
+}
+
+/// `deflate_slow` drops a 3-byte match this far back.
+const TOO_FAR: usize = 4096;
 
 const LENGTH_CODES: usize = 29;
 const LITERALS: usize = 256;
@@ -207,6 +214,12 @@ enum Which {
 /// zlib's `deflate_state` — the parts that shape the output.
 struct State {
     level: u8,
+    good_match: usize,
+    max_lazy: usize,
+    nice_match: usize,
+    max_chain: usize,
+    match_available: bool,
+    prev_match: usize,
     // pending output
     pending_buf: Vec<u8>,
     pending: usize,
@@ -291,8 +304,15 @@ impl Stream<'_> {
 
 impl State {
     fn new(level: u8) -> State {
+        let (good_match, max_lazy, nice_match, max_chain) = config(level);
         let mut s = State {
             level,
+            good_match,
+            max_lazy,
+            nice_match,
+            max_chain,
+            match_available: false,
+            prev_match: 0,
             pending_buf: vec![0; PENDING_BUF_SIZE],
             pending: 0,
             pending_out: 0,
@@ -927,10 +947,10 @@ impl State {
     }
 
     fn longest_match(&mut self, mut cur_match: usize) -> usize {
-        let mut chain_length = MAX_CHAIN;
+        let mut chain_length = self.max_chain;
         let strstart = self.strstart;
         let mut best_len = self.prev_length;
-        let mut nice_match = NICE_MATCH;
+        let mut nice_match = self.nice_match;
         let limit = if strstart > MAX_DIST {
             strstart - MAX_DIST
         } else {
@@ -940,7 +960,7 @@ impl State {
         let w = &self.window;
         let mut scan_end1 = w[strstart + best_len - 1];
         let mut scan_end = w[strstart + best_len];
-        if self.prev_length >= GOOD_MATCH {
+        if self.prev_length >= self.good_match {
             chain_length >>= 2;
         }
         if nice_match > self.lookahead {
@@ -1026,7 +1046,7 @@ impl State {
                     self.match_length - MIN_MATCH,
                 );
                 self.lookahead -= self.match_length;
-                if self.match_length <= MAX_LAZY && self.lookahead >= MIN_MATCH {
+                if self.match_length <= self.max_lazy && self.lookahead >= MIN_MATCH {
                     self.match_length -= 1;
                     loop {
                         self.strstart += 1;
@@ -1054,6 +1074,106 @@ impl State {
                     return BlockState::NeedMore;
                 }
             }
+        }
+        self.insert = if self.strstart < MIN_MATCH - 1 {
+            self.strstart
+        } else {
+            MIN_MATCH - 1
+        };
+        if flush == Flush::Finish {
+            self.flush_block_only(strm, true);
+            if strm.avail_out == 0 {
+                return BlockState::FinishStarted;
+            }
+            return BlockState::FinishDone;
+        }
+        if self.sym_next != 0 {
+            self.flush_block_only(strm, false);
+            if strm.avail_out == 0 {
+                return BlockState::NeedMore;
+            }
+        }
+        BlockState::BlockDone
+    }
+
+    // ------------------------------------------------------------ level 9
+
+    fn deflate_slow(&mut self, strm: &mut Stream<'_>, flush: Flush) -> BlockState {
+        loop {
+            if self.lookahead < MIN_LOOKAHEAD {
+                self.fill_window(strm);
+                if self.lookahead < MIN_LOOKAHEAD && flush == Flush::None {
+                    return BlockState::NeedMore;
+                }
+                if self.lookahead == 0 {
+                    break;
+                }
+            }
+            let mut hash_head = NIL;
+            if self.lookahead >= MIN_MATCH {
+                hash_head = self.insert_string(self.strstart);
+            }
+            self.prev_length = self.match_length;
+            self.prev_match = self.match_start;
+            self.match_length = MIN_MATCH - 1;
+            if hash_head != NIL
+                && self.prev_length < self.max_lazy
+                && self.strstart - hash_head as usize <= MAX_DIST
+            {
+                self.match_length = self.longest_match(hash_head as usize);
+                if self.match_length <= 5
+                    && self.match_length == MIN_MATCH
+                    && self.strstart - self.match_start > TOO_FAR
+                {
+                    self.match_length = MIN_MATCH - 1;
+                }
+            }
+            if self.prev_length >= MIN_MATCH && self.match_length <= self.prev_length {
+                let max_insert = self.strstart + self.lookahead - MIN_MATCH;
+                let bflush = self.tally_dist(
+                    self.strstart - 1 - self.prev_match,
+                    self.prev_length - MIN_MATCH,
+                );
+                self.lookahead -= self.prev_length - 1;
+                self.prev_length -= 2;
+                loop {
+                    self.strstart += 1;
+                    if self.strstart <= max_insert {
+                        self.insert_string(self.strstart);
+                    }
+                    self.prev_length -= 1;
+                    if self.prev_length == 0 {
+                        break;
+                    }
+                }
+                self.match_available = false;
+                self.match_length = MIN_MATCH - 1;
+                self.strstart += 1;
+                if bflush {
+                    self.flush_block_only(strm, false);
+                    if strm.avail_out == 0 {
+                        return BlockState::NeedMore;
+                    }
+                }
+            } else if self.match_available {
+                let bflush = self.tally_lit(self.window[self.strstart - 1]);
+                if bflush {
+                    self.flush_block_only(strm, false);
+                }
+                self.strstart += 1;
+                self.lookahead -= 1;
+                if strm.avail_out == 0 {
+                    return BlockState::NeedMore;
+                }
+            } else {
+                self.match_available = true;
+                self.strstart += 1;
+                self.lookahead -= 1;
+            }
+        }
+        if self.match_available {
+            self.tally_lit(self.window[self.strstart - 1]);
+            self.match_available = false;
         }
         self.insert = if self.strstart < MIN_MATCH - 1 {
             self.strstart
@@ -1221,6 +1341,8 @@ impl State {
         if strm.avail_in() != 0 || self.lookahead != 0 || (flush != Flush::None && !self.finished) {
             let bstate = if self.level == 0 {
                 self.deflate_stored(strm, flush)
+            } else if self.level == 9 {
+                self.deflate_slow(strm, flush)
             } else {
                 self.deflate_fast(strm, flush)
             };
@@ -1251,11 +1373,14 @@ fn d_code(st: &Static, dist: usize) -> usize {
 /// corpus is 65,531 bytes, i.e. 65,536 minus the 5-byte block header.
 const OUT_BUF: usize = 65536;
 
-/// Compress `data` as SketchUp's zlib does: `level` 0 (stored) or 1
-/// (fast), raw DEFLATE, the whole input in one `deflate(Z_NO_FLUSH)` loop
+/// Compress `data` as SketchUp's zlib does: `level` 0 (stored), 1
+/// (fast) or 9 (slow, maximum), raw DEFLATE, the whole input in one `deflate(Z_NO_FLUSH)` loop
 /// over 64 KiB output buffers and then `deflate(Z_FINISH)` to the end.
 pub(crate) fn compress(data: &[u8], level: u8) -> Vec<u8> {
-    assert!(level <= 1, "only zlib levels 0 and 1 are reproduced");
+    assert!(
+        matches!(level, 0 | 1 | 9),
+        "only zlib levels 0, 1 and 9 are reproduced"
+    );
     let mut out = Vec::with_capacity(data.len() + data.len() / 1000 + 64);
     let mut s = State::new(level);
     {
@@ -1305,7 +1430,7 @@ mod tests {
 
     #[test]
     fn small_inputs_inflate_back() {
-        for level in 0..=1u8 {
+        for level in [0u8, 1, 9] {
             for data in [
                 &b""[..],
                 b"a",
@@ -1331,14 +1456,15 @@ mod tests {
                 b'a' + (i % 5) as u8
             });
         }
-        for level in 0..=1u8 {
+        for level in [0u8, 1, 9] {
             let c = compress(&data, level);
             assert_eq!(inflate(&c, data.len() + 16), data, "level {level}");
         }
     }
 
     /// Every stream of every 2026 corpus file re-encodes to its original
-    /// bytes: level 1 for `.dat`/`.xml`, level 0 for everything else.
+    /// bytes: level 1 for `.dat`/`.xml`, level 9 for hatch definitions, level 0 for
+    /// everything else.
     #[test]
     fn reproduces_every_corpus_stream() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
@@ -1348,6 +1474,12 @@ mod tests {
             .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("skp"))
             .collect();
         files.push(root.join("third-party/theater-2026.skp"));
+        files.extend(
+            std::fs::read_dir(root.join("2027"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("skp")),
+        );
         files.sort();
         let mut streams = 0;
         for p in files {
@@ -1356,7 +1488,11 @@ mod tests {
             let a = crate::zip::Archive::open(&d, start).unwrap();
             for e in &a.entries {
                 let raw = a.raw(e);
-                let level = if e.flags() & 0x6 == 0x6 { 1 } else { 0 };
+                let level = match e.flags() & 0x6 {
+                    0x6 => 1,
+                    0x2 => 9,
+                    _ => 0,
+                };
                 let content = a.read_entry(e).unwrap();
                 let ours = compress(&content, level);
                 assert!(
