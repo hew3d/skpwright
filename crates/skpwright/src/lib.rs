@@ -949,6 +949,11 @@ pub enum Diagnostic {
     /// to what could be read). One diagnostic per problem. Informational:
     /// the model's content is not affected.
     MalformedMeta { detail: String },
+    /// A stream-container file holds `len` bytes after its last record,
+    /// from offset `at`, and ends on a 4096-byte boundary: the remnant of
+    /// a longer earlier save (candidate, §2). They are not part of the
+    /// model; the file writes back with them. Informational.
+    SlackAfterLastRecord { at: usize, len: usize },
 }
 
 /// Why a candidate run was filtered out of [`geometry_runs`].
@@ -984,6 +989,7 @@ impl Diagnostic {
                 | Diagnostic::RevisionMismatch { .. }
                 | Diagnostic::NewerRevision { .. }
                 | Diagnostic::MalformedMeta { .. }
+                | Diagnostic::SlackAfterLastRecord { .. }
         )
     }
 }

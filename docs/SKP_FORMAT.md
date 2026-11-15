@@ -73,6 +73,38 @@ releases 3 to 2017 in the corpus; in the files of `corpus/2018` to
 the string at 0x44), it holds a 122-character path, the document
 SketchUp saved the copy from, so the stream starts at 0x140.
 
+**The version string** is `{A.B.C}`: `A` is the release, and `B.C` is
+the minor and build number of the SketchUp that saved the file, which
+varies within a release. In the stream container the layout follows `A`
+alone (in the 2026 container the model revision, §16.27, is the gate
+whatever the string): 99 third-party files of 27 distinct strings, none
+of the files in the corpus, read whole
+under the one grammar of their release and write back byte for byte (the
+2026-container ones verify as archive and record tree; 6.0.1099 and
+6.4.245; 7.0.8656, 7.0.10247, 7.0.10248, 7.1.4871, 7.1.6859 and
+7.1.6860; 8.0.1, 8.0.3117 and 8.0.4811; 15.1.104, 15.1.106 and 15.3.329;
+16.0.19912, 16.1.1449 and 16.1.1451; 17.0.1, 17.1.174, 17.2.2554 and
+17.2.2555; 20.0.373 and 20.2.172; and in the 2026 container 21.0.0,
+22.0.353, 26.2.0 and 26.2.242). The corpus holds `{17.3.116}` and the
+one string the tool writes for each release (§14.3). No difference of
+layout between builds of one release was observed; a build-dependent rule
+would show as a file that does not reproduce, and none did.
+
+**Bytes after the last record.** A stream-container file may hold bytes
+after its last record: in one third-party file of release 7
+(`{7.1.6860}`), 282 bytes from 0x26ee6 to the end of the file at 0x27000,
+a multiple of 4096. From 0x26eec they are a third copy of the style
+items the file holds (the others start at 0x26241 and 0x26cec, so this one
+is 0x200 bytes after the second) and end inside an item. The six bytes
+before 0x26eec are the end of a word whose first two bytes belong to the
+last record, then the count `02 00 00 00` that precedes the items in
+the other two copies. The bytes therefore read as the remnant of a longer
+earlier save, written over from the start of the file.
+That reading is a candidate (one file). The reader keeps fewer than 4096
+such bytes of a file whose length is a multiple of 4096 and the writer
+puts them back; anywhere else bytes left over are an error, because they
+mean a layout read too little.
+
 - The 16-byte value at 0x38 (0x34 in the 2013–2016 files and 0x32 in releases 3 to 8, whose version strings are shorter) identifies the MODEL, not the format: it is
   kept across re-saves of one model (`empty.skp`/`empty-2.skp` share
   `b9a4f057…`) and differs between models. The files in `corpus/3` to
@@ -1458,7 +1490,7 @@ A file names its release in the header version string (§2): `{3.0.1}` …
 saves releases 3 to 2020 as the stream container; the 2026 container
 (§16) is what the observed files of 2026 and 2027 hold. There are no
 releases 9 to 12, and no corpus file carries a version string of 2021 to
-2025.
+2025. Two third-party files outside the corpus do (§16.27).
 
 The base is the 2017 layout of §3–§13. A release from 2013 to 2016 is
 that layout minus or plus the delta rules of §14.2, a release from 3
@@ -1642,6 +1674,9 @@ are writer defaults, not layout changes (see the note after R4).
 
 ### 14.3 Per release
 
+The strings in the table are the ones the tool writes for each release;
+files saved by SketchUp carry other minor and build numbers (§2).
+
 | release | version string | support |
 |---|---|---|
 | 3 | `{3.0.1}` | read and write via the shared grammar: the 2013 layout with every rule of §14.4 |
@@ -1655,7 +1690,7 @@ are writer defaults, not layout changes (see the note after R4).
 | 2018 | `{18.0.1}` | read and write via the shared grammar: the 2017 layout with the rules of §14.5 |
 | 2019 | `{19.0.1}` | read and write via the shared grammar: 2018 plus the rules of §14.5 that name 2019 |
 | 2020 | `{20.0.1}` | read and write via the shared grammar: 2019 plus the rules of §14.5 that name 2020, minus the dash pattern's second id |
-| 2026, 2027 (2021 to 2025 share the container) | `{26.2.0}`, `{27.0.267}` | the container of the observed files of 2026 and 2027, which releases 2021 to 2025 also use: a ZIP archive after the leading string records, holding a self-describing record tree; §16 specifies it (`corpus/2026/`, `corpus/2027/`). No corpus file carries a version string of 2021 to 2025 (no such file has been observed, which is the evidence column of this row, not a limit on support); a file whose string records are followed by a ZIP archive is read as §16 whatever its version string |
+| 2026, 2027 (2021 to 2025 share the container) | `{26.2.0}`, `{27.0.267}` | the container of the observed files of 2026 and 2027, which releases 2021 to 2025 also use: a ZIP archive after the leading string records, holding a self-describing record tree; §16 specifies it (`corpus/2026/`, `corpus/2027/`). No corpus file carries a version string of 2021 to 2025; two third-party files outside it do (§16.27); a file whose string records are followed by a ZIP archive is read as §16 whatever its version string |
 
 For 2013 to 2016 and for releases 3 to 8 the grammar reproduces every
 committed file, and every file of the same-session sets (92 per
@@ -2055,8 +2090,8 @@ rules below, one release-dependent field each; the grammar
 writes every committed file of the three releases byte for byte. A rule
 holds from the release that introduces it through 2020 unless the table
 says otherwise. The header has the shape of 2013–2016's (§2) and each
-release holds one fixed version string (`{18.0.1}`, `{19.0.1}`,
-`{20.0.1}`).
+committed release holds one fixed version string (`{18.0.1}`,
+`{19.0.1}`, `{20.0.1}`); saves of other builds carry other strings (§2).
 
 The evidence is the checkpoint set of each release (`corpus/2018`,
 `corpus/2019`, `corpus/2020`; eleven files each, `corpus/README.md`): the
@@ -3814,14 +3849,39 @@ changed alike; header bytes 19, 20, 40 and 99 open; header labels
 `0x77` 1, 9 open; `0x75` `25.0.267` with `0x76` 25 opens. None of these
 files is in the corpus.
 
+**Files of 2021 and 2022.** Two third-party files outside the corpus
+carry the version strings of those releases. Both are the 2026 container
+and read whole and verify; their `meta/meta.dat` differs from the
+corpus files' in these values:
+
+| file's string | `0x75` | `0x76` | `0x77` | `0x73` | `0x74` revision |
+|---|---|---|---|---|---|
+| `{21.0.0}` | `21.0.0` | 21 | 0 | 1 | 8 |
+| `{22.0.353}` | `22.0.353` | 22 | 0 | 1 | 13 |
+| `{26.2.0}` (corpus; 7 third-party files), `{26.2.242}` (15 third-party files) | the string | 26 | 1 | 1 | 17 |
+| `{27.0.267}` (corpus) | the string | 26 | 3 | 1 | 18 |
+
+The revision therefore rises with the release (8, 13, 17, 18), and a file
+of 2021 or 2022 holds a revision below the 17 the tool writes for those
+releases. Whether those releases open a file of a newer revision is not
+known: no such application was available, and if their gate is
+SketchUp 2027's (the candidates below: a file of a newer revision than
+the application's own is refused), they would refuse a file of revision 17. Their save history holds
+entries `0xca` of `0xcb` (the application, e.g. `SketchUp Client (Mac)
+22.0.353`) and `0xcc` (the time) and no `0xcd`; the 2022 file lists four
+saves, 21.0.332 (Windows), 21.0.312, 21.1.331 and 22.0.353 (Mac), the
+2021 file one entry, `SketchUp`. Each is one file (candidates); nothing
+else of the container differed in them.
+
 **Candidates** (one application observed, SketchUp 2027): it opens the
 revisions it was tried with (0, 1, 5, 10, 14, 16, 17 and 18), and refuses
 19, 20, 40 and 99; that it opens every revision up to its own and refuses
 every newer one is inferred. The header label, the header byte, `0x75`,
 `0x76` and `0x77` did not change whether the file opened in the files
 tried above (`0x73` was not varied). SketchUp 2026, the web app and releases 2021 to 2025 share the container,
-so the revision gate (18 and below) applies to them; revision 17 is the
-one to hand them, and files written at it are expected to open there.
+so the revision gate applies to them; the observed 2021 and 2022 files
+hold revisions 8 and 13, so that a file of revision 17 opens there is not
+established (candidate).
 The file above of revision 17 with a hatch pattern is one that holds the
 features of §16.17 to §16.26 at revision 17.
 `rev-r74-17-hatch.skp` is such a file (revision 17 with a hatch pattern);
@@ -3858,7 +3918,8 @@ container and take revision 17.
 application that saved the model, oldest first: `0xcb` the application
 (string), `0xcc` u32 the save time (seconds since 1970), `0xcd` a u64
 (undecoded; candidate: a build identifier; the same for one application
-in every file except the re-save of `box.skp`, below).
+in every file except the re-save of `box.skp`, below; absent from the
+entries of the 2021 and 2022 files, §16.27).
 
 | `0xcb` | `0xcd` | in |
 |---|---|---|

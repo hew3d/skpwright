@@ -1,6 +1,6 @@
 //! Production-scale models that cannot ship in the corpus (third-party
 //! files without redistribution rights). Point `SKPWRIGHT_EXTERNAL_MODELS`
-//! at a directory of `.skp` files to run; without it the test passes
+//! at a directory of `.skp` files (and the folders under it) to run; without it the test passes
 //! vacuously. Every stream-container file there must read whole by the
 //! grammar, write back byte for byte, and read on the continuous walk
 //! without a desync, and every `<name> (2026).skp` next to a `<name>.skp`
@@ -17,12 +17,23 @@ fn models() -> Vec<PathBuf> {
         eprintln!("SKPWRIGHT_EXTERNAL_MODELS unset: external models skipped");
         return Vec::new();
     };
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .expect("SKPWRIGHT_EXTERNAL_MODELS is a readable directory")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "skp"))
-        .filter(|p| !p.to_string_lossy().ends_with("~.skp"))
-        .collect();
+    // The directory and every folder under it.
+    let mut v = Vec::new();
+    let mut todo = vec![PathBuf::from(dir)];
+    while let Some(d) = todo.pop() {
+        for p in std::fs::read_dir(&d)
+            .unwrap_or_else(|e| panic!("{}: {e}", d.display()))
+            .filter_map(|e| e.ok().map(|e| e.path()))
+        {
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("skp"))
+                && !p.to_string_lossy().to_lowercase().ends_with("~.skp")
+            {
+                v.push(p);
+            }
+        }
+    }
     v.sort();
     v
 }
@@ -47,7 +58,11 @@ fn every_external_2017_model_reads_on_the_continuous_walk() {
             bad.len(),
             bad.first()
         );
-        assert!(!m.definitions.is_empty(), "{}: no definitions", p.display());
+        assert!(
+            !m.definitions.is_empty() || !m.geometry.is_empty(),
+            "{}: no definitions and no geometry",
+            p.display()
+        );
         assert!(m.camera.is_some(), "{}: no camera", p.display());
     }
 }
@@ -83,6 +98,26 @@ fn every_external_stream_model_reads_whole_and_writes_back() {
                 d.pid
             );
         }
+    }
+}
+
+/// A file of the 2026 container, whichever release saved it (a 2021 or
+/// 2022 file holds an older model revision), checks as its archive and
+/// as the record tree of its model, and reads to a model.
+#[test]
+fn every_external_2026_container_model_verifies() {
+    for p in models() {
+        let data = std::fs::read(&p).unwrap();
+        if skpwright::detect_container(&data) != Container::Zip {
+            continue;
+        }
+        skpwright::verify(&data).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let m = parse(&p);
+        assert!(
+            !m.definitions.is_empty() || !m.geometry.is_empty(),
+            "{}: no definitions and no geometry",
+            p.display()
+        );
     }
 }
 

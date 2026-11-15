@@ -440,6 +440,7 @@ impl Model {
             classifications: r.classifications,
             features: r.features,
         };
+        let slack = r.slack;
         let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed))
             .ok_or("an instance names a definition the file does not hold")?;
         // A release without instance identifiers reads none (§14, 2013).
@@ -452,6 +453,10 @@ impl Model {
             }
         }
         m.diagnostics.insert(0, Diagnostic::WholeFile);
+        if let Some((at, len)) = slack {
+            m.diagnostics
+                .push(Diagnostic::SlackAfterLastRecord { at, len });
+        }
         Ok(m)
     }
 
@@ -2118,6 +2123,7 @@ impl Model {
                         Diagnostic::RevisionMismatch { .. }
                             | Diagnostic::NewerRevision { .. }
                             | Diagnostic::MalformedMeta { .. }
+                            | Diagnostic::SlackAfterLastRecord { .. }
                     )
             })
             .cloned()
@@ -2223,6 +2229,12 @@ impl Model {
                         j.m_usize("revision", *revision as usize);
                         j.m_usize("read_as", *read_as as usize);
                         j.m_usize("unknown_records", *unknown_records);
+                    }
+                    Diagnostic::SlackAfterLastRecord { at, len } => {
+                        // Informational; serialized (see the filter above).
+                        j.m_str("kind", "slack_after_last_record");
+                        j.m_usize("at", *at);
+                        j.m_usize("len", *len);
                     }
                     Diagnostic::MalformedMeta { detail } => {
                         // Informational; serialized (see the filter above).

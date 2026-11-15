@@ -16,7 +16,7 @@ it, and any language that can parse JSON can consume the C ABI's output.
 | 3, 4, 5, 6, 7, 8 | stream | yes | yes (`Model::write_as`, `skpwright_write_release`) |
 | 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020 | stream | yes | yes (`Model::write_as`, `skpwright_write_release`) |
 | 2026 and 2027 (`{26.2.0}`, `{27.0.267}`) | 2026, revisions 17 and 18 | yes | yes (`Model::write`, `Model::to_archive`, `skpwright_write`) |
-| 2021 to 2025 desktop | 2026 | supported through the shared container; any revision reads; no real file observed | revision 17 files; not independently opened in those apps; no release-specific writer |
+| 2021 to 2025 desktop | 2026 | supported through the shared container; any revision reads; two real files observed outside the corpus (`{21.0.0}`, revision 8; `{22.0.353}`, revision 13) | revision 17 files; not opened in those apps, and below the revision 17 written, so whether they open there is untested; no release-specific writer |
 
 SketchUp numbered its releases 3 to 8 and then by year from 2013, so
 there are no releases 9 to 12. See the
@@ -319,7 +319,9 @@ header revision byte that differs from `meta/meta.dat`'s is
 `meta/meta.dat` is `Diagnostic::MalformedMeta { detail }`. All three are
 informational (not `is_desync`), and are listed in the JSON `diagnostics`
 (`newer_revision`, `revision_mismatch`, `malformed_meta`) of a file that has
-them. `Features::min_revision` covers the `Features` fields only; use
+them. So is `Diagnostic::SlackAfterLastRecord { at, len }` (JSON kind
+`slack_after_last_record`) of a stream-container file that holds bytes after
+its last record (spec §2). `Features::min_revision` covers the `Features` fields only; use
 `Model::min_revision` for section-plane hatch and the default section fill style.
 
 ### Error handling and diagnostics
@@ -667,7 +669,8 @@ on; `docs/SKP_FORMAT.md` §14.4).
   to that release, and the post-2017 features are pinned by files saved
   by SketchUp 2027 (`corpus/2027`). Releases 2021 to 2025 are supported:
   a file of the 2026 container is read as such whatever its version
-  string, and files written at revision 17 are the ones to hand them.
+  string; the writer's revision 17 is the lowest it emits, and the
+  observed files of 2021 and 2022 hold revisions 8 and 13 (spec §16.27).
 - **Evidence depth.** Release 2017 has 92 authored minimal pairs, COLLADA
   oracles and production-scale third-party models; 2026 has a twin of
   every 2017 file but one plus a production model, and the post-2017

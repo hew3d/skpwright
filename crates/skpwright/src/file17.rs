@@ -2074,6 +2074,8 @@ pub(crate) struct File17 {
     pub schemas: Vec<Ptr>,
     /// The count that ends a file of 2018 or later (§14).
     pub tail_count: u32,
+    /// Bytes after the last record, kept as read (see [`SLACK_BLOCK`]).
+    pub slack: Vec<u8>,
 }
 
 impl Default for File17 {
@@ -2125,9 +2127,14 @@ impl Default for File17 {
             anti_aliased_textures: 1,
             tail_count: 1,
             schemas: Vec::new(),
+            slack: Vec::new(),
         }
     }
 }
+
+/// The block a file's length is a multiple of when bytes of an earlier
+/// save follow its last record (§2): fewer than this many are kept.
+pub(crate) const SLACK_BLOCK: usize = 4096;
 
 /// The option sets' version and the sets (§10.5).
 fn option_sets(ar: &mut Ar, f: &mut File17) -> R {
@@ -2338,11 +2345,21 @@ impl File17 {
                 .collect();
         }
         if ar.remaining() != 0 {
-            return Err(Error(format!(
-                "{} bytes follow the last record, at {:#x}",
-                ar.remaining(),
-                ar.pos()
-            )));
+            // A file that ends on a block boundary may hold a remnant of
+            // a longer earlier save after its last record (candidate,
+            // §2): it is kept, so the file still writes back byte for
+            // byte. Anywhere else, bytes left over mean the layout read
+            // too little.
+            if ar.remaining() >= SLACK_BLOCK
+                || !(ar.pos() + ar.remaining()).is_multiple_of(SLACK_BLOCK)
+            {
+                return Err(Error(format!(
+                    "{} bytes follow the last record, at {:#x}",
+                    ar.remaining(),
+                    ar.pos()
+                )));
+            }
+            f.slack = ar.rest().to_vec();
         }
         Ok((f, ar))
     }
@@ -2383,7 +2400,9 @@ impl File17 {
         ar.str(&mut f.doc_name)?;
         ar.u32(&mut f.seed)?;
         archive(&mut ar, &mut f)?;
-        Ok(ar.into_bytes())
+        let mut bytes = ar.into_bytes();
+        bytes.extend_from_slice(&self.slack);
+        Ok(bytes)
     }
 }
 
@@ -2680,7 +2699,9 @@ pub(crate) fn write_flat_keeping(
             ar.pending.len()
         )));
     }
-    Ok(ar.into_bytes())
+    let mut bytes = ar.into_bytes();
+    bytes.extend_from_slice(&f.slack);
+    Ok(bytes)
 }
 
 /// The curves of a flattened file given the two edges a release before
@@ -2956,6 +2977,44 @@ mod tests {
         let g = File17::read(&out).unwrap();
         assert_eq!(g.style_changed, 1);
         assert_eq!(g.watermarks, vec![Ptr::Null, Ptr::Null]);
+    }
+
+    /// Bytes after the last record of a file that ends on a 4096-byte
+    /// boundary are kept and written back; anywhere else they are an
+    /// error, so a layout that reads too little is still caught.
+    #[test]
+    fn slack_after_the_last_record_is_kept_on_a_block_boundary_only() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/7/box.skp");
+        let bytes = std::fs::read(path).unwrap();
+        let pad = (SLACK_BLOCK - bytes.len() % SLACK_BLOCK) % SLACK_BLOCK;
+        assert!(pad > 1, "the fixture needs room to pad");
+        let remnant = |n: usize| (0..n).map(|i| 0xf0 | (i % 7) as u8).collect::<Vec<u8>>();
+        let mut padded = bytes.clone();
+        padded.extend(remnant(pad));
+        let f = File17::read(&padded).unwrap();
+        assert_eq!(f.slack, remnant(pad));
+        assert_eq!(f.write().unwrap(), padded);
+        // The model reads whole and says where the slack starts.
+        let m = crate::Model::parse(&padded).unwrap();
+        assert!(
+            m.diagnostics
+                .contains(&crate::Diagnostic::SlackAfterLastRecord {
+                    at: bytes.len(),
+                    len: pad
+                }),
+            "{:?}",
+            m.diagnostics
+        );
+        assert!(m.diagnostics.contains(&crate::Diagnostic::WholeFile));
+        // One byte short of the boundary: the layout is taken to have
+        // read too little.
+        padded.pop();
+        let e = File17::read(&padded).unwrap_err();
+        assert!(e.0.contains("follow the last record"), "{}", e.0);
+        // A whole block or more is never slack.
+        let mut long = bytes;
+        long.extend(remnant(SLACK_BLOCK + pad));
+        assert!(File17::read(&long).is_err());
     }
 
     /// The same file saved by SketchUp as each older release that holds a

@@ -84,6 +84,7 @@ pub struct SaveEntry {
     pub time: u32,
     /// `0xcd`: a u64 per application (undecoded; candidate: a build
     /// identifier). An entry carried over by a later save can change it.
+    /// The entries of the files of 2021 and 2022 hold none: read as 0.
     pub build: u64,
 }
 
@@ -158,10 +159,12 @@ pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
     };
     for e in &entries {
         let time = e.get(0xCC).and_then(|r| <[u8; 4]>::try_from(r.data).ok());
-        let build = e.get(0xCD).filter(|r| r.data.len() == 8);
-        if time.is_none() || build.is_none() {
+        // The entries of the files of 2021 and 2022 hold no build (0xcd):
+        // absent is a shape of the release, a build of another size is not.
+        let build_ok = e.get(0xCD).is_none_or(|r| r.data.len() == 8);
+        if time.is_none() || !build_ok {
             problems.push(format!(
-                "a save-history entry lacks a 4-byte time (0xcc) or an 8-byte build (0xcd): entry {}",
+                "a save-history entry lacks a 4-byte time (0xcc) or holds a build (0xcd) of another size than 8 bytes: entry {}",
                 out.history.len()
             ));
         }
@@ -218,6 +221,27 @@ mod tests {
 
     /// Odd `meta.dat` contents never panic; each damage is named, and the
     /// fields that survive are kept.
+    /// An entry of a 2021 or 2022 file holds no build word: not damage. A
+    /// build of another size, or no time, still is.
+    #[test]
+    fn an_entry_without_a_build_is_not_reported() {
+        let entry = |kids: Vec<u8>| rec(0xCA, &kids);
+        let meta = |entries: Vec<u8>| {
+            let mut kids = rec(0x74, &[8, 0]);
+            kids.extend(rec(0x78, &rec(0xC8, &rec(0xC9, &entries))));
+            rec(0x64, &kids)
+        };
+        let mut ok = rec(0xCB, b"SketchUp");
+        ok.extend(rec(0xCC, &[1, 2, 3, 4]));
+        let (m, problems) = read_meta(&meta(entry(ok.clone())));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!((m.history[0].time, m.history[0].build), (0x04030201, 0));
+        let mut short = ok.clone();
+        short.extend(rec(0xCD, &[1, 2, 3]));
+        assert_eq!(read_meta(&meta(entry(short))).1.len(), 1);
+        assert_eq!(read_meta(&meta(entry(rec(0xCB, b"SketchUp")))).1.len(), 1);
+    }
+
     #[test]
     fn odd_metas_are_reported_not_silent() {
         let rev = rec(0x74, &[18, 0]);

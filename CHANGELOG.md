@@ -13,8 +13,19 @@ JSON output; the entry says so under **Changed** or **Removed**.
 
 ## [Unreleased]
 
+### Added
+
+- `Diagnostic::SlackAfterLastRecord { at, len }` (JSON kind
+  `slack_after_last_record`), informational. `Diagnostic` is not
+  `#[non_exhaustive]`, so an exhaustive `match` on it needs the new arm.
+
 ### Fixed
 
+- A file of release 7 that ends on a 4096-byte boundary with the remnant
+  of a longer earlier save after its last record was refused; the bytes
+  are now kept as read, reported as a note, and written back.
+- The save history of the files of 2021 and 2022 (entries without a
+  build word) is no longer reported as damaged.
 - Files of releases 7 to 2016 whose current view lists a watermark were
   refused: the 3-byte word shortened before 2017 is the one that precedes
   the watermark list, not the one after it.

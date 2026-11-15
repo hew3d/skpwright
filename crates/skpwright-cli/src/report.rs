@@ -118,6 +118,12 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
                 };
                 outln!(out, "{level}: revision {revision} is newer than any known; read as {read_as} ({unknown_records} unknown records skipped)");
             }
+            skpwright::Diagnostic::SlackAfterLastRecord { at, len } => {
+                outln!(
+                    out,
+                    "note: {len} bytes after the last record, from 0x{at:x}, are kept as read"
+                );
+            }
             skpwright::Diagnostic::MalformedMeta { detail } => {
                 outln!(out, "note: {detail}");
             }

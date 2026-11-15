@@ -8,7 +8,8 @@ for which no public spec exists. The deliverable is the stream container of rele
 writes it with §14 deriving the others) and the 2026 container that
 SketchUp 2026 and 2027 save (`{26.2.0}`, `{27.0.267}`, spec §16, with
 §16.17 to §16.26 for the features added after 2017). Releases 2021 to
-2025 have no observed files (README support matrix). Both containers are
+2025 have no corpus files: two third-party files of 2021 and 2022 were
+observed, none of 2023 to 2025 (README support matrix). Both containers are
 first-class; both readers must produce the same `Model`.
 Deliverables: the format spec (`docs/SKP_FORMAT.md` + `ksy/skp.ksy`), the
 Rust SDK (`crates/skpwright` + CLI + C ABI), and the evidence corpus.
@@ -144,7 +145,8 @@ back byte for byte, and the files written for those releases and for the
 post-2017 features were opened and re-saved by SketchUp 2027 with
 matching content apart from the thumbnails it regenerates. Releases 2021
 to 2025 are supported: they use the 2026 container, whose gate is the
-model revision, and files written at revision 17 are the ones to hand them.
+model revision, and the writer's revision 17 is the lowest it emits (the
+observed files of 2021 and 2022 hold revisions 8 and 13; spec §16.27).
 Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Commands

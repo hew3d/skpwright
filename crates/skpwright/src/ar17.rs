@@ -269,6 +269,11 @@ impl<'a> Ar<'a> {
             .unwrap_or(0)
     }
 
+    /// The bytes not yet read (empty when writing).
+    pub fn rest(&self) -> &[u8] {
+        self.rd.map(|d| &d[self.pos.min(d.len())..]).unwrap_or(&[])
+    }
+
     /// The written stream.
     pub fn into_bytes(self) -> Vec<u8> {
         self.out

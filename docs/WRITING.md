@@ -19,8 +19,9 @@ and the contract its tests enforce.
    stream-container or 2026 file, or one built by another program — writes
    as a 2026 file that Skpwright reads back equivalent, and that SketchUp
    2027 and the SketchUp web app opened and re-saved with matching
-   content. Releases 2021 to 2025 are supported: files written at
-   revision 17 are the ones to hand them.
+   content. Releases 2021 to 2025 are supported: the writer's revision 17
+   is the lowest it emits, and the observed files of 2021 and 2022 hold
+   revisions 8 and 13 (spec §16.27).
 3. **Surgical edits.** A file can be changed in one place (a colour, a
    transform, a name, a coordinate) with every other byte untouched.
 4. **The stream container, releases 3 to 2020.** The same three goals for the

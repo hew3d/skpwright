@@ -418,6 +418,8 @@ pub(crate) struct Read17 {
     /// The post-2017 features this release stores (2019: layer line
     /// styles, 2020: layer folders).
     pub features: crate::Features,
+    /// Where bytes after the last record start, and how many.
+    pub slack: Option<(usize, usize)>,
 }
 
 /// Read a stream-container file by the grammar. An error names what does not fit:
@@ -515,8 +517,10 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
     let settings = settings(&f, &ids, &records, &walk);
     let features = features(&f, &records);
     let settings_dictionaries = settings_dictionaries(&f, &records, &settings.styles);
+    let slack = (!f.slack.is_empty()).then(|| (d.len() - f.slack.len(), f.slack.len()));
     Ok(Read17 {
         walk,
+        slack,
         features,
         materials,
         material_links,

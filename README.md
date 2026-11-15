@@ -135,8 +135,9 @@ with a diagnostic; records are length-framed and unknown tags are
 reported). The writer emits only revision 17 as `{26.2.0}` or revision 18 as
 `{27.0.267}`, the lowest that holds the model unless asked for one.
 Releases 2021 to 2025 are supported: files from them read like any
-revision up to 18, and files written at revision 17 are the ones to hand
-them.
+revision up to 18 (a 2021 file observed holds revision 8, a 2022 file
+13). The writer's revision 17 is the lowest it emits; no application of
+2021 to 2025 has opened a file of it.
 
 Status words: *native files in corpus* (files a SketchUp release wrote
 are committed and read whole), *written by Skpwright and accepted by
@@ -151,7 +152,7 @@ N with matching content), *supported by the shared container*.
 | 2018 | stream (§14.5) | native files in corpus (SketchUp 2027's save of each of the 92 2017 models read equivalent, 15 committed) | written by Skpwright (all 92 models) and accepted by SketchUp 2027 with matching content |
 | 2019 | stream (§14.5) | as 2018 (16 committed) | as 2018 |
 | 2020 | stream (§14.5) | as 2018 (20 committed) | as 2018 |
-| 2021 to 2025 desktop | 2026 (§16) | supported through the shared container; the revision is the gate (§16.27); no real 2021 to 2025 file observed | supported: revision 17 files; not independently opened in those apps |
+| 2021 to 2025 desktop | 2026 (§16) | supported through the shared container; the revision is the gate (§16.27); two real files observed outside the corpus (`{21.0.0}`, revision 8; `{22.0.353}`, revision 13), read whole | revision 17 files are written; not opened in those apps, and below the revision 17 the tool writes, so whether they open there is untested |
 | 2026 (`{26.2.0}`) | 2026 (§16) | native files in corpus (91, saved by the web app; no hatch, environment, CRS or procedure sections) | written by Skpwright and accepted by the SketchUp web app and by SketchUp 2027 with no integrity warning |
 | 2027 (`{27.0.267}`) | 2026 (§16) | native files in corpus (88 one-change files, SketchUp Pro 2027; its saves of the 92 2017 models read equivalent) | written by Skpwright (every corpus file) and accepted by SketchUp 2027 with no integrity warning |
 
@@ -162,7 +163,10 @@ repository, pinned by hash) as well as the committed checkpoint sets.
 Writing to an earlier release drops what that release cannot hold and
 reports each drop as a note. Any `Model` writes as a stream-container
 release 3 to 2020 or as the 2026 container at revision 17 or 18; releases
-2021 to 2025 have no label of their own and take revision 17.
+2021 to 2025 have no label of their own and take revision 17. A file's
+version string is `{A.B.C}`: `A` is the release, and `B.C` (the saving
+build) varies within one without changing the layout of the stream
+container (spec §2); the 2026 container's gate is the model revision.
 
 - **Reading at scale.** Every 2017 corpus file but `section-plane-deactivated.skp` has a 2026 twin; each twin
   reads equivalent to its original (geometry, hierarchy, materials,
