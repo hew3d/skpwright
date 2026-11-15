@@ -50,6 +50,14 @@ before. The values are distinct, so each still maps to one field;
 and serves as a control; `dim-endpoint-closed` does change the dimension
 endpoint (1 to 3).
 
+## `make2017-older/` — Make 2017 saves of one file as older releases
+
+`style-wm-pos-9-<release>.skp` (releases 7, 8, 2013, 2014, 2015, 2016)
+are `make2017/style-wm-pos-9.skp` saved as a copy in each older format
+by SketchUp Make 2017: a file set whose current view lists a
+watermark before release 2017, which fixes the order of the words around
+the view's watermark list (spec §14 R2, item 9).
+
 ## `make2017-web/` — their web-app conversions (release 26)
 
 `d17-<change>.skp` is the SketchUp web app's 2026 save of

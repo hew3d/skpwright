@@ -13,6 +13,12 @@ JSON output; the entry says so under **Changed** or **Removed**.
 
 ## [Unreleased]
 
+### Fixed
+
+- Files of releases 7 to 2016 whose current view lists a watermark were
+  refused: the 3-byte word shortened before 2017 is the one that precedes
+  the watermark list, not the one after it.
+
 ## [0.6.0] (2026-11-06)
 
 SketchUp releases 3 to 2020 are now read and written through the one

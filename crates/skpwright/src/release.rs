@@ -573,7 +573,7 @@ impl Release {
     /// bytes after the document thumbnail, the 3 zero bytes after a
     /// definition's point, the 70 zero bytes after the axes, the 61
     /// bytes of dimension defaults, the 3 bytes before the font list and
-    /// the u32 before the anti-aliased-textures byte. (The list
+    /// the style-changed u32 before the view's watermark list. (The list
     /// preambles a 2017 file holds where earlier ones hold a byte less
     /// are entity preambles, [`Release::has_pids`].)
     pub fn run_len(self, len17: usize) -> usize {
@@ -761,13 +761,16 @@ impl Release {
     }
 
     /// The current view's watermark list and the anti-aliased-textures
-    /// byte (§4), between the style-changed word and the zero run at the
+    /// byte (§4), between the style-changed word and the zero word at the
     /// end of the document; absent before release 7, whose files end
-    /// with the style-changed u32 and 3 zero bytes (§14, 6 → 7: the last
-    /// 7 bytes of every `v8run/6` file, `01 00 00 00` in the three whose
-    /// style is changed, against 12 in release 7, whose last byte is the
-    /// anti-aliasing flag, 0 in `corpus/7/render-aa-off.skp` only, at 0x115f4). **Candidate**
-    /// for which of the zero bytes are the run.
+    /// with the style-changed u32 and a zero u32, 7 bytes together (§14,
+    /// 6 → 7: the last 7 bytes of every `v8run/6` file, `01 00 00 00` in
+    /// the three whose style is changed, against 12 in release 7, whose
+    /// last byte is the anti-aliasing flag, 0 in
+    /// `corpus/7/render-aa-off.skp` only, at 0x115f4). The style-changed
+    /// word is the 3-byte one from release 7 (§14 R2, item 9);
+    /// **candidate** for releases 3 to 6, where the split is not
+    /// observable.
     pub fn has_view_watermarks(self) -> bool {
         (self >= Release::R7).mutated(Rule::HasViewWatermarks, self)
     }

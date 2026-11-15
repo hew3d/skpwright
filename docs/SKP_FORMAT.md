@@ -219,9 +219,10 @@ u32 count, count × <pointer>   the styles: CSkpStyle objects (§10.8)
 <pointer>                   the active style
 <pointer>                   CSkpStyle: the current settings
 u32                         1 while the current settings differ from the active style
+                            (3 bytes before 2017: §14 R2)
 u32 count, count × <pointer>   the current view's watermarks, laid out as
                             style item 5001 (§10.8)
-u32                         0 (3 bytes before 2017: §14 R2)
+u32                         0
 u8                          anti-aliased textures (§10.11)
 u32 count, count × <pointer>   classification schemas: CSchemaZipFile objects
 ```
@@ -1488,7 +1489,7 @@ release that differs, and the evidence. "From 2014" means 2014, 2015 and
 | rule | topic | differs in | state |
 |---|---|---|---|
 | R1 | persistent ids | before 2017 | decoded |
-| R2 | constant runs, ten sites | before 2017 | decoded; site 3 and 9 places candidate |
+| R2 | constant runs, ten sites | before 2017 | decoded; site 3 places candidate; site 9 from release 7 |
 | R3 | texture byte | before 2017 | decoded |
 | R4 | root words | before 2017 | decoded |
 | R5 | header | every release | version string, model GUID, save seed |
@@ -1554,11 +1555,18 @@ committed 2016 file, then the 2017 file, of the file named.
      `CBackgroundImage` declared at 0x1262f, then `00 00 00` and the
      style count). The run is the style list's entity preamble (§4),
      whose id mask 2016 lacks (R1);
-  9. the u32 0 before the anti-aliased-textures byte → 3 bytes (box
-     0x11675, 0x12c57, the position of that byte; **candidate** for
-     which of the two zero words before it, this one or the
-     watermark count that precedes it, is the shorter: the bytes are
-     equal either way).
+  9. the u32 that is 1 while the current settings differ from the
+     active style (§10.8) → 3 bytes, and the u32 0 after the view's
+     watermark list stays whole. A file without watermarks holds eleven
+     zero bytes there either way (box 0x11675, 0x12c57, the position of
+     the anti-aliased-textures byte); the copies of
+     `corpus/pairs/make2017/style-wm-pos-9.skp` saved as releases 7, 8,
+     2013, 2014, 2015 and 2016 (`corpus/pairs/make2017-older/`) list a
+     null and one watermark in the view, so the three bytes
+     (`00 00 00`) precede the count (`02 00 00 00`) and a whole zero
+     word follows the last reference, in all six. Which of the two words is
+     short in releases 3 to 6, which hold no list, is not observable
+     (**candidate**: the style-changed word).
 - **R3, texture byte.** The byte after a textured material's
   attribute pointer (§8.1) is absent: `corpus/2016/annotation-order.
   skp` has `01 | 00 00 | 03 80` after the material name ending at
@@ -1570,7 +1578,7 @@ committed 2016 file, then the 2017 file, of the file named.
 - **Candidate pattern.** Each byte of R2 and R3 that 2017 holds extra
   follows a null pointer or ends a zero run; they may all be the
   presence-mask byte of an inline preamble with pid 0 (§5.1), which
-  the older releases lack entirely. Unproven: sites 3 and 9 fit it
+  the older releases lack entirely. Unproven: site 3 fits it
   less clearly, and the grammar does not rely on it.
 - The display-settings f64 at +179 of the 206-byte block (§10.7,
   `0x7378`) holds 0.5 in these saves and 0.65 in the 2017 saves of

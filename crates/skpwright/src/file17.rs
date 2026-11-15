@@ -2232,7 +2232,12 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     ar.ptrs(&mut f.styles)?;
     ar.ptr_to(&mut f.active_style, &["CSkpStyle"])?;
     ar.ptr_to(&mut f.current_style, &["CSkpStyle"])?;
-    ar.u32(&mut f.style_changed)?;
+    // The word before the watermark list is the one a release before
+    // 2017 shortens to 3 bytes; the word after the list stays whole
+    // (§14 R2, item 9).
+    let mut changed = f.style_changed.to_le_bytes();
+    run(ar, &mut changed)?;
+    f.style_changed = u32::from_le_bytes(changed);
     if rel.has_view_watermarks() {
         ar.ptrs(&mut f.watermarks)?;
     } else if !ar.reading() && !f.watermarks.is_empty() {
@@ -2241,9 +2246,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
             rel.number()
         )));
     }
-    let mut zero = f.zero.to_le_bytes();
-    run(ar, &mut zero)?;
-    f.zero = u32::from_le_bytes(zero);
+    ar.u32(&mut f.zero)?;
     if !rel.has_view_watermarks() {
         return Ok(());
     }
@@ -2922,6 +2925,52 @@ mod tests {
         }
         let (version, _) = crate::header_info(&head)?;
         Release::of_version(&version).filter(|r| r.grammar())
+    }
+
+    /// Before 2017 the word before the view's watermark list is the one
+    /// held in 3 bytes; the word after the list stays whole (§14 R2). A
+    /// file without watermarks cannot tell the two apart (the bytes are
+    /// all zero), so this pins the layout with a two-entry list and a
+    /// non-zero word.
+    #[test]
+    fn the_short_word_precedes_the_view_watermarks_before_2017() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2015/box.skp");
+        let bytes = std::fs::read(path).unwrap();
+        let mut f = File17::read(&bytes).unwrap();
+        assert!(f.watermarks.is_empty());
+        f.style_changed = 1;
+        f.watermarks = vec![Ptr::Null, Ptr::Null];
+        let out = f.write().unwrap();
+        // The first byte that differs is the start of the changed word.
+        let at = bytes.iter().zip(&out).position(|(a, b)| a != b).unwrap();
+        assert_eq!(
+            out[at..at + 16],
+            [
+                1, 0, 0, // the changed word, 3 bytes
+                2, 0, 0, 0, // two watermarks
+                0, 0, 0, 0, // both null
+                0, 0, 0, 0, // the whole word after the list
+                1, // anti-aliased textures
+            ]
+        );
+        let g = File17::read(&out).unwrap();
+        assert_eq!(g.style_changed, 1);
+        assert_eq!(g.watermarks, vec![Ptr::Null, Ptr::Null]);
+    }
+
+    /// The same file saved by SketchUp as each older release that holds a
+    /// view watermark list reads whole and writes back identical.
+    #[test]
+    fn the_watermark_saves_of_older_releases_round_trip() {
+        let dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/pairs/make2017-older");
+        for r in ["7", "8", "2013", "2014", "2015", "2016"] {
+            let bytes = std::fs::read(dir.join(format!("style-wm-pos-9-{r}.skp"))).unwrap();
+            let f = File17::read(&bytes).unwrap_or_else(|e| panic!("{r}: {e}"));
+            // The null that marks the model, then the watermark.
+            assert_eq!(f.watermarks.len(), 2, "{r}");
+            assert_eq!(f.write().unwrap(), bytes, "{r}");
+        }
     }
 
     /// Every file of a release the grammar holds reads to its last byte
