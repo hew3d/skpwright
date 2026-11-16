@@ -13,6 +13,8 @@ JSON output; the entry says so under **Changed** or **Removed**.
 
 ## [Unreleased]
 
+## [0.6.1] (2026-11-15)
+
 ### Added
 
 - `Diagnostic::SlackAfterLastRecord { at, len }` (JSON kind
@@ -654,7 +656,8 @@ SketchUp 2017 `.skp` format, with the evidence behind both.
   serves as the differential oracle.
 - **Docs:** The SDK guide and the development retrospective and roadmap.
 
-[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/hew3d/skpwright/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/hew3d/skpwright/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hew3d/skpwright/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/hew3d/skpwright/compare/v0.4.0...v0.4.1
