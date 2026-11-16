@@ -409,14 +409,14 @@ impl State {
     // ------------------------------------------------------------ trees
 
     fn init_block(&mut self) {
-        for n in 0..L_CODES {
-            self.dyn_ltree[n].freq_or_code = 0;
+        for t in &mut self.dyn_ltree[..L_CODES] {
+            t.freq_or_code = 0;
         }
-        for n in 0..D_CODES {
-            self.dyn_dtree[n].freq_or_code = 0;
+        for t in &mut self.dyn_dtree[..D_CODES] {
+            t.freq_or_code = 0;
         }
-        for n in 0..BL_CODES {
-            self.bl_tree[n].freq_or_code = 0;
+        for t in &mut self.bl_tree[..BL_CODES] {
+            t.freq_or_code = 0;
         }
         self.dyn_ltree[END_BLOCK].freq_or_code = 1;
         self.opt_len = 0;
@@ -567,9 +567,7 @@ impl State {
             Which::Dist => (&EXTRA_DBITS, 0, MAX_BITS),
             Which::Bl => (&EXTRA_BLBITS, 0, MAX_BL_BITS),
         };
-        for bits in 0..=MAX_BITS {
-            self.bl_count[bits] = 0;
-        }
+        self.bl_count[..=MAX_BITS].fill(0);
         let root = self.heap[self.heap_max];
         self.tree_mut(w)[root].len_or_dad = 0;
         let mut overflow: i32 = 0;
@@ -1354,10 +1352,7 @@ impl State {
             }
             // BlockDone: with Z_NO_FLUSH nothing more to do.
         }
-        if flush != Flush::Finish {
-            return false;
-        }
-        true
+        flush == Flush::Finish
     }
 }
 
