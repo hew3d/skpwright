@@ -1,0 +1,64 @@
+---
+import ProseLayout from '../layouts/ProseLayout.astro';
+import { pages, releaseRows, releaseTable } from '../content/site';
+
+const text = pages.versions;
+---
+
+<ProseLayout title={text.title} description={text.description} heading={text.heading}>
+  {text.intro.map((paragraph) => <p>{paragraph}</p>)}
+
+  <div class="table-scroll" tabindex="0">
+    <table>
+      <caption>{releaseTable.caption}</caption>
+      <thead>
+        <tr>
+          <th scope="col">{releaseTable.columns.release}</th>
+          <th scope="col">{releaseTable.columns.container}</th>
+          <th scope="col">{releaseTable.columns.read}</th>
+          <th scope="col">{releaseTable.columns.write}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          releaseRows.flatMap((row) =>
+            row.releases.map((name) => (
+              <tr>
+                <th scope="row">{name}</th>
+                <td>{row.container}</td>
+                <td>{row.read}</td>
+                <td>{row.write}</td>
+              </tr>
+            )),
+          )
+        }
+      </tbody>
+    </table>
+  </div>
+  <p>{text.tableNote}</p>
+
+  <h2>{text.drops.heading}</h2>
+  <p>{text.drops.intro}</p>
+  {
+    text.drops.sections.map((section) => (
+      <section class="drop">
+        <h3>{section.heading}</h3>
+        {section.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+      </section>
+    ))
+  }
+
+  <p>{text.evidence.text}</p>
+  <p><a href={text.evidence.link.href}>{text.evidence.link.label}</a></p>
+</ProseLayout>
+
+<style>
+  .table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .drop {
+    margin-top: var(--space-md);
+  }
+</style>

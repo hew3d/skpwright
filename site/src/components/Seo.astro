@@ -1,0 +1,30 @@
+---
+import { config } from '../config';
+
+interface Props {
+  title: string;
+  description: string;
+  /** The front page's title is the site's name alone. */
+  noSiteName?: boolean;
+}
+
+const { title, description, noSiteName = false } = Astro.props;
+
+const pageTitle = noSiteName ? config.name : `${title} | ${config.name}`;
+const canonicalUrl = new URL(Astro.url.pathname, Astro.site).toString();
+const ogImageUrl = new URL('/brand/social.png', Astro.site).toString();
+---
+
+<title>{pageTitle}</title>
+<meta name="description" content={description} />
+<link rel="canonical" href={canonicalUrl} />
+
+<meta property="og:title" content={pageTitle} />
+<meta property="og:description" content={description} />
+<meta property="og:url" content={canonicalUrl} />
+<meta property="og:type" content="website" />
+<meta property="og:image" content={ogImageUrl} />
+<meta property="og:site_name" content={config.name} />
+<meta name="twitter:card" content="summary_large_image" />
+
+<link rel="icon" type="image/svg+xml" href="/brand/logo.svg" />

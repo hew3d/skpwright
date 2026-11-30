@@ -13,7 +13,9 @@ third-party saves (`corpus/2021` to `corpus/2025`) and written per
 release (README support matrix). Both containers are
 first-class; both readers must produce the same `Model`.
 Deliverables: the format spec (`docs/SKP_FORMAT.md` + `ksy/skp.ksy`), the
-Rust SDK (`crates/skpwright` + CLI + C ABI), and the evidence corpus.
+Rust SDK (`crates/skpwright` + CLI + C ABI), the JavaScript and Python
+packages (`bindings/`), the website with its in-browser converter
+(`site/`), and the evidence corpus.
 
 ## Hard rules (non-negotiable)
 
@@ -57,10 +59,13 @@ corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app 
 docs/                SKP_FORMAT.md (the spec — read first), SDK.md, DEVELOPMENT.md
 ksy/                 skp.ksy — Kaitai grammar (header + record catalogue)
 crates/              skpwright (core), skpwright-cli, skpwright-capi
+bindings/            wasm (the npm package), python (the Python package); outside the workspace
+site/                the website: a static Astro project with the in-browser converter
 tools/               Python instruments; frozen reference parser (differential oracle); saves_facts.py and build_table.py measure the build table from a collection of saves
 scripts/verify.sh    Kaitai + reference-parser verification
 scripts/ci.sh        the whole CI pipeline, the file GitHub's workflow runs
 scripts/ci-local.sh  runs ci.sh on a clean copy of a commit: an Ubuntu container here, a Mac over ssh
+scripts/dist/        release build and publish scripts (docs/DEVELOPMENT.md, "Releasing")
 ```
 
 ## Format facts to keep straight (details in docs/SKP_FORMAT.md)
@@ -255,3 +260,6 @@ or macOS. What works, and what to watch:
 - Test against the pinned saves of 2021 to 2025 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --test saves21 --test integrity_word --test nested_dictionaries`
 - Test against the five pinned stream files (never committed): `SKPWRIGHT_BUILDS_DIR=<collection root> cargo test --release -p skpwright --test builds_pinned` (and `--lib builds_tests` for the in-crate half)
 - Compare the content of two files: `cargo run --release -p skpwright --example compare -- [--saved] [--list] A B`
+- Bindings (outside the workspace; relock both after a version change): `cargo test --locked --release --manifest-path bindings/wasm/Cargo.toml`, `node bindings/wasm/build.mjs`, `node --test bindings/wasm/test/*.test.mjs`; `maturin build --release --locked --manifest-path bindings/python/Cargo.toml --out target/wheels`, install the wheel, `pytest bindings/python/tests`
+- Site (in `site/`): `pnpm install`, `pnpm build`, `pnpm check`, `pnpm test` (needs `cargo build --release -p skpwright-cli` or `SKPWRIGHT_CLI`, and Playwright's chromium, firefox and webkit). No `style` attribute, inline script or inline style in a page: the content security policy forbids them
+- Release: `scripts/dist/host.sh` builds this machine's assets; the procedure is in `docs/DEVELOPMENT.md`

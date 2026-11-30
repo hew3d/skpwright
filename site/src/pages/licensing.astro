@@ -1,0 +1,36 @@
+---
+import ProseLayout from '../layouts/ProseLayout.astro';
+import { config } from '../config';
+import { pages } from '../content/site';
+
+const text = pages.licensing;
+const [gpl, uses, commercial] = text.sections;
+const contact = config.licensingContact;
+---
+
+<ProseLayout title={text.title} description={text.description} heading={text.heading}>
+  <section>
+    <h2>{gpl.heading}</h2>
+    {gpl.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+  </section>
+
+  <section>
+    <h2>{uses.heading}</h2>
+    {uses.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+    {uses.link && <p><a href={uses.link.href}>{uses.link.label}</a></p>}
+  </section>
+
+  <section>
+    <h2>{commercial.heading}</h2>
+    {commercial.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+    {
+      contact ? (
+        <p>
+          {commercial.contact} <a href={`mailto:${contact}`}>{contact}</a>.
+        </p>
+      ) : (
+        <p>{commercial.noContact}</p>
+      )
+    }
+  </section>
+</ProseLayout>

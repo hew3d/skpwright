@@ -1,0 +1,119 @@
+---
+import Converter from '../components/Converter.astro';
+import FaqList from '../components/FaqList.astro';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { firstLiveToolChannel, libraryInstallCommands } from '../channels';
+import { libraries, pages, releaseRows, type ReleaseRow } from '../content/site';
+
+const text = pages.home;
+const systems = ['linux', 'macos', 'windows'] as const;
+
+/** What the list says of a row; undefined when it is neither read nor written. */
+function supportPhrase({ read, write }: ReleaseRow): string | undefined {
+  const phrases = text.everyVersion.support;
+  if (read === 'Yes' && write === 'Yes') return phrases.readAndWrite;
+  if (read === 'Yes') return phrases.readOnly;
+  if (write === 'Yes') return phrases.writeOnly;
+  return undefined;
+}
+---
+
+<BaseLayout title={text.title} description={text.description} noSiteName>
+  <div class="container home">
+    <div class="prose">
+      <h1>{text.heading}</h1>
+      <p>{text.lead}</p>
+    </div>
+
+    <Converter />
+
+    <section class="prose">
+      <h2>{text.everyVersion.heading}</h2>
+      {text.everyVersion.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+      <ul>
+        {
+          releaseRows.map((row) => {
+            const support = supportPhrase(row);
+            return (
+              <li>
+                {row.label}
+                {support && `: ${support}`}
+              </li>
+            );
+          })
+        }
+      </ul>
+      <p><a href={text.everyVersion.link.href}>{text.everyVersion.link.label}</a></p>
+    </section>
+
+    <section class="prose">
+      <h2>{text.cleanRoom.heading}</h2>
+      {text.cleanRoom.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+      <p><a href={text.cleanRoom.link.href}>{text.cleanRoom.link.label}</a></p>
+    </section>
+
+    <section class="prose">
+      <h2>{text.getIt.heading}</h2>
+      <p>{text.getIt.toolIntro}</p>
+      <ul>
+        {
+          systems.map((system) => {
+            const channel = firstLiveToolChannel(system);
+            return (
+              <li>
+                {text.getIt.osLabels[system]}
+                {channel && ': '}
+                {channel &&
+                  channel.commands.map((command, index) => (
+                    <>
+                      {index > 0 && <br />}
+                      <code>{command}</code>
+                    </>
+                  ))}
+              </li>
+            );
+          })
+        }
+      </ul>
+      <p>{text.getIt.librariesIntro}</p>
+      <ul>
+        {
+          libraries.map((library) => {
+            const commands = libraryInstallCommands(library);
+            return (
+              <li>
+                {library.name}:{' '}
+                {commands
+                  ? commands.map((command, index) => (
+                      <>
+                        {index > 0 && <br />}
+                        <code>{command}</code>
+                      </>
+                    ))
+                  : text.getIt.fromRelease}
+              </li>
+            );
+          })
+        }
+      </ul>
+      <p><a href={text.getIt.link.href}>{text.getIt.link.label}</a></p>
+    </section>
+
+    <section class="prose">
+      <h2>{text.faq.heading}</h2>
+      <FaqList limit={5} level="h3" />
+      <p><a href={text.faq.link.href}>{text.faq.link.label}</a></p>
+    </section>
+  </div>
+</BaseLayout>
+
+<style>
+  .home {
+    padding-block: var(--space-lg);
+  }
+
+  /* Not `* + *`: the converter's root is outside this page's style scope. */
+  .home > section {
+    margin-top: var(--space-lg);
+  }
+</style>

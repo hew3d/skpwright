@@ -1,0 +1,49 @@
+---
+import { config } from '../config';
+import { chrome } from '../content/site';
+import { libraryVersion } from '../version';
+---
+
+<footer class="site-footer">
+  <div class="container">
+    <nav aria-label={chrome.footerNavLabel}>
+      <ul>
+        <li><a href={config.hewUrl}>{chrome.makers}</a></li>
+        <li><a href={config.repoUrl}>{chrome.repository}</a></li>
+        {
+          chrome.footerNav.map((item) => (
+            <li>
+              <a href={item.href}>{item.label}</a>
+            </li>
+          ))
+        }
+      </ul>
+    </nav>
+    <p>
+      {chrome.licenseLabel}{' '}
+      <a href="/licensing/">{config.license}</a>
+    </p>
+    <p data-testid="library-version">{chrome.versionLabel} {libraryVersion}</p>
+    <p data-testid="trademark">{chrome.trademark}</p>
+  </div>
+</footer>
+
+<style>
+  .site-footer {
+    margin-top: var(--space-xl);
+    padding-block: var(--space-lg);
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
+  }
+
+  ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-md);
+    margin-bottom: var(--space-sm);
+    padding: 0;
+    list-style: none;
+  }
+</style>

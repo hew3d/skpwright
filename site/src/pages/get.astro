@@ -1,0 +1,95 @@
+---
+import ProseLayout from '../layouts/ProseLayout.astro';
+import { config } from '../config';
+import { libraryInstallCommands, liveToolChannels } from '../channels';
+import { libraries, pages } from '../content/site';
+import { libraryVersion } from '../version';
+
+const text = pages.get;
+const systems = ['linux', 'macos', 'windows'] as const;
+---
+
+<ProseLayout title={text.title} description={text.description} heading={text.heading}>
+  <p>{text.intro}</p>
+
+  <h2>{text.tool.heading}</h2>
+  <p>{text.tool.intro}</p>
+  <pre><code>{text.tool.usage}</code></pre>
+
+  {
+    systems.map((system) => {
+      const os = text.tool.os[system];
+      return (
+        <section class="system">
+          <h3>{os.heading}</h3>
+          {liveToolChannels(system).map((channel) => (
+            <>
+              <p>{channel.name}</p>
+              <pre><code>{channel.commands.join('\n')}</code></pre>
+            </>
+          ))}
+          <p>{os.downloadsIntro}</p>
+          <ul>
+            {os.downloads.map((download) => (
+              <li>
+                {download.label}: <code>{download.file(libraryVersion)}</code>
+              </li>
+            ))}
+          </ul>
+          <p>
+            <a href={`${config.releasesUrl}/latest`}>{text.tool.releaseLink}</a>
+          </p>
+          {os.note !== null && <p>{os.note}</p>}
+        </section>
+      );
+    })
+  }
+
+  <p>{text.tool.checksums}</p>
+
+  <h2>{text.library.heading}</h2>
+  <p>{text.library.intro}</p>
+  {
+    libraries.map((library) => {
+      const commands = libraryInstallCommands(library);
+      return (
+        <section class="library">
+          <h3>{library.name}</h3>
+          <p>{library.about}</p>
+          {commands ? (
+            <pre><code>{commands.join('\n')}</code></pre>
+          ) : (
+            <p>
+              {library.fromRelease}{' '}
+              <a href={`${config.releasesUrl}/latest`}>{text.library.releaseLink}</a>
+            </p>
+          )}
+          <p>{library.exampleCaption}</p>
+          <pre><code>{library.example}</code></pre>
+          <p><a href={library.docs.href}>{library.docs.label}</a></p>
+        </section>
+      );
+    })
+  }
+
+  <section class="license-box">
+    <h2>{text.license.heading}</h2>
+    {text.license.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+    <p><a href={text.license.link.href}>{text.license.link.label}</a></p>
+  </section>
+</ProseLayout>
+
+<style>
+  .system,
+  .library {
+    margin-top: var(--space-lg);
+  }
+
+  .license-box {
+    margin-top: var(--space-xl);
+    padding: var(--space-md);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+</style>

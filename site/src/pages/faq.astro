@@ -1,0 +1,11 @@
+---
+import ProseLayout from '../layouts/ProseLayout.astro';
+import FaqList from '../components/FaqList.astro';
+import { pages } from '../content/site';
+
+const text = pages.faq;
+---
+
+<ProseLayout title={text.title} description={text.description} heading={text.heading}>
+  <FaqList />
+</ProseLayout>

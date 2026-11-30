@@ -1,0 +1,6 @@
+# Settings only: this directory is a standalone package with its own
+# lockfile, not a member of any workspace.
+allowBuilds:
+  esbuild: true
+  sharp: false
+  workerd: true

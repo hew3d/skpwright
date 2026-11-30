@@ -1,0 +1,133 @@
+# The website in site/. A push that touches the site or the wasm binding
+# builds and tests it. A manual dispatch, or publishing a release, also
+# deploys what was built and tested to Cloudflare, as a Worker with static
+# assets (site/wrangler.jsonc).
+#
+# The deploy takes the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+# While either is not set the deploy prints a notice and is skipped.
+
+name: site
+
+on:
+  push:
+    # Without a branch filter a tag push would run this too: GitHub does not
+    # apply path filters to tags.
+    branches: ['**']
+    paths:
+      - 'site/**'
+      - 'bindings/wasm/**'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ASTRO_TELEMETRY_DISABLED: "1"
+  WRANGLER_SEND_METRICS: "false"
+  WASM_PACK_VERSION: 0.15.0
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain is pinned in rust-toolchain.toml.
+      - run: rustup toolchain install --profile minimal
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            bindings/wasm
+      - run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: site/.node-version
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: site
+      - run: pnpm build
+        working-directory: site
+      - run: pnpm check
+        working-directory: site
+      # The converter tests check each download with the tool's `verify`.
+      - run: cargo build --release --locked -p skpwright-cli
+      - run: pnpm exec playwright install --with-deps chromium firefox webkit
+        working-directory: site
+      - run: pnpm test
+        working-directory: site
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            site/playwright-report/
+            site/test-results/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-dist
+          path: site/dist/
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    # One deploy at a time, and none is cut off part way.
+    concurrency:
+      group: site-deploy
+      cancel-in-progress: false
+    # The secrets are given to two steps only: the check, which says whether
+    # both are set, and the deploy. No action and no install sees them.
+    steps:
+      - name: Check for the secrets
+        id: secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set; the site was not deployed"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.present == 'true'
+      - uses: pnpm/action-setup@v4
+        if: steps.secrets.outputs.present == 'true'
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@v4
+        if: steps.secrets.outputs.present == 'true'
+        with:
+          node-version-file: site/.node-version
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      # Nothing is built here, and wrangler uploads static assets without any
+      # dependency's build script having run.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        if: steps.secrets.outputs.present == 'true'
+        working-directory: site
+      - uses: actions/download-artifact@v4
+        if: steps.secrets.outputs.present == 'true'
+        with:
+          name: site-dist
+          path: site/dist
+      # Run directly: `pnpm exec` may first run an install of its own, which
+      # would be given the secrets.
+      - name: Deploy
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: ./node_modules/.bin/wrangler deploy
+        working-directory: site

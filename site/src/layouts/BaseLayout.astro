@@ -1,0 +1,32 @@
+---
+import '../styles/global.css';
+import Seo from '../components/Seo.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import { chrome } from '../content/site';
+
+interface Props {
+  title: string;
+  description: string;
+  noSiteName?: boolean;
+}
+
+const { title, description, noSiteName } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <Seo title={title} description={description} noSiteName={noSiteName} />
+  </head>
+  <body>
+    <a href="#main" class="skip-link">{chrome.skipLink}</a>
+    <SiteHeader />
+    <main id="main">
+      <slot />
+    </main>
+    <SiteFooter />
+  </body>
+</html>

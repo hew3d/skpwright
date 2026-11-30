@@ -887,6 +887,117 @@ file it is given. Any other workflow that writes to
 
 The site lists a channel only once its first version is out.
 
+## The site
+
+The website is a static Astro project in `site/`: the pages, and the
+converter that runs the library in the visitor's browser. It is a pnpm
+package of its own, with its own lockfile and Node version
+(`site/.node-version`), and is not a member of the root `package.json`.
+
+```
+site/src/pages/         one file a page
+site/src/components/    the header, footer, FAQ list and the converter's markup
+site/src/layouts/       the two page layouts
+site/src/content/       site.ts (every page's text) and faq/ (one file a question)
+site/src/converter/     the converter: the page script, the Worker, strings.ts
+site/src/styles/        tokens.css (colors, fonts, spacing) and global.css
+site/src/config.ts      addresses and the install channels
+site/src/wasm/pkg/      the web build of the npm package; built, not committed
+site/public/            _headers (the response headers) and brand/
+site/tests/             the Playwright suite
+site/wrangler.jsonc     the deployment
+```
+
+### Build and test
+
+Needs Node at the version in `site/.node-version`, pnpm, and what
+`bindings/wasm/build.mjs` needs: `wasm-pack` and the
+`wasm32-unknown-unknown` target.
+
+```sh
+cd site
+pnpm install
+pnpm build        # builds the web target of bindings/wasm, then the site into dist/
+pnpm check        # astro check: types and templates
+pnpm test         # Playwright, against the built site
+pnpm dev          # the development server
+```
+
+`pnpm build` first runs `bindings/wasm/build.mjs --target web` and
+copies the result to `src/wasm/pkg`, so the converter is always built
+from the same checkout as the pages.
+
+The tests run against `dist/`, served by `scripts/serve.mjs` with the
+headers of `dist/_headers` applied, so the content security policy is
+enforced as it is in production. Build before testing. They need two
+more things:
+
+- The three browsers: `pnpm exec playwright install chromium firefox webkit`
+  (with `--with-deps` on a machine that lacks their system libraries).
+- The command-line tool, which checks every file the converter
+  produces with `skpwright verify`. The tests look for
+  `target/release/skpwright`, built by
+  `cargo build --release -p skpwright-cli`; `SKPWRIGHT_CLI` names
+  another binary.
+
+### What the policy forbids
+
+`site/public/_headers` sets a content security policy under which the
+page's code can fetch only from the site's own origin. The build
+therefore emits no inline script, no inline style and no `style`
+attribute. In a component or a page, do not use a `style` attribute,
+`define:vars`, `is:inline`, Astro's `<Code>` component, or a Markdown
+table with column alignment: each writes inline styles. The site sets
+no cookie and uses no storage API. The tests assert all of this on the
+built site.
+
+### What is not yet known
+
+`site/src/config.ts` holds the site's address, the contact address for
+commercial licensing, and the install channels. Each channel has a
+`live` flag, and a page shows a channel's command only when it is
+true. Set a flag once the channel's first version is out. Direct
+downloads are shown whatever the flags say.
+
+The look is a neutral placeholder. Branding changes in three places
+and in no page: the custom properties of `src/styles/tokens.css`, the
+logo `public/brand/logo.svg`, and the social image
+`public/brand/social.png`. The color scheme follows the system
+setting; a toggle would need an inline script.
+
+Every string a visitor reads is in `src/content/site.ts`,
+`src/content/faq/` or `src/converter/strings.ts`.
+
+### Deployment
+
+The site deploys to Cloudflare as a Worker with static assets and no
+script (`site/wrangler.jsonc`). `site.yml` builds and tests the site on
+every push that touches `site/` or `bindings/wasm/`. A manual dispatch
+of the workflow, or publishing a release, also deploys what that run
+built and tested. The deploy needs the secrets `CLOUDFLARE_API_TOKEN`
+and `CLOUDFLARE_ACCOUNT_ID`; while either is missing it prints a notice
+and is skipped.
+
+To deploy from a checkout, with the same two values in the
+environment:
+
+```sh
+cd site
+pnpm build && pnpm test
+pnpm exec wrangler deploy
+```
+
+Until the site has a domain it is served at its `workers.dev` address.
+The domain is one `routes` entry with `custom_domain` set, shown as a
+comment in `wrangler.jsonc`, plus `siteUrl` in `config.ts`.
+
+Three settings of the domain's zone must be turned off in the
+Cloudflare dashboard before the domain goes live: Web Analytics
+automatic setup, Email Address Obfuscation, and Rocket Loader. Each
+injects a script into the pages, which would break the privacy
+statements, and the policy does not stop the second, because
+Cloudflare serves it from the site's own origin.
+
 ## Parked / future work
 
 Roughly in order of likely value:

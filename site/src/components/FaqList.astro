@@ -1,0 +1,38 @@
+---
+import { getCollection, render } from 'astro:content';
+
+interface Props {
+  /** How many entries to show, from the top; all when absent. */
+  limit?: number;
+  /** The heading level of a question. */
+  level?: 'h2' | 'h3';
+}
+
+const { limit, level: Question = 'h2' } = Astro.props;
+
+const sorted = (await getCollection('faq')).sort(
+  (a, b) => a.data.order - b.data.order,
+);
+const entries = await Promise.all(
+  sorted.slice(0, limit).map(async (entry) => ({
+    id: entry.id,
+    question: entry.data.question,
+    Answer: (await render(entry)).Content,
+  })),
+);
+---
+
+{
+  entries.map(({ id, question, Answer }) => (
+    <section class="prose faq-entry">
+      <Question id={id}>{question}</Question>
+      <Answer />
+    </section>
+  ))
+}
+
+<style>
+  .faq-entry {
+    margin-top: var(--space-lg);
+  }
+</style>

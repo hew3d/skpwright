@@ -1,0 +1,89 @@
+---
+// The converter (design D38): one component. The markup holds every part; the
+// script shows the ones that belong to the state, so each starts hidden.
+// Without the script only the <noscript> sentence is shown.
+import '../converter/converter.css';
+import { strings } from '../converter/strings';
+---
+
+<div class="converter" id="converter">
+  <p class="visually-hidden" role="status" aria-live="polite" data-part="announcer"></p>
+
+  <noscript>
+    <p class="converter-zone">{strings.noScript}</p>
+  </noscript>
+
+  <div class="converter-zone" data-part="zone" data-testid="drop-zone" hidden>
+    <p data-part="loading" hidden>{strings.loading}</p>
+    <p class="converter-name" data-part="held" hidden></p>
+    <button type="button" class="button button-primary" data-part="choose" data-testid="file-input">
+      {strings.chooseFile}
+    </button>
+    <p class="converter-muted" data-part="drop-hint" hidden>{strings.dropHint}</p>
+    <p class="converter-muted" data-part="privacy" hidden>{strings.privacyLine}</p>
+    <p class="converter-ready" data-part="ready-line" data-testid="ready-line" hidden>
+      {strings.readyLine}
+    </p>
+    <input type="file" data-part="picker" tabindex="-1" aria-hidden="true" hidden />
+  </div>
+
+  <div class="converter-panel" data-part="file" hidden>
+    <p class="converter-file">
+      <strong class="converter-name" data-part="file-name"></strong>
+      <span class="converter-muted" data-part="file-size"></span>
+    </p>
+    <p data-part="source" data-testid="source" hidden></p>
+    <p data-part="ignored" hidden></p>
+    {/* The preview pane's slot (D40): see converter/preview.ts. */}
+    <div class="converter-preview" data-part="preview" hidden></div>
+    <div class="converter-targets" data-part="targets" hidden>
+      <label for="converter-target">{strings.targetLabel}</label>
+      <select id="converter-target" data-part="target" data-testid="target" autocomplete="off">
+      </select>
+      <button type="button" class="button button-primary" data-part="convert" data-testid="convert">
+        {strings.convert}
+      </button>
+    </div>
+  </div>
+
+  <div class="converter-panel" data-part="progress" tabindex="-1" hidden>
+    <progress data-part="progress-bar"></progress>
+    <p data-part="progress-text"></p>
+    <p data-part="size-warning" hidden>{strings.sizeWarning}</p>
+  </div>
+
+  <div class="converter-panel" data-part="result" hidden>
+    <h2 class="converter-heading">{strings.resultLabel}</h2>
+    <p class="converter-file">
+      <strong class="converter-name" data-part="result-name"></strong>
+      <span class="converter-muted" data-part="result-size"></span>
+    </p>
+    <p data-part="result-target"></p>
+    <div class="converter-notes" data-part="notes" data-testid="notes" hidden>
+      <h3 data-part="notes-heading"></h3>
+      <ul data-part="notes-list"></ul>
+    </div>
+    {/* The script sets href and download. */}
+    <a class="button button-primary" data-part="download" data-testid="download">
+      {strings.download}
+    </a>
+  </div>
+
+  <div class="converter-panel" data-part="failure" hidden>
+    <p class="converter-message" data-part="message" data-testid="message" tabindex="-1"></p>
+    <p data-part="pointer" hidden>
+      {strings.toolPointer} <a href="/get/">{strings.toolLink}</a>
+    </p>
+    <button type="button" class="button button-primary" data-part="retry" data-testid="retry" hidden>
+      {strings.retry}
+    </button>
+  </div>
+
+  <button type="button" class="button" data-part="start-over" data-testid="start-over" hidden>
+    {strings.startOver}
+  </button>
+</div>
+
+<script>
+  import '../converter/main';
+</script>

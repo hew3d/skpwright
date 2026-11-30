@@ -1,0 +1,11 @@
+---
+import ProseLayout from '../layouts/ProseLayout.astro';
+import { pages } from '../content/site';
+
+const text = pages.notFound;
+---
+
+<ProseLayout title={text.title} description={text.description} heading={text.heading}>
+  <p>{text.body}</p>
+  <p><a href="/">{text.homeLink}</a></p>
+</ProseLayout>

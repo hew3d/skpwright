@@ -1,0 +1,171 @@
+/*
+ * The converter's look, in the tokens of styles/tokens.css. A plain
+ * stylesheet, because the script adds options and list items. It is built into
+ * an external file, as the policy requires.
+ */
+
+.converter {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-sm);
+  max-width: var(--measure);
+  margin-top: var(--space-md);
+}
+
+/* The state decides what is shown; no display rule may override that. */
+.converter [hidden] {
+  display: none !important;
+}
+
+.converter-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  padding: var(--space-md);
+  text-align: center;
+  background: var(--color-surface);
+  border: 2px dashed var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.converter-zone.is-over {
+  border-color: var(--color-accent);
+  border-style: solid;
+}
+
+.converter-zone[aria-disabled='true'] {
+  border-style: solid;
+}
+
+.converter-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  padding: var(--space-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.converter-muted {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.converter-ready {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.converter-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2xs);
+}
+
+/* A long file name must not widen a phone's page. */
+.converter-name,
+.converter-message,
+.converter-notes li,
+.converter [data-part='ignored'] {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.converter-heading {
+  font-size: var(--font-size-lg);
+}
+
+.converter-preview:empty {
+  display: none;
+}
+
+.converter-targets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2xs) var(--space-xs);
+}
+
+.converter-targets select {
+  min-height: 2.75rem;
+  padding: var(--space-2xs) var(--space-xs);
+  background: var(--color-bg);
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-sm);
+}
+
+.converter progress {
+  width: 100%;
+  accent-color: var(--color-accent);
+}
+
+.converter-notes ul {
+  padding-left: var(--space-md);
+}
+
+.converter-notes h3 {
+  font-size: var(--font-size-base);
+}
+
+.converter .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: var(--space-2xs) var(--space-md);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: none;
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.converter .button-primary {
+  color: var(--color-accent-contrast);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.converter .button:disabled,
+.converter select:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.converter > [data-part='start-over'] {
+  align-self: flex-start;
+}
+
+/* The preview pane (D40): the thumbnail, with its caption under it. */
+.converter-thumbnail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3xs);
+  max-width: 100%;
+  margin: 0;
+}
+
+.converter-thumbnail img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 16rem;
+  object-fit: contain;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.converter-thumbnail figcaption {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}

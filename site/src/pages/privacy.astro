@@ -1,0 +1,27 @@
+---
+import ProseLayout from '../layouts/ProseLayout.astro';
+import { pages } from '../content/site';
+
+const text = pages.privacy;
+---
+
+<ProseLayout title={text.title} description={text.description} heading={text.heading}>
+  {
+    text.statements.map((statement) => (
+      <section>
+        <h2>{statement.heading}</h2>
+        <p>{statement.text}</p>
+      </section>
+    ))
+  }
+
+  <section>
+    <h2>{text.check.heading}</h2>
+    <p>{text.check.intro}</p>
+    <ol>
+      {text.check.steps.map((step) => <li>{step}</li>)}
+    </ol>
+    <p>{text.check.outro}</p>
+    <p><a href={text.check.link.href}>{text.check.link.label}</a></p>
+  </section>
+</ProseLayout>

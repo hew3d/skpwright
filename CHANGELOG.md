@@ -16,6 +16,7 @@ A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON ou
 - Distribution: A release carries prebuilt files: the command-line tool for Linux (x86_64 and arm64, static musl), macOS (Apple silicon and Intel, signed and notarized) and Windows (x86_64 and arm64, not signed), a `.deb` and an `.rpm` of the Linux tool, the C library for the same platforms with its header and `skpwright.pc`, the npm tarball, and Python wheels with a source distribution. Each file has a `.sha256`. The tool's manifest tells `cargo binstall` where the archives are.
 - Distribution: A tag builds a draft release; publishing the draft sends the crates to crates.io, the package to npm and the wheels to PyPI, and updates the Homebrew formula, the Scoop manifest and winget. `scripts/dist/` holds the build logic and runs on a developer machine (`scripts/dist/host.sh`); `docs/DEVELOPMENT.md` describes the procedure.
 - Windows: The tool, the C library and the Python wheels are built for Windows.
+- Site: A website in `site/`, a static Astro project. Its front page converts a file between any two releases in the browser, with the library compiled to WebAssembly; the file is not sent anywhere. The site sets no cookie, loads nothing from another origin and has no analytics, and its response headers allow the page's code to fetch only from its own origin. `site.yml` builds and tests it and deploys it to Cloudflare.
 
 ### Changed
 

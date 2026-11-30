@@ -1,0 +1,27 @@
+---
+import ProseLayout from '../layouts/ProseLayout.astro';
+import { pages } from '../content/site';
+
+const text = pages.cleanRoom;
+---
+
+<ProseLayout title={text.title} description={text.description} heading={text.heading}>
+  {
+    text.sections.map((section) => {
+      const links = 'links' in section ? section.links : undefined;
+      return (
+        <section>
+          <h2>{section.heading}</h2>
+          {section.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+          {links && (
+            <ul>
+              {links.map((link) => (
+                <li><a href={link.href}>{link.label}</a></li>
+              ))}
+            </ul>
+          )}
+        </section>
+      );
+    })
+  }
+</ProseLayout>
