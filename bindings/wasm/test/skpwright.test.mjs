@@ -3,7 +3,7 @@
 // exercised: `bindings/wasm/build.mjs` writes `bindings/wasm/pkg` with its
 // manifest, and a temporary `node_modules/skpwright` links to it.
 //
-// Run after the build:  node --test bindings/wasm/test/
+// Run after the build:  node --test bindings/wasm/test/*.test.mjs
 // Needs Node 22 or later, cargo, and no npm dependency.
 // It reads corpus/ and writes only into temporary directories.
 

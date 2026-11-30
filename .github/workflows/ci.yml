@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -24,3 +24,55 @@ jobs:
         with:
           node-version: 20
       - run: ./scripts/ci.sh
+
+  # The core crate alone: it must keep building for the web.
+  wasm32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install --profile minimal
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p skpwright --target wasm32-unknown-unknown
+
+  # The binding crates are outside the workspace, so the test job does not
+  # reach them.
+  npm-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install --profile minimal
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/wasm
+      - run: cargo install wasm-pack --version 0.15.0 --locked
+      # The oldest Node the package supports.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo test --locked --release --manifest-path bindings/wasm/Cargo.toml
+      - run: node bindings/wasm/build.mjs
+      # The shell or Node (21 and later) expands the pattern. Node does not
+      # take a directory here.
+      - run: node --test bindings/wasm/test/*.test.mjs
+
+  python-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/python
+      # The oldest Python the wheels support.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      # The crate has no Rust tests (`test = false` in its manifest), so this
+      # compiles nothing; pytest, run on the installed wheel, is its test.
+      - run: cargo test --locked --manifest-path bindings/python/Cargo.toml
+      - run: python -m pip install "maturin>=1.9.4,<2" pytest
+      - run: maturin build --release --locked --manifest-path bindings/python/Cargo.toml --out target/wheels
+      - run: python -m pip install target/wheels/*.whl
+      - run: pytest bindings/python/tests

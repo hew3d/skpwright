@@ -37,22 +37,40 @@ LD_LIBRARY_PATH=target/release \
 The smoke test prints what the library reads from the first file,
 converts it in memory to a 2026 file and saves that at the second path.
 
-With both libraries in `target/release`, `-lskpwright` links the shared
-one. On Linux it is found at run time through `LD_LIBRARY_PATH`; on
-macOS its install name is its build path. Link `libskpwright.a`
-directly for a binary that runs anywhere.
+This is the build in the source tree. On Linux and macOS, with both
+libraries in `target/release`, `-lskpwright` links the shared one. On
+Linux it is found at run time through `LD_LIBRARY_PATH`; on macOS its
+install name is its build path. Link `libskpwright.a` directly for a
+binary that runs anywhere.
 
 A release archive carries `skpwright.pc` at its top level, beside
 `include/` and `lib/`, so an unpacked archive works with pkg-config:
 
 ```sh
-export PKG_CONFIG_PATH=<unpacked directory>
+export PKG_CONFIG_PATH=/absolute/path/to/unpacked-archive
 cc app.c $(pkg-config --cflags --libs skpwright) -o app
 ```
 
-That links the shared library when both are present. For a static
-link, name `lib/libskpwright.a` itself and add the system libraries
-that `pkg-config --static --libs skpwright` lists after `-lskpwright`.
+Give `PKG_CONFIG_PATH` as an absolute path. On Linux and macOS the
+flags link the shared library when both are present, and record the
+archive's `lib/` directory as an rpath, so the program runs without
+`LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`. With a relative
+`PKG_CONFIG_PATH` the rpath is relative too, and the program finds the
+library only when run from the directory it was built in.
+
+The program can be moved on the same machine. It stops finding the
+library when the archive's `lib/` directory is moved or is absent, as
+on another machine: install the shared library where the loader looks,
+or give the program an rpath of its own.
+
+For a static link on Linux and macOS, name `lib/libskpwright.a` itself
+and add the system libraries that `pkg-config --static --libs
+skpwright` lists after `-lskpwright`.
+
+A Windows archive holds `lib/skpwright.lib` (the static library),
+`lib/skpwright.dll` and `lib/skpwright.dll.lib` (the DLL's import
+library): name the one to link. A program linked to the DLL needs
+`skpwright.dll` beside it or on `PATH`.
 
 No Trimble SDK anywhere in its lineage; the format specification and
 evidence corpus live in the

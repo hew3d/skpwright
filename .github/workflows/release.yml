@@ -1,0 +1,307 @@
+# A tag `v*` builds every asset of a release and creates one DRAFT GitHub
+# release holding them. Publishing the draft is a person's act; publish.yml
+# sends the packages out from there.
+#
+# A push to a branch `release-dry-run/**` runs the same builds and the same
+# check of the asset list and creates no release: the artifacts are the result.
+#
+# The build logic is in scripts/dist/, which also runs on a developer's
+# machine (scripts/dist/host.sh); the steps here call it. The tagged commit is
+# taken to have passed ci.yml, whose checks are not repeated.
+#
+# macOS signing and notarization read the APPLE_* secrets
+# (scripts/dist/sign-macos.sh); without them the binaries are signed ad hoc.
+# Windows binaries are not signed.
+
+name: release
+
+on:
+  push:
+    tags: ['v*']
+    branches: ['release-dry-run/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # The tag being released; empty on a dry-run branch.
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+  MATURIN_VERSION: v1.16.0
+  WASM_PACK_VERSION: 0.15.0
+  CARGO_DEB_VERSION: 3.8.0
+  CARGO_GENERATE_RPM_VERSION: 0.21.1
+
+jobs:
+  # Fails before anything is built.
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/dist/test-check-version.sh
+      - run: scripts/dist/check-version.sh "$TAG"
+      - run: scripts/dist/release-notes.sh "$TAG"
+
+  # The static musl tool, and the .deb and .rpm that hold it. Each
+  # architecture is built on its own runner.
+  tool-linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain is pinned in rust-toolchain.toml.
+      - run: rustup toolchain install --profile minimal
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tool-${{ matrix.target }}
+      - run: cargo install cargo-deb --version "$CARGO_DEB_VERSION" --locked
+      - run: cargo install cargo-generate-rpm --version "$CARGO_GENERATE_RPM_VERSION" --locked
+      - run: scripts/dist/build-tool.sh "${{ matrix.target }}"
+      - run: scripts/dist/pack-tool.sh "${{ matrix.target }}"
+      - run: scripts/dist/pack-linux-packages.sh "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-tool-${{ matrix.target }}
+          path: target/dist-out/
+          if-no-files-found: error
+
+  # The C library for glibc, on the oldest hosted Ubuntu, so that it loads on
+  # as old a system as the runners allow.
+  capi-linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain is pinned in rust-toolchain.toml.
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: capi-${{ matrix.target }}
+      - run: scripts/dist/build-capi.sh "${{ matrix.target }}"
+      - run: scripts/dist/pack-capi.sh "${{ matrix.target }}"
+      - run: scripts/dist/smoke-capi.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-capi-${{ matrix.target }}
+          path: target/dist-out/
+          if-no-files-found: error
+
+  # The tool and the C library for macOS and Windows. Both macOS triples are
+  # built on the Apple silicon runner.
+  native:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain is pinned in rust-toolchain.toml.
+      - run: rustup toolchain install --profile minimal
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-${{ matrix.target }}
+      - run: scripts/dist/build-tool.sh "${{ matrix.target }}"
+      - run: scripts/dist/build-capi.sh "${{ matrix.target }}"
+
+      # Signing comes before packing: the archives hold the signed files. The
+      # static library is not signed.
+      - name: Sign and notarize
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: >
+          scripts/dist/sign-macos.sh
+          "target/${{ matrix.target }}/dist/skpwright"
+          "target/${{ matrix.target }}/dist/libskpwright.dylib"
+
+      - run: scripts/dist/pack-tool.sh "${{ matrix.target }}"
+      - run: scripts/dist/pack-capi.sh "${{ matrix.target }}"
+
+      # The runner is Apple silicon, so only its own archive can be tried.
+      # pkg-config is not part of every macOS runner image.
+      - name: Try the C archive
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          command -v pkg-config >/dev/null || brew install pkgconf
+          scripts/dist/smoke-capi.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-native-${{ matrix.target }}
+          path: target/dist-out/
+          if-no-files-found: error
+
+  npm:
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain is pinned in rust-toolchain.toml.
+      - run: rustup toolchain install --profile minimal
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/wasm
+      - run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: scripts/dist/pack-npm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-npm
+          path: target/dist-out/
+          if-no-files-found: error
+
+  # abi3 wheels: one a platform, for Python 3.10 and later. The Linux wheels
+  # are built in maturin-action's manylinux and musllinux containers.
+  wheels:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: manylinux-x86_64
+            os: ubuntu-24.04
+            target: x86_64
+            manylinux: auto
+          - name: manylinux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64
+            manylinux: auto
+          - name: musllinux-x86_64
+            os: ubuntu-24.04
+            target: x86_64
+            manylinux: musllinux_1_2
+          - name: musllinux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64
+            manylinux: musllinux_1_2
+          - name: macos-universal2
+            os: macos-latest
+            target: universal2-apple-darwin
+          - name: windows-x64
+            os: windows-latest
+            target: x64
+            python-arch: x64
+          - name: windows-arm64
+            os: windows-11-arm
+            target: aarch64
+            python-arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.13"
+          architecture: ${{ matrix.python-arch }}
+      # A Linux build runs in a container as root; the directory is made here
+      # so that the checksum step can write beside the wheel.
+      - run: mkdir -p target/dist-out
+        shell: bash
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          command: build
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --manifest-path bindings/python/Cargo.toml --out target/dist-out
+      - run: scripts/dist/checksum.sh target/dist-out/*.whl
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-wheel-${{ matrix.name }}
+          path: target/dist-out/
+          if-no-files-found: error
+
+  sdist:
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p target/dist-out
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          command: sdist
+          args: --manifest-path bindings/python/Cargo.toml --out target/dist-out
+      - run: scripts/dist/checksum.sh target/dist-out/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-sdist
+          path: target/dist-out/
+          if-no-files-found: error
+
+  # Every asset is there, once, with a checksum that matches. Runs on a tag
+  # and on a dry run.
+  assets:
+    needs: [tool-linux, capi-linux, native, npm, wheels, sdist]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: target/dist-out
+          merge-multiple: true
+      - run: scripts/dist/check-assets.sh
+
+  # On a tag only, and only when every build and the asset check passed.
+  draft:
+    needs: assets
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: target/dist-out
+          merge-multiple: true
+      - run: scripts/dist/draft-release.sh "$TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}

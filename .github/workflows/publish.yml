@@ -1,0 +1,196 @@
+# Sends a published release to the package channels: crates.io, npm, PyPI,
+# the Homebrew tap, the Scoop bucket and winget. It runs when a release is
+# published, which is a person's act on the draft release.yml made. Nothing
+# here builds anything: the npm tarball and the wheels are the release's
+# assets, as they were built.
+#
+# Every channel is its own job with no job between them, so a channel can be
+# run again alone from the run's page. The crates.io, npm and PyPI jobs do
+# nothing new when their version is already published. The tap and the
+# bucket may be written again with the same version and are not taken back
+# to an older one than they hold. What winget does with a version it
+# already has is up to the tool its action runs.
+#
+# npm, PyPI and crates.io publish by trusted publishing: the job's OIDC token
+# is exchanged for a publish right, and no token is stored. Those jobs sit in
+# this file, because each registry's trusted publisher names this workflow.
+#
+# The tap and the bucket take PACKAGES_TOKEN; winget takes WINGET_TOKEN. A
+# channel whose secret is not set prints a notice and is skipped; the other
+# channels still run. The scripts are scripts/dist/publish-*.sh and
+# render-packages.sh, which the tests in test-publish.sh cover.
+
+name: publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+env:
+  # Commits written to the tap and the bucket. Kurt's identity, as the
+  # repositories' history shows for every other change.
+  PUBLISH_GIT_NAME: Kurt Granroth
+  PUBLISH_GIT_EMAIL: kurt.git@granroth.com
+
+jobs:
+  # crates.io, in dependency order. The crates are built from the tag, which
+  # must agree with the manifests and still name the commit the release's
+  # assets were built from.
+  crates:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - run: scripts/dist/check-version.sh "$TAG"
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+      - run: scripts/dist/publish-check-source.sh "$TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+      # The toolchain is pinned in rust-toolchain.toml.
+      - run: rustup toolchain install --profile minimal
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: scripts/dist/publish-crates.sh
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  # npm, from the release's tarball. The trusted publisher needs npm 11.5.1
+  # or later and Node 22.14 or later. registry-url is not set on setup-node:
+  # it would write a token into .npmrc and turn trusted publishing off.
+  npm:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+      - run: npm install --global npm@11.5.1
+      - name: Fetch the npm tarball from the release
+        run: |
+          gh release download "$TAG" --dir "$RUNNER_TEMP/npm" \
+            --pattern "skpwright-${TAG#v}.tgz"
+      - run: scripts/dist/publish-npm.sh "$RUNNER_TEMP/npm/skpwright-${TAG#v}.tgz"
+
+  # PyPI: the abi3 wheels for seven platforms and the source distribution, as
+  # the release holds them. skip-existing turns a version PyPI already has
+  # into a success.
+  pypi:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # No checkout here, so gh cannot read the repository from a clone.
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Fetch the wheels and the source distribution from the release
+        run: |
+          gh release download "$TAG" --dir "$RUNNER_TEMP/pypi" \
+            --pattern "skpwright-${TAG#v}-cp310-abi3-*.whl" \
+            --pattern "skpwright-${TAG#v}.tar.gz"
+          # Seven wheels (check-assets.sh) and the source distribution.
+          count="$(ls "$RUNNER_TEMP/pypi" | wc -l | tr -d ' ')"
+          [ "$count" -eq 8 ] || { echo "::error::expected 8 Python packages in the release, found $count"; exit 1; }
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: ${{ runner.temp }}/pypi
+          skip-existing: true
+
+  # The Homebrew formula, written to the tap. The tap's other files are left
+  # as they are.
+  homebrew:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Fetch the release assets
+        run: gh release download "$TAG" --dir target/dist-out
+      - run: scripts/dist/render-packages.sh target/dist-out
+      - name: Write the formula to the tap
+        run: >
+          scripts/dist/publish-repo.sh hew3d/homebrew-tap Formula/skpwright.rb
+          target/dist-packages/Formula/skpwright.rb "${TAG#v}"
+
+  # The Scoop manifest, written to the bucket.
+  scoop:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Fetch the release assets
+        run: gh release download "$TAG" --dir target/dist-out
+      - run: scripts/dist/render-packages.sh target/dist-out
+      - name: Write the manifest to the bucket
+        run: >
+          scripts/dist/publish-repo.sh hew3d/scoop-bucket bucket/skpwright.json
+          target/dist-packages/bucket/skpwright.json "${TAG#v}"
+
+  # winget: the portable zips of the tool only. The C library's zips are
+  # named skpwright-c-..., so the pattern leaves them out.
+  winget:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Note the missing token
+        if: env.WINGET_TOKEN == ''
+        run: echo "::notice::WINGET_TOKEN is not set; winget was not updated"
+      # The fork of microsoft/winget-pkgs is under the account that owns the
+      # token. The action would otherwise look under this repository's owner.
+      - name: Find the account of the token
+        if: env.WINGET_TOKEN != ''
+        id: account
+        env:
+          GH_TOKEN: ${{ env.WINGET_TOKEN }}
+        run: |
+          login="$(gh api user --jq .login)"
+          [[ "$login" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::could not read the login of WINGET_TOKEN's account"; exit 1; }
+          echo "login=$login" >>"$GITHUB_OUTPUT"
+      - name: Submit the version to winget
+        if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: Hew3D.Skpwright
+          installers-regex: '^skpwright-(x86_64|aarch64)-pc-windows-msvc-v[^/]*\.zip$'
+          token: ${{ env.WINGET_TOKEN }}
+          fork-user: ${{ steps.account.outputs.login }}
+          release-tag: ${{ github.event.release.tag_name }}

@@ -3,3 +3,12 @@
 *.png binary
 *.dae -text
 Cargo.lock -diff
+
+# The corpus and the captured reference output are evidence: every
+# checkout holds their committed bytes, with no line-ending conversion.
+corpus/** -text
+crates/skpwright/tests/oracle.json -text
+
+# Read by bash on the Windows release runners, which must see LF.
+*.sh text eol=lf
+*.pc.in text eol=lf

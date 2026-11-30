@@ -798,11 +798,24 @@ LD_LIBRARY_PATH=target/release \
 `skpwright.pc.in` is the template of the pkg-config file a release
 archive carries at its top level as `skpwright.pc`, beside `include/`
 and `lib/`. Its prefix is the directory that holds it, so an unpacked
-archive works with `PKG_CONFIG_PATH=<unpacked directory>` and
-`pkg-config --cflags --libs skpwright`. Where both libraries are
-present `-lskpwright` links the shared one. For a static link, name
+archive works with `PKG_CONFIG_PATH` set to the absolute path of the
+unpacked directory and `pkg-config --cflags --libs skpwright`. On
+Linux and macOS, where both libraries are present, `-lskpwright` links
+the shared one, and the flags record the archive's `lib/` directory as
+an rpath: the program runs without `LD_LIBRARY_PATH` or
+`DYLD_LIBRARY_PATH`. With a relative `PKG_CONFIG_PATH` the rpath is
+relative too, and the program finds the library only when run from the
+directory it was built in. The program can be moved on the same
+machine; it stops finding the library when the archive's `lib/`
+directory is moved or is absent, as on another machine, and then needs
+the shared library installed where the loader looks, or an rpath of
+its own. For a static link there, name
 `libskpwright.a` itself and add the system libraries that
 `pkg-config --static --libs skpwright` lists after `-lskpwright`.
+A Windows archive holds `skpwright.lib` (the static library),
+`skpwright.dll` and `skpwright.dll.lib` (the DLL's import library):
+name the one to link, and put `skpwright.dll` beside a program linked
+to it, or on `PATH`.
 
 All decoding and encoding lives in the Rust core; the C layer is a
 binding only. The JSON accessors are the portable surface for reading;

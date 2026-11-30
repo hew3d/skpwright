@@ -601,7 +601,13 @@ fn resolve(path: &Path) -> std::io::Result<PathBuf> {
                 resolved.push(name);
                 match std::fs::symlink_metadata(&resolved) {
                     Ok(_) => resolved = std::fs::canonicalize(&resolved)?,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        // Windows calls a name under a file not found.
+                        let under = resolved.parent().map(std::fs::metadata);
+                        if matches!(under, Some(Ok(m)) if !m.is_dir()) {
+                            return Err(std::io::ErrorKind::NotADirectory.into());
+                        }
+                    }
                     Err(e) => return Err(e),
                 }
             }

@@ -1795,6 +1795,7 @@ fn dir_no_default_outdir_for_a_root_asks_for_one() {
 // ---- convert, directories: cases beyond the rows above
 
 /// The vertices of the loose geometry at the top of a model.
+#[cfg(target_os = "linux")]
 fn root_vertices(file: &Path) -> usize {
     let m = model_at(file);
     let root = m.geometry.iter().find(|r| r.def_index.is_none()).unwrap();
@@ -1901,6 +1902,23 @@ fn dir_an_outdir_reaching_the_input_by_links_or_dots_is_refused() {
     }
 }
 
+#[test]
+fn dir_an_outdir_under_a_file_is_refused() {
+    let dir = scratch("dir-under-file");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::fs::write(dir.join("a-file"), b"mine").unwrap();
+    let before = tree(&dir.0);
+    let outdir = path(dir.join("a-file").join("out"));
+    for flag in ["--force", "--dry-run"] {
+        let r = skpwright(&["convert", flag, "--to", "2017", &path(&src), &outdir]);
+        assert_eq!(r.code, FAILED, "{flag}: {}", r.err);
+        assert!(r.err.contains("output directory"), "{flag}: {}", r.err);
+        assert!(!r.err.contains("converted"), "{flag}: {}", r.err);
+        assert_eq!(tree(&dir.0), before, "{flag}");
+    }
+}
+
 /// An outdir that leaves the input by `..` is allowed, and nothing is
 /// made on the way to it.
 #[test]
@@ -1934,7 +1952,10 @@ fn dir_the_walk_is_in_byte_order_of_names_in_each_directory() {
     let at: Vec<usize> = ["B.skp", "_.skp", "a/A.skp", "a/z.skp", "a.skp", "c.skp"]
         .iter()
         .map(|rel| {
-            let line = format!("{} (2017) would be", path(src.join(rel)));
+            // One component at a time, so the separators are the
+            // platform's, as in the line the tool prints.
+            let file = rel.split('/').fold(src.clone(), |p, part| p.join(part));
+            let line = format!("{} (2017) would be", path(file));
             r.err
                 .find(&line)
                 .unwrap_or_else(|| panic!("{rel}: {}", r.err))

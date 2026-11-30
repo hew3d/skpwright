@@ -16,3 +16,12 @@ authors = ["Kurt Granroth <kurt.git@granroth.com>"]
 
 [profile.release]
 opt-level = 3
+
+# The profile of the release builds (scripts/dist/). Separate from `release`,
+# which the test gate builds with and which these settings would slow down.
+# The binding crates give their own `release` profiles the same values.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

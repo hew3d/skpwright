@@ -5,10 +5,13 @@
  * Link against libskpwright, the static library (libskpwright.a) or the
  * shared one, built from crates/skpwright-capi. All decoding and encoding
  * lives in the Rust core; this is a binding only. With pkg-config, take the
- * flags from `pkg-config --cflags --libs skpwright`. Where both libraries
- * are present, -lskpwright links the shared one. For a static link, name
- * libskpwright.a itself and add the system libraries that
- * `pkg-config --static --libs skpwright` lists after -lskpwright.
+ * flags from `pkg-config --cflags --libs skpwright`. On Linux and macOS,
+ * where both libraries are present, -lskpwright links the shared one; for
+ * a static link there, name libskpwright.a itself and add the system
+ * libraries that `pkg-config --static --libs skpwright` lists after
+ * -lskpwright. A Windows archive holds skpwright.lib (the static library),
+ * skpwright.dll and skpwright.dll.lib (the DLL's import library): name the
+ * one to link.
  *
  * Lifecycle:
  *   skpwright_model *m = skpwright_open("model.skp");   // or skpwright_parse(buf, len)

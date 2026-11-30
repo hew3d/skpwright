@@ -1,6 +1,6 @@
 [package]
 name = "skpwright-cli"
-description = "Reads, converts and writes SketchUp .skp files: stream-container releases 3 to 8 and 2013 to 2020 and the 2026 container as saved by SketchUp 2026 and 2027"
+description = "Reads SketchUp .skp files and converts them to any release: 3 to 8 and 2013 to 2027"
 readme = "README.md"
 keywords = ["sketchup", "skp", "cli", "converter", "3d"]
 categories = ["command-line-utilities"]
@@ -19,6 +19,59 @@ name = "skpwright"
 path = "src/main.rs"
 # The library `skpwright` documents under this name.
 doc = false
+
+# The .deb and the .rpm (scripts/dist/pack-linux-packages.sh) hold the static
+# musl binary built with the dist profile, which is why they depend on nothing.
+# Both tools read "target/release/" as the directory of the profile and target
+# they are given. cargo-deb takes other paths from this directory.
+# cargo-generate-rpm looks in the directory it is run from first (the
+# repository root, which has a README.md of its own), so its paths are written
+# from the root.
+[package.metadata.deb]
+name = "skpwright"
+section = "utils"
+depends = ""
+extended-description = """\
+Reads SketchUp .skp files of every release, 3 to 8 and 2013 to 2027, and \
+writes them for any other. Converts one file or every file under a \
+directory, summarizes a model, and prints a model or its meshes as JSON. \
+Clean-room: no SketchUp code or SDK is involved."""
+assets = [
+    ["target/release/skpwright", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/skpwright/README.md", "644"],
+    ["LICENSE", "usr/share/doc/skpwright/LICENSE", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "skpwright"
+auto-req = "no"
+require-sh = false
+assets = [
+    { source = "target/release/skpwright", dest = "/usr/bin/skpwright", mode = "755" },
+    { source = "crates/skpwright-cli/README.md", dest = "/usr/share/doc/skpwright/README.md", mode = "644", doc = true },
+    { source = "crates/skpwright-cli/LICENSE", dest = "/usr/share/licenses/skpwright/LICENSE", mode = "644", doc = true },
+]
+
+# cargo binstall takes the release's archives. A glibc Linux system takes the
+# static musl archive.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/skpwright-{ target }-v{ version }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/skpwright-x86_64-unknown-linux-musl-v{ version }.tar.gz"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/skpwright-aarch64-unknown-linux-musl-v{ version }.tar.gz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/skpwright-{ target }-v{ version }.zip"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/skpwright-{ target }-v{ version }.zip"
+pkg-fmt = "zip"
 
 [dependencies]
 skpwright = { path = "../skpwright", version = "0.7.1" }

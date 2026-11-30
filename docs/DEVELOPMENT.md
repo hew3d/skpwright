@@ -702,6 +702,191 @@ either way:
 The fix for a listed cell is a confirmed save under an admitted license
 that kills it, never a file the writer made. CI runs both matrices.
 
+## The bindings
+
+The JavaScript and Python packages are the crates `skpwright-wasm`
+(`bindings/wasm`) and `skpwright-python` (`bindings/python`). Both sit
+outside the Cargo workspace, as `fuzz/` does: each has its own
+`Cargo.lock`, depends on the core crate by path and version, and is not
+published to crates.io. `cargo test --workspace --release` does not
+reach them, so each has its own commands.
+
+**JavaScript.** Needs `wasm-pack`, the `wasm32-unknown-unknown` target
+and Node 22 or later.
+
+```sh
+cargo test --locked --release --manifest-path bindings/wasm/Cargo.toml
+node bindings/wasm/build.mjs               # pkg/{node,bundler,web} and the manifest
+node --test bindings/wasm/test/*.test.mjs
+```
+
+The crate's logic is in plain functions that also compile natively,
+which is what `cargo test` runs. `build.mjs` runs wasm-pack once per
+target and writes what wasm-pack does not: the ESM entry for Node, the
+package manifest with its `exports`, the types, the README and the
+license. `build.mjs --target web` builds that target alone. The Node
+tests load the built package from `bindings/wasm/pkg`; the pattern must
+name the files, because `node --test` does not take a directory.
+
+**Python.** Needs maturin 1.9.4 or later and Python 3.10 or later.
+
+```sh
+python -m venv .venv && . .venv/bin/activate
+python -m pip install "maturin>=1.9.4,<2" pytest
+maturin build --release --locked --manifest-path bindings/python/Cargo.toml --out target/wheels
+python -m pip install --force-reinstall target/wheels/*.whl
+pytest bindings/python/tests
+```
+
+The crate has no Rust tests; pytest, run against the installed wheel,
+is its test. The wheel is `abi3`, so one build serves every Python from
+3.10 on.
+
+**Versions and lock files.** Both binding crates carry the workspace's
+version, and so do `bindings/python/pyproject.toml` and the pin on the
+core crate in each binding's `Cargo.toml`. The npm manifest is
+generated from the wasm crate's version. The builds run with
+`--locked`, so a version change must be followed by a relock of the
+workspace and both bindings:
+
+```sh
+cargo update --workspace
+cargo update --workspace --manifest-path bindings/wasm/Cargo.toml
+cargo update --workspace --manifest-path bindings/python/Cargo.toml
+```
+
+`scripts/dist/check-version.sh` fails while any of these disagree.
+
+## Releasing
+
+A release is built by `release.yml` from a tag, reviewed as a draft,
+and sent to the package channels by `publish.yml` when the draft is
+published. Registry publishes cannot be undone, so nothing leaves
+GitHub until a person has looked at the draft.
+
+### The scripts
+
+The build logic is in `scripts/dist/`; the workflow steps call it.
+The assets of a release go to `target/dist-out/`, each with a `.sha256`
+file holding the line `sha256sum` prints. The build scripts leave their
+binaries under `target/<triple>/dist/`, where the pack scripts take
+them from, and `render-packages.sh` writes to `target/dist-packages/`.
+
+| script | |
+|---|---|
+| `host.sh` | everything this machine can build of a release, for its own platform: the tool archive, the C archive, the npm tarball, a wheel and the source distribution, and on Linux the `.deb` and the `.rpm` |
+| `check-version.sh [<tag>]` | fails unless every place that states the version agrees: the workspace version, the pins between the crates, both binding crates, the three lock files, `pyproject.toml`, the npm manifest when it has been built, the newest heading of `CHANGELOG.md`, and the tag |
+| `build-tool.sh`, `pack-tool.sh` | the tool, built with the `dist` profile (static musl on Linux), and its archive |
+| `pack-linux-packages.sh` | the `.deb` and the `.rpm`, made from the binary already built |
+| `build-capi.sh`, `pack-capi.sh`, `smoke-capi.sh` | the C library, its archive with `skpwright.pc`, and a test that builds `examples/smoke.c` against the unpacked archive |
+| `pack-npm.sh`, `pack-wheel.sh` | the npm tarball; a wheel for this host and the source distribution |
+| `sign-macos.sh` | signs and notarizes the macOS binaries before they are packed |
+| `check-assets.sh` | fails unless a directory holds exactly the assets of a release, each with a correct `.sha256` |
+| `release-notes.sh`, `release-notes.md` | the body of the draft, from the template |
+| `check-rpm.py` | checks the contents of the `.rpm` from its header |
+| `draft-release.sh` | creates the draft and attaches the assets; never touches a published release |
+| `render-packages.sh` | the Homebrew formula, the Scoop manifest and the winget manifests of a release |
+| `publish-check-source.sh` | fails unless the tag is still at the commit the release's assets were built from |
+| `publish-crates.sh`, `publish-npm.sh`, `publish-repo.sh` | the publish steps of `publish.yml` |
+| `test-check-version.sh` | tests of the version check |
+| `test-publish.sh` | tests of the rendering, the draft script, the source check, the publish scripts and the winget login step, run against fake registries and a local repository; also a lint that every workflow job that calls `gh` names a repository |
+
+Before tagging, run the two tests and `host.sh`:
+
+```sh
+scripts/dist/test-check-version.sh
+scripts/dist/test-publish.sh
+scripts/dist/host.sh
+```
+
+`host.sh` needs what the scripts it calls need: the musl target and
+`cargo-deb` and `cargo-generate-rpm` on Linux, `wasm-pack` and Node,
+and maturin.
+
+### The procedure
+
+1. **Bump the version.** Set it in the workspace `Cargo.toml`, in the
+   pins between the crates, in both binding crates and in
+   `pyproject.toml`; relock the workspace and both bindings; give
+   `CHANGELOG.md` a heading for the version in place of `[Unreleased]`,
+   and update the links at its foot. Commit as `chore(release): v<version>`.
+   `check-version.sh v<version>` must pass. Without a tag argument it
+   also accepts `[Unreleased]` as the newest heading.
+2. **Dry run, when the workflows or scripts changed.** Push a branch
+   named `release-dry-run/<anything>`. `release.yml` runs every build
+   and the asset check and creates no release; the workflow's artifacts
+   are the result.
+3. **Tag.** Push the tag `v<version>`. `release.yml` builds every asset
+   and creates one draft release that holds them, with the body from
+   `release-notes.md`. When a job fails for a reason outside the code
+   (a runner, a network, a service), run the failed jobs again from the
+   run's page: a second run for the same tag replaces the draft's
+   assets and keeps its title and body. A re-run builds the tagged
+   commit, so it cannot pick up a fix. When the code or a script has to
+   change, commit the fix and prove it on a `release-dry-run/` branch
+   first. Building it as a release then needs either a new version or
+   the same tag moved to the fixed commit; moving a tag is the
+   repository owner's decision, and is possible only while the release
+   is still a draft. After a tag moves, `release.yml` must run again
+   for it, so that the draft's assets and its record of the commit
+   they were built from match the tag.
+4. **Review the draft.** Check the asset list, download and run at
+   least one tool archive, and edit the body. The template cannot tell
+   whether the macOS binaries were notarized: if the run printed the
+   notice that they were signed ad hoc, correct that line. The body
+   ends with a hidden line, `<!-- built-from: <commit> -->`, that
+   records the commit the assets were built from. Leave it in place.
+5. **Publish the draft.** `publish.yml` then publishes the three crates
+   to crates.io in dependency order, the npm tarball, and the wheels
+   and source distribution to PyPI, writes the Homebrew formula and
+   the Scoop manifest, and submits the version to winget. Each channel
+   is its own job and can be run again alone.
+
+   The crates job first runs `check-version.sh` on the tag and
+   `publish-check-source.sh`, and refuses to publish when the tag is no
+   longer at the commit the draft records. The other channels still
+   publish the draft's assets. A version that crates.io, npm or PyPI
+   already has is a notice, not a failure. The Homebrew and Scoop jobs
+   accept only a numeric version, may write the same version again,
+   and never replace a newer one: that is a notice and the job is
+   skipped. They fail when the file on the repository's `main` cannot
+   be read. What winget does with a version it already has is decided
+   by the tool the action runs and has not been observed.
+
+### What the workflows need
+
+**Secrets.** A channel whose secret is missing prints a notice and is
+skipped; the others still run.
+
+| secret | used for |
+|---|---|
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | signing the macOS tool and shared library with the Developer ID; without them they are signed ad hoc |
+| `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_CONTENT` | notarization; without them the binaries are not notarized |
+| `APPLE_TEAM_ID` | part of the shared set; not read |
+| `PACKAGES_TOKEN` | writing `Formula/skpwright.rb` to `hew3d/homebrew-tap` and `bucket/skpwright.json` to `hew3d/scoop-bucket` |
+| `WINGET_TOKEN` | submitting to winget, through a fork of `microsoft/winget-pkgs` under the token's account; the workflow takes the fork's owner from the token's login |
+
+Windows binaries are not signed.
+
+**Trusted publishers.** crates.io, npm and PyPI publish through the
+job's OIDC token, and no registry token is stored. Each registry must
+name `publish.yml` of this repository as a trusted publisher: on
+crates.io for each of the three crates, on PyPI for `skpwright` (a
+pending publisher serves before the project exists), and on npm for
+`skpwright`.
+
+**First versions by hand.** npm accepts a trusted publisher only for a
+package that exists, so the first npm version is published by hand
+from the release's tarball. winget's action needs one accepted
+version, so the first is submitted by hand from the manifests
+`render-packages.sh` writes under `target/dist-packages/manifests/`.
+
+**The Homebrew tap is shared.** `publish-repo.sh` changes only the one
+file it is given. Any other workflow that writes to
+`hew3d/homebrew-tap` must leave `Formula/` in place.
+
+The site lists a channel only once its first version is out.
+
 ## Parked / future work
 
 Roughly in order of likely value:

@@ -64,6 +64,31 @@ mapped through per-face projective matrices. The full account is in
 [`docs/SKP_FORMAT.md`](docs/SKP_FORMAT.md): §2–§14 for the stream
 container, §16 for the 2026 container.
 
+## Install
+
+With a Rust toolchain:
+
+```sh
+cargo install skpwright-cli    # the skpwright command
+```
+
+Releases from 0.7.0 on attach prebuilt files to their page under
+[GitHub releases](https://github.com/hew3d/skpwright/releases):
+
+- the command-line tool for Linux (x86_64 and arm64, static), macOS
+  (Apple silicon and Intel) and Windows (x86_64 and arm64), and as a
+  `.deb` and an `.rpm`;
+- the C library for the same platforms, with its header and a
+  pkg-config file;
+- the npm package and the Python wheels.
+
+Each file has a `.sha256` beside it. The Windows downloads are not
+signed.
+
+The same releases feed Homebrew, Scoop, winget, npm, PyPI and
+`cargo binstall`. Each of those is listed here with its command once
+its first version is out.
+
 ## Quick start
 
 ```sh

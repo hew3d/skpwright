@@ -1,12 +1,19 @@
-# pkg-config file for the C library. The release archive ships it at its top
-# level, beside include/ and lib/, as skpwright.pc. The packaging script fills
-# @VERSION@ and writes the result under that name. prefix is the directory
-# holding this file, so an unpacked archive works with
-# PKG_CONFIG_PATH=<unpacked directory>.
+# Template of the pkg-config file of the C library. The release archive ships
+# it at its top level, beside include/ and lib/, as skpwright.pc.
+# scripts/dist/pack-capi.sh fills the placeholders and replaces these comment
+# lines. prefix is the directory holding the file, so an unpacked archive works
+# with PKG_CONFIG_PATH=<unpacked directory>.
 #
-# Libs.private is the Linux (glibc) list, which `cargo rustc --release -p
-# skpwright-capi --crate-type staticlib -- --print native-static-libs` prints
-# on Linux. A macOS or Windows archive needs that platform's list instead.
+# Libs ends, for Linux and macOS, with an rpath to lib/, so that a program
+# linked with these flags finds the shared library without LD_LIBRARY_PATH or
+# DYLD_LIBRARY_PATH. (The macOS library's install name is
+# @rpath/libskpwright.dylib.) Windows has no rpath: the program needs the DLL
+# beside it or on PATH.
+#
+# Libs.private is what a static link needs besides the library: the list rustc
+# prints for the archive's own target (--print native-static-libs), taken at
+# build time by scripts/dist/build-capi.sh. For Windows it is in the form the
+# MSVC linker takes.
 
 prefix=${pcfiledir}
 includedir=${prefix}/include
@@ -17,5 +24,5 @@ Description: C ABI for reading and writing SketchUp .skp files
 URL: https://github.com/hew3d/skpwright
 Version: @VERSION@
 Cflags: -I${includedir}
-Libs: -L${libdir} -lskpwright
-Libs.private: -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc
+Libs: -L${libdir} -lskpwright@LIBS_RPATH@
+Libs.private: @LIBS_PRIVATE@
