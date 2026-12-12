@@ -149,6 +149,35 @@ model revision, and the writer's revision 17 is the lowest it emits (the
 observed files of 2021 and 2022 hold revisions 8 and 13; spec §16.27).
 Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
+## Driving the SketchUp web app
+
+**Never save to Trimble Connect without explicit approval in chat.** Get
+files out with menu ▸ Download ▸ SKP (or an export) only. This rules out
+the Save button, Save as, Ctrl/Cmd+S, and Share, which asks to save
+first. Approval covers the one save it names. Work in a new blank model
+or an uploaded local file (**Open from device**), never in a model already
+stored in Trimble Connect. If a step cannot be done without saving, stop
+and ask.
+
+The app (app.sketchup.com) is driven through Claude in Chrome, from Linux
+or macOS. What works, and what to watch:
+
+- With more than one browser connected, the session has to ask which.
+- Closing the promo banner changes the layout: take a new screenshot
+  before the next click, or it can land on Share.
+- Draw with the keyboard: `r`, click the origin, move the pointer, type
+  `1m,1m` and Return; `p`, click the face, move up, type `1m` and Return.
+  Metric input is accepted in the inch template.
+- Check a box by triple-clicking it: Entity Info reads 18 entities.
+- A new model holds a scale figure and its materials; delete it before
+  drawing a corpus file.
+- Downloads arrive in `~/Downloads`. Uploading a file and downloading it
+  again needs no save (`corpus/2026/README.md`). Downloading a newly
+  drawn, never saved model is untried.
+- Check the result with `cargo run --release -p skpwright-cli -- verify`
+  (also `model`, `mesh`). A box drawn this way read back as `{27.0.0}`,
+  model revision 18.
+
 ## Commands
 
 - Build/test: `cargo test --workspace --release`
