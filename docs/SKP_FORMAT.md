@@ -1038,15 +1038,19 @@ utf16            empty in every observed file
 u32              3 in every observed file
 utf16            name
 utf16            description
-u32 N            item count (47 in every corpus style)
+u32 N            item count (47 in every 2017 corpus style, 49 in `corpus/pairs/probe/style-f32-8.skp`)
 N × item         u32 item id | u32 value count | value × count
-value            u32 type | payload: 1 → u8, 4 → u32, 5 → RGBA, 7 → f64
+value            u32 type | payload: 1 → u8, 4 → u32, 5 → RGBA, 6 → f32, 7 → f64
 ```
 
 Item ids and value types are the 2026 `<sty:item id>` and
 `<t:variant type>` of the same setting; a colour is a u32 of its RGBA
 bytes (type 4) in the corpus and four bytes (type 5) in styles of older
-origin. Item 1013 holds the strokes of a sketchy-edge style in a
+origin. Type 6 is a four-byte float: items 8102 and 8103 (ambient
+occlusion distance and intensity, §16) hold it in a file a newer release
+wrote as release 8; `corpus/pairs/probe/style-f32-8.skp` adds those two items
+(2.5 and 0.8) after the last item of `box.skp`'s style, and a third-party
+file with the same items (10.0 and 0.0) was the first observed. Item 1013 holds the strokes of a sketchy-edge style in a
 layout of its own:
 
 ```

@@ -981,7 +981,7 @@ fn style(
                     StyleVal::U32(x) => Some(crate::StyleValue::Int(*x as i32)),
                     StyleVal::Rgba(x) => Some(crate::StyleValue::Colour(*x)),
                     StyleVal::F64(x) => Some(crate::StyleValue::Double(*x)),
-                    StyleVal::Ptr(_) => None,
+                    StyleVal::F32(_) | StyleVal::Ptr(_) => None,
                 };
                 if let Some(value) = value {
                     extra.push(crate::StyleItem { id: item.id, value });
@@ -995,6 +995,7 @@ fn style(
                 StyleVal::U32(x) => (RoKind::U32, x.to_le_bytes().to_vec()),
                 StyleVal::Rgba(x) => (RoKind::Rgba, x.to_vec()),
                 StyleVal::F64(x) => (RoKind::F64, x.to_le_bytes().to_vec()),
+                StyleVal::F32(x) => (RoKind::F32, x.to_vec()),
                 StyleVal::Ptr(_) => continue,
             };
             // A colour is a colour whatever type its value is stored as.

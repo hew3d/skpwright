@@ -117,6 +117,15 @@ with the Dimension tool, saved as a copy (§10.1):
 the same names in `corpus/2027`. The three differ only in the 16-byte id
 at 0x34 and the byte at 0xc4 of the header (spec §16.22).
 
+## `probe/style-f32-8.skp`
+
+`corpus/8/box.skp` with two style items of value type 6 (a four-byte
+float) added after the last item of its style: the ambient-occlusion
+distance (8102, 2.5) and intensity (8103, 0.8) that a third-party file of
+release 8 carries. The minimal witness that a type 6 style value is read
+and written as stored (spec §10.8). Built by editing the bytes of
+`box.skp`, not saved by SketchUp.
+
 ## Promoted pairs
 
 These pairs are in the corpus under descriptive names, each with its 2026
