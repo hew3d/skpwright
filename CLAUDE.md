@@ -177,6 +177,12 @@ Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Driving the SketchUp web app
 
+**The web app is SketchUp 2027, and it is the acceptance check.** A file
+Skpwright writes is accepted when the web app opens it and its download
+matches in content. No step needs the desktop application for
+acceptance; the desktop application is used only for its Ruby console
+and for saving a model as an older release.
+
 **Never save to Trimble Connect without explicit approval in chat.** Get
 files out with menu ▸ Download ▸ SKP (or an export) only. This rules out
 the Save button, Save as, Ctrl/Cmd+S, and Share, which asks to save
