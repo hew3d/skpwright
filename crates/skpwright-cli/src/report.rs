@@ -26,13 +26,15 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
         skpwright::Container::Stream => {
             let classes = skpwright::inventory(data).map(|v| v.len()).unwrap_or(0);
             outln!(out, "classes   {classes}");
-            if let Some(r) = skpwright::Release::of_version(&version) {
+            let release = skpwright::Release::of_version(&version)
+                .filter(|r| r.container() == skpwright::Container::Stream);
+            if let Some(r) = release {
                 let held = if r.grammar() {
                     "read and written"
                 } else {
                     "not read as a model"
                 };
-                outln!(out, "release   {} ({held})", release_label(r));
+                outln!(out, "release   {} ({held})", crate::release_name(r));
             }
         }
         skpwright::Container::Zip => {
@@ -40,20 +42,21 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
                 out,
                 "container SketchUp 2026 (ZIP archive, model.dat record tree)"
             );
+            let release = skpwright::Release::of_version(&version)
+                .filter(|r| r.container() == skpwright::Container::Zip);
+            if let Some(r) = release {
+                outln!(
+                    out,
+                    "release   {} (read and written)",
+                    crate::release_name(r)
+                );
+            }
         }
         skpwright::Container::Unknown => {
             outln!(out, "container unknown — id only; not readable here");
         }
     }
     Ok(())
-}
-
-/// A release as SketchUp names it: `2016`, `8`.
-fn release_label(r: skpwright::Release) -> String {
-    match r.number() {
-        n if n >= 13 => format!("20{n}"),
-        n => n.to_string(),
-    }
 }
 
 /// The summary `model` prints.
@@ -131,6 +134,12 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
                 outln!(
                     out,
                     "note: the header's revision byte is {header}, meta.dat's revision {meta}"
+                );
+            }
+            skpwright::Diagnostic::EarlierCopy { len } => {
+                outln!(
+                    out,
+                    "note: the file holds an earlier copy of itself ({len} bytes), which is ignored"
                 );
             }
             skpwright::Diagnostic::MaterialLinkFallback {

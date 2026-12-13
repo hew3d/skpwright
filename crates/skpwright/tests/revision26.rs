@@ -200,7 +200,6 @@ fn revision_17_leaves_out_what_only_18_holds() {
     for want in [
         "revision 17 does not hold hatch patterns; 1 left out",
         "revision 17 does not hold material hatch patterns; 1 left out",
-        "revision 17 does not hold physically based materials;",
     ] {
         assert!(
             notes.iter().any(|n| n.starts_with(want)),
@@ -224,7 +223,6 @@ fn revision_17_leaves_out_what_only_18_holds() {
         ),
         ("h-snap", "snaps"),
         ("g-crs", "the coordinate reference system"),
-        ("f-layer-folder", "layer folders"),
         ("g-env", "environments"),
         ("proc-solid-union", "procedures"),
     ] {
@@ -278,7 +276,7 @@ fn only_revisions_17_and_18_are_written() {
     }
     // The 2027 box at 17: written as a 2026 file.
     let doc = Document::from_model_for(
-        &model("2027/f-layer-folder.skp"),
+        &model("2027/f-hatch-pattern.skp"),
         ArchiveTarget::Revision(Revision::R17),
     )
     .unwrap();

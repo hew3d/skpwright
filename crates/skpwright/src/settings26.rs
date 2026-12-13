@@ -184,8 +184,14 @@ fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
         let Some(im) = xml_attrs(&rest[i..], ":image ") else {
             break;
         };
-        if let Some(name) = im.get("file_name") {
-            files.push(name.clone());
+        // Builds before 25.0.634 name the image by its `path` alone.
+        let beside = |p: &String| p.strip_prefix("./").unwrap_or(p).to_string();
+        if let Some(name) = im
+            .get("file_name")
+            .cloned()
+            .or_else(|| im.get("path").map(beside))
+        {
+            files.push(name);
         }
         rest = &rest[i + 7..];
     }
@@ -271,6 +277,29 @@ fn screen_images(xml: &str) -> Vec<(Watermark, Option<String>)> {
     out
 }
 
+/// Whether a style item of the document `current` differs from the one in
+/// `style`, or, where `style` does not hold it, from the one in `before`.
+pub(crate) fn style_setting_differs(current: &str, style: &str, before: &str) -> bool {
+    let items = |xml| -> HashMap<u32, (u32, String)> {
+        style_document(xml)
+            .0
+            .into_iter()
+            .map(|(id, ty, value)| (id, (ty, value)))
+            .collect()
+    };
+    let (style, before) = (items(style), items(before));
+    items(current).into_iter().any(|(id, value)| {
+        style
+            .get(&id)
+            .or_else(|| before.get(&id))
+            .is_some_and(|base| *base != value)
+    })
+}
+
+fn holds_document(zip: &dyn Entries, name: &str) -> bool {
+    matches!(zip.read(&format!("styles/{name}/style.xml")), Ok(Some(_)))
+}
+
 /// A style's settings from its `styles/<name>/style.xml`.
 fn style_settings(
     zip: &dyn Entries,
@@ -326,7 +355,9 @@ fn style_settings(
         }
         let kind = match ty {
             1 => RoKind::Bool,
-            4 => RoKind::U32,
+            // Type 5 is a colour, which older styles keep where newer
+            // ones have type 4 (§16.14).
+            4 | 5 => RoKind::U32,
             7 => RoKind::F64,
             6 => RoKind::F32,
             _ => continue,
@@ -362,6 +393,9 @@ fn document_description(zip: &dyn Entries, name: &str) -> Option<String> {
     )
 }
 
+/// What a style document holds beside its watermarks.
+pub(crate) type CurrentDocument = (RenderingOptions, Vec<crate::StyleItem>, Option<Strokes>);
+
 /// The styles of `0x0206` (§16.14): the saved styles, the active style's
 /// index, and the id → name map scenes refer to.
 #[derive(Default)]
@@ -371,6 +405,11 @@ pub(crate) struct Styles26 {
     pub names: HashMap<u32, String>,
     /// The current settings' watermarks (`0x697b`, the `<name>_1` document).
     pub current_watermarks: Vec<Watermark>,
+    /// The settings, unnamed items and strokes of the `<name>_1`
+    /// document, where the archive holds it.
+    pub current_document: Option<CurrentDocument>,
+    /// The names of the saved styles whose documents the archive holds.
+    pub documented: Vec<String>,
     /// The current-settings record when it is not the active style's
     /// plain copy.
     pub current: Option<crate::CurrentStyle>,
@@ -381,6 +420,8 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
     let mut by_id = HashMap::new();
     let mut active = None;
     let mut current_watermarks = Vec::new();
+    let mut current_document = None;
+    let mut documented = Vec::new();
     let mut current_rec: Option<(String, String)> = None;
     let Some(sec) = top.node(0x0206)? else {
         return Ok(Styles26 {
@@ -388,6 +429,8 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
             active,
             names: by_id,
             current_watermarks,
+            current_document,
+            documented,
             current: None,
         });
     };
@@ -395,8 +438,12 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
     let active_id = uint(mgr.get(0x697A));
     if let Some(cur) = mgr.node(0x697B)? {
         if let Some(rec) = cur.node(0x6B6C)? {
-            current_watermarks = style_settings(zip, &text(rec.get(0x6B6F))).1;
             let name = text(rec.get(0x6B6F));
+            let (settings, watermarks, items, strokes) = style_settings(zip, &name);
+            current_watermarks = watermarks;
+            if holds_document(zip, &name) {
+                current_document = Some((settings, items, strokes));
+            }
             let description =
                 document_description(zip, &name).unwrap_or_else(|| text(rec.get(0x6B6E)));
             current_rec = Some((name, description));
@@ -409,6 +456,9 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
             let name = text(st.get(0x6B6F));
             let (settings, watermarks, items, strokes) = style_settings(zip, &name);
             by_id.insert(id, name.clone());
+            if holds_document(zip, &name) {
+                documented.push(name.clone());
+            }
             if Some(id) == active_id {
                 active = Some(out.len());
             }
@@ -443,6 +493,8 @@ pub(crate) fn styles(top: &Node<'_>, zip: &dyn Entries) -> Result<Styles26, Erro
         active,
         names: by_id,
         current_watermarks,
+        current_document,
+        documented,
         current,
     })
 }

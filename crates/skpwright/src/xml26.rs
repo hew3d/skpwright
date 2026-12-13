@@ -4,6 +4,8 @@
 //! `meta/meta.dat`. Every element, attribute and constant below is the
 //! one the corpus files carry (SKP_FORMAT §16.6, §16.14, §16.1).
 
+use crate::builds::Held;
+use crate::builds::Row;
 use crate::features::PbrMaterial;
 use crate::settings::{RenderingOptions, RoKind, RoValue, Watermark, RO_FIELDS};
 use crate::tree26::Record;
@@ -93,7 +95,7 @@ pub(crate) fn g_digits(v: f64, n: i32) -> String {
 /// The `<mat:pbrMR>` block (§16.6): the constant block of a plain
 /// material, or the one `p` describes. `x` and `y` are the material's own
 /// scale, which `p` may override.
-fn pbr(x: &str, y: &str, p: Option<&PbrMaterial>) -> String {
+fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>) -> String {
     let d = PbrMaterial::default();
     let p = p.unwrap_or(&d);
     let (x, y) = match p.scale {
@@ -119,10 +121,12 @@ fn pbr(x: &str, y: &str, p: Option<&PbrMaterial>) -> String {
         "<mat:enable_roughness>{}</mat:enable_roughness>",
         p.enable_roughness as u8
     ));
-    line(format!(
-        "<mat:roughness_texture_invert>{}</mat:roughness_texture_invert>",
-        p.roughness_texture_invert as u8
-    ));
+    if row.since((26, 0, 0)) {
+        line(format!(
+            "<mat:roughness_texture_invert>{}</mat:roughness_texture_invert>",
+            p.roughness_texture_invert as u8
+        ));
+    }
     line(format!(
         "<mat:enable_normal>{}</mat:enable_normal>",
         p.enable_normal as u8
@@ -214,10 +218,39 @@ pub(crate) fn trans_attrs(opacity: f64) -> (String, u8) {
     }
 }
 
+/// The first builds whose `material.xml` holds `workflow` and the image
+/// `file_name`, and whose every material holds `pbrPromoState` and `pbrMR`.
+const WORKFLOW_SINCE: (u32, u32, u32) = (23, 1, 0);
+const PBR_SINCE: (u32, u32, u32) = (25, 0, 0);
+
+/// The `workflow` attribute, the `pbrPromoState` one and the `pbrMR` block
+/// the row holds, and the other attributes of `p`. A block's own scale is
+/// `x` and `y` unless `p` overrides it.
+fn row_extras(
+    row: &Row,
+    x: &str,
+    y: &str,
+    p: Option<&PbrMaterial>,
+) -> (String, String, String, String) {
+    let (workflow, promo, extra) = material_extras(p);
+    let workflow = if row.since(WORKFLOW_SINCE) {
+        format!(" workflow=\"{workflow}\"")
+    } else {
+        String::new()
+    };
+    let (promo, block) = if row.since(PBR_SINCE) {
+        (format!(" pbrPromoState=\"{promo}\""), pbr(row, x, y, p))
+    } else {
+        (String::new(), String::new())
+    };
+    (workflow, promo, extra, block)
+}
+
 /// A solid material's document (§16.6), its opacity written as
-/// [`trans_attrs`] does (`pbrPromoState` stays 0, as the converted files
-/// have it).
+/// [`trans_attrs`] does (`pbrPromoState` is 0 without `pbr`, as the
+/// converted files have it).
 pub(crate) fn solid_material_xml(
+    row: &Row,
     name: &str,
     rgb: [u8; 3],
     opacity: f64,
@@ -225,7 +258,7 @@ pub(crate) fn solid_material_xml(
     pbr: Option<&PbrMaterial>,
 ) -> String {
     let (trans, use_trans) = trans_attrs_for(opacity, pbr);
-    solid_xml(name, rgb, &trans, use_trans, colorize_type, pbr)
+    solid_xml(row, name, rgb, &trans, use_trans, colorize_type, pbr)
 }
 
 /// [`trans_attrs`], an opaque material taking the unused `trans` its
@@ -239,11 +272,12 @@ fn trans_attrs_for(opacity: f64, pbr: Option<&PbrMaterial>) -> (String, u8) {
 
 /// A layer colour's material document: opaque, written `trans="0"
 /// useTrans="0"`.
-pub(crate) fn layer_material_xml(name: &str, rgb: [u8; 3]) -> String {
-    solid_xml(name, rgb, "0", 0, 0, None)
+pub(crate) fn layer_material_xml(row: &Row, name: &str, rgb: [u8; 3]) -> String {
+    solid_xml(row, name, rgb, "0", 0, 0, None)
 }
 
 fn solid_xml(
+    row: &Row,
     name: &str,
     rgb: [u8; 3],
     trans: &str,
@@ -251,14 +285,13 @@ fn solid_xml(
     colorize_type: u32,
     p: Option<&PbrMaterial>,
 ) -> String {
-    let (workflow, promo, extra) = material_extras(p);
+    let (workflow, promo, extra, block) = row_extras(row, "1", "1", p);
     format!(
-        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\" workflow=\"{workflow}\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"{promo}\" hasTexture=\"0\"{extra}>\n{}  </mat:material>\n</materialDocument>\n",
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\"{workflow} colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\"{promo} hasTexture=\"0\"{extra}>\n{block}  </mat:material>\n</materialDocument>\n",
         esc(name),
         rgb[0],
         rgb[1],
         rgb[2],
-        pbr("1", "1", p)
     )
 }
 
@@ -271,6 +304,7 @@ fn solid_xml(
 /// attributes carry its RGB.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn textured_material_xml(
+    row: &Row,
     name: &str,
     folder: &str,
     texture_name: &str,
@@ -286,20 +320,25 @@ pub(crate) fn textured_material_xml(
 ) -> String {
     let kind = if colorized { 2 } else { 1 };
     let (trans, use_trans) = trans_attrs_for(opacity, p);
-    let (workflow, promo, extra) = material_extras(p);
     let own = format!("materials/{folder}/");
     let path = match image_path.strip_prefix(&own) {
         Some(rest) => format!("./{rest}"),
         None => image_path.to_string(),
     };
     let (x, y) = (g17(size_in.0), g17(size_in.1));
+    let (workflow, promo, extra, block) = row_extras(row, &x, &y, p);
+    let file_name = if row.since(WORKFLOW_SINCE) {
+        format!(" file_name=\"{}\"", esc(file_name))
+    } else {
+        String::new()
+    };
     format!(
-        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\" workflow=\"{workflow}\" colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\" pbrPromoState=\"{promo}\" hasTexture=\"1\"{extra}>\n\
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\"{workflow} colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\"{promo} hasTexture=\"1\"{extra}>\n\
          \x20   <mat:texture textureFilename=\"{}\" xScale=\"{x}\" yScale=\"{y}\" avgColor=\"{}\">\n\
          \x20     <mat:images>\n\
-         \x20       <mat:image id=\"1\" path=\"{}\" file_name=\"{}\"/>\n\
+         \x20       <mat:image id=\"1\" path=\"{}\"{file_name}/>\n\
          \x20     </mat:images>\n\
-         \x20   </mat:texture>\n{}  </mat:material>\n</materialDocument>\n",
+         \x20   </mat:texture>\n{block}  </mat:material>\n</materialDocument>\n",
         esc(name),
         rgb[0],
         rgb[1],
@@ -307,8 +346,6 @@ pub(crate) fn textured_material_xml(
         esc(texture_name),
         u32::from_le_bytes(avg_rgba),
         esc(&path),
-        esc(file_name),
-        pbr(&x, &y, p)
     )
 }
 
@@ -328,11 +365,55 @@ pub(crate) const STYLE_CONSTANTS: [(u32, u32, &str); 8] = [
     (8107, 6, "1"),
 ];
 
+/// A rendering-option value as a style item: its variant type, which
+/// follows the field's kind (a bool setting in a u32 record is item type 4),
+/// and its text, as the reader maps them back.
+pub(crate) fn ro_item(kind: RoKind, v: RoValue) -> (u32, String) {
+    let as_u32 = |v: RoValue| match v {
+        RoValue::Bool(b) => b as u32,
+        RoValue::U32(x) => x,
+        RoValue::Rgba(c) => u32::from_le_bytes(c),
+        RoValue::F64(f) => f as u32,
+        RoValue::F32(f) => f as u32,
+    };
+    match kind {
+        RoKind::Bool => (1, ((as_u32(v) != 0) as u8).to_string()),
+        RoKind::U32 | RoKind::Rgba => (4, (as_u32(v) as i32).to_string()),
+        RoKind::F64 => (
+            7,
+            match v {
+                RoValue::F64(f) => g17(f),
+                other => g17(as_u32(other) as f64),
+            },
+        ),
+        // A float item prints eight significant digits (`%.8g`).
+        RoKind::F32 => (
+            6,
+            match v {
+                RoValue::F32(f) => g_digits(f as f64, 8),
+                other => g_digits(as_u32(other) as f64, 8),
+            },
+        ),
+    }
+}
+
+/// A kept style item's variant type and text.
+pub(crate) fn value_item(v: &crate::StyleValue) -> (u32, String) {
+    match v {
+        crate::StyleValue::Bool(b) => (1, (*b as u8).to_string()),
+        crate::StyleValue::Int(i) => (4, i.to_string()),
+        crate::StyleValue::Colour(c) => (4, (u32::from_le_bytes(*c) as i32).to_string()),
+        crate::StyleValue::Double(f) => (7, g17(*f)),
+        crate::StyleValue::Other { kind, text } => (*kind, esc(text)),
+    }
+}
+
 /// A style document (§16.14, §16.10): one `<sty:item>` per setting in
 /// ascending id, the watermark list as item 5001, and the items the 2026
 /// document adds beyond the rendering-option table at their constant
 /// values.
 pub(crate) fn style_xml(
+    row: &Row,
     name: &str,
     desc: &str,
     ro: &RenderingOptions,
@@ -346,34 +427,7 @@ pub(crate) fn style_xml(
         let (Some(id), Some(v)) = (field.item, value.1) else {
             continue;
         };
-        // The variant type follows the field's kind (a bool setting in a
-        // u32 record is item type 4), as the reader maps it back.
-        let as_u32 = |v: RoValue| match v {
-            RoValue::Bool(b) => b as u32,
-            RoValue::U32(x) => x,
-            RoValue::Rgba(c) => u32::from_le_bytes(c),
-            RoValue::F64(f) => f as u32,
-            RoValue::F32(f) => f as u32,
-        };
-        let (ty, text) = match field.kind {
-            RoKind::Bool => (1, ((as_u32(v) != 0) as u8).to_string()),
-            RoKind::U32 | RoKind::Rgba => (4, (as_u32(v) as i32).to_string()),
-            RoKind::F64 => (
-                7,
-                match v {
-                    RoValue::F64(f) => g17(f),
-                    other => g17(as_u32(other) as f64),
-                },
-            ),
-            // A float item prints eight significant digits (`%.8g`).
-            RoKind::F32 => (
-                6,
-                match v {
-                    RoValue::F32(f) => g_digits(f as f64, 8),
-                    other => g_digits(as_u32(other) as f64, 8),
-                },
-            ),
-        };
+        let (ty, text) = ro_item(field.kind, v);
         let text = match (id, ro.edges_mode.filter(|_| ro.edges)) {
             (1000, Some(m)) => (m as i32).to_string(),
             _ => text,
@@ -387,19 +441,22 @@ pub(crate) fn style_xml(
         if !have.insert(x.id) {
             continue;
         }
-        let (ty, text) = match &x.value {
-            crate::StyleValue::Bool(b) => (1, (*b as u8).to_string()),
-            crate::StyleValue::Int(i) => (4, i.to_string()),
-            crate::StyleValue::Colour(c) => (4, (u32::from_le_bytes(*c) as i32).to_string()),
-            crate::StyleValue::Double(f) => (7, g17(*f)),
-            crate::StyleValue::Other { kind, text } => (*kind, esc(text)),
-        };
+        let (ty, text) = value_item(&x.value);
         items.push((x.id, ty, text));
     }
-    for (id, ty, text) in STYLE_CONSTANTS {
-        if have.insert(id) {
+    for (id, ty, text) in STYLE_CONSTANTS
+        .into_iter()
+        .chain(crate::builds::STYLE_CONSTANTS_BEFORE_26)
+    {
+        if row.style_item(id) == Held::Required && have.insert(id) {
             items.push((id, ty, text.to_string()));
         }
+    }
+    items.retain(|i| row.style_item(i.0) != Held::No);
+    // No save of 26 holds item 7020 (default section fill style). Off is
+    // what a style without it takes, so only a style with it on keeps it.
+    if row.since((26, 0, 0)) && !row.since((27, 0, 0)) {
+        items.retain(|i| !(i.0 == 7020 && i.2 == "0"));
     }
     items.sort_by_key(|i| i.0);
     let mut out = String::new();
@@ -414,11 +471,11 @@ pub(crate) fn style_xml(
     let mut wrote_strokes = strokes.is_none();
     for (id, ty, text) in &items {
         if *id > crate::file17::ITEM_STROKES && !wrote_strokes {
-            out.push_str(&strokes_item(strokes.unwrap()));
+            out.push_str(&strokes_item(row, strokes.unwrap()));
             wrote_strokes = true;
         }
         if *id > 5001 && !wrote_5001 {
-            out.push_str(&watermark_item(watermarks));
+            out.push_str(&watermark_item(row, watermarks));
             wrote_5001 = true;
         }
         out.push_str(&format!(
@@ -426,10 +483,10 @@ pub(crate) fn style_xml(
         ));
     }
     if !wrote_strokes {
-        out.push_str(&strokes_item(strokes.unwrap()));
+        out.push_str(&strokes_item(row, strokes.unwrap()));
     }
     if !wrote_5001 {
-        out.push_str(&watermark_item(watermarks));
+        out.push_str(&watermark_item(row, watermarks));
     }
     out.push_str("  </sty:style>\n</styleDocument>\n");
     out
@@ -444,9 +501,13 @@ pub(crate) fn stroke_file(st: &crate::Strokes, k: usize) -> String {
     format!("Stroke_{}_{length}.png", k % variants)
 }
 
+/// The first build whose watermarks hold `fittingType` and `stretchType`
+/// and whose stroke images hold `file_name`.
+const FITTING_SINCE: (u32, u32, u32) = (25, 0, 634);
+
 /// Item 1013: a sketchy-edge style's strokes, `<nprEdge>` with its
 /// lengths and images (§16.14).
-fn strokes_item(st: &crate::Strokes) -> String {
+fn strokes_item(row: &Row, st: &crate::Strokes) -> String {
     let mut s = String::new();
     s.push_str("    <sty:item id=\"1013\">\n      <t:variant type=\"13\" xmlns:n0=\"http://sketchup.google.com/schemas/sketchup/1.0/npr\">\n");
     s.push_str(&format!(
@@ -465,8 +526,13 @@ fn strokes_item(st: &crate::Strokes) -> String {
     s.push_str("          </n0:lengths>\n          <n0:images>\n");
     for k in 0..st.images.len() {
         let f = stroke_file(st, k);
+        let file_name = if row.since(FITTING_SINCE) {
+            format!(" file_name=\"{f}\"")
+        } else {
+            String::new()
+        };
         s.push_str(&format!(
-            "            <n0:image id=\"{}\" path=\"./{f}\" file_name=\"{f}\"/>\n",
+            "            <n0:image id=\"{}\" path=\"./{f}\"{file_name}/>\n",
             k + 1
         ));
     }
@@ -479,9 +545,15 @@ fn strokes_item(st: &crate::Strokes) -> String {
 /// Item 5001: the watermark list, backgrounds before the `<MODEL SPACE>`
 /// separator and overlays after it. Each watermark comes with its archive
 /// image path.
-fn watermark_item(watermarks: &[(Watermark, String)]) -> String {
+fn watermark_item(row: &Row, watermarks: &[(Watermark, String)]) -> String {
     let mut s = String::new();
     s.push_str("    <sty:item id=\"5001\">\n      <t:variant type=\"13\" xmlns:n0=\"http://sketchup.google.com/schemas/sketchup/1.0/wmlist\">\n");
+    // Before 26 a style without watermarks holds an empty list, without
+    // the `<MODEL SPACE>` separator.
+    if watermarks.is_empty() && !row.since((26, 0, 0)) {
+        s.push_str("        <n0:wmlist count=\"0\"/>\n      </t:variant>\n    </sty:item>\n");
+        return s;
+    }
     s.push_str(&format!(
         "        <n0:wmlist count=\"{}\">\n          <n0:screenimages>\n",
         watermarks.len() + 1
@@ -489,10 +561,20 @@ fn watermark_item(watermarks: &[(Watermark, String)]) -> String {
     let image = |w: &Watermark, path: &str| {
         let file = path.rsplit('/').next().unwrap_or(path);
         let (fitting, stretch) = fitting_of(w);
+        let types = if row.since(FITTING_SINCE) {
+            format!(" fittingType=\"{fitting}\" stretchType=\"{stretch}\"")
+        } else {
+            String::new()
+        };
+        let file = if row.since(WORKFLOW_SINCE) {
+            format!(" file_name=\"{}\"", esc(file))
+        } else {
+            String::new()
+        };
         format!(
-            "            <n0:screenimage name=\"{}\" info_found=\"0\" info_filename=\"{}\" info_time=\"{}\" position=\"{}\" tiled=\"{}\" stretched=\"{}\" maintainAR=\"{}\" fittingType=\"{fitting}\" stretchType=\"{stretch}\" background=\"{}\" intensForAlpha=\"{}\" alphaScale=\"{}\" scale=\"{}\">\n\
+            "            <n0:screenimage name=\"{}\" info_found=\"0\" info_filename=\"{}\" info_time=\"{}\" position=\"{}\" tiled=\"{}\" stretched=\"{}\" maintainAR=\"{}\"{types} background=\"{}\" intensForAlpha=\"{}\" alphaScale=\"{}\" scale=\"{}\">\n\
              \x20             <n0:images>\n\
-             \x20               <n0:image id=\"1\" path=\"{}\" file_name=\"{}\"/>\n\
+             \x20               <n0:image id=\"1\" path=\"{}\"{file}/>\n\
              \x20             </n0:images>\n\
              \x20           </n0:screenimage>\n",
             esc(&w.name),
@@ -507,7 +589,6 @@ fn watermark_item(watermarks: &[(Watermark, String)]) -> String {
             g17(w.blend),
             g17(w.scale),
             esc(path),
-            esc(file)
         )
     };
     for (w, p) in watermarks.iter().filter(|(w, _)| w.background) {
@@ -637,59 +718,55 @@ pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
 
 // ---------------------------------------------------------------- meta.dat
 
-/// `meta/meta.dat` (§16.1, §16.27): the version fields, a fresh model
-/// GUID, the two thumbnail image records, the constant flags, the display
-/// unit name, a temporary path of the observed shape, and the save
-/// history with the write time.
-///
-/// `revision` 18 selects the family of SketchUp 2027 (`27.0.267`, the
-/// writer line of the desktop client), 17 that of the web app and
-/// SketchUp 2026 (`26.2.0`). An empty `history` writes the history of a
-/// model converted from a stream-container file and saved once; otherwise
-/// the history is carried and this save is recorded as SketchUp does: the
-/// last entry's time is updated when it names the writing application,
-/// else an entry is appended.
+/// `meta/meta.dat` of the build `row`; `previews` are the bytes of the
+/// model thumbnail and preview entries, whose kind it declares. An empty `history` writes the
+/// history of a model converted from a stream-container file and saved once;
+/// otherwise the history is carried and this save is recorded as SketchUp
+/// does: the last entry's time is updated when it names the writing
+/// application, else an entry is appended.
 pub(crate) fn meta_dat(
     guid: &[u8; 16],
     unit_name: &str,
     temp_name: &str,
     when: u32,
-    revision: crate::Revision,
+    row: &crate::builds::Row,
     history: &[crate::SaveEntry],
+    [thumbnail, preview]: [&[u8]; 2],
 ) -> Vec<u8> {
-    let desktop = revision.desktop();
-    let image = |tag: u16, path: &str| {
-        Record::kids(
-            tag,
-            vec![Record::kids(
-                0x2328,
-                vec![Record::u32(0x2329, 4), Record::string(0x232A, path)],
-            )],
-        )
+    use crate::builds::{HISTORY_BUILD, META_79};
+    // Type 1 is a JPEG, with its quality; type 4 a PNG.
+    let image = |tag: u16, path: &str, bytes: &[u8]| {
+        let jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+        let mut kids = vec![
+            Record::u32(0x2329, if jpeg { 1 } else { 4 }),
+            Record::string(0x232A, path),
+        ];
+        if jpeg {
+            // Candidate: the quality held by the five {25.0.634} saves with
+            // a JPEG preview, a3237a8d9887, 8e3af22b04c3, 6c67bbbfc922,
+            // a1df89629111 and 4911b619fd8e
+            // (corpus/saves-2021-2025.sha256).
+            kids.push(Record::u32(0x232C, 90));
+        }
+        Record::kids(tag, vec![Record::kids(0x2328, kids)])
     };
     let entry = |app: &str, time: u32, build: u64| crate::SaveEntry {
         app: app.to_string(),
         time,
         build,
     };
-    let this_save = if desktop {
-        entry(
-            "SketchUp Client (MacQt) 27.0.267",
-            when,
-            0xb46a_5c8d_b7a4_1a4f,
-        )
-    } else {
-        entry("SketchUp Web", when, 0x06ac60d8)
-    };
+    let this_save = entry(&row.app(), when, row.build_word.unwrap_or(0));
     // Known difference: SketchUp rewrites the carried entries' `0xcd` on a
     // save by another application (§16.27, `rev-resave-box.skp`); the
     // writer carries them unchanged.
     let mut entries = history.to_vec();
     if entries.is_empty() {
-        let pre = if desktop {
-            0x235e_c0de_4405_8c27
-        } else {
-            0x6bef0ae6
+        // The build word of the first entry is known for the 2026 and 2027
+        // rows only; elsewhere it is 0, as for an entry read with none.
+        let pre = match row.label {
+            "27.0.267" => 0x235e_c0de_4405_8c27,
+            "26.2.0" => 0x6bef0ae6,
+            _ => 0,
         };
         entries.push(entry("Pre SU 2021", when, pre));
         entries.push(this_save);
@@ -699,53 +776,52 @@ pub(crate) fn meta_dat(
             _ => entries.push(this_save),
         }
     }
-    let top = Record::kids(
-        0x0064,
-        vec![
-            Record::string(0x0075, if desktop { "27.0.267" } else { "26.2.0" }),
-            Record::u16(0x0076, 26),
-            Record::u16(0x0077, if desktop { 3 } else { 1 }),
-            Record::u16(0x0073, 1),
-            Record::u16(0x0074, revision.number()),
-            Record::leaf(0x0066, guid.to_vec()),
-            image(0x0067, "meta/model_thumbnail.png"),
-            image(0x0068, "meta/preview_thumbnail.png"),
-            Record::u8(0x0069, 1),
-            Record::empty(0x006A),
-            Record::empty(0x006B),
-            Record::empty(0x006C),
-            Record::empty(0x006E),
-            Record::u8(0x0071, 0),
-            Record::u8(0x0079, 0),
-            Record::u8(0x0072, 0),
-            Record::string(0x006D, unit_name),
-            Record::u8(0x0070, 1),
-            Record::string(0x006F, &format!("/tmp/{temp_name}.skp")),
-            Record::kids(
-                0x0078,
-                vec![Record::kids(
-                    0x00C8,
-                    vec![Record::kids(
-                        0x00C9,
-                        entries
-                            .iter()
-                            .map(|e| {
-                                Record::kids(
-                                    0x00CA,
-                                    vec![
-                                        Record::string(0x00CB, &e.app),
-                                        Record::u32(0x00CC, e.time),
-                                        Record::leaf(0x00CD, e.build.to_le_bytes().to_vec()),
-                                    ],
-                                )
-                            })
-                            .collect(),
-                    )],
-                )],
-            ),
-        ],
-    );
-    top.to_bytes()
+    // A saved path is not known: 2021 to 2025 take it empty.
+    let path = if row.major_minor().0 <= 25 {
+        String::new()
+    } else {
+        format!("/tmp/{temp_name}.skp")
+    };
+    let history = entries
+        .iter()
+        .map(|e| {
+            let mut kids = vec![Record::string(0x00CB, &e.app), Record::u32(0x00CC, e.time)];
+            if row.has(HISTORY_BUILD) {
+                kids.push(Record::leaf(0x00CD, e.build.to_le_bytes().to_vec()));
+            }
+            Record::kids(0x00CA, kids)
+        })
+        .collect();
+    let mut kids = vec![
+        Record::string(0x0075, row.label),
+        Record::u16(0x0076, row.m76),
+        Record::u16(0x0077, row.m77),
+        Record::u16(0x0073, 1),
+        Record::u16(0x0074, row.revision),
+        Record::leaf(0x0066, guid.to_vec()),
+        image(0x0067, "meta/model_thumbnail.png", thumbnail),
+        image(0x0068, "meta/preview_thumbnail.png", preview),
+        Record::u8(0x0069, 1),
+        Record::empty(0x006A),
+        Record::empty(0x006B),
+        Record::empty(0x006C),
+        Record::empty(0x006E),
+        Record::u8(0x0071, 0),
+    ];
+    if row.has(META_79) {
+        kids.push(Record::u8(0x0079, 0));
+    }
+    kids.extend([
+        Record::u8(0x0072, 0),
+        Record::string(0x006D, unit_name),
+        Record::u8(0x0070, row.m70),
+        Record::string(0x006F, &path),
+        Record::kids(
+            0x0078,
+            vec![Record::kids(0x00C8, vec![Record::kids(0x00C9, history)])],
+        ),
+    ]);
+    Record::kids(0x0064, kids).to_bytes()
 }
 
 /// An environment's `environment.xml`: the attributes in the order
@@ -832,7 +908,8 @@ mod tests {
 
     #[test]
     fn meta_dat_parses_as_records() {
-        let m = meta_dat(&[7u8; 16], "Inches", "x", 1, crate::Revision::R17, &[]);
+        let row = crate::Build::of_revision(crate::Revision::R17).row();
+        let m = meta_dat(&[7u8; 16], "Inches", "x", 1, row, &[], [&[], &[]]);
         let mut notes = Vec::new();
         let r = Record::parse_model_dat(&m, &mut notes).unwrap();
         assert_eq!(r.tag, 0x64);

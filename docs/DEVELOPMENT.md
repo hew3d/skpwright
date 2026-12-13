@@ -68,6 +68,10 @@ continue-past-unknown parsing has to be architected, not patched in.
     structures are usually decoded here first, then ported to Rust.
   - `extract_images.py`, `validate.py`, `ksy_validate.py`,
     `walk_validate.py` — extraction and validation harnesses.
+  - `saves_facts.py`, `build_table.py` — measure what each build of 2021
+    to 2027 writes from a local collection of saves, pin the confirmed
+    ones, and write the table the conformance check holds written files
+    to (see "The saves of 2021 to 2025").
 - **`ksy/skp.ksy`** — the Kaitai Struct grammar: the deterministic header
   and the formal record-type catalogue. The entity stream itself is a
   stateful object graph (running map indexes, lazily defined classes)
@@ -77,8 +81,9 @@ continue-past-unknown parsing has to be architected, not patched in.
   - `carchive.rs` — the MFC tag protocol, one shared store map, big-tag
     escapes, escalated strings.
   - `read26.rs`, `settings26.rs`, `zip.rs` — the 2026 container: the ZIP
-    reader and the tagged record tree; the path every file of SketchUp
-    2026 and 2027 takes, and releases 2021 to 2025 with them.
+    reader and the tagged record tree; the path every file of releases
+    2021 to 2027 takes. The reader has no branch on the revision or the
+    build: a record a build does not write is read as absent.
   - `features.rs`, `read26x.rs`, `build26x.rs` — the post-2017 features:
     the `Features` types, the reader that fills them from the record tree
     and the archive's XML entries, and the writer that puts them back
@@ -112,6 +117,10 @@ continue-past-unknown parsing has to be architected, not patched in.
   - `build26.rs`, `xml26.rs`, `edit26.rs` — authoring a 2026 document
     from a `Model`, the material/style documents and thumbnails it
     needs, and the surgical setters.
+  - `builds.rs` — the build table: one row per build of 2021 to 2027
+    (label, revision, desktop or web line) with the records, meta
+    values, history entry and style items that build writes
+    (`SKP_FORMAT.md` §16.27). The writer writes a release as its row.
   - Diagnostics are load-bearing: anomalies are recorded, never silent,
     and "zero desync diagnostics on every 2017 corpus file" is a standing
     regression test.
@@ -138,6 +147,7 @@ continue-past-unknown parsing has to be architected, not patched in.
 | 7 | Writing: the lossless 2026 document, the zlib-exact encoder, authoring from a `Model`, surgical edits, SketchUp acceptance |
 | 8 | Writing 2017: the whole-file grammar on a symmetric codec, its byte-identical round trip, authoring from a `Model` |
 | 9 | Releases 2018 to 2020 in the same grammar, and the features of the 2026 container added after 2017 (`Model::features`) |
+| 10 | Releases 2021 to 2025: third-party saves in the corpus, the build table and the writer that follows it, the conformance and rebuild checks |
 
 ## Acceptance state
 
@@ -170,9 +180,23 @@ The current test suite is the acceptance record
   `post2017_pages_misc.rs`). Single-option files not in the corpus are
   read from an authoring folder when it exists.
 - Every 2026-container file reads with its model revision, a revision
-  above 18 as 18 with a diagnostic (SketchUp 2027 desktop refuses a hand-edited one; no real file exists), and a model writes at the lowest
-  revision that holds it or at the one asked for, 17 leaving out what
-  only 18 holds (`crates/skpwright/tests/revision26.rs`, spec §16.27).
+  above 18 as 18 with a diagnostic (SketchUp 2027 desktop refuses a hand-edited one; no real file exists), and a model writes by content
+  (revision 17, or 18 for what only 18 holds), at the revision asked
+  for, 17 leaving out what only 18 holds, or as the release asked for
+  (`crates/skpwright/tests/revision26.rs`, spec §16.27).
+- Every committed save of 2021 to 2025 reads with no diagnostic and no
+  unknown record, verifies, and reproduces byte for byte through a
+  repack and through a rewrite of its record tree
+  (`tests/saves_committed.rs`).
+- Each committed save of 2021 to 2025, rebuilt from its model at its own
+  row of the build table and at every row with identical rules,
+  conforms to the row, reads back to the content it was written from
+  and keeps the rule values it started with. A file written for each
+  release 2021 to 2027 from the 2017 corpus models conforms to its row
+  (`tests/rebuild_years.rs`, `tests/conformance_self.rs`).
+- The second mutation matrix shows the committed saves tell every value
+  of the build table from a wrong one, apart from the cells the test
+  lists by name (`tests/mutation_builds.rs`, below).
 - SketchUp acceptance of written releases: for each release from 3 to
   8 and 2013 to 2016, corpus models converted with `skpwright convert
   --to <release>` were opened in SketchUp Make 2017 (driven through the
@@ -193,10 +217,23 @@ The current test suite is the acceptance record
   from the thumbnails SketchUp regenerates. The checkpoint sets of
   `corpus/2018` to `corpus/2020` were written by SketchUp 2027 itself
   (`corpus/README.md`).
+- SketchUp web app acceptance of releases 2021 to 2025: the committed
+  saves, a file written for each release with `skpwright convert --to
+  <year>` and a committed save of each rebuilt at its own row were opened
+  from the device, with no error, and downloaded as SKP. The app saves
+  `{27.0.0}` at revision 18; each download matched its upload in content
+  apart from what the app changes on a re-save of an untouched save too
+  (`SKP_FORMAT.md` §16.28).
+
+A third-party file is added to the corpus only under MIT, Apache-2.0,
+BSD-2-Clause, BSD-3-Clause, CC0-1.0, CC-BY-4.0 or GPL-3.0, whole and
+unmodified, with its notice. A file under any other terms (share-alike,
+non-commercial, no-derivatives, GPL-2.0, or no license stated) is pinned
+by hash only and never committed.
 
 Beyond the corpus, `crates/skpwright/tests/external_models.rs` is an
 opt-in check against production-scale third-party `.skp` files that
-cannot be redistributed and must never be added to the repository or
+cannot be redistributed and are never added to the repository or
 corpus. Point `SKPWRIGHT_EXTERNAL_MODELS` at a local directory of them —
 
 ```sh
@@ -254,6 +291,64 @@ the files read. `SKPWRIGHT_VARIANTS_DIR` writes the files of the
 SketchUp acceptance procedure (`docs/WRITING.md`) into a directory,
 and `SKPWRIGHT_RESAVE17_PAIRS` compares SketchUp Make 2017's saves with
 the files they were saved from.
+
+## The saves of 2021 to 2025
+
+Releases 2021 to 2025 are measured from saves by third parties. Only a
+**confirmed save** is
+evidence for what a release writes (`SKP_FORMAT.md` §16 defines it: a
+header label alone can be copied by any tool). 23 confirmed saves under
+an admitted license are committed in `corpus/2021` to `corpus/2025`.
+The 267 others are pinned in `corpus/saves-2021-2025.sha256`, one
+`<sha256>  <path>` line per file, the path relative to the root of the
+collection they were measured in. `crates/skpwright/tests/saves21.rs`
+reads them when `SKPWRIGHT_SAVES21_DIR` names that root:
+
+```sh
+SKPWRIGHT_SAVES21_DIR=/path/to/collection cargo test --release -p skpwright --test saves21
+```
+
+Each listed file must be there with its hash, verify, reproduce byte for
+byte and read with no unknown record; a missing or changed file fails
+the test by name, and files the list does not name are ignored. Unset,
+the test passes without running. A spec claim cites committed files and
+offsets. A count over the pinned saves is written as "N of 267 confirmed
+saves outside the corpus"; a pinned file is never named, and the saved
+path a third-party file stores is never quoted.
+
+The measurement is repeatable from a collection:
+
+```sh
+cargo build --release -p skpwright --example facts
+python3 -I tools/saves_facts.py COLLECTION target/release/examples/facts OUT [--list corpus/saves-2021-2025.sha256]
+python3 -I tools/saves_facts.py corpus target/release/examples/facts OUTC
+python3 -I tools/build_table.py OUT/tables.json OUTC/tables.json crates/skpwright/tests/common/build_table.rs
+```
+
+`saves_facts.py` classifies every file, tabulates each rule by build and
+writes the pinned list; `build_table.py` writes the table the
+conformance check (`tests/common/conformance.rs`) holds written files
+to. That table and the writer's (`builds.rs`) are kept apart on purpose:
+neither is derived from the other, so a wrong row in one fails against
+the other.
+
+A written file **conforms** to a row when it reads back to the content
+it was written from apart from noted drops; every rule has the row's
+value; it holds no (parent, tag) pair that no confirmed save holds, and
+none whose rule is off at the row; its header bytes, meta tag order and
+history entry shape are the row's; its XML names and style items are
+within the row's sets; its archive members are in the saves' order; and
+`verify` passes. Byte equality with a save is not the standard: a
+rebuilt file renumbers ids and reorders entities. The third-party files
+have no COLLADA export or content dump, and `scripts/verify.sh` does not
+cover them.
+
+Two examples serve the same checks by hand: `cargo run --release -p
+skpwright --example rebuild -- IN OUT` writes a file anew from its model
+at its own row and prints the notes, and `--example compare --
+[--saved] ORIGINAL OTHER` compares two files by content (`--saved` for a
+SketchUp save of `ORIGINAL`, leaving out what SketchUp changes on every
+save).
 
 ## Finding fields the readers do not decode
 
@@ -365,6 +460,43 @@ Of the 637 cells, 548 are reachable and all are killed. The 89 others:
   release but 2017, which only the content comparison of the unit tests
   asks (they decide what SketchUp leaves out of a file, not a layout).
 
+### The build table
+
+A second matrix does the same for the writer of releases 2021 to 2027,
+whose rules are rows of the build table and not predicates of `Release`:
+
+```sh
+cargo test --release -p skpwright --features mutation --test mutation_builds -- --nocapture
+```
+
+A cell is one value of one row: each of the 14 rule flags, the label,
+the revision, the line, meta `0x76`, `0x77` and `0x70`, the build word,
+each required XML name left out and one outside the row's set added,
+each required style item left out and an item no save holds (9999)
+added. `skpwright::build_mutation::set_mutation` makes one cell wrong. A
+cell is killed when a committed save of that row, or of a row with
+identical rules, fails the rebuild check of `tests/rebuild_years.rs`
+with it wrong: the rebuilt file no longer conforms, no longer reads
+back to its content, or no longer keeps the rule values the save
+started with.
+
+Of the 3541 cells, 3103 are killed. The test lists the other 438 by
+name with the reason, and fails when the list and the survivors differ
+either way:
+
+- 398 are every cell of four rows no committed file stands for
+  (`21.0.391`, `21.0.392`, `24.0.0` web, `24.0.483`): no committed save
+  is of those builds or of a build with the same rules.
+- 38 are the two page rules (`page-715b`, `page-715c`) at 19 rows whose
+  committed saves hold no scene, so a rebuild writes no page. The rows
+  written for releases 2021 to 2024 are among them.
+- 2 are the build word at `25.0.571` and `25.0.575`: every committed
+  save of those rules was last saved by the row's own application, so a
+  rebuild updates that history entry and appends none.
+
+The fix for a listed cell is a confirmed save under an admitted license
+that kills it, never a file the writer made. CI runs both matrices.
+
 ## Parked / future work
 
 Roughly in order of likely value:
@@ -373,13 +505,24 @@ Roughly in order of likely value:
   other than JPEG and PNG have layouts read from production models that
   cannot be redistributed (`SKP_FORMAT.md` §8.2): each needs an authored
   file that varies one setting.
-- **Releases 2021–2025.** Supported. `detect_container` reads any file
-  whose header strings are followed by a ZIP archive as a 2026 file, and
-  the 2026 reader reports record tags it does not know at the top level
-  and in entity containers as diagnostics, so a file from those releases
-  parses with its structural differences listed rather than failing. No
-  real file of them is in the corpus; saves from those releases would
-  widen the evidence.
+- **Saves of 2021 to 2025 the corpus lacks.** A committed save of
+  `{25.0.634}`, the build release 2025 is written as; a save with a
+  scene for the rows of 2021 to 2024; a save for each of the four rows
+  the mutation matrix lists whole. Each needs a confirmed save under an
+  admitted license.
+- **The integrity word of other entry layouts.** The word is known for a
+  file with two thumbnails before `meta/meta.dat`. A save with one
+  thumbnail or none reads and round-trips, and an edit of it is refused
+  (`SKP_FORMAT.md` §16.16).
+- **Where the 2026-container writer differs from saves.** `docs/WRITING.md`
+  lists what a written file leaves behind and where it differs from a
+  save of its release: style items at 2026 and 2027, the order of two
+  archive folders, the empty watermark list, a JPEG preview outside
+  2025, custom line styles, and the values of a few records the model
+  does not carry.
+- **Two `corpus/2027` files read with a skipped record.**
+  `n-attr-environments.skp` and `n-attr-hatchpatterns.skp` each report an
+  unknown record `0x05dc` under the list that holds the dictionary.
 - **Remaining 2026 unknowns.** `docs/SKP_FORMAT.md` §16.16. New 2026
   evidence is cheapest as web-app conversions of 2017 corpus files
   (`corpus/2026/README.md`); settings the web app cannot edit come from

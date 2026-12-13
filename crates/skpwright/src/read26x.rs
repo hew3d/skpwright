@@ -853,20 +853,17 @@ fn pbr_materials(
         else {
             continue;
         };
-        let p = pbr_of(
-            &String::from_utf8_lossy(&bytes),
-            &folder,
-            zip,
-            diags,
-            (r.off - 6, r.data.len() + 6),
-        );
-        // The unused `trans` alone is no physically based property: a
-        // material of an older file can hold it.
+        let xml = String::from_utf8_lossy(&bytes);
+        let p = pbr_of(&xml, &folder, zip, diags, (r.off - 6, r.data.len() + 6));
+        // Listed only with a `pbrMR` block, and not for the unused `trans`
+        // alone: a material of an older file can hold it. An entry is
+        // carried content; whether it makes the material physically based
+        // is `PbrMaterial::is_physically_based`.
         let plain = PbrMaterial {
             trans_unused: p.trans_unused,
             ..PbrMaterial::default()
         };
-        if p != plain {
+        if xml.contains("<mat:pbrMR") && p != plain {
             f.material_pbr.push((*slot as usize - 1, p));
         }
     }
@@ -905,7 +902,10 @@ fn pbr_of(
         }
         p.other_material_attrs = attrs
             .iter()
-            .filter(|(k, _)| !MATERIAL_ATTRS.contains(&k.as_str()))
+            // A namespace declaration is no property of the material.
+            .filter(|(k, _)| {
+                !MATERIAL_ATTRS.contains(&k.as_str()) && k != "xmlns" && !k.starts_with("xmlns:")
+            })
             .cloned()
             .collect();
     }
@@ -1227,6 +1227,12 @@ fn page_environments(
     f: &mut Features,
     diags: &mut Vec<Diagnostic>,
 ) {
+    // Before the environment section (2025), bit 0x200 of the
+    // saved-properties word has no environment meaning and no page holds
+    // `0x715b`; the mask is kept on the scene as read.
+    if top.get(ENV_SECTION).is_none() {
+        return;
+    }
     let Some(list) = section(top, 0x0207, &[0x6D60, 0x6D61], diags) else {
         return;
     };
@@ -1347,7 +1353,8 @@ fn page_extras(top: &Node<'_>, f: &mut Features, diags: &mut Vec<Diagnostic>) {
         } else {
             format!("({name})")
         };
-        extra.display_name = shown.filter(|s| *s != derived);
+        // An empty name (web saves of 22 and 23) is not an override.
+        extra.display_name = shown.filter(|s| !s.is_empty() && *s != derived);
         let own = |tag: u16| f64_of(pg.get(tag)).filter(|v| *v != -1.0);
         extra.transition_s = own(0x7154);
         extra.delay_s = own(0x7155);

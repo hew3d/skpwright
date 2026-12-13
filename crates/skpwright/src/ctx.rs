@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 
+use crate::zip::Archive;
 use crate::{header, inventory};
 
 /// The outer container of a `.skp` file.
@@ -58,6 +59,30 @@ pub(crate) fn zip_start(d: &[u8]) -> Option<usize> {
         .windows(4)
         .position(|w| w == b"PK\x03\x04")
         .map(|i| end + i)
+}
+
+/// Where the file to read starts in `d`: 0, except in a 2026-container
+/// file that is two complete `.skp` files back to back, which is read from
+/// the last one.
+///
+/// Candidate: in the one such file whose halves differ, the web app showed
+/// the last. These files are not confirmed saves.
+pub(crate) fn last_copy(d: &[u8]) -> usize {
+    /// The first string record of a header, `SketchUp Model`.
+    const HEADER: &[u8] = b"\xff\xfe\xff\x0eS\0k\0e\0t\0c\0h\0U\0p\0 \0M\0o\0d\0e\0l\0";
+    /// An end-of-central-directory record without a comment.
+    const EOCD_LEN: usize = 22;
+    let whole = |d: &[u8]| zip_start(d).is_some_and(|s| Archive::open(d, s).is_ok());
+    if whole(d) || detect_container(d) != Container::Zip {
+        return 0;
+    }
+    (EOCD_LEN..d.len())
+        .rev()
+        .filter(|&h| d[h..].starts_with(HEADER) && d[h - EOCD_LEN..].starts_with(b"PK\x05\x06"))
+        // Bounds the work on a file crafted to hold many such places.
+        .take(4)
+        .find(|&h| whole(&d[..h]) && whole(&d[h..]))
+        .unwrap_or(0)
 }
 
 /// Parse context threaded through the walk (Phase 0.1).

@@ -48,6 +48,20 @@ fn samples() -> Vec<(String, Vec<u8>)> {
         .unwrap_or_default();
     small.sort();
     names.extend(small.into_iter().take(3).map(|(_, n)| n));
+    // The smallest save of each year from 2021 to 2025: third-party
+    // files under their own names.
+    for year in ["2021", "2022", "2023", "2024", "2025"] {
+        let smallest = std::fs::read_dir(root.join(year))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|x| x == "skp"))
+            .min_by_key(|e| {
+                let len = e.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+                (len, e.file_name())
+            });
+        names.extend(smallest.map(|e| format!("{year}/{}", e.file_name().to_string_lossy())));
+    }
     names
         .into_iter()
         .filter_map(|n| std::fs::read(root.join(&n)).ok().map(|d| (n, d)))
@@ -118,7 +132,7 @@ fn mutate(rng: &mut Rng, src: &[u8]) -> (String, Vec<u8>) {
 fn mutated_corpus_files_never_panic() {
     let mut failures = Vec::new();
     let samples = samples();
-    assert_eq!(samples.len(), 18, "corpus samples missing");
+    assert_eq!(samples.len(), 23, "corpus samples missing");
     for (name, src) in &samples {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ src.len() as u64);
         exercise(src, true).unwrap_or_else(|e| failures.push(format!("{name} unmutated: {e}")));

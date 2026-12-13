@@ -28,7 +28,7 @@ fn a_model_knows_its_release() {
     let m = Model::read(corpus("2016/box.skp")).unwrap();
     assert_eq!(m.release(), Some(Release::R2016));
     let m = Model::read(corpus("2026/box.skp")).unwrap();
-    assert_eq!(m.release(), None);
+    assert_eq!(m.release(), Some(Release::R2026));
     assert_eq!(Model::default().release(), None);
 }
 

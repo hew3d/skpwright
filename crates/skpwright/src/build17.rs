@@ -1243,6 +1243,9 @@ impl<'m> Builder<'m> {
                 .sum();
             self.lost_dictionaries += extra;
         }
+        // A line style past the stock ones is left out, and its layer
+        // keeps the default line style.
+        let mut dropped: Vec<String> = Vec::new();
         for (index, l) in layers.iter().enumerate() {
             let id = self.id();
             self.layer_ids.push(id);
@@ -1264,16 +1267,25 @@ impl<'m> Builder<'m> {
                     .iter()
                     .find(|(li, _)| *li == index)
                 {
-                    if let Some(slot) = self.stock_line_styles.get_mut(s) {
-                        // The first user holds the object, the rest and
-                        // the style list refer back to it.
-                        let sid = slot.id().unwrap_or(0);
-                        body.style = std::mem::replace(slot, Ptr::Ref(sid));
+                    match self.stock_line_styles.get_mut(s) {
+                        Some(slot) => {
+                            // The first user holds the object, the rest and
+                            // the style list refer back to it.
+                            let sid = slot.id().unwrap_or(0);
+                            body.style = std::mem::replace(slot, Ptr::Ref(sid));
+                        }
+                        None => dropped.push(format!("{:?}", l.name)),
                     }
                 }
             }
             body.pre.attrs = self.container(crate::Owner::Layer(index), Vec::new());
             out.push(Ptr::new(id, Body::Layer(Box::new(body))));
+        }
+        if !dropped.is_empty() {
+            self.notes.push(format!(
+                "the line style of layer(s) {} is not one of the stock styles this release holds: left out, and the layer takes the default line style",
+                dropped.join(", ")
+            ));
         }
         for (slot, index) in &model.layer_links {
             if *index != 0 {
@@ -2536,7 +2548,13 @@ impl<'m> Builder<'m> {
             ("the coordinate reference system", ft.crs.is_some() as usize),
             ("physically based materials", ft.material_pbr.len()),
             ("environments", ft.environments.len()),
-            ("page environments", ft.scene_environment.len()),
+            (
+                "page environments",
+                ft.scene_environment
+                    .iter()
+                    .filter(|(_, p)| ft.uses_page_environment(p))
+                    .count(),
+            ),
             (
                 "page extras",
                 ft.scene_pages

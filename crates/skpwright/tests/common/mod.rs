@@ -21,6 +21,73 @@ pub fn corpus_bytes(rel: &str) -> Vec<u8> {
     std::fs::read(&p).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
+/// SHA-256 of `data` (FIPS 180-4), for pinning the external evidence.
+pub fn sha256(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for block in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for (i, c) in block.chunks(4).enumerate() {
+            w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [
+                t1.wrapping_add(t2),
+                v[0],
+                v[1],
+                v[2],
+                v[3].wrapping_add(t1),
+                v[4],
+                v[5],
+                v[6],
+            ];
+        }
+        for (a, b) in h.iter_mut().zip(v) {
+            *a = a.wrapping_add(b);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
 /// A stream-container file with its header's version string replaced
 /// (`{9.0.1}`, `{2018.0.0}`): the second string record, a UTF-16 string
 /// behind `ff fe ff` and a one-byte length. The body is untouched.
@@ -252,6 +319,24 @@ pub fn own_watermarks(w: &[skpwright::Watermark]) -> Vec<skpwright::Watermark> {
     w.iter().filter(|w| w.name != "SketchUp").cloned().collect()
 }
 
+/// Whether `version` is a label of the 2026 container: `{21.x.y}` to
+/// `{27.x.y}`.
+pub fn is_archive_label(version: &str) -> bool {
+    let Some(v) = version.strip_prefix('{').and_then(|v| v.strip_suffix('}')) else {
+        return false;
+    };
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| p.parse::<u32>().is_ok())
+        && (21..=27).contains(&parts[0].parse().unwrap_or(0))
+}
+
+/// Set by a comparison of two files that may hold one model GUID (a file and
+/// a later save of it), where the check that a write makes a fresh one does
+/// not apply.
+pub static SAME_GUID_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Geometry, scene, appearance, materials, layers and document lists of `b`
 /// equal those of `a`. `a_is_2017`: `a` is a 2017 file and `b` its 2026
 /// conversion.
@@ -259,18 +344,16 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     // Every geometry check applies to both containers.
     let _ = a_is_2017;
     if b.container == skpwright::Container::Zip {
-        assert!(
-            b.version == "{26.2.0}" || b.version == "{27.0.267}",
-            "{what}: {}",
-            b.version
-        );
+        assert!(is_archive_label(&b.version), "{what}: {}", b.version);
         // The conversion writes a fresh model GUID into meta/meta.dat.
         let guid = b.model_guid.as_deref().expect("2026 model GUID");
         assert!(
             guid.len() == 32 && guid.chars().all(|c| c.is_ascii_hexdigit()),
             "{what}"
         );
-        assert_ne!(b.model_guid, a.model_guid, "{what}");
+        if !SAME_GUID_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
+            assert_ne!(b.model_guid, a.model_guid, "{what}");
+        }
         assert_eq!(b.diagnostics, Vec::new(), "{what}");
     } else {
         assert!(b.diagnostics.iter().all(|d| !d.is_desync()), "{what}");
@@ -848,8 +931,8 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     );
 
     // Styles: same names; the conversion writes the current settings
-    // into the active style, so that style reads as the 2017 document
-    // settings; the current watermarks match apart from the added one.
+    // into the active style, so that style of a converted file reads as
+    // the 2017 document settings; the current watermarks match apart from the added one.
     let order = style_order(a, b, what);
     assert_eq!(
         a.active_style.map(|i| order[i]),
@@ -868,7 +951,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         }
     };
     if b.styles.is_empty() {
-    } else if b.container == skpwright::Container::Zip {
+    } else if a.container != skpwright::Container::Zip && b.container == skpwright::Container::Zip {
         same_rendering(
             &a.rendering.as_ref().unwrap().style_view(),
             &b.styles[active].settings.style_view(),
@@ -876,7 +959,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         );
     } else {
         // A 2017 file keeps the saved style apart from the current
-        // settings.
+        // settings, and so does a 2026 file written anew from one.
         for (x, y) in a.styles.iter().zip(order.iter().map(|&i| &b.styles[i])) {
             same_rendering(
                 &x.settings.style_view(),
@@ -968,9 +1051,12 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         m.instances.iter().map(|i| i.pid).collect()
     };
     // A release without persistent ids (§14) gives its entities the ids
-    // of their places in the file, which no other file shares.
-    let stored =
-        |m: &Model| skpwright::Release::of_version(&m.version).is_none_or(|r| r.has_pids());
+    // of their places in the file, which no other file shares. The ZIP
+    // container always stores them, and no stream layout is asked of it.
+    let stored = |m: &Model| {
+        m.container == skpwright::Container::Zip
+            || skpwright::Release::of_version(&m.version).is_none_or(|r| r.has_pids())
+    };
     let same_ids = instance_pids(a) == instance_pids(b) && stored(a) && stored(b);
     let texts = |m: &Model| -> BTreeMap<String, skpwright::Text> {
         m.texts

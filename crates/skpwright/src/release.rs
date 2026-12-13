@@ -1,13 +1,19 @@
-//! The releases of the `CArchive` container (SKP_FORMAT §14): 3 to 8 and
-//! 2013 to 2020. One grammar ([`crate::file17`]) serves every release it
-//! covers; what a release changes is a field the grammar reads or skips,
-//! asked of the release by name. A layout never compares releases: it
-//! asks for the field (`has_scenes_pre`), and each predicate below is one
-//! measured difference of §14.
+//! The releases of both containers: 3 to 8 and 2013 to 2020 of the
+//! `CArchive` container (SKP_FORMAT §14), 2021 to 2027 of the ZIP archive
+//! (§16.27). The layouts here are those of the `CArchive` container, and
+//! asking one of an archive release panics. One grammar
+//! ([`crate::file17`]) serves every stream release it covers; what a
+//! release changes is a field the grammar reads or skips, asked of the
+//! release by name. A layout never compares releases: it asks for the
+//! field (`has_scenes_pre`), and each predicate below is one measured
+//! difference of §14.
 
-/// A release of the `CArchive` container, by the major number of the
-/// version string its files hold (`{16.0.1}` is 16, `{8.0.1}` is 8).
-/// Releases order by that number.
+use crate::Container;
+
+/// A release of SketchUp, by the major number of the version string its
+/// files hold (`{16.0.1}` is 16, `{8.0.1}` is 8, `{25.0.634}` is 25).
+/// Releases order by that number. [`Release::container`] says which
+/// container a release writes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Release(u8);
 
@@ -355,9 +361,22 @@ trait Answer: Sized {
 #[cfg(not(feature = "mutation"))]
 impl<T> Answer for T {
     #[inline(always)]
-    fn mutated(self, _: Rule, _: Release) -> T {
+    fn mutated(self, rule: Rule, at: Release) -> T {
+        stream_layout(rule, at);
         self
     }
+}
+
+/// Every predicate answers through [`Answer::mutated`], which passes here:
+/// a layout is a question about the stream container, and an archive
+/// release that reached one would otherwise be given a stream value.
+#[inline(always)]
+fn stream_layout(rule: Rule, at: Release) {
+    assert!(
+        at.container() == Container::Stream,
+        "{rule:?} is a stream-container layout, asked of archive release {}",
+        at.0
+    );
 }
 
 /// A presence the other way round.
@@ -436,6 +455,7 @@ pub mod mutation {
 
     /// Note that `rule` was asked at `at`; whether it is the mutated cell.
     pub(super) fn consult(rule: Rule, at: Release) -> bool {
+        super::stream_layout(rule, at);
         lock(&CONSULTED).insert((rule, at));
         *lock(&MUTATED) == Some((rule, at))
     }
@@ -456,8 +476,15 @@ impl Release {
     pub const R2018: Release = Release(18);
     pub const R2019: Release = Release(19);
     pub const R2020: Release = Release(20);
+    pub const R2021: Release = Release(21);
+    pub const R2022: Release = Release(22);
+    pub const R2023: Release = Release(23);
+    pub const R2024: Release = Release(24);
+    pub const R2025: Release = Release(25);
+    pub const R2026: Release = Release(26);
+    pub const R2027: Release = Release(27);
 
-    /// Every release of the container, oldest first. Releases 9 to 12
+    /// Every release of the stream container, oldest first. Releases 9 to 12
     /// are not offered as save targets, and no file of them is observed (§14).
     pub const ALL: [Release; 14] = [
         Release::R3,
@@ -476,22 +503,47 @@ impl Release {
         Release::R2020,
     ];
 
-    /// The release of a header's version string (`{16.0.1}` → 2016);
-    /// `None` for a version that is no release of this container.
-    pub fn of_version(s: &str) -> Option<Release> {
-        let major = s.strip_prefix('{')?.split('.').next()?.parse::<u8>().ok()?;
-        Release::ALL.into_iter().find(|r| r.0 == major)
+    /// Every release of the ZIP archive container, oldest first.
+    pub const ARCHIVE: [Release; 7] = [
+        Release::R2021,
+        Release::R2022,
+        Release::R2023,
+        Release::R2024,
+        Release::R2025,
+        Release::R2026,
+        Release::R2027,
+    ];
+
+    /// The container the release's files use.
+    pub fn container(self) -> Container {
+        match self.0 {
+            21..=27 => Container::Zip,
+            _ => Container::Stream,
+        }
     }
 
-    /// The release a name picks out: its year (2013 to 2020) or the
-    /// number its version string goes by (3 to 8, 13 to 20); `None` for
-    /// any other, including years SketchUp has no release for.
+    /// The release of a header's version string (`{16.0.1}` → 2016), by
+    /// its major number alone; `None` for a version that is no release
+    /// of either container.
+    pub fn of_version(s: &str) -> Option<Release> {
+        let major = s.strip_prefix('{')?.split('.').next()?.parse::<u8>().ok()?;
+        Release::ALL
+            .into_iter()
+            .chain(Release::ARCHIVE)
+            .find(|r| r.0 == major)
+    }
+
+    /// The release a name picks out: its year (2013 to 2027) or, up to
+    /// 2020, the number its version string goes by (3 to 8, 13 to 20);
+    /// `None` for any other, including years SketchUp has no release for.
     pub fn of_name(n: u32) -> Option<Release> {
-        let number = match n {
-            2013..=2020 => n - 2000,
-            n => n,
-        };
-        Release::ALL.into_iter().find(|r| u32::from(r.0) == number)
+        match n {
+            2013..=2027 => Release::ALL
+                .into_iter()
+                .chain(Release::ARCHIVE)
+                .find(|r| u32::from(r.0) == n - 2000),
+            n => Release::ALL.into_iter().find(|r| u32::from(r.0) == n),
+        }
     }
 
     /// Builds the release of a version number without checking it is
@@ -507,8 +559,9 @@ impl Release {
         self.0
     }
 
-    /// The version string a file of the release is written with: the
-    /// one SketchUp Make 2017's save-copy writes for it.
+    /// The version string a file of the release is written with: for a
+    /// stream release the one SketchUp Make 2017's save-copy writes for
+    /// it, for an archive release the label of one build of that year.
     pub fn version_string(self) -> &'static str {
         match self.0 {
             3 => "{3.0.1}",
@@ -524,6 +577,13 @@ impl Release {
             18 => "{18.0.1}",
             19 => "{19.0.1}",
             20 => "{20.0.1}",
+            21 => "{21.1.332}",
+            22 => "{22.0.354}",
+            23 => "{23.1.315}",
+            24 => "{24.0.594}",
+            25 => "{25.0.634}",
+            26 => "{26.2.0}",
+            27 => "{27.0.267}",
             _ => "{17.3.116}",
         }
     }
@@ -1111,8 +1171,14 @@ impl Release {
 
     /// The release's version map without its end marker: the 2017 map
     /// with every newer release's changes applied (§14), in the order a
-    /// file lists the classes.
+    /// file lists the classes. An archive release has no version map, and
+    /// asking for one panics.
     pub fn version_map(self) -> Vec<(&'static str, u32)> {
+        assert!(
+            self.container() == Container::Stream,
+            "release {} writes no version map",
+            self.0
+        );
         let mut map: Vec<(&'static str, u32)> = BASE.to_vec();
         let ups = UPS.iter().filter(|(r, _)| *r <= self);
         let downs = DELTAS.iter().filter(|(r, _)| *r >= self);
@@ -1147,17 +1213,20 @@ mod tests {
             "{2.0.1}",
             "{9.0.1}",
             "{12.0.1}",
-            "{21.0.1}",
-            "{26.1.189}",
+            "{28.0.1}",
+            "{2021.0.0}",
             "17.3",
             "",
         ] {
             assert_eq!(Release::of_version(other), None, "{other}");
         }
-        for r in Release::ALL {
+        assert_eq!(Release::of_version("{21.0.1}"), Some(Release::R2021));
+        assert_eq!(Release::of_version("{26.1.189}"), Some(Release::R2026));
+        for r in Release::ALL.into_iter().chain(Release::ARCHIVE) {
             assert_eq!(Release::of_version(r.version_string()), Some(r));
         }
         assert!(Release::R8 < Release::R2013 && Release::R2016 < Release::R2017);
+        assert!(Release::R2020 < Release::R2021);
     }
 
     #[test]

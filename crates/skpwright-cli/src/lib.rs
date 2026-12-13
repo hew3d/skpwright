@@ -505,30 +505,35 @@ fn mesh(p: &Parsed, io: &mut Io) -> i32 {
     OK
 }
 
-/// The target of `convert --to`: `None` for the 2026 container, else a
-/// release of the stream container. A release is named by its year
-/// (`2013` to `2020`) or the number its version string goes by (`3` to
-/// `8`, `13` to `20`).
-fn target(name: &str) -> Result<Option<skpwright::Release>, String> {
-    if name == "2026" {
-        return Ok(None);
+/// The target of `convert --to`: the 2026 container by content, or one
+/// release of either container. A release is named by its year (`2013`
+/// to `2027`) or, for a stream release, the number its version string
+/// goes by (`3` to `8`, `13` to `20`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    ByContent,
+    Release(skpwright::Release),
+}
+
+fn target(name: &str) -> Result<Target, String> {
+    let not_a_target = || {
+        format!(
+            "--to takes a year from 2013 to 2027, or a release number \
+             (3 to 8, 13 to 20), not \"{name}\""
+        )
+    };
+    let number = name.parse::<u32>().ok().ok_or_else(not_a_target)?;
+    if number == 2026 {
+        return Ok(Target::ByContent);
     }
-    let release = name
-        .parse::<u32>()
-        .ok()
-        .and_then(skpwright::Release::of_name)
-        .ok_or_else(|| {
-            format!(
-                "--to takes 2026, a year from 2013 to 2020, or a release number \
-                 (3 to 8, 13 to 20), not \"{name}\""
-            )
-        })?;
-    if release.grammar() {
-        return Ok(Some(release));
+    let release = skpwright::Release::of_name(number).ok_or_else(not_a_target)?;
+    if release.container() == skpwright::Container::Zip || release.grammar() {
+        return Ok(Target::Release(release));
     }
     let covered: Vec<String> = skpwright::Release::ALL
         .into_iter()
         .filter(|r| r.grammar())
+        .chain(skpwright::Release::ARCHIVE)
         .map(release_name)
         .collect();
     Err(format!(
@@ -538,8 +543,8 @@ fn target(name: &str) -> Result<Option<skpwright::Release>, String> {
     ))
 }
 
-/// A release as SketchUp names it: `2016`, `8`.
-fn release_name(r: skpwright::Release) -> String {
+/// A release as SketchUp names it: `2016`, `8`, `2025`.
+pub(crate) fn release_name(r: skpwright::Release) -> String {
     match r.number() {
         n if n >= 13 => format!("20{n}"),
         n => n.to_string(),
@@ -557,18 +562,20 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
         return FAILED;
     };
     let from = match (model.container, model.release()) {
-        (skpwright::Container::Zip, _) => "2026".to_string(),
-        (skpwright::Container::Stream, Some(r)) => release_name(r),
-        (skpwright::Container::Stream, None) => format!("version {}", model.version),
         (skpwright::Container::Unknown, _) => "unknown".to_string(),
+        (_, Some(r)) => release_name(r),
+        (_, None) => format!("version {}", model.version),
     };
     // The default is the other container: a 2026 file as 2017, any
-    // other as 2026.
+    // other by content.
     let to = to.unwrap_or(match model.container {
-        skpwright::Container::Zip => Some(skpwright::Release::R2017),
-        _ => None,
+        skpwright::Container::Zip => Target::Release(skpwright::Release::R2017),
+        _ => Target::ByContent,
     });
-    let target = to.map_or("2026".to_string(), release_name);
+    let target = match to {
+        Target::ByContent => "2026".to_string(),
+        Target::Release(r) => release_name(r),
+    };
     let output = match p.files.get(1) {
         Some(o) => o.clone(),
         None => {
@@ -591,13 +598,13 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
         return FAILED;
     }
     let bytes = match to {
-        Some(release) => model.to_release(release).map(|(bytes, notes)| {
+        Target::Release(release) => model.to_release(release).map(|(bytes, notes)| {
             for n in &notes {
                 io.note(&format!("note: {n}"));
             }
             bytes
         }),
-        None => skpwright::Document::from_model(&model)
+        Target::ByContent => skpwright::Document::from_model(&model)
             .and_then(|doc| {
                 for n in doc.notes() {
                     io.note(&format!("note: {n}"));
@@ -647,6 +654,9 @@ fn verify(p: &Parsed, io: &mut Io) -> i32 {
     }
     if skpwright::detect_container(&data) == skpwright::Container::Zip {
         if let Ok(doc) = skpwright::Document::open(&data) {
+            for n in doc.notes() {
+                io.note(&format!("note: {n}"));
+            }
             for name in doc.foreign_streams() {
                 io.note(&format!(
                     "note: {name} is compressed otherwise than SketchUp compresses it"
@@ -670,7 +680,14 @@ fn verify(p: &Parsed, io: &mut Io) -> i32 {
 fn copied(data: &[u8], repack: bool) -> Result<(Vec<u8>, Vec<String>), String> {
     let failed = |e: skpwright::Error| e.to_string();
     if repack {
-        return Ok((skpwright::repack(data).map_err(failed)?, Vec::new()));
+        let notes = match skpwright::detect_container(data) {
+            skpwright::Container::Zip => {
+                let doc = skpwright::Document::open(data).map_err(failed)?;
+                doc.notes().to_vec()
+            }
+            _ => Vec::new(),
+        };
+        return Ok((skpwright::repack(data).map_err(failed)?, notes));
     }
     match skpwright::detect_container(data) {
         skpwright::Container::Zip => {

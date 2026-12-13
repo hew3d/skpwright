@@ -58,6 +58,22 @@ fn path(p: impl AsRef<std::path::Path>) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// What `convert` says of a `--to` that names no release, up to the name.
+const NOT_A_TARGET: &str = "convert: --to takes a year from 2013 to 2027, \
+                            or a release number (3 to 8, 13 to 20), not";
+
+/// The years of the archive container that `--to` writes by the release's
+/// row, with the label and revision of each. 2026 is not here: `--to 2026`
+/// writes by content.
+const ROWS: [(&str, &str, u16); 6] = [
+    ("2021", "{21.1.332}", 11),
+    ("2022", "{22.0.354}", 13),
+    ("2023", "{23.1.315}", 13),
+    ("2024", "{24.0.594}", 14),
+    ("2025", "{25.0.634}", 17),
+    ("2027", "{27.0.267}", 18),
+];
+
 #[test]
 fn help_is_output_and_exits_0() {
     for args in [&["--help"][..], &["-h"], &["help"]] {
@@ -94,7 +110,7 @@ fn every_command_answers_help_with_its_own_page() {
     let r = skpwright(&["convert", "--to", "-h", "a.skp"]);
     assert_eq!(r.code, USAGE);
     assert!(
-        r.err.contains("--to takes 2026, a year from 2013 to 2020"),
+        r.err.contains(&format!("{NOT_A_TARGET} \"-h\"")),
         "{}",
         r.err
     );
@@ -396,10 +412,10 @@ fn convert_refuses_to_replace_a_file_without_force() {
 
 #[test]
 fn convert_takes_only_known_formats() {
-    let r = skpwright(&["convert", "--to", "2021", &corpus("2026/box.skp")]);
+    let r = skpwright(&["convert", "--to", "21", &corpus("2026/box.skp")]);
     assert_eq!(r.code, USAGE);
     assert!(
-        r.err.contains("--to takes 2026, a year from 2013 to 2020"),
+        r.err.contains(&format!("{NOT_A_TARGET} \"21\"")),
         "{}",
         r.err
     );
@@ -626,16 +642,16 @@ fn convert_to_a_release_writes_that_release() {
 fn convert_refuses_a_release_it_does_not_write() {
     let dir = scratch("refused");
     let out = path(dir.join("out.skp"));
-    // No release 9 to 12, no year before 2013 or after 2020, and none by
-    // another name.
+    // No release 9 to 12, no year before 2013 or after 2027, none by
+    // another name, and no release of 2021 or later by its number.
     for to in [
-        "0", "2", "9", "12", "21", "2003", "2008", "2012", "2021", "2025", "nine", "-3", "",
+        "0", "2", "9", "12", "21", "22", "23", "24", "25", "26", "27", "2003", "2008", "2012",
+        "2028", "nine", "-3", "",
     ] {
         let r = skpwright(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
         assert_eq!(r.code, USAGE, "{to}");
         assert!(
-            r.err
-                .contains("--to takes 2026, a year from 2013 to 2020, or a release number"),
+            r.err.contains(&format!("{NOT_A_TARGET} \"{to}\"\n")),
             "{to}: {}",
             r.err
         );
@@ -693,6 +709,172 @@ fn convert_names_a_version_that_is_no_release() {
 }
 
 #[test]
+fn convert_to_a_year_of_the_archive_writes_that_releases_row() {
+    let dir = scratch("to-row");
+    let input = dir.join("src.skp");
+    std::fs::copy(corpus("2017/box.skp"), &input).unwrap();
+    let source = skpwright::Model::read(&input).unwrap();
+    for (year, label, revision) in ROWS {
+        let r = skpwright(&["convert", "--to", year, &path(&input)]);
+        assert_eq!(r.code, OK, "{year}: {}", r.err);
+        let written = dir.join(format!("src-{year}.skp"));
+        assert!(r.err.contains("(2017) written as"), "{year}: {}", r.err);
+        assert!(
+            r.err.contains(&format!("src-{year}.skp ({year})")),
+            "{year}: {}",
+            r.err
+        );
+        let m = skpwright::Model::read(&written).unwrap();
+        assert_eq!(m.container, skpwright::Container::Zip, "{year}");
+        assert_eq!(m.version, label, "{year}");
+        assert_eq!(m.revision(), Some(skpwright::Revision(revision)), "{year}");
+        assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{year}");
+        assert_eq!(
+            m.geometry
+                .iter()
+                .map(|g| g.mesh.vertices.len())
+                .sum::<usize>(),
+            source
+                .geometry
+                .iter()
+                .map(|g| g.mesh.vertices.len())
+                .sum::<usize>(),
+            "{year}"
+        );
+        let file = path(&written);
+        let id = skpwright(&["id", &file]);
+        let line = format!("release   {year} (read and written)");
+        assert!(id.out.lines().any(|l| l == line), "{year}: {}", id.out);
+        let model = skpwright(&["model", &file]);
+        let line = format!("revision: {revision}");
+        assert!(
+            model.out.lines().any(|l| l == line),
+            "{year}: {}",
+            model.out
+        );
+        let verify = skpwright(&["verify", &file]);
+        assert_eq!(verify.code, OK, "{year}: {}", verify.err);
+    }
+}
+
+/// An archive input is written at the row asked for, whatever its own,
+/// and is named by its year.
+#[test]
+fn convert_moves_an_archive_file_to_another_year() {
+    let dir = scratch("between-rows");
+    for (file, from, to, label) in [
+        ("2025/SU_File.skp", "2025", "2021", "{21.1.332}"),
+        ("2021/battery_door.skp", "2021", "2025", "{25.0.634}"),
+        ("2027/f-layer-folder.skp", "2027", "2023", "{23.1.315}"),
+    ] {
+        let out = path(dir.join(format!("{from}-{to}.skp")));
+        let r = skpwright(&["convert", "--to", to, &corpus(file), &out]);
+        assert_eq!(r.code, OK, "{file}: {}", r.err);
+        assert!(
+            r.err.contains(&format!("({from}) written as")),
+            "{file}: {}",
+            r.err
+        );
+        assert_eq!(skpwright::Model::read(&out).unwrap().version, label);
+    }
+}
+
+#[test]
+fn convert_to_a_year_notes_what_its_row_does_not_hold() {
+    let dir = scratch("row-drops");
+    let note = |err: &str, about: &str| {
+        err.lines()
+            .any(|l| l.starts_with("skpwright: note: ") && l.contains(about))
+    };
+
+    // Hatch patterns are first held in 2027.
+    let out = path(dir.join("hatch-2021.skp"));
+    let file = corpus("2027/f-hatch-pattern.skp");
+    let r = skpwright(&["convert", "--to", "2021", &file, &out]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(note(&r.err, "hatch pattern"), "{}", r.err);
+    let m = skpwright::Model::read(&out).unwrap();
+    assert!(m.features.hatch_patterns.is_empty());
+
+    let out = path(dir.join("hatch-2027.skp"));
+    let r = skpwright(&["convert", "--to", "2027", &file, &out]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(!note(&r.err, "hatch pattern"), "{}", r.err);
+    let m = skpwright::Model::read(&out).unwrap();
+    assert!(!m.features.hatch_patterns.is_empty());
+
+    // Layer folders are first held in 2022.
+    let file = corpus("2027/f-layer-folder.skp");
+    for (year, held) in [("2021", false), ("2022", true)] {
+        let out = path(dir.join(format!("folders-{year}.skp")));
+        let r = skpwright(&["convert", "--to", year, &file, &out]);
+        assert_eq!(r.code, OK, "{year}: {}", r.err);
+        assert_eq!(!note(&r.err, "layer folders"), held, "{year}: {}", r.err);
+        let m = skpwright::Model::read(&out).unwrap();
+        assert_eq!(!m.features.layer_folders.is_empty(), held, "{year}");
+    }
+}
+
+/// `--to 2026` writes by content: `{27.0.267}` only for what was first
+/// held there, so no file of 2021 to 2025 is promoted to it.
+#[test]
+fn convert_to_2026_still_writes_by_content() {
+    let dir = scratch("by-content");
+    let mut cases = vec![
+        ("2017/box.skp".to_string(), "{26.2.0}"),
+        ("2027/f-hatch-pattern.skp".to_string(), "{27.0.267}"),
+    ];
+    for year in 2021..=2025 {
+        for entry in std::fs::read_dir(corpus(&year.to_string())).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if name.ends_with(".skp") {
+                cases.push((format!("{year}/{name}"), "{26.2.0}"));
+            }
+        }
+    }
+    let input = dir.join("src.skp");
+    let mut wrong = Vec::new();
+    for (file, label) in cases {
+        std::fs::copy(corpus(&file), &input).unwrap();
+        let r = skpwright(&["convert", "--force", "--to", "2026", &path(&input)]);
+        assert_eq!(r.code, OK, "{file}: {}", r.err);
+        let m = skpwright::Model::read(dir.join("src-2026.skp")).unwrap();
+        if m.version != label {
+            wrong.push(format!("{file}: {} for {label}", m.version));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn convert_without_to_writes_an_archive_file_as_2017_and_names_its_year() {
+    let dir = scratch("archive-default");
+    for (file, year) in [
+        ("2021/battery_door.skp", "2021"),
+        ("2022/paraspigoli.skp", "2022"),
+        ("2023/Mesa.skp", "2023"),
+        ("2024/formulas.skp", "2024"),
+        ("2025/SU_File.skp", "2025"),
+        ("2026/box.skp", "2026"),
+        ("2027/f-hatch-pattern.skp", "2027"),
+    ] {
+        let input = dir.join(format!("in{year}.skp"));
+        std::fs::copy(corpus(file), &input).unwrap();
+        let r = skpwright(&["convert", &path(&input)]);
+        assert_eq!(r.code, OK, "{file}: {}", r.err);
+        assert!(
+            r.err.contains(&format!("in{year}.skp ({year}) written as")),
+            "{file}: {}",
+            r.err
+        );
+        let written = dir.join(format!("in{year}-2017.skp"));
+        let m = skpwright::Model::read(&written).unwrap();
+        assert_eq!(m.release(), Some(skpwright::Release::R2017), "{file}");
+        assert_eq!(skpwright(&["verify", &path(&written)]).code, OK, "{file}");
+    }
+}
+
+#[test]
 fn id_names_the_release() {
     for (file, line) in [
         ("2017/box.skp", "release   2017 (read and written)"),
@@ -703,7 +885,42 @@ fn id_names_the_release() {
         assert_eq!(r.code, OK, "{file}");
         assert!(r.out.contains(line), "{file}: {}", r.out);
     }
-    let r = skpwright(&["id", &corpus("2026/box.skp")]);
+    // A file of the archive container: the year, by its label's major
+    // number.
+    for (file, year) in [
+        ("2021/battery_door.skp", 2021),
+        ("2022/paraspigoli.skp", 2022),
+        ("2023/Mesa.skp", 2023),
+        ("2024/formulas.skp", 2024),
+        ("2025/SU_File.skp", 2025),
+        ("2026/box.skp", 2026),
+        ("2027/f-hatch-pattern.skp", 2027),
+        ("2027/rev-ver-25.skp", 2025),
+    ] {
+        let r = skpwright(&["id", &corpus(file)]);
+        assert_eq!(r.code, OK, "{file}: {}", r.err);
+        let line = format!("release   {year} (read and written)");
+        assert!(r.out.lines().any(|l| l == line), "{file}: {}", r.out);
+    }
+}
+
+#[test]
+fn id_names_no_release_for_a_stream_file_labelled_21_or_later() {
+    let dir = scratch("id-stream-21");
+    let mut d = std::fs::read(corpus("2017/box.skp")).unwrap();
+    // {17.3.116} -> {21.3.116}, as in the conversion test above.
+    let v: Vec<u8> = "{17.3"
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let at = d.windows(v.len()).position(|w| w == v.as_slice()).unwrap();
+    d[at + 2..at + 4].copy_from_slice(&u16::to_le_bytes(b'2' as u16));
+    d[at + 4..at + 6].copy_from_slice(&u16::to_le_bytes(b'1' as u16));
+    let input = dir.join("odd.skp");
+    std::fs::write(&input, d).unwrap();
+    let r = skpwright(&["id", &path(&input)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.out.contains("{21.3.116}"), "{}", r.out);
     assert!(!r.out.contains("release"), "{}", r.out);
 }
 
@@ -732,4 +949,15 @@ fn a_convert_chain_returns_to_the_model() {
         m.geometry[0].mesh.vertices.len(),
         model.geometry[0].mesh.vertices.len()
     );
+}
+
+#[test]
+fn model_says_an_earlier_copy_is_ignored() {
+    let dir = scratch("earlier-copy");
+    let one = std::fs::read(corpus("2026/box.skp")).unwrap();
+    let two = dir.join("two.skp");
+    std::fs::write(&two, [one.as_slice(), &one].concat()).unwrap();
+    let ran = skpwright(&["model", &path(&two)]);
+    assert_eq!(ran.code, OK, "{}", ran.err);
+    assert!(ran.out.contains("earlier copy"), "{}", ran.out);
 }

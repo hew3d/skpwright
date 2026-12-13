@@ -13,6 +13,105 @@ JSON output; the entry says so under **Changed** or **Removed**.
 
 ## [Unreleased]
 
+SketchUp releases 2021 to 2025 are read from real saves of each release
+and written as one build of each year. The public API names them as
+releases, which changes three answers and one enum (see **Changed**).
+
+### Added
+
+- **Writer:** A model writes as any release 2021 to 2027, each as the
+  file one build of that year saves: `{21.1.332}` (revision 11),
+  `{22.0.354}` (13), `{23.1.315}` (13), `{24.0.594}` (14), `{25.0.634}`
+  (17), `{26.2.0}` (17) and `{27.0.267}` (18), with that build's
+  records, `meta/meta.dat` values, history entry and XML names.
+  `Model::write_as`, `to_release` and their `_with` forms take those
+  releases, and `ArchiveTarget::Release(release)` names one for
+  `Model::to_archive` and `Document::from_model_for`. What a release
+  does not hold is left out, with a note for each kind.
+- **Reader and writer:** `Release::R2021` to `R2027`, `Release::ARCHIVE`
+  (those seven) and `Release::container()`. `Release::ALL` still lists
+  the fourteen stream-container releases only.
+- **CLI:** `convert --to` takes the years 2021 to 2025 and 2027.
+  `--to 2026` still writes by content. `id` prints the `release` line
+  for a 2026-container file, and `convert` names the source's year.
+- **C ABI:** `skpwright_write_release` writes 2021 to 2027.
+- **Reader:** A file that holds two whole 2026-container files back to
+  back is read from the last one, with `Diagnostic::EarlierCopy { len }`
+  (JSON kind `earlier_copy`); it was refused. A write or a copy of it
+  holds the last file alone, with a note. `Diagnostic` is not
+  `#[non_exhaustive]`, so an exhaustive `match` on it needs the new arm.
+- **Corpus:** `corpus/2021` to `corpus/2025` hold 23 saves by third
+  parties (4, 5, 4, 4 and 6), whole and unmodified, each with its
+  origin, author, license and hash. `corpus/saves-2021-2025.sha256` pins
+  267 more confirmed saves that are not committed; they are read when
+  `SKPWRIGHT_SAVES21_DIR` names the collection that holds them.
+- **Tests:** A second mutation matrix (`cargo test --release -p
+  skpwright --features mutation --test mutation_builds`) makes each
+  value of each build's row wrong and requires a committed save to
+  detect it.
+- **Spec:** §16.27 tabulates what each build of 2021 to 2027 writes and
+  states how the saves were chosen and the written files checked.
+
+### Changed
+
+- `ArchiveTarget` has new variants. It is not `#[non_exhaustive]`, so an
+  exhaustive `match` on it needs an arm for them.
+- `Model` has a new hidden field. Code that builds a `Model` naming
+  every field no longer compiles; end the literal with
+  `..Default::default()`.
+- `Model::release()`, `Release::of_version` and `Release::of_name`
+  answer for the 2026 container: a model read from a `{26.2.0}` file
+  reports `Some(Release::R2026)` where it reported `None`, and
+  `of_name` takes the years 2021 to 2027. The numbers 21 to 27 are not
+  names.
+- `Model::write_as` and `to_release` write a 2026-container file for a
+  release 2021 to 2027, where they returned an error.
+  `skpwright_write_release` returns 0 for those years, where it returned
+  3.
+- The stream-layout predicates of `Release` (`has_pids` and the others)
+  panic for a release of the 2026 container.
+- `Feature::since` is revision 17 for the current-settings style record,
+  its modified flag, layer line styles, layer folders, page extras and
+  physically based materials, which saves before 2027 hold; it was 18
+  for all but the first. A model that holds only those is written by
+  content as `{26.2.0}`.
+- JSON: `features.material_pbr` no longer lists a material for an
+  attribute dictionary alone. The schema is unchanged.
+
+### Fixed
+
+- Writing a file of 2021 to 2025 by content (`convert --to 2026`,
+  `Model::write`) gave `{27.0.267}` at revision 18 for many of them;
+  it gives `{26.2.0}`.
+- A material with an attribute dictionary was reported as physically
+  based.
+- A scene of a file before 2025 could read as saving an environment, and
+  an empty scene display name as an override.
+- The unit in `meta/meta.dat` was written `Millimeters`, `Centimeters`
+  or `Meters`; SketchUp writes the singular.
+- A layer whose line style is not one of the twelve stock styles made
+  `convert` fail. The style is left out with a note naming the layer.
+- A camera whose up vector is a rounding step off square to its line of
+  sight was turned square; it is kept as read.
+- The stroke images of a sketchy-edge style were not read from files
+  before `{25.0.634}`, which name them by path alone.
+- A write at revision 17 kept the dictionaries of the hatch-pattern and
+  environment lists with no note, the first in a record only 2027 holds;
+  both are left out with a note.
+- An arc whose edges run against its sweep, or a full circle stored from
+  another start, was written naming the wrong end edges, and SketchUp
+  dropped the curve.
+- A model read from the 2026 container and written again lost the stored
+  settings of its active style and of its working style, which took the
+  current settings; both are kept. An active style without a style
+  document was written with every setting off and black.
+- Style colours stored as variant type 5 were not read, so such a style
+  read black.
+- A model preview that is a JPEG was replaced by a placeholder; it is
+  kept when writing release 2025, whose saves hold one.
+- Writing to a stream-container release reported page environments as
+  dropped for a model that uses none.
+
 ## [0.6.1] (2026-11-15)
 
 ### Added

@@ -1,11 +1,11 @@
 # The SketchUp `.skp` File Format
 
 This document specifies the SketchUp `.skp` releases 3 through 2020 and
-the files SketchUp 2026 and 2027 save, in the two containers they use:
+the files SketchUp 2021 to 2027 save, in the two containers they use:
 the stream container of releases 3 to 8 and 2013 to 2020 (one MFC
 `CArchive` stream, §2–§14) and the 2026 container (a ZIP archive holding a
-self-describing record tree, §16; observed as `{26.2.0}` and `{27.0.267}`
-only; releases 2021 to 2025 use the same container). §2–§13 give the stream
+self-describing record tree, §16; observed from `{21.0.339}` to
+`{27.0.267}`, `corpus/2021/` to `corpus/2027/`). §2–§13 give the stream
 container's layout as release 2017 writes it; §14 derives every other
 release of it from that layout as delta rules. The specification is established by
 clean-room reverse engineering. Every statement derives from observing
@@ -1490,11 +1490,10 @@ guarantees it.
 
 A file names its release in the header version string (§2): `{3.0.1}` …
 `{8.0.1}`, `{13.0.1}` … `{16.0.1}`, `{17.x}`, `{18.0.1}`, `{19.0.1}`,
-`{20.0.1}` and, in the 2026 container, `{26.x}` and `{27.x}`. SketchUp
-saves releases 3 to 2020 as the stream container; the 2026 container
-(§16) is what the observed files of 2026 and 2027 hold. There are no
-releases 9 to 12, and no corpus file carries a version string of 2021 to
-2025. Two third-party files outside the corpus do (§16.27).
+`{20.0.1}` and, in the 2026 container, `{21.x}` … `{27.x}`. SketchUp
+saves releases 3 to 2020 as the stream container and releases 2021 to
+2027 as the 2026 container (§16; `corpus/2021/` to `corpus/2027/`).
+There are no releases 9 to 12.
 
 The base is the 2017 layout of §3–§13. A release from 2013 to 2016 is
 that layout minus or plus the delta rules of §14.2, a release from 3
@@ -1694,7 +1693,17 @@ files saved by SketchUp carry other minor and build numbers (§2).
 | 2018 | `{18.0.1}` | read and write via the shared grammar: the 2017 layout with the rules of §14.5 |
 | 2019 | `{19.0.1}` | read and write via the shared grammar: 2018 plus the rules of §14.5 that name 2019 |
 | 2020 | `{20.0.1}` | read and write via the shared grammar: 2019 plus the rules of §14.5 that name 2020, minus the dash pattern's second id |
-| 2026, 2027 (2021 to 2025 share the container) | `{26.2.0}`, `{27.0.267}` | the container of the observed files of 2026 and 2027, which releases 2021 to 2025 also use: a ZIP archive after the leading string records, holding a self-describing record tree; §16 specifies it (`corpus/2026/`, `corpus/2027/`). No corpus file carries a version string of 2021 to 2025; two third-party files outside it do (§16.27); a file whose string records are followed by a ZIP archive is read as §16 whatever its version string |
+| 2021 | `{21.1.332}` | read and write in the 2026 container (§16) at the build the string names: revision 11 (§16.27; `corpus/2021/`) |
+| 2022 | `{22.0.354}` | read and write in the 2026 container: revision 13 (§16.27; `corpus/2022/`) |
+| 2023 | `{23.1.315}` | read and write in the 2026 container: revision 13 (§16.27; `corpus/2023/`) |
+| 2024 | `{24.0.594}` | read and write in the 2026 container: revision 14 (§16.27; `corpus/2024/`) |
+| 2025 | `{25.0.634}` | read and write in the 2026 container: revision 17 (§16.27; `corpus/2025/`) |
+| 2026 | `{26.2.0}` | read and write in the 2026 container: revision 17, the web app's build (`corpus/2026/`) |
+| 2027 | `{27.0.267}` | read and write in the 2026 container: revision 18 (`corpus/2027/`) |
+
+The 2026 container is a ZIP archive after the leading string records,
+holding a self-describing record tree. A file whose string records are
+followed by a ZIP archive is read as §16 whatever its version string.
 
 For 2013 to 2016 and for releases 3 to 8 the grammar reproduces every
 committed file, and every file of the same-session sets (92 per
@@ -2385,7 +2394,33 @@ saves, each the same base model with one feature added or one setting
 changed (`corpus/2027/README.md`); they pin everything added after 2017,
 §16.17 to §16.26, and the format is otherwise the one of the 2026 files.
 Its `rev-` files, SketchUp files with one version field changed, pin the
-model revision (§16.27). Persistent ids survive the conversion (renumbered only where
+model revision (§16.27).
+
+The files of `corpus/2021/` to `corpus/2025/` are saves of SketchUp 2021
+to 2025 and of the web app in those years, made by third parties and
+committed whole and unmodified (each directory's README gives a file's
+origin, license and hash). They pin what differs from one build to the
+next (§16.27). A count in this section may also run over the 267
+confirmed saves outside the corpus, which
+`corpus/saves-2021-2025.sha256` pins by hash; a claim cites a corpus
+file wherever one holds the fact. A **confirmed save** is a file with
+all four marks of SketchUp's own writer:
+
+- the last entry of its save history (§16.27) names `SketchUp Client
+  (Windows)`, `(Mac)` or `(MacQt)` followed by the version of the header
+  string, or `SketchUp Web`;
+- every ZIP local header has version-needed `0x2d` and a 20-byte extra
+  field;
+- the integrity word (§16.15) checks, and every compressed entry is the
+  stream zlib gives for its content at the entry's level (§16.1);
+- the first entry is `meta/model_thumbnail.png`.
+
+A file that fails one of them is read like any other and is evidence for
+no layout: a header string can be copied by any tool. Third-party files
+have no COLLADA export and no content dump; what they pin is checked by
+reproducing them byte for byte and by the rebuild of §16.27.
+
+Persistent ids survive the web app's conversion of a 2017 file (renumbered only where
 the 2017 file held duplicates), so every field below is pinned to the
 value the 2017 decode gives for the same entity. `tools/skp26.py` is the
 instrument; `crates/skpwright/tests/read26.rs` checks every corpus pair
@@ -2406,17 +2441,26 @@ brackets. Colours are 4 bytes R, G, B, A (`12 34 56 FF` for RGB
 ```
 0x00  FF FE FF 0E + "SketchUp Model"     string record (§2.1)
 0x20  FF FE FF 08 + "{26.2.0}"           version string record ({27.0.267}: FF FE FF 0A …)
-0x34  13 bytes                            56 46 46 08 00 01 00 + u16 revision (11 00; §16.27) + the integrity word (§16.15; at 0x38 in a {27.0.267} file, revision 12 00)
+0x34  13 bytes                            56 46 46 08 00 01 00 + u16 revision (11 00; §16.27) + the integrity word (§16.15)
 0x41  ZIP archive                         PK\x03\x04 …, EOCD at the end
 ```
 
-ZIP offsets count from the archive's first byte (0x41). Entries are
+The 13 bytes follow the version string record, so they start at 0x34
+after an 8-character string and at 0x38 after a 10-character one
+(`corpus/2021/tool_holder_4.skp`, `{21.1.0}`, at 0x34;
+`corpus/2021/Clip2040_v1.skp`, `{21.1.332}`, at 0x38). Their first seven
+bytes are the same in every committed file of `corpus/2021/` to
+`corpus/2027/` and in all 267 confirmed saves outside the corpus
+(`corpus/saves-2021-2025.sha256`); the revision runs from 8 to 18
+(`08 00` at 0x3f of `corpus/2021/battery_door.skp`).
+
+ZIP offsets count from the archive's first byte. Entries are
 stored or DEFLATE-compressed with valid CRC-32s:
 
 | entry | contents |
 |---|---|
 | `model.dat` | the model: a record tree (§16.2) |
-| `meta/meta.dat` | the same record format (§16.2) with one-byte tag values: a `0x64` container holding `0x75` the version string (`26.2.0`), `0x76` u16 (26), `0x77`/`0x73` u16 (1, 1), `0x74` u16 the model revision (17; §16.27), `0x66` the model GUID (16 bytes, new on every save), `0x67`/`0x68` the two preview image records, and last `0x78` the save history (§16.27); a `{27.0.267}` file holds `27.0.267`, 26, 3, 1, 18 |
+| `meta/meta.dat` | the same record format (§16.2) with one-byte tag values: a `0x64` container holding `0x75` the version string (`26.2.0`), `0x76` u16 (26), `0x77`/`0x73` u16 (1, 1), `0x74` u16 the model revision (17; §16.27), `0x66` the model GUID (16 bytes, new on every save), `0x67`/`0x68` the two preview image records, and last `0x78` the save history (§16.27); a `{27.0.267}` file holds `27.0.267`, 26, 3, 1, 18. The values of each build, and the records between `0x68` and `0x78`, follow the table |
 | `materials/<name>/material.xml` | one per material and per layer (`Layer_<name>`); §16.6 |
 | `materials/<name>/<image>` | texture images, byte-identical to the 2017 embedded images; a physically based material's maps are re-encoded PNGs (§16.20) |
 | `hatchpatterns/<name>/hatchpattern.xml`, `hatchpatterns/<name>_1/thumbnail.jpg` | a hatch pattern's definition, and its preview (§16.17) |
@@ -2428,6 +2472,27 @@ The 2017 header's per-model GUID (§2) is not carried over: the
 conversion writes a new GUID into `meta/meta.dat` (`0x66`), and the 2017
 value appears nowhere in the archive.
 
+The records of `meta/meta.dat` come in one order in every committed file
+of `corpus/2021/` to `corpus/2027/` and in all 267 confirmed saves
+outside the corpus: `0x75`, `0x76`, `0x77`, `0x73`, `0x74`, `0x66`,
+`0x67`, `0x68`, `0x69`, `0x6a`, `0x6b`, `0x6c`, `0x6e`, `0x71`, `0x79`,
+`0x72`, `0x6d`, `0x70`, `0x6f`, `0x78`. Offsets below are in the
+decompressed entry.
+
+| tag | contents |
+|---|---|
+| `0x75`, `0x76`, `0x77`, `0x74` | the version string without braces, two u16 and the model revision; they follow the build (§16.27). `0x75` is at 0x6; `0x76`, `0x77` and `0x74` are at 0x14, 0x1c and 0x2c after an 8-character version (`corpus/2021/Clip2040_v1.skp`) and at 0x12, 0x1a and 0x2a after a 6-character one (`corpus/2021/tool_holder_4.skp`) |
+| `0x73` | u16 1 in every file |
+| `0x67`, `0x68` | each `0x2328` {`0x2329` the image type, `0x232a` the archive path}: `meta/model_thumbnail.png` and `meta/preview_thumbnail.png`, type 4 (PNG) |
+| `0x69` | u8 1 in every corpus file (undecoded) |
+| `0x6a`, `0x6b` | strings, empty in every corpus file but one, a template, where they read as its name and description (`corpus/2024/startup_seed.skp`: `Plan View` at 0xb9, a sentence about the template at 0xc8; **candidate**) |
+| `0x6c`, `0x6e` | empty in every corpus file (undecoded) |
+| `0x71`, `0x72` | u8 0 in every corpus file (undecoded) |
+| `0x79` | u8 0; absent at revision 8 and present from revision 11 (§16.27; `corpus/2021/Clip2040_v1.skp` at 0xda, where `corpus/2021/battery_door.skp` holds `0x72`) |
+| `0x6d` | the name of the model's length unit, singular but for inches: `Inches`, `Feet`, `Millimeter`, `Centimeter`, `Meter` (`corpus/2021/Clip2040_v1.skp` 0xe8 `Millimeter`; `corpus/2022/paraspigoli.skp` 0xe6 `Centimeter`; `corpus/2022/minecraft_torch.skp` 0xe6 `Meter`; `corpus/2025/genuine_count_2.skp` 0xe8 `Inches`; `corpus/2026/units-engineering.skp` 0xe6 `Feet`). Outside the corpus: 214 `Millimeter`, 27 `Meter`, 18 `Inches`, 8 `Centimeter` of 267 confirmed saves |
+| `0x70` | u8 1 in every corpus file, and 0 in 5 of the 7 `{25.0.634}` saves among the 267 outside the corpus (undecoded) |
+| `0x6f` | a string: the path the file was saved to, on the saving machine. A desktop save holds a local path, a web-app save a path under `/files/offline/` or `/tmp/`. It can be empty (`corpus/2023/openskptestcube_1_2023.skp` at 0xfa; `corpus/2024/OVHD_PANEL_SUPPORT.skp` at 0xff) |
+
 Each entry's general-purpose flag word records the zlib level it was
 written at. In the files of `corpus/2027/` (every entry method 8):
 
@@ -2437,12 +2502,34 @@ written at. In the files of `corpus/2027/` (every entry method 8):
 | `0x0000` | 0 (stored blocks) | PNG and JPEG entries, `classifications/*.skc`, and everything under `environments/`, `environment.xml` included |
 | `0x0002` | 9 (maximum) | `hatchpatterns/*/hatchpattern.xml` |
 
-The entries are listed in this order: `meta/`, `hatchpatterns/`,
-`materials/`, `thumbnails/`, `styles/`, `environments/`,
-`classifications/`, and `model.dat` last (`corpus/2027/i-hatch-texture.skp`,
-`g-env.skp`, `g-pbr-full.skp`). A level-9 stream (all 25 in the corpus) is
+The files of `corpus/2021/` to `corpus/2025/` hold the same flags for
+the same kinds of entry, and all 267 confirmed saves outside the corpus
+write back byte for byte from their entries' content at these levels.
+
+The entries are listed in this order: `meta/model_thumbnail.png`,
+`meta/preview_thumbnail.png`, `meta/meta.dat`, `hatchpatterns/`,
+`materials/`, `matched_photos/`, `watermarks/`, `thumbnails/`, `styles/`,
+`environments/`, `classifications/`, and `model.dat` last
+(`corpus/2027/i-hatch-texture.skp`, `g-env.skp`, `g-pbr-full.skp`;
+`corpus/2026/match-photo.skp`; `corpus/2022/minecraft_torch.skp` for
+`watermarks/` and `thumbnails/`). No confirmed save of 2021 to 2025
+holds `matched_photos/`, so its place there is a **candidate** taken
+from the 2026 file. A level-9 stream (all 25 in the corpus) is
 reproduced by zlib 1.2.12 at level 9, and by this project's encoder
 (`docs/WRITING.md`).
+
+A file can hold one thumbnail: no `meta/preview_thumbnail.png`, and
+`meta/meta.dat` as the second entry (5 of 267 confirmed saves outside
+the corpus, all `{25.0.634}`; no corpus file). The bytes under
+`meta/model_thumbnail.png` can be a JPEG (`ff d8 ff e0`), which `0x67`
+then declares as type 1 with a quality `0x232c` of 90 (5 of 267, all
+`{25.0.634}` saves of one author; **candidate**).
+
+A file that holds two whole `.skp` files end to end, each with its own
+header and archive, is read as the last of them (**candidate**: 2 files
+outside the corpus hold two, neither a confirmed save; one holds two
+different saves and the web app shows the second, the other two
+identical ones).
 
 ### 16.2 The record tree
 
@@ -2493,12 +2580,14 @@ tags known to be containers.
 | `0x0205` | classification: `0x6784` {`0x6785` source path, `0x6786` name, `0x6787` archive entry} |
 | `0x020e` | a behaviour record `0x1b58` for the model itself (all fields 0 in every observed file; §16.5) |
 | `0x020c` | u8: anti-aliased textures (Model Info ▸ Rendering; the 2017 flag is in §10.11) |
-| `0x0210` | environments `0x7918` {`0x7919` the list, `0x791a` the current environment} (§16.21); an empty `0x7919` when there are none |
-| `0x0214` (u8 0), `0x020f` (u32 0), `0x0213 > 0x7d64 > 0x7d65` | constant in every observed file (undecoded) |
+| `0x0210` | environments `0x7918` {`0x7919` the list, `0x791a` the current environment} (§16.21); an empty `0x7919` when there are none. Present from `{25.0.571}` (`corpus/2025/genuine_count_2.skp` at 0x194a), absent before (§16.27) |
+| `0x020f` (u32 0) | constant in every file of `corpus/2021/` to `corpus/2027/` (undecoded) |
+| `0x0214` (u8 0), `0x0213 > 0x7d64 > 0x7d65` | constant where present (undecoded): in every `{26.2.0}` and `{27.0.267}` corpus file (`corpus/2026/box.skp` at 0x1c138 and 0x1c223) and in no save of 2021 to 2025 (§16.27) |
 | `0x020d` | u32: 1 in every file the web app saved right after loading (the thirteen conversions of `corpus/2026` added with `match-photo`, each after a reload), 2 and 3 in corpus files it converted later in one session (`feature-pack`, `house-plus`): state of the app session, not of the model; carried as `Model::app_session_count` |
 | `0x0201` | matched photos `0x2904` ×N (§16.15); empty when there are none |
 | `0x0202` | the id of a matched photo; present only when one exists (`match-photo`: its one photo) |
-| `0x0063` (u32 0), `0x020a` (the string `meta/meta.dat`) | constant in every observed file |
+| `0x020a` (the string `meta/meta.dat`) | constant in every file of `corpus/2021/` to `corpus/2027/`; the first section |
+| `0x0063` (u32 0) | constant where present: the first record of `0x01f4` from revision 12 (`corpus/2022/Camera_holder_Magician.skp` at 0x6), absent at revisions 8 and 11 (`corpus/2021/Clip2040_v1.skp`; §16.27). The same word is the first record of `0x01f9`, `0x1770` and `0x1771`, the definition list (0x10b6, 0x10c6 and 0x10d6 of the same file) |
 | `0x0215` | the procedure registry `0x7d82` ×N (§16.26); an empty `0x7d82` when there are none |
 | `0x0218` | the coordinate reference system `0x7e90` (§16.23); an empty `0x7e90` when none is set |
 
@@ -2509,7 +2598,14 @@ follows `0x0208`). `0x0211`, `0x0215` and `0x0218` are absent from all 91
 files of `corpus/2026` (and from `theater-2026.skp`); every SketchUp 2027 file of `corpus/2027` holds
 all four, empty when the feature is unused (`rev-r74-0-box.skp` is a
 web-app file with one field changed, §16.27). `0x0210 > 0x7918 > 0x7919` is empty in the
-2026 files.
+2026 files and in every save of 2025 (`corpus/2025/`, and 13 of 13
+`{25.0.x}` saves among the 267 confirmed saves outside the corpus).
+
+A file of 2021 to 2025 holds the same sections in the same order, less
+those its build does not write: `0x0063`, `0x0210`, `0x0213` and
+`0x0214` by the rules of §16.27, and `0x0211`, `0x0215` and `0x0218`,
+which no save before 2027 holds. `corpus/2021/battery_door.skp`
+(`{21.0.339}`) holds none of the seven.
 
 ### 16.4 Entities
 
@@ -2546,17 +2642,17 @@ drawing-element header (its id is the id instances refer to) and pools:
 | `0x1393` section planes | `0x445c` | drawing element, plane `0x445d` (4 f64), name `0x445e`, symbol `0x445f`, hatch pattern id `0x4460` when one is set (§16.19) |
 | `0x1394` | — | id of the active section plane (present only while one is active; read as `GeometryRun::active_section`) |
 | `0x1395` 3D polylines | `0x4844` | drawing element, points `0x4845` (n × 3 f64, inches; §10.13) |
-| `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), `0x4a3a` u8 0, first and last member edge `0x4a3b` / `0x4a3c` in chain order: the members run in the edges' own start-to-end direction from the edge whose start vertex is a chain end (a closed chain from its first edge). SketchUp drops a curve whose ends do not match its chain (a written file re-saved, `docs/WRITING.md`) |
+| `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), `0x4a3a` u8 0, first and last member edge `0x4a3b` / `0x4a3c`. A plain curve's run in chain order: the members run in the edges' own start-to-end direction from the edge whose start vertex is a chain end (a closed chain from its first edge). An arc's are the edges at its start and end angle (`0x4c2d`), whichever way they run and wherever their storage starts (`corpus/2021/battery_door.skp`: a full circle whose first edge is not its first stored one). SketchUp drops a curve whose ends do not match (a written file re-saved, `docs/WRITING.md`) |
 | `0x1397` arc curves | `0x4c2c` | curve `0x4a38`, arc frame `0x4c2d` (16 f64): centre, unit normal, plane offset (−normal·centre), the radius-scaled x axis, the y axis (normal × x), the radius, and the start and end angles from the x axis (radians; a full circle ends at 0 or 2π). The 2017 body (§6.4) holds centre, normal, x, start, end, y |
 | `0x1398` texts | `0x55f0` | §16.13 |
 | `0x1399` dimensions | `0x5bcc` | §16.13 |
 | `0x139a` radial dimensions | `0x5dc0` | §16.13 |
 | `0x138e` | — | id list of the container's top-level entities, in order; absent from a container with none (`empty`) |
 | `0x13a0` | — | the container's bounding box: min and max corners (6 f64, inches), present exactly when bit 0 of `0x139f` is set. It is the box around the vertices; the 3D polyline points; the guide points (the point, not the tape anchor: `construction-point`) and the guide lines' anchor points (`guide`); the leader end of each radial dimension (§10.12) and of each pushpin text (its anchor plus the leader offset); both ends of each linear dimension's line (the anchors moved by the offset, `0x5bd1`, §16.13); and, for each placed instance, group and image, the eight corners of the placed definition's box under the placement transform. Section planes and screen texts do not count. All 1,481 containers of the 2026 corpus and theater-2026 match this to within 1e-6 inch; where placement transforms are composed, the values differ in the last few bits |
-| `0x139f` | — | u8 bit set. Bit 0: the container holds entities and is in the model — the root, or a definition placed from the root directly or through other placements; SketchUp caches the bounds `0x13a0` of exactly those containers. An unplaced definition, a definition placed only inside unplaced ones, and an empty root have it clear (all 1,481 containers of the 2026 corpus and theater-2026). Values: 1 on 632 of the 728 corpus containers, 0 on 87, 3 on 7, 5 on 2; theater-2026 holds 753 more, 720 with 1 and 33 with 0. Bits 1 and 2 appeared when a text and a section plane were first created (web-app pairs; `house-plus` holds 5, `feature-pack` 1); they do not follow the container's content, the definition flag or the kind (`feature-pack` holds texts and section planes with 1, a root with neither holds 3), so they record history, and their meaning is **undecoded**. Carried as `GeometryRun::container_flags`; a writer derives bit 0 |
+| `0x139f` | — | u8 bit set, present from `{24.0.594}` (`corpus/2024/OVHD_PANEL_SUPPORT.skp` at 0x2680) and absent before (`corpus/2024/formulas.skp`, `{24.0.553}`; §16.27). Bit 0: the container holds entities and is in the model — the root, or a definition placed from the root directly or through other placements; SketchUp caches the bounds `0x13a0` of exactly those containers. An unplaced definition, a definition placed only inside unplaced ones, and an empty root have it clear (all 1,481 containers of the 2026 corpus and theater-2026). Values: 1 on 632 of the 728 corpus containers, 0 on 87, 3 on 7, 5 on 2; theater-2026 holds 753 more, 720 with 1 and 33 with 0. Bits 1 and 2 appeared when a text and a section plane were first created (web-app pairs; `house-plus` holds 5, `feature-pack` 1); they do not follow the container's content, the definition flag or the kind (`feature-pack` holds texts and section planes with 1, a root with neither holds 3), so they record history, and their meaning is **undecoded**. Carried as `GeometryRun::container_flags`; a writer derives bit 0 |
 | `0x139d` snaps | `0x7530` | §16.25 |
 | `0x13a4` | — | in the entity container of a procedure's definition: `0x13ec > 0x1388`, an entity container holding the result (§16.26) |
-| `0x139b`, `0x139e` | — | `0x139b > 0x639f > 0x63a0`: the container's relationships, `0x639c` ×N {`0x639d`, `0x639e` the two related entities' ids} (§7.1; empty `0x63a0` when there are none); an empty `0x139e`, constant in every observed file |
+| `0x139b`, `0x139e` | — | `0x139b > 0x639f > 0x63a0`: the container's relationships, `0x639c` ×N {`0x639d`, `0x639e` the two related entities' ids} (§7.1; empty `0x63a0` when there are none); an empty `0x139e`, present from `{21.1.331}` (`corpus/2021/Clip2040_v1.skp` at 0x12848) and absent before (`corpus/2021/SpacerConnector.skp`, `{21.1.299}`; §16.27) |
 
 `annotation-order` holds every list in its root container:
 `0x1395` comes between the guide points `0x1392` and the section
@@ -2625,7 +2721,7 @@ Light]1`); the texture image is stored under the basename of
 | `0x32ca` | u8: 1 when the material belongs to another entity (every layer colour, 166 of them; both image entities' `Image1`), else 0 |
 | `0x32cb` | empty in every observed file |
 | `0x32cd` | u32 JPEG quality (0–100), present only on JPEG-textured materials: 44, 53, 70, 80, 90, 92 and 99 observed, 70 the most common. Two library textures whose images use the standard scaled quantisation tables store exactly those tables' quality (92); imported images with standard tables of quality 75–100 store 70, so the field is a quality setting rather than a measurement of the image. It is the "u32 after JPEG texture payloads" of 2017, value for value (§8.1) |
-| `0x32ce` | `0x2134`: archive path of the material's thumbnail |
+| `0x32ce` | `0x2134`: archive path of the material's thumbnail. No corpus file holds it. Of the 267 confirmed saves outside the corpus, 13 of the 33 of 24.x and 9 of the 13 of 25.x do and none of 2021 to 2023; no rule for which files hold it is known (§16.16) |
 | `0x32cf` | id of a hatch pattern, present only on a material that uses one (§16.17) |
 
 Its `material.xml` holds the rest, on one `<mat:material>` element:
@@ -2650,7 +2746,18 @@ Its `material.xml` holds the rest, on one `<mat:material>` element:
   `metallicFactor`, `roughnessFactor`, `normalMapStyle`, `normalScale`,
   `occlusionStrength`, `baseColorFactor`) whose values are identical in
   all 323 materials of the 2026 corpus. SketchUp 2027 varies them
-  (§16.20).
+  (§16.20). A file before 2025 holds fewer of these names (§16.20).
+
+A material's attribute dictionaries are in the document and not in
+`model.dat`: an `<n0:AttributeDictionaries count>` element inside
+`<mat:material>`, in the namespace
+`http://sketchup.google.com/schemas/1.0/types` that the element declares
+with an `xmlns:n0` attribute, holding `<n0:AttributeDictionary name
+count>` and `<n0:Attribute key type>` elements
+(`corpus/2022/minecraft_torch.skp`, `materials/Ty_Red/material.xml`:
+the declaration at 0x15c, the element at 0x199, two dictionaries of a
+renderer). The `xmlns:` attribute is a namespace declaration and no
+property of the material.
 
 `0x30d6` (in `0x01f7`) is the current paint material's id (web-app pair:
 selecting a material for painting).
@@ -2666,8 +2773,9 @@ that XML), `0x3c90` (u32, the layer's page behaviour, 0 in every 2026
 file; the 2017 layer's trailing u32, §8.3), and `0x3c91`, the id of a
 dash pattern, when the layer names one. The layer-folder root
 `0x3a9b > 0x3e80` {`0x3e81`, `0x3e83`, `0x3e84` empty; `0x3e82`, `0x3e85`
-u8 0} is empty in the 2026 files; SketchUp 2027 fills it with folders
-(§16.18).
+u8 0} is empty in the 2026 files; a file with folders fills it
+(§16.18). The root is in every file from `{21.0.339}`
+(`corpus/2021/battery_door.skp` at 0xf08, empty).
 
 ### 16.7 Texture placement
 
@@ -2688,8 +2796,12 @@ An attribute set `0x36b1 > 0x36b2 > 0x36b3` holds a dictionary: name
 f64, `0x38aa` bool (1 byte), `0x38ad` string, `0x38ae` array. Option
 sets (`0x61ac`) use the same values with key tag `0x61ad`.
 
-The model's `ModelProperties` (`0x0209`) holds `IsLive` in every 2026
-file; a 2017 file's lacks it, and both SketchUp's conversion and a
+The model's `ModelProperties` (`0x0209`) holds `IsLive` in every file
+from revision 11 (`corpus/2021/Clip2040_v1.skp`, the key at 0xb0) and in
+none of revision 8 (`corpus/2021/battery_door.skp`, whose dictionary
+holds its other keys; 0 of 85 revision 8 saves among the 267 confirmed
+saves outside the corpus, 182 of 182 later ones). A 2017 file's lacks
+it, and both SketchUp's conversion and a
 web-app save of a file without it add it as false, in key order.
 
 Dictionaries sit in the entity base `0x05dc > 0x05dd` of the record
@@ -2762,7 +2874,8 @@ styles before 2019, layer folders before 2020, styles before 6).
 | `0x34cb` | f64 | 2D zoom in two-point perspective (1.0 unzoomed) |
 | `0x34cc` / `0x34cd` | f64 | 2D pan in two-point perspective, fractions of the view |
 | `0x34c9` | f64 | the camera's image width in model units (inches), 0 while unset (`corpus/2027/j-camera-width.skp`; in a stream-container file the first f64 of the camera tail, `corpus/2020/camera-width.skp`) |
-| `0x34c6` / `0x34c7` / `0x34ce` | u8 | 1 / 0 / 0 (undecoded) |
+| `0x34c6` / `0x34c7` | u8 | 1 / 0 (undecoded) |
+| `0x34ce` | u8 | 0 in every corpus file, and 1 in 12 of the 267 confirmed saves outside the corpus (undecoded). Present from `{22.0.353}` (`corpus/2022/Camera_holder_Magician.skp` at 0x510) and absent before (`corpus/2022/v_slot_RPI_mount.skp`, revision 12; §16.27) |
 | `0x34c8` | — | empty (undecoded) |
 
 In a definition's thumbnail camera, `0x34c0` / `0x34c1` are 0 / 0 for a
@@ -2857,6 +2970,18 @@ this order:
 `0x7388` and `0x738c` are absent from the 2026 files and present in every
 2027 file; the ambient occlusion and horizon records are present in
 both, at their defaults in the 2026 files.
+
+The last seven records arrive with the build (§16.27). A `{21.0.339}`
+file holds the 68 records from `0x733d` to `0x737f`
+(`corpus/2021/battery_door.skp`). `0x7382` comes at revision 11
+(`corpus/2021/Clip2040_v1.skp` at 0x797, value 0;
+`corpus/2021/SpacerConnector.skp` at 0x797, value 1). `0x7383`, `0x7385`
+and `0x7386` come at `{24.0.0}` (`corpus/2024/OVHD_PANEL_SUPPORT.skp` at
+0x7af, 0x7b6 and 0x7c0; absent in
+`corpus/2023/openskptestcube_1_2023.skp`). `0x738b`, `0x7389` and
+`0x738a` are in every `{26.2.0}` and `{27.0.267}` corpus file
+(`corpus/2026/box.skp` at 0x7ac, 0x7b3 and 0x7bd) and in no save of 2021
+to 2025.
 
 Evidence: every bracketed setting has a SketchUp Make 2017 pair (Styles
 ▸ Edit, one control each) converted by the web app, changing exactly
@@ -3041,7 +3166,52 @@ its `styles/<name>/style.xml` (§16.10). A sketchy-edge style's strokes
 are item 1013 there, a type-13 variant `<nprEdge dropoutLength
 fadeFactor width useHalo haloLength numProtos>` with its `<lengths>`
 and `<images>` (`<image id path file_name>`, `./Stroke_<variant>_<length>.png`),
-whose files sit beside the document (§10.8; `style-sketchy`).
+whose files sit beside the document (§10.8; `style-sketchy`). A colour item
+is variant type 4 or, in styles of older origin, type 5; both hold the
+RGBA bytes as a signed integer (`corpus/2021/Clip2040_v1.skp`, item 2003
+`-4476252`).
+
+The items a style document holds follow the build that saved it. Offsets
+are in the named style's `style.xml`, at the `<sty:item>` element.
+
+| items | held by |
+|---|---|
+| 1000 to 1002, 1004 to 1012, 1014 to 1016, 2001 to 2008, 4000 to 4006, 5000, 5001, 7000 to 7005, 7008, 7010 to 7018, 8000 to 8003 | every file: the 52 items of a 2021 or 2022 document (`corpus/2021/battery_door.skp`) |
+| 4007 | from `{23.0.0}` (`corpus/2023/Mesa.skp` at 0xb42; absent in `corpus/2022/Outlet_Lock.skp`) |
+| 8100, 8102, 8103 | from `{24.0.0}` (`corpus/2024/OVHD_PANEL_SUPPORT.skp`, 8100 at 0x131d; absent in `corpus/2023/openskptestcube_1_2023.skp`) |
+| 8101 (type 1, `1`) | saves of 2024 and 2025: every file of `corpus/2024/` and `corpus/2025/` (`OVHD_PANEL_SUPPORT.skp` at 0x136e). Among the confirmed saves outside the corpus the web line of `{24.0.0}` lacks it, and so does one of the two `{24.0.594}` saves there |
+| 8104 (type 3, `32`) | some saves of 2024 and 2025: `corpus/2024/OVHD_PANEL_SUPPORT.skp` (0x1462), `startup_seed.skp`, `test_export.skp` and `corpus/2025/SU_File.skp` (`{25.0.575}`); not `corpus/2024/formulas.skp` (`{24.0.553}`), the five `{25.0.571}` files or the two `{24.0.594}` saves outside the corpus |
+| 8105 to 8107 | every `{26.2.0}` and `{27.0.267}` corpus file; of the 267 confirmed saves outside the corpus, one, of `{24.0.483}` |
+| 7019, 7020 | SketchUp 2027's saves (§16.22); in none of the 183 style documents of `corpus/2026` |
+| 1013 | a style with sketchy strokes, at any build |
+| 6000 to 6004, 7006, 7007 | 1 of 267 confirmed saves outside the corpus, a `{21.0.339}` save with a sketchy style (**candidate**; undecoded) |
+
+Items 8101 and 8104 are in no `{26.2.0}` or `{27.0.267}` corpus file and
+no 2017 conversion; what they set is undecoded.
+
+A stroke image (`<image>` under item 1013) and a watermark image carry
+`file_name` only in later saves, and a watermark's `<screenimage>`
+carries `fittingType` and `stretchType` only there:
+`corpus/2021/tool_holder_4.skp` (0xbe6) and `corpus/2023/Mesa.skp`
+(0xc63) hold a watermark with none of the three, `corpus/2026/box.skp`
+(0xc63) one with all of them. Among the confirmed saves outside the
+corpus the watermark image's `file_name` is first seen at `{23.1.0}` and
+the other names at `{25.0.634}`; before that a stroke image is named by
+`path` alone.
+
+A style with no watermark holds `<n0:wmlist count="0"/>` in a desktop
+save (every desktop save of `corpus/2021/` to `corpus/2025/`, and
+`corpus/2027/f-hatch-pattern.skp`). A web-app save holds two entries,
+the `<MODEL SPACE>` separator and the app's own watermark.
+
+The style documents and the current settings of `model.dat` may differ.
+Candidate (one file): `corpus/2025/genuine_scenes_2025.skp` holds section
+fill colour 000000 (item 7016) in both style documents and 262626 in
+`model.dat`, and a web-app re-save gives its scenes 000000 and the current
+settings 262626. Written anew with 262626 in the `_1` document alone, its
+scenes come back from the web app with 262626; with that one value set to
+000000 they come back with 000000. The application so displays from the
+style documents.
 
 Line styles (`0x0208 > 0x4074 > 0x4075`) `0x4076` ×N: entity base, name
 `0x4077`, dash pattern `0x4078` (text: comma-separated lengths,
@@ -3092,14 +3262,26 @@ selected scene's id. A scene `0x7148`:
 | `0x7156` | the id of the scene's matched photo `0x2904` |
 | `0x7157` | u8: 1 when the scene has a thumbnail (`0x7158` present) |
 | `0x7158` | `0x2134`: thumbnail archive path |
-| `0x715b` | `0x7b0f`–`0x7b16`: u8, u8, u32, f32 1.0, f32 1.0, u8, u32, u32; present while bit 512 is set; `0x7b0f` and `0x7b10` are 1 on a page with an environment (§16.24), the rest undecoded |
-| `0x715c` | empty (undecoded) |
+| `0x715b` | `0x7b0f`–`0x7b16`: u8, u8, u32, f32 1.0, f32 1.0, u8, u32, u32; present while bit 512 is set, in a file from `{25.0.571}` (`corpus/2025/genuine_scenes_2025.skp` at 0x2a84); `0x7b0f` and `0x7b10` are 1 on a page with an environment (§16.24), the rest undecoded |
+| `0x715c` | empty (undecoded); in every page of a `{26.2.0}` or `{27.0.267}` file (`corpus/2026/two-scenes.skp` at 0x1db71 and 0x1e187) and in no page of 2025 (`corpus/2025/genuine_scenes_2025.skp`) |
 
 The record holds `0x714a` only while bit 1 is set, `0x714c` and
 `0x714d` only while bit 2 is set, `0x714e` only while bit 4 is set,
 `0x714f` only while bit 8 is set, and `0x7151` only while bit 64 is
 set; `0x715a` and `0x715b` go with bit 512. The 2017 record works the
 same way (§10.10).
+
+Bit 512 means the environment only from `{25.0.571}`, the first build
+with an environment section (§16.3). An earlier page holds no `0x715b`
+whatever the bit. The words seen before 2025 among the confirmed saves
+outside the corpus are `0x1ff` and `0xffff` in `{21.0.x}` saves and
+`0xfff` in desktop saves of 2022 and 2023; web-app saves of those years
+hold 1 (`corpus/2023/Mesa.skp`, `01 00 00 00` at 0x47ff;
+`corpus/2022/minecraft_torch.skp` at 0x4bef6). What the bit
+records there is not known (§16.16). A page's display name `0x7153` can
+be empty (`Mesa.skp` at 0x491d, `minecraft_torch.skp` at 0x4c00d); an
+empty one is no name of its own, and the page shows under its name
+`0x6f55`.
 
 A matched photo `0x2904` (in `0x0201`): entity base, then `0x2905 >
 0x2af8` {source path `0x2af9`, `0x2afa` (u32 0), the image `0x2afb >
@@ -3142,7 +3324,9 @@ zero bytes of the reflected CRC-32 register (`r ← ((r ⊕ T[i]) << 8) | i`
 four times, `i` the table index whose entry has `r`'s top byte). The tail
 is the high half of the last save-history entry's u64 (§16.27): `00 00 00
 00` in the web-app files (every `{26.2.0}` file of the corpus), so `word(2) = V(k)`;
-`8d 5c 6a b4` in SketchUp 2027's, `R = 0x298B4D8A`. The header's version
+`8d 5c 6a b4` in SketchUp 2027's, `R = 0x298B4D8A`. A file before
+`{25.0.571}` has no such u64 (§16.27), and its tail is the last entry's
+time, the u32 `0xcc`. The header's version
 string and revision byte are not covered: `corpus/2027/rev-ver-25.skp`
 (label `{25.0.000}`) and `rev-hdr-99.skp` (revision byte 99) keep the word
 of `f-hatch-pattern.skp`, from which they differ only there. The rule
@@ -3155,6 +3339,14 @@ or renaming one does. Why SketchUp builds its checksum from this
 table is not known; the formula is exact on every sample. `Document::write`
 computes it for a document that was edited or built.
 
+The same rule holds for every build back to `{21.0.339}`, with no
+constant of the build in it: it gives the stored word of every file of
+`corpus/2021/` to `corpus/2025/`, and of 262 of the 267 confirmed saves
+outside the corpus after an edit of their content. The other 5 hold one
+thumbnail (§16.1), so `meta/meta.dat` is their second entry, and the rule
+for that layout is not known (§16.16); `Document::write` refuses an
+edited file of it and writes an unedited one back as it was.
+
 ### 16.16 Known unknowns
 
 - The 13 header bytes after the version string: `VFF`, u16 8 and u16 1
@@ -3162,11 +3354,30 @@ computes it for a document that was edited or built.
   reproduced exactly; why it is built so is not known).
 - `meta/meta.dat`: `0x73`, `0x76` and `0x77` (`0x76` and `0x77` did not
   change whether SketchUp 2027 opened a file, §16.27; `0x73` was not
-  varied), the save-history u64 `0xcd`, and the maximum revision of
-  SketchUp 2026, the web app and releases 2021 to 2025 (all supported).
+  varied); `0x69`, `0x6c`, `0x6e`, `0x70`, `0x71`, `0x72` and `0x79`
+  (§16.1); the save-history u64 `0xcd`, and what an entry carried from an
+  earlier save holds there in a file of 2025, since no confirmed save of
+  2025 has more than one entry; and the highest revision that SketchUp
+  2026, the web app and each release of 2021 to 2025 open.
+- The integrity word of a file with one thumbnail, where `meta/meta.dat`
+  is the second entry (§16.1, §16.15): the rule of §16.15 does not give
+  it, and neither does that rule with the meta word moved to the first or
+  third place of the table, with a word added for the missing thumbnail,
+  or with an entry's compressed size, compressed CRC, name CRC or Adler-32
+  in place of its CRC. A file with no thumbnail, `meta/meta.dat` first,
+  is not a layout any confirmed save holds, and its word is not
+  established either.
+- Whether a model preview that is a JPEG (§16.1) is accepted by a build
+  other than `{25.0.634}`, the one whose saves hold one.
+- A file that holds two `.skp` files end to end (§16.1): how SketchUp
+  comes to write one, and whether every build reads the last.
 - Top level: the constant sections listed in §16.3; the model-axes
   reading of `0x01fc` (never moved); which photo `0x0202` names when a
   file holds more than one.
+- Materials: which files hold the thumbnail path `0x32ce` (§16.6). It is
+  in some saves of 2024 and 2025 and in none of 2021 to 2023, and no
+  property of the file or the material separates those that hold it.
+- The camera's `0x34ce` (§16.9): its meaning, and when it is 1.
 - Containers: the meaning of `0x139f`'s bits 1 and 2; `0x139e`; what a
   relationship means; whether a placed container whose entities give no
   extent (only section planes or screen texts) keeps bit 0 and bounds —
@@ -3195,10 +3406,19 @@ computes it for a document that was edited or built.
   which "uses it" (both 1 whenever a page holds an environment), the other
   fields of `0x715b`, `0x715c`, whether `0x7159` lists a folder the page
   hides or a folder whose layers it hides, and the point cloud bit 1024
-  (a page option; no corpus file holds point cloud data). A file saved
+  (a page option; no corpus file holds point cloud data). What bit 512 of
+  `0x7149` records before `{25.0.571}`, where no environment exists
+  (§16.15): it is set in desktop saves and clear in web-app saves of 2022
+  and 2023, and the web app sets it on a re-save (§16.28). A file saved
   with a group or component open holds no record of the open path.
 - Layers: the values of `0x3c90` other than 0 and 1, a layer with a
-  dash pattern of its own, and folders nested deeper than two levels.
+  dash pattern of its own, folders nested deeper than two levels, and a
+  line-style list that differs from the twelve stock styles in number,
+  order or name (no corpus file holds one).
+- Styles: what items 8101 and 8104 set, and items 6000 to 6004, 7006 and
+  7007 (§16.14); why the current settings of `model.dat` and the two
+  style documents can differ, and which the application reads for each
+  setting (§16.14, one file).
 - Hatch patterns: a texture hatch in the section hatch settings (what
   fills `0x7d0d` and `0x7d12`), several `textureName` elements, a
   pattern line with an odd number of dash entries, equal or illegal names
@@ -3206,6 +3426,14 @@ computes it for a document that was edited or built.
   `hatchpattern.xml` is zlib level 9 (flags `0x0002`); it is
   reproduced byte for byte by zlib's `deflate_slow` with a 64 KiB output
   buffer (§16.1).
+- Environments in a file before 2027: none is in use in any save of
+  2025 or 2026 examined, so whether those releases can hold one, and a
+  page environment with it, is open (§16.21).
+- The camera's up vector: two saves outside the corpus hold one that is
+  not square to the view direction, by 3.7e-4 and 7.1e-4 in the dot
+  product of the two unit vectors (**candidate** tolerance 1e-3, under
+  which the reader keeps the vector as stored); why SketchUp stored them
+  so is not known.
 - Physically based materials: the meaning of `pbrPromoState`,
   `roughness_texture_invert`, the `pbrMR` scale and `baseColorFactor`
   (none varied), `workflow` values past 1, and the unused `trans` of 0.5
@@ -3230,10 +3458,9 @@ computes it for a document that was edited or built.
 - `UnitsOptions` `LengthFormat` 2 (engineering) is not offered by the web
   app and does not survive conversion (§16.12), so whether a 2026
   file can hold it is unknown.
-- Releases 2021–2025: supported. `detect_container` accepts any file
-  whose string records are followed by a ZIP archive, so the reader
-  applies §16 to them, whatever revision they declare (§16.27). No real
-  file of those releases is in the corpus.
+- Builds with no file: revisions 9, 10, 15 and 16 are in no confirmed
+  save, and no file of `{25.0.634}`, the build written for 2025, is in
+  the corpus (§16.27).
 
 ### 16.17 Hatch patterns
 
@@ -3401,6 +3628,17 @@ The 2017 layer's trailing u32 (§8.3) is at the same place and 0 in every
 file; the stream container of releases 2019 and 2020 adds the line-style
 pointer to the layer (§14.5).
 
+**Releases.** Folders and layer line styles are older than the 2027
+files that pin them. The folder root is in every file from `{21.0.339}`
+(§16.6), empty. Of the 267 confirmed saves outside the corpus
+(`corpus/saves-2021-2025.sha256`), 6 hold folders (5 of 2022, 1 of 2025)
+and 4 hold a layer with a line style (one of `{21.0.339}`, two of 2023,
+one of 2025), and the web app shows the folders and the dashed layers of
+such saves. No file of `corpus/2021/` to `corpus/2025/` holds either, so
+the first releases, 2022 for folders and 2021 for a layer's line style,
+rest on those counts. Every file of `corpus/2021/` to `corpus/2025/`
+lists the twelve stock line styles.
+
 ### 16.19 Section planes (name, symbol, hatch)
 
 Evidence: `g-sections-two` and `f-section-hatch`. A section plane
@@ -3478,6 +3716,27 @@ material made in SketchUp 2027 has `pbrPromoState="2"` and `trans="0.5"`
 with `useTrans="0"` (an unused value, not an opacity), where `Default`
 has 0 and 1.
 
+**By build.** The names arrive in three steps, each on every material of
+a file from that build on:
+
+| names | first build | present | absent |
+|---|---|---|---|
+| `workflow` | `{23.1.0}` | `corpus/2023/openskptestcube_1_2023.skp` (`{23.1.315}`), `materials/QFT_COLOR_TRI/material.xml` at 0xff | `corpus/2023/Mesa.skp` (`{23.0.0}`), `corpus/2021/Clip2040_v1.skp` `materials/_1/material.xml` |
+| `pbrPromoState`, `mat:pbrMR` | `{25.0.571}` | `corpus/2025/genuine_count_2.skp`, `materials/CountMat0/material.xml` at 0x15f and 0x18a | every file of `corpus/2024/` |
+| `roughness_texture_invert` | a build of 2026 | `corpus/2026/box.skp`, `materials/Default/material.xml` at 0x21b | the block of `corpus/2025/genuine_count_2.skp` |
+
+Among the 267 confirmed saves outside the corpus, a texture's
+`<mat:image>` carries `file_name` from `{23.1.0}`, and a metallic,
+roughness or normal map is first in use at `{25.0.634}`; no file of
+`corpus/2021/` to `corpus/2025/` holds a texture or a map. An occlusion
+map is in the 2027 files alone.
+
+Since every material of 2025 and later holds the block, the block is no
+sign of a physically based material. A material is one when its `pbrMR`
+holds a value other than the defaults of the table or a map.
+`pbrPromoState` alone makes none: `CountMat0` holds 2 over a block of
+defaults.
+
 ### 16.21 Environments
 
 Evidence: `g-env`, `k-env-flags`, `k-env-two`, `k-env-same-name`,
@@ -3530,6 +3789,15 @@ byte for byte the source: 77 bytes, `#?RADIANCE`, 4×2) and `thumbnail.jpg`
 
 Page environments are §16.24.
 
+**Releases.** The section `0x0210 > 0x7918 > 0x7919` is in every file
+from `{25.0.571}` (`corpus/2025/genuine_count_2.skp` at 0x194a, 0x1950
+and 0x1956; absent in `corpus/2024/OVHD_PANEL_SUPPORT.skp`), and its
+list is empty in every save of 2025 and 2026 examined: `corpus/2025/`,
+`corpus/2026/`, and the 13 saves of 25.x among the 267 confirmed saves
+outside the corpus. An environment in use is seen in SketchUp 2027's
+files alone, so 2027 as the first release that holds one is a
+**candidate**.
+
 ### 16.22 Rendering options added after 2017
 
 Evidence: `g-render-ao`, `j-ao-vals`, `j-horizon`, `j-sec-fillcolor`,
@@ -3539,6 +3807,12 @@ Evidence: `g-render-ao`, `j-ao-vals`, `j-horizon`, `j-sec-fillcolor`,
 `styles/[…]_1/style.xml` as the item named. The records `0x7383` to
 `0x738b` and `0x7366` exist at their defaults in the 2026 files (revision 17: present in
 `corpus/2026/box.skp`); the section records `0x7388` and `0x738c` are new.
+`0x7366` is in every file from `{21.0.339}`
+(`corpus/2021/battery_door.skp`), `0x7383`, `0x7385` and `0x7386` come at
+`{24.0.0}`, and `0x738b`, `0x7389` and `0x738a` with the 2026 files
+(§16.10). The names of the ambient occlusion records rest on
+`g-render-ao.skp` and `j-ao-vals.skp`; no save of 2024 or 2025 in the
+corpus holds one off its default.
 
 **Ambient occlusion.** `g-render-ao.skp` (on, distance 2.5, intensity 0.8,
 multiplier 1.5, colour in use, colour (10, 20, 30)) changes six records
@@ -3556,8 +3830,8 @@ and no other:
 `j-ao-vals.skp` sets distance 7.5, intensity 0.25 and multiplier 2.0
 without turning the option on: `0x7385` `00 00 f0 40`, `0x7386` `00 00 80
 3e`, `0x7389` `00 00 00 40`, `0x7383` still 0. The distance is stored as
-typed, with no unit conversion. Style items 8101 and 8104 are not in
-any file.
+typed, with no unit conversion. Style items 8101 and 8104 are in no
+2027 file; saves of 2024 and 2025 hold them (§16.14).
 
 **Horizon.** `0x7366` is an RGBA colour (style item 4007, type 4):
 `j-horizon.skp` (colour (90, 80, 70)) changes it and nothing else, from `00
@@ -3820,11 +4094,15 @@ SketchUp 2027 (`27.0.267`) opening each file and saving it again
 the field its name gives: the header bytes rewritten in place, or the
 records of `meta/meta.dat` rewritten at the same length with the
 integrity word recomputed (§16.15; `crates/skpwright/examples/stamp.rs`).
+The builds of 2021 to 2025 come from the files of `corpus/2021/` to
+`corpus/2025/` and from counts over the 267 confirmed saves outside the
+corpus (`corpus/saves-2021-2025.sha256`; §16).
 
 **The revision.** `meta/meta.dat` `0x74` is a u16, the model revision:
 17 in every file of `corpus/2026` and in `theater-2026.skp`, 18 in every
 SketchUp 2027 file (the record at 0x2a of `box.skp`'s `meta.dat`, at
-0x2c of `f-hatch-pattern.skp`'s). The header repeats it as the u16 before the
+0x2c of `f-hatch-pattern.skp`'s), and 8, 11, 12, 13, 14 or 17 in a save
+of 2021 to 2025 (**Builds**, below). The header repeats it as the u16 before the
 integrity word (0x3b in `box.skp`, 0x3f in `f-hatch-pattern.skp`). The
 revision decides whether SketchUp 2027 opens the file:
 
@@ -3853,52 +4131,141 @@ changed alike; header bytes 19, 20, 40 and 99 open; header labels
 `0x77` 1, 9 open; `0x75` `25.0.267` with `0x76` 25 opens. None of these
 files is in the corpus.
 
-**Files of 2021 and 2022.** Two third-party files outside the corpus
-carry the version strings of those releases. Both are the 2026 container
-and read whole and verify; their `meta/meta.dat` differs from the
-corpus files' in these values:
-
-| file's string | `0x75` | `0x76` | `0x77` | `0x73` | `0x74` revision |
-|---|---|---|---|---|---|
-| `{21.0.0}` | `21.0.0` | 21 | 0 | 1 | 8 |
-| `{22.0.353}` | `22.0.353` | 22 | 0 | 1 | 13 |
-| `{26.2.0}` (corpus; 7 third-party files), `{26.2.242}` (15 third-party files) | the string | 26 | 1 | 1 | 17 |
-| `{27.0.267}` (corpus) | the string | 26 | 3 | 1 | 18 |
-
-The revision therefore rises with the release (8, 13, 17, 18), and a file
-of 2021 or 2022 holds a revision below the 17 the tool writes for those
-releases. Whether those releases open a file of a newer revision is not
-known: no such application was available, and if their gate is
-SketchUp 2027's (the candidates below: a file of a newer revision than
-the application's own is refused), they would refuse a file of revision 17. Their save history holds
-entries `0xca` of `0xcb` (the application, e.g. `SketchUp Client (Mac)
-22.0.353`) and `0xcc` (the time) and no `0xcd`; the 2022 file lists four
-saves, 21.0.332 (Windows), 21.0.312, 21.1.331 and 22.0.353 (Mac), the
-2021 file one entry, `SketchUp`. Each is one file (candidates); nothing
-else of the container differed in them.
-
 **Candidates** (one application observed, SketchUp 2027): it opens the
 revisions it was tried with (0, 1, 5, 10, 14, 16, 17 and 18), and refuses
 19, 20, 40 and 99; that it opens every revision up to its own and refuses
 every newer one is inferred. The header label, the header byte, `0x75`,
 `0x76` and `0x77` did not change whether the file opened in the files
-tried above (`0x73` was not varied). SketchUp 2026, the web app and releases 2021 to 2025 share the container,
-so the revision gate applies to them; the observed 2021 and 2022 files
-hold revisions 8 and 13, so that a file of revision 17 opens there is not
-established (candidate).
-The file above of revision 17 with a hatch pattern is one that holds the
-features of §16.17 to §16.26 at revision 17.
-`rev-r74-17-hatch.skp` is such a file (revision 17 with a hatch pattern);
+tried above (`0x73` was not varied).
+`rev-r74-17-hatch.skp` holds a hatch pattern at revision 17;
 SketchUp 2027 opens it and keeps the pattern, so for SketchUp 2027 the
-revision does not gate a hatch pattern.
+revision does not gate a hatch pattern. Which revisions the
+applications of 2021 to 2026 and the web app refuse is not known
+(§16.16).
 
-**What a revision holds.** The files of SketchUp 2027 are the only ones
-that hold data of §16.17 to §16.26 in use, and the `{26.2.0}` files of the
-corpus hold none of it in use (some records exist there at their defaults,
-§16.22). The writer therefore treats each such feature as needing
-revision 18 (`Feature::since`; a convention, not an observed gate: see
-the candidates above). The current-settings record of a renamed style
-(§16.14) is in both, so it needs only revision 17. SketchUp 2027's save
+**Builds.** The container has one layout from 2021 to 2027. No record of
+fixed shape changes its length between revision 8 and revision 18; files
+differ in which records they hold, in a few values of `meta/meta.dat`,
+in the shape of a save-history entry and in the names their XML
+documents use (§16.14, §16.20). The reader has no branch on the revision:
+it reads a record where one is present.
+
+What a file holds follows the build that saved it, and the revision
+alone does not say: revision 17 names two record sets (`{25.0.x}` and
+`{26.2.0}`), `0x139f` arrives inside revision 14 and `0x139e` inside
+revision 11. A **row** is one build on one line: a version label, a
+revision, and the desktop application or the web app, told apart by the
+last history entry. The confirmed saves give 35 rows.
+
+A release is written as one row. For 2021 to 2025 it is the highest
+desktop build of the year that at least three confirmed saves hold (9,
+29, 6, 3 and 7 saves, corpus files included); 2026 is the web app's
+build and 2027 the build of `corpus/2027`.
+
+| release | label | revision | line | `0x76`, `0x77` | `0x70` | application of the history entry | its `0xcd` | corpus file of the build |
+|---|---|---|---|---|---|---|---|---|
+| 2021 | `{21.1.332}` | 11 | desktop | 21, 1 | 1 | `SketchUp Client (Windows) 21.1.332` | none | `corpus/2021/Clip2040_v1.skp` |
+| 2022 | `{22.0.354}` | 13 | desktop | 22, 0 | 1 | `SketchUp Client (Windows) 22.0.354` | none | `corpus/2022/Outlet_Lock.skp` |
+| 2023 | `{23.1.315}` | 13 | desktop | 23, 2 | 1 | `SketchUp Client (Windows) 23.1.315` | none | `corpus/2023/openskptestcube_1_2023.skp` |
+| 2024 | `{24.0.594}` | 14 | desktop | 24, 1 | 1 | `SketchUp Client (Windows) 24.0.594` | none | `corpus/2024/OVHD_PANEL_SUPPORT.skp` |
+| 2025 | `{25.0.634}` | 17 | desktop | 24, 2 | 0 | `SketchUp Client (Windows) 25.0.634` | `0x20a8516f5cae893a` | none; `corpus/2025/` holds `{25.0.571}` and `{25.0.575}`, which have the same rules |
+| 2026 | `{26.2.0}` | 17 | web | 26, 1 | 1 | `SketchUp Web` | `0x06ac60d8` | `corpus/2026/box.skp` |
+| 2027 | `{27.0.267}` | 18 | desktop | 26, 3 | 1 | `SketchUp Client (MacQt) 27.0.267` | `0xb46a5c8db7a41a4f` | `corpus/2027/f-hatch-pattern.skp` |
+
+No file of `{25.0.634}` is in the corpus: none of the 7 confirmed saves
+of that build is under a license the corpus admits. All 7, and
+the one `{25.0.660}` save, agree with the six files of `corpus/2025/` on
+every rule below, on the order of the meta records and on the shape of
+the history entry. `0x70` is 0 in 5 of the 7 and 1 in 2. The application
+string is the Windows one of each build; a save on macOS names
+`SketchUp Client (Mac)` with the same version
+(`corpus/2022/Camera_holder_Magician.skp`, `SketchUp Client (Mac)
+22.0.353` at meta 0x1e0).
+
+The rules. Each is a record, or a set of records, that a build writes or
+does not. Offsets are record starts in the decompressed `model.dat`, or
+in `meta/meta.dat` where marked meta; the counts run over the 267
+confirmed saves outside the corpus, first those of the build named and
+later, then the earlier ones.
+
+| rule | records | first build | held from it; before it | present | absent |
+|---|---|---|---|---|---|
+| meta-79 | meta `0x79`, u8 0 | revision 11 | 182 of 182; 0 of 85 | `corpus/2021/Clip2040_v1.skp` meta 0xda | `corpus/2021/battery_door.skp` (revision 8) |
+| paint-flag | `0x733c > 0x7382`, u8 (§16.10) | revision 11 | 182 of 182; 0 of 85 | `Clip2040_v1.skp` 0x797 (0), `corpus/2021/SpacerConnector.skp` 0x797 (1) | `battery_door.skp` |
+| is-live | the key `IsLive` in `ModelProperties` (§16.8) | revision 11 | 182 of 182; 0 of 85 | `Clip2040_v1.skp` 0xb0 | `battery_door.skp` |
+| child-marker | `0x1388 > 0x139e`, empty (§16.4) | `{21.1.331}` | 165 of 165; 4 of 102 | `Clip2040_v1.skp` 0x12848 | `SpacerConnector.skp` (`{21.1.299}`) |
+| zero-63 | `0x0063`, u32 0, first in `0x01f4`, `0x01f9`, `0x1770` and `0x1771` (§16.3) | revision 12 | 153 of 153; 0 of 114 | `corpus/2022/Camera_holder_Magician.skp` 0x6, 0x10b6, 0x10c6, 0x10d6 | `Clip2040_v1.skp` |
+| box-flag | `0x34bc > 0x34ce`, u8 (§16.9) | `{22.0.353}`, revision 13 | 112 of 112; 0 of 155 | `Camera_holder_Magician.skp` 0x510, `corpus/2022/Outlet_Lock.skp` 0x52d | `corpus/2022/v_slot_RPI_mount.skp` (revision 12) |
+| ambient-occlusion | `0x733c > 0x7383` u8, `0x7385` f32, `0x7386` f32 (§16.10) | `{24.0.0}` | 46 of 46; 0 of 221 | `corpus/2024/OVHD_PANEL_SUPPORT.skp` 0x7af, 0x7b6, 0x7c0 | `corpus/2023/openskptestcube_1_2023.skp` |
+| container-flag | `0x1388 > 0x139f`, u8 (§16.4) | `{24.0.594}` | 15 of 15; 0 of 252 | `OVHD_PANEL_SUPPORT.skp` 0x2680 | `corpus/2024/formulas.skp` (`{24.0.553}`) |
+| section-210 | `0x01f4 > 0x0210 > 0x7918 > 0x7919` (§16.21) | `{25.0.571}` | 13 of 13; 0 of 254 | `corpus/2025/genuine_count_2.skp` 0x194a, 0x1950, 0x1956 | `OVHD_PANEL_SUPPORT.skp` |
+| history-build | `0xcd` on every history entry | `{25.0.571}` | 13 of 13; 0 of 254 | `corpus/2025/attribute_bool_time_2025.skp` meta 0x166 | `corpus/2024/test_export.skp` |
+| page-715b | `0x7148 > 0x715b` on a page that saves the environment (§16.15) | `{25.0.571}` | not counted | `corpus/2025/genuine_scenes_2025.skp` 0x2a84 | `corpus/2023/Mesa.skp` (its one page, the flags at 0x47ff) |
+| section-214 | `0x01f4 > 0x0214`; `0x733c > 0x7389`, `0x738a`, `0x738b` | a build of 2026 | 0 of 267 | `corpus/2026/box.skp` 0x1c138; 0x7b3, 0x7bd, 0x7ac | `corpus/2025/SU_File.skp` |
+| section-213 | `0x01f4 > 0x0213 > 0x7d64 > 0x7d65` | a build of 2026 | 0 of 267 | `corpus/2026/box.skp` 0x1c223 | `SU_File.skp` |
+| page-715c | `0x7148 > 0x715c`, empty | a build of 2026 | not counted | `corpus/2026/two-scenes.skp` 0x1db71, 0x1e187 | `genuine_scenes_2025.skp` |
+
+The four saves that hold `0x139e` before `{21.1.331}` are web-app saves
+labelled `{21.1.0}`, 4 of the 5 with that label. The 2027 sections and
+records (`0x0211`, `0x0215`, `0x0218`, `0x13a4`, `0x7388`, `0x738c`)
+follow the model's content as well as the build and are no rule of the
+table; the first three are in every SketchUp 2027 file (§16.3).
+
+The 35 rows, each group holding the rules of the group above and its
+own. A row marked * is a **candidate**: fewer than three confirmed
+saves hold it.
+
+| builds | revision | `0x76`, `0x77` | rules added |
+|---|---|---|---|
+| `21.0.339`, `21.0.391`, `21.0.392` | 8 | 21, 0 | none |
+| `21.1.298`, `21.1.299` | 11 | 21, 1 | meta-79, is-live, paint-flag |
+| `21.1.0` web, `21.1.331`, `21.1.332` | 11 | 21, 1 | child-marker |
+| `22.0.0` web, `22.0.315`*, `22.0.316`* | 12 | 22, 0 | zero-63 |
+| `22.0.353`, `22.0.354` | 13 | 22, 0 | box-flag |
+| `22.1.0` web | 13 | 22, 2 or 3 | |
+| `23.0.0` web*, `23.0.366`*, `23.0.397`*, `23.0.419` | 13 | 22, 5 | |
+| `23.1.0` web, `23.1.315`, `23.1.340`* | 13 | 23, 2 | |
+| `23.2.0` web | 13 | 23, 3 | |
+| `24.0.0`*, `24.0.0` web, `24.0.483`*, `24.0.484`, `24.0.553`* | 14 | 24, 1 | ambient-occlusion |
+| `24.0.594`, `24.0.595`* | 14 | 24, 1 | container-flag |
+| `25.0.571`, `25.0.575`*, `25.0.634`, `25.0.660`* | 17 | 24, 2 | section-210, history-build, page-715b |
+| `26.2.0` web | 17 | 26, 1 | section-214, section-213, page-715c |
+| `27.0.267` | 18 | 26, 3 | |
+
+Twenty rows have a corpus file: `21.0.339`, `21.1.299`, `21.1.0` web,
+`21.1.332`, `22.0.0` web, `22.0.353`, `22.0.354`, `22.1.0` web, `23.0.0`
+web, `23.0.366`, `23.1.315`, `23.1.340`, desktop `24.0.0`, `24.0.553`,
+`24.0.594`, `24.0.595`, `25.0.571`, `25.0.575`, `26.2.0` and `27.0.267`
+(the READMEs of `corpus/2021/` to `corpus/2025/` name each file's label
+and the rules it shows). No confirmed save holds revision 9, 10, 15 or
+16.
+
+`0x73` is 1 and `0x75` is the header label without its braces in every
+row. `0x76` and `0x77` are not the label's numbers: a `{23.0.x}` save
+holds 22 and 5, a `{25.0.x}` save 24 and 2 (`corpus/2023/Mesa.skp` meta
+0x12 and 0x1a; `corpus/2025/SU_File.skp` meta 0x14 and 0x1c). Web-app
+saves labelled `{22.1.0}` hold `0x77` 2 or 3, 9 saves each among the 267
+(`corpus/2022/paraspigoli.skp` holds 2, meta 0x1a). A label that ends in
+`.0` is a web-app save, except that desktop builds also write `{21.1.0}`
+and `{24.0.0}` (`corpus/2024/startup_seed.skp`, whose last history entry
+is `SketchUp Client (Windows) 24.0.0`).
+
+**What a release holds.** The features of §16.17 to §16.26 were pinned
+on SketchUp 2027's files, and six of them are older. The first release
+whose confirmed saves hold each:
+
+| feature | first release | evidence |
+|---|---|---|
+| the current-settings style record `0x697b` and its modified flag `0x697c` (§16.14) | 2021 | `corpus/2021/battery_door.skp` 0x1e1ab and 0x1e1ee (flag 0); the flag is 1 in `corpus/2023/faceup_testing_model_1.skp` (0xbe0f) |
+| a layer's line style (§16.18) | 2021 | 4 of 267 confirmed saves outside the corpus, the earliest `{21.0.339}` |
+| layer folders (§16.18) | 2022 | 6 of 267, the earliest of 2022 |
+| a page's hidden folders, display name and times (§16.24) | 2022 | `corpus/2022/minecraft_torch.skp`: `0x7153` at 0x4c00d, `0x7154` and `0x7155` at 0x4c013 and 0x4c021; set to a value of their own in 1 of 267, a `{22.0.353}` save |
+| physically based materials (§16.20) | 2025 | the `pbrMR` block from `{25.0.571}`; a map in use from `{25.0.634}` among the 267 |
+| the other thirteen (hatch patterns, environments and page environments, the coordinate reference system, snaps, procedures, a layer's page behaviour, the default section fill style) | 2027 | `corpus/2027`; none in any save of 2021 to 2026 examined |
+
+For environments 2027 is a **candidate** (§16.21). The writer takes a
+feature of the first six as held by revision 17 and the others as
+needing revision 18 (`Feature::since`). SketchUp 2027's save
 of `box.skp` (`rev-resave-box.skp`) writes revision 18 and `{27.0.267}`
 and adds the sections `0x0211`, `0x0215` and `0x0218` (§16.3) empty when
 the model does not use them.
@@ -3911,25 +4278,90 @@ counted in the diagnostic. `rev-r74-19-refused.skp` reads whole. SketchUp
 2027 desktop refuses such a hand-edited file (the web app accepted it);
 no real file above 18 exists.
 
-**Writing.** A file is written at revision 17 (`{26.2.0}`, the meta
-fields and history entry of the web app) or 18 (`{27.0.267}`, those of
-SketchUp 2027), the header byte equal to `0x74`. Revision 17 is written
-only without the features of revision 18; no other revision and no
-label specific to 2021 to 2025 is written: those releases share the
-container and take revision 17.
+**Writing.** A file is written as a release or by content. As a release
+it takes that release's row: the label, the revision in `0x74` and in
+the header, `0x76`, `0x77` and `0x70`, the rules, the history entry and
+the XML names and style items of the build. A release that does not
+hold something the model has leaves it out. By content a file is
+`{26.2.0}` (revision 17) or, only when the model holds a feature first
+seen in 2027, `{27.0.267}` (revision 18); no other row is chosen by
+content.
+
+**How a written file is checked.** No application of 2021 to 2025 opened
+a written file. The evidence for those rows is of three other kinds.
+
+- Conformance to the row. A written file reads back with the content of
+  the model, apart from what the row does not hold. Every rule has the
+  row's value. The file holds no parent and tag pair that is absent from
+  every confirmed save of 2021 to 2027, and none whose rule is off at
+  the row. Its 13 header bytes, the order of its meta records, the shape
+  of its history entries, its XML names, its style items and the order
+  of its archive entries are the row's, and it verifies. Every file of
+  `corpus/2021/` to `corpus/2025/` is rebuilt from its model at its own
+  row and at each row with the same rules, and must also keep the value
+  it held for every rule (`crates/skpwright/tests/rebuild_years.rs`).
+  Equality of bytes or of record trees is not the standard: ids are
+  renumbered and entities reordered. Third-party files have no COLLADA
+  export or content dump to compare against.
+- The mutation matrix. One rule of one row is given a wrong value, and
+  the rebuild check of some corpus file must then fail, for every rule
+  and every row (`crates/skpwright/tests/mutation_builds.rs`). A pair no
+  corpus file can catch is listed there by name with the reason.
+- The SketchUp web app, which saves `{27.0.0}` at revision 18. It opened
+  two files of each of `corpus/2021/` to `corpus/2025/`, the 2017
+  `house.skp` written as each release of 2021 to 2025, and one corpus
+  file of each year rebuilt at its own row, all with no error. Each
+  download held the content of the file uploaded, apart from what the
+  app changes on any save (§16.28).
+
+Where a written file differs today from the saves of its row:
+
+- `0x6f` is written empty at the rows of 2021 to 2025. Most saves hold a
+  path there (among the 267: 107 of 114 of 2021, 89 of 90 of 2022, 15 of
+  17 of 2023, 32 of 33 of 2024, 8 of 13 of 2025).
+- Two thumbnails are written at every row; 5 of the 7 `{25.0.634}` saves
+  hold one. A JPEG preview is kept at the rows of 2025 and left out, with
+  a note, at the others (§16.1).
+- `0x34ce` is written 0 whatever the file read held (§16.9).
+- At the rows of 2025 an entry carried from a file without `0xcd`, and
+  the `Pre SU 2021` entry given to a model without a history, get `0xcd`
+  0. No confirmed save of 2025 has more than one entry, so what SketchUp
+  2025 writes there is not known.
+- At `{26.2.0}` and `{27.0.267}`: style items 7015, 7016 and 7020 are
+  written only for a model read from a file that held them, and 7019 is
+  not written, where every save of those builds in the corpus holds 7015
+  and 7016 and SketchUp 2027's hold all four; items 8101 and 8104 read from a save of 2024 or 2025 are kept,
+  where no save of those builds holds them; `environments/` and
+  `matched_photos/` are placed after `classifications/` (§16.1); and a
+  style without a watermark gets a list of one entry, the `<MODEL SPACE>`
+  separator, where SketchUp 2027 writes `count="0"` (§16.14).
 
 **Save history.** `0x78 > 0xc8 > 0xc9` holds one entry `0xca` per
 application that saved the model, oldest first: `0xcb` the application
 (string), `0xcc` u32 the save time (seconds since 1970), `0xcd` a u64
 (undecoded; candidate: a build identifier; the same for one application
-in every file except the re-save of `box.skp`, below; absent from the
-entries of the 2021 and 2022 files, §16.27).
+in every file except the re-save of `box.skp`, below). `0xcd` is on no
+entry of a file saved before `{25.0.571}` and on every entry of a file
+saved from it on: 0 of 254 and 13 of 13 among the 267 confirmed saves
+outside the corpus (`corpus/2024/test_export.skp`, two entries of
+`0xcb` and `0xcc` alone; `corpus/2025/attribute_bool_time_2025.skp`,
+`0xcd` at meta 0x166).
 
 | `0xcb` | `0xcd` | in |
 |---|---|---|
 | `Pre SU 2021` | `0x6bef0ae6` (web-app files), `0x235ec0de44058c27` (SketchUp 2027 files) | the first entry of every file in `corpus/2026`, `corpus/2027` and `theater-2026.skp` except `rev-resave-box.skp`: models made before the 2026 container |
 | `SketchUp Web` | `0x06ac60d8` | the last entry of every web-app file |
 | `SketchUp Client (MacQt) 27.0.267` | `0xb46a5c8db7a41a4f` | the last entry of every SketchUp 2027 file |
+| `SketchUp Client (Windows) 25.0.571` | `0x778b43b4c931b848` | the one entry of the five `{25.0.571}` files of `corpus/2025` (`attribute_bool_time_2025.skp`, meta 0x166) |
+| `SketchUp Client (Windows) 25.0.575` | `0x7798dbb4c93d44ec` | `corpus/2025/SU_File.skp`, meta 0x174 (one file: **candidate**) |
+| `SketchUp Client (Windows) 25.0.634` | `0x20a8516f5cae893a` | 6 of the 7 `{25.0.634}` saves among the 267 confirmed saves outside the corpus; the seventh holds `0x20a8516f5cae893b` |
+| `SketchUp Client (Windows) 25.0.660` | `0x013d4d45ae09cc2a` | the one `{25.0.660}` save among the 267 (**candidate**) |
+
+A history lists the builds a model passed through
+(`corpus/2022/Outlet_Lock.skp`: Windows 21.0.332, Mac 22.0.353, Windows
+22.0.403, Windows 22.0.354, from meta 0x152), and a web-app save of an
+older model starts with `Pre SU 2021` (`corpus/2021/tool_holder_4.skp`,
+meta 0x179).
 
 A save by the application of the last entry updates that entry's time
 (`rev-resave-hatch.skp`: the second entry's time 1793835798 → 1793910168,
@@ -3939,11 +4371,55 @@ Client (MacQt) 27.0.267`). That save also rewrote the carried entries'
 `0xcd`, keeping each one's low byte (`0x6bef0ae6` → `0x235ec0de44058ce6`,
 `0x06ac60d8` → `0xd4011a64e46081d8`) and kept their times (1790350883,
 1790350914, those of `box.skp`); the save of `rev-resave-hatch.skp`,
-which appended nothing, changed no `0xcd`. The writer copies carried
+which appended nothing, changed no `0xcd`. The value a carried entry
+gets depends on the build that writes it and not on the entry alone, so
+the low byte is not the whole rule (**candidate**; `rev-resave-box.skp`
+is the one corpus file with rewritten entries). The writer copies carried
 `0xcd` values unchanged. The u64's high half
 is the tail of `meta.dat` that enters the integrity word (§16.15). The
 writer carries a model's history and records its own save the same way;
 a model without one gets the two entries of a converted model.
+
+### 16.28 What a web-app save changes
+
+Evidence: ten files of `corpus/2021/` to `corpus/2025/`, two of each
+year (`battery_door`, `tool_holder_4`; `minecraft_torch`, `paraspigoli`;
+`Mesa`, `faceup_testing_model_1`; `OVHD_PANEL_SUPPORT`, `test_export`;
+`genuine_annotations_2025`, `genuine_scenes_2025`), each opened in the
+SketchUp web app from the device and downloaded again with nothing
+edited. The downloads are not in the repository.
+
+Every download is `{27.0.0}` at revision 18. It holds the records and
+sections of 2027 that the original lacks (§16.27), each at its default;
+the ambient occlusion and horizon style items; `IsLive` where the
+original had none (§16.8); new previews; and the app's own watermark,
+added to a desktop save and moved and rescaled in a web-app save
+(position 2 → 7, scale 0.205 → 0.1845; §16.14). The geometry, materials,
+layers, definitions and scenes come back as uploaded.
+
+Two values of the model change with no edit:
+
+| value | change | files |
+|---|---|---|
+| `LengthSnapLength` of `UnitsOptions` (§16.12) | a new length | 7 of the 10: 3.937e-8 → 0.03937 in `battery_door` (the key at 0x185 of its `model.dat`), 0.003937 → 0.03937 in `OVHD_PANEL_SUPPORT` and `test_export`, 0.0003937 → 0.03937 in `tool_holder_4`, 0.003937 → 0.3937 in `faceup_testing_model_1`, 0.0625 → 1.0 in the two files of 2025. `Mesa`, `minecraft_torch` and `paraspigoli` keep theirs. No rule for the new value is known |
+| bit `0x200` of a page's saved properties `0x7149` (§16.15) | set: 1 → 513 | `corpus/2023/Mesa.skp` (0x47ff) and `corpus/2022/minecraft_torch.skp` (0x4bef6), the two files of the ten with a page that has it clear |
+
+Two more changes were seen in one file each (**candidates**):
+
+- `corpus/2023/faceup_testing_model_1.skp` holds a modified style: the
+  flag `0x697c` is 1 (0xbe0f), and the named style's document holds
+  model axes on and profile width 1 (items 7008 at 0xe76 and 1007 at
+  0x331) where its `_1` copy and `model.dat` hold off and 2 (`0x7343` at
+  0x573, `0x7350` at 0x5db). In the download both documents hold off and
+  2 and the flag is 0: the save wrote the working copy's values into the
+  named style.
+- `corpus/2025/genuine_scenes_2025.skp`: the section fill colour
+  `0x7373` of its second and third page, `2a 2a 2a ff` at 0x2ef3 and
+  0x34c0, comes back `00 00 00 ff`, the value of item 7016 in both style
+  documents (§16.14).
+
+A comparison of a file with the web app's save of it leaves out the snap
+length and bit `0x200`, and nothing else of the model.
 
 ## Appendix A. Class catalogue
 

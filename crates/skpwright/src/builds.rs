@@ -1,0 +1,588 @@
+//! The build table of the 2026-container writer. A file of releases 2021
+//! to 2027 differs from another by the build that wrote it: which records
+//! it holds, a few values of `meta/meta.dat` and the history entry. Each
+//! row is one build, on one line (desktop or web), measured from saves of
+//! that build; a row of fewer than three saves is marked candidate, and so
+//! is the empty `0x6f` of a row of 2021 to 2025 no save of which holds it
+//! empty.
+
+use crate::ctx::Container;
+use crate::model::Model;
+use crate::release::Release;
+
+// The rules a row can have, one bit each. A rule that is off means the
+// records of `GATED_RECORDS` with that bit, or the value named, are left
+// out.
+
+/// `meta/meta.dat` holds `0x79`.
+pub(crate) const META_79: u16 = 1 << 0;
+/// The `ModelProperties` dictionary holds `IsLive`.
+pub(crate) const IS_LIVE: u16 = 1 << 1;
+pub(crate) const PAINT_FLAG: u16 = 1 << 2;
+pub(crate) const CHILD_MARKER: u16 = 1 << 3;
+pub(crate) const ZERO_63: u16 = 1 << 4;
+pub(crate) const BOX_FLAG: u16 = 1 << 5;
+/// Ambient occlusion on, its distance and intensity (the other three
+/// settings come with [`SECTION_214`]).
+pub(crate) const AMBIENT_OCCLUSION: u16 = 1 << 6;
+pub(crate) const CONTAINER_FLAG: u16 = 1 << 7;
+/// The environment section.
+pub(crate) const SECTION_210: u16 = 1 << 8;
+/// Every history entry holds a build word (`0xcd`).
+pub(crate) const HISTORY_BUILD: u16 = 1 << 9;
+/// A page that saves the environment property holds `0x715b`.
+pub(crate) const PAGE_715B: u16 = 1 << 10;
+pub(crate) const SECTION_214: u16 = 1 << 11;
+pub(crate) const SECTION_213: u16 = 1 << 12;
+/// A page holds `0x715c`.
+pub(crate) const PAGE_715C: u16 = 1 << 13;
+
+/// The records of `model.dat` a rule gates: (rule, parent tag, tag).
+pub(crate) const GATED_RECORDS: &[(u16, u16, u16)] = &[
+    (PAINT_FLAG, 0x733C, 0x7382),
+    (CHILD_MARKER, 0x1388, 0x139E),
+    (ZERO_63, 0x01F4, 0x0063),
+    (ZERO_63, 0x01F9, 0x0063),
+    (ZERO_63, 0x1770, 0x0063),
+    (ZERO_63, 0x1771, 0x0063),
+    (BOX_FLAG, 0x34BC, 0x34CE),
+    (AMBIENT_OCCLUSION, 0x733C, 0x7383),
+    (AMBIENT_OCCLUSION, 0x733C, 0x7385),
+    (AMBIENT_OCCLUSION, 0x733C, 0x7386),
+    (CONTAINER_FLAG, 0x1388, 0x139F),
+    (SECTION_210, 0x01F4, 0x0210),
+    (PAGE_715B, 0x7148, 0x715B),
+    (SECTION_214, 0x01F4, 0x0214),
+    (SECTION_214, 0x733C, 0x7389),
+    (SECTION_214, 0x733C, 0x738A),
+    (SECTION_214, 0x733C, 0x738B),
+    (SECTION_213, 0x01F4, 0x0213),
+    (PAGE_715C, 0x7148, 0x715C),
+];
+
+// The sets of rules that occur, each adding to the one before.
+const R8: u16 = 0;
+const R11: u16 = META_79 | IS_LIVE | PAINT_FLAG;
+const R11_CHILD: u16 = R11 | CHILD_MARKER;
+const R12: u16 = R11_CHILD | ZERO_63;
+const R13: u16 = R12 | BOX_FLAG;
+const R14: u16 = R13 | AMBIENT_OCCLUSION;
+const R14_CONTAINER: u16 = R14 | CONTAINER_FLAG;
+const R17: u16 = R14_CONTAINER | SECTION_210 | HISTORY_BUILD | PAGE_715B;
+const R26: u16 = R17 | SECTION_214 | SECTION_213 | PAGE_715C;
+
+/// How a row holds a style item id (decision 14): every confirmed save of
+/// the build, some of them, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    Required,
+    Optional,
+    No,
+}
+
+/// The style items a 2026 document gives a value of its own, beyond those a
+/// rendering-options record holds: (id, variant type, text). Every row of 26
+/// and later writes [`crate::xml26::STYLE_CONSTANTS`]; an earlier row writes
+/// these too where every save of it holds them.
+/// The section fill (7015, 7016) takes what a converted model holds; a
+/// write at 2027 does not add it, although saves of 2027 hold it (a
+/// deviation from them).
+pub(crate) const STYLE_CONSTANTS_BEFORE_26: [(u32, u32, &str); 4] = [
+    (7015, 1, "0"),
+    (7016, 4, "-16777216"),
+    (8101, 1, "1"),
+    (8104, 3, "32"),
+];
+
+/// One build.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Row {
+    /// The version label without its braces, also meta `0x75`.
+    pub(crate) label: &'static str,
+    /// Meta `0x74` and the header's revision byte.
+    pub(crate) revision: u16,
+    /// A save of the web app.
+    pub(crate) web: bool,
+    pub(crate) m76: u16,
+    pub(crate) m77: u16,
+    /// Meta `0x70`.
+    pub(crate) m70: u8,
+    /// The build word of the history entry a write appends.
+    pub(crate) build_word: Option<u64>,
+    rules: u16,
+}
+
+impl Row {
+    pub(crate) fn has(&self, rule: u16) -> bool {
+        self.rules & rule != 0
+    }
+
+    /// How this build holds style item `id`. Rows of 26 and later keep
+    /// every item the model carries.
+    pub(crate) fn style_item(&self, id: u32) -> Held {
+        use Held::{No, Optional, Required};
+        let (major, _) = self.major_minor();
+        if major >= 26 {
+            let constant = crate::xml26::STYLE_CONSTANTS.iter().any(|c| c.0 == id);
+            return if constant { Required } else { Optional };
+        }
+        let required = |on: bool| if on { Required } else { No };
+        let is = |labels: &[&str]| labels.contains(&self.label);
+        match id {
+            // The sketchy-edge strokes follow content at every row.
+            crate::file17::ITEM_STROKES => Optional,
+            1000..=1002 | 1004..=1012 | 1014..=1016 | 2001..=2008 | 4000..=4006 => Required,
+            5000 | 5001 | 7000..=7005 | 7008 | 7010..=7018 | 8000..=8003 => Required,
+            6000..=6004 | 7006 | 7007 if is(&["21.0.339"]) => Optional,
+            4007 => required(major >= 23),
+            8100 | 8102 | 8103 => required(major >= 24),
+            8101 if is(&["24.0.594"]) => Optional,
+            8101 => required(major >= 24 && !(self.label == "24.0.0" && self.web)),
+            8104 if is(&["24.0.484", "24.0.594"]) => Optional,
+            8104 => {
+                required(is(&["24.0.595", "25.0.575"]) || (self.label == "24.0.0" && !self.web))
+            }
+            8105..=8107 => required(is(&["24.0.483"])),
+            _ => No,
+        }
+    }
+
+    /// Whether the label is `version` (major, minor, patch) or later.
+    pub(crate) fn since(&self, version: (u32, u32, u32)) -> bool {
+        let mut n = self.label.split('.').map(|x| x.parse().unwrap_or(0));
+        let mut next = || n.next().unwrap_or(0);
+        (next(), next(), next()) >= version
+    }
+
+    /// The version label as the header holds it.
+    pub(crate) fn version(&self) -> String {
+        format!("{{{}}}", self.label)
+    }
+
+    /// The label's major and minor numbers.
+    pub(crate) fn major_minor(&self) -> (u8, u8) {
+        let mut n = self.label.split('.').map(|x| x.parse().unwrap_or(0));
+        (n.next().unwrap_or(0), n.next().unwrap_or(0))
+    }
+
+    /// The application string of this build's history entry.
+    pub(crate) fn app(&self) -> String {
+        if self.web {
+            "SketchUp Web".to_string()
+        } else if self.label == "27.0.267" {
+            // The one row whose saves are by the Qt application on macOS.
+            format!("SketchUp Client (MacQt) {}", self.label)
+        } else {
+            format!("SketchUp Client (Windows) {}", self.label)
+        }
+    }
+}
+
+const DESKTOP: bool = false;
+const WEB: bool = true;
+
+#[allow(clippy::too_many_arguments)]
+const fn row(
+    label: &'static str,
+    revision: u16,
+    web: bool,
+    m76: u16,
+    m77: u16,
+    m70: u8,
+    build_word: Option<u64>,
+    rules: u16,
+) -> Row {
+    Row {
+        label,
+        revision,
+        web,
+        m76,
+        m77,
+        m70,
+        build_word,
+        rules,
+    }
+}
+
+static ROWS: &[Row] = &[
+    row("21.0.339", 8, DESKTOP, 21, 0, 1, None, R8),
+    row("21.0.391", 8, DESKTOP, 21, 0, 1, None, R8),
+    row("21.0.392", 8, DESKTOP, 21, 0, 1, None, R8), // 0x6f candidate
+    row("21.1.0", 11, WEB, 21, 1, 1, None, R11_CHILD), // 0x6f candidate
+    row("21.1.298", 11, DESKTOP, 21, 1, 1, None, R11), // 0x6f candidate
+    row("21.1.299", 11, DESKTOP, 21, 1, 1, None, R11),
+    row("21.1.331", 11, DESKTOP, 21, 1, 1, None, R11_CHILD), // 0x6f candidate
+    row("21.1.332", 11, DESKTOP, 21, 1, 1, None, R11_CHILD), // 0x6f candidate
+    row("22.0.0", 12, WEB, 22, 0, 1, None, R12),             // 0x6f candidate
+    row("22.0.315", 12, DESKTOP, 22, 0, 1, None, R12),       // candidate, 0x6f candidate
+    row("22.0.316", 12, DESKTOP, 22, 0, 1, None, R12),       // candidate, 0x6f candidate
+    row("22.0.353", 13, DESKTOP, 22, 0, 1, None, R13),       // 0x6f candidate
+    row("22.0.354", 13, DESKTOP, 22, 0, 1, None, R13),
+    row("22.1.0", 13, WEB, 22, 2, 1, None, R13), // 0x6f candidate
+    row("23.0.0", 13, WEB, 22, 5, 1, None, R13), // candidate, 0x6f candidate
+    row("23.0.366", 13, DESKTOP, 22, 5, 1, None, R13), // candidate, 0x6f candidate
+    row("23.0.397", 13, DESKTOP, 22, 5, 1, None, R13), // candidate
+    row("23.0.419", 13, DESKTOP, 22, 5, 1, None, R13), // 0x6f candidate
+    row("23.1.0", 13, WEB, 23, 2, 1, None, R13), // 0x6f candidate
+    row("23.1.315", 13, DESKTOP, 23, 2, 1, None, R13),
+    row("23.1.340", 13, DESKTOP, 23, 2, 1, None, R13), // candidate
+    row("23.2.0", 13, WEB, 23, 3, 1, None, R13),       // 0x6f candidate
+    row("24.0.0", 14, DESKTOP, 24, 1, 1, None, R14),   // candidate, 0x6f candidate
+    row("24.0.0", 14, WEB, 24, 1, 1, None, R14),       // 0x6f candidate
+    row("24.0.483", 14, DESKTOP, 24, 1, 1, None, R14), // candidate, 0x6f candidate
+    row("24.0.484", 14, DESKTOP, 24, 1, 1, None, R14), // 0x6f candidate
+    row("24.0.553", 14, DESKTOP, 24, 1, 1, None, R14), // candidate
+    row("24.0.594", 14, DESKTOP, 24, 1, 1, None, R14_CONTAINER),
+    row("24.0.595", 14, DESKTOP, 24, 1, 1, None, R14_CONTAINER), // candidate, 0x6f candidate
+    row(
+        "25.0.571",
+        17,
+        DESKTOP,
+        24,
+        2,
+        1,
+        Some(0x778b43b4c931b848),
+        R17,
+    ), // 0x6f candidate
+    row(
+        "25.0.575",
+        17,
+        DESKTOP,
+        24,
+        2,
+        1,
+        Some(0x7798dbb4c93d44ec),
+        R17,
+    ), // candidate, 0x6f candidate
+    row(
+        "25.0.634",
+        17,
+        DESKTOP,
+        24,
+        2,
+        0,
+        Some(0x20a8516f5cae893a),
+        R17,
+    ),
+    row(
+        "25.0.660",
+        17,
+        DESKTOP,
+        24,
+        2,
+        1,
+        Some(0x013d4d45ae09cc2a),
+        R17,
+    ), // candidate, 0x6f candidate
+    row("26.2.0", 17, WEB, 26, 1, 1, Some(0x0000000006ac60d8), R26),
+    row(
+        "27.0.267",
+        18,
+        DESKTOP,
+        26,
+        3,
+        1,
+        Some(0xb46a5c8db7a41a4f),
+        R26,
+    ),
+];
+
+const COUNT: usize = 35;
+
+static BUILDS: [Build; COUNT] = {
+    let mut all = [Build(0); COUNT];
+    let mut i = 0;
+    while i < COUNT {
+        all[i] = Build(i as u8);
+        i += 1;
+    }
+    all
+};
+
+/// One row of the build table: the build a 2026-container file is written
+/// as ([`ArchiveTarget::Build`](crate::ArchiveTarget)). Public for the
+/// tests and the examples that rebuild a file at its own row.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Build(u8);
+
+impl Build {
+    /// Every row, oldest first.
+    pub fn rows() -> &'static [Build] {
+        &BUILDS
+    }
+
+    /// The row a release is written as: `None` for a stream release.
+    pub fn of_release(release: Release) -> Option<Build> {
+        if release.container() != Container::Zip {
+            return None;
+        }
+        // 2026 is the one year whose row is a web build.
+        Build::find(release.version_string(), None, release == Release::R2026)
+    }
+
+    /// The row a model was read from: its label, revision and line, the
+    /// last entry of its save history. `None` when they name no row.
+    pub fn of_model(model: &Model) -> Option<Build> {
+        if model.container != Container::Zip {
+            return None;
+        }
+        let web = model
+            .save_history()
+            .last()
+            .is_some_and(|e| e.app == "SketchUp Web");
+        Build::find(&model.version, Some(model.revision()?.number()), web)
+    }
+
+    fn find(version: &str, revision: Option<u16>, web: bool) -> Option<Build> {
+        let label = version.strip_prefix('{')?.strip_suffix('}')?;
+        ROWS.iter()
+            .position(|r| {
+                r.label == label && r.web == web && revision.is_none_or(|n| n == r.revision)
+            })
+            .map(|i| Build(i as u8))
+    }
+
+    pub(crate) fn row(self) -> &'static Row {
+        &ROWS[self.0 as usize]
+    }
+
+    /// The row `ArchiveTarget::ByContent` and `ArchiveTarget::Revision`
+    /// write at revision 17 or 18.
+    pub(crate) fn of_revision(revision: crate::Revision) -> Build {
+        let release = if revision >= crate::Revision::R18 {
+            Release::R2027
+        } else {
+            Release::R2026
+        };
+        Build::of_release(release).expect("the 2026 and 2027 rows are in the table")
+    }
+}
+
+/// The build mutation test's hook (`tests/mutation_builds.rs`): one value of
+/// one row made wrong while the thread writes that row. The cell is the
+/// thread's, so tests that set one may run beside others.
+#[cfg(feature = "mutation")]
+pub mod mutation {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// The boolean rules of the table, by name.
+    pub const FLAGS: [(&str, u16); 14] = [
+        ("meta-79", META_79),
+        ("is-live", IS_LIVE),
+        ("paint-flag", PAINT_FLAG),
+        ("child-marker", CHILD_MARKER),
+        ("zero-63", ZERO_63),
+        ("box-flag", BOX_FLAG),
+        ("ambient-occlusion", AMBIENT_OCCLUSION),
+        ("container-flag", CONTAINER_FLAG),
+        ("section-210", SECTION_210),
+        ("history-build", HISTORY_BUILD),
+        ("page-715b", PAGE_715B),
+        ("section-213-0214", SECTION_214),
+        ("section-213-0213", SECTION_213),
+        ("page-715c", PAGE_715C),
+    ];
+
+    /// The XML document a set-valued rule is about.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Xml {
+        Material,
+        Style,
+    }
+
+    /// One wrong value. Element and attribute names are local names.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Change {
+        /// A rule of [`FLAGS`], the other way round.
+        Flag(&'static str),
+        Label,
+        Revision,
+        /// The desktop line for the web one, or the reverse.
+        Line,
+        M76,
+        M77,
+        M70,
+        BuildWord,
+        /// A style item left out of every `style.xml`.
+        DropItem(u32),
+        /// A style item added to every `style.xml`.
+        AddItem(u32),
+        /// An element's tags left out, its content kept.
+        DropElement(Xml, String),
+        /// An attribute left out of every element of a name.
+        DropAttribute(Xml, String, String),
+        /// An element no save holds, added under the root.
+        AddElement(Xml),
+    }
+
+    thread_local! {
+        static CELL: RefCell<Option<(Build, Change)>> = const { RefCell::new(None) };
+    }
+
+    /// Make one value of `build`'s row wrong for this thread's writes;
+    /// `None` makes every row right again.
+    pub fn set_mutation(cell: Option<(Build, Change)>) {
+        CELL.with(|c| *c.borrow_mut() = cell);
+    }
+
+    fn change(build: Build) -> Option<Change> {
+        CELL.with(|c| match &*c.borrow() {
+            Some((b, change)) if *b == build => Some(change.clone()),
+            _ => None,
+        })
+    }
+
+    /// The row of `build` as it is written.
+    pub(crate) fn row(build: Build) -> Row {
+        let mut row = *build.row();
+        match change(build) {
+            Some(Change::Flag(name)) => {
+                let flag = FLAGS.iter().find(|f| f.0 == name);
+                row.rules ^= flag.expect("a rule of FLAGS").1;
+            }
+            // A patch number no build has, so that nothing told by the
+            // version changes with it.
+            Some(Change::Label) => row.label = format!("{}9", row.label).leak(),
+            Some(Change::Revision) => row.revision += 1,
+            Some(Change::Line) => row.web = !row.web,
+            Some(Change::M76) => row.m76 += 100,
+            Some(Change::M77) => row.m77 += 100,
+            Some(Change::M70) => row.m70 ^= 2,
+            // Not the low bit: saves of one build hold words that differ
+            // there.
+            Some(Change::BuildWord) => row.build_word = row.build_word.map(|w| w ^ 1 << 32),
+            _ => {}
+        }
+        row
+    }
+
+    /// Apply a change to a set of names or ids to the written XML.
+    pub(crate) fn rewrite(build: Build, doc: &mut crate::Document) {
+        let Some(change) = change(build) else { return };
+        let file = match &change {
+            Change::DropItem(_) | Change::AddItem(_) => "/style.xml",
+            Change::DropElement(x, _) | Change::DropAttribute(x, ..) | Change::AddElement(x) => {
+                match x {
+                    Xml::Material => "/material.xml",
+                    Xml::Style => "/style.xml",
+                }
+            }
+            _ => return,
+        };
+        let names: Vec<String> = doc
+            .entry_names()
+            .iter()
+            .filter(|n| n.ends_with(file))
+            .map(|n| n.to_string())
+            .collect();
+        for name in names {
+            let xml = String::from_utf8_lossy(doc.entry(&name).unwrap_or_default()).into_owned();
+            doc.set_entry(&name, rewritten(&xml, &change).into_bytes());
+        }
+    }
+
+    fn local(name: &str) -> &str {
+        name.rsplit(':').next().unwrap_or(name)
+    }
+
+    fn rewritten(xml: &str, change: &Change) -> String {
+        match change {
+            Change::DropItem(id) => match xml.find(&format!("<sty:item id=\"{id}\">")) {
+                Some(at) => {
+                    let close = "</sty:item>";
+                    let end = xml[at..].find(close).map_or(xml.len(), |e| at + e + close.len());
+                    format!("{}{}", &xml[..at], &xml[end..])
+                }
+                None => xml.to_string(),
+            },
+            Change::AddItem(id) => xml.replacen(
+                "</sty:style>",
+                &format!(
+                    "<sty:item id=\"{id}\"><t:variant type=\"4\">0</t:variant></sty:item></sty:style>"
+                ),
+                1,
+            ),
+            Change::AddElement(_) => match xml.rfind("</") {
+                Some(at) => format!("{}<mutant/>{}", &xml[..at], &xml[at..]),
+                None => xml.to_string(),
+            },
+            Change::DropElement(_, element) => each_tag(xml, |tag| {
+                (tag_name(tag) == element).then(String::new)
+            }),
+            Change::DropAttribute(_, element, attribute) => each_tag(xml, |tag| {
+                (tag_name(tag) == element && !tag.starts_with('/'))
+                    .then(|| format!("<{}>", without(tag, attribute)))
+            }),
+            _ => xml.to_string(),
+        }
+    }
+
+    /// `xml` with each tag `f` gives a replacement for replaced; `f` sees
+    /// what stands between the angle brackets. The written XML escapes
+    /// `>` in every value.
+    fn each_tag(xml: &str, f: impl Fn(&str) -> Option<String>) -> String {
+        let mut out = String::new();
+        let mut rest = xml;
+        while let Some(at) = rest.find('<') {
+            out.push_str(&rest[..at]);
+            let Some(end) = rest[at..].find('>') else {
+                rest = &rest[at..];
+                break;
+            };
+            let tag = &rest[at + 1..at + end];
+            match f(tag) {
+                Some(new) => out.push_str(&new),
+                None => out.push_str(&rest[at..=at + end]),
+            }
+            rest = &rest[at + end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn tag_name(tag: &str) -> &str {
+        let tag = tag.trim_start_matches('/').trim_end_matches('/');
+        local(tag.split(char::is_whitespace).next().unwrap_or(""))
+    }
+
+    /// A start tag without the attribute of a local name.
+    fn without(tag: &str, attribute: &str) -> String {
+        let mut at = 0;
+        while let Some(eq) = tag[at..].find("=\"").map(|i| at + i) {
+            let start = tag[..eq].rfind(char::is_whitespace).unwrap_or(0);
+            let end = tag[eq + 2..].find('"').map_or(tag.len(), |i| eq + 3 + i);
+            let key = tag[start..eq].trim();
+            if !key.starts_with("xmlns") && local(key) == attribute {
+                return format!("{}{}", &tag[..start], &tag[end..]);
+            }
+            at = end;
+        }
+        tag.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_are_distinct_and_the_releases_name_them() {
+        for (i, a) in ROWS.iter().enumerate() {
+            assert!(
+                !ROWS[..i]
+                    .iter()
+                    .any(|b| (b.label, b.revision, b.web) == (a.label, a.revision, a.web)),
+                "{}",
+                a.label
+            );
+        }
+        for r in Release::ARCHIVE {
+            let row = Build::of_release(r).unwrap().row();
+            assert_eq!(row.version(), r.version_string());
+            assert_eq!(row.major_minor().0, r.number());
+        }
+    }
+}

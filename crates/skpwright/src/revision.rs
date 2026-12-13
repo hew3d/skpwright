@@ -8,22 +8,26 @@
 use crate::read26::{records, Node};
 
 /// A revision of the 2026 container's model format (`meta/meta.dat`
-/// `0x74`). Revision 17 is what the web app writes in every observed file
-/// (`{26.2.0}`), 18 what SketchUp 2027 writes (`{27.0.267}`); both are
-/// read and written here. Other values are only read: a lower one as it
-/// is, a higher one as 18 with a diagnostic.
+/// `0x74`). Saves of 2021 to 2025 hold 8 to 17, the web app's `{26.2.0}`
+/// files 17 and SketchUp 2027's (`{27.0.267}`) 18. A write by content or
+/// by revision produces 17 or 18; a write for a release also produces 11,
+/// 13 or 14 ([`ArchiveTarget::Release`]). A revision up to 18 is read as
+/// it is, a higher one as 18 with a diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Revision(pub u16);
 
 impl Revision {
-    /// The revision of the web app's files (`{26.2.0}`).
+    /// The revision of the web app's files (`{26.2.0}`) and of saves of
+    /// 2025.
     pub const R17: Revision = Revision(17);
     /// The revision of SketchUp 2027's files (`{27.0.267}`): the first to
-    /// hold the features of spec §16.17 to §16.26.
+    /// hold the features of spec §16.17 to §16.26 that no earlier save
+    /// holds ([`Feature::since`](crate::Feature::since)).
     pub const R18: Revision = Revision(18);
     /// The newest revision this crate reads completely and writes.
     pub const NEWEST: Revision = Revision::R18;
-    /// The revisions this crate writes, oldest first.
+    /// The revisions written by content or by revision, oldest first. A
+    /// write for a release takes its build's revision instead.
     pub const WRITTEN: [Revision; 2] = [Revision::R17, Revision::R18];
 
     /// The number stored in the file.
@@ -33,19 +37,13 @@ impl Revision {
 
     /// The header version string a file of this revision is written
     /// with: `{26.2.0}` for 17, `{27.0.267}` for 18; `None` for a
-    /// revision that is not written.
+    /// revision that is not in [`WRITTEN`](Self::WRITTEN).
     pub fn version_label(self) -> Option<&'static str> {
         match self {
             Revision::R17 => Some("{26.2.0}"),
             Revision::R18 => Some("{27.0.267}"),
             _ => None,
         }
-    }
-
-    /// Whether the revision is one of SketchUp 2027's writer line (the
-    /// meta fields, history entry and integrity constant of `{27.`).
-    pub(crate) fn desktop(self) -> bool {
-        self >= Revision::R18
     }
 }
 
@@ -59,16 +57,24 @@ impl std::fmt::Display for Revision {
 /// [`Document::from_model_for`](crate::Document::from_model_for) write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ArchiveTarget {
-    /// The lowest revision that holds the model's content
-    /// ([`Model::min_revision`](crate::Model::min_revision)), and never
-    /// lower than the revision the model was read with: 17 for a model
-    /// that uses none of the features added after 2017, else 18.
+    /// Revision 17 (`{26.2.0}`), or 18 (`{27.0.267}`) when the model's
+    /// content needs it
+    /// ([`Model::min_revision`](crate::Model::min_revision)) or the model
+    /// was read at 18 or higher. A model read at a lower revision is
+    /// written at 17.
     #[default]
     ByContent,
     /// Exactly this revision: 17 leaves out what only 18 holds, with a
     /// note for each kind of thing left out; 18 writes everything. Any
     /// other revision is an error.
     Revision(Revision),
+    /// The file of an archive release, 2021 to 2027, as one build of that
+    /// year writes it: what the release does not hold is left out, with a
+    /// note for each kind of thing left out. A stream release is an error.
+    Release(crate::Release),
+    /// The file of one build.
+    #[doc(hidden)]
+    Build(crate::Build),
 }
 
 /// One entry of a 2026 file's save history, oldest first: the records
@@ -202,7 +208,8 @@ mod tests {
             build: 0x1234,
         }];
         for rev in Revision::WRITTEN {
-            let m = crate::xml26::meta_dat(&[1; 16], "Inches", "x", 9, rev, &history);
+            let row = crate::Build::of_revision(rev).row();
+            let m = crate::xml26::meta_dat(&[1; 16], "Inches", "x", 9, row, &history, [&[], &[]]);
             let (meta, problems) = read_meta(&m);
             assert!(problems.is_empty(), "{problems:?}");
             assert_eq!(meta.revision, Some(rev.number()));

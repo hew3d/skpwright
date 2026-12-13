@@ -14,6 +14,7 @@ mod ar17;
 mod build17;
 mod build26;
 mod build26x;
+mod builds;
 mod carchive;
 pub mod ctx;
 mod deflate;
@@ -46,6 +47,8 @@ mod walk2;
 mod xml26;
 mod zip;
 
+#[doc(hidden)]
+pub use builds::Build;
 pub use carchive::{mfc_strlen, Stall};
 pub use ctx::{detect_container, Container, Ctx};
 pub use doc17::StreamDocument;
@@ -59,11 +62,16 @@ pub use features::{
 pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
 pub use tree26::{Body, Record};
 // `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
+#[cfg(feature = "mutation")]
+pub use builds::mutation as build_mutation;
 pub use model::{Error, Model, Node};
 #[cfg(feature = "mutation")]
 pub use release::mutation;
 pub use release::Release;
 pub use revision::{ArchiveTarget, Revision, SaveEntry};
+#[doc(hidden)]
+pub use settings::CarriedStyle;
+pub(crate) use settings::WorkingStyle;
 pub use settings::{
     Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,
     MatchPhoto, RadialDimension, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes,
@@ -116,6 +124,7 @@ pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
 /// identifier the stream container's header carries (SKP_FORMAT §2);
 /// it is `None` for any other container, whose header has no such field.
 pub fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
+    let d = &d[ctx::last_copy(d)..];
     let h = header::parse_header(d)?;
     let guid = (detect_container(d) == Container::Stream).then_some(h.model_guid);
     Some((h.version, guid))
@@ -954,6 +963,19 @@ pub enum Diagnostic {
     /// a longer earlier save (candidate, §2). They are not part of the
     /// model; the file writes back with them. Informational.
     SlackAfterLastRecord { at: usize, len: usize },
+    /// A 2026-container file is two whole files back to back: the last is
+    /// read, and the `len` bytes of the earlier one are ignored (candidate).
+    /// Writing the model, or copying the file, gives the last one alone.
+    /// Informational.
+    EarlierCopy { len: usize },
+}
+
+/// What a writer says of a file that held [`Diagnostic::EarlierCopy`].
+pub(crate) fn earlier_copy_note(len: usize) -> String {
+    format!(
+        "the file holds an earlier copy of itself ({len} bytes), which is ignored; \
+         only the last copy is written, not the input byte for byte"
+    )
 }
 
 /// Why a candidate run was filtered out of [`geometry_runs`].
@@ -990,6 +1012,7 @@ impl Diagnostic {
                 | Diagnostic::NewerRevision { .. }
                 | Diagnostic::MalformedMeta { .. }
                 | Diagnostic::SlackAfterLastRecord { .. }
+                | Diagnostic::EarlierCopy { .. }
         )
     }
 }

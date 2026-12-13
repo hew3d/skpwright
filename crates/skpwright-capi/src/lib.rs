@@ -80,8 +80,10 @@ pub unsafe extern "C" fn skpwright_parse(data: *const u8, len: usize) -> *mut Sk
 }
 
 /// Write the model as a SketchUp 2026 `.skp` file at `path`
-/// (NUL-terminated UTF-8), the format current SketchUp saves. A model
-/// read from a file of any other release is converted.
+/// (NUL-terminated UTF-8), the format current SketchUp saves, by content:
+/// the lowest revision that holds the model, and never lower than the
+/// revision the model was read with. A model read from a file of any
+/// other release is converted.
 /// Returns 0 on success, nonzero on error (bad path, unwritable file).
 ///
 /// # Safety
@@ -103,14 +105,17 @@ pub unsafe extern "C" fn skpwright_write(m: *const SkpwrightModel, path: *const 
     })
 }
 
-/// Write the model as a `.skp` file of a SketchUp release from 3 to 2020
-/// at `path` (NUL-terminated UTF-8). `release` is the year (2013 to 2020)
-/// or the number the release goes by in its version string (3 to 8, 13
-/// to 20); 2017 gives the file SketchUp 2017 and every later release
-/// open. Any other value, 2008, 2012 and 2021 included, is refused. Returns 0 on
-/// success, 1 for a NULL argument or a path that is not UTF-8, 3 for a
-/// release that is not written, 2 for any other error (unwritable file, a
-/// model that cannot be written).
+/// Write the model as a `.skp` file of a SketchUp release at `path`
+/// (NUL-terminated UTF-8). `release` is a year: 2013 to 2020 for a file of
+/// the stream container, or 2021 to 2027 for a file of the 2026 container,
+/// which writes that year's row (the label and revision SketchUp of that
+/// year saves, with what the row does not hold left out). A stream release
+/// may also be given by the number its version string goes by (3 to 8, 13
+/// to 20). 2017 gives the file SketchUp 2017 and every later release open.
+/// Any other value, 2012, 2028 and the numbers 21 to 27 included, is
+/// refused. Returns 0 on success, 1 for a NULL argument or a path that is
+/// not UTF-8, 3 for a release that is not written, 2 for any other error
+/// (unwritable file, a model that cannot be written).
 ///
 /// # Safety
 /// `m` must be a handle returned by `skpwright_open`/`skpwright_parse` and not
@@ -128,7 +133,9 @@ pub unsafe extern "C" fn skpwright_write_release(
         let Ok(path) = CStr::from_ptr(path).to_str() else {
             return 1;
         };
-        let Some(release) = skpwright::Release::of_name(release).filter(|r| r.grammar()) else {
+        let Some(release) = skpwright::Release::of_name(release)
+            .filter(|r| r.grammar() || r.container() == skpwright::Container::Zip)
+        else {
             return 3;
         };
         match handle.model.write_as(path, release) {
@@ -295,8 +302,22 @@ mod tests {
             assert_eq!(skpwright_write_release(m, c.as_ptr(), 2012), 3);
             assert_eq!(skpwright_write_release(m, c.as_ptr(), 2008), 3);
             assert_eq!(skpwright_write_release(m, c.as_ptr(), 2003), 3);
-            assert_eq!(skpwright_write_release(m, c.as_ptr(), 2021), 3);
+            assert_eq!(skpwright_write_release(m, c.as_ptr(), 2028), 3);
+            assert_eq!(skpwright_write_release(m, c.as_ptr(), 21), 3);
+            assert_eq!(skpwright_write_release(m, c.as_ptr(), 27), 3);
             assert_eq!(skpwright_write_release(m, c.as_ptr(), 99), 3);
+            // The years of the archive container write that release's row.
+            for (year, version) in [
+                (2021, "{21.1.332}"),
+                (2023, "{23.1.315}"),
+                (2027, "{27.0.267}"),
+            ] {
+                let out = dir.join(format!("box-{year}.skp"));
+                let c = std::ffi::CString::new(out.to_str().unwrap()).unwrap();
+                assert_eq!(skpwright_write_release(m, c.as_ptr(), year), 0, "{year}");
+                let back = skpwright::Model::read(&out).unwrap();
+                assert_eq!(back.version, version, "{year}");
+            }
             assert_eq!(skpwright_write_release(m, std::ptr::null(), 2016), 1);
             assert_eq!(
                 skpwright_write_release(std::ptr::null(), c.as_ptr(), 2016),

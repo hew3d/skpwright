@@ -45,7 +45,9 @@ Practical consequences:
 - **New corpus files** should be minimal pairs: drawn from the origin,
   along axes, with typed exact dimensions, and accompanied by a COLLADA
   export of the same basename. Note what the file isolates relative to an
-  existing sample.
+  existing sample. A file someone else made is added only under one of
+  the licenses `corpus/README.md` lists, whole and unmodified, with its
+  notice.
 
 ## Licensing and the contributor grant
 

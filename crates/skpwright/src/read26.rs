@@ -1351,10 +1351,21 @@ fn meta_guid(m: &[u8]) -> Option<String> {
 
 /// Parse a 2026-container file. `version` is the header's version string.
 pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
+    let earlier = crate::ctx::last_copy(d);
+    let d = &d[earlier..];
     let start =
         crate::ctx::zip_start(d).ok_or_else(|| Error("no ZIP archive after the header".into()))?;
     let zip = Archive::open(d, start).map_err(Error)?;
-    parse_entries(&zip, version, crate::revision::header_revision(&d[..start]))
+    let mut m = parse_entries(&zip, version, crate::revision::header_revision(&d[..start]))?;
+    note_earlier_copy(&mut m, earlier);
+    Ok(m)
+}
+
+/// Report that the `len` bytes of an earlier copy were not read.
+pub(crate) fn note_earlier_copy(m: &mut Model, len: usize) {
+    if len > 0 {
+        m.diagnostics.insert(0, Diagnostic::EarlierCopy { len });
+    }
 }
 
 /// Parse a 2026 model from its archive entries — a file's ZIP, or a
@@ -2097,7 +2108,19 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             )
     });
     features.current_style = st.current.clone();
+    let carried_style = crate::CarriedStyle {
+        working: st.current_document.map(|(settings, items, strokes)| {
+            Box::new(crate::WorkingStyle {
+                settings,
+                items,
+                strokes,
+                as_read: rendering.clone(),
+            })
+        }),
+        documented: st.documented,
+    };
     Ok(Model {
+        carried_style,
         container: crate::ctx::Container::Zip,
         version,
         model_guid,

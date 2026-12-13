@@ -13,12 +13,14 @@ and the SDK's acceptance tests parse all of them.
 | [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. |
 | [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: whole-file read and write coverage for every release (the grammar of spec §14 holds 3 to 8 and 2013–2020). Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
 | [`2018/`](2018/), [`2019/`](2019/), [`2020/`](2020/) | SketchUp 2018, 2019 and 2020 saves (spec §14.5), the checkpoint set below written by SketchUp 2027 with its save-copy option for the release, from the same-named 2017 models. |
+| [`2021/`](2021/) … [`2025/`](2025/) | SketchUp 2021 to 2025 saves by third parties, the 2026 container, whole and unmodified: 4, 5, 4, 4 and 6 files. Each directory's README lists origin, author, license, sha256, label, revision and the build-table rules each file witnesses. See "Saves of 2021 to 2025" below. |
+| [`saves-2021-2025.sha256`](saves-2021-2025.sha256) | The hashes of 267 more confirmed saves of 2021 to 2025 that are not committed. |
 | [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
 
 ## Checkpoint set
 
-A release other than 2017, 2026 and 2027 is represented by ten files (eleven from 2018), not by
+A stream-container release other than 2017 is represented by ten files (eleven from 2018), not by
 a twin of every 2017 file. The base set is the fewest 2017 models that
 together exercise every feature the whole 2017 corpus exercises (every
 class a file declares, every model feature SketchUp's content dump
@@ -87,6 +89,30 @@ field), each with what SketchUp 2027 did on opening it, and SketchUp
 2027's re-saves of the two sources; they pin the model revision of spec
 §16.27 and are asserted by `crates/skpwright/tests/revision26.rs`.
 
+## Saves of 2021 to 2025
+
+[`2021/`](2021/) to [`2025/`](2025/) hold files this project did not
+make: saves by SketchUp 2021 to 2025 that their authors published,
+committed whole and unmodified under their upstream names. They are the
+evidence for what each build of those releases writes (spec §16.27).
+Only a confirmed save counts (the spec defines it), because any tool can
+copy a version label. The picks put a committed file on both sides of
+every rule of the build table where an admitted file exists, with a
+desktop and a web save per release where both exist.
+
+The files have no `.dae` or `.json` ground truth in [`model/`](model/)
+and `scripts/verify.sh` does not cover them. Each reads with no
+diagnostic, verifies, reproduces byte for byte, and is rebuilt from its
+content at its own build (`crates/skpwright/tests/saves_committed.rs`,
+`rebuild_years.rs`).
+
+`saves-2021-2025.sha256` pins the 267 confirmed saves whose licenses
+keep them out of the repository: 114 of 2021, 90 of 2022, 17 of 2023, 33
+of 2024 and 13 of 2025. Each line is a sha256, two spaces and the path
+under the root of the collection the saves were measured in.
+`crates/skpwright/tests/saves21.rs` reads them when
+`SKPWRIGHT_SAVES21_DIR` names that root (`docs/DEVELOPMENT.md`).
+
 ## Authoring conventions
 
 Minimal-pair files are drawn from the origin, along the axes, with **typed
@@ -100,7 +126,8 @@ connectivity, material colors, and UVs.
 ## Provenance
 
 All `.skp` files were saved by retail SketchUp releases from models built
-for this project, except `third-party/` (see its README). Files that use
+for this project, except `third-party/` and `2021/` to `2025/` (see their
+READMEs). Files that use
 SketchUp's bundled material library embed the corresponding texture images
 exactly as SketchUp saved them: the embedded bytes are part of the format
 under test. The texture folders that SketchUp's COLLADA exporter writes
@@ -111,7 +138,19 @@ absent image file is expected.
 
 ## Licensing
 
-The corpus is covered by the repository's GPL-3.0-only license except for
+The files in `2021/` to `2025/` are third-party files under the licenses
+that each directory's README lists, with the author and origin of each.
+Where a license requires its notice to travel with the file (MIT), the
+source's license file is in that directory's `LICENSES/`. Those files
+hold their authors' names, thumbnails and textures as saved.
+
+A third-party file is added to the corpus only under MIT, Apache-2.0,
+BSD-2-Clause, BSD-3-Clause, CC0-1.0, CC-BY-4.0 or GPL-3.0, whole and
+unmodified, with its notice. A file under any other terms (share-alike,
+non-commercial, no-derivatives, GPL-2.0, or no license stated) is pinned
+by hash only and never committed.
+
+The rest of the corpus is covered by the repository's GPL-3.0-only license except for
 third-party content embedded in the `.skp` files, which is not the
 project's to license and is outside the GPL grant:
 
@@ -123,5 +162,5 @@ project's to license and is outside the GPL grant:
 - Textures embedded in `third-party/theater-2017.skp` were supplied by the
   model's author.
 
-Model and component thumbnails embedded in every `.skp` are SketchUp's
-renders of the project's own geometry.
+Model and component thumbnails embedded in those `.skp` files are
+SketchUp's renders of the project's own geometry.

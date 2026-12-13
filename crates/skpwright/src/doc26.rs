@@ -69,6 +69,9 @@ pub struct Document {
     /// word (§16.1) no longer matches and [`write`](Self::write) computes
     /// it anew.
     edited: bool,
+    /// The length of the earlier copy that was not read
+    /// ([`Diagnostic::EarlierCopy`](crate::Diagnostic::EarlierCopy)), or 0.
+    earlier: usize,
 }
 
 impl Document {
@@ -78,6 +81,8 @@ impl Document {
         if crate::detect_container(d) != crate::Container::Zip {
             return Err(Error("not a 2026 .skp container".into()));
         }
+        let earlier = crate::ctx::last_copy(d);
+        let d = &d[earlier..];
         let (version, _) =
             crate::header_info(d).ok_or_else(|| Error("malformed .skp header".into()))?;
         let start = crate::ctx::zip_start(d)
@@ -104,8 +109,12 @@ impl Document {
             header: d[..start].to_vec(),
             version,
             entries,
-            notes: Vec::new(),
+            notes: (earlier > 0)
+                .then(|| crate::earlier_copy_note(earlier))
+                .into_iter()
+                .collect(),
             edited: false,
+            earlier,
         })
     }
 
@@ -134,6 +143,7 @@ impl Document {
             entries: Vec::new(),
             notes: Vec::new(),
             edited: true,
+            earlier: 0,
         }
     }
 
@@ -333,6 +343,7 @@ impl Document {
     /// the entry it was read from, with every container tiling as
     /// records. An error names the first thing that does not fit.
     pub fn verify(&self, file: &[u8]) -> Result<(), Error> {
+        let file = &file[crate::ctx::last_copy(file)..];
         let written = self.write()?;
         if written != file {
             let at = written
@@ -431,11 +442,13 @@ impl Document {
 
     /// The document as a [`Model`] — the same decode as [`Model::parse`].
     pub fn model(&self) -> Result<Model, Error> {
-        crate::read26::parse_entries(
+        let mut m = crate::read26::parse_entries(
             self,
             self.version.clone(),
             crate::revision::header_revision(&self.header),
-        )
+        )?;
+        crate::read26::note_earlier_copy(&mut m, self.earlier);
+        Ok(m)
     }
 
     /// A new document from a model (`docs/WRITING.md`): every section
@@ -469,10 +482,20 @@ impl Document {
 
     /// Put the entries in the order SketchUp writes them: `meta/`,
     /// hatch patterns, materials, watermarks, thumbnails, styles, scene thumbnails,
-    /// classifications, then `model.dat` last.
-    pub(crate) fn reorder_entries(&mut self) {
-        let rank = |n: &str| -> u8 {
-            if n == "model.dat" {
+    /// classifications, then `model.dat` last. `as_saves` puts matched
+    /// photos after materials and environments before classifications, as
+    /// later saves do (at 2021 to 2025 the place of matched photos is a
+    /// candidate: no save of those releases holds the folder); without it (2026 and 2027, as the
+    /// writer has emitted them) both follow classifications.
+    pub(crate) fn reorder_entries(&mut self, as_saves: bool) {
+        let rank = |n: &str| -> (u8, u8) {
+            if as_saves && n.starts_with("matched_photos/") {
+                return (2, 1);
+            }
+            if as_saves && n.starts_with("environments/") {
+                return (6, 1);
+            }
+            let r = if n == "model.dat" {
                 9
             } else if n.starts_with("meta/") {
                 0
@@ -492,7 +515,8 @@ impl Document {
                 7
             } else {
                 8
-            }
+            };
+            (r, 0)
         };
         self.entries.sort_by_key(|e| rank(&e.name));
     }

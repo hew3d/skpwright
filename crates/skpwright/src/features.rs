@@ -109,20 +109,35 @@ impl Features {
             !self.layer_page_behaviour.is_empty(),
         );
         add(Feature::Crs, self.crs.is_some());
-        add(Feature::PbrMaterials, !self.material_pbr.is_empty());
+        add(
+            Feature::PbrMaterials,
+            self.material_pbr
+                .iter()
+                .any(|(_, p)| p.is_physically_based()),
+        );
         add(
             Feature::Environments,
             !self.environments.is_empty() || self.current_environment.is_some(),
         );
         add(
             Feature::PageEnvironments,
-            !self.scene_environment.is_empty(),
+            self.scene_environment
+                .iter()
+                .any(|(_, p)| self.uses_page_environment(p)),
         );
         add(Feature::PageExtras, !self.scene_pages.is_empty());
         add(Feature::Snaps, !self.snaps.is_empty());
         add(Feature::Procedures, !self.procedures.is_empty());
         add(Feature::ProcedureKinds, !self.procedure_kinds.is_empty());
         out
+    }
+
+    /// Whether the page setting `p` is a use of page environments. In a
+    /// model with no environments, a page that does not save the
+    /// property uses none; its entry only keeps the saved-properties
+    /// bit as it was read.
+    pub(crate) fn uses_page_environment(&self, p: &PageEnvironment) -> bool {
+        p.saved || !self.environments.is_empty() || self.current_environment.is_some()
     }
 
     /// The lowest revision of the 2026 container (§16.27) that holds every
@@ -165,8 +180,7 @@ pub enum Feature {
     /// `Features::current_style`: the current-settings style record apart
     /// from the active style's (§16.14).
     CurrentStyle,
-    /// The modified flag of `Features::current_style`, observed only in
-    /// SketchUp 2027's files.
+    /// The modified flag of `Features::current_style`.
     ModifiedStyle,
     /// `Features::layer_line_styles` (§16.18).
     LayerLineStyles,
@@ -194,19 +208,26 @@ pub enum Feature {
 }
 
 impl Feature {
-    /// The first revision of the 2026 container known to hold the
-    /// feature (§16.27). A convention of this crate, not an observed gate:
-    /// 18 for everything of §16.17 to §16.26, which the `{26.2.0}` files of
-    /// `corpus/2026` do not use and SketchUp 2027's files do; 17 for the
-    /// current-settings record of a renamed style, which both hold.
-    /// SketchUp 2027 opens a revision-17 file that holds a hatch pattern
-    /// (`corpus/2027/rev-r74-17-hatch.skp`); whether SketchUp 2026 or the
-    /// web app open a revision-17 file with a revision-18 feature is not
-    /// known.
-    pub fn since(self) -> crate::Revision {
+    /// The first release, as a version label's major and minor numbers,
+    /// whose saves hold the feature as the model has it: measured on saves
+    /// of 2021 to 2025, else 27, which `corpus/2027` shows. No save of
+    /// 2025 or 2026 uses an environment, so 27 is a candidate for those.
+    pub(crate) fn first(self) -> (u8, u8) {
         match self {
-            Feature::CurrentStyle => crate::Revision::R17,
-            _ => crate::Revision::R18,
+            Feature::CurrentStyle | Feature::ModifiedStyle | Feature::LayerLineStyles => (21, 0),
+            Feature::LayerFolders | Feature::PageExtras => (22, 0),
+            Feature::PbrMaterials => (25, 0),
+            _ => (27, 0),
+        }
+    }
+
+    /// The first written revision of the 2026 container that holds the
+    /// feature (§16.27): 17 for one the `{26.2.0}` build holds, else 18.
+    pub fn since(self) -> crate::Revision {
+        if self.first() <= (26, 2) {
+            crate::Revision::R17
+        } else {
+            crate::Revision::R18
         }
     }
 
@@ -310,6 +331,29 @@ pub struct PbrMaterial {
     /// Elements of `mat:pbrMR` the reader does not know, as the file has
     /// them, written after the known ones.
     pub other_elements: Vec<String>,
+}
+
+impl PbrMaterial {
+    /// Whether the entry holds something to write at a row without the
+    /// block: physically based content, or an attribute of
+    /// `mat:material`.
+    pub(crate) fn has_content(&self) -> bool {
+        self.is_physically_based() || !self.other_material_attrs.is_empty()
+    }
+
+    /// Whether the material is physically based: a value of the block or a
+    /// texture differs from a plain material's. `pbrPromoState`, the
+    /// unused `trans` and unknown attributes of `mat:material`, which are
+    /// outside the block, do not make it so.
+    pub(crate) fn is_physically_based(&self) -> bool {
+        *self
+            != PbrMaterial {
+                promo_state: self.promo_state,
+                trans_unused: self.trans_unused,
+                other_material_attrs: self.other_material_attrs.clone(),
+                ..PbrMaterial::default()
+            }
+    }
 }
 
 impl Default for PbrMaterial {

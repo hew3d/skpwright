@@ -380,7 +380,11 @@ fn an_authored_model() {
         .write()
         .unwrap();
     let back = Model::parse(&written).unwrap();
-    assert_eq!(back.features, m.features);
+    // The edited style settings leave the current settings apart from
+    // the active style, which the modified flag says (§16.14).
+    let mut features = back.features.clone();
+    assert!(features.current_style.take().is_some_and(|c| c.modified));
+    assert_eq!(features, m.features);
     assert_eq!(back.rendering, m.rendering);
     assert_eq!(back.layers, m.layers);
     assert!(back.diagnostics.is_empty(), "{:?}", back.diagnostics);
@@ -400,9 +404,17 @@ fn a_reference_that_names_nothing_is_refused() {
     let mut m = model("f-layer-folder");
     m.features.layer_folders[0].layers.push(9);
     assert!(write(&m).is_err());
+    // A style index past the stock ones is dropped, not refused: the
+    // write succeeds and a note names the layer.
     let mut m = model("f-layer-linestyle");
     m.features.layer_line_styles.push((1, 12));
-    assert!(write(&m).is_err());
+    let name = format!("{:?}", m.layers[1].name);
+    let doc = write(&m).unwrap();
+    assert!(
+        doc.notes().iter().any(|n| n.contains(&name)),
+        "{:?}",
+        doc.notes()
+    );
     let mut m = model("f-layer-linestyle");
     m.features.layer_line_styles.push((7, 0));
     assert!(write(&m).is_err());

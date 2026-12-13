@@ -11,8 +11,9 @@ pub(crate) fn top() -> String {
 
 const TOP: &str = r#"
 Reads and writes SketchUp .skp files: releases 3 to 8 and 2013 to 2020
-(the stream container) and the 2026 container that SketchUp 2026 and 2027
-save (see the support matrix in the README for the evidence per release). Clean-room: no SketchUp code or SDK is involved.
+(the stream container) and 2021 to 2027 (the 2026 container, which SketchUp
+2026 and 2027 save; see the support matrix in the README for the evidence
+per release). Clean-room: no SketchUp code or SDK is involved.
 
 USAGE
     skpwright [global options] <command> [options] <file>...
@@ -21,7 +22,7 @@ USAGE
     after it, and the files last.
 
 COMMANDS
-    convert    Write a file as another release: 2026 as 2017, any other as 2026, or as any release 3 to 2020
+    convert    Write a file as another release: 2026 as 2017, any other as 2026, or as a release 2013 to 2027
     model      Summarise what a file holds
     id         Identify a file from its header alone
     json       Print the whole model as JSON
@@ -34,8 +35,11 @@ EXAMPLES
     # Writes chair-2017.skp next to it.
     skpwright convert chair.skp
 
-    # A model of any release, in the container SketchUp 2026 and 2027 save.
+    # A model in the container SketchUp 2026 and 2027 save, by content.
     skpwright convert --to 2026 house.skp house-2026.skp
+
+    # A model as SketchUp 2023 saves it.
+    skpwright convert --to 2023 house.skp house-2023.skp
 
     # What is in this file?
     skpwright model house.skp
@@ -64,30 +68,40 @@ pub(crate) const CONVERT: &str = r#"skpwright convert — write a file in anothe
 USAGE
     skpwright convert [--to <release>] [--force] <in.skp> [<out.skp>]
 
-A 2026 file is written as a release 2017 file, which SketchUp 2017 and every
-later release open. A file of any other release is written as a 2026
-file. --to names the format instead of taking that one: 2026, or a
-release of the stream container by year (2013 to 2020) or by number
-(3 to 8, 13 to 20).
+A file of the 2026 container is written as a release 2017 file, which
+SketchUp 2017 and every later release open. Any other file is written by
+content as a 2026 file. --to names the format instead: 2026, a year from
+2013 to 2027, or a release of the stream container by number (3 to 8,
+13 to 20).
+
+A year from 2021 to 2027 writes that year's row of the 2026 container, the
+file SketchUp of that year saves. What the row does not hold is left out,
+and listed on stderr. The exception is 2026: --to 2026 is written by
+content, as a 2026 file is without --to. It takes the lowest revision that
+holds the model, never lower than the one the model was read with. What it
+still leaves out, such as a custom layer line style, is listed on stderr.
 A release this tool does not write is refused, naming those it does.
 
 Without <out.skp> the result goes next to the input, as <name>-2017.skp,
-<name>-2016.skp, <name>-5.skp or <name>-2026.skp. The input is never changed.
+<name>-2016.skp, <name>-5.skp, <name>-2023.skp or <name>-2026.skp. The
+input is never changed.
 
 What the written file could not take from the model is listed on stderr,
 one note per item: persistent ids that a release before 2017 does not
-store, a feature after 2017 that a stream release cannot hold, an annotation anchored to something the model does
-not hold, a watermark without its image.
+store, a feature that the chosen release does not hold, an annotation
+anchored to something the model does not hold, a watermark without its
+image.
 
 EXAMPLES
     skpwright convert chair.skp
     skpwright convert --to 2017 chair.skp chair-for-make.skp
     skpwright convert --to 2016 chair.skp chair-2016.skp
+    skpwright convert --to 2023 chair.skp chair-2023.skp
     skpwright convert --to 5 chair.skp chair-5.skp
     skpwright --quiet convert --force house.skp house-2026.skp
 
 OPTIONS
-    --to <release>      The format to write: 2026, a year 2013 to 2020,
+    --to <release>      The format to write: 2026, a year 2013 to 2027,
                         or a release number 3 to 8 or 13 to 20.
                         Default: 2017 for a 2026 file, else 2026.
     -f, --force         Replace <out.skp> if it exists.
@@ -117,9 +131,10 @@ USAGE
     skpwright id <file.skp>
 
 Prints the version the file was saved by, the model's identifier when
-the header carries one, and the container. For a 2026 or unrecognised file
-it prints the container; for a stream-container file it prints the release
-and whether this tool reads and writes it. Works on any .skp file,
+the header carries one, and the container. For a file of the 2026
+container it prints the container and the release year its label names; for
+a stream-container file it prints the release and whether this tool reads
+and writes it. Works on any .skp file,
 including the releases this tool cannot read further.
 
 EXAMPLE

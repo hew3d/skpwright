@@ -3,6 +3,7 @@
 //! the records that name a pattern. Called from `build26::from_model`;
 //! a model with empty features goes through none of it.
 
+use crate::builds::Held;
 use std::collections::HashSet;
 
 use crate::build26::folder_name;
@@ -61,15 +62,9 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
         }
     }
     let layers = model.layers.len().max(1);
-    let line_styles = LINE_STYLE_COUNT;
-    for &(l, s) in &f.layer_line_styles {
+    for &(l, _) in &f.layer_line_styles {
         if l >= layers {
             return Err(Error(format!("a layer line style names layer {l}")));
-        }
-        if s >= line_styles {
-            return Err(Error(format!(
-                "layer {l} names line style {s}, but the file has {line_styles}"
-            )));
         }
     }
     for &(l, _) in &f.layer_page_behaviour {
@@ -607,19 +602,18 @@ pub(crate) fn insert_render_hatch(options: &mut Record, h: &RenderHatch) {
     }
 }
 
-/// The number of stock line styles a written file holds
-/// (`build26::line_styles`).
-pub(crate) const LINE_STYLE_COUNT: usize = 12;
-
 /// The layer features, applied to the assembled `model.dat`: the line
 /// style and page behaviour of the layer records, and the layer folders.
 /// `layer_ids` holds the id of each written layer and `fresh` allocates a
-/// new id. The line style records must already be in `top`.
+/// new id. The line style records must already be in `top`. A line style
+/// past the stock ones the file holds (a custom style, read past the
+/// twelve stock indices) is left out and noted in `notes`.
 pub(crate) fn apply_layer_features(
     model: &Model,
     top: &mut Record,
     layer_ids: &[u64],
     fresh: &mut dyn FnMut() -> u64,
+    notes: &mut Vec<String>,
 ) -> Vec<u64> {
     let f = &model.features;
     let mut folder_ids = Vec::new();
@@ -654,10 +648,24 @@ pub(crate) fn apply_layer_features(
                     r.set(Record::u32(0x3C90, b));
                 }
             }
+            // A layer whose style is left out keeps the default line style.
+            let mut dropped: Vec<String> = Vec::new();
             for &(l, s) in &f.layer_line_styles {
-                if let (Some(r), Some(&id)) = (layers.get_mut(l), styles.get(s)) {
-                    r.set(Record::narrow(0x3C91, id));
+                match (layers.get_mut(l), styles.get(s)) {
+                    (Some(r), Some(&id)) => {
+                        r.set(Record::narrow(0x3C91, id));
+                    }
+                    _ => dropped.push(format!(
+                        "{:?}",
+                        model.layers.get(l).map_or("", |x| x.name.as_str())
+                    )),
                 }
+            }
+            if !dropped.is_empty() {
+                notes.push(format!(
+                    "the line style of layer(s) {} is not one of the stock styles the file holds: left out, and the layer takes the default line style",
+                    dropped.join(", ")
+                ));
             }
         }
     }
@@ -748,20 +756,131 @@ pub(crate) fn crs_section(c: &Crs) -> Record {
     )
 }
 
-/// A copy of `model` without what revision 17 (§16.27) does not hold,
-/// and a note for each kind of thing left out; `None` when the model
-/// holds nothing of the kind. Every feature but the current-settings
-/// style record is of revision 18 (`Feature::since`), so the copy keeps
-/// that record (without its modified flag) and nothing else of
-/// `Model::features`; section plane hatches, the default section fill
-/// style and the dictionaries of hatch patterns and layer folders go with
-/// them.
-pub(crate) fn strip_to_r17(model: &Model) -> Option<(Model, Vec<String>)> {
-    use crate::{Feature, Owner, Revision};
-    let newer: Vec<Feature> = model
+/// Whether a material holds what no save of 25 does: the occlusion texture,
+/// the inverted roughness map, or a name the reader does not know.
+fn newer_than_25(p: &crate::PbrMaterial) -> bool {
+    p.roughness_texture_invert
+        || p.occlusion.is_some()
+        || !p.other_material_attrs.is_empty()
+        || !p.other_pbr_attrs.is_empty()
+        || !p.other_elements.is_empty()
+}
+
+/// The value a style without the setting `id` takes, where it has one.
+fn style_constant(id: u32) -> Option<&'static str> {
+    crate::xml26::STYLE_CONSTANTS
+        .iter()
+        .chain(&crate::builds::STYLE_CONSTANTS_BEFORE_26)
+        .find(|c| c.0 == id)
+        .map(|c| c.2)
+}
+
+fn is_ambient_occlusion(field: &crate::settings::RoField) -> bool {
+    field.name.starts_with("ambient_occlusion")
+}
+
+/// Whether the model sets an ambient occlusion setting to other than its
+/// default where `row` does not hold it: as a record of the current view or
+/// a scene, or as an item of a style.
+fn drops_ambient_occlusion(model: &Model, row: &crate::builds::Row) -> bool {
+    let lacks_record = |tag: u16| {
+        crate::builds::GATED_RECORDS
+            .iter()
+            .any(|&(rule, p, t)| (p, t) == (0x733C, tag) && !row.has(rule))
+    };
+    let set = |ro: &crate::RenderingOptions, lacks: &dyn Fn(u16, u32) -> bool| {
+        crate::settings::RO_FIELDS
+            .iter()
+            .zip(ro.values())
+            .filter(|(field, _)| is_ambient_occlusion(field))
+            .any(|(field, (_, v))| match (field.item, v) {
+                (Some(id), Some(v)) => {
+                    lacks(field.tag, id)
+                        && style_constant(id)
+                            != Some(crate::xml26::ro_item(field.kind, v).1.as_str())
+                }
+                _ => false,
+            })
+    };
+    model
+        .rendering
+        .iter()
+        .chain(model.scenes.iter().filter_map(|s| s.rendering.as_ref()))
+        .any(|ro| set(ro, &|tag, _| lacks_record(tag)))
+        || model
+            .styles
+            .iter()
+            .any(|s| set(&s.settings, &|_, id| row.style_item(id) == Held::No))
+}
+
+/// The default section fill style item (7020): the feature note covers it
+/// when it is on, and a value of `Some(false)` is what a style without the
+/// setting takes.
+const DEFAULT_SECTION_FILL_STYLE_ITEM: u32 = 7020;
+
+/// The ids of the style items the model sets to something other than the
+/// value a style without the setting takes, which `row` does not hold,
+/// ambient occlusion and the default section fill style apart.
+fn unheld_items(model: &Model, row: &crate::builds::Row) -> std::collections::BTreeSet<u32> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut ask = |id: u32, text: String| {
+        let ambient = crate::settings::RO_FIELDS
+            .iter()
+            .any(|f| f.item == Some(id) && is_ambient_occlusion(f));
+        if !ambient
+            && id != DEFAULT_SECTION_FILL_STYLE_ITEM
+            && row.style_item(id) == Held::No
+            && style_constant(id) != Some(text.as_str())
+        {
+            out.insert(id);
+        }
+    };
+    // The current view's values are written with its `0x733c` record, so
+    // they are lost only with a gated record the row lacks.
+    let view_record_lost = |tag: u16| {
+        crate::builds::GATED_RECORDS
+            .iter()
+            .any(|&(rule, p, t)| (p, t) == (0x733C, tag) && !row.has(rule))
+    };
+    for ro in model.rendering.iter() {
+        for (field, (_, v)) in crate::settings::RO_FIELDS.iter().zip(ro.values()) {
+            if let (Some(id), Some(v)) = (field.item, v) {
+                if view_record_lost(field.tag) {
+                    ask(id, crate::xml26::ro_item(field.kind, v).1);
+                }
+            }
+        }
+    }
+    // A style keeps its settings in the style document, which holds the
+    // items of the row.
+    for ro in model.styles.iter().map(|s| &s.settings) {
+        for (field, (_, v)) in crate::settings::RO_FIELDS.iter().zip(ro.values()) {
+            if let (Some(id), Some(v)) = (field.item, v) {
+                ask(id, crate::xml26::ro_item(field.kind, v).1);
+            }
+        }
+    }
+    for x in model.styles.iter().flat_map(|s| &s.items) {
+        ask(x.id, crate::xml26::value_item(&x.value).1);
+    }
+    out
+}
+
+/// A copy of `model` without what the build `row` does not hold, and a note
+/// for each kind of thing left out; `None` when it holds everything. A
+/// feature is held from the release of [`Feature::first`](crate::Feature);
+/// the dictionaries of hatch patterns, layer folders and environments go
+/// with them.
+pub(crate) fn strip_to_row(
+    model: &Model,
+    row: &crate::builds::Row,
+) -> Option<(Model, Vec<String>)> {
+    use crate::{Feature, Owner};
+    let holds = |f: Feature| f.first() <= row.major_minor();
+    let mut newer: Vec<Feature> = model
         .features_used()
         .into_iter()
-        .filter(|f| f.since() > Revision::R17)
+        .filter(|&f| !holds(f))
         .collect();
     let renderings = || {
         model
@@ -769,10 +888,76 @@ pub(crate) fn strip_to_r17(model: &Model) -> Option<(Model, Vec<String>)> {
             .iter()
             .chain(model.scenes.iter().filter_map(|s| s.rendering.as_ref()))
     };
-    // `Some(false)` is the value every SketchUp 2027 file holds; a
-    // revision-17 file has no such record, so it goes without a note.
-    let fill_style = renderings().any(|r| r.default_section_fill_style.is_some());
-    if newer.is_empty() && !fill_style {
+    // `Some(false)` is the value every SketchUp 2027 file holds; an older
+    // file has no such record, so it goes without a note.
+    let fill_style = !holds(Feature::DefaultSectionFillStyle)
+        && renderings().any(|r| r.default_section_fill_style.is_some());
+    // A style keeps the setting as an item, which a row may hold without
+    // holding the display record; `features_used` does not see it.
+    let styles_with_fill = || {
+        model
+            .styles
+            .iter()
+            .filter(|s| s.settings.default_section_fill_style == Some(true))
+    };
+    if row.style_item(DEFAULT_SECTION_FILL_STYLE_ITEM) == Held::No
+        && styles_with_fill().next().is_some()
+        && !newer.contains(&Feature::DefaultSectionFillStyle)
+    {
+        newer.push(Feature::DefaultSectionFillStyle);
+        newer.sort_unstable();
+    }
+    // Rows of 25 and 27 write the `pbrPromoState` of a material that is not
+    // physically based; the others keep no entry of one. No content, so no
+    // note.
+    let major = row.major_minor().0;
+    let plain_pbr = !matches!(major, 25 | 27)
+        && model
+            .features
+            .material_pbr
+            .iter()
+            .any(|(_, p)| !p.has_content());
+    // Before 25 the physically based materials are left out whole, as the
+    // feature; an entry that is not one still holds its unknown names.
+    let unheld = |p: &crate::PbrMaterial| {
+        newer_than_25(p) && (major == 25 || (major < 25 && !p.is_physically_based()))
+    };
+    let unheld_pbr = model.features.material_pbr.iter().any(|(_, p)| unheld(p));
+    let items = unheld_items(model, row);
+    let ambient = drops_ambient_occlusion(model, row);
+    // A row without `IsLive` leaves it out; only a model that says it is
+    // live loses anything by that.
+    let live = !row.has(crate::builds::IS_LIVE)
+        && model
+            .dictionaries
+            .iter()
+            .filter(|a| a.owner == Owner::Model)
+            .flat_map(|a| &a.dictionaries)
+            .filter(|d| d.name == "ModelProperties")
+            .flat_map(|d| &d.entries)
+            .any(|(k, v)| k == "IsLive" && matches!(v, crate::Value::Bool(true)));
+    // The list of hatch patterns holds dictionaries of its own, and a file
+    // with them holds the list, patterns or none.
+    let feature_owned = |o: Owner| match o {
+        Owner::HatchPatterns | Owner::HatchPattern(_) => !holds(Feature::HatchPatterns),
+        Owner::LayerFolder(_) => !holds(Feature::LayerFolders),
+        Owner::Environments => !holds(Feature::Environments),
+        _ => false,
+    };
+    let dictionaries = model
+        .dictionaries
+        .iter()
+        .filter(|a| feature_owned(a.owner))
+        .count();
+    if newer.is_empty()
+        && dictionaries == 0
+        && !fill_style
+        && !plain_pbr
+        && !unheld_pbr
+        && items.is_empty()
+        && !ambient
+        && !live
+    {
         return None;
     }
     fn folders(list: &[LayerFolder]) -> usize {
@@ -793,61 +978,147 @@ pub(crate) fn strip_to_r17(model: &Model) -> Option<(Model, Vec<String>)> {
             Feature::LayerFolders => folders(&f.layer_folders),
             Feature::LayerLineStyles => f.layer_line_styles.len(),
             Feature::LayerPageBehaviour => f.layer_page_behaviour.len(),
-            Feature::PbrMaterials => f.material_pbr.len(),
+            Feature::PbrMaterials => f
+                .material_pbr
+                .iter()
+                .filter(|(_, p)| p.is_physically_based())
+                .count(),
             Feature::Environments => f.environments.len().max(1),
-            Feature::PageEnvironments => f.scene_environment.len(),
+            Feature::PageEnvironments => f
+                .scene_environment
+                .iter()
+                .filter(|(_, p)| f.uses_page_environment(p))
+                .count(),
             Feature::PageExtras => f.scene_pages.len(),
             Feature::Snaps => f.snaps.len(),
             Feature::Procedures => f.procedures.len(),
             Feature::ProcedureKinds => f.procedure_kinds.len(),
-            Feature::DefaultSectionFillStyle => renderings()
+            // The display settings that have it on, else the styles.
+            Feature::DefaultSectionFillStyle => match renderings()
                 .filter(|r| r.default_section_fill_style == Some(true))
-                .count(),
+                .count()
+            {
+                0 => styles_with_fill().count(),
+                n => n,
+            },
             Feature::RenderHatch
             | Feature::ModifiedStyle
             | Feature::Crs
             | Feature::CurrentStyle => 1,
         }
     };
+    let target = if row.revision == 17 && row.web {
+        "revision 17".to_string()
+    } else {
+        format!("release 20{}", row.major_minor().0)
+    };
     let mut notes: Vec<String> = newer
         .iter()
         .map(|&x| {
             format!(
-                "revision 17 does not hold {}; {} left out",
+                "{target} does not hold {}; {} left out",
                 x.describe(),
                 count(x)
             )
         })
         .collect();
-    let feature_owned = |o: Owner| matches!(o, Owner::HatchPattern(_) | Owner::LayerFolder(_));
-    let dictionaries = model
-        .dictionaries
-        .iter()
-        .filter(|a| feature_owned(a.owner))
-        .count();
     if dictionaries > 0 {
         notes.push(format!(
-            "revision 17 does not hold the dictionaries of hatch patterns and layer folders; {dictionaries} sets left out"
+            "{target} does not hold the dictionaries of hatch patterns, layer folders and environments; {dictionaries} sets left out"
+        ));
+    }
+    if !items.is_empty() {
+        let ids: Vec<String> = items.iter().map(u32::to_string).collect();
+        notes.push(format!(
+            "{target} does not hold style settings {}; left out",
+            ids.join(", ")
+        ));
+    }
+    if ambient {
+        notes.push(format!(
+            "{target} does not hold some ambient occlusion settings; left out"
+        ));
+    }
+    if live {
+        notes.push(format!(
+            "{target} does not hold the live setting of the model (IsLive); left out"
         ));
     }
     let mut m = model.clone();
-    let current_style = m.features.current_style.take().map(|mut c| {
-        c.modified = false;
-        c
-    });
-    m.features = crate::Features {
-        current_style,
-        ..Default::default()
-    };
-    for s in m.geometry.iter_mut().flat_map(|r| r.sections.iter_mut()) {
-        s.hatch = None;
+    if plain_pbr {
+        m.features.material_pbr.retain(|(_, p)| p.has_content());
     }
-    for r in m
-        .rendering
-        .iter_mut()
-        .chain(m.scenes.iter_mut().filter_map(|s| s.rendering.as_mut()))
-    {
-        r.default_section_fill_style = None;
+    if unheld_pbr {
+        // What `newer_than_25` names.
+        let mut n = 0;
+        for (_, p) in &mut m.features.material_pbr {
+            if !unheld(p) {
+                continue;
+            }
+            n += 1;
+            p.roughness_texture_invert = false;
+            // No map is left in use without its texture.
+            if p.occlusion.take().is_some() {
+                p.enable_occlusion = false;
+            }
+            p.other_material_attrs.clear();
+            p.other_pbr_attrs.clear();
+            p.other_elements.clear();
+        }
+        notes.push(format!(
+            "{target} does not hold some physically based material attributes; {n} materials written without them"
+        ));
+    }
+    for x in newer {
+        let f = &mut m.features;
+        match x {
+            Feature::HatchPatterns => f.hatch_patterns.clear(),
+            Feature::MaterialHatch => f.material_hatch.clear(),
+            Feature::InstanceHatch => f.instance_hatch.clear(),
+            Feature::SectionHatch => {
+                for s in m.geometry.iter_mut().flat_map(|r| r.sections.iter_mut()) {
+                    s.hatch = None;
+                }
+            }
+            Feature::RenderHatch => f.render_hatch = None,
+            Feature::LayerFolders => f.layer_folders.clear(),
+            Feature::CurrentStyle => f.current_style = None,
+            Feature::ModifiedStyle => {
+                if let Some(c) = &mut f.current_style {
+                    c.modified = false;
+                }
+            }
+            Feature::LayerLineStyles => f.layer_line_styles.clear(),
+            Feature::LayerPageBehaviour => f.layer_page_behaviour.clear(),
+            Feature::Crs => f.crs = None,
+            Feature::PbrMaterials => f
+                .material_pbr
+                .retain(|(_, p)| !p.is_physically_based() && p.has_content()),
+            Feature::Environments => {
+                f.environments.clear();
+                f.current_environment = None;
+            }
+            // An entry that is no use keeps its page's mask as read.
+            Feature::PageEnvironments => f
+                .scene_environment
+                .retain(|(_, p)| !model.features.uses_page_environment(p)),
+            Feature::PageExtras => f.scene_pages.clear(),
+            Feature::Snaps => f.snaps.clear(),
+            Feature::Procedures => f.procedures.clear(),
+            Feature::ProcedureKinds => f.procedure_kinds.clear(),
+            // Below, `Some(false)` included.
+            Feature::DefaultSectionFillStyle => {}
+        }
+    }
+    if !holds(Feature::DefaultSectionFillStyle) {
+        for r in m
+            .rendering
+            .iter_mut()
+            .chain(m.scenes.iter_mut().filter_map(|s| s.rendering.as_mut()))
+        {
+            r.default_section_fill_style = None;
+        }
+        m.carried_style.drop_default_section_fill_style();
     }
     m.dictionaries.retain(|a| !feature_owned(a.owner));
     Some((m, notes))

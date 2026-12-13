@@ -62,6 +62,20 @@ pub struct Model {
     /// The current view.
     pub camera: Option<Camera>,
     /// The document's display settings.
+    ///
+    /// These are the current settings, apart from the ones a style stores
+    /// ([`Style::settings`](crate::Style::settings)). A model read from the
+    /// 2026 container is written back with every style's stored settings
+    /// as they are, and with the working style's document (the current
+    /// settings as a style, SKP_FORMAT §16.14) as stored, as long as this
+    /// field is as read. After an edit of any setting the working style's
+    /// settings are written from this field, with the active style's
+    /// strokes and unnamed items; the active style does not follow, unless
+    /// it was read without a style document.
+    /// From a stream-container model, and one built in code, the 2026
+    /// writer takes the working style and the active style from this
+    /// field, so the active style's own [`Style::settings`](crate::Style::settings)
+    /// are not written where this field is set.
     pub rendering: Option<RenderingOptions>,
     pub shadows: Option<ShadowInfo>,
     pub units: Units,
@@ -121,6 +135,11 @@ pub struct Model {
     /// clean file of releases 2013 to 2020 except for informational
     /// `RunFiltered` entries on files with known false-positive/fragment runs.
     pub diagnostics: Vec<Diagnostic>,
+    /// Carried state from reading, not API. Replacing or editing
+    /// [`rendering`](Model::rendering) makes the writer use the rendering
+    /// settings for the working style.
+    #[doc(hidden)]
+    pub carried_style: crate::CarriedStyle,
 }
 
 impl Default for Model {
@@ -173,6 +192,7 @@ impl Default for Model {
             layer_links: Vec::new(),
             material_links: Vec::new(),
             diagnostics: Vec::new(),
+            carried_style: Default::default(),
         }
     }
 }
@@ -559,6 +579,7 @@ impl Model {
         let geo_located = geo_located(&attributes);
         let s17 = crate::settings17::read(d, None, &[]);
         Ok(Model {
+            carried_style: Default::default(),
             container: Container::Stream,
             version: hdr.version,
             model_guid: Some(hdr.model_guid),
@@ -1276,6 +1297,7 @@ impl Model {
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
         Some(Model {
+            carried_style: Default::default(),
             container: Container::Stream,
             version: hdr.version.clone(),
             model_guid: Some(hdr.model_guid.clone()),
@@ -1456,32 +1478,33 @@ impl Model {
 
     /// Write the model as a 2026 `.skp` file, the format current
     /// SketchUp saves (`docs/WRITING.md`): the same as
-    /// `Document::from_model(self)?.write_to(path)`. For a file of any
-    /// release from 3 to 2020 use [`write_as`](Self::write_as).
+    /// `Document::from_model(self)?.write_to(path)`. For a file of a
+    /// particular release (3 to 8, 2013 to 2027) use
+    /// [`write_as`](Self::write_as).
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
         crate::Document::from_model(self)?.write_to(path)
     }
 
-    /// The release of the stream container the model was read from
-    /// (`Release::R2016` for a `{16.0.1}` file), or `None` for a model
-    /// of the 2026 container, one built in code, or a version that is
-    /// no release of the container. For a release before 2017 the
+    /// The release of the file the model was read from, by the major
+    /// number of its version string (`Release::R2016` for a `{16.0.1}`
+    /// file, `Release::R2025` for a `{25.0.634}` one), or `None` for a
+    /// model built in code and a version that is no release of the
+    /// file's container. For a release before 2017 the
     /// entity ids (`pid`) are store-map slots: unique and stable for
     /// that file, not across SketchUp saves.
     pub fn release(&self) -> Option<crate::Release> {
-        match self.container {
-            Container::Stream => crate::Release::of_version(&self.version),
-            _ => None,
-        }
+        crate::Release::of_version(&self.version).filter(|r| r.container() == self.container)
     }
 
-    /// The model as the bytes of a stream-container file of `release`
-    /// (§14), any release from 3 to 8 and 2013 to 2020, with a note for
-    /// each thing the release cannot hold: persistent ids before 2017,
-    /// and whatever the writer leaves out
-    /// ([`StreamDocument::notes`](crate::StreamDocument::notes)). Only the
-    /// releases the grammar holds are written ([`crate::Release::grammar`]);
-    /// any other is an error naming them.
+    /// The model as the bytes of a file of `release`, with a note for each
+    /// thing the release cannot hold. A release of 3 to 8 or 2013 to 2020
+    /// writes the stream container (§14): persistent ids are lost before
+    /// 2017, and so is whatever the writer leaves out
+    /// ([`StreamDocument::notes`](crate::StreamDocument::notes)); only the
+    /// releases the grammar holds are written
+    /// ([`crate::Release::grammar`]), any other is an error naming them. A
+    /// release of 2021 to 2027 writes the 2026 container
+    /// ([`ArchiveTarget::Release`](crate::ArchiveTarget)).
     pub fn to_release(&self, release: crate::Release) -> Result<(Vec<u8>, Vec<String>), Error> {
         self.to_release_with(release, crate::WriteEnv::system())
     }
@@ -1494,12 +1517,17 @@ impl Model {
         release: crate::Release,
         env: crate::WriteEnv,
     ) -> Result<(Vec<u8>, Vec<String>), Error> {
+        if release.container() == Container::Zip {
+            return self.to_archive_with(crate::ArchiveTarget::Release(release), env);
+        }
         let doc = crate::StreamDocument::from_model_with(self, release, env)?;
         let mut notes = Vec::new();
         // Slot ids of a release without ids are not ids SketchUp saved,
         // and a model without any has none to lose.
-        let source_has_ids =
-            self.release().is_none_or(crate::Release::has_pids) && self.max_pid() > 0;
+        let source_has_ids = self
+            .release()
+            .is_none_or(|r| r.container() == Container::Zip || r.has_pids())
+            && self.max_pid() > 0;
         if !release.has_pids() && source_has_ids {
             notes.push(format!(
                 "persistent ids are not stored by release {}; SketchUp assigns new ones",
@@ -1588,6 +1616,14 @@ impl Model {
         })
     }
 
+    /// The note of a write of a model read from a doubled file.
+    pub(crate) fn earlier_copy_note(&self) -> Option<String> {
+        self.diagnostics.iter().find_map(|d| match d {
+            Diagnostic::EarlierCopy { len } => Some(crate::earlier_copy_note(*len)),
+            _ => None,
+        })
+    }
+
     /// The largest persistent id any entity of the model holds, 0 for a
     /// model without ids.
     pub(crate) fn max_pid(&self) -> u32 {
@@ -1619,8 +1655,8 @@ impl Model {
     /// ([`to_release`](Self::to_release)): `Release::R2017` for the file
     /// SketchUp 2017 and every later release open, any other release the
     /// grammar holds (3 to 8, 2013 to 2016) for a file of that release.
-    /// Returns the notes of what the release could not hold. For a 2026 file
-    /// use [`write`](Self::write).
+    /// A release of 2021 to 2027 writes its file of the 2026 container.
+    /// Returns the notes of what the release could not hold.
     pub fn write_as(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -2108,11 +2144,13 @@ impl Model {
         // makes absence the norm; RunFiltered stays API-level on
         // `Model::diagnostics`.
         //
-        // The revision diagnostics are the exception: they are
-        // informational, but without them a JSON consumer cannot tell a
-        // newer revision clamped to 18 from a real revision-18 file, or a
-        // damaged `meta.dat` from a sound one. They occur only in files
-        // that depart from SketchUp's own, so the corpus JSON is unchanged.
+        // The revision diagnostics and EarlierCopy are the exception: they
+        // are informational, but without them a JSON consumer cannot tell a
+        // newer revision clamped to 18 from a real revision-18 file, a
+        // damaged `meta.dat` from a sound one, or a file holding an ignored
+        // earlier copy from a single save. They occur only in files that
+        // depart from SketchUp's usual ones, so the corpus JSON is
+        // unchanged.
         let desync: Vec<Diagnostic> = self
             .diagnostics
             .iter()
@@ -2124,6 +2162,7 @@ impl Model {
                             | Diagnostic::NewerRevision { .. }
                             | Diagnostic::MalformedMeta { .. }
                             | Diagnostic::SlackAfterLastRecord { .. }
+                            | Diagnostic::EarlierCopy { .. }
                     )
             })
             .cloned()
@@ -2172,6 +2211,10 @@ impl Model {
                         j.m_usize("definitions", *definitions);
                     }
                     Diagnostic::WholeFile => j.m_str("kind", "whole_file"),
+                    Diagnostic::EarlierCopy { len } => {
+                        j.m_str("kind", "earlier_copy");
+                        j.m_usize("len", *len);
+                    }
                     Diagnostic::WholeFileRefused { detail } => {
                         j.m_str("kind", "whole_file_refused");
                         j.m_str("detail", detail);

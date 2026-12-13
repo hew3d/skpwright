@@ -5,11 +5,12 @@
 A **clean-room** specification and reader for the SketchUp `.skp` format,
 for which no public spec exists. The deliverable is the stream container of releases 3 to 8 and
 2013 to 2020 (`{3.x}` to `{20.x}`, spec §2–§14, laid out as release 2017
-writes it with §14 deriving the others) and the 2026 container that
-SketchUp 2026 and 2027 save (`{26.2.0}`, `{27.0.267}`, spec §16, with
-§16.17 to §16.26 for the features added after 2017). Releases 2021 to
-2025 have no corpus files: two third-party files of 2021 and 2022 were
-observed, none of 2023 to 2025 (README support matrix). Both containers are
+writes it with §14 deriving the others) and the 2026 container of
+releases 2021 to 2027 (`{21.0.339}` to `{27.0.267}`, revisions 8 to 18,
+spec §16, with §16.17 to §16.26 for the features added after 2017 and
+§16.27 for what each build writes). Releases 2021 to 2025 are read from
+third-party saves (`corpus/2021` to `corpus/2025`) and written per
+release (README support matrix). Both containers are
 first-class; both readers must produce the same `Model`.
 Deliverables: the format spec (`docs/SKP_FORMAT.md` + `ksy/skp.ksy`), the
 Rust SDK (`crates/skpwright` + CLI + C ABI), and the evidence corpus.
@@ -47,13 +48,15 @@ corpus/2027/         one-change files saved by SketchUp 2027, one per post-2017 
 corpus/2026/         the 2026 corpus: 2017 corpus models saved by SketchUp 2026 (README lists purposes)
 corpus/2017/         authored minimal pairs (README lists purposes)
 corpus/3/ … 8/ 2013/ … 2016/ 2018/ … 2020/   SketchUp releases 3 to 8 and 2013–2016, 2018–2020 saves, one directory per release, each holding the checkpoint set (corpus/README.md)
+corpus/2021/ … 2025/ third-party saves of SketchUp 2021 to 2025, whole and unmodified, under their own licenses (each README lists origin, license, hash, label, revision, rules witnessed)
+corpus/saves-2021-2025.sha256   hashes of 267 more confirmed saves of 2021 to 2025, not committed (opt-in test, SKPWRIGHT_SAVES21_DIR)
 corpus/model/        ground truth keyed by 2017 file name: .dae (COLLADA), .json (content dump)
 corpus/third-party/  the benchmark model in both containers (stream and 2026)
 corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
 docs/                SKP_FORMAT.md (the spec — read first), SDK.md, DEVELOPMENT.md
 ksy/                 skp.ksy — Kaitai grammar (header + record catalogue)
 crates/              skpwright (core), skpwright-cli, skpwright-capi
-tools/               Python instruments; frozen reference parser (differential oracle)
+tools/               Python instruments; frozen reference parser (differential oracle); saves_facts.py and build_table.py measure the build table from a collection of saves
 scripts/verify.sh    Kaitai + reference-parser verification
 ```
 
@@ -83,13 +86,29 @@ scripts/verify.sh    Kaitai + reference-parser verification
   `0x74`): <=18 opens in SketchUp 2027, >=19 is refused. Header version
   strings/labels and meta `0x76`/`0x77` are ignored (spec §16.27;
   `corpus/2027/rev-*`, `n-*`).
+- The 2021+ container has one record layout. Releases differ by BUILD,
+  not by revision alone, in which records, meta values, XML names and
+  style items a file holds (revision 17 names two record sets). The
+  build table (`builds.rs`, spec §16.27) has a row per (label, revision,
+  desktop or web line). The reader has no revision branch and reads by
+  absence; the writer follows a row. Public rows: 2021 `{21.1.332}` r11,
+  2022 `{22.0.354}` r13, 2023 `{23.1.315}` r13, 2024 `{24.0.594}` r14,
+  2025 `{25.0.634}` r17, 2026 `{26.2.0}` r17 (web), 2027 `{27.0.267}`
+  r18. By content the writer picks `{26.2.0}`, or `{27.0.267}` for a
+  feature first seen at 27.
+- Only a confirmed save is evidence for a release (definition in spec
+  §16). A count over the pinned saves is cited as "N of 267 confirmed
+  saves outside the corpus"; a pinned file is never named, and a
+  third-party file's stored path is never quoted.
 - Post-2017 features (spec §16.17–§16.26): hatch patterns, layer
   folders, line styles, physically based materials, environments, the
   coordinate reference system, snaps, procedures. They read into
   `Model.features` (`features.rs`, `read26x.rs`, `build26x.rs`); most of
   their state is archive XML (`hatchpatterns/`, `environments/`,
   `materials/`) beside a few `model.dat` records. A field authored once
-  is a candidate.
+  is a candidate. First releases: current-settings style, its modified
+  flag and layer line styles 2021; layer folders and page extras 2022;
+  physically based materials 2025; the rest 2027.
 - Releases 2018 to 2020 are the stream container (spec §14.5): the 2017
   layout plus a section plane's name and symbol, a tail count, bytes in
   the display settings, a layer's line-style pointer, the list of twelve
@@ -143,10 +162,17 @@ models beyond the corpus, checked by the opt-in
 files. The checkpoint sets of releases 2018 to 2020 read whole and write
 back byte for byte, and the files written for those releases and for the
 post-2017 features were opened and re-saved by SketchUp 2027 with
-matching content apart from the thumbnails it regenerates. Releases 2021
-to 2025 are supported: they use the 2026 container, whose gate is the
-model revision, and the writer's revision 17 is the lowest it emits (the
-observed files of 2021 and 2022 hold revisions 8 and 13; spec §16.27).
+matching content apart from the thumbnails it regenerates. The committed
+saves of 2021 to 2025 read whole with no diagnostic, verify and repack
+byte for byte; each rebuilt from its content at its own row, and at
+every row with identical rules, keeps its rule values and content; a
+file written for each release 2021 to 2027 from the 2017 corpus models
+conforms to its row; the mutation matrix over (rule, row) shows the
+committed saves detect every cell not listed by name in the test; the
+267 pinned saves pass the opt-in test; and the SketchUp web app opened
+the committed saves and the files written for 2021 to 2025 with no
+error, its downloads matching in content apart from what it changes on
+any re-save (spec §16.27, §16.28).
 Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Driving the SketchUp web app
@@ -183,7 +209,9 @@ or macOS. What works, and what to watch:
 - Build/test: `cargo test --workspace --release`
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings` (kept clean on current stable); also with `--features skpwright/mutation`
 - Mutation matrix (release rules vs the checkpoint sets): `cargo test --release -p skpwright --features mutation --test mutation`
+- Mutation matrix (build-table rules vs the saves of 2021 to 2025): `cargo test --release -p skpwright --features mutation --test mutation_builds`
 - Verify grammar + reference parser: `./scripts/verify.sh`
 - Analyze bytes: `python3 tools/skptool.py <cmd> corpus/2017/<file>.skp`
   (Python tooling is stdlib-only)
 - Test against local production-scale files (never committed): `SKPWRIGHT_EXTERNAL_MODELS=<dir> cargo test --workspace --release`
+- Test against the pinned saves of 2021 to 2025 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --test saves21`

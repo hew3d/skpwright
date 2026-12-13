@@ -40,11 +40,10 @@ identifies any `.skp` from its header alone.
 
 **Supported:** releases 3 to 8 and 2013 to 2020 (`{3.x}` to `{20.x}`),
 which share the stream container, one MFC `CArchive` object stream, and
-the 2026 container (`{26.2.0}`, `{27.0.267}` as observed), a ZIP archive
-of tagged records; both read and written. Releases 2021 to 2025 are
-supported through the 2026 container. All produce the same `Model`,
-and `Model::release()` reports which stream-container release a model was
-read from. Every 2017 corpus file but `section-plane-deactivated.skp`
+releases 2021 to 2027 (`{21.x}` to `{27.x}`), which share the 2026
+container, a ZIP archive of tagged records; both read and written. All
+produce the same `Model`, and `Model::release()` reports which release a
+model was read from. Every 2017 corpus file but `section-plane-deactivated.skp`
 has a 2026 twin that reads equivalent to it, and the COLLADA-oracle
 tests run on both containers. Production-scale models read on both paths
 (a 464 MB release-2017 house in 12 s and 2 GB, a local model outside the
@@ -62,22 +61,26 @@ let notes = model.write_as("old.skp", Release::R2013)?;
 for note in &notes {
     eprintln!("{note}");                          // what release 2013 could not hold
 }
+model.write_as("for-2023.skp", Release::R2023)?;  // the file SketchUp 2023 saves
 ```
 
-`Document` round-trips a 2026 file byte for byte and takes surgical
-edits; `Document::from_model` authors a 2026 file from any model.
+`Document` round-trips a file of any release 2021 to 2027 byte for byte
+and takes surgical edits; `Document::from_model` authors a 2026 file
+from any model, and `Model::write_as` a file of any release 3 to 8 or
+2013 to 2027.
 `StreamDocument` does the same for a file of any release 3 to 2020
 (`StreamDocument::from_model(&model, Release::R2017)` authors one), takes
 in-place edits, and checks a file against the whole-file grammar with
 `verify()`. Writing to an earlier release drops what it cannot hold and
 reports each drop as a note.
 
-Releases 2021 to 2025 are supported: a file whose header strings are
-followed by a ZIP archive is read as a 2026 file. Every observed file of
-releases 3 to 6 and 2013 to 2016 was written by SketchUp Make 2017
-saving to that release, so a few layout details of those releases are
-marked candidate in the spec, and each release other than 2017 and 2026
-has a smaller evidence set (`corpus/README.md` in the repository).
+Every observed file of releases 3 to 6 and 2013 to 2016 was written by
+SketchUp Make 2017 saving to that release, so a few layout details of
+those releases are marked candidate in the spec. Releases 2021 to 2025
+are read from saves by third parties and written as one build of each
+year. Each release other than 2017 and 2026 has a smaller evidence set
+(`corpus/README.md` and the support matrix of the README in the
+repository).
 
 See [`docs/SDK.md`](https://github.com/hew3d/skpwright/blob/main/docs/SDK.md)
 for the full guide, and the companion crates

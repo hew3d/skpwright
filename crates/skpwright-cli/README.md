@@ -2,14 +2,15 @@
 
 Command-line tool for SketchUp `.skp` files, built on
 [skpwright](https://crates.io/crates/skpwright) — clean-room, no Trimble
-SDK anywhere in its lineage. It reads and writes every SketchUp `.skp` release: 3 to 8, 2013 to
-2017 and 2026. Installs as the `skpwright` binary:
+SDK anywhere in its lineage. It reads and writes every SketchUp `.skp` release: 3 to 8 and 2013 to
+2027. Installs as the `skpwright` binary:
 
 ```
 cargo install skpwright-cli
 
 skpwright convert chair.skp        # 2026 in, chair-2017.skp out (and the reverse)
 skpwright convert --to 8 chair.skp # chair-8.skp, for SketchUp 8
+skpwright convert --to 2023 chair.skp # chair-2023.skp, for SketchUp 2023
 skpwright model   house.skp        # what the file holds
 skpwright id      house.skp        # version and model identifier, from the header
 skpwright json    house.skp        # the whole model as JSON

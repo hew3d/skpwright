@@ -12,11 +12,14 @@ fn release_dir(r: Release) -> String {
     }
 }
 
-/// The 2026 corpus and that of every release the grammar holds.
+/// The corpus of the 2021 to 2026 saves and that of every release the
+/// grammar holds.
 fn corpus() -> Vec<std::path::PathBuf> {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     let mut files = Vec::new();
-    let mut dirs = vec!["2026".to_string()];
+    let mut dirs: Vec<String> = ["2021", "2022", "2023", "2024", "2025", "2026"]
+        .map(String::from)
+        .to_vec();
     dirs.extend(
         Release::ALL
             .into_iter()

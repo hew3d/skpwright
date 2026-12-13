@@ -145,3 +145,16 @@ fn curves_guide_points_and_kinds_read_equivalent() {
         common::assert_equivalent_curves(&common::model(&old), &common::model(&new), &new, true);
     }
 }
+
+/// A style of older origin holds its colours as variant type 5 (§16.14).
+#[test]
+fn type_5_colours_of_a_style_are_read() {
+    let m = skpwright::Model::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/2021/Clip2040_v1.skp"
+    ))
+    .unwrap();
+    let settings = &m.styles[m.active_style.unwrap()].settings;
+    // Item 2003, `-4476252`.
+    assert_eq!(settings.back_color, [164, 178, 187, 255]);
+}

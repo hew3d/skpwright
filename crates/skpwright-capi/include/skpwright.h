@@ -46,17 +46,22 @@ const char *skpwright_model_json(skpwright_model *m);
 const char *skpwright_mesh_json(skpwright_model *m);
 
 /* Write the model as a SketchUp 2026 .skp file, the format current SketchUp
- * saves (a model read from any other release is converted). 0 on success,
- * nonzero on error. */
+ * saves, by content: the lowest revision that holds the model, and never
+ * lower than the revision the model was read with (a model read from any
+ * other release is converted). 0 on success, nonzero on error.
+ * skpwright_write_release writes a given release instead. */
 int skpwright_write(const skpwright_model *m, const char *path);
 
-/* Write the model as a .skp file of a SketchUp release from 3 to 2020:
- * `release` is the year (2013 to 2020) or the number of its version string
- * (3 to 8, 13 to 20); 2017 gives the file SketchUp 2017 and every later
- * release open. Any other value is refused. Returns 0 on success, 1 for a
- * NULL argument or a path that is not UTF-8, 2 for an I/O or model error,
- * 3 for a release that is not written. Notes about what the release cannot
- * hold (persistent ids before 2017, features after 2017) are not returned; the CLI prints them. */
+/* Write the model as a .skp file of a SketchUp release: `release` is a year,
+ * 2013 to 2020 for the stream container or 2021 to 2027 for the 2026
+ * container (that year's row, with what the row does not hold left out); a
+ * stream release may also be its version-string number (3 to 8, 13 to 20).
+ * 2017 gives the file SketchUp 2017 and every later release open. Any other
+ * value is refused, the numbers 21 to 27 included. Returns 0 on success, 1
+ * for a NULL argument or a path that is not UTF-8, 2 for an I/O or model
+ * error, 3 for a release that is not written. Notes about what the release
+ * cannot hold (persistent ids before 2017, features after 2017) are not
+ * returned; the CLI prints them. */
 int skpwright_write_release(const skpwright_model *m, const char *path,
                           unsigned int release);
 

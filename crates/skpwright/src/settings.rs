@@ -6,6 +6,60 @@
 
 use crate::INCH;
 
+/// What reading a file keeps for writing it again. Not API: see
+/// [`Model::carried_style`](crate::Model).
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct CarriedStyle {
+    pub(crate) working: Option<Box<WorkingStyle>>,
+    /// The names of the styles read with their style documents.
+    pub(crate) documented: Vec<String>,
+}
+
+/// The working style's document of a 2026-container file
+/// (`styles/<name>_1`, §16.14) beside the current settings as read.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkingStyle {
+    pub(crate) settings: RenderingOptions,
+    pub(crate) items: Vec<StyleItem>,
+    pub(crate) strokes: Option<Strokes>,
+    /// `None` where `model.dat` held no readable rendering record.
+    pub(crate) as_read: Option<RenderingOptions>,
+}
+
+impl WorkingStyle {
+    fn is_as_read(&self, current: Option<&RenderingOptions>) -> bool {
+        match (current, &self.as_read) {
+            (Some(a), Some(b)) => a.same_bits(b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+impl CarriedStyle {
+    /// The stored document while the current settings are still the ones
+    /// read with it.
+    pub(crate) fn unedited(&self, current: Option<&RenderingOptions>) -> Option<&WorkingStyle> {
+        self.working.as_deref().filter(|w| w.is_as_read(current))
+    }
+
+    /// What was read, once the current settings have been edited.
+    pub(crate) fn edited(&self, current: Option<&RenderingOptions>) -> Option<&WorkingStyle> {
+        self.working.as_deref().filter(|w| !w.is_as_read(current))
+    }
+
+    /// For a release without the default section fill style: cleared as
+    /// in the current settings, so that doing so is no edit.
+    pub(crate) fn drop_default_section_fill_style(&mut self) {
+        if let Some(w) = self.working.as_deref_mut() {
+            w.settings.default_section_fill_style = None;
+            if let Some(r) = w.as_read.as_mut() {
+                r.default_section_fill_style = None;
+            }
+        }
+    }
+}
+
 /// A camera (§10.6, §16.9). Positions are in metres, as mesh vertices are.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camera {
@@ -151,6 +205,17 @@ macro_rules! rendering_options {
                     $( stringify!($name) => { if let Some(x) = <$ty as RoStore>::from_value(v) { self.$name = x; } } )*
                     _ => {}
                 }
+            }
+            /// Whether every field holds the same bits, a NaN its own.
+            pub(crate) fn same_bits(&self, other: &Self) -> bool {
+                self.values()
+                    .into_iter()
+                    .zip(other.values())
+                    .all(|((_, a), (_, b))| match (a, b) {
+                        (Some(RoValue::F64(a)), Some(RoValue::F64(b))) => a.to_bits() == b.to_bits(),
+                        (Some(RoValue::F32(a)), Some(RoValue::F32(b))) => a.to_bits() == b.to_bits(),
+                        (a, b) => a == b,
+                    })
             }
             /// Every field as `(name, value)`, in table order.
             pub(crate) fn values(&self) -> Vec<(&'static str, Option<RoValue>)> {

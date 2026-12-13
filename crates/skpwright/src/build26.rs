@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::builds::{Build, Row, IS_LIVE, PAGE_715B};
 use crate::doc26::Document;
 use crate::model::Error;
 use crate::settings::{
@@ -263,7 +264,10 @@ pub(crate) fn upright(c: &Camera) -> [f64; 3] {
         ])
     };
     let already = c.up[0] * d[0] + c.up[1] * d[1] + c.up[2] * d[2];
-    if already.abs() < 1e-12 && (len(c.up) - 1.0).abs() < 1e-12 {
+    // Candidate, two samples: two saves hold a unit up off square by
+    // 3.7e-4 and 7.1e-4 (up . dir), so a lean up to 1e-3 is kept as the
+    // file has it.
+    if already.abs() <= 1e-3 && (len(c.up) - 1.0).abs() < 1e-12 {
         // Upright as it stands: the bits of the file are kept.
         return c.up;
     }
@@ -811,8 +815,9 @@ fn container(
         t.note(c.pid, id, is_root);
     }
     // Member edges per curve, in chain order: a curve record names its
-    // first and last edge along the chain (§16.4), which SketchUp checks
-    // — a curve whose ends do not match is dropped on load.
+    // first and last edge (§16.4), which SketchUp checks — a curve whose
+    // ends do not match is dropped on load. A plain curve's ends are
+    // those of its chain, an arc's those of its frame angles.
     let mut member_idx: Vec<Vec<usize>> = vec![Vec::new(); run.curves.len()];
     for (i, e) in m.edges.iter().enumerate() {
         if let Some(c) = e.curve {
@@ -832,6 +837,13 @@ fn container(
         .collect();
     let mut curve_record = |i: usize, c: &crate::Curve| {
         let list = &members[i];
+        let ends = c
+            .arc
+            .as_ref()
+            .and_then(|a| arc_end_edges(&member_idx[i], a, m))
+            .map(|(first, last)| (eids[first], eids[last]))
+            .or_else(|| list.first().copied().zip(list.last().copied()))
+            .unwrap_or((0, 0));
         let attrs = ri.and_then(|r| t.attributes(crate::Owner::Curve(r, i), None));
         Record::kids(
             0x4A38,
@@ -846,8 +858,8 @@ fn container(
                     },
                 ),
                 Record::u8(0x4A3A, 0),
-                Record::narrow(0x4A3B, list.first().copied().unwrap_or(0)),
-                Record::narrow(0x4A3C, list.last().copied().unwrap_or(0)),
+                Record::narrow(0x4A3B, ends.0),
+                Record::narrow(0x4A3C, ends.1),
             ],
         )
     };
@@ -1776,6 +1788,35 @@ fn bounds_in(
     lo[0].is_finite().then_some([lo, hi])
 }
 
+/// The edges at an arc's start and end angle, which its curve record
+/// names first and last (§16.4) whichever way the edges run and wherever
+/// their storage starts. Each edge is placed by the angle of its middle,
+/// counted from the middle of the sweep, so a frame a few degrees off its
+/// edges, or a full circle's seam, still finds the nearest edge.
+fn arc_end_edges(members: &[usize], arc: &crate::Arc, m: &crate::Mesh) -> Option<(usize, usize)> {
+    use std::f64::consts::{PI, TAU};
+    let mut sweep = (arc.end_rad - arc.start_rad).rem_euclid(TAU);
+    // A full circle's `(start + TAU) - start` is often a rounding step off
+    // one turn, which leaves a sweep of nearly 0.
+    const ROUNDING: f64 = 1e-9;
+    if !(ROUNDING..=TAU - ROUNDING).contains(&sweep) {
+        sweep = TAU;
+    }
+    let half = arc.start_rad + sweep / 2.0;
+    let place = |i: usize| -> f64 {
+        let e = &m.edges[i];
+        let (a, b) = (m.vertices[e.v0 as usize], m.vertices[e.v1 as usize]);
+        let d: [f64; 3] = std::array::from_fn(|k| (a[k] + b[k]) / 2.0 - arc.center_m[k]);
+        let dot = |v: [f64; 3]| d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+        let angle = dot(arc.y_axis_m).atan2(dot(arc.x_axis_m));
+        (angle - half + PI).rem_euclid(TAU) - PI
+    };
+    let places = || members.iter().map(|&i| (place(i), i));
+    let first = places().min_by(|a, b| a.0.total_cmp(&b.0))?.1;
+    let last = places().max_by(|a, b| a.0.total_cmp(&b.0))?.1;
+    Some((first, last))
+}
+
 /// Order a curve's member edges along the chain they form, in the edges'
 /// own start-to-end direction (§16.4: a curve names its first and last
 /// edge, and SketchUp drops a curve whose chain does not run that way):
@@ -2398,11 +2439,11 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     Ok(())
 }
 
-/// The revision `target` names for `model` (§16.27), or the error for
-/// one that is not written.
-fn target_revision(model: &Model, target: crate::ArchiveTarget) -> Result<crate::Revision, Error> {
+/// The build `target` names for `model` (§16.27) and the header's version
+/// label, or the error for a target that is not written.
+fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<(Build, String), Error> {
     use crate::{ArchiveTarget, Revision};
-    match target {
+    let revision = match target {
         // The lowest revision that holds the content, and no lower than
         // the one the model was read with (or, for a model built in code,
         // the one its version label names): a re-save keeps the revision
@@ -2411,45 +2452,73 @@ fn target_revision(model: &Model, target: crate::ArchiveTarget) -> Result<crate:
             let own = model
                 .revision
                 .or_else(|| model.version.starts_with("{27.").then_some(Revision::R18));
-            Ok(own
-                .unwrap_or(Revision::R17)
+            own.unwrap_or(Revision::R17)
                 .max(model.min_revision())
-                .clamp(Revision::R17, Revision::NEWEST))
+                .clamp(Revision::R17, Revision::NEWEST)
         }
-        ArchiveTarget::Revision(r) if Revision::WRITTEN.contains(&r) => Ok(r),
-        ArchiveTarget::Revision(r) => Err(Error(format!(
+        ArchiveTarget::Revision(r) if Revision::WRITTEN.contains(&r) => r,
+        ArchiveTarget::Revision(r) => {
+            return Err(Error(format!(
             "revision {r} is not written: a 2026-container file is written at revision {} or {}",
             Revision::R17,
             Revision::R18
-        ))),
-    }
+        )))
+        }
+        ArchiveTarget::Release(release) => {
+            let build = Build::of_release(release).ok_or_else(|| {
+                Error(format!(
+                    "release {} is not written to the 2026 container: its releases are 2021 to 2027",
+                    release.number()
+                ))
+            })?;
+            return Ok((build, build.row().version()));
+        }
+        ArchiveTarget::Build(build) => return Ok((build, build.row().version())),
+    };
+    let build = Build::of_revision(revision);
+    // A model read from a 2026 file keeps its header label at revision 17.
+    let version = if revision == Revision::R17 && model.version.starts_with("{26.") {
+        model.version.clone()
+    } else {
+        build.row().version()
+    };
+    Ok((build, version))
 }
 
 pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<Document, Error> {
     validate(model)?;
-    let revision = target_revision(model, target)?;
-    if revision == crate::Revision::R17 {
-        if let Some((kept, notes)) = crate::build26x::strip_to_r17(model) {
-            let mut doc = build(&kept, revision)?;
-            doc.notes.splice(0..0, notes);
-            return Ok(doc);
-        }
-    }
-    build(model, revision)
+    let (target, version) = target_row(model, target)?;
+    let row = target.row();
+    // The mutation test's wrong value, if it has one for this row; a wrong
+    // label is the header's too.
+    #[cfg(feature = "mutation")]
+    let mutated = crate::builds::mutation::row(target);
+    #[cfg(feature = "mutation")]
+    let (version, row) = if version == row.version() {
+        (mutated.version(), &mutated)
+    } else {
+        (version, &mutated)
+    };
+    let doc = if let Some((kept, notes)) = crate::build26x::strip_to_row(model, row) {
+        let mut doc = build(&kept, row, &version)?;
+        doc.notes.splice(0..0, notes);
+        doc
+    } else {
+        build(model, row, &version)?
+    };
+    #[cfg(feature = "mutation")]
+    let doc = {
+        let mut doc = doc;
+        crate::builds::mutation::rewrite(target, &mut doc);
+        doc
+    };
+    Ok(doc)
 }
 
-/// The document of `model` at `revision`, which holds everything the
-/// model has: the version label and the meta fields are the ones of the
-/// writer line of that revision. `model` is validated.
-fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
-    let version = if revision.desktop() {
-        "{27.0.267}".to_string()
-    } else if model.version.starts_with("{26.") {
-        model.version.clone()
-    } else {
-        "{26.2.0}".to_string()
-    };
-    let mut doc = Document::blank(&version, revision);
+/// The document of `model` as the build `row` writes it, which holds every
+/// feature the model has. `model` is validated.
+fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
+    let mut doc = Document::blank(version, crate::Revision(row.revision));
     let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
     // Ids start past every persistent id the model carries.
@@ -2591,6 +2660,7 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
                     xml26::solid_material_xml(
+                        row,
                         name,
                         [rgba[0], rgba[1], rgba[2]],
                         *opacity,
@@ -2642,6 +2712,7 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
                     xml26::textured_material_xml(
+                        row,
                         name,
                         &folder,
                         texture_name.as_deref().unwrap_or(&file_name),
@@ -2708,6 +2779,7 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
         doc.set_entry(
             &format!("materials/{folder}/material.xml"),
             xml26::layer_material_xml(
+                row,
                 &format!("Layer_{}", l.name),
                 [l.rgba[0], l.rgba[1], l.rgba[2]],
             )
@@ -2852,10 +2924,13 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
         .unwrap_or_default();
     let (mut properties, mut rest): (Vec<_>, Vec<_>) =
         own.into_iter().partition(|d| d.name == "ModelProperties");
-    // Every 2026 file's properties say whether the model is live; a 2017
+    // From revision 11 the properties say whether the model is live; a 2017
     // model's lack the entry, which SketchUp adds as false, in key order.
+    // Before, they do not hold it.
     for d in &mut properties {
-        if !d.entries.iter().any(|(k, _)| k == "IsLive") {
+        if !row.has(IS_LIVE) {
+            d.entries.retain(|(k, _)| k != "IsLive");
+        } else if !d.entries.iter().any(|(k, _)| k == "IsLive") {
             let at = d
                 .entries
                 .iter()
@@ -2878,6 +2953,7 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
     };
     let mut thumbnail_names_taken = HashSet::new();
     let mut previews_left_out = 0usize;
+    let mut jpegs_left_out = 0usize;
     let model_own: Vec<Record> = properties
         .iter()
         .map(|d| dictionary_record(d, &mut tables.lost_values))
@@ -3061,31 +3137,44 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
         };
     let mut style_records = Vec::with_capacity(styles.len());
     let mut style_folders = HashSet::new();
+    let mut active_xml = String::new();
     for (i, s) in styles.iter().enumerate() {
         let guid = guid_bytes(&s.guid).unwrap_or_else(|| random_guid(&mut seed));
         let wms = watermark_paths(&mut doc, &mut ids, &s.watermarks);
         let wm_ids: Vec<u64> = wms.iter().map(|w| w.2).collect();
         let wms: Vec<(Watermark, String)> = wms.into_iter().map(|w| (w.0, w.1)).collect();
         let folder = folder_name(&s.name, &mut style_folders);
-        // The active style carries the document's current settings, as
-        // SketchUp's own conversion writes it (§16.14).
-        let settings = if i == active_style {
+        // A model read from the 2026 container holds each style's stored
+        // settings, the active one's too, which may differ from the
+        // current ones (§16.14). From a stream source the active style
+        // carries the document's current settings, as SketchUp's own
+        // conversion writes it. A style read without its style document
+        // holds no settings of its own; one whose document holds only
+        // zeros looks the same, so the reader's list tells them apart.
+        let no_document = !model.carried_style.documented.contains(&s.name)
+            && s.settings == crate::RenderingOptions::default()
+            && s.items.is_empty()
+            && s.strokes.is_none();
+        let settings = if i == active_style
+            && (model.container != crate::ctx::Container::Zip || no_document)
+        {
             model.rendering.as_ref().unwrap_or(&s.settings)
         } else {
             &s.settings
         };
-        doc.set_entry(
-            &format!("styles/{folder}/style.xml"),
-            xml26::style_xml(
-                &s.name,
-                &s.description,
-                settings,
-                &wms,
-                &s.items,
-                s.strokes.as_ref(),
-            )
-            .into_bytes(),
+        let xml = xml26::style_xml(
+            row,
+            &s.name,
+            &s.description,
+            settings,
+            &wms,
+            &s.items,
+            s.strokes.as_ref(),
         );
+        if i == active_style {
+            active_xml.clone_from(&xml);
+        }
+        doc.set_entry(&format!("styles/{folder}/style.xml"), xml.into_bytes());
         stroke_entries(&mut doc, &folder, s.strokes.as_ref());
         style_records.push(Record::kids(
             0x6B6C,
@@ -3111,35 +3200,69 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
     let current_style = model.features.current_style.as_ref();
     let current_name = current_style.map_or(current_name, |c| c.name.clone());
     let current_folder = folder_name(&current_name, &mut style_folders);
-    // The current-settings document carries the style's own name: in every
-    // observed file it is byte-identical to the active style's document,
-    // only its folder ends in `_1`. Its item 1016 is the dashes switch of
-    // the current settings (`n-ro-dashes-off`, §16.10).
-    let mut current_items = current.items.clone();
-    if let Some(on) = model.rendering.as_ref().and_then(|r| r.dashes) {
-        match current_items.iter_mut().find(|i| i.id == 1016) {
-            Some(it) => it.value = crate::StyleValue::Bool(on),
-            None => current_items.push(crate::StyleItem {
-                id: 1016,
-                value: crate::StyleValue::Bool(on),
-            }),
+    // The current-settings document carries the style's own name; only
+    // its folder ends in `_1`. Its settings and items may differ from the
+    // active style's (§16.14), so a model read from the 2026 container
+    // keeps the stored ones while its current settings are as read.
+    // Otherwise the current settings make the document, with the active
+    // style's items and strokes. Its item 1016 is the dashes switch of the current
+    // settings (`n-ro-dashes-off`, §16.10).
+    let with_dashes = |dashes: Option<bool>| {
+        let mut items = current.items.clone();
+        if let Some(on) = dashes {
+            match items.iter_mut().find(|i| i.id == 1016) {
+                Some(it) => it.value = crate::StyleValue::Bool(on),
+                None => items.push(crate::StyleItem {
+                    id: 1016,
+                    value: crate::StyleValue::Bool(on),
+                }),
+            }
         }
-    }
-    doc.set_entry(
-        &format!("styles/{current_folder}/style.xml"),
+        items
+    };
+    let stored = model.carried_style.unedited(model.rendering.as_ref());
+    let (current_settings, current_items, current_strokes) = match stored {
+        Some(w) => (&w.settings, w.items.clone(), w.strokes.as_ref()),
+        None => (
+            model.rendering.as_ref().unwrap_or(&current.settings),
+            with_dashes(model.rendering.as_ref().and_then(|r| r.dashes)),
+            current.strokes.as_ref(),
+        ),
+    };
+    let current_xml = |settings: &RenderingOptions,
+                       items: &[crate::StyleItem],
+                       strokes: Option<&crate::Strokes>| {
         xml26::style_xml(
+            row,
             current_style
                 .filter(|c| c.name != current_name_default)
                 .map_or(&current.name, |c| &c.name),
             current_style.map_or(&current.description, |c| &c.description),
-            model.rendering.as_ref().unwrap_or(&current.settings),
+            settings,
             &current_wms,
-            &current_items,
-            current.strokes.as_ref(),
+            items,
+            strokes,
         )
-        .into_bytes(),
+    };
+    let written = current_xml(current_settings, &current_items, current_strokes);
+    // The modified flag (§16.14) compares settings: the source's while the
+    // current settings are as read, and after an edit whether a style
+    // setting is apart from the active style.
+    let modified = match model.carried_style.edited(model.rendering.as_ref()) {
+        Some(w) => {
+            let before = match &w.as_read {
+                Some(r) => current_xml(r, &with_dashes(r.dashes), current.strokes.as_ref()),
+                None => current_xml(&w.settings, &w.items, w.strokes.as_ref()),
+            };
+            crate::settings26::style_setting_differs(&written, &active_xml, &before)
+        }
+        None => current_style.is_some_and(|c| c.modified),
+    };
+    doc.set_entry(
+        &format!("styles/{current_folder}/style.xml"),
+        written.into_bytes(),
     );
-    stroke_entries(&mut doc, &current_folder, current.strokes.as_ref());
+    stroke_entries(&mut doc, &current_folder, current_strokes);
     let style_section = Record::kids(
         0x0206,
         vec![Record::kids(
@@ -3158,7 +3281,7 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
                         ],
                     )],
                 ),
-                Record::u8(0x697C, current_style.is_some_and(|c| c.modified) as u8),
+                Record::u8(0x697C, modified as u8),
             ],
         )],
     );
@@ -3295,7 +3418,12 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
         .iter()
         .enumerate()
         .map(|(k, s)| {
-            let mut bits = s.saved.0 | 512;
+            // Only the builds with `0x715b` save the environment property on
+            // every page; before, the mask is kept as it is.
+            let mut bits = s.saved.0;
+            if row.has(PAGE_715B) {
+                bits |= 512;
+            }
             // A page that does not save the environment property.
             if model
                 .features
@@ -3513,16 +3641,15 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
             vec![Record::kids(
                 0x36B2,
                 if model_own.is_empty() {
-                    vec![dictionary(
-                        "ModelProperties",
-                        vec![
-                            ("Description", string_value("")),
-                            ("IsClassified", value(&AttrValue::Bool(false))),
-                            ("IsDynamic", value(&AttrValue::Bool(false))),
-                            ("IsLive", value(&AttrValue::Bool(false))),
-                            ("Name", string_value("")),
-                        ],
-                    )]
+                    let mut entries = vec![
+                        ("Description", string_value("")),
+                        ("IsClassified", value(&AttrValue::Bool(false))),
+                        ("IsDynamic", value(&AttrValue::Bool(false))),
+                        ("IsLive", value(&AttrValue::Bool(false))),
+                        ("Name", string_value("")),
+                    ];
+                    entries.retain(|(k, _)| *k != "IsLive" || row.has(IS_LIVE));
+                    vec![dictionary("ModelProperties", entries)]
                 } else {
                     model_own
                 },
@@ -3763,8 +3890,15 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
             kids.insert(at + 1, Record::narrow(0x0202, id));
         }
     }
-    let folder_ids =
-        crate::build26x::apply_layer_features(model, &mut top, &layer_ids, &mut || ids.fresh());
+    let mut line_style_notes = Vec::new();
+    let folder_ids = crate::build26x::apply_layer_features(
+        model,
+        &mut top,
+        &layer_ids,
+        &mut || ids.fresh(),
+        &mut line_style_notes,
+    );
+    doc.notes.extend(line_style_notes);
     crate::build26x::apply_page_extras(model, &mut top, &folder_ids);
     let lost_owners = crate::owners26::write(model, &mut top, &mut |o| tables.attributes(o, None));
     crate::build26x::apply_environments(model, &mut top, &mut doc, &mut || ids.fresh());
@@ -3786,23 +3920,33 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
     // ---- entries the model refers to
     let unit_name = match written_units(model).length_unit {
         1 => "Feet",
-        2 => "Millimeters",
-        3 => "Centimeters",
-        4 => "Meters",
+        2 => "Millimeter",
+        3 => "Centimeter",
+        4 => "Meter",
         _ => "Inches",
     };
-    // The model's previews as it carries them, else flat images.
+    // The model's previews as it carries them, else flat images. A JPEG is
+    // kept at the rows of 25, the only rows whose confirmed saves hold one;
+    // at the other rows it is left out with its own note.
     let flat = xml26::flat_png(128, 96, [0xF0, 0xF0, 0xF0]);
-    let mut png_or_flat = |b: &Option<Vec<u8>>| match b {
+    let jpeg_row = row.major_minor().0 == 25;
+    let mut preview_entry = |b: &Option<Vec<u8>>| match b {
         Some(bytes) if bytes.starts_with(b"\x89PNG") => bytes.clone(),
+        Some(bytes) if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && jpeg_row => bytes.clone(),
+        Some(bytes) if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) => {
+            jpegs_left_out += 1;
+            flat.clone()
+        }
         Some(_) => {
             previews_left_out += 1;
             flat.clone()
         }
         None => flat.clone(),
     };
-    doc.set_entry("meta/model_thumbnail.png", png_or_flat(&model.thumbnail));
-    doc.set_entry("meta/preview_thumbnail.png", png_or_flat(&model.preview));
+    let thumbnail = preview_entry(&model.thumbnail);
+    let preview = preview_entry(&model.preview);
+    doc.set_entry("meta/model_thumbnail.png", thumbnail.clone());
+    doc.set_entry("meta/preview_thumbnail.png", preview.clone());
     let guid = random_guid(&mut seed);
     let temp: String = guid.iter().map(|b| format!("{b:02x}")).collect();
     doc.set_entry(
@@ -3812,14 +3956,21 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
             unit_name,
             &temp,
             xml26::now_secs(),
-            revision,
+            row,
             &model.save_history,
+            [&thumbnail, &preview],
         ),
     );
+    prune(&mut top, row);
     doc.set_tree(&top);
+    if jpegs_left_out > 0 {
+        doc.notes.push(format!(
+            "{jpegs_left_out} previews are JPEGs and are left out: no confirmed save of this row holds a JPEG preview"
+        ));
+    }
     if previews_left_out > 0 {
         doc.notes.push(format!(
-            "{previews_left_out} previews are not PNGs and are left out: a 2026 file holds PNG previews"
+            "{previews_left_out} previews are of a kind this row does not hold and are left out"
         ));
     }
     if tables.lost_crossings > 0 {
@@ -3857,8 +4008,26 @@ fn build(model: &Model, revision: crate::Revision) -> Result<Document, Error> {
             tables.lost_values
         ));
     }
-    doc.reorder_entries();
+    doc.notes.extend(model.earlier_copy_note());
+    doc.reorder_entries(row.major_minor().0 <= 25);
     Ok(doc)
+}
+
+/// Leave out every record the build `row` does not write. The writer above
+/// makes them all.
+fn prune(r: &mut Record, row: &Row) {
+    let parent = r.tag;
+    let Some(kids) = r.children_mut() else {
+        return;
+    };
+    kids.retain(|k| {
+        !crate::builds::GATED_RECORDS
+            .iter()
+            .any(|&(rule, p, t)| (p, t) == (parent, k.tag) && !row.has(rule))
+    });
+    for k in kids {
+        prune(k, row);
+    }
 }
 
 fn behaviour_record(b: &crate::Behaviour) -> Record {
