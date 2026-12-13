@@ -4,6 +4,10 @@
 
 use std::path::PathBuf;
 
+#[path = "../../skpwright/tests/common/other_zip.rs"]
+#[allow(dead_code)] // shared with the library's tests, which use the rest
+mod other_zip;
+
 use skpwright_cli::{run, FAILED, OK, USAGE};
 
 struct Ran {
@@ -960,4 +964,30 @@ fn model_says_an_earlier_copy_is_ignored() {
     let ran = skpwright(&["model", &path(&two)]);
     assert_eq!(ran.code, OK, "{}", ran.err);
     assert!(ran.out.contains("earlier copy"), "{}", ran.out);
+}
+
+/// An archive laid out by another writer is copied byte for byte.
+#[test]
+fn copy_keeps_the_archive_layout_of_another_writer() {
+    use other_zip::{relaid, Layout};
+    let dir = scratch("other-zip");
+    let saved = std::fs::read(corpus("2026/box-component.skp")).unwrap();
+    let mut changed = Vec::new();
+    for layout in [Layout::Streaming, Layout::Seeking] {
+        let input = dir.join(format!("{layout:?}.skp"));
+        let output = dir.join(format!("{layout:?}-copy.skp"));
+        let file = relaid(&saved, layout);
+        std::fs::write(&input, &file).unwrap();
+        let r = skpwright(&["copy", &path(&input), &path(&output)]);
+        assert_eq!(r.code, OK, "{layout:?}: {}", r.err);
+        let out = std::fs::read(&output).unwrap();
+        if out != file {
+            changed.push(format!(
+                "{layout:?}: {} bytes written, {} read",
+                out.len(),
+                file.len()
+            ));
+        }
+    }
+    assert!(changed.is_empty(), "{changed:#?}");
 }

@@ -15,13 +15,13 @@ Release 2023 is written as `{23.1.315}`, the build of
 independent `{23.1.315}` saves among the 267 confirmed saves outside the
 corpus (`../saves-2021-2025.sha256`). `Mesa.skp` holds a scene.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. `page-715b` and `page-715c` are listed for a file that holds a scene. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|
-| `openskptestcube_1_2023.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `Mesa.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `faceup_testing_model_1.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `test_axes.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213 |
+| `openskptestcube_1_2023.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `Mesa.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, page-715b, section-213-0213, section-213-0214, page-715c |
+| `faceup_testing_model_1.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `test_axes.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
 
 The license files of the MIT sources are in `LICENSES/`, named `<owner>__<repository>.txt`.

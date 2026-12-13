@@ -305,6 +305,67 @@ fn watermarks_whose_names_end_alike_keep_their_own_images() {
     }
 }
 
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(!0, |c, &b| {
+        (0..8).fold(c ^ u32::from(b), |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(c & 1))
+        })
+    })
+}
+
+/// `data` with four more bytes, chosen so that its CRC-32 is `target`.
+fn with_crc32(mut data: Vec<u8>, target: u32) -> Vec<u8> {
+    let register = !crc32(&data);
+    // Run the 32 bit steps of the appended word backwards from the target.
+    let before = (0..32).fold(!target, |c, _| {
+        if c & 0x8000_0000 != 0 {
+            ((c ^ 0xEDB8_8320) << 1) | 1
+        } else {
+            c << 1
+        }
+    });
+    data.extend((before ^ register).to_le_bytes());
+    assert_eq!(crc32(&data), target);
+    data
+}
+
+/// A CRC-32 is not an image's identity.
+#[test]
+fn watermark_images_with_one_crc32_keep_their_own_bytes() {
+    let other = doc(&corpus_bytes(BOX))
+        .entry("meta/model_thumbnail.png")
+        .expect("a PNG")
+        .to_vec();
+    let mut m = model(BOX);
+    let style = (0..m.styles.len())
+        .find(|&i| !m.styles[i].watermarks.is_empty())
+        .expect("a style with a watermark");
+    let mut first = m.styles[style].watermarks[0].clone();
+    first.name = "first".to_string();
+    let one = first.image_bytes.clone().expect("an image");
+    let two = with_crc32(other, crc32(&one));
+    let mut second = first.clone();
+    second.name = "second".to_string();
+    second.image_bytes = Some(two.clone());
+    m.styles[style].watermarks = vec![first.clone(), second.clone()];
+    m.watermarks = vec![first, second];
+    let want = [("first".to_string(), one), ("second".to_string(), two)];
+    for (what, out) in rebuilds(&m) {
+        let back = Model::parse(&out).unwrap();
+        for (list, got) in [
+            ("style", &back.styles[style].watermarks),
+            ("view", &back.watermarks),
+        ] {
+            let got: Vec<_> = got
+                .iter()
+                .map(|w| (w.name.clone(), w.image_bytes.clone().expect("an image")))
+                .collect();
+            let lengths: Vec<_> = got.iter().map(|w| (&w.0, w.1.len())).collect();
+            assert!(got == want, "{what}: {list}: {lengths:?}");
+        }
+    }
+}
+
 // ------------------------------------- a texture named as the material's XML
 
 /// Every release either refuses `m` or writes the material `name` with its
@@ -607,4 +668,71 @@ fn a_rewrite_keeps_every_unused_trans_of_a_save() {
             assert_eq!(got, Some(*want), "{what}: {name}");
         }
     }
+}
+
+fn le16(d: &[u8], at: usize) -> usize {
+    usize::from(u16::from_le_bytes([d[at], d[at + 1]]))
+}
+
+fn le32(d: &[u8], at: usize) -> usize {
+    u32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]) as usize
+}
+
+/// `file` with its archive laid out as another ZIP library writes one: each
+/// local header needs version 20 and has no extra field. Names, streams and
+/// the `.skp` header are unchanged.
+fn rezipped(file: &[u8]) -> Vec<u8> {
+    let end = file.len() - 22;
+    assert_eq!(&file[end..end + 4], b"PK\x05\x06", "no archive comment");
+    let (count, size, offset) = (
+        le16(file, end + 10),
+        le32(file, end + 12),
+        le32(file, end + 16),
+    );
+    let start = end - size - offset;
+    let mut out = file[..start].to_vec();
+    let mut directory = Vec::new();
+    let mut at = start + offset;
+    for _ in 0..count {
+        let len = 46 + le16(file, at + 28) + le16(file, at + 30) + le16(file, at + 32);
+        let mut record = file[at..at + len].to_vec();
+        at += len;
+        let local = start + le32(&record, 42);
+        let name = &file[local + 30..local + 30 + le16(file, local + 26)];
+        let data = local + 30 + name.len() + le16(file, local + 28);
+        record[6..8].copy_from_slice(&20u16.to_le_bytes());
+        record[42..46].copy_from_slice(&((out.len() - start) as u32).to_le_bytes());
+        out.extend(b"PK\x03\x04");
+        out.extend(20u16.to_le_bytes());
+        // Flags, method, time, date, CRC and the two sizes.
+        out.extend(&file[local + 6..local + 26]);
+        out.extend((name.len() as u16).to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(name);
+        out.extend(&file[data..data + le32(&record, 20)]);
+        directory.extend(record);
+    }
+    let cd = out.len() - start;
+    out.extend(&directory);
+    let mut tail = file[end..].to_vec();
+    tail[12..16].copy_from_slice(&(directory.len() as u32).to_le_bytes());
+    tail[16..20].copy_from_slice(&(cd as u32).to_le_bytes());
+    out.extend(tail);
+    out
+}
+
+#[test]
+fn an_unedited_document_of_another_zip_writer_is_written_byte_for_byte() {
+    let source = corpus_bytes(BOX);
+    let other = rezipped(&source);
+    assert_ne!(other, source);
+    let d = Document::open(&other).expect("opens");
+    let original = Document::open(&source).unwrap();
+    assert_eq!(d.entry_names(), original.entry_names());
+    for n in d.entry_names() {
+        assert_eq!(d.entry(n), original.entry(n), "{n}");
+    }
+    let written = d.write().unwrap();
+    assert_eq!(written.len(), other.len(), "length");
+    assert!(written == other, "bytes differ");
 }

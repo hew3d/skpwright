@@ -1,8 +1,8 @@
 //! The lossless 2026 document (`docs/WRITING.md`): a `.skp` file held as
 //! its header bytes plus every archive entry, with `model.dat` available
-//! as an editable record tree. `open` then `write` reproduces the file
-//! byte for byte — with the original DEFLATE streams while an entry is
-//! untouched, and with the zlib-exact encoder once it changes — and
+//! as an editable record tree. `open` then `write` returns the bytes
+//! read; an edited document is written with the original DEFLATE stream
+//! of each untouched entry and the zlib-exact encoder for the rest.
 //! `model` reads the same [`Model`] as [`Model::parse`].
 
 use crate::model::Error;
@@ -72,6 +72,10 @@ pub struct Document {
     /// The length of the earlier copy that was not read
     /// ([`Diagnostic::EarlierCopy`](crate::Diagnostic::EarlierCopy)), or 0.
     earlier: usize,
+    /// The bytes the document was opened from (its last copy), returned
+    /// by [`write`](Self::write) until the first edit or
+    /// [`repack`](Self::repack).
+    source: Option<Vec<u8>>,
 }
 
 impl Document {
@@ -115,6 +119,7 @@ impl Document {
                 .collect(),
             edited: false,
             earlier,
+            source: Some(d.to_vec()),
         })
     }
 
@@ -144,6 +149,7 @@ impl Document {
             notes: Vec::new(),
             edited: true,
             earlier: 0,
+            source: None,
         }
     }
 
@@ -187,6 +193,7 @@ impl Document {
     /// Replace an entry's content, or add the entry. A new entry goes
     /// before `model.dat`, which SketchUp writes last.
     pub fn set_entry(&mut self, name: &str, content: Vec<u8>) {
+        self.source = None;
         if let Some(e) = self.entries.iter_mut().find(|e| e.name == name) {
             if e.content != content {
                 self.edited = true;
@@ -217,6 +224,9 @@ impl Document {
         self.entries.retain(|e| e.name != name);
         let removed = before != self.entries.len();
         self.edited |= removed;
+        if removed {
+            self.source = None;
+        }
         removed
     }
 
@@ -243,6 +253,7 @@ impl Document {
     /// [`carried_streams`](Self::carried_streams)) keeps its original
     /// stream: it has no other faithful encoding.
     pub fn repack(&mut self) {
+        self.source = None;
         for e in &mut self.entries {
             if !unreproduced(e.flags) {
                 e.raw = None;
@@ -250,9 +261,20 @@ impl Document {
         }
     }
 
-    /// The file's bytes. Fails only past the ZIP32 limits (an entry or
-    /// the archive over 4 GiB, more than 65,535 entries).
+    /// The file's bytes: those it was opened from while nothing is
+    /// edited, else the header and an archive laid out as SketchUp writes
+    /// one. Fails only past the ZIP32 limits (an entry or the archive
+    /// over 4 GiB, more than 65,535 entries).
     pub fn write(&self) -> Result<Vec<u8>, Error> {
+        match &self.source {
+            Some(source) => Ok(source.clone()),
+            None => self.rebuild(),
+        }
+    }
+
+    /// The header and the archive written from the entries, whether or not
+    /// anything is edited.
+    fn rebuild(&self) -> Result<Vec<u8>, Error> {
         let mut streams: Vec<(u32, Vec<u8>)> = Vec::with_capacity(self.entries.len());
         for e in &self.entries {
             let crc = zip::crc32(&e.content);
@@ -305,13 +327,15 @@ impl Document {
     }
 
     /// Check the document against `file`, the bytes it was opened from:
-    /// the header and the archive must write back as the file, and
+    /// the header and an archive written from the entries, as
+    /// [`write`](Self::write) lays out an edited document, must give the
+    /// file (another writer's layout does not), and
     /// `model.dat` must read as a record tree (§16.2) that serializes to
     /// the entry it was read from, with every container tiling as
     /// records. An error names the first thing that does not fit.
     pub fn verify(&self, file: &[u8]) -> Result<(), Error> {
         let file = &file[crate::ctx::last_copy(file)..];
-        let written = self.write()?;
+        let written = self.rebuild()?;
         if written != file {
             let at = written
                 .iter()
@@ -638,7 +662,10 @@ mod tests {
         let mut file = d[..start].to_vec();
         file.extend(crate::zip::tests::stored_archive(b"model.dat", &dat, b""));
         let doc = Document::open(&file).unwrap();
-        let written = doc.write().unwrap();
+        // `write` returns an unedited file as it is; `rebuild` is the
+        // writer.
+        let written = doc.rebuild().unwrap();
+        assert_ne!(written, file);
         let again = Document::open(&written).unwrap();
         assert_eq!(again.entry("model.dat").unwrap(), &dat[..]);
         assert_eq!(

@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::read26::{tag_end, unescape, xml_attrs};
-use crate::xml26::{esc_attr, g17, xml_char};
+use crate::xml26::{esc_attr_uncounted, g17, xml_char};
 use crate::{Dictionary, Value};
 
 /// The prefix a generated block uses. A block read from a document keeps
@@ -305,7 +305,7 @@ pub(crate) fn block(dictionaries: &[Dictionary], lost: &mut usize, dropped: &mut
                     count += 1;
                     body.push_str(&format!(
                         "\n        <{PREFIX}:Attribute key=\"{}\" type=\"{code}\"{more}>{content}</{PREFIX}:Attribute>",
-                        esc_attr(key)
+                        esc_attr_uncounted(key)
                     ));
                 }
                 None => *lost += 1,
@@ -314,7 +314,7 @@ pub(crate) fn block(dictionaries: &[Dictionary], lost: &mut usize, dropped: &mut
         *dropped += d.name.chars().filter(|&c| !xml_char(c)).count();
         out.push_str(&format!(
             "\n      <{PREFIX}:AttributeDictionary name=\"{}\" count=\"{count}\">{body}\n      </{PREFIX}:AttributeDictionary>",
-            esc_attr(&d.name)
+            esc_attr_uncounted(&d.name)
         ));
     }
     out.push_str(&format!("\n    </{PREFIX}:AttributeDictionaries>"));

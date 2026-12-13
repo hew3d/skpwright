@@ -733,6 +733,7 @@ impl Model {
         // Guides come from the map, run by run (the byte scan only finds
         // the first CConstructionLine, the one carrying the class name).
         let guides17 = std::cell::RefCell::new(Vec::new());
+        let planes = std::cell::RefCell::new(crate::carried::Planes::default());
         // The owner each slot's dictionaries belong to (§10.5), as the
         // runs are built.
         let owners =
@@ -778,6 +779,10 @@ impl Model {
             }
             drop(guides);
             let (mesh, mesh_slots) = crate::mesh::build_ranges(map, Some(1), ranges);
+            for (face, &plane) in mesh.faces.iter().zip(&mesh_slots.planes) {
+                let print = crate::carried::Planes::print(face, &mesh.vertices);
+                planes.borrow_mut().read(print, plane);
+            }
             for (k, &slot) in mesh_slots.faces.iter().enumerate() {
                 own.insert(slot, crate::Owner::Face(ri, k));
             }
@@ -1297,8 +1302,10 @@ impl Model {
         let units = Units::from_attributes(&attributes);
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
+        let mut carried = crate::Carried::default();
+        carried.read_planes(planes.into_inner());
         Some(Model {
-            carried: Default::default(),
+            carried,
             container: Container::Stream,
             version: hdr.version.clone(),
             model_guid: Some(hdr.model_guid.clone()),
@@ -3525,8 +3532,11 @@ fn rounded(x: f64, digits: i32) -> f64 {
     }
 }
 
+/// A JSON number. JSON has no infinity or NaN, so those are `null`.
 fn fmt_f64(v: f64) -> String {
-    if v == v.trunc() && v.is_finite() && v.abs() < 1e15 {
+    if !v.is_finite() {
+        "null".to_string()
+    } else if v == v.trunc() && v.abs() < 1e15 {
         // whole number: emit "N.0" so it is unambiguously a float (JSON-parses fine)
         format!("{:.1}", v)
     } else {

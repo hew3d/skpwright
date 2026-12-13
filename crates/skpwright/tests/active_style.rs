@@ -59,22 +59,22 @@ fn equal_settings_write_the_same_bytes() {
         (
             "2026/box.skp",
             Release::R2026,
-            "596e65f317a9cba219efddac0d15f6c3d1cd6664be1a50c8ba8b83ddef17df09",
+            "06f8fd82b2a69fa808a886b96ab3643acfdffdc2934fb9ac8e6f0eda68d19a7d",
         ),
         (
             "2026/box.skp",
             Release::R2027,
-            "0070ea2697c7a01a5d6105abcb730fa9008328cdabf94ecb902e48b8cf9dd931",
+            "8cd1bd60ea90c6121b29acbc8658104a9f9f81439cb111b3f2a20a1335ad633a",
         ),
         (
             "2027/n-base.skp",
             Release::R2026,
-            "195fc7e89b72b75017900424b68abdfda85f87e29a39a572f0cdd0866487a41c",
+            "7fe3c370fc59b8a7f86ee69e100d6eaa6c8da1b2c132c69b39f5f96465007698",
         ),
         (
             "2027/n-base.skp",
             Release::R2027,
-            "18da71f844565f396ab0bfadfe10126c7cf60eb00a58771ef567d1abf98a4ea4",
+            "c41d6c02a8fd86a1e04b9a9406ef890c8e01e1bd0fbe79099b33a01f2b52916a",
         ),
     ] {
         let m = Model::parse(&corpus(name)).unwrap();

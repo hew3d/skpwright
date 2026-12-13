@@ -448,7 +448,8 @@ root.path_mut(&[0x01fa, 0x34bc])...;
 doc.set_tree(&root);
 ```
 
-`Document::model()` decodes the same `Model` as `Model::parse`. `Document`
+`Document::model()` decodes the same `Model` as `Model::parse`. An unedited
+`Document` writes the bytes it was opened from. An edited one
 keeps every entry's original DEFLATE stream while the entry is untouched
 and re-encodes a changed one with the same zlib settings SketchUp uses, so
 `Document::repack()` followed by `write()` still reproduces a SketchUp
@@ -487,21 +488,42 @@ A `Document` edit keeps all of them.
 
 A model read from a 2026-container file also carries values the public
 model has no field for: previews of materials and layers, option-set
-order, a few bytes of the cameras and display settings, nested attribute
-dictionaries, and attribute values of four undecoded types, which read
-as `Value::Nil`. They sit in a hidden field that is in no JSON and no C
-structure. `Model::write` writes each one back while the object it
-belongs to keeps its name, its place in its list and its content, and
+order, a few bytes of the cameras and display settings, and nested
+attribute dictionaries. They sit in a hidden field that is in no JSON
+and no C structure. `Model::write` writes each one back while the object
+it belongs to keeps its name, its place in its list and its content, and
 writes the release's default once that object is edited, renamed, moved
-or removed. A stream-container write uses none of them
+or removed. A stream-container write uses none of them. A face's plane
+is carried the same way from a file of either container and written to
+both, bit for bit, while the face's vertices and normal are as read
 (`docs/WRITING.md`, "Values carried from a read file").
+
+Nested dictionaries are not supported by the public model. A
+`Dictionary` holds entries and no dictionaries of its own. Those of a
+2026-container file survive a write to the 2026 container, as carried
+bytes, while the dictionary that holds them is unedited. A write to a
+stream release leaves them out with a note. Those of a stream file are
+not read, so a model read from one is written to either container
+without them and with no note. `Document` and `StreamDocument` keep
+them.
+
+Attribute values of every type the stream container holds are read from
+both containers: `Value::Time`, `Bytes8`, `Vector` and `Direction` are
+the 2026 records `0x38ac`, `0x38af`, `0x38b4` and `0x38b5`
+(`docs/SKP_FORMAT.md` §16.8). `Value::Float` alone has no known 2026
+record. `Model::selected_scene` is written as it stands: `None` selects
+no scene in either container.
 
 A write adds a note when it cannot keep something the model held:
 
 - entries of a material's dictionaries whose type the reader does not
   map, once those dictionaries are edited;
-- a `Nil` or unknown typed value on a material of a stream-read model,
-  and a character XML cannot hold;
+- a `Value::Float` written to the 2026 container, which has no known
+  record for one;
+- a `Nil`, time, eight-byte, vector, direction or float value on a
+  material, whose `material.xml` has no known code for it;
+- characters XML 1.0 cannot carry, in any text that goes into one of the
+  file's XML documents, counted in a note;
 - `PrintOptions` pairs at a release whose files hold four option sets;
 - a section hatch colour that differs from `section_fill_color`, which
   is the value written;
@@ -511,12 +533,15 @@ A write adds a note when it cannot keep something the model held:
 
 A write refuses, before it writes anything, a physically based slot path
 or an environment image path that points into another folder or names
-`material.xml`, an attribute key that repeats in one list or repeats an
+`material.xml` (a slot may share a member of another material's folder
+when it holds the image to put there; a shared path read from a file
+follows its material through renames and removals), an attribute key that repeats in one list or repeats an
 attribute the writer writes itself, and two entries whose names differ
 by case alone, and an environment name XML cannot carry. An environment
 with an empty image path is written without an image. On read, a slot
-or environment image path that points outside its own folder is
-reported as `Skipped` and its entry is not read.
+path that leaves its folder or names no material's folder, and an
+environment image path that points outside its own folder, is reported as
+`Skipped` and its entry is not read.
 
 Beyond geometry and settings, a model carries what the files store of
 each object: `Model::dictionaries` holds the attribute dictionaries of
@@ -654,7 +679,10 @@ counts) is present only while the model uses a post-2017 feature, so the
 JSON of every earlier file is unchanged. A material's dictionaries read
 from a 2026-container file appear in `attributes` under the owner
 `["material", i]`, and `styles[].description` is the description the
-style's document holds.
+style's document holds. An attribute value is `[type, value]`, the type
+one of `nil`, `int`, `float`, `double`, `bool`, `text`, `array`, `time`,
+`bytes`, `vector` and `direction`, from either container. A number that
+is infinite or not a number is `null`.
 
 `skpwright_mesh_json` / `Model::mesh_json` emit render-ready data: per-run
 vertices (metres), edges, faces as index rings with per-side material

@@ -380,7 +380,7 @@ pub(crate) fn features(
     f.render_hatch = render_hatch(top, diags);
     layer_features(top, layers, &mut f, scanned.carried, diags);
     f.crs = crs(top, diags);
-    pbr_materials(top, zip, materials, &mut f, diags);
+    pbr_materials(top, zip, materials, scanned.material_folders, &mut f, diags);
     let env_index = environments(top, zip, &mut f, diags);
     page_environments(top, &env_index, &mut f, diags);
     page_extras(top, &mut f, diags);
@@ -407,6 +407,9 @@ pub(crate) struct Scanned<'a> {
     pub(crate) definition_links: &'a [(u32, usize)],
     /// What the model carries for writing it again.
     pub(crate) carried: &'a mut Carried,
+    /// The folder a writer gives each material, which a PBR slot can share
+    /// the image of.
+    pub(crate) material_folders: &'a HashSet<String>,
 }
 
 /// A layer's index in `Model::layers` from its id.
@@ -848,6 +851,7 @@ fn pbr_materials(
     top: &Node<'_>,
     zip: &dyn Entries,
     materials: &HashMap<u32, u16>,
+    folders: &HashSet<String>,
     f: &mut Features,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -869,7 +873,14 @@ fn pbr_materials(
         };
         let xml = String::from_utf8_lossy(&bytes);
         let (xml, _) = crate::matdict::split(&xml);
-        let p = pbr_of(&xml, &folder, zip, diags, (r.off - 6, r.data.len() + 6));
+        let p = pbr_of(
+            &xml,
+            &folder,
+            folders,
+            zip,
+            diags,
+            (r.off - 6, r.data.len() + 6),
+        );
         // Listed only with a `pbrMR` block, and not for the unused `trans`
         // alone: a material of an older file can hold it. An entry is
         // carried content; whether it makes the material physically based
@@ -888,6 +899,7 @@ fn pbr_materials(
 fn pbr_of(
     xml: &str,
     folder: &str,
+    folders: &HashSet<String>,
     zip: &dyn Entries,
     diags: &mut Vec<Diagnostic>,
     at: (usize, usize),
@@ -1017,14 +1029,25 @@ fn pbr_of(
                         .unwrap_or_default()
                 };
                 let path = a("path");
-                // A slot in another material's folder is not this
-                // material's: the writer refuses it, so it is reported and
-                // not read.
                 let entry = crate::build26x::slot_entry(&path, folder);
-                let inside = entry.starts_with(&format!("materials/{folder}/"));
-                let png = inside.then(|| zip.read(&entry).ok().flatten()).flatten();
-                if png.is_none() {
+                let own = entry.starts_with(&format!("materials/{folder}/"));
+                // Another material's image is shared by its whole name. A
+                // path the writer would refuse is reported and the slot
+                // left out of the model.
+                if !(crate::build26x::inside(&path)
+                    && (own || crate::build26x::shared_slot(&entry, folders)))
+                {
                     skipped(diags, entry, at.0, at.1);
+                    continue;
+                }
+                let png = zip.read(&entry).ok().flatten();
+                // A shared slot is written only with its image.
+                let missing = png.as_ref().is_none_or(|b| !own && b.is_empty());
+                if missing {
+                    skipped(diags, entry, at.0, at.1);
+                    if !own {
+                        continue;
+                    }
                 }
                 let tex = PbrTexture {
                     id: a("id").parse().unwrap_or(0),
@@ -1267,10 +1290,17 @@ fn environment(
         // refuses it, so it is reported and not read.
         if !e.image.path.is_empty() {
             let entry = environment_image_entry(&e.image.path, &folder);
-            let inside = entry.starts_with(&format!("environments/{folder}/"));
-            match inside.then(|| zip.read(&entry).ok().flatten()).flatten() {
-                Some(b) => e.hdr = b,
-                None => skipped(diags, entry, r.off - 6, r.data.len() + 6),
+            if !(crate::build26x::inside(&e.image.path)
+                && entry.starts_with(&format!("environments/{folder}/")))
+            {
+                // Not written, so the image is left out of the environment.
+                skipped(diags, entry, r.off - 6, r.data.len() + 6);
+                e.image = EnvironmentImage::default();
+            } else {
+                match zip.read(&entry).ok().flatten() {
+                    Some(b) => e.hdr = b,
+                    None => skipped(diags, entry, r.off - 6, r.data.len() + 6),
+                }
             }
         }
     }

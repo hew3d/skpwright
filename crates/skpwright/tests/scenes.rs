@@ -5,7 +5,12 @@
 //! hidden-geometry property cleared (flags 0x0FEF); scene-no-camera.skp
 //! a scene that saves no camera (flags 0x7E).
 
+mod written;
+
 use std::path::PathBuf;
+
+use skpwright::{ArchiveTarget, Build, Document, Release};
+use written::{all_below, env, root};
 
 fn model(rel: &str) -> skpwright::Model {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -150,4 +155,108 @@ fn house_plus_scenes_name_hidden_entities_and_an_active_section_plane_by_pid() {
             "the hidden entities are not placed instances"
         );
     }
+}
+
+/// A file with scenes and no selected one is written to the stream
+/// container with none selected; a selected scene stays selected.
+#[test]
+fn a_stream_write_selects_no_scene_where_none_is_selected() {
+    let mut selected = Vec::new();
+    for file in ["3/match-photo.skp", "3/annotation-order.skp"] {
+        let m = model(file);
+        assert!(!m.scenes.is_empty(), "{file}: scenes");
+        assert_eq!(m.selected_scene, None, "{file}: none selected");
+        for release in skpwright::Release::ALL {
+            let written = |m: &skpwright::Model| {
+                let bytes = skpwright::StreamDocument::from_model(m, release)
+                    .unwrap_or_else(|e| panic!("{file}, {release:?}: {e}"))
+                    .write();
+                skpwright::Model::parse(&bytes).unwrap()
+            };
+            let back = written(&m);
+            assert_eq!(names(&back), names(&m), "{file}, {release:?}");
+            if back.selected_scene.is_some() {
+                selected.push(format!("{file} {release:?}: {:?}", back.selected_scene));
+            }
+            // Releases 4 on hold the selection: the first stays selected.
+            if release >= skpwright::Release::R4 {
+                let mut chosen = m.clone();
+                chosen.selected_scene = Some(0);
+                assert_eq!(
+                    written(&chosen).selected_scene,
+                    Some(0),
+                    "{file}, {release:?}"
+                );
+            }
+        }
+    }
+    assert!(selected.is_empty(), "a scene was selected: {selected:#?}");
+}
+
+/// The 2026 container leaves the selected-scene record (`0x6d62`) out of a
+/// file with no selected scene, as a SketchUp web-app save of
+/// `3/match-photo.skp` does; a selected scene is named by it.
+#[test]
+fn an_archive_write_selects_no_scene_where_none_is_selected() {
+    let mut wrong = Vec::new();
+    for file in [
+        "3/match-photo.skp",
+        "3/annotation-order.skp",
+        "2017/two-scenes.skp",
+    ] {
+        let mut m = model(file);
+        assert!(!m.scenes.is_empty(), "{file}: scenes");
+        m.selected_scene = None;
+        let mut targets = vec![ArchiveTarget::ByContent];
+        targets.extend(
+            [
+                Release::R2021,
+                Release::R2022,
+                Release::R2023,
+                Release::R2024,
+                Release::R2025,
+                Release::R2026,
+                Release::R2027,
+            ]
+            .map(ArchiveTarget::Release),
+        );
+        let records = |bytes: &[u8]| all_below(&root(bytes), 0x6D62).len();
+        let mut outputs = vec![(
+            "Document::from_model".to_string(),
+            Document::from_model(&m).unwrap().write().unwrap(),
+        )];
+        for target in targets {
+            let (bytes, _) = m
+                .to_archive_with(target, env())
+                .unwrap_or_else(|e| panic!("{file}, {target:?}: {e}"));
+            outputs.push((format!("{target:?}"), bytes));
+        }
+        for (what, bytes) in outputs {
+            let back = skpwright::Model::parse(&bytes).unwrap();
+            assert_eq!(names(&back), names(&m), "{file}, {what}");
+            if records(&bytes) != 0 || back.selected_scene.is_some() {
+                wrong.push(format!(
+                    "{file} {what}: {} records, {:?}",
+                    records(&bytes),
+                    back.selected_scene
+                ));
+            }
+            // A rewrite of what was read selects none either.
+            if let Some(build) = Build::of_model(&back) {
+                if back.selected_scene.is_none() {
+                    let (again, _) = back
+                        .to_archive_with(ArchiveTarget::Build(build), env())
+                        .unwrap();
+                    assert_eq!(records(&again), 0, "{file}, {what}, again");
+                }
+            }
+        }
+        let mut chosen = m.clone();
+        chosen.selected_scene = Some(0);
+        let bytes = Document::from_model(&chosen).unwrap().write().unwrap();
+        assert_eq!(records(&bytes), 1, "{file}: chosen");
+        let back = skpwright::Model::parse(&bytes).unwrap();
+        assert_eq!(back.selected_scene, Some(0), "{file}: chosen");
+    }
+    assert!(wrong.is_empty(), "a scene was selected: {wrong:#?}");
 }

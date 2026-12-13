@@ -5,9 +5,10 @@
 
 use crate::builds::Held;
 use crate::carried::Carried;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use crate::build26::folder_name;
+use crate::build26::{folder_name, FolderNames};
 use crate::features::{base64, pattern_bytes};
 use crate::model::Error;
 use crate::tree26::{Body, Record};
@@ -204,6 +205,22 @@ pub(crate) fn slot_entry(path: &str, folder: &str) -> String {
     }
 }
 
+/// Whether `entry` is an image in the folder of a material, one of
+/// `folders`, that a slot of another material can share: a whole name under
+/// `materials/`, in the folder's own spelling, that does not climb and is not
+/// that material's XML. The reader and the writer both go by this.
+pub(crate) fn shared_slot(entry: &str, folders: &HashSet<String>) -> bool {
+    entry
+        .strip_prefix("materials/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(folder, member)| {
+            folders.contains(folder)
+                && inside(member)
+                && !member.split('/').any(|s| s.is_empty() || s == ".")
+                && !member.eq_ignore_ascii_case("material.xml")
+        })
+}
+
 /// The first key that a list of attributes holds more than once.
 fn repeated_key(attrs: &[(String, String)]) -> Option<&str> {
     let mut seen = HashSet::new();
@@ -214,28 +231,333 @@ fn repeated_key(attrs: &[(String, String)]) -> Option<&str> {
 }
 
 /// A path that stays inside the folder of the entry that names it.
-fn inside(path: &str) -> bool {
+pub(crate) fn inside(path: &str) -> bool {
     let p = path.trim_start_matches("./");
     !(p.is_empty() || p.starts_with('/') || p.contains('\\') || p.split('/').any(|s| s == ".."))
+}
+
+/// `model` with each slot path that a file named another way brought to
+/// where that image is now. A whole entry name read from a file meant the
+/// folder of one material, its owner; renaming, adding or removing materials
+/// moves folders, and SketchUp's folder names are not all those the writer
+/// gives. A path that still lies in the slot's own folder stays, and one in
+/// the owner's folder stays while the entry can hold the slot's image.
+/// Another goes to the owner's folder, else to that of a material holding the
+/// same image under the same name, else to the slot's own. A path that was
+/// not read is left as it is.
+pub(crate) fn follow_slot_paths<'a>(model: &'a Model, carried: &Carried) -> Cow<'a, Model> {
+    if !carried.has_slot_owners() {
+        return Cow::Borrowed(model);
+    }
+    let folders = crate::build26::material_folders(&model.materials, &mut FolderNames::default());
+    let at_folder: HashMap<&str, usize> = folders
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.as_str(), i))
+        .collect();
+    // The slots to move: the set and place in it, the material, the owner
+    // and the name of the member. `shared` holds those in the owner's folder,
+    // each with the owner's place, its entry and its image.
+    let mut moved = Vec::new();
+    let mut shared = Vec::new();
+    for (set, (m, p)) in model.features.material_pbr.iter().enumerate() {
+        let Some(own) = folders.get(*m) else { continue };
+        for (slot, t) in slots_of(p).into_iter().enumerate() {
+            let Some(t) = t else { continue };
+            let Some(owner) = carried.slot_owner(&t.path) else {
+                continue;
+            };
+            let Some((folder, member)) = member_of(&t.path) else {
+                continue;
+            };
+            if folder == own {
+                continue;
+            }
+            let host = at_folder
+                .get(folder)
+                .copied()
+                .filter(|&i| material_name(&model.materials[i]) == owner);
+            let place = (set, slot, *m, owner, member.to_string());
+            match host {
+                None => moved.push(place),
+                Some(host) if !t.png.is_empty() => shared.push((host, &t.path, &t.png, place)),
+                Some(_) => {}
+            }
+        }
+    }
+    if moved.is_empty() && shared.is_empty() {
+        return Cow::Borrowed(model);
+    }
+
+    // What each entry of the material folders holds, by its name in lower
+    // case, leaving out the slots that move.
+    let mut claims = Claims::default();
+    for (i, (mat, folder)) in model.materials.iter().zip(&folders).enumerate() {
+        if let (
+            crate::Material::Textured {
+                image_bytes: Some(bytes),
+                ..
+            },
+            Some(file),
+        ) = (
+            mat,
+            crate::build26::texture_file_name(&model.carried, i, mat, folder),
+        ) {
+            claims.add(i, format!("materials/{folder}/{file}"), bytes);
+        }
+        if let Some(jpeg) = carried.material_preview(i) {
+            claims.add(i, format!("materials/{folder}/thumbnail.jpg"), jpeg);
+        }
+    }
+    let moving: HashSet<(usize, usize)> = moved.iter().map(|m| (m.0, m.1)).collect();
+    for (set, (m, p)) in model.features.material_pbr.iter().enumerate() {
+        let Some(folder) = folders.get(*m) else {
+            continue;
+        };
+        for (slot, t) in slots_of(p).into_iter().enumerate() {
+            let Some(t) = t.filter(|t| !t.png.is_empty() && !moving.contains(&(set, slot))) else {
+                continue;
+            };
+            let entry = slot_entry(&t.path, folder);
+            if member_of(&entry).is_some_and(|(f, _)| f == folder) {
+                claims.add(*m, entry, &t.png);
+            }
+        }
+    }
+    // A shared slot gives way where its entry now holds another image.
+    for (host, entry, png, place) in shared {
+        if claims.takes(entry, png) {
+            claims.add(host, entry.clone(), png);
+        } else {
+            moved.push(place);
+        }
+    }
+    if moved.is_empty() {
+        return Cow::Borrowed(model);
+    }
+    moved.sort_by_key(|s| (s.0, s.1));
+    let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, mat) in model.materials.iter().enumerate() {
+        named.entry(material_name(mat)).or_default().push(i);
+    }
+
+    // The searches through the folders of the owners of a name: many materials
+    // can have one name.
+    let mut in_owners: HashMap<(&str, String), Search> = HashMap::new();
+    let mut paths = Vec::with_capacity(moved.len());
+    for (set, slot, m, owner, member) in moved {
+        let Some(t) = slots_of(&model.features.material_pbr[set].1)[slot] else {
+            continue;
+        };
+        let entry = |i: usize, member: &str| format!("materials/{}/{member}", folders[i]);
+        // The slot's own material first where it is the owner.
+        let owners = named.get(owner).map_or(&[][..], |v| &v[..]);
+        let to = owners
+            .binary_search(&m)
+            .ok()
+            .map(|_| (m, entry(m, &member)))
+            .filter(|(_, e)| claims.takes(e, &t.png))
+            .or_else(|| {
+                in_owners
+                    .entry((owner, member.clone()))
+                    .or_default()
+                    .first(&claims, &t.png, |k| {
+                        owners.get(k).map(|&i| entry(i, &member))
+                    })
+                    .map(|(k, e)| (owners[k], e))
+            })
+            .or_else(|| claims.holder(&member, &t.png));
+        let (holder, path) = to.unwrap_or_else(|| {
+            let mut path = entry(m, &member);
+            let (stem, ext) = match member.rfind('.') {
+                Some(dot) => member.split_at(dot),
+                None => (member.as_str(), ""),
+            };
+            let mut n = 1u64;
+            while !claims.takes(&path, &t.png) {
+                path = entry(m, &format!("{stem}_{n}{ext}"));
+                n += 1;
+            }
+            (m, path)
+        });
+        if !t.png.is_empty() {
+            claims.add(holder, path.clone(), &t.png);
+        }
+        paths.push((set, slot, path));
+    }
+
+    let mut model = model.clone();
+    for (set, slot, path) in paths {
+        let p = &mut model.features.material_pbr[set].1;
+        let slots = [
+            &mut p.metallic,
+            &mut p.roughness,
+            &mut p.normal,
+            &mut p.occlusion,
+        ];
+        if let Some(t) = slots.into_iter().nth(slot).and_then(Option::as_mut) {
+            t.path = path;
+        }
+    }
+    Cow::Owned(model)
+}
+
+/// The entries of the material folders that hold an image.
+#[derive(Default)]
+struct Claims<'a> {
+    /// The entry as spelled and its image, by the entry in lower case.
+    entries: HashMap<String, (String, &'a [u8])>,
+    /// By member name and image, the first material to claim an entry that
+    /// holds that image, and the entry.
+    holders: HashMap<String, HashMap<&'a [u8], (usize, String)>>,
+}
+
+impl<'a> Claims<'a> {
+    fn add(&mut self, material: usize, entry: String, bytes: &'a [u8]) {
+        let Some((_, member)) = member_of(&entry) else {
+            return;
+        };
+        let (name, held) = self
+            .entries
+            .entry(entry.to_ascii_lowercase())
+            .or_insert_with(|| (entry.clone(), bytes));
+        if *name == entry {
+            let held: &'a [u8] = held;
+            let member = member.to_string();
+            self.holders
+                .entry(member)
+                .or_default()
+                .entry(held)
+                .or_insert((material, entry));
+        }
+    }
+
+    /// Whether `bytes` can be written at `entry`.
+    fn takes(&self, entry: &str, bytes: &[u8]) -> bool {
+        self.entries
+            .get(&entry.to_ascii_lowercase())
+            .is_none_or(|(name, held)| name == entry && *held == bytes)
+    }
+
+    /// A material holding `bytes` under the member name `member`, and its
+    /// entry.
+    fn holder(&self, member: &str, bytes: &[u8]) -> Option<(usize, String)> {
+        if bytes.is_empty() {
+            return None;
+        }
+        self.holders.get(member)?.get(bytes).cloned()
+    }
+}
+
+/// A search along one sequence of entries for the first that takes an image,
+/// resumed where the last one stopped. A claim is never withdrawn or changed,
+/// so the claimed entries passed over are not looked at again.
+#[derive(Default)]
+struct Search<'a> {
+    /// Every entry before this place is claimed.
+    next: usize,
+    /// The first of those places to hold each image.
+    held: HashMap<&'a [u8], usize>,
+}
+
+impl<'a> Search<'a> {
+    /// The first place of the sequence `at` whose entry takes `bytes`.
+    fn first(
+        &mut self,
+        claims: &Claims<'a>,
+        bytes: &[u8],
+        at: impl Fn(usize) -> Option<String>,
+    ) -> Option<(usize, String)> {
+        if let Some(&k) = self.held.get(bytes) {
+            return at(k).map(|e| (k, e));
+        }
+        loop {
+            let entry = at(self.next)?;
+            let Some((name, held)) = claims.entries.get(&entry.to_ascii_lowercase()) else {
+                return Some((self.next, entry));
+            };
+            let place = self.next;
+            self.next += 1;
+            if *name == entry {
+                self.held.entry(held).or_insert(place);
+                if *held == bytes {
+                    return Some((place, entry));
+                }
+            }
+        }
+    }
+}
+
+/// The folder and member of a whole entry name under `materials/`.
+pub(crate) fn member_of(entry: &str) -> Option<(&str, &str)> {
+    entry.strip_prefix("materials/")?.split_once('/')
+}
+
+pub(crate) fn slots_of(p: &crate::PbrMaterial) -> [Option<&crate::PbrTexture>; 4] {
+    [&p.metallic, &p.roughness, &p.normal, &p.occlusion].map(Option::as_ref)
+}
+
+fn material_name(m: &crate::Material) -> &str {
+    let (crate::Material::Solid { name, .. } | crate::Material::Textured { name, .. }) = m;
+    name
+}
+
+/// No slot takes the entry of another material's preview, unless it holds
+/// the preview itself. `model` is validated.
+pub(crate) fn validate_slot_previews(model: &Model, carried: &Carried) -> Result<(), Error> {
+    let folders = crate::build26::material_folders(&model.materials, &mut FolderNames::default());
+    let at_folder: HashMap<&str, usize> = folders
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.as_str(), i))
+        .collect();
+    for (m, p) in &model.features.material_pbr {
+        for t in slots_of(p).into_iter().flatten() {
+            let entry = slot_entry(&t.path, &folders[*m]);
+            let taken = member_of(&entry).is_some_and(|(folder, member)| {
+                member.eq_ignore_ascii_case("thumbnail.jpg")
+                    && at_folder.get(folder).is_some_and(|&host| {
+                        host != *m
+                            && !t.png.is_empty()
+                            && carried.material_preview(host).is_some_and(|jpeg| {
+                                member != "thumbnail.jpg" || jpeg != t.png.as_slice()
+                            })
+                    })
+            });
+            if taken {
+                return Err(Error(format!(
+                    "material {m} has the texture path {:?}, which is another material's preview",
+                    t.path
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
     let f = &model.features;
     let mut seen = HashSet::new();
-    let folders = crate::build26::material_folders(&model.materials, &mut HashSet::new());
+    let folders = crate::build26::material_folders(&model.materials, &mut FolderNames::default());
     // The entries the textured materials write their images to. Member
     // names that differ by case alone are one file to an extractor, so
     // entries are compared in lower case.
-    let textures: HashSet<String> = model
+    let textures: HashMap<String, (String, Option<&[u8]>)> = model
         .materials
         .iter()
         .zip(&folders)
         .enumerate()
         .filter_map(|(i, (mat, folder))| {
             let file = crate::build26::texture_file_name(&model.carried, i, mat, folder)?;
-            Some(format!("materials/{folder}/{file}").to_ascii_lowercase())
+            let entry = format!("materials/{folder}/{file}");
+            let image = match mat {
+                crate::Material::Textured { image_bytes, .. } => image_bytes.as_deref(),
+                crate::Material::Solid { .. } => None,
+            };
+            Some((entry.to_ascii_lowercase(), (entry, image)))
         })
         .collect();
+    let material_folders: HashSet<String> = folders.iter().cloned().collect();
     // The images of every material's slots, by entry.
     let mut images: HashMap<String, (String, &[u8])> = HashMap::new();
     for (m, p) in &f.material_pbr {
@@ -262,17 +584,24 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                 )));
             }
             let entry = slot_entry(&t.path, folder);
-            // Another folder is another material's to write, or none's.
-            if !entry.starts_with(&own) {
+            // Another material's image is shared by its whole name; a slot
+            // without the image has nothing to put there.
+            let shared = !entry.starts_with(&own)
+                && !t.png.is_empty()
+                && shared_slot(&entry, &material_folders);
+            if !shared && !entry.starts_with(&own) {
                 return Err(Error(format!(
                     "material {m} has the texture path {:?}, which is outside its folder",
                     t.path
                 )));
             }
             let folded = entry.to_ascii_lowercase();
-            if folded.ends_with("/material.xml")
-                || (!t.png.is_empty() && textures.contains(&folded))
-            {
+            // A shared member may be a texture's, holding the same image.
+            let taken = !t.png.is_empty()
+                && textures.get(&folded).is_some_and(|(name, image)| {
+                    !(shared && *name == entry && *image == Some(t.png.as_slice()))
+                });
+            if folded.ends_with("/material.xml") || taken {
                 return Err(Error(format!(
                     "material {m} has the texture path {:?}, which is another entry of the archive",
                     t.path

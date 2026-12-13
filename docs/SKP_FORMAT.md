@@ -2844,20 +2844,26 @@ An attribute set `0x36b1 > 0x36b2 > 0x36b3` holds a dictionary: name
 f64, `0x38aa` bool (1 byte), `0x38ad` string, `0x38ae` array. Option
 sets (`0x61ac`) use the same values with key tag `0x61ad`.
 
-Four more value types hold plain data and are undecoded. Their meanings
-are **candidates**, read from the sizes and from the name of the file
-that holds all four (`corpus/2025/attribute_bool_time_2025.skp`, the
-first of each at the model.dat offset given):
+Four more value types hold plain data. Each is one of the stream
+container's value types (§10.5) with the same payload
+(`corpus/2025/attribute_bool_time_2025.skp` holds all four, the first of
+each at the model.dat offset given, under the keys `timestamp`,
+`length`, `point` and `vector`):
 
-| tag | payload | candidate meaning | offset |
+| tag | stream type | payload | offset |
 |---|---|---|---|
-| `0x38ac` | 4 bytes, a u32 | a time, in seconds since 1970 | 0x1347 |
-| `0x38af` | 8 bytes, one f64 | a length | 0x1255 |
-| `0x38b4` | 24 bytes, three f64 | a point | 0x12f7 |
-| `0x38b5` | 24 bytes, three f64 | a vector | 0x1363 |
+| `0x38ac` | `0x09` | 4 bytes, a u32: a time in seconds since 1970 | 0x1347 |
+| `0x38af` | `0x0C` | 8 bytes; an f64 in every file seen, a length in inches by the keys that hold it (**candidate**) | 0x1255 |
+| `0x38b4` | `0x11` | 24 bytes, three f64: a point or vector | 0x12f7 |
+| `0x38b5` | `0x12` | 24 bytes, three f64: a direction | 0x1363 |
 
-They occur alone and as elements of an array. Among the 267 confirmed
-saves outside the corpus, 1, 2, 11 and 1 files hold them.
+The correspondence is the SketchUp web app's: it converts a stream file
+that holds one value of each of the four stream types, in a model
+dictionary and in a definition's, to these four tags with every payload
+byte unchanged. That pair is not in the corpus. The four occur alone and
+as elements of an array. Among the 267 confirmed saves outside the
+corpus, 1, 2, 11 and 1 files hold them. No record is known for the
+stream type `0x05`, the f32.
 
 A dictionary can hold dictionaries of its own. `0x36b3` has four
 children: `0x36b0`, the nested dictionaries; the name `0x36b4`; the
@@ -3359,7 +3365,12 @@ stretch type, `0x2eea` background, `0x2eeb` scale (f64), `0x2eec`
 intensity-as-alpha, `0x2eed` alpha scale (f64). `0x2cee` is a u32 (0).
 The 2017 watermark pairs pin each field. Their meanings, the fitting
 and stretch types the conversion derives, and the 3×3 position grid
-are given in §10.8. The found flag is 0 in every file. The web app adds
+are given in §10.8. The found flag is 0 in every file. Two watermarks
+of one image share one archive entry, and the second names it by
+`0x2ee6 > 0x232d`, the path alone, in place of `0x2328`
+(`corpus/pairs/make2017-web/d17-wm-two-overlay.skp`: `Watermark1` holds
+`0x2328` and `Watermark2` holds `0x232d` at 0x1296, both naming
+`watermarks/Watermark1.png`). The web app adds
 its own "SketchUp" watermark (`/Resources/my_sketchup_watermark.png`,
 stretched, scale 0.1845) to every file it saves, so a converted file
 carries one watermark more than its 2017 original.
@@ -3367,7 +3378,11 @@ carries one watermark more than its 2017 original.
 ### 16.15 Scenes
 
 `0x6d60` (`0x0207`): `0x6d61` lists scenes `0x7148`; `0x6d62` is the
-selected scene's id. A scene `0x7148`:
+selected scene's id. A file with scenes and no selected one holds no
+`0x6d62`: the web app's conversion of `corpus/3/match-photo.skp`, which
+has one scene and none selected, holds `0x6d61` alone. That download is
+not in the corpus, and no corpus file shows the case. A scene
+`0x7148`:
 
 | tag | meaning |
 |---|---|
@@ -3487,10 +3502,12 @@ back as it was.
   in web-app saves, in some desktop saves of 2024 and 2025 and in none
   of 2021 to 2023, and no property of the file or the material separates
   those that hold it.
-- Attributes: the meanings of the value types `0x38ac`, `0x38af`,
-  `0x38b4` and `0x38b5`, the nested-dictionary record's `0x36b7`, and
-  what SketchUp reads back from a carriage return in a material
-  dictionary's text (§16.6, §16.8).
+- Attributes: what the eight bytes of a `0x38af` value hold when they
+  are not an f64 length, the record of an f32 value (stream type
+  `0x05`), the codes `material.xml` gives the value types beyond the
+  five of §16.6, the nested-dictionary record's `0x36b7`, and what
+  SketchUp reads back from a carriage return in a material dictionary's
+  text (§16.6, §16.8).
 - The camera's `0x34ce` (§16.9): its meaning, and when it is 1.
 - Containers: the meaning of `0x139f`'s bits 1 and 2; `0x139e`; what a
   relationship means; whether a placed container whose entities give no
@@ -3821,7 +3838,18 @@ What each file shows (`m-plain` is the baseline: a material `P` of colour
 
 Setting a factor alone leaves the workflow 0; any image or enable flag
 sets it to 1. The element's `id` numbers the slots that hold an image, in
-slot order (`m-tex-normal`: the normal slot is `id="1"`). The same source
+slot order (`m-tex-normal`: the normal slot is `id="1"`). In a material
+that also has a base texture, whose `mat:image` is `id="1"`, the web app
+gives a slot another id: it rewrites a normal slot uploaded as `id="1"`
+beside such an image as `id="2"`. A slot's `path` can also be a whole
+entry name in another material's folder,
+`materials/<other>/<file>`, as a `mat:image` path can (§16.6): the web
+app opens a file in which one material's normal slot names the image of
+another's and writes the path back unchanged, with one entry for the
+image (**candidate**: both observations are of files built outside
+SketchUp and re-saved by the web app, not in the corpus; what SketchUp
+writes when one image is assigned to two materials' slots is unknown).
+The same source
 stored in several slots gets one entry per slot, named `tex.png`,
 `tex_1.png`, … The images are re-encoded: for a 4×4 RGBA source, the
 metallic, roughness and occlusion maps are 8-bit gray PNGs (120 bytes,

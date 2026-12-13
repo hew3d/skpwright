@@ -10,9 +10,9 @@
 //! Materials live beside it as `materials/<name>/material.xml` plus their
 //! texture images.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::carried::{Carried, ImageSource, MaterialSource, Site};
+use crate::carried::{Carried, ImageSource, MaterialSource, Planes, Site};
 use crate::model::{Error, Model};
 use crate::tree26::Record;
 use crate::zip::{Archive, Entries};
@@ -305,9 +305,12 @@ const VALUE_F64: u16 = 0x38A9;
 const VALUE_BOOL: u16 = 0x38AA;
 const VALUE_STRING: u16 = 0x38AD;
 const VALUE_ARRAY: u16 = 0x38AE;
-/// The value types the model holds as nil, each with the size of its
-/// payload: fixed-size plain data that refers to no other record.
-const VALUE_UNDECODED: [(u16, usize); 4] = [(0x38AC, 4), (0x38AF, 8), (0x38B4, 24), (0x38B5, 24)];
+/// Fixed-size plain data: a time (seconds), eight bytes, a point or vector,
+/// and a direction (three f64 each).
+const VALUE_TIME: u16 = 0x38AC;
+const VALUE_BYTES8: u16 = 0x38AF;
+const VALUE_VECTOR: u16 = 0x38B4;
+const VALUE_DIRECTION: u16 = 0x38B5;
 const ATTR_DICTIONARY: u16 = 0x36B3;
 /// The dictionaries a dictionary holds of its own (§16.8).
 const ATTR_NESTED: u16 = 0x36B0;
@@ -317,9 +320,6 @@ pub(crate) struct ReadDictionary {
     pub(crate) dictionary: crate::Dictionary,
     /// The payload of its nested block, empty where it has none.
     nested: Vec<u8>,
-    /// The payload of each value record to write again as it stands, by the
-    /// place of its entry.
-    values: Vec<(usize, Vec<u8>)>,
 }
 
 /// The dictionaries of one owner as read.
@@ -467,6 +467,26 @@ pub(crate) fn unescape(s: &str) -> String {
 ///
 /// A missing XML (the material then reads as unnamed-colour black) or a
 /// missing texture image is recorded in `diags`, never silent.
+/// The owner of each slot path given as a whole entry name: the name of
+/// the material in whose folder, as the file names it, it lies.
+fn slot_owners(
+    features: &crate::features::Features,
+    materials: &[Material],
+    folders: &HashMap<String, usize>,
+) -> BTreeMap<String, String> {
+    features
+        .material_pbr
+        .iter()
+        .flat_map(|(_, p)| crate::build26x::slots_of(p).into_iter().flatten())
+        .filter_map(|t| {
+            let (folder, _) = crate::build26x::member_of(&t.path)?;
+            let (Material::Solid { name, .. } | Material::Textured { name, .. }) =
+                materials.get(*folders.get(folder)?)?;
+            Some((t.path.clone(), name.clone()))
+        })
+        .collect()
+}
+
 fn material(
     zip: &dyn Entries,
     rec: &Node<'_>,
@@ -843,6 +863,8 @@ struct Built {
     /// The placements in the wrapper of a procedure's result (`0x13a4`).
     results: Vec<PlacedInstance>,
     guides: Vec<Guide>,
+    /// The plane of each face, under its [`Planes::print`].
+    planes: Vec<(u64, [f64; 4])>,
     /// The dictionaries of the container's objects, by the owner they
     /// get once the run has its index.
     dictionaries: Vec<(RunOwner, Dicts)>,
@@ -899,7 +921,6 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
     for d in set.kids.iter().filter(|k| k.tag == ATTR_DICTIONARY) {
         let Ok(d) = Node::of(*d) else { continue };
         let mut entries = Vec::new();
-        let mut values = Vec::new();
         if let Some(pairs) = d.get(ATTR_PAIRS) {
             let Ok(kids) = records(pairs.data, pairs.off) else {
                 continue;
@@ -910,9 +931,6 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
                     key = Some(String::from_utf8_lossy(k.data).into_owned());
                 } else if k.tag == VALUE {
                     if let Some(key) = key.take() {
-                        if holds_undecoded(k, 0) == Some(true) {
-                            values.push((entries.len(), k.data.to_vec()));
-                        }
                         entries.push((key, dictionary_value(k)));
                     }
                 }
@@ -927,7 +945,6 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
         out.push(ReadDictionary {
             dictionary,
             nested: nested.to_vec(),
-            values,
         });
     }
     out
@@ -957,6 +974,10 @@ fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
         VALUE_F64 if b.len() == 8 => Value::Double(f64::from_le_bytes(b.try_into().unwrap())),
         VALUE_BOOL if b.len() == 1 => Value::Bool(b[0] != 0),
         VALUE_STRING => Value::Text(String::from_utf8_lossy(b).into_owned()),
+        VALUE_TIME if b.len() == 4 => Value::Time(u32::from_le_bytes(b.try_into().unwrap())),
+        VALUE_BYTES8 if b.len() == 8 => Value::Bytes8(b.try_into().unwrap()),
+        VALUE_VECTOR if b.len() == 24 => Value::Vector(f64_triple(b)),
+        VALUE_DIRECTION if b.len() == 24 => Value::Direction(f64_triple(b)),
         VALUE_ARRAY => Value::Array(
             records(b, v.off)
                 .map(|items| {
@@ -972,34 +993,9 @@ fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
     }
 }
 
-/// Whether a typed value record holds a value of a type the model holds as
-/// nil, itself or in an array. `None` for one that also holds anything
-/// else unknown, which is not to be written again.
-fn holds_undecoded(r: Rec<'_>, depth: u32) -> Option<bool> {
-    if depth > 32 {
-        return None;
-    }
-    let kids = records(r.data, r.off).ok()?;
-    let v = match kids[..] {
-        [] => return Some(false),
-        [v] => v,
-        _ => return None,
-    };
-    match (v.tag, v.data.len()) {
-        (VALUE_INT, 4) | (VALUE_F64, 8) | (VALUE_BOOL, 1) | (VALUE_STRING, _) => Some(false),
-        (VALUE_ARRAY, _) => {
-            records(v.data, v.off)
-                .ok()?
-                .into_iter()
-                .try_fold(false, |any, item| {
-                    if item.tag != VALUE {
-                        return None;
-                    }
-                    Some(holds_undecoded(item, depth + 1)? || any)
-                })
-        }
-        (tag, len) => VALUE_UNDECODED.contains(&(tag, len)).then_some(true),
-    }
+/// Three little-endian f64 values, as a vector or a direction holds them.
+fn f64_triple(b: &[u8]) -> [f64; 3] {
+    std::array::from_fn(|i| f64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()))
 }
 
 /// The attribute record of a drawing element.
@@ -1147,6 +1143,7 @@ fn container(
     }
     let (mut loops, mut uses) = (0usize, 0usize);
     let mut faces = Vec::new();
+    let mut planes = Vec::new();
     if let Some(pool) = pool(n, FACES, diags) {
         for f in pool.nodes(FACE)? {
             let h = drawing(&f)?;
@@ -1193,7 +1190,7 @@ fn container(
                 r
             });
             own(RunOwner::Face(faces.len()), h.attrs);
-            faces.push(MeshFace {
+            let face = MeshFace {
                 pid: h.id,
                 outer,
                 holes: holes.collect(),
@@ -1215,7 +1212,9 @@ fn container(
                         None
                     }
                 },
-            });
+            };
+            planes.push((Planes::print(&face, &vertices), plane));
+            faces.push(face);
         }
     }
     let mut instances = Vec::new();
@@ -1359,6 +1358,7 @@ fn container(
     };
     let top = n.get(ORDER).map(|r| id_list(r.data)).unwrap_or(0);
     Ok(Built {
+        planes,
         run: GeometryRun {
             start,
             end,
@@ -1631,6 +1631,8 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     // Materials (dense slots 1..), layers (slot 0 = the default layer, the
     // list's first entry, as on the 2017 path).
     let mut materials = Vec::new();
+    // The material of each folder the file holds.
+    let mut folder_materials: HashMap<String, usize> = HashMap::new();
     let mut slots = Slots {
         material: HashMap::new(),
         layer: HashMap::new(),
@@ -1669,6 +1671,9 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             };
             carried.read_material_source(materials.len(), &m, source);
             if let Ok(rec) = &node {
+                folder_materials
+                    .entry(text(rec.get(0x32CC)))
+                    .or_insert(materials.len());
                 // Those of the document, then any the record holds under
                 // another name.
                 let mut d = Dicts::new();
@@ -1679,7 +1684,6 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                         .map(|dictionary| ReadDictionary {
                             dictionary,
                             nested: Vec::new(),
-                            values: Vec::new(),
                         })
                         .collect();
                     in_document = Some(b);
@@ -1689,6 +1693,16 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                     let name = &x.dictionary.name;
                     if d[..held].iter().all(|y| y.dictionary.name != *name) {
                         d.push(x);
+                    } else {
+                        // Two dictionaries of one name cannot both be kept;
+                        // the read says what it leaves out.
+                        diagnostics.push(Diagnostic::Skipped {
+                            class: format!(
+                                "material record dictionary {name:?}, named as one of its document block"
+                            ),
+                            at: r.off - 6,
+                            bytes: r.data.len() + 6,
+                        });
                     }
                 }
                 if let Some(mut b) = in_document {
@@ -1793,7 +1807,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     // The names the 2026 writer gives preview entries: taken across the
     // definitions in file order, so a name a later definition shares
     // with an earlier one gets a suffix (§16.5).
-    let mut thumbnail_names_taken = HashSet::new();
+    let mut thumbnail_names_taken = crate::build26::FolderNames::default();
     if let Some(sec) = pool(&top, DEFINITIONS, &mut diagnostics) {
         for lrec in sec.all(0x1770) {
             let Some(list) = pool(&Node::of_lenient(lrec).0, 0x1771, &mut diagnostics) else {
@@ -1921,9 +1935,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     // by the definition's index.
     let mut snap_list: Vec<crate::Snap> = Vec::new();
     let mut result_list: Vec<(usize, Vec<PlacedInstance>)> = Vec::new();
+    let mut planes = Planes::default();
     let mut take = |b: Built,
                     geometry: &mut Vec<GeometryRun>,
                     dictionaries: &mut Vec<(crate::Owner, Dicts)>| {
+        for &(print, plane) in &b.planes {
+            planes.read(print, plane);
+        }
         for (k, (p, at, name)) in b.instances.into_iter().enumerate() {
             if let Some(Some(h)) = b.instance_hatch.get(k) {
                 instance_hatch_ids.push((instances.len(), *h));
@@ -2282,6 +2300,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         });
     }
 
+    let material_folders = folder_materials.keys().cloned().collect();
     let mut features = crate::read26x::features(
         &top,
         zip,
@@ -2294,9 +2313,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             results: result_list,
             definition_links: &definition_links,
             carried: &mut carried,
+            material_folders: &material_folders,
         },
         &mut diagnostics,
     );
+    carried.read_slot_owners(slot_owners(&features, &materials, &folder_materials));
     let units = crate::settings::Units::from_attributes(&attrs);
     let animation = crate::settings::Animation::from_attributes(&attrs);
     let geo_located = attrs.iter().any(|a| {
@@ -2330,10 +2351,8 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         });
     carried.read_styles(st.documented, working);
     carried.read_option_sets(option_sets(top.get(0x0200)), &attrs, &units, &animation);
-    // The nested blocks and the value records are no part of the model's
-    // dictionaries.
+    // The nested blocks are no part of the model's dictionaries.
     let mut nested = Vec::new();
-    let mut values = HashMap::new();
     let mut counts: HashMap<crate::Owner, usize> = HashMap::new();
     let dictionaries = dictionaries
         .into_iter()
@@ -2344,9 +2363,6 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                 .map(|read| {
                     if !read.nested.is_empty() {
                         nested.push((owner, *count, read.nested));
-                    }
-                    for (at, record) in read.values {
-                        values.insert((owner, *count, at), record);
                     }
                     *count += 1;
                     read.dictionary
@@ -2425,7 +2441,8 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         diagnostics,
     };
     let mut carried = std::mem::take(&mut model.carried);
-    carried.read_dictionaries(&model, nested, values);
+    carried.read_planes(planes);
+    carried.read_dictionaries(&model, nested);
     model.carried = carried;
     Ok(model)
 }

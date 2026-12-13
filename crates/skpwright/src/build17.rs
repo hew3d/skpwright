@@ -127,7 +127,7 @@ pub(crate) struct Built {
 
 /// What makes two watermarks one object: the name, the file, the image
 /// and every setting.
-type WatermarkKey = (String, String, u32, [u64; 8]);
+type WatermarkKey = (String, String, Vec<u8>, [u64; 8]);
 
 /// An object written where it is first mentioned.
 struct Once {
@@ -1557,7 +1557,15 @@ impl<'m> Builder<'m> {
                 }
             };
             let n = f.normal;
-            let d = crate::build26::plane_offset(f, m, inch_v);
+            let plane = self
+                .model
+                .carried
+                .planes()
+                .get(f, &m.vertices)
+                .unwrap_or_else(|| {
+                    let d = crate::build26::plane_offset(f, m, inch_v);
+                    [n[0], n[1], n[2], d]
+                });
             let mut loops = Vec::with_capacity(1 + f.holes.len());
             for (k, ring) in std::iter::once(&f.outer).chain(&f.holes).enumerate() {
                 let mut ring = ring.clone();
@@ -1602,7 +1610,7 @@ impl<'m> Builder<'m> {
                         receives_shadows: f.receives_shadows as u8,
                         ..self.drawbase(f.front_material.unwrap_or(0), f.hidden, f.layer)
                     },
-                    plane: [n[0], n[1], n[2], d],
+                    plane,
                     loops,
                     back_material: self.material_ptr(f.back_material.unwrap_or(0)),
                 })),
@@ -2251,7 +2259,7 @@ impl<'m> Builder<'m> {
             let key: WatermarkKey = (
                 w.name.clone(),
                 w.source_file.clone(),
-                crate::zip::crc32(bytes),
+                bytes.clone(),
                 [
                     w.position as u64,
                     w.tiled as u64,
@@ -3157,7 +3165,6 @@ impl<'m> Builder<'m> {
         f.selected_scene = model
             .selected_scene
             .and_then(|i| scene_ids.get(i))
-            .or(scene_ids.last())
             .map(|&id| Ptr::Ref(id))
             .unwrap_or(Ptr::Null);
         f.axes = axes(model.axes.as_ref(), 0);
@@ -3263,7 +3270,7 @@ impl<'m> Builder<'m> {
         let nested = self.model.carried.nested_count(self.model);
         if nested > 0 {
             self.notes.push(format!(
-                "a stream-container file holds no nested dictionaries; those of {nested} dictionaries are left out"
+                "a stream-container file does not store nested dictionaries; those of {nested} dictionaries are left out"
             ));
         }
         if self.lost_unsaved > 0 {

@@ -12,9 +12,15 @@
 //! A release without the record of a value drops it
 //! ([`Carried::drop_for`]), and a material preview is also dropped where
 //! the release leaves out something it shows
-//! ([`Carried::drop_changed_previews`]). The stream-container writer uses none of them.
+//! ([`Carried::drop_changed_previews`]).
+//!
+//! A face's plane ([`Planes`]) differs in two ways: a stream-container file
+//! gives it too, and the writers of both containers use it. Its key is the
+//! fingerprint itself, so that a face keeps its plane wherever an edit of the
+//! model moves it, and it is compared where the face is written.
+//! The stream-container writer uses no other value.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::{self, Debug, Write};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hasher};
 use std::sync::Arc;
@@ -26,8 +32,8 @@ use crate::features::{
 use crate::settings::RoValue;
 use crate::tree26::Record;
 use crate::{
-    Animation, Attribute, Camera, Dictionary, GeometryRun, Layer, Material, Model, Owner,
-    RenderingOptions, SaveEntry, Style, Units, Value, Watermark, WorkingStyle,
+    Animation, Attribute, Camera, Dictionary, GeometryRun, Layer, Material, MeshFace, Model, Owner,
+    RenderingOptions, SaveEntry, Style, Units, Watermark, WorkingStyle,
 };
 
 /// A hash of an owner's fields.
@@ -79,6 +85,46 @@ impl Print {
     }
 }
 
+/// The plane `[A, B, C, D]` (inches) of each face as read, which the model
+/// holds only in part: it has no offset `D`, and the stream reader
+/// normalizes `[A, B, C]`. Kept under a hash of the face's persistent id,
+/// vertices and normal, so that a built or edited face finds none.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Planes(HashMap<u64, [f64; 4], BuildHasherDefault<DefaultHasher>>);
+
+impl Planes {
+    /// Of the bits of `face`'s loops in order, as `vertices` place them.
+    pub(crate) fn print(face: &MeshFace, vertices: &[[f64; 3]]) -> u64 {
+        let mut hash = DefaultHasher::new();
+        hash.write_u32(face.pid);
+        for v in face.normal {
+            hash.write_u64(v.to_bits());
+        }
+        for ring in std::iter::once(&face.outer).chain(&face.holes) {
+            hash.write_usize(ring.len());
+            for p in ring.iter().filter_map(|&i| vertices.get(i as usize)) {
+                for v in p {
+                    hash.write_u64(v.to_bits());
+                }
+            }
+        }
+        hash.finish()
+    }
+
+    /// The plane read for `face`, while its vertices and normal are as read.
+    pub(crate) fn get(&self, face: &MeshFace, vertices: &[[f64; 3]]) -> Option<[f64; 4]> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.0.get(&Planes::print(face, vertices)).copied()
+    }
+
+    /// `print` is that of the face `plane` was read for.
+    pub(crate) fn read(&mut self, print: u64, plane: [f64; 4]) {
+        self.0.entry(print).or_insert(plane);
+    }
+}
+
 /// A value beside the fingerprint of its owner as read.
 #[derive(Debug, Clone)]
 struct Kept<T> {
@@ -89,6 +135,113 @@ struct Kept<T> {
 /// Keep the entries whose owner `now` still has the fingerprint.
 fn retain<K: Ord, T>(map: &mut BTreeMap<K, Kept<T>>, now: impl Fn(&K) -> Option<Print>) {
     map.retain(|key, kept| now(key) == Some(kept.print));
+}
+
+/// Where each of the values read from a list belongs in the list as it is
+/// now. `was` holds the place and fingerprint each was read with, in order of
+/// place, `now` the fingerprints of the list. The values unmoved at the start
+/// or, counted from the end, at the end stay there; the others pair with
+/// equal fingerprints so that as many as can do so without crossing
+/// ([`in_order`]), and what is left pairs in order. A value whose pair
+/// crosses another has no place: a reordered list keeps nothing of what
+/// changed order.
+fn places(was: &[(usize, Print)], now: &[Print]) -> Vec<Option<usize>> {
+    let mut out = vec![None; was.len()];
+    let mut used = vec![false; now.len()];
+    for (k, &(i, print)) in was.iter().enumerate() {
+        if now.get(i) != Some(&print) {
+            break;
+        }
+        out[k] = Some(i);
+        used[i] = true;
+    }
+    let last = was.last().map_or(0, |w| w.0 + 1);
+    for (k, &(i, print)) in was.iter().enumerate().rev() {
+        let at = (i + now.len()).checked_sub(last);
+        let Some(at) = at.filter(|&at| out[k].is_none() && !used[at] && now[at] == print) else {
+            break;
+        };
+        out[k] = Some(at);
+        used[at] = true;
+    }
+    for (k, at) in in_order(was, now, &out, &used) {
+        out[k] = Some(at);
+        used[at] = true;
+    }
+    // The places left, by fingerprint.
+    let mut left: HashMap<u64, VecDeque<usize>> = HashMap::new();
+    for (at, print) in now.iter().enumerate().filter(|&(at, _)| !used[at]) {
+        left.entry(print.0).or_default().push_back(at);
+    }
+    for (k, &(_, print)) in was.iter().enumerate() {
+        if out[k].is_none() {
+            out[k] = left.get_mut(&print.0).and_then(VecDeque::pop_front);
+        }
+    }
+    // A pair crosses another if an earlier value went further on, or a later
+    // one less far.
+    let mut furthest = None;
+    let crossed_before: Vec<bool> = out
+        .iter()
+        .map(|&at| {
+            let crossed = at.is_some() && furthest > at;
+            furthest = furthest.max(at);
+            crossed
+        })
+        .collect();
+    let mut nearest = usize::MAX;
+    for (at, crossed) in out.iter_mut().zip(crossed_before).rev() {
+        if let Some(place) = *at {
+            if crossed || nearest < place {
+                *at = None;
+            }
+            nearest = nearest.min(place);
+        }
+    }
+    out
+}
+
+/// The longest sequence of (value, place) pairs of equal fingerprint, both
+/// ascending, among the values and places not yet paired: an earlier value
+/// is preferred. Empty for lists too long to compare pair by pair.
+fn in_order(
+    was: &[(usize, Print)],
+    now: &[Print],
+    paired: &[Option<usize>],
+    used: &[bool],
+) -> Vec<(usize, usize)> {
+    let values: Vec<usize> = (0..was.len()).filter(|&k| paired[k].is_none()).collect();
+    let places: Vec<usize> = (0..now.len()).filter(|&at| !used[at]).collect();
+    let width = places.len() + 1;
+    let cells = (values.len() + 1).saturating_mul(width);
+    if cells > 1 << 20 {
+        return Vec::new();
+    }
+    let same = |i: usize, j: usize| was[values[i]].1 == now[places[j]];
+    // `longest[i * width + j]`: of the values from `i` and places from `j`.
+    let mut longest = vec![0u32; cells];
+    for i in (0..values.len()).rev() {
+        for j in (0..places.len()).rev() {
+            longest[i * width + j] = if same(i, j) {
+                longest[(i + 1) * width + j + 1] + 1
+            } else {
+                longest[(i + 1) * width + j].max(longest[i * width + j + 1])
+            };
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < values.len() && j < places.len() {
+        if same(i, j) {
+            pairs.push((values[i], places[j]));
+            (i, j) = (i + 1, j + 1);
+        } else if longest[(i + 1) * width + j] >= longest[i * width + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
 }
 
 /// The owner of a camera or of rendering settings.
@@ -187,13 +340,6 @@ fn nested_print((kind, identity): &OwnerPrint, dictionary: &Dictionary) -> Print
     Print::of(&(kind, identity, &dictionary.name, &dictionary.entries))
 }
 
-/// What the value record of an entry belongs to: the owner, the names of
-/// the dictionary and the key, and the value the reader gave. The other
-/// entries of the dictionary are no part of it.
-fn value_print((kind, identity): &OwnerPrint, name: &str, key: &str, value: &Value) -> Print {
-    Print::of(&(kind, identity, name, key, value))
-}
-
 /// The dictionaries of each owner, in the order the model holds them.
 fn by_owner(model: &Model) -> HashMap<Owner, Vec<&Dictionary>> {
     let mut held: HashMap<Owner, Vec<&Dictionary>> = HashMap::new();
@@ -201,31 +347,6 @@ fn by_owner(model: &Model) -> HashMap<Owner, Vec<&Dictionary>> {
         held.entry(a.owner).or_default().extend(&a.dictionaries);
     }
     held
-}
-
-/// The entry of an owner: the names of its dictionary and its key, and how
-/// many entries of the owner before it have both. The dictionary's name is
-/// shared by its entries, so a long name is held once.
-type ValueKey = (Owner, Arc<str>, String, usize);
-
-/// Every entry of the model's dictionaries in order: its [`ValueKey`], the
-/// place of its dictionary among the owner's, its own place in the
-/// dictionary, and its value.
-fn each_entry(model: &Model, mut f: impl FnMut(ValueKey, usize, usize, &Value)) {
-    let mut places: HashMap<Owner, usize> = HashMap::new();
-    let mut seen: HashMap<(Owner, &str, &str), usize> = HashMap::new();
-    for a in &model.dictionaries {
-        for d in &a.dictionaries {
-            let place = places.entry(a.owner).or_default();
-            let name: Arc<str> = Arc::from(d.name.as_str());
-            for (at, (key, value)) in d.entries.iter().enumerate() {
-                let n = seen.entry((a.owner, &d.name, key)).or_default();
-                f((a.owner, name.clone(), key.clone(), *n), *place, at, value);
-                *n += 1;
-            }
-            *place += 1;
-        }
-    }
 }
 
 /// The persistent id, name or guid of an owner, so that a block does not
@@ -526,20 +647,14 @@ fn options_print(attributes: &[Attribute], units: &Units, animation: &Animation)
 /// blocks in one order.
 type NestedBlocks = HashMap<(Owner, usize), Kept<Vec<u8>>, BuildHasherDefault<DefaultHasher>>;
 
-/// The value records carried as read, by owner, then dictionary name, then
-/// the key and how many entries before it have both. Nested so that a
-/// lookup by name borrows the name rather than copying it.
-type ValueRecords = HashMap<
-    Owner,
-    HashMap<Arc<str>, HashMap<(String, usize), Kept<Vec<u8>>>, BuildHasherDefault<DefaultHasher>>,
-    BuildHasherDefault<DefaultHasher>,
->;
-
 /// What reading a file keeps for writing it again. Not API: see
 /// [`Model::carried`](crate::Model).
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
 pub struct Carried {
+    /// The face planes (§5.2, §16.4 `0x0dad`), shared by the copies a writer
+    /// takes.
+    planes: Arc<Planes>,
     /// The current-settings style document beside the settings read with
     /// it.
     working: Option<Box<WorkingStyle>>,
@@ -582,11 +697,11 @@ pub struct Carried {
     /// The payload of the nested block (`0x36b0`, §16.8) of a dictionary,
     /// by its owner and its place in the owner's dictionaries.
     nested: NestedBlocks,
-    /// The payload of each value record (`0x38a4`, §16.8) of a type the
-    /// model holds as nil, or of an array holding one.
-    values: ValueRecords,
     /// What each material's XML says beyond the model.
     material_sources: BTreeMap<usize, Kept<ReadSource>>,
+    /// The name of the material whose folder each slot path read as a whole
+    /// entry name lies in (§16.20), by the path.
+    slot_owners: Arc<BTreeMap<String, String>>,
 }
 
 /// The dictionaries of the material at `index`.
@@ -628,6 +743,14 @@ impl Carried {
         }
     }
 
+    pub(crate) fn read_slot_owners(&mut self, owners: BTreeMap<String, String>) {
+        self.slot_owners = Arc::new(owners);
+    }
+
+    pub(crate) fn read_planes(&mut self, planes: Planes) {
+        self.planes = Arc::new(planes);
+    }
+
     pub(crate) fn read_meta_strings(&mut self, strings: [Vec<u8>; 4]) {
         self.meta_strings = strings;
     }
@@ -656,15 +779,12 @@ impl Carried {
         self.unnumbered.insert(index, Kept { print, value: () });
     }
 
-    /// What the dictionaries of `model` were read with: the nested blocks,
-    /// each by its owner and the dictionary's place among the owner's, and
-    /// the value records, each by those and the entry's place in the
-    /// dictionary.
+    /// The nested blocks of the dictionaries of `model`, each by its owner
+    /// and the dictionary's place among the owner's.
     pub(crate) fn read_dictionaries(
         &mut self,
         model: &Model,
         blocks: Vec<(Owner, usize, Vec<u8>)>,
-        mut values: HashMap<(Owner, usize, usize), Vec<u8>>,
     ) {
         let mut prints = OwnerPrints::default();
         let held = by_owner(model);
@@ -675,22 +795,6 @@ impl Carried {
                 self.nested.insert((owner, index), Kept { print, value });
             }
         }
-        if values.is_empty() {
-            return;
-        }
-        each_entry(model, |key, place, at, value| {
-            if let Some(record) = values.remove(&(key.0, place, at)) {
-                let print = value_print(prints.of(model, key.0), &key.1, &key.2, value);
-                let value = record;
-                let (owner, name, entry, n) = key;
-                self.values
-                    .entry(owner)
-                    .or_default()
-                    .entry(name)
-                    .or_default()
-                    .insert((entry, n), Kept { print, value });
-            }
-        });
     }
 
     pub(crate) fn read_material_source(
@@ -865,16 +969,7 @@ impl Carried {
                 material_preview_print(m, &d, &model.features, i)
             })
         });
-        retain(&mut c.watermark_images, |&(document, i)| {
-            let (guid, list) = match document {
-                Some(s) => {
-                    let style = model.styles.get(s)?;
-                    (Some(style.guid.as_str()), &style.watermarks)
-                }
-                None => (None, &model.watermarks),
-            };
-            list.get(i).map(|w| watermark_print(guid, w))
-        });
+        c.follow_watermarks(model);
         retain(&mut c.old_colours, |&document| {
             let style = document.or(model.active_style)?;
             model.styles.get(style).map(|s| Print::of(s.guid.as_str()))
@@ -893,7 +988,6 @@ impl Carried {
             model.materials.get(i).map(name_print)
         });
         c.retain_nested(model);
-        c.retain_values(model);
         retain(&mut c.layer_previews, |&i| {
             model.layers.get(i).map(layer_preview_print)
         });
@@ -911,6 +1005,31 @@ impl Carried {
         c
     }
 
+    /// Move what was read of each watermark image to the place its watermark
+    /// has now in the list of its document ([`places`]).
+    fn follow_watermarks(&mut self, model: &Model) {
+        let mut documents: BTreeMap<Document, Vec<(usize, Kept<WatermarkImage>)>> = BTreeMap::new();
+        for ((document, i), kept) in std::mem::take(&mut self.watermark_images) {
+            documents.entry(document).or_default().push((i, kept));
+        }
+        for (document, read) in documents {
+            let (guid, list) = match document {
+                Some(s) => match model.styles.get(s) {
+                    Some(style) => (Some(style.guid.as_str()), &style.watermarks),
+                    None => continue,
+                },
+                None => (None, &model.watermarks),
+            };
+            let now: Vec<Print> = list.iter().map(|w| watermark_print(guid, w)).collect();
+            let was: Vec<(usize, Print)> = read.iter().map(|(i, k)| (*i, k.print)).collect();
+            for ((_, kept), place) in read.into_iter().zip(places(&was, &now)) {
+                if let Some(place) = place {
+                    self.watermark_images.insert((document, place), kept);
+                }
+            }
+        }
+    }
+
     /// Keep the nested blocks whose dictionary and owner are as read.
     fn retain_nested(&mut self, model: &Model) {
         let mut prints = OwnerPrints::default();
@@ -920,34 +1039,6 @@ impl Carried {
                 .and_then(|d| d.get(index))
                 .is_some_and(|d| nested_print(prints.of(model, owner), d) == kept.print)
         });
-    }
-
-    /// Keep the value records whose entry and owner are as read.
-    fn retain_values(&mut self, model: &Model) {
-        if self.values.is_empty() {
-            return;
-        }
-        let mut prints = OwnerPrints::default();
-        let mut as_read = ValueRecords::default();
-        each_entry(model, |key, _, _, value| {
-            let kept = self
-                .values
-                .get_mut(&key.0)
-                .and_then(|names| names.get_mut(&key.1))
-                .and_then(|entries| entries.remove(&(key.2.clone(), key.3)));
-            if let Some(kept) = kept {
-                if value_print(prints.of(model, key.0), &key.1, &key.2, value) == kept.print {
-                    let (owner, name, entry, n) = key;
-                    as_read
-                        .entry(owner)
-                        .or_default()
-                        .entry(name)
-                        .or_default()
-                        .insert((entry, n), kept);
-                }
-            }
-        });
-        self.values = as_read;
     }
 
     /// How many dictionaries of `model` have a nested block, for the note
@@ -997,26 +1088,6 @@ impl Carried {
             .map_or(&[], |k| &k.value[..])
     }
 
-    /// The value record carried for an entry: that of the dictionary
-    /// `name` of `owner` at `key`, after `before` entries of the owner of
-    /// both names.
-    pub(crate) fn value_record(
-        &self,
-        owner: Owner,
-        name: &str,
-        key: &str,
-        before: usize,
-    ) -> Option<&[u8]> {
-        if self.values.is_empty() {
-            return None;
-        }
-        self.values
-            .get(&owner)?
-            .get(name)?
-            .get(&(key.to_string(), before))
-            .map(|k| &k.value[..])
-    }
-
     /// What was read of the XML of `material`, the one at `index`.
     fn source(&self, index: usize, material: &Material) -> Option<&ReadSource> {
         self.material_sources
@@ -1043,6 +1114,20 @@ impl Carried {
             return None;
         }
         read.source.image.as_ref().map(|i| i.file_name.as_str())
+    }
+
+    pub(crate) fn has_slot_owners(&self) -> bool {
+        !self.slot_owners.is_empty()
+    }
+
+    /// The owner read for the slot path `path`, wherever an edit of the
+    /// model has put the slot.
+    pub(crate) fn slot_owner(&self, path: &str) -> Option<&str> {
+        self.slot_owners.get(path).map(String::as_str)
+    }
+
+    pub(crate) fn planes(&self) -> &Arc<Planes> {
+        &self.planes
     }
 
     /// The camera byte of the camera at `site`; 0 where none is carried.

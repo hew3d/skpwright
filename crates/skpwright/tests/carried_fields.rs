@@ -680,9 +680,9 @@ fn definition_previews_survive_colliding_names() {
     }
 }
 
-/// A model naming no selected scene gets the last one from either writer.
+/// A model naming no selected scene gets none from either writer.
 #[test]
-fn the_last_scene_is_selected_by_default() {
+fn no_scene_is_selected_where_none_is_named() {
     let mut m = Model::read(corpus("2017/two-scenes.skp")).unwrap();
     assert_eq!(m.scenes.len(), 2);
     m.selected_scene = None;
@@ -692,9 +692,9 @@ fn the_last_scene_is_selected_by_default() {
             .write(),
     )
     .unwrap();
-    assert_eq!(b.selected_scene, Some(1), "2017");
+    assert_eq!(b.selected_scene, None, "2017");
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
-    assert_eq!(b.selected_scene, Some(1), "2026");
+    assert_eq!(b.selected_scene, None, "2026");
 }
 
 /// Area and volume units, which a 2017 file holds when a later SketchUp

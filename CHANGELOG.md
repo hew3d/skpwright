@@ -33,13 +33,21 @@ releases, which changes three answers and one enum (see **Changed**).
 - **Reader and writer:** A model read from a 2026-container file and
   written again keeps what the public model has no field for, each
   value while the object it belongs to is unedited: nested attribute
-  dictionaries, attribute values of the four undecoded types `0x38ac`,
-  `0x38af`, `0x38b4` and `0x38b5` (a rewrite blanked them with no
-  note), the previews of materials and layers, the option sets and
-  their order, print settings, the camera and paint-tool bytes, the
+  dictionaries, the previews of materials and layers, the option sets
+  and their order, print settings, the camera and paint-tool bytes, the
   meta strings, line-style colour, a watermark image's file name and
   id, the type of a style colour, an image's entry name and a
-  material's unused transparency (`docs/WRITING.md`).
+  material's unused transparency (`docs/WRITING.md`). Nested
+  dictionaries are not in the public model: a conversion to a stream
+  release leaves them out with a note, and those a stream file holds
+  are not read.
+- **Reader and writer:** Attribute values of the time, eight-byte,
+  vector and direction types are read from and written to the 2026
+  container (`0x38ac`, `0x38af`, `0x38b4`, `0x38b5`; spec §16.8). They
+  read as `Value::Nil`, and a write left them out with a note.
+- **Reader and writer:** A physically based slot may share an image in
+  another material's folder, named as `materials/<folder>/<file>`. The
+  reader skipped such a slot.
 - **Reader and writer:** `Release::R2021` to `R2027`, `Release::ARCHIVE`
   (those seven) and `Release::container()`. `Release::ALL` still lists
   the fourteen stream-container releases only.
@@ -98,6 +106,12 @@ releases, which changes three answers and one enum (see **Changed**).
   file appear in `attributes` under the owner `["material", i]`, and
   `styles[].description` is the style's description, where both were
   missing or empty. No key is new.
+- JSON: an attribute value of the time, eight-byte, vector or direction
+  type read from a 2026-container file is `["time", …]`, `["bytes", …]`,
+  `["vector", …]` or `["direction", …]`, as it is for a stream file,
+  where it was `["nil"]`.
+- JSON: a number that is infinite or not a number is `null`. It was
+  printed as `inf` or `NaN`, which no JSON parser takes.
 - A 2027 file holds five more records for every model, as every 2027
   save does: the hatch-pattern, procedure and coordinate-reference
   sections, empty without the feature, and the section hatch and default
@@ -117,7 +131,8 @@ releases, which changes three answers and one enum (see **Changed**).
   number keeps its low byte alone.
 - A material's attribute dictionaries are written into its
   `material.xml`, where SketchUp holds them; they were written into
-  `model.dat`.
+  `model.dat`. A dictionary of a material's record that has the name of
+  one in its `material.xml` is not read and is reported as `Skipped`.
 - A default section fill style set on a scene alone no longer makes a
   by-content write choose 2027. No file holds one on a scene; it is
   left out with a note.
@@ -183,6 +198,34 @@ releases, which changes three answers and one enum (see **Changed**).
   name was not read.
 - Two materials with identical images that each held their own copy were
   written sharing one.
+- A model with scenes and none selected was written with its last scene
+  selected, to either container.
+- A face's plane was computed anew from its vertices on every write,
+  which moved the offset of most planes by a rounding step. Both readers
+  keep the plane and both writers write it back bit for bit while the
+  face's vertices and normal are as read.
+- Two watermarks of one image were written to a 2026-container file with
+  a copy of the image each; they share one entry, and the second record
+  names it by its path alone, as saves do.
+- A physically based slot image could be written with id 1, the id of
+  the material's texture image. Each image of a `material.xml` gets an
+  id of its own.
+- A character XML 1.0 cannot carry in the text of a style, an
+  environment, a watermark, a texture or a hatch pattern was left out
+  with no note. A write notes how many it left out.
+- An environment or slot image path that climbs out of its folder with
+  `..` read with no diagnostic, and the next write refused the model. It
+  is reported as `Skipped` and left out of the model.
+- `copy` and `Document::write` changed an unedited 2026-container file
+  whose archive another ZIP writer had laid out: every local header
+  became SketchUp's. An unedited document is written as the bytes it was
+  opened from. An edited one is written whole as SketchUp lays an archive
+  out, keeping the compressed stream of each untouched DEFLATE entry
+  (`docs/WRITING.md`).
+- Two different watermark images with one CRC-32 and otherwise equal
+  watermarks were written to a stream-container file as one.
+- Reading or writing a model with thousands of materials of one name
+  took time that grew with the square of their number.
 
 ## [0.6.1] (2026-11-15)
 

@@ -398,7 +398,10 @@ pub struct PbrTexture {
     pub id: u32,
     /// The `path` attribute: the image's place relative to the material's
     /// folder, e.g. `./tex.png`; a bare name is relative too. A whole entry
-    /// name is written only into the material's own folder. Several slots
+    /// name, `materials/<folder>/<member>`, lies in the material's own folder
+    /// or, for a slot holding the image to put there, shares a member of
+    /// another material's; any other is refused. One read from a file follows
+    /// the material it named when materials are renamed or removed. Several slots
     /// given the same source image are stored as separate entries
     /// (`tex.png`, `tex_1.png`, ...).
     pub path: String,

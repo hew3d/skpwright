@@ -1,7 +1,7 @@
-//! §16.8: the value record of a dictionary entry whose type is not decoded
-//! (`0x38ac`, `0x38af`, `0x38b4`, `0x38b5`) is written back as read while
-//! the model's value at its key is what the reader gave; an array holding
-//! such an element is written back whole.
+//! §16.8: the value records `0x38ac` (time), `0x38af` (eight bytes),
+//! `0x38b4` (vector) and `0x38b5` (direction) read as their `Value`
+//! variants, alone or in an array, and are written from the model in both
+//! containers.
 //! `corpus/2025/attribute_bool_time_2025.skp` holds twenty such entries;
 //! no committed file holds one inside an array, so those are added to
 //! `2026/box.skp` through `Document`.
@@ -120,7 +120,7 @@ fn an_edited_entry_is_written_and_the_others_stay_carried() {
         .find(|p| p.0 == "length")
         .expect("a length")
         .1;
-    assert_eq!(value_of(&mut m, "stage3", "length"), Value::Nil);
+    assert_eq!(value_of(&mut m, "stage3", "length"), value_in(&length));
     set_first(&mut m, "stage3", "length", Value::Int(5));
     let out = to(&m, own_row(&m));
     assert_eq!(
@@ -136,9 +136,10 @@ fn an_edited_entry_is_written_and_the_others_stay_carried() {
     assert_eq!(carried(&out), want);
 }
 
-/// The fingerprint takes the dictionary's name.
+/// The values are the model's, so the name of the dictionary does not
+/// matter to them.
 #[test]
-fn a_renamed_dictionary_gives_up_its_values() {
+fn a_renamed_dictionary_keeps_its_values() {
     let data = corpus_bytes(WITNESS);
     let mut m = parse(&data);
     named(&mut m, "stage3")
@@ -147,8 +148,8 @@ fn a_renamed_dictionary_gives_up_its_values() {
         .name
         .push('x');
     let out = to(&m, own_row(&m));
-    assert_eq!(carried(&out).len(), 16);
-    assert_eq!(carried_in(&out, "stage3x"), 0);
+    assert_eq!(carried(&out), carried(&data));
+    assert_eq!(carried_in(&out, "stage3x"), 4);
 }
 
 fn carried_in(bytes: &[u8], name: &str) -> usize {
@@ -159,15 +160,23 @@ fn carried_in(bytes: &[u8], name: &str) -> usize {
         .count()
 }
 
-/// The stream container and a model built in code hold the value alone.
-/// (Passes before the change.)
+/// A stream file written from the witness holds the values, so the
+/// 2026-container file written from it holds the witness's records. A
+/// built model without them gets none.
 #[test]
-fn a_stream_file_and_a_built_model_carry_no_value() {
-    let m = parse(&corpus_bytes(WITNESS));
-    let stream = StreamDocument::from_model(&m, Release::R2017)
+fn a_stream_file_keeps_the_values_and_a_built_nil_gains_none() {
+    let data = corpus_bytes(WITNESS);
+    let stream = StreamDocument::from_model(&parse(&data), Release::R2017)
         .unwrap()
         .write();
-    assert!(carried(&write(&parse(&stream), Release::R2027).0).is_empty());
+    let sorted = |mut v: Vec<Vec<u8>>| {
+        v.sort();
+        v
+    };
+    assert_eq!(
+        sorted(carried(&write(&parse(&stream), Release::R2027).0)),
+        sorted(carried(&data))
+    );
 
     let built = Model {
         dictionaries: vec![Attributes {
@@ -184,6 +193,187 @@ fn a_stream_file_and_a_built_model_carry_no_value() {
         ..Default::default()
     };
     assert!(carried(&write(&built, Release::R2027).0).is_empty());
+}
+
+// ------------------------------------------------------ the values read
+
+/// The value a `0x38a4` record of one of the four types holds, from the
+/// record's bytes: two headers of six bytes, then the payload.
+fn value_in(record: &[u8]) -> Value {
+    let tag = u16::from_le_bytes([record[6], record[7]]);
+    let b = &record[12..];
+    let three =
+        || std::array::from_fn(|i| f64::from_le_bytes(b[8 * i..8 * i + 8].try_into().unwrap()));
+    match tag {
+        0x38AC => Value::Time(u32::from_le_bytes(b.try_into().unwrap())),
+        0x38AF => Value::Bytes8(b.try_into().unwrap()),
+        0x38B4 => Value::Vector(three()),
+        0x38B5 => Value::Direction(three()),
+        _ => panic!("{tag:#06x} is not one of the four types"),
+    }
+}
+
+/// The witness's keys of the four types, in the order of [`TYPES`].
+const KEYS: [&str; 4] = ["timestamp", "length", "point", "vector"];
+
+/// The four values of each `stage3` dictionary of `m`, by owner.
+fn stage3_values(m: &Model) -> Vec<(Owner, Vec<Value>)> {
+    let mut out: Vec<(Owner, Vec<Value>)> = m
+        .dictionaries
+        .iter()
+        .flat_map(|a| a.dictionaries.iter().map(move |d| (a.owner, d)))
+        .filter(|(_, d)| d.name == "stage3")
+        .map(|(owner, d)| {
+            let values = KEYS
+                .iter()
+                .map(|key| {
+                    let e = d.entries.iter().find(|e| e.0 == *key);
+                    e.unwrap_or_else(|| panic!("{owner:?}: {key}")).1.clone()
+                })
+                .collect();
+            (owner, values)
+        })
+        .collect();
+    out.sort_by_key(|x| format!("{:?}", x.0));
+    out
+}
+
+/// What the witness's records hold under the four keys.
+fn witness_values() -> Vec<Value> {
+    let records = pairs(&corpus_bytes(WITNESS), "stage3");
+    KEYS.iter()
+        .zip(TYPES)
+        .map(|(key, tag)| {
+            let r = &records.iter().find(|p| p.0 == *key).expect("the key").1;
+            assert_eq!(u16::from_le_bytes([r[6], r[7]]), tag, "{key}");
+            value_in(r)
+        })
+        .collect()
+}
+
+#[test]
+fn the_witness_reads_as_times_bytes_vectors_and_directions() {
+    let got = stage3_values(&parse(&corpus_bytes(WITNESS)));
+    assert_eq!(got.len(), 5, "twenty values, four to a dictionary");
+    let want = witness_values();
+    for (owner, values) in got {
+        assert_eq!(values, want, "{owner:?}");
+    }
+}
+
+#[test]
+fn json_shows_the_four_types() {
+    let json = parse(&corpus_bytes(WITNESS)).to_json();
+    for (key, kind) in KEYS.iter().zip(["time", "bytes", "vector", "direction"]) {
+        let shown = format!("[\"{key}\",[\"{kind}\",");
+        assert!(json.contains(&shown), "{shown} is not in the JSON");
+    }
+}
+
+#[test]
+fn a_stream_write_keeps_the_values_without_a_note() {
+    let m = parse(&corpus_bytes(WITNESS));
+    let want = stage3_values(&m);
+    assert_eq!(want.len(), 5);
+    for release in [Release::R2013, Release::R2017, Release::R2020] {
+        let doc = StreamDocument::from_model(&m, release).unwrap();
+        let notes: Vec<_> = doc
+            .notes()
+            .iter()
+            .filter(|n| n.contains("dictionar"))
+            .collect();
+        assert!(notes.is_empty(), "{release:?}: {notes:?}");
+        let got = stage3_values(&parse(&doc.write()));
+        for (owner, values) in &got {
+            assert_eq!(values, &witness_values(), "{release:?}, {owner:?}");
+        }
+        assert_eq!(got.len(), want.len(), "{release:?}");
+    }
+}
+
+/// The values and record payloads a SketchUp web-app save holds for a 2017
+/// file with one entry of each type.
+fn probe() -> [(&'static str, Value, u16, Vec<u8>); 4] {
+    let length = 123.5f64.to_le_bytes();
+    [
+        (
+            "probe_time",
+            Value::Time(1_024_666_200),
+            0x38AC,
+            1_024_666_200u32.to_le_bytes().to_vec(),
+        ),
+        (
+            "probe_length",
+            Value::Bytes8(length),
+            0x38AF,
+            length.to_vec(),
+        ),
+        (
+            "probe_vector",
+            Value::Vector([1.5, 2.5, 3.5]),
+            0x38B4,
+            floats([1.5, 2.5, 3.5]),
+        ),
+        (
+            "probe_direction",
+            Value::Direction([0.6, 0.0, 0.8]),
+            0x38B5,
+            floats([0.6, 0.0, 0.8]),
+        ),
+    ]
+}
+
+/// Each value alone and all four in an array, through the stream container
+/// into the 2026 container.
+#[test]
+fn stream_values_are_written_as_their_records() {
+    let mut entries: Vec<(String, Value)> = probe()
+        .iter()
+        .map(|p| (p.0.to_string(), p.1.clone()))
+        .collect();
+    entries.push((
+        "probe_list".to_string(),
+        Value::Array(probe().iter().map(|p| p.1.clone()).collect()),
+    ));
+    let mut records: Vec<(String, Vec<u8>)> = probe()
+        .iter()
+        .map(|p| (p.0.to_string(), typed(p.2, p.3.clone()).to_bytes()))
+        .collect();
+    records.push((
+        "probe_list".to_string(),
+        array(probe().iter().map(|p| typed(p.2, p.3.clone())).collect()).to_bytes(),
+    ));
+
+    let mut m = model(BOX);
+    m.dictionaries = vec![Attributes {
+        owner: Owner::Model,
+        dictionaries: vec![Dictionary {
+            name: "probe_model".to_string(),
+            entries: entries.clone(),
+            flag: 0,
+        }],
+    }];
+    let stream = StreamDocument::from_model(&m, Release::R2017)
+        .unwrap()
+        .write();
+    let mut read = parse(&stream);
+    for (key, value) in &entries {
+        assert_eq!(&value_of(&mut read, "probe_model", key), value, "{key}");
+    }
+    for release in [Release::R2021, Release::R2027] {
+        let (out, notes) = write(&read, release);
+        let notes: Vec<_> = notes.iter().filter(|n| n.contains("dictionar")).collect();
+        assert!(notes.is_empty(), "{release:?}: {notes:?}");
+        let mut got = pairs(&out, "probe_model");
+        got.sort();
+        let mut want = records.clone();
+        want.sort();
+        assert_eq!(got, want, "{release:?}");
+        let mut again = parse(&out);
+        for (key, value) in &entries {
+            assert_eq!(&value_of(&mut again, "probe_model", key), value, "{key}");
+        }
+    }
 }
 
 // ----------------------------------------------------------------- arrays
@@ -228,25 +418,41 @@ const NAME: &str = "typed";
 
 /// (key, the value record of the file, the value the model reads).
 fn entries() -> Vec<(&'static str, Record, Value)> {
-    let nils = |n| Value::Array(vec![Value::Nil; n]);
+    let time_value = Value::Time(1_700_000_000);
+    let length_value = Value::Bytes8(12.5f64.to_le_bytes());
+    let point_value = |x| Value::Vector([x, 2.0, 3.0]);
+    let vector_value = Value::Direction([0.0, 0.0, 1.0]);
     vec![
-        ("points", array(vec![point(1.0), point(4.0)]), nils(2)),
+        (
+            "points",
+            array(vec![point(1.0), point(4.0)]),
+            Value::Array(vec![point_value(1.0), point_value(4.0)]),
+        ),
         (
             "mixed",
             array(vec![int(3), point(1.0)]),
-            Value::Array(vec![Value::Int(3), Value::Nil]),
+            Value::Array(vec![Value::Int(3), point_value(1.0)]),
         ),
         (
             "deep",
             array(vec![int(1), array(vec![vector()])]),
-            Value::Array(vec![Value::Int(1), nils(1)]),
+            Value::Array(vec![
+                Value::Int(1),
+                Value::Array(vec![vector_value.clone()]),
+            ]),
         ),
         (
             "each",
             array(vec![time(), length(), point(1.0), vector(), nil()]),
-            nils(5),
+            Value::Array(vec![
+                time_value.clone(),
+                length_value,
+                point_value(1.0),
+                vector_value,
+                Value::Nil,
+            ]),
         ),
-        ("when", time(), Value::Nil),
+        ("when", time(), time_value),
         ("nothing", nil(), Value::Nil),
     ]
 }
@@ -280,14 +486,15 @@ fn replace_values(r: &mut Record, filled: &mut usize) {
     }
 }
 
-/// `box.skp` with the model dictionary `typed`.
+/// `box.skp` with the model dictionary `typed`: written with a nil at each
+/// key, then each nil replaced by the record under test.
 fn fixture() -> Vec<u8> {
     let mut m = model(BOX);
     let dictionary = Dictionary {
         name: NAME.to_string(),
         entries: entries()
             .into_iter()
-            .map(|(k, _, v)| (k.to_string(), v))
+            .map(|(k, _, _)| (k.to_string(), Value::Nil))
             .collect(),
         flag: 0,
     };

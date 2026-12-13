@@ -9,9 +9,9 @@ and the contract its tests enforce.
 ## Goals
 
 1. **Lossless round trip of a 2026-container file.** Reading a file and writing it
-   back reproduces it byte for byte, including after the caller re-encodes
-   every archive entry from its decoded content (nothing is smuggled
-   through as an opaque copy of the original file). Byte identity is
+   back reproduces it byte for byte. The writer reproduces a file
+   SketchUp saved from its parts too, after every archive entry is encoded
+   again from its decoded content. Byte identity is
    between a file and its own round trip; a file authored from a model is
    not byte-identical to what SketchUp would save from the same model, and
    is not meant to be.
@@ -93,6 +93,20 @@ bytes and requires the original file back:
 - **End of central directory**: one disk, counts, size, offset, no
   comment. Offsets count from the archive's first byte (0x41), not the
   file's.
+
+**An archive another writer laid out** is written back as it was read
+while nothing is edited: an unedited `Document` holds the bytes it was
+opened from (the last of two files back to back) and `write` returns
+them, so `skpwright copy` gives the input back (`tests/other_zips.rs`).
+After an edit or `repack` the archive is written whole as above: every
+local header and central record is SketchUp's, with no data descriptor
+and no comment, the local entries are in directory order, and only the
+compression-level bits of the flags are kept. An untouched DEFLATE entry
+keeps its compressed stream; an entry stored without compression is
+compressed. `verify` writes the archive from its parts in the same way,
+so it reports such a file as not reproducing. A file another writer laid
+out is not a confirmed save
+(`SKP_FORMAT.md` §16) and is evidence for no layout.
 
 **Compression is stock zlib**, reproduced bit for bit:
 
@@ -267,8 +281,8 @@ reference, and instance paths resolve through instances only.
 | fonts, text and dimension defaults | `Model::fonts`, `text_defaults`, `dimension_defaults` |
 | definitions `0x01f9` | one `0x157c` per definition: its entity container, GUID, name, kind, timestamp, behaviour; no thumbnail (`0x1585` omitted) |
 | the model's entities `0x01f6` | the root run |
-| styles `0x0206`, watermarks `0x0203` | `Model::styles` and their `styles/<name>/style.xml`, written from the rendering-option item table (§16.10); watermark images as entries. The description is the document's `desc` and the record's `0x6b6e` is empty, as in saves |
-| scenes `0x0207` | `Model::scenes` with their saved parts |
+| styles `0x0206`, watermarks `0x0203` | `Model::styles` and their `styles/<name>/style.xml`, written from the rendering-option item table (§16.10); watermark images as entries, one for each distinct image, which a second record names by its path alone (`0x232d`). The description is the document's `desc` and the record's `0x6b6e` is empty, as in saves |
+| scenes `0x0207` | `Model::scenes` with their saved parts; the selected scene `0x6d62` only when `Model::selected_scene` names one |
 | `0x0205` classification, `0x020e`, `0x020c`, the constant records | omitted (classification) or constant |
 
 An entity container is written from a `GeometryRun`: vertices from the
@@ -401,7 +415,10 @@ reads them back to an equal `Features`, for every file of `corpus/2027`
   not an XML name, that repeats in one attribute list, or that repeats
   one the writer writes itself (`xmlns` among them); a physically based
   slot path or an environment image path given as a whole entry name
-  that points into another folder, or that names `material.xml`; an
+  that points into another folder, or that names `material.xml` (a slot
+  may name another material's folder when it holds the image to put
+  there, which must be the member's own where that is a texture or a
+  material's preview); an
   image path or an environment name XML cannot carry; two entries whose names differ by case
   alone; a coordinate reference system holding a record of its
   own tags out of place; two sets of properties for one material, page or
@@ -458,8 +475,10 @@ that owns it and a fingerprint of that owner's fields, and the writer
 uses it only while an owner with the same name is at that position and
 its fingerprint is unchanged. Otherwise the writer writes the row's
 default and says nothing. A row that has no record for a value drops
-it. A stream-container target uses none of them. A model built in code
-or read from a stream file carries nothing.
+it. A face's plane is the exception: its fingerprint alone finds it, a
+stream file gives it too and both containers are written with it. A
+stream-container target uses no other carried value. A model built in
+code carries nothing, and one read from a stream file only the planes.
 
 | value | owner whose state it follows | written when not carried |
 |---|---|---|
@@ -476,7 +495,7 @@ or read from a stream file carries nothing.
 | a style's and the current settings' `0x6b6e` text | the description | empty |
 | the stored current-settings document | the display settings and the section hatch | generated |
 | a dictionary's nested dictionaries `0x36b0` | the owner and that dictionary | empty |
-| a value record of an undecoded type (`0x38ac`, `0x38af`, `0x38b4`, `0x38b5`), alone or in an array | the owner, the dictionary's name, the key and the value read | an empty value |
+| a face's plane `0x0dad` | the face's persistent id, vertices and normal | the offset midway between the face's vertices |
 
 Four of these have conditions of their own.
 
@@ -497,14 +516,51 @@ Four of these have conditions of their own.
   the model. Entries of a type the reader does not map are then lost,
   with a note counting them. A `material.xml` that is not UTF-8 is
   diagnosed and its block is not carried.
-- **Undecoded values.** The model holds them as `Nil`. An entry edited
-  to another value is written from the model; the other entries stay
-  carried.
+- **Watermark images.** A watermark keeps its `file_name` and `id` when
+  another watermark of its list is added or removed. Watermarks that
+  change order lose them: after a swap, or a move of one past the
+  others, every watermark the move crossed is written with the
+  defaults.
+- **Face planes.** SketchUp's own conversion of a stream file keeps a
+  plane as the file stored it: 317 of the 318 planes of
+  `corpus/2026/house.skp` are in `corpus/2017/house.skp` bit for bit. So
+  the writer keeps them. A plane is found by the
+  face's persistent id, its normal and the coordinates of its loops, and
+  not by the face's place in its list: removing a face leaves the planes
+  of the others. A face that is built in code, or whose vertices or
+  normal changed, has no carried plane.
+
+Dictionary values of the time, eight-byte, vector and direction types
+(`0x38ac`, `0x38af`, `0x38b4`, `0x38b5`; `SKP_FORMAT.md` §16.8) are
+model content, not carried values: `Value::Time`, `Bytes8`, `Vector` and
+`Direction`, read from and written to both containers. Two losses
+remain, each with a note counting the values. A 32-bit float
+(`Value::Float`, stream type `0x05`) has no known record in the 2026
+container and is left out of one. A material's dictionaries live in
+`material.xml`, where only the integer, double, bool, text and array
+codes are known, so a value of any other type on a material is left out
+of a 2026-container file. A value of a type the reader does not know
+reads as `Nil` and is written as an empty value.
+
+Nested dictionaries are not in the public model. A `Dictionary` holds
+entries and no dictionaries of its own, and the JSON shows none. What
+happens to the dictionaries a dictionary holds depends on the two
+containers:
+
+| read from | written to | nested dictionaries |
+|---|---|---|
+| 2026 container | 2026 container | kept as carried bytes while the dictionary that holds them is as read; left out, with no note, once it is edited |
+| 2026 container | stream container | left out, with a note counting the dictionaries |
+| stream container | either | not read, so left out with no note |
+
+A stream file can hold them, on the attribute container of the
+dictionary itself, and the stream reader does not follow it. A lossless
+rewrite (`Document`, `StreamDocument`) keeps them in both containers.
 
 Style descriptions and material dictionaries are model content, not
 carried values: a stream-container write of an archive-read model holds
-them too. A material record's nested dictionaries have no place in
-`material.xml` or in a stream file and are left out with a note.
+them too. A material record's nested dictionaries are not written to `material.xml`
+or to a stream file, and are left out with a note.
 
 ### What a 2026-container file written from a model leaves behind
 
@@ -685,7 +741,7 @@ is why a `Model` does not carry them:
 |---|---|
 | a transparency the flag does not apply; a solid's colour alpha | the effective transparency; the opacity × 255, truncated |
 | an image's GUID | fresh |
-| a face's stored plane offset | the offset midway between the face's vertices |
+| the stored plane offset of a built or edited face | the offset midway between the face's vertices |
 | the loop flag SketchUp clears on some loops of curves | whether the ring is convex |
 | a definition's own copy of the default layer: its colour and transparency field | the model's default layer's |
 | the persistent id counter | one past the highest id written |
@@ -726,7 +782,8 @@ open in SketchUp 2027 and re-save with matching content.
 a 2026 model is written as release 2017: the split of hidden geometry from hidden
 objects (one setting in 2017), scene property bits past 64, `Model::features`
 (with a note per kind), and the records `SKP_FORMAT.md` §16.16 lists as
-undecoded. Area and volume units, section fill and its colour, and the
+undecoded. Nested dictionaries are left out too, with a note; the
+stream container can hold them, and the model cannot. Area and volume units, section fill and its colour, and the
 style items a later SketchUp adds are written: a 2017 file holds them
 when a later SketchUp saved it, and SketchUp 2017 ignores what it does
 not know (§10.8, §16.12). A style item whose 2026 value type has no
@@ -741,7 +798,7 @@ meaning (a definition's flag and point, a guide point's byte).
 **Never observed.** What the format may hold that no file at hand
 does, and that is therefore neither read nor written:
 
-- attribute value types other than the nine of §10.5, image subtypes
+- attribute value types other than the eleven of §10.5, image subtypes
   other than the five of §8.2, anchor kinds other than those of §10.1;
 - whatever SketchUp writes for features the corpus does not exercise.
   A feature is exercised when a corpus file or evidence pair isolates
@@ -801,7 +858,8 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `tests/revision26.rs` | the model revision (§16.27): 17 for every file of `corpus/2026`, 18 for every SketchUp 2027 file; the `rev-` files read at their stamped revision, a revision above 18 (the corpus file and a synthetic one with an unknown record) as 18 with its diagnostic; `ByContent` picks 17 or 18 by content and keeps a file's own revision; `Revision(R17)` leaves each kind of revision-18 feature out with a note; only 17 and 18 are written; the save history read, carried and recorded |
 | `tests/saves_committed.rs` | every committed save of 2021 to 2025: its hash, label, revision and line are the ones its README states; it verifies, repacks and rewrites through the record tree to itself, reads with no unknown record, and converts to a stream release |
 | `tests/saves21.rs` (opt-in, `SKPWRIGHT_SAVES21_DIR`) | the 267 saves of `corpus/saves-2021-2025.sha256`: each is present with its hash, reads whole and repacks byte for byte with no unknown record; a rebuild keeps its previews, option sets, meta strings and nested dictionaries. `tests/integrity_word.rs` and `tests/nested_dictionaries.rs` have a part under the same variable |
-| `tests/carried_values.rs`, `carried_option_sets.rs`, `carried_style_values.rs`, `carried_memory.rs`, `material_thumbnails.rs`, `nested_dictionaries.rs`, `typed_values.rs` | each carried value is written back while its owner is as read, and the row default after an edit, a rename, a reorder or a removal; a row drops what it does not hold |
+| `tests/carried_values.rs`, `carried_option_sets.rs`, `carried_style_values.rs`, `carried_memory.rs`, `material_thumbnails.rs`, `nested_dictionaries.rs`, `face_planes.rs` | each carried value is written back while its owner is as read, and the row default after an edit, a rename, a reorder or a removal; a row drops what it does not hold; a face's plane is written bit for bit to both containers |
+| `tests/typed_values.rs`, `other_zips.rs`, `xml_characters.rs` | time, eight-byte, vector and direction values read from the 2026 container and written to both; an archive another writer laid out is written back byte for byte, and as a valid archive after an edit; a character XML cannot carry is counted in a note |
 | `tests/material_dictionaries.rs`, `style_description.rs`, `modified_flag.rs` | material dictionaries are read from and written to `material.xml`, once; a description is read from `desc` and written there; the modified flag follows an edit of the active style |
 | `tests/records_27.rs`, `style_items_27.rs`, `row_values.rs`, `archive_members.rs`, `archive_layout.rs` | what a row writes for a model that carries nothing: the five records of 2027, the style items of 2026 and 2027, option sets, line-style colour and meta values per row, the entry order and the entry names |
 | `tests/history_numbers.rs`, `integrity_word.rs` | the history numbers of web and desktop rows; the integrity word of every archive file of the corpus and of an edited file with one thumbnail |

@@ -813,6 +813,45 @@ fn a_record_dictionary_beside_the_block_leaves_the_block_as_read() {
     }
 }
 
+/// A record dictionary under the name of one in the document's block, with
+/// other entries, is kept beside it, or the read says that it is not.
+#[test]
+fn a_record_dictionary_named_as_one_of_the_block_is_not_lost_silently() {
+    // What the record holds, read beside a block of another name.
+    let mut record = dictionaries(&Model::parse(&record_beside_block()).unwrap(), "Ty_Red");
+    record.retain(|d| d.name != "probe");
+    let record = record.swap_remove(0);
+    assert!(!record.entries.is_empty());
+
+    // The same file, the block's dictionary renamed to the record's name.
+    let file = record_beside_block();
+    let (_, xml) = material_xml(&file, "Ty_Red");
+    let renamed = block(&xml)
+        .unwrap()
+        .replace("name=\"probe\"", &format!("name=\"{}\"", record.name));
+    let file = with_block(&file, "Ty_Red", &renamed);
+    let m = Model::parse(&file).unwrap();
+    let got = dictionaries(&m, "Ty_Red");
+    assert!(
+        got.iter()
+            .any(|d| d.name == record.name && entry(&got, &d.name, "i") == Some(Value::Int(1))),
+        "the block's dictionary is read: {got:?}"
+    );
+    let kept = record.entries.iter().all(|(k, v)| {
+        got.iter()
+            .filter(|d| d.name == record.name)
+            .any(|d| d.entries.contains(&(k.clone(), v.clone())))
+    });
+    assert!(
+        kept || !m.diagnostics.iter().all(|d| {
+            matches!(d, skpwright::Diagnostic::Skipped { class, .. } if class.contains("99"))
+        }),
+        "the record's {:?} is dropped, and the diagnostics are {:?}",
+        record.name,
+        m.diagnostics
+    );
+}
+
 /// The entity base `0x05dc` holds the id `0x05de` and then the attribute
 /// record `0x05dd`, in a material record as in any other.
 #[test]

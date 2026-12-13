@@ -13,13 +13,13 @@ Release 2024 is written as `{24.0.594}`, the build of
 `OVHD_PANEL_SUPPORT.skp`. No web save of 2024 is here: none is under an
 admitted license.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. `page-715b` and `page-715c` are listed for a file that holds a scene. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|
-| `startup_seed.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion | container-flag, section-210, history-build, section-213 |
-| `formulas.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion | container-flag, section-210, history-build, section-213 |
-| `OVHD_PANEL_SUPPORT.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag | section-210, history-build, section-213 |
-| `test_export.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag | section-210, history-build, section-213 |
+| `startup_seed.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion | container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `formulas.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion | container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `OVHD_PANEL_SUPPORT.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag | section-210, history-build, section-213-0213, section-213-0214 |
+| `test_export.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag | section-210, history-build, section-213-0213, section-213-0214 |
 
 The license files of the MIT sources are in `LICENSES/`, named `<owner>__<repository>.txt`.

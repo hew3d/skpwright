@@ -774,39 +774,304 @@ fn a_slot_given_as_a_whole_entry_name_keeps_its_image() {
     assert_images_kept("a whole entry name", &m, &written);
 }
 
-/// A whole entry name in a folder other than the material's own is refused,
-/// with or without an image: another material's folder, in any spelling of
-/// its case, and a folder of no material.
+/// A whole entry name in another material's folder is written there when
+/// the slot holds its image. It is refused without an image, in another
+/// spelling of the folder's case, in a folder of no material, and where it
+/// names another material's XML.
 #[test]
-fn a_slot_in_another_folder_is_refused() {
-    for path in [
-        "materials/Elsewhere/tex.png",
-        "materials/Default/tex.png",
-        "materials/default/tex.png",
-        "materials/DEFAULT/other.png",
+fn a_slot_in_another_folder_is_written_only_with_its_image() {
+    let mut wrong = Vec::new();
+    for (path, image, accepted) in [
+        ("materials/Default/tex.png", true, true),
+        ("materials/Default/tex.png", false, false),
+        ("materials/default/tex.png", true, false),
+        ("materials/default/tex.png", false, false),
+        ("materials/DEFAULT/other.png", true, false),
+        ("materials/DEFAULT/other.png", false, false),
+        ("materials/Elsewhere/tex.png", true, false),
+        ("materials/Elsewhere/tex.png", false, false),
+        ("materials/Default/material.xml", true, false),
+        ("materials/Default/../Elsewhere/tex.png", true, false),
     ] {
-        for image in [true, false] {
-            let mut m = model("g-pbr-full");
-            assert!(m.materials.iter().any(|x| matches!(
-                x,
-                skpwright::Material::Solid { name, .. } if name == "Default"
-            )));
-            set_metallic_path(&mut m, path.into());
-            if !image {
-                m.features.material_pbr[0]
-                    .1
-                    .metallic
-                    .as_mut()
-                    .unwrap()
-                    .png
-                    .clear();
+        let mut m = model("g-pbr-full");
+        assert!(m.materials.iter().any(|x| matches!(
+            x,
+            skpwright::Material::Solid { name, .. } if name == "Default"
+        )));
+        set_metallic_path(&mut m, path.into());
+        if !image {
+            m.features.material_pbr[0]
+                .1
+                .metallic
+                .as_mut()
+                .unwrap()
+                .png
+                .clear();
+        }
+        match (Document::from_model_with(&m, env()), accepted) {
+            (Ok(doc), true) => {
+                let written = doc.write().unwrap();
+                assert_images_kept(path, &m, &written);
+                let back = Model::parse(&written).unwrap();
+                assert_eq!(slots(pbr(&back))[0].path, path);
             }
-            assert!(
-                Document::from_model_with(&m, env()).is_err(),
-                "{path}, image {image}"
-            );
+            (Err(e), true) => wrong.push(format!("{path}, image {image}: refused: {e}")),
+            (Ok(_), false) => wrong.push(format!("{path}, image {image}: written")),
+            (Err(_), false) => {}
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// ------------------------------- a slot image in another material's folder
+
+/// The index of the material named `name`.
+fn material_at(m: &Model, name: &str) -> usize {
+    (0..m.materials.len())
+        .find(|&i| material_name(m, i) == name)
+        .unwrap_or_else(|| panic!("material {name}"))
+}
+
+/// The properties of the material named `name`.
+fn pbr_named<'a>(m: &'a Model, name: &str) -> &'a PbrMaterial {
+    let at = material_at(m, name);
+    let found = m.features.material_pbr.iter().find(|p| p.0 == at);
+    &found.unwrap_or_else(|| panic!("properties of {name}")).1
+}
+
+/// `g-pbr-full` with a second material, `PbrTwo`, whose one slot is a
+/// normal map holding the same image as the first material's.
+fn two_pbr_materials() -> Model {
+    let mut m = model("g-pbr-full");
+    let first = material_at(&m, "PbrFull");
+    let mut second = m.materials[first].clone();
+    match &mut second {
+        skpwright::Material::Solid { name, .. } => *name = "PbrTwo".into(),
+        _ => panic!("a solid material"),
+    }
+    let mut p = pbr(&m).clone();
+    (p.metallic, p.roughness, p.occlusion) = (None, None, None);
+    m.features.material_pbr.push((m.materials.len(), p));
+    m.materials.push(second);
+    m
+}
+
+/// `file` with the normal map of the material in folder `user` pointed at
+/// the whole entry name `target`, and its own member removed: the layout a
+/// SketchUp web-app save keeps for a shared normal map.
+fn normal_pointed_at(file: &[u8], user: &str, target: &str) -> Vec<u8> {
+    let mut doc = Document::open(file).unwrap();
+    let entry = format!("materials/{user}/material.xml");
+    let xml = String::from_utf8(doc.entry(&entry).unwrap().to_vec()).unwrap();
+    let element = xml
+        .split('<')
+        .find(|e| e.starts_with("mat:normal_texture "))
+        .expect("a normal map");
+    let at = element.find("path=\"./").expect("a relative path");
+    let value = &element[at + "path=\"./".len()..];
+    let member = &value[..value.find('"').unwrap()];
+    let new = element.replace(
+        &format!("path=\"./{member}\""),
+        &format!("path=\"{target}\""),
+    );
+    doc.set_entry(&entry, xml.replace(element, &new).into_bytes());
+    assert!(doc.remove_entry(&format!("materials/{user}/{member}")));
+    doc.write().unwrap()
+}
+
+/// The image members in the folder of the material `folder`.
+fn images_in(file: &[u8], folder: &str) -> Vec<String> {
+    let prefix = format!("materials/{folder}/");
+    Document::open(file)
+        .unwrap()
+        .entry_names()
+        .into_iter()
+        .filter(|n| n.starts_with(&prefix) && !n.ends_with(".xml"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Read `file`, where `user`'s normal map is at `target`, and rewrite it:
+/// the image is read, the path stays and no second member is made.
+fn shared_slot_is_kept(file: &[u8], user: &str, target: &str, image: &[u8]) {
+    let m = Model::parse(file).unwrap();
+    assert_no_diagnostics(target, &m);
+    let normal = |m: &Model| {
+        let t = pbr_named(m, user).normal.clone().expect("a normal map");
+        (t.path, t.png)
+    };
+    assert_eq!(normal(&m), (target.to_string(), image.to_vec()), "read");
+    for release in [skpwright::Release::R2025, skpwright::Release::R2027] {
+        let (written, _) = m
+            .to_archive_with(skpwright::ArchiveTarget::Release(release), env())
+            .unwrap_or_else(|e| panic!("{release:?}: {e}"));
+        let back = Model::parse(&written).unwrap();
+        assert_no_diagnostics("rewritten", &back);
+        assert_eq!(
+            normal(&back),
+            (target.to_string(), image.to_vec()),
+            "{release:?}"
+        );
+        // The user's own members are those of the input and no other: none
+        // for the shared normal map. A 2025 row holds no occlusion texture,
+        // so its member goes with it.
+        let mut own = images_in(file, user);
+        if release == skpwright::Release::R2025 {
+            if let Some(t) = &pbr_named(&m, user).occlusion {
+                let member = format!("materials/{user}/{}", t.path.trim_start_matches("./"));
+                assert!(own.contains(&member), "{member} in {own:?}");
+                own.retain(|n| *n != member);
+            }
+        }
+        own.sort();
+        let mut got = images_in(&written, user);
+        got.sort();
+        assert_eq!(got, own, "{release:?}: the user's own members");
+    }
+}
+
+/// The member belongs to the normal map of another material, before or
+/// after the one that points at it.
+#[test]
+fn a_slot_image_shared_from_another_material_is_read_and_rewritten() {
+    let m = two_pbr_materials();
+    let image = pbr_named(&m, "PbrTwo").normal.clone().unwrap().png;
+    let file = write_model(&m);
+    for (user, owner) in [("PbrTwo", "PbrFull"), ("PbrFull", "PbrTwo")] {
+        let own = pbr_named(&Model::parse(&file).unwrap(), owner)
+            .normal
+            .clone()
+            .unwrap()
+            .path;
+        let target = format!("materials/{owner}/{}", own.trim_start_matches("./"));
+        let shared = normal_pointed_at(&file, user, &target);
+        shared_slot_is_kept(&shared, user, &target, &image);
+    }
+}
+
+/// The member is another material's texture image.
+#[test]
+fn a_slot_image_shared_with_another_materials_texture_is_read_and_rewritten() {
+    let mut m = two_pbr_materials();
+    let image = pbr_named(&m, "PbrTwo").normal.clone().unwrap().png;
+    let first = material_at(&m, "PbrFull");
+    m.materials[first] = skpwright::Material::Textured {
+        name: "PbrFull".into(),
+        texture: Some("own.png".into()),
+        applied_size_in: Some((1.0, 1.0)),
+        jpeg_quality: None,
+        image_bytes: Some(image.clone()),
+        avg_rgba: Some([180, 180, 40, 255]),
+        colorized: false,
+        texture_avg_rgba: Some([180, 180, 40, 255]),
+        colorize_type: 0,
+        opacity: 1.0,
+    };
+    let target = "materials/PbrFull/own.png";
+    let shared = normal_pointed_at(&write_model(&m), "PbrTwo", target);
+    shared_slot_is_kept(&shared, "PbrTwo", target, &image);
+}
+
+/// Two different images cannot share the member.
+#[test]
+fn a_slot_with_another_image_at_another_materials_member_is_refused() {
+    let mut m = two_pbr_materials();
+    let second = &mut m.features.material_pbr[1].1;
+    let normal = second.normal.as_mut().unwrap();
+    normal.path = "materials/PbrFull/tex_2.png".into();
+    normal.png.push(0);
+    assert!(Document::from_model_with(&m, env()).is_err());
+}
+
+// --------------------------------------------------------------- image ids
+
+/// (element, id) of every image of the material in `folder`.
+fn image_ids(file: &[u8], folder: &str) -> Vec<(String, u32)> {
+    let doc = Document::open(file).unwrap();
+    let entry = doc.entry(&format!("materials/{folder}/material.xml"));
+    let xml = String::from_utf8(entry.expect("material.xml").to_vec()).unwrap();
+    xml.split('<')
+        .filter_map(|e| {
+            let name = e.split_whitespace().next()?;
+            let image = name == "mat:image" || name.ends_with("_texture");
+            let id = e.split_once(" id=\"")?.1.split_once('"')?.0;
+            image.then(|| (name.to_string(), id.parse().unwrap()))
+        })
+        .collect()
+}
+
+/// `g-pbr-full` with its material textured, keeping the slots `keep` of the
+/// four, numbered as given.
+fn textured_pbr(keep: &[(usize, u32)]) -> Model {
+    let mut m = model("g-pbr-full");
+    let first = material_at(&m, "PbrFull");
+    let image = slots(pbr(&m))[0].png.clone();
+    m.materials[first] = skpwright::Material::Textured {
+        name: "PbrFull".into(),
+        texture: Some("own.png".into()),
+        applied_size_in: Some((1.0, 1.0)),
+        jpeg_quality: None,
+        image_bytes: Some(image),
+        avg_rgba: Some([180, 180, 40, 255]),
+        colorized: false,
+        texture_avg_rgba: Some([180, 180, 40, 255]),
+        colorize_type: 0,
+        opacity: 1.0,
+    };
+    let p = &mut m.features.material_pbr[0].1;
+    for (i, slot) in [
+        &mut p.metallic,
+        &mut p.roughness,
+        &mut p.normal,
+        &mut p.occlusion,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match keep.iter().find(|k| k.0 == i) {
+            Some(k) => slot.as_mut().expect("a slot").id = k.1,
+            None => *slot = None,
+        }
+    }
+    m
+}
+
+/// Every image of one `material.xml` has an id of its own, and the texture
+/// image keeps 1. A SketchUp web-app save renumbers a slot that repeats it.
+#[test]
+fn the_texture_and_slot_images_of_a_material_have_distinct_ids() {
+    let mut repeated = Vec::new();
+    for keep in [
+        &[(2, 1)][..],
+        &[(0, 1), (1, 2), (2, 3), (3, 4)],
+        &[(0, 2), (2, 2)],
+    ] {
+        let written = write_model(&textured_pbr(keep));
+        let ids = image_ids(&written, "PbrFull");
+        assert_eq!(ids.len(), keep.len() + 1, "{ids:?}");
+        assert_eq!(ids[0], ("mat:image".to_string(), 1), "{ids:?}");
+        let mut seen: Vec<u32> = ids.iter().map(|i| i.1).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.len() != ids.len() {
+            repeated.push(format!("{keep:?}: {ids:?}"));
+        }
+        assert_no_diagnostics("textured", &Model::parse(&written).unwrap());
+    }
+    assert!(repeated.is_empty(), "an id twice: {repeated:#?}");
+}
+
+/// An id that repeats no other is written as the model holds it.
+#[test]
+fn a_slot_id_of_its_own_is_kept() {
+    let written = write_model(&textured_pbr(&[(2, 2)]));
+    assert_eq!(
+        image_ids(&written, "PbrFull"),
+        [
+            ("mat:image".to_string(), 1),
+            ("mat:normal_texture".to_string(), 2)
+        ]
+    );
 }
 
 /// Folders are one whatever their case: the material's own folder in another
@@ -1331,10 +1596,12 @@ fn patched(file: &[u8], entry: &str, from: &str, to: &str, add: &[(&str, &[u8])]
     doc.write().unwrap()
 }
 
-/// The writer refuses a slot path into another folder, so a file that holds
-/// one is reported when it is read, even though the entry is there.
+/// A slot path into another material's folder is read where the entry is
+/// there, and a rewrite keeps image and path. In another spelling of the
+/// folder's case, in a folder of no material, or climbing out through `..`,
+/// it is reported.
 #[test]
-fn a_slot_path_into_another_folder_in_a_file_is_reported() {
+fn a_slot_path_into_another_folder_in_a_file_is_read_or_reported() {
     let file = bytes("g-pbr-full");
     assert_no_diagnostics("as saved", &model("g-pbr-full"));
     let entry = format!("{FULL}material.xml");
@@ -1343,26 +1610,39 @@ fn a_slot_path_into_another_folder_in_a_file_is_reported() {
         .entry(&format!("{FULL}tex.png"))
         .unwrap()
         .to_vec();
-    let mut silent = Vec::new();
-    // Another material's folder, in two spellings of its case, and a folder
-    // of no material.
-    for path in [
-        "materials/Default/other.png",
-        "materials/default/other.png",
-        "materials/Elsewhere/tex.png",
-    ] {
-        let written = patched(
+    let with_path = |path: &str| {
+        patched(
             &file,
             &entry,
             "path=\"./tex.png\"",
             &format!("path=\"{path}\""),
             &[(path, &image)],
-        );
-        if Model::parse(&written).unwrap().diagnostics.is_empty() {
+        )
+    };
+    let mut silent = Vec::new();
+    for path in [
+        "materials/default/other.png",
+        "materials/Elsewhere/tex.png",
+        "materials/Default/../Elsewhere/tex.png",
+    ] {
+        if Model::parse(&with_path(path))
+            .unwrap()
+            .diagnostics
+            .is_empty()
+        {
             silent.push(path);
         }
     }
     assert!(silent.is_empty(), "read without a diagnostic: {silent:?}");
+
+    let path = "materials/Default/other.png";
+    let m = Model::parse(&with_path(path)).unwrap();
+    assert_no_diagnostics(path, &m);
+    assert_eq!(slots(pbr(&m))[0].path, path);
+    assert_eq!(slots(pbr(&m))[0].png, image);
+    let written = write_model(&m);
+    assert_images_kept("another material's folder", &m, &written);
+    assert_eq!(slots(pbr(&Model::parse(&written).unwrap()))[0].path, path);
 }
 
 /// The same for an environment's image path.
@@ -1426,4 +1706,604 @@ fn an_environment_folder_under_another_name_is_reported() {
     let written = patched(&file, &entry, &name, " name=\"Another\"", &[]);
     let back = Model::parse(&written).unwrap();
     assert!(!back.diagnostics.is_empty());
+}
+
+/// An image path that leaves its folder through `..` is reported when it is
+/// read, whether or not the entry it spells is there, and the model that was
+/// read can be written.
+fn climbing_path_is_reported(
+    file: &[u8],
+    definition: &str,
+    from: &str,
+    path: &str,
+    entry: &str,
+    image: &[u8],
+) {
+    let mut wrong = Vec::new();
+    for present in [false, true] {
+        let add: &[(&str, &[u8])] = if present { &[(entry, image)] } else { &[] };
+        let written = patched(file, definition, from, &format!("path=\"{path}\""), add);
+        let m = Model::parse(&written).unwrap();
+        if m.diagnostics.is_empty() {
+            wrong.push(format!("entry {present}: read without a diagnostic"));
+        }
+        if let Err(e) = Document::from_model_with(&m, env()) {
+            wrong.push(format!("entry {present}: not written: {e}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{path}: {wrong:#?}");
+}
+
+#[test]
+fn an_environment_image_path_that_climbs_out_of_its_folder_is_reported() {
+    let file = bytes("g-env");
+    let folder = environment_folder();
+    climbing_path_is_reported(
+        &file,
+        &format!("{folder}environment.xml"),
+        "path=\"./sky.hdr\"",
+        "./../Other/x.hdr",
+        &format!("{folder}../Other/x.hdr"),
+        b"a stray image",
+    );
+}
+
+#[test]
+fn a_slot_path_that_climbs_out_of_its_folder_is_reported() {
+    let file = bytes("g-pbr-full");
+    let image = Document::open(&file)
+        .unwrap()
+        .entry(&format!("{FULL}tex.png"))
+        .unwrap()
+        .to_vec();
+    climbing_path_is_reported(
+        &file,
+        &format!("{FULL}material.xml"),
+        "path=\"./tex.png\"",
+        "./../Other/tex.png",
+        &format!("{FULL}../Other/tex.png"),
+        &image,
+    );
+}
+
+// ------------------------- a slot path at another material's preview
+
+/// A slot never takes the member of another material's preview, in any
+/// letter case: the write is refused, or the slot's image goes elsewhere
+/// with a note.
+#[test]
+fn a_slot_at_another_materials_preview_leaves_the_preview() {
+    let file = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/pairs/webapp/box-mat-alu.skp"),
+    )
+    .unwrap();
+    let preview = "materials/[Aluminum]/thumbnail.jpg";
+    let held = Document::open(&file)
+        .unwrap()
+        .entry(preview)
+        .expect("a preview")
+        .to_vec();
+    let donor = model("g-pbr-full");
+    let image = b"\x89PNG\r\n\x1a\n".to_vec();
+    let with_slot = |path: &str| {
+        let mut m = Model::parse(&file).unwrap();
+        assert_no_diagnostics("box-mat-alu", &m);
+        let mut material = donor.materials[material_at(&donor, "PbrFull")].clone();
+        match &mut material {
+            skpwright::Material::Solid { name, .. } => *name = "PbrTwo".into(),
+            _ => panic!("a solid material"),
+        }
+        let mut p = pbr(&donor).clone();
+        (p.roughness, p.normal, p.occlusion) = (None, None, None);
+        let slot = p.metallic.as_mut().expect("a slot");
+        slot.path = path.to_string();
+        slot.png = image.clone();
+        m.features.material_pbr.push((m.materials.len(), p));
+        m.materials.push(material);
+        m
+    };
+    let write = |m: &Model| {
+        m.to_archive_with(
+            skpwright::ArchiveTarget::Release(skpwright::Release::R2027),
+            env(),
+        )
+    };
+    let (control, control_notes) = write(&with_slot("./tex.png")).expect("a slot of its own");
+    assert_eq!(
+        Document::open(&control).unwrap().entry(preview),
+        Some(&held[..]),
+        "the preview is carried"
+    );
+
+    let mut wrong = Vec::new();
+    for path in [
+        preview,
+        "materials/[Aluminum]/Thumbnail.JPG",
+        "materials/[Aluminum]/THUMBNAIL.jpg",
+    ] {
+        let Ok((written, notes)) = write(&with_slot(path)) else {
+            continue;
+        };
+        let doc = Document::open(&written).unwrap();
+        let previews: Vec<(&str, usize)> = doc
+            .entry_names()
+            .into_iter()
+            .filter(|n| n.eq_ignore_ascii_case(preview))
+            .map(|n| (n, doc.entry(n).unwrap().len()))
+            .collect();
+        if previews != [(preview, held.len())] || doc.entry(preview) != Some(&held[..]) {
+            wrong.push(format!(
+                "{path}: preview members {previews:?}, {} bytes before",
+                held.len()
+            ));
+            continue;
+        }
+        if notes.iter().all(|n| control_notes.contains(n)) {
+            wrong.push(format!("{path}: moved without a note: {notes:?}"));
+        }
+        let back = Model::parse(&written).unwrap();
+        let slot = pbr_named(&back, "PbrTwo").metallic.as_ref();
+        if slot.map(|t| &t.png) != Some(&image) {
+            wrong.push(format!("{path}: the slot image is lost: {slot:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// ----------------- another material's folder under the name the file has
+
+/// The folder, under `materials/`, of the material `name` in `file`.
+fn folder_of(file: &[u8], name: &str) -> String {
+    let doc = Document::open(file).unwrap();
+    let tag = format!("<mat:material name=\"{name}\" ");
+    doc.entry_names()
+        .into_iter()
+        .filter(|n| {
+            n.ends_with("/material.xml")
+                && String::from_utf8_lossy(doc.entry(n).unwrap()).contains(&tag)
+        })
+        .map(|n| n["materials/".len()..n.len() - "/material.xml".len()].to_string())
+        .next()
+        .unwrap_or_else(|| panic!("the folder of {name}"))
+}
+
+/// Give the material in `folder` a normal map at `path`.
+fn add_normal_map(doc: &mut Document, folder: &str, path: &str) {
+    let entry = format!("materials/{folder}/material.xml");
+    let xml = String::from_utf8(doc.entry(&entry).unwrap().to_vec()).unwrap();
+    let at = "<mat:metallicFactor>";
+    assert_eq!(xml.matches(at).count(), 1, "{xml}");
+    let slot =
+        format!("<mat:normal_texture id=\"1\" path=\"{path}\" file_name=\"tex.png\"/>\n      ");
+    let xml = xml
+        .replace(at, &format!("{slot}{at}"))
+        .replace(
+            "<mat:enable_normal>0</mat:enable_normal>",
+            "<mat:enable_normal>1</mat:enable_normal>",
+        )
+        .replace("workflow=\"0\"", "workflow=\"1\"");
+    doc.set_entry(&entry, xml.into_bytes());
+}
+
+/// SketchUp's folder names are not all those the writer derives from the
+/// material names. A slot naming another material's folder as the file has
+/// it is read, and a rewrite points it at that material's image under the
+/// folder the rewrite gives it.
+#[test]
+fn a_slot_in_another_materials_folder_as_the_file_names_it_is_read_and_rewritten() {
+    let file = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../corpus/2025/material_folder_names_2025.skp"),
+    )
+    .unwrap();
+    assert_no_diagnostics("as saved", &Model::parse(&file).unwrap());
+    let image = Document::open(&bytes("g-pbr-full"))
+        .unwrap()
+        .entry(&format!("{FULL}tex_2.png"))
+        .unwrap()
+        .to_vec();
+    let long = Document::open(&file)
+        .unwrap()
+        .entry_names()
+        .into_iter()
+        .find_map(|n| {
+            let folder = n
+                .strip_prefix("materials/")?
+                .strip_suffix("/material.xml")?;
+            folder.starts_with("xxx").then(|| folder.to_string())
+        })
+        .expect("the truncated folder");
+    let xml = Document::open(&file)
+        .unwrap()
+        .entry(&format!("materials/{long}/material.xml"))
+        .map(|x| String::from_utf8(x.to_vec()).unwrap())
+        .unwrap();
+    let long_name = xml
+        .split_once("<mat:material name=\"")
+        .and_then(|r| r.1.split_once('"'))
+        .unwrap()
+        .0
+        .to_string();
+
+    let mut wrong = Vec::new();
+    // (owner, user), by material name.
+    for (owner, user) in [
+        ("a_b", "a/b"),
+        ("a*b", "a/b"),
+        (".", "a/b"),
+        (long_name.as_str(), "a/b"),
+    ] {
+        let owner_folder = folder_of(&file, owner);
+        let target = format!("materials/{owner_folder}/tex.png");
+        let mut doc = Document::open(&file).unwrap();
+        add_normal_map(&mut doc, &owner_folder, "./tex.png");
+        doc.set_entry(&target, image.clone());
+        add_normal_map(&mut doc, &folder_of(&file, user), &target);
+        let m = Model::parse(&doc.write().unwrap()).unwrap();
+        if !m.diagnostics.is_empty() {
+            wrong.push(format!("{target}: read: {:?}", m.diagnostics));
+            continue;
+        }
+        let normal = |m: &Model, name: &str| pbr_named(m, name).normal.clone().unwrap();
+        assert_eq!(normal(&m, user).png, image, "{target}: read");
+        assert_eq!(normal(&m, owner).png, image, "{target}: read");
+        for release in [skpwright::Release::R2025, skpwright::Release::R2027] {
+            let written = match m.to_archive_with(skpwright::ArchiveTarget::Release(release), env())
+            {
+                Ok(w) => w.0,
+                Err(e) => {
+                    wrong.push(format!("{target}, {release:?}: {e}"));
+                    continue;
+                }
+            };
+            let back = Model::parse(&written).unwrap();
+            assert_no_diagnostics(&target, &back);
+            let now = folder_of(&written, owner);
+            let path = normal(&back, user).path;
+            assert!(
+                path.starts_with(&format!("materials/{now}/")),
+                "{target}, {release:?}: {path:?} is not in {now:?}"
+            );
+            assert_eq!(
+                Document::open(&written).unwrap().entry(&path),
+                Some(&image[..]),
+                "{target}, {release:?}: {path}"
+            );
+            assert_eq!(normal(&back, user).png, image, "{target}, {release:?}");
+            assert_eq!(normal(&back, owner).png, image, "{target}, {release:?}");
+            let own = images_in(&written, &folder_of(&written, user));
+            assert!(own.is_empty(), "{target}, {release:?}: {own:?}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// ------------------ renaming and removing materials whose images are read
+
+fn set_name(m: &mut Model, from: &str, to: &str) {
+    let at = material_at(m, from);
+    match &mut m.materials[at] {
+        skpwright::Material::Solid { name, .. } | skpwright::Material::Textured { name, .. } => {
+            *name = to.into()
+        }
+    }
+}
+
+/// Remove the material `name`, with everything that names it by index.
+fn remove_material(m: &mut Model, name: &str) {
+    let at = material_at(m, name);
+    m.materials.remove(at);
+    let moved = |i: usize| if i > at { i - 1 } else { i };
+    m.features.material_pbr.retain(|p| p.0 != at);
+    for p in &mut m.features.material_pbr {
+        p.0 = moved(p.0);
+    }
+    m.features.material_hatch.retain(|h| h.0 != at);
+    for h in &mut m.features.material_hatch {
+        h.0 = moved(h.0);
+    }
+    m.material_links.retain(|l| l.1 != at);
+    for l in &mut m.material_links {
+        l.1 = moved(l.1);
+    }
+    m.current_material = m.current_material.filter(|&i| i != at).map(moved);
+}
+
+/// The slot images of every physically based material, by material name.
+fn slot_images(m: &Model) -> Vec<(String, [Option<Vec<u8>>; 4])> {
+    let mut all: Vec<_> = m
+        .features
+        .material_pbr
+        .iter()
+        .map(|(i, p)| {
+            let images = [&p.metallic, &p.roughness, &p.normal, &p.occlusion]
+                .map(|t| t.as_ref().map(|t| t.png.clone()));
+            (material_name(m, *i).to_string(), images)
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// Write the edited `m`: it is written, reads without a diagnostic, and
+/// every slot holds the image it held.
+fn written_with_images(what: &str, m: &Model) -> Result<(), String> {
+    let (written, _) = m
+        .to_archive_with(
+            skpwright::ArchiveTarget::Release(skpwright::Release::R2027),
+            env(),
+        )
+        .map_err(|e| format!("{what}: refused: {e}"))?;
+    let back = Model::parse(&written).unwrap();
+    if !back.diagnostics.is_empty() {
+        return Err(format!("{what}: {:?}", back.diagnostics));
+    }
+    let size = |m: &Model| -> Vec<(String, [Option<usize>; 4])> {
+        slot_images(m)
+            .into_iter()
+            .map(|(n, s)| (n, s.map(|t| t.map(|t| t.len()))))
+            .collect()
+    };
+    if slot_images(&back) != slot_images(m) {
+        return Err(format!(
+            "{what}: images {:?}, were {:?}",
+            size(&back),
+            size(m)
+        ));
+    }
+    Ok(())
+}
+
+/// A file as read where the normal map of `user` is the member of `owner`'s
+/// normal map.
+fn read_sharing_a_slot(user: &str, owner: &str) -> Model {
+    let file = write_model(&two_pbr_materials());
+    let own = pbr_named(&Model::parse(&file).unwrap(), owner)
+        .normal
+        .clone()
+        .unwrap()
+        .path;
+    let target = format!("materials/{owner}/{}", own.trim_start_matches("./"));
+    let m = Model::parse(&normal_pointed_at(&file, user, &target)).unwrap();
+    assert_no_diagnostics(&target, &m);
+    m
+}
+
+/// A file as read where the normal map of `PbrTwo` is the texture of
+/// `PbrFull`.
+fn read_sharing_a_texture() -> Model {
+    let mut m = two_pbr_materials();
+    let image = pbr_named(&m, "PbrTwo").normal.clone().unwrap().png;
+    let first = material_at(&m, "PbrFull");
+    m.materials[first] = skpwright::Material::Textured {
+        name: "PbrFull".into(),
+        texture: Some("own.png".into()),
+        applied_size_in: Some((1.0, 1.0)),
+        jpeg_quality: None,
+        image_bytes: Some(image),
+        avg_rgba: Some([180, 180, 40, 255]),
+        colorized: false,
+        texture_avg_rgba: Some([180, 180, 40, 255]),
+        colorize_type: 0,
+        opacity: 1.0,
+    };
+    let file = normal_pointed_at(&write_model(&m), "PbrTwo", "materials/PbrFull/own.png");
+    let m = Model::parse(&file).unwrap();
+    assert_no_diagnostics("a shared texture", &m);
+    m
+}
+
+/// The files of the sharing tests, each with the material that owns the
+/// shared member.
+fn sharing_reads() -> [(&'static str, Model, &'static str); 3] {
+    [
+        (
+            "owner first",
+            read_sharing_a_slot("PbrTwo", "PbrFull"),
+            "PbrFull",
+        ),
+        (
+            "owner last",
+            read_sharing_a_slot("PbrFull", "PbrTwo"),
+            "PbrTwo",
+        ),
+        ("a texture", read_sharing_a_texture(), "PbrFull"),
+    ]
+}
+
+#[test]
+fn renaming_the_owner_of_a_shared_image_leaves_the_model_writable() {
+    let mut wrong = Vec::new();
+    for (what, mut m, owner) in sharing_reads() {
+        set_name(&mut m, owner, "Renamed");
+        wrong.extend(written_with_images(what, &m).err());
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn removing_the_owner_of_a_shared_image_leaves_the_model_writable() {
+    let mut wrong = Vec::new();
+    for (what, mut m, owner) in sharing_reads() {
+        remove_material(&mut m, owner);
+        wrong.extend(written_with_images(what, &m).err());
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The owner, `a/b`, has a namesake, `a:b`, whose folder takes the owner's
+/// name once the owner is gone, with another image at the same member.
+#[test]
+fn removing_the_owner_of_a_shared_image_before_its_namesake_keeps_each_image() {
+    let mut m = two_pbr_materials();
+    let mut namesake = m.materials[material_at(&m, "PbrTwo")].clone();
+    match &mut namesake {
+        skpwright::Material::Solid { name, .. } => *name = "a:b".into(),
+        _ => panic!("a solid material"),
+    }
+    let mut p = pbr_named(&m, "PbrTwo").clone();
+    p.normal.as_mut().unwrap().png.push(0);
+    set_name(&mut m, "PbrFull", "a/b");
+    m.features.material_pbr.push((m.materials.len(), p));
+    m.materials.push(namesake);
+
+    let file = write_model(&m);
+    let owned = pbr_named(&Model::parse(&file).unwrap(), "a/b")
+        .normal
+        .clone()
+        .unwrap();
+    let target = format!("materials/a_b/{}", owned.path.trim_start_matches("./"));
+    let user = folder_of(&file, "PbrTwo");
+    let mut m = Model::parse(&normal_pointed_at(&file, &user, &target)).unwrap();
+    assert_no_diagnostics(&target, &m);
+    remove_material(&mut m, "a/b");
+    if let Err(e) = written_with_images("a namesake", &m) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn renaming_a_material_with_images_of_its_own_leaves_the_model_writable() {
+    let mut m = model("g-pbr-full");
+    set_name(&mut m, "PbrFull", "Renamed");
+    if let Err(e) = written_with_images("relative paths", &m) {
+        panic!("{e}");
+    }
+}
+
+/// The same where the file names a slot of the material's own folder by its
+/// whole entry name.
+#[test]
+fn renaming_a_material_whose_own_slot_is_a_whole_entry_name_leaves_it_writable() {
+    let file = patched(
+        &bytes("g-pbr-full"),
+        &format!("{FULL}material.xml"),
+        "path=\"./tex.png\"",
+        &format!("path=\"{FULL}tex.png\""),
+        &[],
+    );
+    let mut m = Model::parse(&file).unwrap();
+    assert_no_diagnostics("a whole entry name", &m);
+    set_name(&mut m, "PbrFull", "Renamed");
+    if let Err(e) = written_with_images("a whole entry name", &m) {
+        panic!("{e}");
+    }
+}
+
+// ------------------------------- the owner of a shared image gets a new one
+
+/// Write `m`, read with `user`'s normal map at `target` holding `old`, after
+/// the owner's image there was replaced: the user's slot keeps `old` under
+/// an entry of its own. Returns the written models.
+fn old_image_moves_off(m: &Model, user: &str, target: &str, old: &[u8]) -> Vec<Model> {
+    [skpwright::Release::R2025, skpwright::Release::R2027]
+        .into_iter()
+        .map(|release| {
+            let (written, _) = m
+                .to_archive_with(skpwright::ArchiveTarget::Release(release), env())
+                .unwrap_or_else(|e| panic!("{release:?}: {e}"));
+            let back = Model::parse(&written).unwrap();
+            assert_no_diagnostics("rewritten", &back);
+            let slot = pbr_named(&back, user).normal.clone().expect("a normal map");
+            assert_eq!(slot.png, old, "{release:?}: the slot's image");
+            assert_ne!(
+                slot.path, target,
+                "{release:?}: still at the owner's member"
+            );
+            back
+        })
+        .collect()
+}
+
+#[test]
+fn replacing_the_normal_map_that_another_slot_shares_leaves_the_model_writable() {
+    let m = two_pbr_materials();
+    let old = pbr_named(&m, "PbrTwo").normal.clone().unwrap().png;
+    let file = write_model(&m);
+    let own = pbr_named(&Model::parse(&file).unwrap(), "PbrFull")
+        .normal
+        .clone()
+        .unwrap()
+        .path;
+    let target = format!("materials/PbrFull/{}", own.trim_start_matches("./"));
+    let mut m = Model::parse(&normal_pointed_at(&file, "PbrTwo", &target)).unwrap();
+    assert_no_diagnostics(&target, &m);
+
+    let new = [&old[..], &[0]].concat();
+    let at = material_at(&m, "PbrFull");
+    let owner = m.features.material_pbr.iter_mut().find(|p| p.0 == at);
+    owner.unwrap().1.normal.as_mut().unwrap().png = new.clone();
+
+    for back in old_image_moves_off(&m, "PbrTwo", &target, &old) {
+        assert_eq!(
+            pbr_named(&back, "PbrFull").normal.as_ref().unwrap().png,
+            new
+        );
+    }
+}
+
+#[test]
+fn replacing_the_texture_image_that_a_slot_shares_leaves_the_model_writable() {
+    let mut m = two_pbr_materials();
+    let old = pbr_named(&m, "PbrTwo").normal.clone().unwrap().png;
+    let first = material_at(&m, "PbrFull");
+    m.materials[first] = skpwright::Material::Textured {
+        name: "PbrFull".into(),
+        texture: Some("own.png".into()),
+        applied_size_in: Some((1.0, 1.0)),
+        jpeg_quality: None,
+        image_bytes: Some(old.clone()),
+        avg_rgba: Some([180, 180, 40, 255]),
+        colorized: false,
+        texture_avg_rgba: Some([180, 180, 40, 255]),
+        colorize_type: 0,
+        opacity: 1.0,
+    };
+    let target = "materials/PbrFull/own.png";
+    let shared = normal_pointed_at(&write_model(&m), "PbrTwo", target);
+    let mut m = Model::parse(&shared).unwrap();
+    assert_no_diagnostics(target, &m);
+
+    let new = [&old[..], &[0]].concat();
+    let at = material_at(&m, "PbrFull");
+    match &mut m.materials[at] {
+        skpwright::Material::Textured { image_bytes, .. } => *image_bytes = Some(new.clone()),
+        _ => panic!("a textured material"),
+    }
+
+    for back in old_image_moves_off(&m, "PbrTwo", target, &old) {
+        match &back.materials[material_at(&back, "PbrFull")] {
+            skpwright::Material::Textured { image_bytes, .. } => {
+                assert_eq!(image_bytes.as_ref(), Some(&new))
+            }
+            _ => panic!("a textured material"),
+        }
+    }
+}
+
+/// Slot ids at the top of their range leave no next number above them; the
+/// images of the document still have an id each.
+#[test]
+fn slot_ids_at_the_largest_number_still_give_distinct_image_ids() {
+    const MAX: u32 = u32::MAX;
+    let mut plain = model("g-pbr-full");
+    let p = &mut plain.features.material_pbr[0].1;
+    p.metallic.as_mut().unwrap().id = MAX;
+    p.roughness.as_mut().unwrap().id = MAX;
+    let cases = [
+        ("two slots at the largest", plain),
+        ("a slot at 1", textured_pbr(&[(0, 1), (1, MAX)])),
+        ("two slots at 1", textured_pbr(&[(0, 1), (1, 1), (2, MAX)])),
+    ];
+    let mut repeated = Vec::new();
+    for (what, m) in cases {
+        let ids = image_ids(&write_model(&m), "PbrFull");
+        let mut seen: Vec<u32> = ids.iter().map(|i| i.1).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.len() != ids.len() {
+            repeated.push(format!("{what}: {ids:?}"));
+        }
+    }
+    assert!(repeated.is_empty(), "an id twice: {repeated:#?}");
 }

@@ -15,13 +15,13 @@ Release 2021 is written as `{21.1.332}`, the build of `Clip2040_v1.skp`.
 `battery_door.skp`, `fanfoot.skp` and `Bloc_parebaignoire_TO_STL.skp`
 are saves of revision 8, which holds none of the rules.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. `page-715b` and `page-715c` are listed for a file that holds a scene. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|
-| `battery_door.skp` | none | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `Clip2040_v1.skp` | meta-79, paint-flag, is-live, child-marker | zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `SpacerConnector.skp` | meta-79, paint-flag, is-live | child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `tool_holder_4.skp` | meta-79, paint-flag, is-live, child-marker | zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `fanfoot.skp` | none | meta-79, is-live, paint-flag, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `Bloc_parebaignoire_TO_STL.skp` | none | meta-79, is-live, paint-flag, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213 |
+| `battery_door.skp` | none | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `Clip2040_v1.skp` | meta-79, paint-flag, is-live, child-marker | zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `SpacerConnector.skp` | meta-79, paint-flag, is-live | child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `tool_holder_4.skp` | meta-79, paint-flag, is-live, child-marker | zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `fanfoot.skp` | none | meta-79, is-live, paint-flag, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `Bloc_parebaignoire_TO_STL.skp` | none | meta-79, is-live, paint-flag, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |

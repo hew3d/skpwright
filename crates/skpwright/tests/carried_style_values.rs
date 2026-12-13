@@ -343,14 +343,33 @@ fn reordered_or_removed_watermarks_lose_their_file_names() {
     assert_eq!(names_of(&out, &view), [WEB_NAME], "the view is as read");
 
     let mut m = parse(&file);
-    m.styles[i].watermarks.remove(0);
-    let out = release(&m, Release::R2027);
-    assert_default_names(&out, &folder, "the one before removed");
-
-    let mut m = parse(&file);
     m.styles[i].watermarks.truncate(1);
     let out = release(&m, Release::R2027);
     assert_eq!(names_of(&out, &folder), [WEB_NAME], "the one after removed");
+}
+
+/// A watermark keeps its `file_name` when one before it goes or comes.
+#[test]
+fn inserting_or_removing_a_watermark_keeps_the_others_file_names() {
+    let file = two_watermarks_fixture();
+    let folder = active_folder(&parse(&file));
+
+    let mut m = parse(&file);
+    let i = m.active_style.unwrap();
+    m.styles[i].watermarks.remove(0);
+    let out = release(&m, Release::R2027);
+    assert_eq!(names_of(&out, &folder), ["second_source.png"], "removed");
+
+    let mut m = parse(&file);
+    let mut new = m.styles[i].watermarks[0].clone();
+    new.name = "New".to_string();
+    m.styles[i].watermarks.insert(0, new);
+    let out = release(&m, Release::R2027);
+    assert_eq!(
+        names_of(&out, &folder)[1..],
+        [WEB_NAME, "second_source.png"],
+        "inserted"
+    );
 }
 
 /// Keys are places in the style list.
@@ -932,6 +951,32 @@ fn an_edited_watermark_never_repeats_a_kept_id() {
     }
 }
 
+/// A watermark keeps its image's id when one before it goes or comes.
+#[test]
+fn inserting_or_removing_a_watermark_keeps_the_others_ids() {
+    let file = renumbered(&corpus_bytes(OVERLAYS), OTHER);
+
+    let mut m = parse(&file);
+    let style = m.active_style.expect("an active style");
+    m.styles[style].watermarks.remove(0);
+    m.watermarks.remove(0);
+    for (folder, ids) in image_ids(&to(&m, own_row(&m))) {
+        let at = folder.ends_with("_1") as usize;
+        assert_eq!(ids, OTHER[at][1..], "removed: {folder}");
+    }
+
+    let mut m = parse(&file);
+    let mut new = m.watermarks[0].clone();
+    new.name = "New".to_string();
+    m.styles[style].watermarks.insert(0, new.clone());
+    m.watermarks.insert(0, new);
+    for (folder, ids) in image_ids(&to(&m, own_row(&m))) {
+        let at = folder.ends_with("_1") as usize;
+        assert_eq!(ids[1..], OTHER[at], "inserted: {folder}");
+        assert!(!ids[1..].contains(&ids[0]), "inserted: {folder}: {ids:?}");
+    }
+}
+
 #[test]
 fn a_watermark_that_was_not_read_takes_its_position_as_its_id() {
     let read = model(OVERLAYS);
@@ -955,4 +1000,84 @@ fn a_watermark_that_was_not_read_takes_its_position_as_its_id() {
             .collect();
         assert_eq!(ids, ["1", "2", "3"], "{what}");
     }
+}
+
+/// The (watermark name, image `id`, `file_name`) of each image of `folder`.
+fn identities(bytes: &[u8], folder: &str) -> Vec<(String, String, String)> {
+    document(bytes, folder)
+        .split(":screenimage ")
+        .skip(1)
+        .filter_map(|part| {
+            let head = format!(" {}", &part[..part.find('>')?]);
+            let at = part.find(":image ").filter(|_| !head.ends_with('/'))?;
+            let image = &part[at..at + part[at..].find('>')?];
+            Some((
+                attr(&head, "name")?.to_string(),
+                attr(image, "id")?.to_string(),
+                attr(image, "file_name")?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// `box.skp` whose active style holds the watermarks P, B, A, B, Q, the two
+/// B alike in name and image, each with an `id` and a `file_name` of its
+/// own.
+fn five_watermarks_fixture() -> Vec<u8> {
+    let data = corpus_bytes(BOX);
+    let folder = active_folder(&parse(&data));
+    set_document(&data, &folder, |xml| {
+        let close = "</n0:screenimage>";
+        let end = xml.find(close).expect("an entry") + close.len();
+        let start = xml[..end].rfind("<n0:screenimage name=").unwrap();
+        let entry = &xml[start..end];
+        let name = format!("name=\"{}\"", attr(entry, "name").unwrap());
+        let image = &entry[entry.find(":image ").unwrap()..];
+        let id = format!("id=\"{}\"", attr(image, "id").unwrap());
+        let five: Vec<String> = ["P", "B", "A", "B", "Q"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                entry
+                    .replacen(&name, &format!("name=\"{n}\""), 1)
+                    .replacen(&id, &format!("id=\"{}\"", i + 11), 1)
+                    .replace(WEB_NAME, &format!("source{}.png", i + 11))
+            })
+            .collect();
+        let count = xml.find(" count=\"").unwrap() + 8;
+        let quote = count + xml[count..].find('"').unwrap();
+        let n: usize = xml[count..quote].parse().unwrap();
+        format!(
+            "{}{}{}{}{}",
+            &xml[..count],
+            n + 4,
+            &xml[quote..start],
+            five.join("\n"),
+            &xml[end..]
+        )
+    })
+}
+
+#[test]
+fn removals_around_two_identical_watermarks_keep_the_survivors_values() {
+    let file = five_watermarks_fixture();
+    let mut m = parse(&file);
+    let i = m.active_style.unwrap();
+    let folder = active_folder(&m);
+    let expected = |ids: &[(&str, u32)]| -> Vec<(String, String, String)> {
+        ids.iter()
+            .map(|&(n, id)| (n.to_string(), id.to_string(), format!("source{id}.png")))
+            .collect()
+    };
+    let all = [("P", 11), ("B", 12), ("A", 13), ("B", 14), ("Q", 15)];
+    assert_eq!(identities(&file, &folder), expected(&all));
+
+    // P, the first B and Q go; A and the second B keep their order.
+    let list = &mut m.styles[i].watermarks;
+    assert_eq!(list.len(), 5);
+    list.remove(4);
+    list.remove(1);
+    list.remove(0);
+    let out = release(&m, Release::R2027);
+    assert_eq!(identities(&out, &folder), expected(&[("A", 13), ("B", 14)]));
 }

@@ -13,12 +13,12 @@ SketchUp 2022 saves by third parties, whole and unmodified.
 Release 2022 is written as `{22.0.354}`, the build of `Outlet_Lock.skp`.
 `minecraft_torch.skp` holds a scene.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. `page-715b` and `page-715c` are listed for a file that holds a scene. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|
-| `v_slot_RPI_mount.skp` | meta-79, paint-flag, is-live, child-marker, zero-63 | box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `minecraft_torch.skp` | meta-79, paint-flag, is-live, child-marker, zero-63 | box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `Outlet_Lock.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `Camera_holder_Magician.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213 |
-| `paraspigoli.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213 |
+| `v_slot_RPI_mount.skp` | meta-79, paint-flag, is-live, child-marker, zero-63 | box-flag, ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `minecraft_torch.skp` | meta-79, paint-flag, is-live, child-marker, zero-63 | box-flag, ambient-occlusion, container-flag, section-210, history-build, page-715b, section-213-0213, section-213-0214, page-715c |
+| `Outlet_Lock.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `Camera_holder_Magician.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |
+| `paraspigoli.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag | ambient-occlusion, container-flag, section-210, history-build, section-213-0213, section-213-0214 |

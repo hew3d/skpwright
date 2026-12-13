@@ -262,6 +262,8 @@ pub(crate) fn build(map: &[Slot], base: Option<i64>) -> Mesh {
 #[derive(Default)]
 pub(crate) struct MeshSlots {
     pub faces: Vec<usize>,
+    /// The plane record of each face, as the file holds it.
+    pub planes: Vec<[f64; 4]>,
     pub edges: Vec<usize>,
     pub vertices: Vec<usize>,
 }
@@ -468,6 +470,7 @@ pub(crate) fn build_ranges(
             .unwrap();
         let outer = rings.remove(outer_at);
         slots_of.faces.push(i);
+        slots_of.planes.push(**plane);
         mesh.faces.push(MeshFace {
             pid: *pid,
             outer,

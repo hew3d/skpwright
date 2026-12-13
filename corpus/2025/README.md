@@ -22,15 +22,15 @@ under an admitted license, so none is committed, and these files stand
 for it: their builds have the same rules. No confirmed web save of 2025
 has been seen. `genuine_scenes_2025.skp` holds three scenes.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. `page-715b` and `page-715c` are listed for a file that holds a scene. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|
-| `attribute_bool_time_2025.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213 |
-| `SU_File.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213 |
-| `genuine_scenes_2025.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213 |
-| `genuine_annotations_2025.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213 |
-| `genuine_count_2.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213 |
-| `material_folder_names_2025.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213 |
+| `attribute_bool_time_2025.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213-0213, section-213-0214 |
+| `SU_File.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213-0213, section-213-0214 |
+| `genuine_scenes_2025.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build, page-715b | section-213-0213, section-213-0214, page-715c |
+| `genuine_annotations_2025.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213-0213, section-213-0214 |
+| `genuine_count_2.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213-0213, section-213-0214 |
+| `material_folder_names_2025.skp` | meta-79, paint-flag, is-live, child-marker, zero-63, box-flag, ambient-occlusion, container-flag, section-210, history-build | section-213-0213, section-213-0214 |
 
 The license files of the MIT sources are in `LICENSES/`, named `<owner>__<repository>.txt`.

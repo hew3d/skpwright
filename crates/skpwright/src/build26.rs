@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::builds::{Build, Row, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
-use crate::carried::{Carried, Site};
+use crate::carried::{Carried, Planes, Site};
 use crate::doc26::Document;
 use crate::features::RenderHatch;
 use crate::model::Error;
@@ -140,7 +140,7 @@ fn rgba(tag: u16, c: [u8; 4]) -> Record {
 
 /// The archive folder of each material, in list order. The names are taken
 /// in `taken`, which the layers' folders share.
-pub(crate) fn material_folders(materials: &[Material], taken: &mut HashSet<String>) -> Vec<String> {
+pub(crate) fn material_folders(materials: &[Material], taken: &mut impl Taken) -> Vec<String> {
     materials
         .iter()
         .map(|m| {
@@ -296,9 +296,6 @@ struct Held {
     dictionary: crate::Dictionary,
     /// The payload of its nested block, empty where there is none.
     nested: Vec<u8>,
-    /// The payload of the value record carried for an entry, by its key and
-    /// how many entries of the dictionary before it have that key.
-    values: HashMap<(String, usize), Vec<u8>>,
 }
 
 impl Held {
@@ -307,7 +304,6 @@ impl Held {
         Held {
             dictionary,
             nested: Vec::new(),
-            values: HashMap::new(),
         }
     }
 }
@@ -317,21 +313,10 @@ fn dictionary_record(held: &Held, lost: &mut usize) -> Record {
     let Held {
         dictionary: d,
         nested,
-        values,
     } = held;
     let mut kv = Vec::with_capacity(d.entries.len() * 2);
-    let mut seen: HashMap<&str, usize> = HashMap::new();
     for (k, v) in &d.entries {
-        let before = seen.entry(k).or_default();
-        let read = (!values.is_empty())
-            .then(|| values.get(&(k.clone(), *before)))
-            .flatten();
-        *before += 1;
-        let record = match read {
-            Some(payload) => Some(Record::leaf(0x38A4, &payload[..])),
-            None => model_value(v, lost),
-        };
-        match record {
+        match model_value(v, lost) {
             Some(r) => {
                 kv.push(Record::string(0x36B6, k));
                 kv.push(r);
@@ -373,6 +358,10 @@ fn model_value(v: &crate::Value, lost: &mut usize) -> Option<Record> {
         Value::Double(f) => one(Record::f64(0x38A9, *f)),
         Value::Bool(b) => one(Record::u8(0x38AA, *b as u8)),
         Value::Text(s) => one(Record::string(0x38AD, s)),
+        Value::Time(t) => one(Record::leaf(0x38AC, t.to_le_bytes().to_vec())),
+        Value::Bytes8(b) => one(Record::leaf(0x38AF, b.to_vec())),
+        Value::Vector(p) => one(Record::leaf(0x38B4, f64_bytes(p))),
+        Value::Direction(p) => one(Record::leaf(0x38B5, f64_bytes(p))),
         Value::Array(items) => {
             let mut inner = Vec::with_capacity(items.len());
             for i in items {
@@ -383,12 +372,13 @@ fn model_value(v: &crate::Value, lost: &mut usize) -> Option<Record> {
             }
             one(Record::kids(0x38AE, inner))
         }
-        Value::Float(_)
-        | Value::Time(_)
-        | Value::Bytes8(_)
-        | Value::Vector(_)
-        | Value::Direction(_) => None,
+        Value::Float(_) => None,
     }
+}
+
+/// Three f64 values, little-endian, as a vector or a direction holds them.
+fn f64_bytes(p: &[f64; 3]) -> Vec<u8> {
+    p.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
 /// A typed attribute value (§16.8).
@@ -856,7 +846,7 @@ fn stroke_entries(doc: &mut Document, folder: &str, strokes: Option<&crate::Stro
 /// two dot names become `_`, and names already taken (compared without
 /// case, since SketchUp extracts entries onto file systems that may fold
 /// it) get a numeric suffix.
-pub(crate) fn folder_name(name: &str, taken: &mut HashSet<String>) -> String {
+pub(crate) fn folder_name(name: &str, taken: &mut impl Taken) -> String {
     let base: String = name
         .chars()
         .map(|c| match c {
@@ -870,13 +860,64 @@ pub(crate) fn folder_name(name: &str, taken: &mut HashSet<String>) -> String {
     } else {
         base
     };
-    let mut candidate = base.clone();
-    let mut n = 1;
-    while !taken.insert(candidate.to_lowercase()) {
-        candidate = format!("{base}{n}");
-        n += 1;
+    if taken.take(base.to_lowercase()) {
+        return base;
     }
-    candidate
+    let mut n = taken.first_untried(&base);
+    loop {
+        let candidate = format!("{base}{n}");
+        n += 1;
+        if taken.take(candidate.to_lowercase()) {
+            taken.tried_below(&base, n);
+            return candidate;
+        }
+    }
+}
+
+/// The names [`folder_name`] has given out, in lower case.
+pub(crate) trait Taken {
+    /// Take `name`; `false` where it is taken already.
+    fn take(&mut self, name: String) -> bool;
+
+    /// The least suffix of `base` that may still be free.
+    fn first_untried(&self, _base: &str) -> u64 {
+        1
+    }
+
+    /// Every suffix of `base` below `n` is taken.
+    fn tried_below(&mut self, _base: &str, _n: u64) {}
+}
+
+impl Taken for HashSet<String> {
+    fn take(&mut self, name: String) -> bool {
+        self.insert(name)
+    }
+}
+
+/// [`Taken`] for a list of any length: a name that many share is not tried
+/// from its first suffix each time.
+#[derive(Debug, Default)]
+pub(crate) struct FolderNames {
+    names: HashSet<String>,
+    /// [`Taken::first_untried`], by the base in lower case.
+    suffixes: HashMap<String, u64>,
+}
+
+impl Taken for FolderNames {
+    fn take(&mut self, name: String) -> bool {
+        self.names.insert(name)
+    }
+
+    fn first_untried(&self, base: &str) -> u64 {
+        self.suffixes
+            .get(&base.to_lowercase())
+            .copied()
+            .unwrap_or(1)
+    }
+
+    fn tried_below(&mut self, base: &str, n: u64) {
+        self.suffixes.insert(base.to_lowercase(), n);
+    }
 }
 
 pub(crate) fn guid_bytes(hex: &str) -> Option<[u8; 16]> {
@@ -950,6 +991,8 @@ struct Tables {
     hatch_ids: Vec<u64>,
     /// The hatch pattern of an instance, by its place in its run.
     instance_hatch: HashMap<crate::Owner, usize>,
+    /// The face planes as read.
+    planes: std::sync::Arc<Planes>,
 }
 
 impl Tables {
@@ -2206,9 +2249,11 @@ fn face_record(
     {
         kids.push(Record::narrow(0x0DAF, b));
     }
-    let n = f.normal;
-    let d = plane_offset(f, m, inch_v);
-    kids.push(Record::f64s_of(0x0DAD, &[n[0], n[1], n[2], d]));
+    let plane = t.planes.get(f, &m.vertices).unwrap_or_else(|| {
+        let n = f.normal;
+        [n[0], n[1], n[2], plane_offset(f, m, inch_v)]
+    });
+    kids.push(Record::f64s_of(0x0DAD, &plane));
     // Use `k` names the edge that arrives at ring[k] from ring[k-1], and
     // is forward when that edge's start vertex is ring[k] — the storage
     // rule the reader inverts (§16.4: a use contributes its start vertex
@@ -2721,15 +2766,18 @@ fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<Build, Erro
 }
 
 pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<Document, Error> {
+    // What the model carries, held to the model as it was handed over.
+    let mut carried = model.carried.matching(model);
+    // A slot path read from a file follows what it named there.
+    let model = &*crate::build26x::follow_slot_paths(model, &carried);
     validate(model)?;
+    crate::build26x::validate_slot_previews(model, &carried)?;
     let target = target_row(model, target)?;
     #[cfg(not(feature = "mutation"))]
     let row = target.row();
     // The mutation test's wrong value, if it has one for this row.
     #[cfg(feature = "mutation")]
     let row = &crate::builds::mutation::row(target);
-    // What the model carries, held to the model as it was handed over.
-    let mut carried = model.carried.matching(model);
     let doc = if let Some((kept, notes)) = crate::build26x::strip_to_row(model, row, &mut carried) {
         carried.drop_changed_previews(model, &kept);
         let mut doc = build(&kept, row, &carried)?;
@@ -2751,6 +2799,17 @@ pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<
 /// feature the model has. `model` is validated; `carried` holds what of its
 /// carried values applies.
 fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error> {
+    let (doc, dropped) = xml26::counting(|| build_document(model, row, carried));
+    let mut doc = doc?;
+    if dropped > 0 {
+        doc.notes.push(format!(
+            "{dropped} characters XML 1.0 cannot carry are left out of the file's XML"
+        ));
+    }
+    Ok(doc)
+}
+
+fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error> {
     let mut doc = Document::blank(&row.version(), crate::Revision(row.revision));
     let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
@@ -2791,6 +2850,7 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
         used: HashSet::new(),
     };
     let mut tables = Tables {
+        planes: carried.planes().clone(),
         material_of_slot: HashMap::new(),
         layer_of_slot: HashMap::new(),
         container_of_defref: HashMap::new(),
@@ -2807,23 +2867,11 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
         instance_of_pid: HashMap::new(),
         dicts: {
             let mut by_owner: HashMap<crate::Owner, Vec<Held>> = HashMap::new();
-            // The entries of each owner and pair of names met so far.
-            let mut seen: HashMap<(crate::Owner, &str, &str), usize> = HashMap::new();
             for a in &model.dictionaries {
                 let held = by_owner.entry(a.owner).or_default();
                 for d in &a.dictionaries {
                     let mut read = Held::new(d.clone());
                     read.nested = carried.nested_block(a.owner, held.len()).to_vec();
-                    let mut here: HashMap<&str, usize> = HashMap::new();
-                    for (key, _) in &d.entries {
-                        let before = seen.entry((a.owner, &d.name, key)).or_default();
-                        let at = here.entry(key).or_default();
-                        if let Some(v) = carried.value_record(a.owner, &d.name, key, *before) {
-                            read.values.insert((key.clone(), *at), v.to_vec());
-                        }
-                        *before += 1;
-                        *at += 1;
-                    }
                     held.push(read);
                 }
             }
@@ -2863,7 +2911,7 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
     }
 
     // ---- materials: records, XML, image entries
-    let mut taken = HashSet::new();
+    let mut taken = FolderNames::default();
     let mut material_ids = Vec::with_capacity(model.materials.len());
     let mut material_records = Vec::with_capacity(model.materials.len());
     let image_materials = crate::build17::image_materials(model);
@@ -3049,7 +3097,7 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
     // ---- layers
     let mut layer_ids = Vec::with_capacity(model.layers.len());
     let mut layer_records = Vec::with_capacity(model.layers.len());
-    let mut layer_names_taken = HashSet::new();
+    let mut layer_names_taken = FolderNames::default();
     let mut layers: Vec<crate::Layer> = model.layers.clone();
     if layers.is_empty() {
         layers.push(crate::Layer {
@@ -3238,7 +3286,7 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
         tables.dicts.insert(crate::Owner::Model, rest);
         tables.attributes(crate::Owner::Model, None)
     };
-    let mut thumbnail_names_taken = HashSet::new();
+    let mut thumbnail_names_taken = FolderNames::default();
     let mut previews_left_out = 0usize;
     let mut jpegs_left_out = 0usize;
     let model_own: Vec<Record> = properties
@@ -3401,27 +3449,33 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
     );
 
     // ---- styles: records and documents. Each distinct watermark (by
-    // name and image) gets one image entry, one `0x2ee0` record and one
-    // id; a style record lists its watermarks' ids in `0x6b70`.
-    let mut wm_entries: HashMap<(String, u32), (String, u64)> = HashMap::new(); // (name, image crc) -> (path, id)
-    let mut wm_taken: HashSet<String> = HashSet::new();
+    // name and image) gets one `0x2ee0` record and one id, and each distinct
+    // image one archive member; a style record lists its watermarks' ids in
+    // `0x6b70`.
+    let mut wm_entries: HashMap<(String, String), u64> = HashMap::new(); // (name, path) -> id
+    let mut wm_members: HashMap<Vec<u8>, String> = HashMap::new(); // image -> path
+    let mut wm_taken = FolderNames::default();
     let mut watermark_paths =
         |doc: &mut Document, ids: &mut Ids, ws: &[Watermark]| -> Vec<(usize, String, u64)> {
             ws.iter()
                 .enumerate()
                 .filter_map(|(i, w)| {
                     let bytes = w.image_bytes.as_ref()?;
-                    let (path, id) = wm_entries
-                        .entry((w.name.clone(), crate::zip::crc32(bytes)))
-                        .or_insert_with(|| {
+                    let path = match wm_members.get(bytes) {
+                        Some(p) => p.clone(),
+                        None => {
                             // The member takes what follows the last colon.
                             let name = w.name.rsplit(':').next().unwrap_or_default();
                             let base = folder_name(name, &mut wm_taken);
                             let p = format!("watermarks/{base}.{}", xml26::image_ext(bytes));
                             doc.set_entry(&p, bytes.clone());
-                            (p, ids.fresh())
-                        })
-                        .clone();
+                            wm_members.insert(bytes.clone(), p.clone());
+                            p
+                        }
+                    };
+                    let id = *wm_entries
+                        .entry((w.name.clone(), path.clone()))
+                        .or_insert_with(|| ids.fresh());
                     Some((i, path, id))
                 })
                 .collect()
@@ -3461,7 +3515,7 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
         ..named_view
     };
     let mut style_records = Vec::with_capacity(styles.len());
-    let mut style_folders = HashSet::new();
+    let mut style_folders = FolderNames::default();
     let mut active_xml = String::new();
     for (i, s) in styles.iter().enumerate() {
         let guid = guid_bytes(&s.guid).unwrap_or_else(|| random_guid(&mut seed));
@@ -3508,9 +3562,10 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
             )
         };
         let xml = document(Some(named_view));
-        // The modified flag compares the style's own settings.
+        // The modified flag compares the style's own settings. This document
+        // is not written, so what it drops is not counted.
         if i == active_style {
-            active_xml = document(None);
+            active_xml = xml26::counting(|| document(None)).0;
         }
         doc.set_entry(&format!("styles/{folder}/style.xml"), xml.into_bytes());
         stroke_entries(&mut doc, &folder, s.strokes.as_ref());
@@ -3594,10 +3649,11 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
     // setting is apart from the active style.
     let modified = match carried.edited(view) {
         Some(w) => {
-            let before = match &w.as_read {
+            // Compared alone, never written: not counted.
+            let (before, _) = xml26::counting(|| match &w.as_read {
                 Some(r) => current_xml(r, &with_dashes(r.dashes), current.strokes.as_ref()),
                 None => current_xml(&w.settings, &w.items, w.strokes.as_ref()),
-            };
+            });
             crate::settings26::style_setting_differs(&written, &active_xml, &before)
         }
         None => {
@@ -3650,17 +3706,35 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
         let Some(bytes) = w.image_bytes.as_ref() else {
             continue;
         };
-        if let Some((path, id)) = wm_entries.get(&(w.name.clone(), crate::zip::crc32(bytes))) {
+        let Some(path) = wm_members.get(bytes) else {
+            continue;
+        };
+        if let Some(id) = wm_entries.get(&(w.name.clone(), path.clone())) {
             if !all_wms.iter().any(|(_, _, x)| x == id) {
                 all_wms.push((w.clone(), path.clone(), *id));
             }
         }
     }
     let mut wm_records = Vec::new();
+    // The archive members a record has named so far.
+    let mut wm_named: HashSet<&str> = HashSet::new();
     for (w, path, wm_id) in &all_wms {
         let (fitting, stretch) = xml26::fitting_of(w);
         let bytes = w.image_bytes.as_deref().unwrap_or(&[]);
         let wm_id = *wm_id;
+        // A member is named with its image type once, by its path alone
+        // after that (§16.14).
+        let image = if wm_named.insert(path) {
+            Record::kids(
+                0x2328,
+                vec![
+                    Record::u32(0x2329, xml26::image_type(bytes)),
+                    Record::string(0x232A, path),
+                ],
+            )
+        } else {
+            Record::string(0x232D, path)
+        };
         wm_records.push(Record::kids(
             0x2EE0,
             vec![
@@ -3670,16 +3744,7 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
                 Record::u32(0x2EE3, xml26::watermark_time(w)),
                 Record::string(0x2EE4, &w.name),
                 Record::u32(0x2EE5, w.position),
-                Record::kids(
-                    0x2EE6,
-                    vec![Record::kids(
-                        0x2328,
-                        vec![
-                            Record::u32(0x2329, xml26::image_type(bytes)),
-                            Record::string(0x232A, path),
-                        ],
-                    )],
-                ),
+                Record::kids(0x2EE6, vec![image]),
                 Record::u8(0x2EE7, w.tiled as u8),
                 Record::u8(0x2EE8, w.stretched as u8),
                 Record::u8(0x2EE9, w.keep_aspect_ratio as u8),
@@ -3701,12 +3766,12 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
     );
 
     // ---- scenes
-    let mut scene_thumbnail_names_taken = HashSet::new();
+    let mut scene_thumbnail_names_taken = FolderNames::default();
     // Matched photos (§16.15 `0x0201`): one record per scene that has
     // one, its image an archive entry, named by the scene's `0x7156`.
     let mut photo_records = Vec::new();
     let mut photo_ids: Vec<Option<u64>> = Vec::with_capacity(model.scenes.len());
-    let mut photo_names = HashSet::new();
+    let mut photo_names = FolderNames::default();
     for s in &model.scenes {
         let Some(p) = &s.match_photo else {
             photo_ids.push(None);
@@ -3901,11 +3966,7 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
         })
         .collect();
     let mut scene_kids = vec![Record::kids(0x6D61, scene_records)];
-    if let Some(&selected) = model
-        .selected_scene
-        .and_then(|i| scene_ids.get(i))
-        .or(scene_ids.last())
-    {
+    if let Some(&selected) = model.selected_scene.and_then(|i| scene_ids.get(i)) {
         scene_kids.push(Record::narrow(0x6D62, selected));
     }
     let scene_section = Record::kids(0x0207, vec![Record::kids(0x6D60, scene_kids)]);
@@ -4458,8 +4519,8 @@ fn preview_record(doc: &mut Document, folder: &str, jpeg: &[u8]) -> Record {
 
 /// [`preview_record`] for a listed material, unless an image of its own
 /// goes by that name: one of `image_names`, those of its texture and of its
-/// physically based slots whether or not the file holds their bytes, or an
-/// image already written.
+/// physically based slots whether or not the file holds their bytes, or
+/// another image already written.
 fn preview_item<'a>(
     doc: &mut Document,
     folder: &str,
@@ -4469,7 +4530,7 @@ fn preview_item<'a>(
     let named = image_names.any(|n| n.eq_ignore_ascii_case("thumbnail.jpg"));
     let held = doc
         .entry(&format!("materials/{folder}/thumbnail.jpg"))
-        .is_some();
+        .is_some_and(|b| b != jpeg);
     (!named && !held).then(|| preview_record(doc, folder, jpeg))
 }
 

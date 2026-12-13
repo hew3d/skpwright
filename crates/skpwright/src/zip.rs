@@ -18,6 +18,8 @@ const MAX_ENTRY: usize = 1 << 30;
 /// records written at level 1 can pass 100:1 — while a crafted declared
 /// size is still capped relative to the file.
 const MAX_DEFLATE_RATIO: usize = 1032;
+/// The general-purpose bits that name the DEFLATE level (bits 1 and 2).
+const LEVEL_FLAGS: u16 = 0x6;
 
 /// One central-directory entry.
 #[derive(Debug, Clone)]
@@ -250,7 +252,9 @@ pub(crate) struct OutEntry<'a> {
 /// central directory with version-made-by 0, version-needed 20, no extra
 /// field, no comment, internal attribute 1 on `.xml` entries with non-zero flags and no external
 /// attributes; a plain end-of-central-directory
-/// record. Offsets count from the archive's first byte.
+/// record. Offsets count from the archive's first byte. Of an entry's
+/// flags only the compression-level bits are written: no descriptor
+/// follows a stream.
 ///
 /// The layout is plain ZIP32 (the ZIP64 extra field is empty), so an
 /// archive past 4 GiB, an entry past 4 GiB, more than 65,535 entries or a
@@ -282,7 +286,7 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
         locals.push(too_big("offset", e.name, z.len())?);
         z.extend(LOCAL_SIG.to_le_bytes());
         z.extend(45u16.to_le_bytes());
-        z.extend(e.flags.to_le_bytes());
+        z.extend((e.flags & LEVEL_FLAGS).to_le_bytes());
         z.extend(8u16.to_le_bytes());
         z.extend(0u16.to_le_bytes()); // time
         z.extend(0x0020u16.to_le_bytes()); // date
@@ -299,10 +303,11 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
     let cd = z.len();
     too_big("central directory offset", "archive", cd)?;
     for (e, &local) in entries.iter().zip(&locals) {
+        let flags = e.flags & LEVEL_FLAGS;
         z.extend(CDIR_SIG.to_le_bytes());
         z.extend(0u16.to_le_bytes()); // version made by
         z.extend(20u16.to_le_bytes()); // version needed
-        z.extend(e.flags.to_le_bytes());
+        z.extend(flags.to_le_bytes());
         z.extend(8u16.to_le_bytes());
         z.extend(0u16.to_le_bytes());
         z.extend(0x0020u16.to_le_bytes());
@@ -317,7 +322,7 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
                                       // are non-zero, in every corpus file (`.dat` entries are level 1
                                       // but not flagged text; a stored-level `.xml` is not either).
         z.extend(
-            u16::from(e.flags != 0 && e.name.to_ascii_lowercase().ends_with(".xml")).to_le_bytes(),
+            u16::from(flags != 0 && e.name.to_ascii_lowercase().ends_with(".xml")).to_le_bytes(),
         );
         z.extend(0u32.to_le_bytes()); // external attributes
         z.extend(local.to_le_bytes());
@@ -331,7 +336,7 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
     z.extend((entries.len() as u16).to_le_bytes());
     z.extend(cd_len.to_le_bytes());
     z.extend((cd as u32).to_le_bytes());
-    z.extend(0u16.to_le_bytes());
+    z.extend(0u16.to_le_bytes()); // comment
     Ok(z)
 }
 

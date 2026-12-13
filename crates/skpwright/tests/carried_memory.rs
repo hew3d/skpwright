@@ -66,8 +66,7 @@ fn replace_nils(r: &mut Record, filled: &mut usize) {
 }
 
 /// `2026/box.skp` with a model dictionary of a long name and many nil
-/// entries, and the same file with each of them a time, which the model
-/// also reads as nil.
+/// entries, and the same file with each of them a time.
 fn files() -> (Vec<u8>, Vec<u8>) {
     let mut m = model("2026/box.skp");
     let dictionary = Dictionary {
@@ -106,7 +105,7 @@ fn carried_values_do_not_cost_entries_times_name_length() {
     let (b, read_timed) = asked(|| parse(&timed));
     let (out_plain, write_plain) = asked(|| write(&a, Release::R2027).0);
     let (out_timed, write_timed) = asked(|| write(&b, Release::R2027).0);
-    // The values are carried all the same.
+    // The values are written all the same.
     assert_eq!(times(&out_plain), 0);
     assert_eq!(times(&out_timed), ENTRIES);
 

@@ -6,6 +6,7 @@
 
 use crate::builds::Held;
 use crate::builds::Row;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use crate::carried::Carried;
@@ -23,9 +24,25 @@ pub(crate) fn xml_char(c: char) -> bool {
     )
 }
 
-/// XML attribute/text escaping. Characters XML 1.0 cannot carry are dropped.
-pub(crate) fn esc(s: &str) -> String {
+thread_local! {
+    /// Characters [`esc`] has dropped since the enclosing [`counting`] began.
+    static DROPPED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Runs `f` and returns its result with the number of characters XML 1.0
+/// cannot carry that [`esc`] dropped while it ran. Scopes nest: the count
+/// of an inner scope is not added to the outer one.
+pub(crate) fn counting<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let outer = DROPPED.with(|d| d.replace(0));
+    let out = f();
+    let dropped = DROPPED.with(|d| d.replace(outer));
+    (out, dropped)
+}
+
+/// The escaped text and the number of characters dropped from `s`.
+fn escape(s: &str) -> (String, usize) {
     let mut out = String::with_capacity(s.len());
+    let mut dropped = 0;
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -33,19 +50,37 @@ pub(crate) fn esc(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            c if !xml_char(c) => {}
+            c if !xml_char(c) => dropped += 1,
             c => out.push(c),
         }
     }
+    (out, dropped)
+}
+
+/// XML attribute/text escaping. Characters XML 1.0 cannot carry are dropped
+/// and counted by the enclosing [`counting`] scope, which notes them.
+pub(crate) fn esc(s: &str) -> String {
+    let (out, dropped) = escape(s);
+    DROPPED.with(|d| d.set(d.get() + dropped));
     out
+}
+
+/// [`esc_attr`] for a caller that counts the characters it drops itself,
+/// so that they are not counted twice.
+pub(crate) fn esc_attr_uncounted(s: &str) -> String {
+    attr_breaks(escape(s).0)
 }
 
 /// [`esc`] for an attribute value. A conforming reader turns a raw newline,
 /// tab or CR in an attribute into a space, so they are written as character
 /// references, which the readers of this crate decode.
+#[allow(dead_code)] // the attribute writers counted here use `esc`; the unit test uses this
 pub(crate) fn esc_attr(s: &str) -> String {
-    esc(s)
-        .replace('\n', "&#10;")
+    attr_breaks(esc(s))
+}
+
+fn attr_breaks(s: String) -> String {
+    s.replace('\n', "&#10;")
         .replace('\t', "&#9;")
         .replace('\r', "&#13;")
 }
@@ -117,7 +152,7 @@ pub(crate) fn g_digits(v: f64, n: i32) -> String {
 /// The `<mat:pbrMR>` block (§16.6): the constant block of a plain
 /// material, or the one `p` describes. `x` and `y` are the material's own
 /// scale, which `p` may override.
-fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>) -> String {
+fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>, base_image: bool) -> String {
     let d = PbrMaterial::default();
     let p = p.unwrap_or(&d);
     let (x, y) = match p.scale {
@@ -157,25 +192,52 @@ fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>) -> String {
         "<mat:enable_occlusion>{}</mat:enable_occlusion>",
         p.enable_occlusion as u8
     ));
-    for (name, t) in [
+    let slots: Vec<_> = [
         ("metallic_texture", &p.metallic),
         ("roughness_texture", &p.roughness),
         ("normal_texture", &p.normal),
         ("occlusion_texture", &p.occlusion),
-    ] {
-        if let Some(t) = t {
-            let mut e = format!(
-                "<mat:{name} id=\"{}\" path=\"{}\" file_name=\"{}\"",
-                t.id,
-                esc(&t.path),
-                esc(&t.file_name)
-            );
-            for (k, v) in &t.other_attrs {
-                e.push_str(&format!(" {k}=\"{}\"", esc(v)));
+    ]
+    .into_iter()
+    .filter_map(|(name, t)| t.as_ref().map(|t| (name, t)))
+    .collect();
+    // A textured material's base image is id 1. A slot keeps its id unless
+    // an earlier one has it; then it takes the next id above all the ids in
+    // use, or the lowest one free where none is above, so every image id in
+    // the document is distinct.
+    let mut claimed: Vec<u32> = if base_image { vec![1] } else { Vec::new() };
+    let mut fresh = slots
+        .iter()
+        .map(|(_, t)| t.id)
+        .chain([1])
+        .max()
+        .unwrap_or(1);
+    for &(name, t) in &slots {
+        let id = if claimed.contains(&t.id) {
+            match fresh.checked_add(1) {
+                Some(next) => {
+                    fresh = next;
+                    next
+                }
+                // Four slots and the base image leave one of the first six.
+                None => (1..)
+                    .find(|n| !claimed.contains(n) && slots.iter().all(|(_, o)| o.id != *n))
+                    .expect("a free id"),
             }
-            e.push_str("/>");
-            line(e);
+        } else {
+            t.id
+        };
+        claimed.push(id);
+        let mut e = format!(
+            "<mat:{name} id=\"{id}\" path=\"{}\" file_name=\"{}\"",
+            esc(&t.path),
+            esc(&t.file_name)
+        );
+        for (k, v) in &t.other_attrs {
+            e.push_str(&format!(" {k}=\"{}\"", esc(v)));
         }
+        e.push_str("/>");
+        line(e);
     }
     line(format!(
         "<mat:metallicFactor>{}</mat:metallicFactor>",
@@ -253,6 +315,7 @@ fn row_extras(
     x: &str,
     y: &str,
     p: Option<&PbrMaterial>,
+    base_image: bool,
 ) -> (String, String, String, String) {
     let (workflow, promo, extra) = material_extras(p);
     let workflow = if row.since(WORKFLOW_SINCE) {
@@ -261,7 +324,10 @@ fn row_extras(
         String::new()
     };
     let (promo, block) = if row.since(PBR_SINCE) {
-        (format!(" pbrPromoState=\"{promo}\""), pbr(row, x, y, p))
+        (
+            format!(" pbrPromoState=\"{promo}\""),
+            pbr(row, x, y, p, base_image),
+        )
     } else {
         (String::new(), String::new())
     };
@@ -309,7 +375,7 @@ fn solid_xml(
     colorize_type: u32,
     p: Option<&PbrMaterial>,
 ) -> String {
-    let (workflow, promo, extra, block) = row_extras(row, "1", "1", p);
+    let (workflow, promo, extra, block) = row_extras(row, "1", "1", p, false);
     format!(
         "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\"{workflow} colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\"{promo} hasTexture=\"0\"{extra}>\n{block}  </mat:material>\n</materialDocument>\n",
         esc(name),
@@ -351,7 +417,7 @@ pub(crate) fn textured_material_xml(
         None => image_path.to_string(),
     };
     let (x, y) = (g17(size_in.0), g17(size_in.1));
-    let (workflow, promo, extra, block) = row_extras(row, &x, &y, p);
+    let (workflow, promo, extra, block) = row_extras(row, &x, &y, p, true);
     let file_name = if row.since(WORKFLOW_SINCE) {
         format!(" file_name=\"{}\"", esc(file_name))
     } else {

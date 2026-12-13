@@ -208,7 +208,8 @@ USAGE
 Writes the file back as the document it is. The output is the input,
 byte for byte. A 2026 file is opened as its archive, every entry read
 and checked; a stream-container file is one stream and is written as it
-stands, so it is --repack or `skpwright verify` that checks one.
+stands, so it is --repack or `skpwright verify` that checks one. Of a
+file that is two whole 2026 files back to back, the output is the last.
 
 With --repack the file is written anew from its content: every archive
 entry of a 2026 file is encoded again, and a stream-container file is

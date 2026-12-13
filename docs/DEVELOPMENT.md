@@ -564,11 +564,12 @@ Roughly in order of likely value:
   and a web save with a layer preview; a save for each of the two rows
   the mutation matrix lists whole (`24.0.0` web, `24.0.483`). Each needs
   a confirmed save under an admitted license.
-- **Nested dictionaries and undecoded value types in the public model.**
-  A dictionary's nested dictionaries and the attribute values of types
-  `0x38ac`, `0x38af`, `0x38b4` and `0x38b5` survive a rewrite as carried
+- **Nested dictionaries in the public model.** A dictionary's nested
+  dictionaries survive a rewrite of a 2026-container file as carried
   bytes and are not in `Model`, the JSON or the C ABI
-  (`SKP_FORMAT.md` §16.8). Exposing them is an API change.
+  (`SKP_FORMAT.md` §16.8). The stream reader does not read the ones a
+  stream file holds, so a conversion from a stream file loses them with
+  no note (`WRITING.md`). Exposing them is an API change.
 - **Where the 2026-container writer differs from saves.** `docs/WRITING.md`
   lists what a written file leaves behind and where it differs from a
   save of its release: the saved path, one-thumbnail files, a JPEG
