@@ -344,7 +344,19 @@ fn the_save_history_is_read_and_carried() {
         .to_archive_with(ArchiveTarget::Revision(Revision::R18), env())
         .unwrap();
     let back = Model::parse(&bytes).unwrap();
-    assert_eq!(&back.save_history()[..2], web.save_history());
+    // The carried entries keep their application and time and take the
+    // numbers SketchUp 2027 gave them when it saved this file again.
+    let oracle = model("2027/rev-resave-box.skp");
+    let want: Vec<SaveEntry> = web
+        .save_history()
+        .iter()
+        .zip(oracle.save_history())
+        .map(|(e, saved)| SaveEntry {
+            build: saved.build,
+            ..e.clone()
+        })
+        .collect();
+    assert_eq!(back.save_history()[..2], want[..]);
     assert_eq!(
         back.save_history()[2],
         SaveEntry {
@@ -488,20 +500,24 @@ fn the_json_shows_a_clamped_revision_and_a_header_mismatch() {
 
 #[test]
 fn removing_an_entry_never_leaves_a_stale_integrity_word() {
-    let file = corpus_bytes("2026/box.skp");
-    // Before meta.dat: it moves off the third place, the word is unknown.
-    let mut doc = Document::open(&file).unwrap();
-    assert!(doc.remove_entry("meta/preview_thumbnail.png"));
-    assert!(doc.write().is_err());
-    // After meta.dat: the word is recomputed and the file reads.
-    let hatch = corpus_bytes("2027/f-hatch-pattern.skp");
-    let mut doc = Document::open(&hatch).unwrap();
-    assert!(doc.remove_entry("hatchpatterns/Hatch One_1/thumbnail.jpg"));
-    let out = doc.write().unwrap();
     let word = |b: &[u8]| {
         let at = b.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
         b[at - 4..at].to_vec()
     };
-    assert_ne!(word(&out), word(&hatch), "the word is recomputed");
-    Document::open(&out).unwrap();
+    // Before meta.dat, which moves off the third place, and after it
+    // (`integrity_word.rs` checks the value).
+    for (rel, name) in [
+        ("2026/box.skp", "meta/preview_thumbnail.png"),
+        (
+            "2027/f-hatch-pattern.skp",
+            "hatchpatterns/Hatch One_1/thumbnail.jpg",
+        ),
+    ] {
+        let file = corpus_bytes(rel);
+        let mut doc = Document::open(&file).unwrap();
+        assert!(doc.remove_entry(name));
+        let out = doc.write().unwrap();
+        assert_ne!(word(&out), word(&file), "{rel}: the word is recomputed");
+        Document::open(&out).unwrap();
+    }
 }

@@ -15,7 +15,7 @@ Release 2023 is written as `{23.1.315}`, the build of
 independent `{23.1.315}` saves among the 267 confirmed saves outside the
 corpus (`../saves-2021-2025.sha256`). `Mesa.skp` holds a scene.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|

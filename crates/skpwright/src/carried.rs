@@ -1,0 +1,1165 @@
+//! What reading a 2026-container file keeps for writing it again: the
+//! values that have no place in the public model.
+//!
+//! One rule governs every value. The reader stores it beside a key (the
+//! owner's index in its `Model` list) and a fingerprint of the owner's
+//! fields as read. The writer uses it only while an owner at that index has
+//! the same fingerprint ([`Carried::matching`], taken on the model handed
+//! to the writer, before anything is left out for a release); otherwise it
+//! writes the default of the build and says nothing. A value of the model
+//! as a whole has no key, and no fingerprint where no edit bears on it. A
+//! fingerprint of image bytes takes their length and CRC-32, never a copy.
+//! A release without the record of a value drops it
+//! ([`Carried::drop_for`]), and a material preview is also dropped where
+//! the release leaves out something it shows
+//! ([`Carried::drop_changed_previews`]). The stream-container writer uses none of them.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::{self, Debug, Write};
+use std::hash::{BuildHasherDefault, DefaultHasher, Hasher};
+use std::sync::Arc;
+
+use crate::builds::{Row, BOX_FLAG, HISTORY_BUILD, LAYER_PREVIEW, MATERIAL_THUMBNAIL, PAINT_FLAG};
+use crate::features::{
+    Features, HatchPattern, HatchTexture, LayerFolder, PbrMaterial, PbrTexture, RenderHatch,
+};
+use crate::settings::RoValue;
+use crate::tree26::Record;
+use crate::{
+    Animation, Attribute, Camera, Dictionary, GeometryRun, Layer, Material, Model, Owner,
+    RenderingOptions, SaveEntry, Style, Units, Value, Watermark, WorkingStyle,
+};
+
+/// A hash of an owner's fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Print(u64);
+
+impl Print {
+    /// Of the `Debug` text of `fields`, which tells apart any two values
+    /// of a field, `-0.0` and `0.0` included, and holds a NaN equal to
+    /// itself.
+    pub(crate) fn of(fields: &(impl Debug + ?Sized)) -> Print {
+        struct Sink(DefaultHasher);
+        impl Write for Sink {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                self.0.write(s.as_bytes());
+                Ok(())
+            }
+        }
+        let mut sink = Sink(DefaultHasher::new());
+        // The sink takes every write.
+        let _ = write!(sink, "{fields:?}");
+        Print(sink.0.finish())
+    }
+
+    /// Of a camera and the name of its owner, empty for the view's.
+    fn camera(name: &str, camera: &Camera) -> Print {
+        Print::of(&(name, camera))
+    }
+
+    /// Of rendering settings and the name of their owner, empty for the
+    /// view's.
+    fn paint(name: &str, ro: &RenderingOptions) -> Print {
+        Print::of(&(name, Print::rendering(ro)))
+    }
+
+    /// Of rendering settings, as [`RenderingOptions::same_bits`] compares
+    /// them.
+    fn rendering(ro: &RenderingOptions) -> Print {
+        let bits: Vec<_> = ro
+            .values()
+            .into_iter()
+            .map(|(_, v)| match v {
+                Some(RoValue::F64(f)) => (Some(f.to_bits()), None),
+                Some(RoValue::F32(f)) => (Some(u64::from(f.to_bits())), None),
+                v => (None, v),
+            })
+            .collect();
+        Print::of(&bits)
+    }
+}
+
+/// A value beside the fingerprint of its owner as read.
+#[derive(Debug, Clone)]
+struct Kept<T> {
+    print: Print,
+    value: T,
+}
+
+/// Keep the entries whose owner `now` still has the fingerprint.
+fn retain<K: Ord, T>(map: &mut BTreeMap<K, Kept<T>>, now: impl Fn(&K) -> Option<Print>) {
+    map.retain(|key, kept| now(key) == Some(kept.print));
+}
+
+/// The owner of a camera or of rendering settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Site {
+    View,
+    Scene(usize),
+    Definition(usize),
+}
+
+/// A style document: a saved style's, by its index, or (`None`) that of
+/// the current settings (`<name>_1`), whose watermarks are the model's.
+pub(crate) type Document = Option<usize>;
+
+/// A material's `<n0:AttributeDictionaries>` block as read.
+#[derive(Debug, Clone)]
+pub(crate) struct MaterialBlock {
+    /// The block as it stood, written again while the material at its
+    /// index has the dictionaries it reads as. `None` when it cannot be
+    /// written back.
+    pub(crate) text: Option<String>,
+    /// Values of the block that are not in the model's dictionaries.
+    pub(crate) unread: usize,
+    /// How many of the material's dictionaries are the block's; any after
+    /// them are its record's.
+    pub(crate) held: usize,
+}
+
+/// What a watermark's `<n0:image>` says beyond the model.
+#[derive(Debug, Clone)]
+pub(crate) struct WatermarkImage {
+    pub(crate) file_name: Option<String>,
+    pub(crate) id: Option<u32>,
+}
+
+/// What a textured material's XML says of its image.
+#[derive(Debug, Clone)]
+pub(crate) struct ImageSource {
+    /// The entry the path names, in this material's folder or another's.
+    pub(crate) path: String,
+    pub(crate) file_name: String,
+    /// The path is in the material's own folder.
+    pub(crate) own: bool,
+}
+
+/// Values of a material's XML that the model has no place for.
+#[derive(Debug, Clone)]
+pub(crate) struct MaterialSource {
+    /// The unused `trans`, where it is not the 1 written without one.
+    pub(crate) trans: Option<f64>,
+    pub(crate) image: Option<ImageSource>,
+}
+
+/// A material's source beside the image read with it.
+#[derive(Debug, Clone)]
+struct ReadSource {
+    source: MaterialSource,
+    image: Option<(usize, u32)>,
+}
+
+/// The name of a material, which its source belongs to: the paths are
+/// those read, whatever becomes of the images.
+fn name_print(material: &Material) -> Print {
+    let (Material::Solid { name, .. } | Material::Textured { name, .. }) = material;
+    Print::of(name)
+}
+
+/// Of the image a textured material holds.
+fn material_image_print(material: &Material) -> Option<(usize, u32)> {
+    match material {
+        Material::Textured { image_bytes, .. } => image_bytes.as_deref().map(image_print),
+        Material::Solid { .. } => None,
+    }
+}
+
+/// The kind of an owner and what tells it from another of its kind.
+type OwnerPrint = (String, Option<Print>);
+
+/// The [`OwnerPrint`] of each owner asked for, taken once.
+#[derive(Default)]
+struct OwnerPrints(HashMap<Owner, OwnerPrint>);
+
+impl OwnerPrints {
+    fn of(&mut self, model: &Model, owner: Owner) -> &OwnerPrint {
+        self.0.entry(owner).or_insert_with(|| {
+            let mut kind = format!("{owner:?}");
+            kind.truncate(kind.find('(').unwrap_or(kind.len()));
+            (kind, owner_identity(model, owner))
+        })
+    }
+}
+
+/// What the nested block of a dictionary belongs to: the dictionary and its
+/// owner.
+fn nested_print((kind, identity): &OwnerPrint, dictionary: &Dictionary) -> Print {
+    Print::of(&(kind, identity, &dictionary.name, &dictionary.entries))
+}
+
+/// What the value record of an entry belongs to: the owner, the names of
+/// the dictionary and the key, and the value the reader gave. The other
+/// entries of the dictionary are no part of it.
+fn value_print((kind, identity): &OwnerPrint, name: &str, key: &str, value: &Value) -> Print {
+    Print::of(&(kind, identity, name, key, value))
+}
+
+/// The dictionaries of each owner, in the order the model holds them.
+fn by_owner(model: &Model) -> HashMap<Owner, Vec<&Dictionary>> {
+    let mut held: HashMap<Owner, Vec<&Dictionary>> = HashMap::new();
+    for a in &model.dictionaries {
+        held.entry(a.owner).or_default().extend(&a.dictionaries);
+    }
+    held
+}
+
+/// The entry of an owner: the names of its dictionary and its key, and how
+/// many entries of the owner before it have both. The dictionary's name is
+/// shared by its entries, so a long name is held once.
+type ValueKey = (Owner, Arc<str>, String, usize);
+
+/// Every entry of the model's dictionaries in order: its [`ValueKey`], the
+/// place of its dictionary among the owner's, its own place in the
+/// dictionary, and its value.
+fn each_entry(model: &Model, mut f: impl FnMut(ValueKey, usize, usize, &Value)) {
+    let mut places: HashMap<Owner, usize> = HashMap::new();
+    let mut seen: HashMap<(Owner, &str, &str), usize> = HashMap::new();
+    for a in &model.dictionaries {
+        for d in &a.dictionaries {
+            let place = places.entry(a.owner).or_default();
+            let name: Arc<str> = Arc::from(d.name.as_str());
+            for (at, (key, value)) in d.entries.iter().enumerate() {
+                let n = seen.entry((a.owner, &d.name, key)).or_default();
+                f((a.owner, name.clone(), key.clone(), *n), *place, at, value);
+                *n += 1;
+            }
+            *place += 1;
+        }
+    }
+}
+
+/// The persistent id, name or guid of an owner, so that a block does not
+/// follow its index to another one. An owner without any of them is taken
+/// with every field and the length of its list, and a change to either
+/// gives up the block. `None` for the model's settings and lists, of which
+/// there is one each.
+fn owner_identity(model: &Model, owner: Owner) -> Option<Print> {
+    fn entity<T: Debug>(list: &[T], index: usize, pid: impl Fn(&T) -> u32) -> Option<Print> {
+        let x = list.get(index)?;
+        Some(match pid(x) {
+            0 => Print::of(&(x, list.len())),
+            id => Print::of(&id),
+        })
+    }
+    // A list of a run, beside the run's definition.
+    let placed = |r: usize, id: &dyn Fn(&GeometryRun) -> Option<Print>| {
+        let run = model.geometry.get(r)?;
+        Some(Print::of(&(run.def_index, id(run))))
+    };
+    match owner {
+        Owner::Material(i) => model.materials.get(i).map(name_print),
+        Owner::Layer(i) => model.layers.get(i).map(|l| Print::of(&l.name)),
+        Owner::Definition(i) => model.definitions.get(i).map(|d| {
+            let len = d.guid.is_empty().then_some(model.definitions.len());
+            Print::of(&(&d.name, &d.guid, len))
+        }),
+        Owner::Scene(i)
+        | Owner::SceneRendering(i)
+        | Owner::SceneShadowInfo(i)
+        | Owner::SceneAxes(i) => model.scenes.get(i).map(|s| Print::of(&s.name)),
+        Owner::Style(i) => model.styles.get(i).map(|s| Print::of(&(&s.name, &s.guid))),
+        Owner::HatchPattern(i) => model
+            .features
+            .hatch_patterns
+            .get(i)
+            .map(|p| Print::of(&p.name)),
+        Owner::LayerFolder(i) => {
+            let mut all = Vec::new();
+            pre_order(&model.features.layer_folders, &mut all);
+            all.get(i).map(|f| Print::of(&(f, all.len())))
+        }
+        Owner::Face(r, i) => placed(r, &|run| entity(&run.mesh.faces, i, |x| x.pid)),
+        Owner::Edge(r, i) => placed(r, &|run| entity(&run.mesh.edges, i, |x| x.pid)),
+        Owner::Vertex(r, i) => placed(r, &|run| {
+            let m = &run.mesh;
+            Some(match m.vertex_pids.get(i) {
+                Some(&id) if id != 0 => Print::of(&id),
+                _ => Print::of(&(m.vertices.get(i)?, m.vertices.len())),
+            })
+        }),
+        Owner::Curve(r, i) => placed(r, &|run| entity(&run.curves, i, |x| x.pid)),
+        Owner::Instance(r, i) => placed(r, &|run| entity(&run.placed, i, |x| x.pid)),
+        Owner::Image(r, i) => placed(r, &|run| entity(&run.images, i, |x| x.pid)),
+        Owner::SectionPlane(r, i) => placed(r, &|run| entity(&run.sections, i, |x| x.pid)),
+        Owner::GuidePoint(r, i) => placed(r, &|run| entity(&run.guide_points, i, |x| x.pid)),
+        Owner::Polyline(r, i) => placed(r, &|run| entity(&run.polylines, i, |x| x.pid)),
+        Owner::Guide(i) => entity(&model.guides, i, |x| x.pid),
+        Owner::Text(i) => entity(&model.texts, i, |x| x.pid),
+        Owner::Dimension(i) => entity(&model.dimensions, i, |x| x.pid),
+        Owner::RadialDimension(i) => entity(&model.radial_dimensions, i, |x| x.pid),
+        // A line style's place is its identity: the stock styles are fixed.
+        Owner::LineStyle(_)
+        | Owner::Model
+        | Owner::RenderingOptions
+        | Owner::CurrentStyle
+        | Owner::Axes
+        | Owner::ShadowInfo
+        | Owner::Materials
+        | Owner::Layers
+        | Owner::Definitions
+        | Owner::Scenes
+        | Owner::Styles
+        | Owner::LineStyles
+        | Owner::HatchPatterns
+        | Owner::Environments => None,
+    }
+}
+
+/// The layer folders, a folder before its own, as `Owner::LayerFolder`
+/// numbers them.
+fn pre_order<'a>(list: &'a [LayerFolder], out: &mut Vec<&'a LayerFolder>) {
+    for f in list {
+        out.push(f);
+        pre_order(&f.folders, out);
+    }
+}
+
+/// A material's name and dictionaries, which its block belongs to.
+fn material_print(material: &Material, dictionaries: &[Dictionary]) -> Print {
+    let (Material::Solid { name, .. } | Material::Textured { name, .. }) = material;
+    Print::of(&(name, dictionaries))
+}
+
+/// What a material's preview shows: every field of the material and of its
+/// entries in the features, and its dictionaries. Image bytes go by their
+/// length and CRC-32.
+fn material_preview_print(
+    material: &Material,
+    dictionaries: &[Dictionary],
+    features: &Features,
+    index: usize,
+) -> Print {
+    let (pbr, hatch) = material_features(features, index, false);
+    let own = match material {
+        Material::Solid {
+            name,
+            rgba,
+            opacity,
+            colorize_type,
+        } => Print::of(&(name, rgba, opacity, colorize_type)),
+        Material::Textured {
+            name,
+            texture,
+            applied_size_in,
+            jpeg_quality,
+            image_bytes,
+            avg_rgba,
+            colorized,
+            texture_avg_rgba,
+            colorize_type,
+            opacity,
+        } => {
+            let colour = (avg_rgba, texture_avg_rgba, colorized, colorize_type);
+            let image = image_bytes.as_deref().map(image_print);
+            Print::of(&(
+                name,
+                colour,
+                opacity,
+                texture,
+                applied_size_in,
+                jpeg_quality,
+                image,
+            ))
+        }
+    };
+    Print::of(&(own, pbr, hatch, dictionaries))
+}
+
+/// The entries of the material at `index` in the features: its physically
+/// based properties, and the content of its hatch pattern, which the
+/// pattern's place in the list is no part of. With `content_only`, without
+/// properties that hold nothing but what the application records about a
+/// plain material (`pbrPromoState`, the unused `trans`).
+fn material_features(
+    features: &Features,
+    index: usize,
+    content_only: bool,
+) -> (Vec<Print>, Vec<Option<Print>>) {
+    let pbr = features
+        .material_pbr
+        .iter()
+        .filter(|(m, p)| *m == index && (!content_only || p.has_content()))
+        .map(|(_, p)| pbr_print(p))
+        .collect();
+    let hatch = features
+        .material_hatch
+        .iter()
+        .filter(|(m, _)| *m == index)
+        .map(|&(_, h)| features.hatch_patterns.get(h).map(hatch_print))
+        .collect();
+    (pbr, hatch)
+}
+
+/// What a hatch pattern draws. The path of its `.pat` file and its own
+/// preview are no part of that; a new field does not compile until it is
+/// taken or passed over here.
+fn hatch_print(p: &HatchPattern) -> Print {
+    let HatchPattern {
+        name,
+        color,
+        x_scale,
+        y_scale,
+        rotation,
+        pat_name: _,
+        lines,
+        texture,
+        thumbnail: _,
+    } = p;
+    let texture = texture
+        .as_ref()
+        .map(|HatchTexture { png, .. }| image_print(png));
+    Print::of(&(name, color, x_scale, y_scale, rotation, lines, texture))
+}
+
+/// Of physically based properties, every field: a new one does not compile
+/// until it is taken here.
+fn pbr_print(p: &PbrMaterial) -> Print {
+    let PbrMaterial {
+        workflow,
+        promo_state,
+        trans_unused,
+        enable_metalness,
+        enable_roughness,
+        enable_normal,
+        enable_occlusion,
+        roughness_texture_invert,
+        metallic_factor,
+        roughness_factor,
+        normal_map_style,
+        normal_scale,
+        occlusion_strength,
+        base_color_factor,
+        scale,
+        metallic,
+        roughness,
+        normal,
+        occlusion,
+        other_material_attrs,
+        other_pbr_attrs,
+        other_elements,
+    } = p;
+    let slots = [metallic, roughness, normal, occlusion].map(|slot| {
+        slot.as_ref().map(
+            |PbrTexture {
+                 id,
+                 path,
+                 file_name,
+                 png,
+                 other_attrs,
+             }| { Print::of(&(id, path, file_name, image_print(png), other_attrs)) },
+        )
+    });
+    let flags = (
+        enable_metalness,
+        enable_roughness,
+        enable_normal,
+        enable_occlusion,
+        roughness_texture_invert,
+    );
+    let factors = (
+        metallic_factor,
+        roughness_factor,
+        normal_map_style,
+        normal_scale,
+        occlusion_strength,
+        base_color_factor,
+        scale,
+    );
+    let others = (other_material_attrs, other_pbr_attrs, other_elements);
+    Print::of(&(
+        workflow,
+        promo_state,
+        trans_unused,
+        flags,
+        factors,
+        slots,
+        others,
+    ))
+}
+
+/// Of image bytes: their length and CRC-32.
+fn image_print(bytes: &[u8]) -> (usize, u32) {
+    (bytes.len(), crate::zip::crc32(bytes))
+}
+
+/// What a watermark's image file name belongs to: the watermark's name and
+/// image and, in a saved style, the style's guid, since the styles of a
+/// model commonly hold the same watermark.
+fn watermark_print(guid: Option<&str>, watermark: &Watermark) -> Print {
+    let image = watermark.image_bytes.as_deref().map(image_print);
+    Print::of(&(guid, &watermark.name, image))
+}
+
+/// What the text of a saved style's record belongs to.
+fn style_text_print(style: &Style) -> Print {
+    Print::of(&(&style.guid, &style.description))
+}
+
+/// What the text of the current-settings record belongs to: the active
+/// style and the description of the current settings.
+fn current_text_print(
+    styles: &[Style],
+    active: Option<usize>,
+    features: &Features,
+) -> Option<Print> {
+    let index = active?;
+    let style = styles.get(index)?;
+    let description = features
+        .current_style
+        .as_ref()
+        .map_or(&style.description, |c| &c.description);
+    Some(Print::of(&(index, &style.guid, description)))
+}
+
+/// What the preview of a layer's colour material shows.
+fn layer_preview_print(layer: &Layer) -> Print {
+    Print::of(&(&layer.name, layer.rgba))
+}
+
+/// The attributes, units and animation of a model, which the option sets
+/// hold between them.
+fn options_print(attributes: &[Attribute], units: &Units, animation: &Animation) -> Print {
+    Print::of(&(attributes, units, animation))
+}
+
+/// Hashed the same way in every map, so that two reads of a file hold the
+/// blocks in one order.
+type NestedBlocks = HashMap<(Owner, usize), Kept<Vec<u8>>, BuildHasherDefault<DefaultHasher>>;
+
+/// The value records carried as read, by owner, then dictionary name, then
+/// the key and how many entries before it have both. Nested so that a
+/// lookup by name borrows the name rather than copying it.
+type ValueRecords = HashMap<
+    Owner,
+    HashMap<Arc<str>, HashMap<(String, usize), Kept<Vec<u8>>>, BuildHasherDefault<DefaultHasher>>,
+    BuildHasherDefault<DefaultHasher>,
+>;
+
+/// What reading a file keeps for writing it again. Not API: see
+/// [`Model::carried`](crate::Model).
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct Carried {
+    /// The current-settings style document beside the settings read with
+    /// it.
+    working: Option<Box<WorkingStyle>>,
+    /// The names of the styles read with their style documents.
+    documented: Vec<String>,
+    /// The camera byte `0x34ce` (§16.9), where it is not 0.
+    cameras: BTreeMap<Site, Kept<u8>>,
+    /// The paint-tool flag `0x7382` (§16.10), where it is not 0.
+    paint_flags: BTreeMap<Site, Kept<u8>>,
+    /// The strings `0x6a`, `0x6b`, `0x6c` and `0x6e` of `meta.dat`
+    /// (§16.1).
+    meta_strings: [Vec<u8>; 4],
+    /// The option sets `0x61aa` (§16.12) in file order, each beside its
+    /// name; the fingerprint is of the model's options.
+    option_sets: Option<Kept<Vec<(String, Record)>>>,
+    /// The colour `0x407b` of each line style, in list order (§16.14).
+    line_colours: Vec<[u8; 4]>,
+    /// The save-history entries read without a number `0xcd` (§16.27),
+    /// which [`SaveEntry::build`] cannot tell from 0.
+    unnumbered: BTreeMap<usize, Kept<()>>,
+    /// The dictionary block of each material's document.
+    material_blocks: BTreeMap<usize, Kept<MaterialBlock>>,
+    /// The preview (`0x32ce`, §16.6) of each material that has one.
+    material_previews: BTreeMap<usize, Kept<Vec<u8>>>,
+    /// The preview of each layer's colour material that has one.
+    layer_previews: BTreeMap<usize, Kept<Vec<u8>>>,
+    /// The active style's own settings as read, for the modified flag
+    /// (§16.14), by its index; the fingerprint is its guid.
+    active_style: BTreeMap<usize, Kept<RenderingOptions>>,
+    /// The `file_name` and `id` of each watermark image of a style document
+    /// (§16.14), by document and place in its list.
+    watermark_images: BTreeMap<(Document, usize), Kept<WatermarkImage>>,
+    /// The items of each style document that hold a colour as variant type
+    /// 5 (§16.14); the fingerprint is the style's guid.
+    old_colours: BTreeMap<Document, Kept<BTreeSet<u32>>>,
+    /// The text `0x6b6e` of each saved style record that has one.
+    style_texts: BTreeMap<usize, Kept<String>>,
+    /// The text `0x6b6e` of the current-settings record (`0x697b`).
+    current_text: Option<Kept<String>>,
+    /// The payload of the nested block (`0x36b0`, §16.8) of a dictionary,
+    /// by its owner and its place in the owner's dictionaries.
+    nested: NestedBlocks,
+    /// The payload of each value record (`0x38a4`, §16.8) of a type the
+    /// model holds as nil, or of an array holding one.
+    values: ValueRecords,
+    /// What each material's XML says beyond the model.
+    material_sources: BTreeMap<usize, Kept<ReadSource>>,
+}
+
+/// The dictionaries of the material at `index`.
+fn material_dictionaries(model: &Model, index: usize) -> Vec<Dictionary> {
+    model
+        .dictionaries
+        .iter()
+        .filter(|a| a.owner == Owner::Material(index))
+        .flat_map(|a| a.dictionaries.iter().cloned())
+        .collect()
+}
+
+// ---- reading
+impl Carried {
+    pub(crate) fn read_styles(&mut self, documented: Vec<String>, working: Option<WorkingStyle>) {
+        self.documented = documented;
+        self.working = working.map(Box::new);
+    }
+
+    /// `name` is that of the scene or definition the camera belongs to.
+    pub(crate) fn read_camera(&mut self, site: Site, name: &str, camera: &Camera, byte: u8) {
+        if byte != 0 {
+            let print = Print::camera(name, camera);
+            self.cameras.insert(site, Kept { print, value: byte });
+        }
+    }
+
+    /// `name` is that of the scene the settings belong to.
+    pub(crate) fn read_paint_flag(
+        &mut self,
+        site: Site,
+        name: &str,
+        ro: &RenderingOptions,
+        byte: u8,
+    ) {
+        if byte != 0 {
+            let print = Print::paint(name, ro);
+            self.paint_flags.insert(site, Kept { print, value: byte });
+        }
+    }
+
+    pub(crate) fn read_meta_strings(&mut self, strings: [Vec<u8>; 4]) {
+        self.meta_strings = strings;
+    }
+
+    /// `attributes`, `units` and `animation` are what was read, from
+    /// these sets among others.
+    pub(crate) fn read_option_sets(
+        &mut self,
+        sets: Vec<(String, Record)>,
+        attributes: &[Attribute],
+        units: &Units,
+        animation: &Animation,
+    ) {
+        if !sets.is_empty() {
+            let print = options_print(attributes, units, animation);
+            self.option_sets = Some(Kept { print, value: sets });
+        }
+    }
+
+    pub(crate) fn read_line_colours(&mut self, colours: Vec<[u8; 4]>) {
+        self.line_colours = colours;
+    }
+
+    pub(crate) fn read_unnumbered(&mut self, index: usize, entry: &SaveEntry) {
+        let print = Print::of(entry);
+        self.unnumbered.insert(index, Kept { print, value: () });
+    }
+
+    /// What the dictionaries of `model` were read with: the nested blocks,
+    /// each by its owner and the dictionary's place among the owner's, and
+    /// the value records, each by those and the entry's place in the
+    /// dictionary.
+    pub(crate) fn read_dictionaries(
+        &mut self,
+        model: &Model,
+        blocks: Vec<(Owner, usize, Vec<u8>)>,
+        mut values: HashMap<(Owner, usize, usize), Vec<u8>>,
+    ) {
+        let mut prints = OwnerPrints::default();
+        let held = by_owner(model);
+        for (owner, index, block) in blocks {
+            if let Some(d) = held.get(&owner).and_then(|d| d.get(index)) {
+                let print = nested_print(prints.of(model, owner), d);
+                let value = block;
+                self.nested.insert((owner, index), Kept { print, value });
+            }
+        }
+        if values.is_empty() {
+            return;
+        }
+        each_entry(model, |key, place, at, value| {
+            if let Some(record) = values.remove(&(key.0, place, at)) {
+                let print = value_print(prints.of(model, key.0), &key.1, &key.2, value);
+                let value = record;
+                let (owner, name, entry, n) = key;
+                self.values
+                    .entry(owner)
+                    .or_default()
+                    .entry(name)
+                    .or_default()
+                    .insert((entry, n), Kept { print, value });
+            }
+        });
+    }
+
+    pub(crate) fn read_material_source(
+        &mut self,
+        index: usize,
+        material: &Material,
+        source: MaterialSource,
+    ) {
+        let print = name_print(material);
+        let image = material_image_print(material);
+        self.material_sources.insert(
+            index,
+            Kept {
+                print,
+                value: ReadSource { source, image },
+            },
+        );
+    }
+
+    /// `dictionaries` are those the block reads as.
+    pub(crate) fn read_material_block(
+        &mut self,
+        index: usize,
+        material: &Material,
+        dictionaries: &[Dictionary],
+        block: MaterialBlock,
+    ) {
+        let print = material_print(material, dictionaries);
+        self.material_blocks.insert(
+            index,
+            Kept {
+                print,
+                value: block,
+            },
+        );
+    }
+
+    /// `dictionaries` are those of the material, and `features` those of
+    /// the model it was read from.
+    pub(crate) fn read_material_preview(
+        &mut self,
+        index: usize,
+        material: &Material,
+        dictionaries: &[Dictionary],
+        features: &Features,
+        jpeg: Vec<u8>,
+    ) {
+        let print = material_preview_print(material, dictionaries, features, index);
+        self.material_previews
+            .insert(index, Kept { print, value: jpeg });
+    }
+
+    pub(crate) fn read_layer_preview(&mut self, index: usize, layer: &Layer, jpeg: Vec<u8>) {
+        let print = layer_preview_print(layer);
+        self.layer_previews
+            .insert(index, Kept { print, value: jpeg });
+    }
+
+    /// `watermark` is the one at `index` of the list of `document`; `guid`
+    /// is that of a saved style, `None` for the current settings.
+    pub(crate) fn read_watermark_image(
+        &mut self,
+        document: Document,
+        guid: Option<&str>,
+        index: usize,
+        watermark: &Watermark,
+        image: WatermarkImage,
+    ) {
+        let print = watermark_print(guid, watermark);
+        self.watermark_images.insert(
+            (document, index),
+            Kept {
+                print,
+                value: image,
+            },
+        );
+    }
+
+    /// `guid` is that of the style the document belongs to.
+    pub(crate) fn read_old_colours(&mut self, document: Document, guid: &str, ids: BTreeSet<u32>) {
+        if !ids.is_empty() {
+            let print = Print::of(guid);
+            self.old_colours
+                .insert(document, Kept { print, value: ids });
+        }
+    }
+
+    /// `style` is the one at `index`, and `text` that of its record.
+    pub(crate) fn read_style_text(&mut self, index: usize, style: &Style, text: String) {
+        if !text.is_empty() {
+            let print = style_text_print(style);
+            self.style_texts.insert(index, Kept { print, value: text });
+        }
+    }
+
+    pub(crate) fn read_current_text(
+        &mut self,
+        styles: &[Style],
+        active: Option<usize>,
+        features: &Features,
+        text: String,
+    ) {
+        if let Some(print) = current_text_print(styles, active, features) {
+            if !text.is_empty() {
+                self.current_text = Some(Kept { print, value: text });
+            }
+        }
+    }
+
+    pub(crate) fn read_active_style(
+        &mut self,
+        index: usize,
+        guid: &str,
+        settings: RenderingOptions,
+    ) {
+        let print = Print::of(guid);
+        self.active_style.insert(
+            index,
+            Kept {
+                print,
+                value: settings,
+            },
+        );
+    }
+}
+
+// ---- writing
+impl Carried {
+    /// What of this holds for `model`: the values whose owner is as read.
+    /// The current-settings document is compared where it is written
+    /// ([`unedited`](Self::unedited)).
+    pub(crate) fn matching(&self, model: &Model) -> Carried {
+        let mut c = self.clone();
+        retain(&mut c.cameras, |site| {
+            let (name, camera) = match *site {
+                Site::View => ("", model.camera.as_ref()),
+                Site::Scene(i) => {
+                    let s = model.scenes.get(i)?;
+                    (s.name.as_str(), s.camera.as_ref())
+                }
+                Site::Definition(i) => {
+                    let d = model.definitions.get(i)?;
+                    (d.name.as_str(), d.thumbnail_camera.as_ref())
+                }
+            };
+            camera.map(|c| Print::camera(name, c))
+        });
+        retain(&mut c.paint_flags, |site| {
+            let (name, ro) = match *site {
+                Site::View => ("", model.rendering.as_ref()),
+                Site::Scene(i) => {
+                    let s = model.scenes.get(i)?;
+                    (s.name.as_str(), s.rendering.as_ref())
+                }
+                Site::Definition(_) => return None,
+            };
+            ro.map(|r| Print::paint(name, r))
+        });
+        let options = options_print(&model.attributes, &model.units, &model.animation);
+        if c.option_sets.as_ref().is_some_and(|k| k.print != options) {
+            c.option_sets = None;
+        }
+        retain(&mut c.unnumbered, |&i| {
+            model.save_history.get(i).map(Print::of)
+        });
+        retain(&mut c.active_style, |&i| {
+            model.styles.get(i).map(|s| Print::of(s.guid.as_str()))
+        });
+        retain(&mut c.material_previews, |&i| {
+            model.materials.get(i).map(|m| {
+                let d = material_dictionaries(model, i);
+                material_preview_print(m, &d, &model.features, i)
+            })
+        });
+        retain(&mut c.watermark_images, |&(document, i)| {
+            let (guid, list) = match document {
+                Some(s) => {
+                    let style = model.styles.get(s)?;
+                    (Some(style.guid.as_str()), &style.watermarks)
+                }
+                None => (None, &model.watermarks),
+            };
+            list.get(i).map(|w| watermark_print(guid, w))
+        });
+        retain(&mut c.old_colours, |&document| {
+            let style = document.or(model.active_style)?;
+            model.styles.get(style).map(|s| Print::of(s.guid.as_str()))
+        });
+        retain(&mut c.style_texts, |&i| {
+            model.styles.get(i).map(style_text_print)
+        });
+        let now = current_text_print(&model.styles, model.active_style, &model.features);
+        if c.current_text
+            .as_ref()
+            .is_some_and(|k| Some(k.print) != now)
+        {
+            c.current_text = None;
+        }
+        retain(&mut c.material_sources, |&i| {
+            model.materials.get(i).map(name_print)
+        });
+        c.retain_nested(model);
+        c.retain_values(model);
+        retain(&mut c.layer_previews, |&i| {
+            model.layers.get(i).map(layer_preview_print)
+        });
+        // A block no longer as read keeps its count of unread values, for
+        // the note about them.
+        for (&i, kept) in &mut c.material_blocks {
+            let now = model
+                .materials
+                .get(i)
+                .map(|m| material_print(m, &material_dictionaries(model, i)));
+            if now != Some(kept.print) {
+                kept.value.text = None;
+            }
+        }
+        c
+    }
+
+    /// Keep the nested blocks whose dictionary and owner are as read.
+    fn retain_nested(&mut self, model: &Model) {
+        let mut prints = OwnerPrints::default();
+        let held = by_owner(model);
+        self.nested.retain(|&(owner, index), kept| {
+            held.get(&owner)
+                .and_then(|d| d.get(index))
+                .is_some_and(|d| nested_print(prints.of(model, owner), d) == kept.print)
+        });
+    }
+
+    /// Keep the value records whose entry and owner are as read.
+    fn retain_values(&mut self, model: &Model) {
+        if self.values.is_empty() {
+            return;
+        }
+        let mut prints = OwnerPrints::default();
+        let mut as_read = ValueRecords::default();
+        each_entry(model, |key, _, _, value| {
+            let kept = self
+                .values
+                .get_mut(&key.0)
+                .and_then(|names| names.get_mut(&key.1))
+                .and_then(|entries| entries.remove(&(key.2.clone(), key.3)));
+            if let Some(kept) = kept {
+                if value_print(prints.of(model, key.0), &key.1, &key.2, value) == kept.print {
+                    let (owner, name, entry, n) = key;
+                    as_read
+                        .entry(owner)
+                        .or_default()
+                        .entry(name)
+                        .or_default()
+                        .insert((entry, n), kept);
+                }
+            }
+        });
+        self.values = as_read;
+    }
+
+    /// How many dictionaries of `model` have a nested block, for the note
+    /// of a writer that writes none.
+    pub(crate) fn nested_count(&self, model: &Model) -> usize {
+        let mut c = Carried {
+            nested: self.nested.clone(),
+            ..Carried::default()
+        };
+        c.retain_nested(model);
+        c.nested.len()
+    }
+
+    /// Drop the material previews that no longer show their material:
+    /// `written` is `model` without what the row written leaves out.
+    pub(crate) fn drop_changed_previews(&mut self, model: &Model, written: &Model) {
+        self.material_previews.retain(|&i, _| {
+            material_features(&model.features, i, true)
+                == material_features(&written.features, i, true)
+        });
+    }
+
+    /// Drop the values whose record the build `row` does not hold.
+    pub(crate) fn drop_for(&mut self, row: &Row) {
+        if !row.has(BOX_FLAG) {
+            self.cameras.clear();
+        }
+        if !row.has(PAINT_FLAG) {
+            self.paint_flags.clear();
+        }
+        if !row.has(HISTORY_BUILD) {
+            self.unnumbered.clear();
+        }
+        if !row.has(MATERIAL_THUMBNAIL) {
+            self.material_previews.clear();
+        }
+        if !row.has(LAYER_PREVIEW) || !row.has(MATERIAL_THUMBNAIL) {
+            self.layer_previews.clear();
+        }
+    }
+
+    /// The nested block of the dictionary at `index` of those of `owner`,
+    /// empty where none is carried.
+    pub(crate) fn nested_block(&self, owner: Owner, index: usize) -> &[u8] {
+        self.nested
+            .get(&(owner, index))
+            .map_or(&[], |k| &k.value[..])
+    }
+
+    /// The value record carried for an entry: that of the dictionary
+    /// `name` of `owner` at `key`, after `before` entries of the owner of
+    /// both names.
+    pub(crate) fn value_record(
+        &self,
+        owner: Owner,
+        name: &str,
+        key: &str,
+        before: usize,
+    ) -> Option<&[u8]> {
+        if self.values.is_empty() {
+            return None;
+        }
+        self.values
+            .get(&owner)?
+            .get(name)?
+            .get(&(key.to_string(), before))
+            .map(|k| &k.value[..])
+    }
+
+    /// What was read of the XML of `material`, the one at `index`.
+    fn source(&self, index: usize, material: &Material) -> Option<&ReadSource> {
+        self.material_sources
+            .get(&index)
+            .filter(|k| k.print == name_print(material))
+            .map(|k| &k.value)
+    }
+
+    /// The unused `trans` of `material`.
+    pub(crate) fn unused_trans(&self, index: usize, material: &Material) -> Option<f64> {
+        self.source(index, material)?.source.trans
+    }
+
+    /// Where the image of `material` was read from.
+    pub(crate) fn image_source(&self, index: usize, material: &Material) -> Option<&ImageSource> {
+        self.source(index, material)?.source.image.as_ref()
+    }
+
+    /// The `file_name` read for the image of `material`, while it holds
+    /// the image read with it.
+    pub(crate) fn image_file_name(&self, index: usize, material: &Material) -> Option<&str> {
+        let read = self.source(index, material)?;
+        if read.image != material_image_print(material) {
+            return None;
+        }
+        read.source.image.as_ref().map(|i| i.file_name.as_str())
+    }
+
+    /// The camera byte of the camera at `site`; 0 where none is carried.
+    pub(crate) fn camera_byte(&self, site: Site) -> u8 {
+        self.cameras.get(&site).map_or(0, |k| k.value)
+    }
+
+    /// The paint-tool flag of the settings at `site`; 0 where none is
+    /// carried.
+    pub(crate) fn paint_flag(&self, site: Site) -> u8 {
+        self.paint_flags.get(&site).map_or(0, |k| k.value)
+    }
+
+    /// The meta strings, empty where none were read.
+    pub(crate) fn meta_strings(&self) -> &[Vec<u8>; 4] {
+        &self.meta_strings
+    }
+
+    /// The option sets as read; empty where none are carried.
+    pub(crate) fn option_sets(&self) -> &[(String, Record)] {
+        self.option_sets.as_ref().map_or(&[], |k| &k.value)
+    }
+
+    pub(crate) fn line_colour(&self, index: usize) -> Option<[u8; 4]> {
+        self.line_colours.get(index).copied()
+    }
+
+    /// Whether the history entry at `index` was read without a number.
+    pub(crate) fn had_no_number(&self, index: usize) -> bool {
+        self.unnumbered.contains_key(&index)
+    }
+
+    pub(crate) fn material_block(&self, index: usize) -> Option<&MaterialBlock> {
+        self.material_blocks.get(&index).map(|k| &k.value)
+    }
+
+    pub(crate) fn material_preview(&self, index: usize) -> Option<&[u8]> {
+        self.material_previews.get(&index).map(|k| &k.value[..])
+    }
+
+    pub(crate) fn layer_preview(&self, index: usize) -> Option<&[u8]> {
+        self.layer_previews.get(&index).map(|k| &k.value[..])
+    }
+
+    /// The settings read for the style at `index`, when it was the active
+    /// one.
+    pub(crate) fn active_style(&self, index: usize) -> Option<&RenderingOptions> {
+        self.active_style.get(&index).map(|k| &k.value)
+    }
+
+    /// What was read of the image of the watermark at `index` of the list
+    /// of `document`.
+    pub(crate) fn watermark_image(
+        &self,
+        document: Document,
+        index: usize,
+    ) -> Option<&WatermarkImage> {
+        self.watermark_images
+            .get(&(document, index))
+            .map(|k| &k.value)
+    }
+
+    /// The colour items of `document` held as variant type 5.
+    pub(crate) fn old_colours(&self, document: Document) -> Option<&BTreeSet<u32>> {
+        self.old_colours.get(&document).map(|k| &k.value)
+    }
+
+    /// The record text of the saved style at `index`, empty where none is
+    /// carried.
+    pub(crate) fn style_text(&self, index: usize) -> &str {
+        self.style_texts.get(&index).map_or("", |k| &k.value)
+    }
+
+    /// The text of the current-settings record, empty where none is
+    /// carried.
+    pub(crate) fn current_text(&self) -> &str {
+        self.current_text.as_ref().map_or("", |k| &k.value)
+    }
+
+    pub(crate) fn has_document(&self, style: &str) -> bool {
+        self.documented.iter().any(|n| n == style)
+    }
+
+    /// The stored document while the current settings and the hatch of
+    /// the display settings are still the ones read with it.
+    pub(crate) fn unedited(
+        &self,
+        current: Option<&RenderingOptions>,
+        hatch: Option<&RenderHatch>,
+    ) -> Option<&WorkingStyle> {
+        self.working
+            .as_deref()
+            .filter(|w| w.is_as_read(current) && hatch == w.hatch_as_read.as_ref())
+    }
+
+    /// What was read, once the current settings have been edited. The
+    /// hatch is left out: the modified flag compares the other settings.
+    pub(crate) fn edited(&self, current: Option<&RenderingOptions>) -> Option<&WorkingStyle> {
+        self.working.as_deref().filter(|w| !w.is_as_read(current))
+    }
+
+    /// For a release without the hatch of the display settings: cleared as
+    /// in the features, so that doing so is no edit.
+    pub(crate) fn drop_render_hatch(&mut self) {
+        if let Some(w) = self.working.as_deref_mut() {
+            w.hatch_as_read = None;
+        }
+    }
+
+    /// For a release without the default section fill style: cleared as
+    /// in the current settings, so that doing so is no edit.
+    pub(crate) fn drop_default_section_fill_style(&mut self) {
+        if let Some(w) = self.working.as_deref_mut() {
+            w.settings.default_section_fill_style = None;
+            if let Some(r) = w.as_read.as_mut() {
+                r.default_section_fill_style = None;
+            }
+        }
+    }
+}

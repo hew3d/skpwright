@@ -51,31 +51,30 @@ fn documents(file: &[u8]) -> [BTreeMap<u32, String>; 2] {
     })
 }
 
-/// Where the current settings equal the active style, telling the two
-/// apart changes nothing: the hashes are of the files written when the
-/// active style's document was taken from the current settings.
+/// Where the current settings equal the active style, the written bytes are
+/// held: a change to them is a change of the writer's output.
 #[test]
 fn equal_settings_write_the_same_bytes() {
     for (name, release, hash) in [
         (
             "2026/box.skp",
             Release::R2026,
-            "2f16815dc323dfb6a63dfe189823a68f091d26b386876227ec1ad4d6e73c6d1d",
+            "596e65f317a9cba219efddac0d15f6c3d1cd6664be1a50c8ba8b83ddef17df09",
         ),
         (
             "2026/box.skp",
             Release::R2027,
-            "b3536fb49d395aa202416139c08efcb847680642880ab4c80ea5ff11ce840759",
+            "0070ea2697c7a01a5d6105abcb730fa9008328cdabf94ecb902e48b8cf9dd931",
         ),
         (
             "2027/n-base.skp",
             Release::R2026,
-            "daa9a82ec21f17f3c218bc18e468fab277c0a729237c951fa6c63803830c0ff8",
+            "195fc7e89b72b75017900424b68abdfda85f87e29a39a572f0cdd0866487a41c",
         ),
         (
             "2027/n-base.skp",
             Release::R2027,
-            "8850f4aaf98fe5f91d5128937c02876d36c7b09e09db9fb256f6768c8aa72c3e",
+            "18da71f844565f396ab0bfadfe10126c7cf60eb00a58771ef567d1abf98a4ea4",
         ),
     ] {
         let m = Model::parse(&corpus(name)).unwrap();
@@ -149,9 +148,14 @@ fn an_active_style_without_a_document_takes_the_current_settings() {
     assert!(m.styles[m.active_style.unwrap()].items.is_empty());
 
     for target in [row(Release::R2027), ArchiveTarget::ByContent] {
-        let [s, c] = documents(&write(&m, target));
+        let [s, mut c] = documents(&write(&m, target));
         for (id, value) in &s {
             assert_eq!(c.get(id), Some(value), "item {id}, {target:?}");
+        }
+        // Every document of 27 holds 7019 and 7020; the 2026 source holds
+        // neither.
+        if matches!(target, ArchiveTarget::Build(_)) {
+            assert!(c.remove(&7019).is_some() && c.remove(&7020).is_some());
         }
         assert_eq!(c, current, "{target:?}");
     }

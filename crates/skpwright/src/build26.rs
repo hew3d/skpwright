@@ -13,8 +13,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::builds::{Build, Row, IS_LIVE, PAGE_715B};
+use crate::builds::{Build, Row, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
+use crate::carried::{Carried, Site};
 use crate::doc26::Document;
+use crate::features::RenderHatch;
 use crate::model::Error;
 use crate::settings::{
     Camera, RenderingOptions, RoKind, RoValue, ShadowInfo, Watermark, RO_FIELDS,
@@ -136,11 +138,200 @@ fn rgba(tag: u16, c: [u8; 4]) -> Record {
     Record::leaf(tag, c.to_vec())
 }
 
+/// The archive folder of each material, in list order. The names are taken
+/// in `taken`, which the layers' folders share.
+pub(crate) fn material_folders(materials: &[Material], taken: &mut HashSet<String>) -> Vec<String> {
+    materials
+        .iter()
+        .map(|m| {
+            let (Material::Solid { name, .. } | Material::Textured { name, .. }) = m;
+            folder_name(name, taken)
+        })
+        .collect()
+}
+
+/// Whether a file name ends in an extension.
+fn extension(file: &str) -> Option<&str> {
+    let (stem, ext) = file.rsplit_once('.')?;
+    (!stem.is_empty() && !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then_some(ext)
+}
+
+/// The file name of the image of a textured material, `material` being the
+/// one at `index` and `folder` its folder. A name without an extension takes
+/// that of the image's file name as read, else the one its format implies.
+/// It is never that of the folder's `material.xml`.
+pub(crate) fn texture_file_name(
+    carried: &Carried,
+    index: usize,
+    material: &Material,
+    folder: &str,
+) -> Option<String> {
+    let Material::Textured {
+        texture,
+        image_bytes,
+        ..
+    } = material
+    else {
+        return None;
+    };
+    let ext = image_bytes
+        .as_deref()
+        .map(xml26::image_ext)
+        .unwrap_or("jpg");
+    // The texture name can be the full path the image was loaded from
+    // (stream-container files keep it); the archive entry is its basename,
+    // as SketchUp's conversion writes it.
+    let base = texture
+        .as_deref()
+        .and_then(|t| t.rsplit(['/', '\\']).next())
+        .filter(|b| !b.is_empty())
+        .map(|b| b.replace([':', '*', '?', '"', '<', '>', '|'], "_"));
+    let name = match base {
+        Some(b) if extension(&b).is_some() => b,
+        Some(b) => {
+            let read = carried.image_file_name(index, material).and_then(extension);
+            format!("{b}.{}", read.unwrap_or(ext))
+        }
+        None => format!("{folder}.{ext}"),
+    };
+    // The folder's XML goes by this name, whatever the case: the image
+    // takes its format's extension behind it.
+    Some(if name.eq_ignore_ascii_case("material.xml") {
+        format!("{name}.{ext}")
+    } else {
+        name
+    })
+}
+
+/// The entry each textured material's image goes to. A material read with a
+/// path shares a member only with those read with the same path and still
+/// holding the same image; one without shares with any equal image.
+fn image_members(model: &Model, carried: &Carried, folders: &[String]) -> Vec<Option<String>> {
+    let own: Vec<Option<String>> = model
+        .materials
+        .iter()
+        .zip(folders)
+        .enumerate()
+        .map(|(i, (mat, folder))| {
+            let file = texture_file_name(carried, i, mat, folder)?;
+            Some(format!("materials/{folder}/{file}"))
+        })
+        .collect();
+    let read = |i: usize| match &model.materials[i] {
+        Material::Textured {
+            image_bytes: Some(b),
+            ..
+        } => carried
+            .image_source(i, &model.materials[i])
+            .map(|s| (s, b.as_slice())),
+        _ => None,
+    };
+    // Which material holds the member of each path read: the one in whose
+    // folder it was, else the first that names it.
+    let mut holder: HashMap<(&str, &[u8]), usize> = HashMap::new();
+    for i in 0..model.materials.len() {
+        if let Some((source, bytes)) = read(i).filter(|(s, _)| s.own) {
+            holder.entry((&source.path, bytes)).or_insert(i);
+        }
+    }
+    let mut first: HashMap<&[u8], usize> = HashMap::new();
+    let mut members: Vec<Option<String>> = Vec::with_capacity(own.len());
+    for (i, mat) in model.materials.iter().enumerate() {
+        let member = match mat {
+            Material::Textured {
+                image_bytes: Some(b),
+                ..
+            } => {
+                let at = match read(i) {
+                    Some((source, bytes)) => *holder.entry((&source.path, bytes)).or_insert(i),
+                    None => *first.get(b.as_slice()).unwrap_or(&i),
+                };
+                let member = if at < i {
+                    members[at].clone()
+                } else {
+                    own[at].clone()
+                };
+                first.entry(b).or_insert(at);
+                member
+            }
+            _ => own[i].clone(),
+        };
+        members.push(member);
+    }
+    members
+}
+
+/// The `file_name` carried for, and the image `id` of, each of the `count`
+/// watermarks of `document`. An id read is kept. Otherwise the watermark's
+/// place in the list, from 1, unless a kept id or an earlier place already
+/// holds that number, in which case the next free number.
+fn watermark_images(
+    carried: &Carried,
+    document: crate::carried::Document,
+    count: usize,
+) -> Vec<(Option<&str>, u32)> {
+    let read: Vec<Option<&crate::carried::WatermarkImage>> = (0..count)
+        .map(|i| carried.watermark_image(document, i))
+        .collect();
+    let mut taken: HashSet<u32> = read.iter().flatten().filter_map(|r| r.id).collect();
+    (0..count)
+        .map(|i| {
+            let id = read[i].and_then(|r| r.id).unwrap_or_else(|| {
+                let mut n = i as u32 + 1;
+                while taken.contains(&n) {
+                    n += 1;
+                }
+                taken.insert(n);
+                n
+            });
+            (read[i].and_then(|r| r.file_name.as_deref()), id)
+        })
+        .collect()
+}
+
+/// A dictionary with what was carried for it.
+#[derive(Clone)]
+struct Held {
+    dictionary: crate::Dictionary,
+    /// The payload of its nested block, empty where there is none.
+    nested: Vec<u8>,
+    /// The payload of the value record carried for an entry, by its key and
+    /// how many entries of the dictionary before it have that key.
+    values: HashMap<(String, usize), Vec<u8>>,
+}
+
+impl Held {
+    /// A dictionary that nothing is carried for.
+    fn new(dictionary: crate::Dictionary) -> Held {
+        Held {
+            dictionary,
+            nested: Vec::new(),
+            values: HashMap::new(),
+        }
+    }
+}
+
 /// A dictionary of the model (§16.8).
-fn dictionary_record(d: &crate::Dictionary, lost: &mut usize) -> Record {
+fn dictionary_record(held: &Held, lost: &mut usize) -> Record {
+    let Held {
+        dictionary: d,
+        nested,
+        values,
+    } = held;
     let mut kv = Vec::with_capacity(d.entries.len() * 2);
+    let mut seen: HashMap<&str, usize> = HashMap::new();
     for (k, v) in &d.entries {
-        match model_value(v, lost) {
+        let before = seen.entry(k).or_default();
+        let read = (!values.is_empty())
+            .then(|| values.get(&(k.clone(), *before)))
+            .flatten();
+        *before += 1;
+        let record = match read {
+            Some(payload) => Some(Record::leaf(0x38A4, &payload[..])),
+            None => model_value(v, lost),
+        };
+        match record {
             Some(r) => {
                 kv.push(Record::string(0x36B6, k));
                 kv.push(r);
@@ -151,11 +342,23 @@ fn dictionary_record(d: &crate::Dictionary, lost: &mut usize) -> Record {
     Record::kids(
         0x36B3,
         vec![
-            Record::empty(0x36B0),
+            if nested.is_empty() {
+                Record::empty(0x36B0)
+            } else {
+                Record::leaf(0x36B0, &nested[..])
+            },
             Record::string(0x36B4, &d.name),
             Record::kids(0x36B5, kv),
             Record::u32(0x36B7, d.flag),
         ],
+    )
+}
+
+/// The attribute record (`0x05dd`) of a set of dictionaries.
+fn attribute_record(set: Vec<Record>) -> Record {
+    Record::kids(
+        0x05DD,
+        vec![Record::kids(0x36B1, vec![Record::kids(0x36B2, set)])],
     )
 }
 
@@ -235,6 +438,20 @@ fn option_set(name: &str, pairs: Vec<(&str, Record)>) -> Record {
     )
 }
 
+/// Give the option set `set` the value record `value` under `key`.
+fn set_pair(set: &mut Record, key: &str, value: Record) {
+    let Some(pairs) = set.get_mut(0x61AC).and_then(Record::children_mut) else {
+        return;
+    };
+    let at = pairs
+        .iter()
+        .position(|r| r.tag == 0x61AD && r.bytes() == Some(key.as_bytes()));
+    match at.and_then(|i| pairs.get_mut(i + 1)) {
+        Some(old) => *old = value,
+        None => pairs.extend([Record::string(0x61AD, key), value]),
+    }
+}
+
 // ---------------------------------------------------------------- settings
 
 /// A camera record (§16.9).
@@ -280,7 +497,8 @@ pub(crate) fn upright(c: &Camera) -> [f64; 3] {
         .unwrap_or([0.0, 0.0, 1.0])
 }
 
-fn camera_record(c: &Camera) -> Record {
+/// `byte` is the carried `0x34ce` (§16.9).
+fn camera_record(c: &Camera, byte: u8) -> Record {
     let up = upright(c);
     Record::kids(
         0x34BC,
@@ -302,7 +520,7 @@ fn camera_record(c: &Camera) -> Record {
             Record::f64(0x34CB, c.scale_2d),
             Record::f64(0x34CC, c.offset_2d[0]),
             Record::f64(0x34CD, c.offset_2d[1]),
-            Record::u8(0x34CE, 0),
+            Record::u8(0x34CE, byte),
         ],
     )
 }
@@ -329,8 +547,19 @@ fn default_camera() -> Camera {
 /// decoded fields from `ro` over the constants every corpus file shares
 /// (the values of the default template's style). `sketchy`: the style
 /// these settings belong to draws its edges with strokes, which sets
-/// `0x7342` (§16.10, `style-sketchy`).
-fn rendering_record(ro: &RenderingOptions, sketchy: bool) -> Record {
+/// `0x7342` (§16.10, `style-sketchy`). `hatch` and `fill_style` are the
+/// view's: a scene passes `None` and `false`. The hatch block takes the
+/// record's own section fill colour, with a hatch or without (§16.22;
+/// `corpus/2027/g-page-folders.skp` holds scenes with the plain block; that
+/// a scene's follows its own `0x7373` is a candidate). `paint` is the carried
+/// paint-tool flag `0x7382`.
+fn rendering_record(
+    ro: &RenderingOptions,
+    sketchy: bool,
+    hatch: Option<&RenderHatch>,
+    fill_style: bool,
+    paint: u8,
+) -> Record {
     // (tag, default bytes) in record order.
     let u8v = |t: u16, v: u8| (t, vec![v]);
     let u32v = |t: u16, v: u32| (t, v.to_le_bytes().to_vec());
@@ -407,7 +636,7 @@ fn rendering_record(ro: &RenderingOptions, sketchy: bool) -> Record {
         f64v(0x737D, 1.0),
         u8v(0x737E, 1),
         f64v(0x737F, 0.8),
-        u8v(0x7382, 0),
+        u8v(0x7382, paint),
         u8v(0x7383, 0),
         f32v(0x7385, 10.0),
         u32v(0x7386, 0),
@@ -415,15 +644,6 @@ fn rendering_record(ro: &RenderingOptions, sketchy: bool) -> Record {
         f32v(0x7389, 1.0),
         col(0x738A, [0, 0, 0, 0xFF]),
     ];
-    // The default section fill style flag follows the section fill colour
-    // when the settings name it (2027 files); older files lack it.
-    if ro.default_section_fill_style.is_some() {
-        let at = fields
-            .iter()
-            .position(|(t, _)| *t == 0x7373)
-            .map_or(fields.len(), |p| p + 1);
-        fields.insert(at, u8v(0x738C, 0));
-    }
     for (field, (_, v)) in RO_FIELDS.iter().zip(ro.values()) {
         let Some(v) = v else { continue };
         // Encoded by the record's kind: a bool-typed setting can live in a
@@ -445,13 +665,36 @@ fn rendering_record(ro: &RenderingOptions, sketchy: bool) -> Record {
             slot.1 = m.to_le_bytes().to_vec();
         }
     }
-    Record::kids(
+    // The default section fill style flag follows the section fill colour,
+    // and the hatch settings stand between them.
+    let at = fields
+        .iter()
+        .position(|(t, _)| *t == 0x7373)
+        .map_or(fields.len(), |p| p + 1);
+    fields.insert(at, u8v(0x738C, fill_style as u8));
+    let block = RenderHatch {
+        color: section_fill_color(&fields),
+        ..hatch.cloned().unwrap_or_default()
+    };
+    let mut record = Record::kids(
         0x733C,
         fields
             .into_iter()
             .map(|(t, b)| Record::leaf(t, b))
             .collect(),
-    )
+    );
+    crate::build26x::insert_render_hatch(&mut record, &block);
+    record
+}
+
+/// The section fill colour (`0x7373`) among the fields of a rendering
+/// record.
+fn section_fill_color(fields: &[(u16, Vec<u8>)]) -> [u8; 4] {
+    fields
+        .iter()
+        .find(|f| f.0 == 0x7373)
+        .and_then(|f| f.1[..].try_into().ok())
+        .unwrap_or([0, 0, 0, 255])
 }
 
 /// The bytes of a rendering-option value in a record of `kind`.
@@ -543,7 +786,10 @@ fn axes_record(a: Option<&crate::Axes>) -> Record {
 }
 
 /// The twelve stock line styles of every file (§16.14).
-fn line_styles(ids: &mut Ids) -> Record {
+fn line_styles(ids: &mut Ids, row: &Row, carried: &Carried) -> Record {
+    // Black, opaque from 26 (`corpus/2026/box.skp`); empty before it
+    // (`corpus/2021/Clip2040_v1.skp`).
+    let alpha = if row.major_minor().0 >= 26 { 0xFF } else { 0 };
     const STOCK: [(&str, &str); 12] = [
         ("Solid Basic", "16.0"),
         ("Short dash", "6.0, -6.0"),
@@ -572,7 +818,8 @@ fn line_styles(ids: &mut Ids) -> Record {
     ];
     let styles = STOCK
         .iter()
-        .map(|(name, pattern)| {
+        .enumerate()
+        .map(|(i, (name, pattern))| {
             Record::kids(
                 0x4076,
                 vec![
@@ -581,7 +828,7 @@ fn line_styles(ids: &mut Ids) -> Record {
                     Record::string(0x4078, pattern),
                     Record::f64(0x407A, 1.0),
                     Record::f64(0x4079, 1.0),
-                    rgba(0x407B, [0, 0, 0, 0xFF]),
+                    rgba(0x407B, carried.line_colour(i).unwrap_or([0, 0, 0, alpha])),
                     Record::u8(0x407C, 0),
                 ],
             )
@@ -593,13 +840,6 @@ fn line_styles(ids: &mut Ids) -> Record {
     )
 }
 
-/// The archive folder SketchUp derives from a material name: `* < > :`
-/// (and path separators) become `_`; a name already taken gets a numeric
-/// suffix.
-/// A folder name for an entry path: path separators and the characters
-/// Windows forbids become `_`, the two dot names become `_`, and names
-/// already taken (compared without case, since SketchUp extracts entries
-/// onto file systems that may fold it) get a numeric suffix.
 /// A sketchy-edge style's stroke images beside its document (§16.14).
 fn stroke_entries(doc: &mut Document, folder: &str, strokes: Option<&crate::Strokes>) {
     let Some(st) = strokes else { return };
@@ -611,6 +851,11 @@ fn stroke_entries(doc: &mut Document, folder: &str, strokes: Option<&crate::Stro
     }
 }
 
+/// The archive folder of a name, as SketchUp derives it from a material
+/// name: path separators and the characters Windows forbids become `_`, the
+/// two dot names become `_`, and names already taken (compared without
+/// case, since SketchUp extracts entries onto file systems that may fold
+/// it) get a numeric suffix.
 pub(crate) fn folder_name(name: &str, taken: &mut HashSet<String>) -> String {
     let base: String = name
         .chars()
@@ -683,7 +928,7 @@ struct Tables {
     /// Instance ids by persistent id, for anchor instance paths.
     instance_of_pid: HashMap<u32, u64>,
     /// The model's dictionaries, by owner.
-    dicts: HashMap<crate::Owner, Vec<crate::Dictionary>>,
+    dicts: HashMap<crate::Owner, Vec<Held>>,
     /// Dictionary values of a type the 2026 container is not known to
     /// hold, left out.
     lost_values: usize,
@@ -720,10 +965,7 @@ impl Tables {
             .map(|d| dictionary_record(d, &mut self.lost_values))
             .collect();
         set.extend(more);
-        Some(Record::kids(
-            0x05DD,
-            vec![Record::kids(0x36B1, vec![Record::kids(0x36B2, set)])],
-        ))
+        Some(attribute_record(set))
     }
 
     fn note(&mut self, pid: u32, id: u64, is_root: bool) {
@@ -2439,9 +2681,9 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     Ok(())
 }
 
-/// The build `target` names for `model` (§16.27) and the header's version
-/// label, or the error for a target that is not written.
-fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<(Build, String), Error> {
+/// The build `target` names for `model` (§16.27), or the error for a target
+/// that is not written. The header's label is the build's.
+fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<Build, Error> {
     use crate::{ArchiveTarget, Revision};
     let revision = match target {
         // The lowest revision that holds the content, and no lower than
@@ -2471,40 +2713,30 @@ fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<(Build, Str
                     release.number()
                 ))
             })?;
-            return Ok((build, build.row().version()));
+            return Ok(build);
         }
-        ArchiveTarget::Build(build) => return Ok((build, build.row().version())),
+        ArchiveTarget::Build(build) => return Ok(build),
     };
-    let build = Build::of_revision(revision);
-    // A model read from a 2026 file keeps its header label at revision 17.
-    let version = if revision == Revision::R17 && model.version.starts_with("{26.") {
-        model.version.clone()
-    } else {
-        build.row().version()
-    };
-    Ok((build, version))
+    Ok(Build::of_revision(revision))
 }
 
 pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<Document, Error> {
     validate(model)?;
-    let (target, version) = target_row(model, target)?;
+    let target = target_row(model, target)?;
+    #[cfg(not(feature = "mutation"))]
     let row = target.row();
-    // The mutation test's wrong value, if it has one for this row; a wrong
-    // label is the header's too.
+    // The mutation test's wrong value, if it has one for this row.
     #[cfg(feature = "mutation")]
-    let mutated = crate::builds::mutation::row(target);
-    #[cfg(feature = "mutation")]
-    let (version, row) = if version == row.version() {
-        (mutated.version(), &mutated)
-    } else {
-        (version, &mutated)
-    };
-    let doc = if let Some((kept, notes)) = crate::build26x::strip_to_row(model, row) {
-        let mut doc = build(&kept, row, &version)?;
+    let row = &crate::builds::mutation::row(target);
+    // What the model carries, held to the model as it was handed over.
+    let mut carried = model.carried.matching(model);
+    let doc = if let Some((kept, notes)) = crate::build26x::strip_to_row(model, row, &mut carried) {
+        carried.drop_changed_previews(model, &kept);
+        let mut doc = build(&kept, row, &carried)?;
         doc.notes.splice(0..0, notes);
         doc
     } else {
-        build(model, row, &version)?
+        build(model, row, &carried)?
     };
     #[cfg(feature = "mutation")]
     let doc = {
@@ -2516,9 +2748,10 @@ pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<
 }
 
 /// The document of `model` as the build `row` writes it, which holds every
-/// feature the model has. `model` is validated.
-fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
-    let mut doc = Document::blank(version, crate::Revision(row.revision));
+/// feature the model has. `model` is validated; `carried` holds what of its
+/// carried values applies.
+fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error> {
+    let mut doc = Document::blank(&row.version(), crate::Revision(row.revision));
     let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
     // Ids start past every persistent id the model carries.
@@ -2573,12 +2806,26 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
         vertex_of_pid: HashMap::new(),
         instance_of_pid: HashMap::new(),
         dicts: {
-            let mut by_owner: HashMap<crate::Owner, Vec<crate::Dictionary>> = HashMap::new();
+            let mut by_owner: HashMap<crate::Owner, Vec<Held>> = HashMap::new();
+            // The entries of each owner and pair of names met so far.
+            let mut seen: HashMap<(crate::Owner, &str, &str), usize> = HashMap::new();
             for a in &model.dictionaries {
-                by_owner
-                    .entry(a.owner)
-                    .or_default()
-                    .extend(a.dictionaries.iter().cloned());
+                let held = by_owner.entry(a.owner).or_default();
+                for d in &a.dictionaries {
+                    let mut read = Held::new(d.clone());
+                    read.nested = carried.nested_block(a.owner, held.len()).to_vec();
+                    let mut here: HashMap<&str, usize> = HashMap::new();
+                    for (key, _) in &d.entries {
+                        let before = seen.entry((a.owner, &d.name, key)).or_default();
+                        let at = here.entry(key).or_default();
+                        if let Some(v) = carried.value_record(a.owner, &d.name, key, *before) {
+                            read.values.insert((key.clone(), *at), v.to_vec());
+                        }
+                        *before += 1;
+                        *at += 1;
+                    }
+                    held.push(read);
+                }
             }
             by_owner
         },
@@ -2619,20 +2866,54 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
     let mut taken = HashSet::new();
     let mut material_ids = Vec::with_capacity(model.materials.len());
     let mut material_records = Vec::with_capacity(model.materials.len());
-    let mut image_owner: HashMap<Vec<u8>, String> = HashMap::new();
     let image_materials = crate::build17::image_materials(model);
-    for mat in &model.materials {
+    let (mut lost_unread, mut lost_material, mut lost_chars) = (0, 0, 0);
+    let mut lost_nested = 0;
+    let folders = material_folders(&model.materials, &mut taken);
+    let members = image_members(model, carried, &folders);
+    for (mat, folder) in model.materials.iter().zip(folders) {
         let id = ids.fresh();
         material_ids.push(id);
         let name = match mat {
             Material::Solid { name, .. } | Material::Textured { name, .. } => name.as_str(),
         };
-        let folder = folder_name(name, &mut taken);
+        // The material's dictionaries are in its document, not its record
+        // (§16.6): the block as read while they are unchanged.
+        let index = material_ids.len() - 1;
+        let held = tables
+            .dicts
+            .get(&crate::Owner::Material(index))
+            .map_or(&[][..], |h| &h[..]);
+        let as_read = carried.material_block(index);
+        let kept = as_read.and_then(|b| Some((b.text.clone()?, b.held.min(held.len()))));
+        // Beside the block as read, the dictionaries of the material's
+        // record stay in its record; a generated block takes them all.
+        let (block, in_document, in_record) = match kept {
+            Some((text, n)) => (Some(text), &held[..n], &held[n..]),
+            None => {
+                lost_unread += as_read.map_or(0, |b| b.unread);
+                let dicts: Vec<crate::Dictionary> =
+                    held.iter().map(|d| d.dictionary.clone()).collect();
+                let block = (!dicts.is_empty())
+                    .then(|| crate::matdict::block(&dicts, &mut lost_material, &mut lost_chars));
+                (block, held, &held[..0])
+            }
+        };
+        lost_nested += in_document.iter().filter(|d| !d.nested.is_empty()).count();
+        let mut record_entity = entity(id);
+        if let (false, Some(kids)) = (in_record.is_empty(), record_entity.children_mut()) {
+            let set = in_record
+                .iter()
+                .map(|d| dictionary_record(d, &mut tables.lost_values))
+                .collect();
+            kids.push(attribute_record(set));
+        }
+        let with_block = |xml: String| match &block {
+            Some(b) => crate::matdict::insert(xml, b).into_bytes(),
+            None => xml.into_bytes(),
+        };
         let mut rec = vec![
-            entity_with(
-                id,
-                tables.attributes(crate::Owner::Material(material_ids.len() - 1), None),
-            ),
+            record_entity,
             Record::string(0x32CC, &folder),
             // An image's own material is marked as such (§16.6).
             Record::u8(
@@ -2650,6 +2931,8 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
         if let Some(p) = pbr {
             crate::build26x::set_pbr_images(p, &folder, &mut doc);
         }
+        // The name the writer gives a textured material's image.
+        let mut image_name = None;
         match mat {
             Material::Solid {
                 rgba,
@@ -2659,15 +2942,15 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             } => {
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
-                    xml26::solid_material_xml(
+                    with_block(xml26::solid_material_xml(
                         row,
                         name,
                         [rgba[0], rgba[1], rgba[2]],
                         *opacity,
                         *colorize_type,
                         pbr,
-                    )
-                    .into_bytes(),
+                        carried.unused_trans(index, mat),
+                    )),
                 );
             }
             Material::Textured {
@@ -2686,32 +2969,21 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
                     .as_deref()
                     .map(xml26::image_ext)
                     .unwrap_or("jpg");
-                // The texture name can be the full path the image was
-                // loaded from (stream-container files keep it); the archive entry is
-                // its basename, as SketchUp's conversion writes it.
                 let texture_name = texture.clone().filter(|s| !s.is_empty());
-                let file_name = texture_name
-                    .as_deref()
-                    .and_then(|t| t.rsplit(['/', '\\']).next())
-                    .filter(|b| !b.is_empty())
-                    .map(|b| b.replace([':', '*', '?', '"', '<', '>', '|'], "_"))
-                    .unwrap_or_else(|| format!("{folder}.{ext}"));
-                let path = match image_bytes {
-                    Some(b) => match image_owner.get(b) {
-                        Some(p) => p.clone(),
-                        None => {
-                            let p = format!("materials/{folder}/{file_name}");
-                            doc.set_entry(&p, b.clone());
-                            image_owner.insert(b.clone(), p.clone());
-                            p
-                        }
-                    },
-                    None => format!("materials/{folder}/{file_name}"),
-                };
+                let file_name = texture_file_name(carried, index, mat, &folder).unwrap_or_default();
+                let path = members[index]
+                    .clone()
+                    .unwrap_or_else(|| format!("materials/{folder}/{file_name}"));
+                // A member in another folder is that material's to write.
+                if let Some(b) = image_bytes {
+                    if path.starts_with(&format!("materials/{folder}/")) {
+                        doc.set_entry(&path, b.clone());
+                    }
+                }
                 let avg = avg_rgba.unwrap_or([128, 128, 128, 255]);
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
-                    xml26::textured_material_xml(
+                    with_block(xml26::textured_material_xml(
                         row,
                         name,
                         &folder,
@@ -2731,15 +3003,31 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
                         *opacity,
                         *colorize_type,
                         pbr,
-                    )
-                    .into_bytes(),
+                        carried.unused_trans(index, mat),
+                    )),
                 );
                 if let Some(q) = jpeg_quality {
                     rec.push(Record::u32(0x32CD, *q));
                 } else if ext == "jpg" {
                     rec.push(Record::u32(0x32CD, 70));
                 }
+                image_name = Some(file_name);
             }
+        }
+        if let Some(jpeg) = carried.material_preview(index) {
+            let own = format!("materials/{folder}/");
+            let slot_entries: Vec<String> = pbr
+                .into_iter()
+                .flat_map(|p| {
+                    [&p.metallic, &p.roughness, &p.normal, &p.occlusion]
+                        .into_iter()
+                        .flatten()
+                        .map(|t| crate::build26x::slot_entry(&t.path, &folder))
+                })
+                .collect();
+            let slot_names = slot_entries.iter().filter_map(|e| e.strip_prefix(&own));
+            let names = image_name.as_deref().into_iter().chain(slot_names);
+            rec.extend(preview_item(&mut doc, &folder, names, jpeg));
         }
         // The hatch pattern the material uses (`0x32cf`), last.
         if let Some(&(_, h)) = model
@@ -2785,6 +3073,15 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             )
             .into_bytes(),
         );
+        let mut colour = vec![
+            entity(colour_id),
+            Record::string(0x32CC, &folder),
+            Record::u8(0x32CA, 1),
+            Record::empty(0x32CB),
+        ];
+        if let Some(jpeg) = carried.layer_preview(layer_ids.len() - 1) {
+            colour.push(preview_record(&mut doc, &folder, jpeg));
+        }
         let layer_attrs = tables.attributes(crate::Owner::Layer(layer_ids.len() - 1), None);
         layer_records.push(Record::kids(
             0x3C8C,
@@ -2792,18 +3089,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
                 entity_with(id, layer_attrs),
                 Record::string(0x3C8D, &l.name),
                 Record::u8(0x3C8E, (!l.visible) as u8),
-                Record::kids(
-                    0x3C8F,
-                    vec![Record::kids(
-                        0x32C8,
-                        vec![
-                            entity(colour_id),
-                            Record::string(0x32CC, &folder),
-                            Record::u8(0x32CA, 1),
-                            Record::empty(0x32CB),
-                        ],
-                    )],
-                ),
+                Record::kids(0x3C8F, vec![Record::kids(0x32C8, colour)]),
                 Record::u32(0x3C90, 0),
             ],
         ));
@@ -2922,12 +3208,13 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
         .dicts
         .remove(&crate::Owner::Model)
         .unwrap_or_default();
-    let (mut properties, mut rest): (Vec<_>, Vec<_>) =
-        own.into_iter().partition(|d| d.name == "ModelProperties");
+    let (mut properties, mut rest): (Vec<_>, Vec<_>) = own
+        .into_iter()
+        .partition(|d| d.dictionary.name == "ModelProperties");
     // From revision 11 the properties say whether the model is live; a 2017
     // model's lack the entry, which SketchUp adds as false, in key order.
     // Before, they do not hold it.
-    for d in &mut properties {
+    for Held { dictionary: d, .. } in &mut properties {
         if !row.has(IS_LIVE) {
             d.entries.retain(|(k, _)| k != "IsLive");
         } else if !d.entries.iter().any(|(k, _)| k == "IsLive") {
@@ -2943,7 +3230,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
     // A model built without dictionaries takes a `GeoReference` from its
     // geo-location settings; one read from a file holds its own.
     if model.dictionaries.is_empty() {
-        rest.extend(geo_reference(model));
+        rest.extend(geo_reference(model).map(Held::new));
     }
     let geo_attrs = if rest.is_empty() {
         None
@@ -3001,6 +3288,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             0x251D,
             vec![camera_record(
                 d.thumbnail_camera.as_ref().unwrap_or(&thumbnail_camera()),
+                carried.camera_byte(Site::Definition(i)),
             )],
         )];
         match &d.thumbnail {
@@ -3118,23 +3406,60 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
     let mut wm_entries: HashMap<(String, u32), (String, u64)> = HashMap::new(); // (name, image crc) -> (path, id)
     let mut wm_taken: HashSet<String> = HashSet::new();
     let mut watermark_paths =
-        |doc: &mut Document, ids: &mut Ids, ws: &[Watermark]| -> Vec<(Watermark, String, u64)> {
+        |doc: &mut Document, ids: &mut Ids, ws: &[Watermark]| -> Vec<(usize, String, u64)> {
             ws.iter()
-                .filter_map(|w| {
+                .enumerate()
+                .filter_map(|(i, w)| {
                     let bytes = w.image_bytes.as_ref()?;
                     let (path, id) = wm_entries
                         .entry((w.name.clone(), crate::zip::crc32(bytes)))
                         .or_insert_with(|| {
-                            let base = folder_name(&w.name, &mut wm_taken);
+                            // The member takes what follows the last colon.
+                            let name = w.name.rsplit(':').next().unwrap_or_default();
+                            let base = folder_name(name, &mut wm_taken);
                             let p = format!("watermarks/{base}.{}", xml26::image_ext(bytes));
                             doc.set_entry(&p, bytes.clone());
                             (p, ids.fresh())
                         })
                         .clone();
-                    Some((w.clone(), path, id))
+                    Some((i, path, id))
                 })
                 .collect()
         };
+    // What the style documents take from the current view. A named style's
+    // document holds the default fill style off and the plain hatch in
+    // black (`corpus/2027/n-base.skp`).
+    let view = model.rendering.as_ref();
+    let default_ro = RenderingOptions::sketchup_default();
+    // The settings the view's rendering record is written from.
+    let view_ro = view.unwrap_or(&default_ro);
+    let black = RenderHatch::default();
+    let named_view = xml26::ViewSettings {
+        section_fill: view_ro.section_fill == Some(true),
+        section_fill_color: view_ro.section_fill_color.unwrap_or([0, 0, 0, 255]),
+        hatch: &black,
+        default_fill_style: false,
+    };
+    // A hatch is written in the section fill colour, as its record is
+    // (§16.22, `corpus/2027/g-render-hatch.skp`); without one the current
+    // document holds the default block, black under any fill colour
+    // (`corpus/2027/j-sec-fillcolor.skp`).
+    let fill = named_view.section_fill_color;
+    let hatch = model.features.render_hatch.as_ref();
+    if hatch.is_some_and(|h| h.color != fill) {
+        doc.notes.push(
+            "the section hatch of the display settings names a colour other than the section fill colour; the fill colour is written".to_string(),
+        );
+    }
+    let view_hatch = hatch.map_or_else(RenderHatch::default, |h| RenderHatch {
+        color: fill,
+        ..h.clone()
+    });
+    let current_view = xml26::ViewSettings {
+        hatch: &view_hatch,
+        default_fill_style: view_ro.default_section_fill_style == Some(true),
+        ..named_view
+    };
     let mut style_records = Vec::with_capacity(styles.len());
     let mut style_folders = HashSet::new();
     let mut active_xml = String::new();
@@ -3142,7 +3467,14 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
         let guid = guid_bytes(&s.guid).unwrap_or_else(|| random_guid(&mut seed));
         let wms = watermark_paths(&mut doc, &mut ids, &s.watermarks);
         let wm_ids: Vec<u64> = wms.iter().map(|w| w.2).collect();
-        let wms: Vec<(Watermark, String)> = wms.into_iter().map(|w| (w.0, w.1)).collect();
+        let images = watermark_images(carried, Some(i), s.watermarks.len());
+        let wms: Vec<xml26::WatermarkEntry<'_>> = wms
+            .into_iter()
+            .map(|(k, path, _)| {
+                let (file, id) = images[k];
+                (s.watermarks[k].clone(), path, file, id)
+            })
+            .collect();
         let folder = folder_name(&s.name, &mut style_folders);
         // A model read from the 2026 container holds each style's stored
         // settings, the active one's too, which may differ from the
@@ -3151,7 +3483,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
         // conversion writes it. A style read without its style document
         // holds no settings of its own; one whose document holds only
         // zeros looks the same, so the reader's list tells them apart.
-        let no_document = !model.carried_style.documented.contains(&s.name)
+        let no_document = !carried.has_document(&s.name)
             && s.settings == crate::RenderingOptions::default()
             && s.items.is_empty()
             && s.strokes.is_none();
@@ -3162,17 +3494,23 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
         } else {
             &s.settings
         };
-        let xml = xml26::style_xml(
-            row,
-            &s.name,
-            &s.description,
-            settings,
-            &wms,
-            &s.items,
-            s.strokes.as_ref(),
-        );
+        let document = |view: Option<xml26::ViewSettings<'_>>| {
+            xml26::style_xml(
+                row,
+                &s.name,
+                &s.description,
+                settings,
+                &wms,
+                &s.items,
+                s.strokes.as_ref(),
+                view,
+                carried.old_colours(Some(i)),
+            )
+        };
+        let xml = document(Some(named_view));
+        // The modified flag compares the style's own settings.
         if i == active_style {
-            active_xml.clone_from(&xml);
+            active_xml = document(None);
         }
         doc.set_entry(&format!("styles/{folder}/style.xml"), xml.into_bytes());
         stroke_entries(&mut doc, &folder, s.strokes.as_ref());
@@ -3181,7 +3519,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             vec![
                 entity(style_ids[i]),
                 Record::leaf(0x6B6D, guid.to_vec()),
-                Record::string(0x6B6E, &s.description),
+                Record::string(0x6B6E, carried.style_text(i)),
                 Record::string(0x6B6F, &folder),
                 Record::id_list(0x6B70, &wm_ids),
             ],
@@ -3191,10 +3529,14 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
     let current = &styles[active_style];
     let current_name = format!("{}_1", current.name);
     let current_guid = guid_bytes(&current.guid).unwrap_or_else(|| random_guid(&mut seed));
-    let current_wms: Vec<(Watermark, String)> =
+    let current_images = watermark_images(carried, None, model.watermarks.len());
+    let current_wms: Vec<xml26::WatermarkEntry<'_>> =
         watermark_paths(&mut doc, &mut ids, &model.watermarks)
             .into_iter()
-            .map(|w| (w.0, w.1))
+            .map(|(k, path, _)| {
+                let (file, id) = current_images[k];
+                (model.watermarks[k].clone(), path, file, id)
+            })
             .collect();
     let current_name_default = current_name.clone();
     let current_style = model.features.current_style.as_ref();
@@ -3220,7 +3562,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
         }
         items
     };
-    let stored = model.carried_style.unedited(model.rendering.as_ref());
+    let stored = carried.unedited(view, hatch);
     let (current_settings, current_items, current_strokes) = match stored {
         Some(w) => (&w.settings, w.items.clone(), w.strokes.as_ref()),
         None => (
@@ -3242,13 +3584,15 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             &current_wms,
             items,
             strokes,
+            Some(current_view),
+            carried.old_colours(None),
         )
     };
     let written = current_xml(current_settings, &current_items, current_strokes);
     // The modified flag (§16.14) compares settings: the source's while the
     // current settings are as read, and after an edit whether a style
     // setting is apart from the active style.
-    let modified = match model.carried_style.edited(model.rendering.as_ref()) {
+    let modified = match carried.edited(view) {
         Some(w) => {
             let before = match &w.as_read {
                 Some(r) => current_xml(r, &with_dashes(r.dashes), current.strokes.as_ref()),
@@ -3256,7 +3600,15 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             };
             crate::settings26::style_setting_differs(&written, &active_xml, &before)
         }
-        None => current_style.is_some_and(|c| c.modified),
+        None => {
+            // The active style's own settings, apart from those read.
+            current_style.is_some_and(|c| c.modified)
+                || carried.active_style(active_style).is_some_and(|read| {
+                    styles
+                        .get(active_style)
+                        .is_some_and(|s| !s.settings.same_bits(read))
+                })
+        }
     };
     doc.set_entry(
         &format!("styles/{current_folder}/style.xml"),
@@ -3276,7 +3628,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
                         0x6B6C,
                         vec![
                             Record::leaf(0x6B6D, current_guid.to_vec()),
-                            Record::string(0x6B6E, &current.description),
+                            Record::string(0x6B6E, carried.current_text()),
                             Record::string(0x6B6F, &current_folder),
                         ],
                     )],
@@ -3451,7 +3803,8 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
                 Record::u32(0x7149, bits),
             ];
             if let Some(c) = &s.camera {
-                kids.push(Record::kids(0x714A, vec![camera_record(c)]));
+                let byte = carried.camera_byte(Site::Scene(k));
+                kids.push(Record::kids(0x714A, vec![camera_record(c, byte)]));
             }
             if bits
                 & (SceneProperties::HIDDEN_GEOMETRY
@@ -3473,7 +3826,9 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             }
             if let Some(r) = &s.rendering {
                 let sketchy = styles[scene_style(s)].strokes.is_some();
-                kids.push(Record::kids(0x714D, vec![rendering_record(r, sketchy)]));
+                let paint = carried.paint_flag(Site::Scene(k));
+                let record = rendering_record(r, sketchy, None, false, paint);
+                kids.push(Record::kids(0x714D, vec![record]));
             }
             if let Some(sh) = &s.shadows {
                 kids.push(Record::kids(0x714E, vec![shadow_record(sh)]));
@@ -3559,80 +3914,118 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
     let units = written_units(model);
     let u = &units;
     let a = &model.animation;
+    // A set as a model that carries none has it.
+    let default_set = |name: &str| match name {
+        "PageOptions" => option_set(
+            name,
+            vec![
+                ("ShowTransition", value(&AttrValue::Bool(a.transitions))),
+                ("TransitionTime", value(&AttrValue::F64(a.transition_s))),
+            ],
+        ),
+        "SlideshowOptions" => option_set(
+            name,
+            vec![
+                ("LoopSlideshow", value(&AttrValue::Bool(a.loop_slideshow))),
+                ("SlideTime", value(&AttrValue::F64(a.delay_s))),
+            ],
+        ),
+        "UnitsOptions" => option_set(
+            name,
+            vec![
+                (
+                    "LengthPrecision",
+                    value(&AttrValue::Int(u.length_precision as i32)),
+                ),
+                (
+                    "LengthFormat",
+                    value(&AttrValue::Int(u.length_format as i32)),
+                ),
+                ("LengthUnit", value(&AttrValue::Int(u.length_unit as i32))),
+                ("LengthSnapEnabled", value(&AttrValue::Bool(u.length_snap))),
+                (
+                    "LengthSnapLength",
+                    value(&AttrValue::F64(u.length_snap_length)),
+                ),
+                (
+                    "AnglePrecision",
+                    value(&AttrValue::Int(u.angle_precision as i32)),
+                ),
+                ("AngleSnapEnabled", value(&AttrValue::Bool(u.angle_snap))),
+                ("SnapAngle", value(&AttrValue::F64(u.snap_angle))),
+                (
+                    "SuppressUnitsDisplay",
+                    value(&AttrValue::Bool(u.suppress_units_display)),
+                ),
+                (
+                    "ForceInchDisplay",
+                    value(&AttrValue::Bool(u.force_inch_display)),
+                ),
+                (
+                    "AreaUnit",
+                    value(&AttrValue::Int(u.area_unit.unwrap_or(0) as i32)),
+                ),
+                (
+                    "VolumeUnit",
+                    value(&AttrValue::Int(u.volume_unit.unwrap_or(0) as i32)),
+                ),
+                (
+                    "AreaPrecision",
+                    value(&AttrValue::Int(u.area_precision.unwrap_or(2) as i32)),
+                ),
+                (
+                    "VolumePrecision",
+                    value(&AttrValue::Int(u.volume_precision.unwrap_or(2) as i32)),
+                ),
+            ],
+        ),
+        // `NamedOptions` and `PrintOptions`.
+        _ => option_set(name, vec![]),
+    };
+    // The row picks which sets there are. Each is the one read, while what
+    // the sets hold is unchanged; the order is the file's when it was saved
+    // on the row's line (desktop or web) and its sets are exactly the row's.
+    let kept = carried.option_sets();
+    let held = row.option_sets();
+    let mut read: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
+    let mut order = read.clone();
+    read.sort_unstable();
+    let mut wanted = held.to_vec();
+    wanted.sort_unstable();
+    if crate::builds::saved_on_web(model) != row.web || read != wanted {
+        order = held.to_vec();
+    }
+    let sets = order
+        .into_iter()
+        .map(|name| {
+            let Some((_, set)) = kept.iter().find(|(n, _)| n == name) else {
+                return default_set(name);
+            };
+            let mut set = set.clone();
+            // As `written_units` changes them.
+            if name == "UnitsOptions" && model.units.length_format == 2 {
+                for (key, x) in [
+                    ("LengthFormat", u.length_format),
+                    ("LengthUnit", u.length_unit),
+                ] {
+                    set_pair(&mut set, key, value(&AttrValue::Int(x as i32)));
+                }
+            }
+            set
+        })
+        .collect();
+    let dropped_pairs = !held.contains(&PRINT_OPTIONS)
+        && kept.iter().any(|(name, set)| {
+            name == PRINT_OPTIONS && set.get(0x61AC).is_some_and(|p| !p.children().is_empty())
+        });
+    if dropped_pairs {
+        doc.notes.push(format!(
+            "the pairs of {PRINT_OPTIONS} are left out: this row does not write that set"
+        ));
+    }
     let options = Record::kids(
         0x0200,
-        vec![Record::kids(
-            0x61A8,
-            vec![Record::kids(
-                0x61A9,
-                vec![
-                    option_set(
-                        "PageOptions",
-                        vec![
-                            ("ShowTransition", value(&AttrValue::Bool(a.transitions))),
-                            ("TransitionTime", value(&AttrValue::F64(a.transition_s))),
-                        ],
-                    ),
-                    option_set("NamedOptions", vec![]),
-                    option_set(
-                        "SlideshowOptions",
-                        vec![
-                            ("LoopSlideshow", value(&AttrValue::Bool(a.loop_slideshow))),
-                            ("SlideTime", value(&AttrValue::F64(a.delay_s))),
-                        ],
-                    ),
-                    option_set(
-                        "UnitsOptions",
-                        vec![
-                            (
-                                "LengthPrecision",
-                                value(&AttrValue::Int(u.length_precision as i32)),
-                            ),
-                            (
-                                "LengthFormat",
-                                value(&AttrValue::Int(u.length_format as i32)),
-                            ),
-                            ("LengthUnit", value(&AttrValue::Int(u.length_unit as i32))),
-                            ("LengthSnapEnabled", value(&AttrValue::Bool(u.length_snap))),
-                            (
-                                "LengthSnapLength",
-                                value(&AttrValue::F64(u.length_snap_length)),
-                            ),
-                            (
-                                "AnglePrecision",
-                                value(&AttrValue::Int(u.angle_precision as i32)),
-                            ),
-                            ("AngleSnapEnabled", value(&AttrValue::Bool(u.angle_snap))),
-                            ("SnapAngle", value(&AttrValue::F64(u.snap_angle))),
-                            (
-                                "SuppressUnitsDisplay",
-                                value(&AttrValue::Bool(u.suppress_units_display)),
-                            ),
-                            (
-                                "ForceInchDisplay",
-                                value(&AttrValue::Bool(u.force_inch_display)),
-                            ),
-                            (
-                                "AreaUnit",
-                                value(&AttrValue::Int(u.area_unit.unwrap_or(0) as i32)),
-                            ),
-                            (
-                                "VolumeUnit",
-                                value(&AttrValue::Int(u.volume_unit.unwrap_or(0) as i32)),
-                            ),
-                            (
-                                "AreaPrecision",
-                                value(&AttrValue::Int(u.area_precision.unwrap_or(2) as i32)),
-                            ),
-                            (
-                                "VolumePrecision",
-                                value(&AttrValue::Int(u.volume_precision.unwrap_or(2) as i32)),
-                            ),
-                        ],
-                    ),
-                ],
-            )],
-        )],
+        vec![Record::kids(0x61A8, vec![Record::kids(0x61A9, sets)])],
     );
     let model_attrs = Record::kids(
         0x0209,
@@ -3726,7 +4119,6 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
 
     // ---- assemble model.dat
     let next_id = ids.fresh();
-    let default_ro = RenderingOptions::sketchup_default();
     let top = Record::kids(
         0x01F4,
         vec![
@@ -3742,21 +4134,24 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
                 0x01FA,
                 vec![camera_record(
                     model.camera.as_ref().unwrap_or(&default_camera()),
+                    carried.camera_byte(Site::View),
                 )],
             ),
             Record::kids(0x01FB, {
                 let sketchy = styles[active_style].strokes.is_some();
-                let mut ro =
-                    rendering_record(model.rendering.as_ref().unwrap_or(&default_ro), sketchy);
+                let mut ro = rendering_record(
+                    view_ro,
+                    sketchy,
+                    hatch,
+                    view_ro.default_section_fill_style == Some(true),
+                    carried.paint_flag(Site::View),
+                );
                 // The display settings' own dictionaries lead the record in
                 // an entity base without an id (§16.10).
                 if let Some(a) = tables.attributes(crate::Owner::RenderingOptions, None) {
                     if let crate::tree26::Body::Kids(k) = &mut ro.body {
                         k.insert(0, Record::kids(0x05DC, vec![a]));
                     }
-                }
-                if let Some(h) = &model.features.render_hatch {
-                    crate::build26x::insert_render_hatch(&mut ro, h);
                 }
                 vec![ro]
             }),
@@ -3767,7 +4162,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
                 )],
             ),
             Record::kids(0x01FC, vec![axes_record(model.axes.as_ref())]),
-            line_styles(&mut ids),
+            line_styles(&mut ids, row, carried),
             Record::kids(
                 0x01F7,
                 vec![Record::kids(0x30D4, {
@@ -3882,9 +4277,12 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
     );
     // `0x03e9` is the next id to allocate: past the line styles too.
     let mut top = top;
-    if let Some(list) = crate::build26x::hatch_list(model, &tables.hatch_ids, &mut doc) {
-        crate::build26x::insert_hatch_list(&mut top, list);
-    }
+    // The hatch list, the procedure registry and the coordinate reference
+    // system stand in every file of 27, empty where the model has none
+    // (`corpus/2027/n-base.skp`); `prune` takes them from earlier rows.
+    let list = crate::build26x::hatch_list(model, &tables.hatch_ids, &mut doc)
+        .unwrap_or_else(|| empty_list(0x0211, 0x7D00, 0x7D01));
+    crate::build26x::insert_hatch_list(&mut top, list);
     if let (Some(id), crate::tree26::Body::Kids(kids)) = (current_photo, &mut top.body) {
         if let Some(at) = kids.iter().position(|r| r.tag == 0x0201) {
             kids.insert(at + 1, Record::narrow(0x0202, id));
@@ -3902,15 +4300,17 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
     crate::build26x::apply_page_extras(model, &mut top, &folder_ids);
     let lost_owners = crate::owners26::write(model, &mut top, &mut |o| tables.attributes(o, None));
     crate::build26x::apply_environments(model, &mut top, &mut doc, &mut || ids.fresh());
-    if let (false, crate::tree26::Body::Kids(kids)) =
-        (model.features.procedure_kinds.is_empty(), &mut top.body)
-    {
-        kids.push(crate::build26x::procedure_registry(
-            &model.features.procedure_kinds,
-        ));
-    }
-    if let (Some(c), crate::tree26::Body::Kids(kids)) = (&model.features.crs, &mut top.body) {
-        kids.push(crate::build26x::crs_section(c));
+    if let crate::tree26::Body::Kids(kids) = &mut top.body {
+        let kinds = &model.features.procedure_kinds;
+        kids.push(if kinds.is_empty() {
+            Record::kids(0x0215, vec![Record::empty(0x7D82)])
+        } else {
+            crate::build26x::procedure_registry(kinds)
+        });
+        kids.push(match &model.features.crs {
+            Some(c) => crate::build26x::crs_section(c),
+            None => Record::kids(0x0218, vec![Record::empty(0x7E90)]),
+        });
     }
     let last = ids.fresh();
     if let Some(r) = top.path_mut(&[0x01F5, 0x03E8, 0x03E9]) {
@@ -3958,6 +4358,7 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             xml26::now_secs(),
             row,
             &model.save_history,
+            carried,
             [&thumbnail, &preview],
         ),
     );
@@ -3966,6 +4367,20 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
     if jpegs_left_out > 0 {
         doc.notes.push(format!(
             "{jpegs_left_out} previews are JPEGs and are left out: no confirmed save of this row holds a JPEG preview"
+        ));
+    }
+    // A scene's `0x738c` is written off (§16.22). A row without the feature
+    // has had the value removed, with its own note.
+    let scene_fill_styles = model
+        .scenes
+        .iter()
+        .filter_map(|s| s.rendering.as_ref())
+        .filter(|r| r.default_section_fill_style == Some(true))
+        .count();
+    if scene_fill_styles > 0 {
+        doc.notes.push(format!(
+            "release 20{} does not hold the default section fill style of a scene; {scene_fill_styles} left out",
+            row.major_minor().0
         ));
     }
     if previews_left_out > 0 {
@@ -4002,6 +4417,26 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
             "{lost_owners} settings or lists with dictionaries have no record in the file and are left out"
         ));
     }
+    if lost_unread > 0 {
+        doc.notes.push(format!(
+            "{lost_unread} values of a material's dictionaries are of XML types that are not read and are left out, the dictionaries having changed"
+        ));
+    }
+    if lost_material > 0 {
+        doc.notes.push(format!(
+            "{lost_material} values of material dictionaries are of types material.xml is not known to hold and are left out"
+        ));
+    }
+    if lost_nested > 0 {
+        doc.notes.push(format!(
+            "material.xml is not known to hold nested dictionaries; those of {lost_nested} material dictionaries are left out"
+        ));
+    }
+    if lost_chars > 0 {
+        doc.notes.push(format!(
+            "{lost_chars} characters XML 1.0 cannot carry are left out of material dictionaries"
+        ));
+    }
     if tables.lost_values > 0 {
         doc.notes.push(format!(
             "{} dictionary values are of types the 2026 container is not known to hold and are left out",
@@ -4009,8 +4444,41 @@ fn build(model: &Model, row: &Row, version: &str) -> Result<Document, Error> {
         ));
     }
     doc.notes.extend(model.earlier_copy_note());
-    doc.reorder_entries(row.major_minor().0 <= 25);
+    doc.reorder_entries();
     Ok(doc)
+}
+
+/// The member `thumbnail.jpg` of a material's folder, after its other
+/// members, and the record `0x32ce` that names it.
+fn preview_record(doc: &mut Document, folder: &str, jpeg: &[u8]) -> Record {
+    let path = format!("materials/{folder}/thumbnail.jpg");
+    doc.set_entry(&path, jpeg.to_vec());
+    Record::kids(0x32CE, vec![Record::string(0x2134, &path)])
+}
+
+/// [`preview_record`] for a listed material, unless an image of its own
+/// goes by that name: one of `image_names`, those of its texture and of its
+/// physically based slots whether or not the file holds their bytes, or an
+/// image already written.
+fn preview_item<'a>(
+    doc: &mut Document,
+    folder: &str,
+    mut image_names: impl Iterator<Item = &'a str>,
+    jpeg: &[u8],
+) -> Option<Record> {
+    let named = image_names.any(|n| n.eq_ignore_ascii_case("thumbnail.jpg"));
+    let held = doc
+        .entry(&format!("materials/{folder}/thumbnail.jpg"))
+        .is_some();
+    (!named && !held).then(|| preview_record(doc, folder, jpeg))
+}
+
+/// A section holding one empty list in its wrapper.
+fn empty_list(section: u16, wrapper: u16, list: u16) -> Record {
+    Record::kids(
+        section,
+        vec![Record::kids(wrapper, vec![Record::empty(list)])],
+    )
 }
 
 /// Leave out every record the build `row` does not write. The writer above

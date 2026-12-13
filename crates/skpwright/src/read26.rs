@@ -12,7 +12,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::carried::{Carried, ImageSource, MaterialSource, Site};
 use crate::model::{Error, Model};
+use crate::tree26::Record;
 use crate::zip::{Archive, Entries};
 use crate::{
     AttrValue, Attribute, Definition, Diagnostic, FaceTexture, GeometryRun, Guide, Image, Instance,
@@ -303,7 +305,25 @@ const VALUE_F64: u16 = 0x38A9;
 const VALUE_BOOL: u16 = 0x38AA;
 const VALUE_STRING: u16 = 0x38AD;
 const VALUE_ARRAY: u16 = 0x38AE;
+/// The value types the model holds as nil, each with the size of its
+/// payload: fixed-size plain data that refers to no other record.
+const VALUE_UNDECODED: [(u16, usize); 4] = [(0x38AC, 4), (0x38AF, 8), (0x38B4, 24), (0x38B5, 24)];
 const ATTR_DICTIONARY: u16 = 0x36B3;
+/// The dictionaries a dictionary holds of its own (§16.8).
+const ATTR_NESTED: u16 = 0x36B0;
+
+/// A dictionary as read, with what of its records the model does not hold.
+pub(crate) struct ReadDictionary {
+    pub(crate) dictionary: crate::Dictionary,
+    /// The payload of its nested block, empty where it has none.
+    nested: Vec<u8>,
+    /// The payload of each value record to write again as it stands, by the
+    /// place of its entry.
+    values: Vec<(usize, Vec<u8>)>,
+}
+
+/// The dictionaries of one owner as read.
+pub(crate) type Dicts = Vec<ReadDictionary>;
 const ATTR_NAME: u16 = 0x36B4;
 const ATTR_TAIL: u16 = 0x36B7;
 const OPTION_PAIRS: u16 = 0x61AC;
@@ -451,12 +471,23 @@ fn material(
     zip: &dyn Entries,
     rec: &Node<'_>,
     diags: &mut Vec<Diagnostic>,
-) -> Result<(u32, Material), Error> {
+) -> Result<ReadMaterial, Error> {
     let id = entity_id(rec)?;
     let folder = text(rec.get(0x32CC));
     let entry = format!("materials/{folder}/material.xml");
+    // A document that is not UTF-8 is read from its lossy text, and its
+    // dictionary block is not one to write back.
+    let mut as_read = true;
     let xml = match zip.read(&entry).map_err(Error)? {
-        Some(b) => String::from_utf8_lossy(&b).into_owned(),
+        Some(b) => String::from_utf8(b).unwrap_or_else(|e| {
+            as_read = false;
+            diags.push(Diagnostic::Skipped {
+                class: "material.xml bytes that are not UTF-8".into(),
+                at: rec.at,
+                bytes: rec.len,
+            });
+            String::from_utf8_lossy(e.as_bytes()).into_owned()
+        }),
         None => {
             diags.push(Diagnostic::Skipped {
                 class: entry,
@@ -464,6 +495,32 @@ fn material(
                 bytes: rec.len,
             });
             String::new()
+        }
+    };
+    // The dictionaries' text is free, so the rest is read without them.
+    let (xml, block) = crate::matdict::split(&xml);
+    let unread = |what: &str| Diagnostic::Skipped {
+        class: format!("material.xml attribute {what}"),
+        at: rec.at,
+        bytes: rec.len,
+    };
+    let block = match block {
+        Ok(Some(b)) => {
+            diags.extend(b.unread.iter().map(|w| unread(w)));
+            Some((
+                b.dictionaries,
+                crate::carried::MaterialBlock {
+                    text: as_read.then(|| b.text.to_string()),
+                    unread: b.unread.len(),
+                    // Counted with the record's dictionaries.
+                    held: 0,
+                },
+            ))
+        }
+        Ok(None) => None,
+        Err(()) => {
+            diags.push(unread("dictionaries that do not close"));
+            None
         }
     };
     let a = xml_attrs(&xml, "<mat:material").unwrap_or_default();
@@ -480,6 +537,12 @@ fn material(
     let rgb = [byte("colorRed"), byte("colorGreen"), byte("colorBlue")];
     let has_texture = a.get("hasTexture").map(String::as_str) == Some("1");
     let t = xml_attrs(&xml, "<mat:texture");
+    // A `trans` of 1 is the value written without one.
+    let trans = (a.get("useTrans").map(String::as_str) != Some("1"))
+        .then(|| num("trans"))
+        .flatten()
+        .filter(|t| t.is_finite() && *t != 1.0);
+    let mut source = MaterialSource { trans, image: None };
     let m = match (has_texture, t) {
         (true, Some(t)) => {
             // The displayed colour: the texture's average (avgColor, packed
@@ -505,6 +568,15 @@ fn material(
                     t.get("textureFilename").map(String::as_str).unwrap_or("")
                 ),
             };
+            let file_name = img
+                .get("file_name")
+                .map(String::as_str)
+                .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path));
+            source.image = Some(ImageSource {
+                path: path.clone(),
+                file_name: file_name.to_string(),
+                own: path.starts_with(&format!("materials/{folder}/")),
+            });
             let size = |k: &str| t.get(k).and_then(|v| v.parse::<f64>().ok());
             let image_bytes = zip.read(&path).map_err(Error)?;
             if image_bytes.is_none() {
@@ -530,8 +602,35 @@ fn material(
             colorize_type: num("colorizeType").unwrap_or(0.0) as u32,
         },
     };
-    Ok((id, m))
+    Ok((id, m, block, source))
 }
+
+/// A material record as read: its id, the material, the dictionaries of
+/// its document and what else is kept for writing it again.
+type ReadMaterial = (u32, Material, Option<MaterialDictionaries>, MaterialSource);
+
+/// The member a material record's preview (`0x32ce > 0x2134`) names.
+/// One that cannot be had is recorded in `diags`.
+fn material_preview(
+    zip: &dyn Entries,
+    rec: &Node<'_>,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<Vec<u8>> {
+    let item = rec.get(0x32CE)?;
+    let path = Node::of(item).ok().map(|n| text(n.get(0x2134)));
+    let member = path.as_deref().and_then(|p| zip.read(p).ok().flatten());
+    if member.is_none() {
+        diags.push(Diagnostic::Skipped {
+            class: path.unwrap_or_else(|| "material preview".into()),
+            at: rec.at,
+            bytes: rec.len,
+        });
+    }
+    member
+}
+
+/// The dictionaries a material's document holds, and the block's text.
+type MaterialDictionaries = (Vec<crate::Dictionary>, crate::carried::MaterialBlock);
 
 // ---------------------------------------------------------------- entities
 
@@ -746,7 +845,7 @@ struct Built {
     guides: Vec<Guide>,
     /// The dictionaries of the container's objects, by the owner they
     /// get once the run has its index.
-    dictionaries: Vec<(RunOwner, Vec<crate::Dictionary>)>,
+    dictionaries: Vec<(RunOwner, Dicts)>,
 }
 
 /// An owner inside one run, before the run's index is known.
@@ -785,7 +884,7 @@ impl RunOwner {
 /// The attribute dictionaries of an entity's attribute record (§16.8):
 /// `0x36b1 > 0x36b2 > 0x36b3`, each a name, alternating keys and typed
 /// values, and a u32. A record that does not parse gives none.
-pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Vec<crate::Dictionary> {
+pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
     let Some(a) = attrs else { return Vec::new() };
     let Ok(a) = Node::of(a) else {
         return Vec::new();
@@ -800,6 +899,7 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Vec<crate::Dictionary
     for d in set.kids.iter().filter(|k| k.tag == ATTR_DICTIONARY) {
         let Ok(d) = Node::of(*d) else { continue };
         let mut entries = Vec::new();
+        let mut values = Vec::new();
         if let Some(pairs) = d.get(ATTR_PAIRS) {
             let Ok(kids) = records(pairs.data, pairs.off) else {
                 continue;
@@ -810,15 +910,24 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Vec<crate::Dictionary
                     key = Some(String::from_utf8_lossy(k.data).into_owned());
                 } else if k.tag == VALUE {
                     if let Some(key) = key.take() {
+                        if holds_undecoded(k, 0) == Some(true) {
+                            values.push((entries.len(), k.data.to_vec()));
+                        }
                         entries.push((key, dictionary_value(k)));
                     }
                 }
             }
         }
-        out.push(crate::Dictionary {
+        let dictionary = crate::Dictionary {
             name: text(d.get(ATTR_NAME)),
             entries,
             flag: uint(d.get(ATTR_TAIL)).unwrap_or(0),
+        };
+        let nested = d.get(ATTR_NESTED).map_or(&[][..], |r| r.data);
+        out.push(ReadDictionary {
+            dictionary,
+            nested: nested.to_vec(),
+            values,
         });
     }
     out
@@ -863,6 +972,36 @@ fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
     }
 }
 
+/// Whether a typed value record holds a value of a type the model holds as
+/// nil, itself or in an array. `None` for one that also holds anything
+/// else unknown, which is not to be written again.
+fn holds_undecoded(r: Rec<'_>, depth: u32) -> Option<bool> {
+    if depth > 32 {
+        return None;
+    }
+    let kids = records(r.data, r.off).ok()?;
+    let v = match kids[..] {
+        [] => return Some(false),
+        [v] => v,
+        _ => return None,
+    };
+    match (v.tag, v.data.len()) {
+        (VALUE_INT, 4) | (VALUE_F64, 8) | (VALUE_BOOL, 1) | (VALUE_STRING, _) => Some(false),
+        (VALUE_ARRAY, _) => {
+            records(v.data, v.off)
+                .ok()?
+                .into_iter()
+                .try_fold(false, |any, item| {
+                    if item.tag != VALUE {
+                        return None;
+                    }
+                    Some(holds_undecoded(item, depth + 1)? || any)
+                })
+        }
+        (tag, len) => VALUE_UNDECODED.contains(&(tag, len)).then_some(true),
+    }
+}
+
 /// The attribute record of a drawing element.
 pub(crate) fn attrs_of_drawing<'a>(n: &Node<'a>) -> Option<Rec<'a>> {
     drawing(n).ok()?.attrs
@@ -883,7 +1022,7 @@ fn container(
     diags: &mut Vec<Diagnostic>,
 ) -> Result<Built, Error> {
     report_unknown(n, KNOWN_CONTAINER, "entity container", diags);
-    let mut owned: Vec<(RunOwner, Vec<crate::Dictionary>)> = Vec::new();
+    let mut owned: Vec<(RunOwner, Dicts)> = Vec::new();
     let mut own = |owner: RunOwner, attrs: Option<Rec<'_>>| {
         let d = read_dictionaries(attrs);
         if !d.is_empty() {
@@ -1339,6 +1478,35 @@ fn attributes(r: Rec<'_>, out: &mut Vec<Attribute>, depth: u32) -> Result<(), Er
     Ok(())
 }
 
+fn child(r: Rec<'_>, tag: u16) -> Option<Rec<'_>> {
+    records(r.data, r.off)
+        .ok()?
+        .into_iter()
+        .find(|k| k.tag == tag)
+}
+
+/// The option sets (`0x0200 > 0x61a8 > 0x61a9 > 0x61aa`) as they stand,
+/// each beside its name, for writing them again. Empty when one of them
+/// does not read as a set.
+fn option_sets(options: Option<Rec<'_>>) -> Vec<(String, Record)> {
+    let read = || {
+        let list = child(child(options?, 0x61A8)?, 0x61A9)?;
+        records(list.data, list.off)
+            .ok()?
+            .into_iter()
+            .filter(|s| s.tag == 0x61AA)
+            .map(|s| {
+                let name = child(s, 0x61AB)?.data;
+                let pairs = child(s, OPTION_PAIRS)?;
+                records(pairs.data, pairs.off).ok()?;
+                let record = Record::parse(s.tag, s.data, 0, &mut Vec::new());
+                Some((String::from_utf8_lossy(name).into_owned(), record))
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    read().unwrap_or_default()
+}
+
 // ---------------------------------------------------------------- model
 
 /// The model GUID from `meta/meta.dat` (§16.1): a `0x64` container whose
@@ -1390,6 +1558,10 @@ pub(crate) fn parse_entries(
             .map(|detail| Diagnostic::MalformedMeta { detail }),
     );
     m.save_history = meta.history;
+    m.carried.read_meta_strings(meta.strings);
+    for &i in &meta.unnumbered {
+        m.carried.read_unnumbered(i, &m.save_history[i]);
+    }
     // The revision is `0x74`; the header byte repeats it in every file
     // SketchUp wrote, and SketchUp 2027 reads past a header byte that
     // disagrees (§16.27), so the meta record is the one taken.
@@ -1468,11 +1640,14 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     // A damaged material list keeps the materials before the damage; a
     // damaged material is skipped. Faces that used one fall back to the
     // default material. Both are recorded.
-    let mut dictionaries: Vec<crate::Attributes> = Vec::new();
+    let mut dictionaries: Vec<(crate::Owner, Dicts)> = Vec::new();
+    let mut carried = Carried::default();
+    // Carried once the features, which a preview also shows, are read.
+    let mut previews: Vec<(usize, Vec<u8>)> = Vec::new();
     if let Some(list) = section(&top, MATERIALS, &[0x30D4, 0x30D5], &mut diagnostics) {
         for r in list.all(0x32C8) {
             let node = Node::of(r);
-            let Ok((id, m)) = node
+            let Ok((id, m, block, source)) = node
                 .as_ref()
                 .map_err(|e| e.clone())
                 .and_then(|rec| material(zip, rec, &mut diagnostics))
@@ -1492,13 +1667,40 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                 });
                 continue;
             };
+            carried.read_material_source(materials.len(), &m, source);
             if let Ok(rec) = &node {
-                let d = read_dictionaries(attrs_of(rec));
+                // Those of the document, then any the record holds under
+                // another name.
+                let mut d = Dicts::new();
+                let mut in_document = None;
+                if let Some((own, b)) = block {
+                    d = own
+                        .into_iter()
+                        .map(|dictionary| ReadDictionary {
+                            dictionary,
+                            nested: Vec::new(),
+                            values: Vec::new(),
+                        })
+                        .collect();
+                    in_document = Some(b);
+                }
+                let held = d.len();
+                for x in read_dictionaries(attrs_of(rec)) {
+                    let name = &x.dictionary.name;
+                    if d[..held].iter().all(|y| y.dictionary.name != *name) {
+                        d.push(x);
+                    }
+                }
+                if let Some(mut b) = in_document {
+                    b.held = held;
+                    let all: Vec<_> = d.iter().map(|x| x.dictionary.clone()).collect();
+                    carried.read_material_block(materials.len(), &m, &all, b);
+                }
+                if let Some(jpeg) = material_preview(zip, rec, &mut diagnostics) {
+                    previews.push((materials.len(), jpeg));
+                }
                 if !d.is_empty() {
-                    dictionaries.push(crate::Attributes {
-                        owner: crate::Owner::Material(materials.len()),
-                        dictionaries: d,
-                    });
+                    dictionaries.push((crate::Owner::Material(materials.len()), d));
                 }
             }
             slots.material.insert(id, slot);
@@ -1520,16 +1722,21 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         for r in list.all(0x3C8C) {
             // A damaged layer is skipped and recorded; entities on it fall
             // back to the default layer.
-            let layer = (|| -> Result<(u32, Layer), Error> {
+            let layer = (|| -> Result<(u32, Layer, Option<Vec<u8>>), Error> {
                 let l = Node::of(r)?;
                 let id = entity_id(&l)?;
                 // 0x3c8f embeds the layer's colour material, Layer_<name>.
+                let mut preview = None;
                 let rgba = match l.get(0x3C8F) {
                     Some(r) => match Node::of(r)?.node(0x32C8)? {
-                        Some(m) => match material(zip, &m, &mut diagnostics)?.1 {
-                            Material::Solid { rgba, .. } => [rgba[0], rgba[1], rgba[2], 255],
-                            Material::Textured { .. } => [0, 0, 0, 255],
-                        },
+                        Some(m) => {
+                            let colour = material(zip, &m, &mut diagnostics)?.1;
+                            preview = material_preview(zip, &m, &mut diagnostics);
+                            match colour {
+                                Material::Solid { rgba, .. } => [rgba[0], rgba[1], rgba[2], 255],
+                                Material::Textured { .. } => [0, 0, 0, 255],
+                            }
+                        }
                         None => [0, 0, 0, 255],
                     },
                     None => [0, 0, 0, 255],
@@ -1541,9 +1748,10 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                         visible: uint(l.get(0x3C8E)).unwrap_or(0) == 0,
                         rgba,
                     },
+                    preview,
                 ))
             })();
-            let Ok((id, layer)) = layer else {
+            let Ok((id, layer, preview)) = layer else {
                 diagnostics.push(Diagnostic::Skipped {
                     class: "layer".into(),
                     at: r.off - 6,
@@ -1562,11 +1770,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             if let Ok(l) = Node::of(r) {
                 let d = read_dictionaries(attrs_of(&l));
                 if !d.is_empty() {
-                    dictionaries.push(crate::Attributes {
-                        owner: crate::Owner::Layer(layers.len()),
-                        dictionaries: d,
-                    });
+                    dictionaries.push((crate::Owner::Layer(layers.len()), d));
                 }
+            }
+            if let Some(jpeg) = preview {
+                carried.read_layer_preview(layers.len(), &layer, jpeg);
             }
             slots.layer.insert(id, slot);
             layer_ids.push(id);
@@ -1652,7 +1860,10 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                     .and_then(|t| t.node(0x251C).ok().flatten())
                     .and_then(|c| c.node(0x251D).ok().flatten())
                     .and_then(|c| c.need(0x34BC).ok())
-                    .and_then(|c| crate::settings26::camera(&c).ok());
+                    .and_then(|c| {
+                        let camera = crate::settings26::camera(&c).ok()?;
+                        Some((camera, crate::settings26::camera_byte(&c)))
+                    });
                 let named = preview
                     .as_ref()
                     .and_then(|t| t.node(0x251C).ok().flatten())
@@ -1710,44 +1921,46 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     // by the definition's index.
     let mut snap_list: Vec<crate::Snap> = Vec::new();
     let mut result_list: Vec<(usize, Vec<PlacedInstance>)> = Vec::new();
-    let mut take =
-        |b: Built, geometry: &mut Vec<GeometryRun>, dictionaries: &mut Vec<crate::Attributes>| {
-            for (k, (p, at, name)) in b.instances.into_iter().enumerate() {
-                if let Some(Some(h)) = b.instance_hatch.get(k) {
-                    instance_hatch_ids.push((instances.len(), *h));
-                }
-                instances.push(Instance {
-                    pid: p.pid,
-                    slot: None,
-                    definition: slots.definition_name.get(&p.defref).cloned(),
-                    defref: p.defref,
-                    offset: at,
-                    translation_m: [
-                        round5(p.transform[9] / INCH),
-                        round5(p.transform[10] / INCH),
-                        round5(p.transform[11] / INCH),
-                    ],
-                    transform: p.transform,
-                    name: Some(name),
-                    is_group: Some(p.is_group),
-                    material: Some(p.material),
-                    hidden: Some(p.hidden),
-                    layer: Some(p.layer),
-                    guid: p.guid.clone(),
-                    casts_shadows: Some(p.casts_shadows),
-                    receives_shadows: Some(p.receives_shadows),
-                    locked: Some(p.locked),
-                });
+    let mut take = |b: Built,
+                    geometry: &mut Vec<GeometryRun>,
+                    dictionaries: &mut Vec<(crate::Owner, Dicts)>| {
+        for (k, (p, at, name)) in b.instances.into_iter().enumerate() {
+            if let Some(Some(h)) = b.instance_hatch.get(k) {
+                instance_hatch_ids.push((instances.len(), *h));
             }
-            let first_guide = guides.len();
-            guides.extend(b.guides);
-            let run = geometry.len();
-            dictionaries.extend(b.dictionaries.into_iter().map(|(o, d)| crate::Attributes {
-                owner: o.owner(run, first_guide),
-                dictionaries: d,
-            }));
-            geometry.push(b.run);
-        };
+            instances.push(Instance {
+                pid: p.pid,
+                slot: None,
+                definition: slots.definition_name.get(&p.defref).cloned(),
+                defref: p.defref,
+                offset: at,
+                translation_m: [
+                    round5(p.transform[9] / INCH),
+                    round5(p.transform[10] / INCH),
+                    round5(p.transform[11] / INCH),
+                ],
+                transform: p.transform,
+                name: Some(name),
+                is_group: Some(p.is_group),
+                material: Some(p.material),
+                hidden: Some(p.hidden),
+                layer: Some(p.layer),
+                guid: p.guid.clone(),
+                casts_shadows: Some(p.casts_shadows),
+                receives_shadows: Some(p.receives_shadows),
+                locked: Some(p.locked),
+            });
+        }
+        let first_guide = guides.len();
+        guides.extend(b.guides);
+        let run = geometry.len();
+        dictionaries.extend(
+            b.dictionaries
+                .into_iter()
+                .map(|(o, d)| (o.owner(run, first_guide), d)),
+        );
+        geometry.push(b.run);
+    };
     let (fonts, font_ids) = match crate::settings26::fonts(&top) {
         Ok(f) => f,
         Err(_) => {
@@ -1767,11 +1980,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         if let Ok(h) = drawing(ents) {
             let d = read_dictionaries(h.attrs);
             if !d.is_empty() {
-                dictionaries.push(crate::Attributes {
-                    owner: crate::Owner::Definition(definitions.len()),
-                    dictionaries: d,
-                });
+                dictionaries.push((crate::Owner::Definition(definitions.len()), d));
             }
+        }
+        if let Some((camera, byte)) = &preview.1 {
+            carried.read_camera(Site::Definition(definitions.len()), name, camera, *byte);
         }
         definitions.push(Definition {
             name: name.clone(),
@@ -1783,7 +1996,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             timestamp: *timestamp,
             map_index: Some(*id as usize),
             thumbnail: preview.0.clone(),
-            thumbnail_camera: preview.1.clone(),
+            thumbnail_camera: preview.1.as_ref().map(|(camera, _)| camera.clone()),
             flag: *flag,
             point_m: [0.0; 3],
         });
@@ -1804,28 +2017,20 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             (Ok(t), Ok(dm), Ok(rd)) => {
                 for (x, d) in t {
                     if !d.is_empty() {
-                        dictionaries.push(crate::Attributes {
-                            owner: crate::Owner::Text(texts.len()),
-                            dictionaries: d,
-                        });
+                        dictionaries.push((crate::Owner::Text(texts.len()), d));
                     }
                     texts.push(x);
                 }
                 for (x, d) in dm {
                     if !d.is_empty() {
-                        dictionaries.push(crate::Attributes {
-                            owner: crate::Owner::Dimension(dimensions.len()),
-                            dictionaries: d,
-                        });
+                        dictionaries.push((crate::Owner::Dimension(dimensions.len()), d));
                     }
                     dimensions.push(x);
                 }
                 for (x, d) in rd {
                     if !d.is_empty() {
-                        dictionaries.push(crate::Attributes {
-                            owner: crate::Owner::RadialDimension(radial_dimensions.len()),
-                            dictionaries: d,
-                        });
+                        dictionaries
+                            .push((crate::Owner::RadialDimension(radial_dimensions.len()), d));
                     }
                     radial_dimensions.push(x);
                 }
@@ -1878,10 +2083,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         if let Some(header) = root.get(DRAWING).and_then(|r| Node::of(r).ok()) {
             let d = read_dictionaries(attrs_of(&header));
             if !d.is_empty() {
-                dictionaries.push(crate::Attributes {
-                    owner: crate::Owner::Model,
-                    dictionaries: d,
-                });
+                dictionaries.push((crate::Owner::Model, d));
             }
         }
         match container(&root, root.at, root.at, None, &slots, &mut diagnostics) {
@@ -1905,28 +2107,20 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             (Ok(t), Ok(dm), Ok(rd)) => {
                 for (x, d) in t {
                     if !d.is_empty() {
-                        dictionaries.push(crate::Attributes {
-                            owner: crate::Owner::Text(texts.len()),
-                            dictionaries: d,
-                        });
+                        dictionaries.push((crate::Owner::Text(texts.len()), d));
                     }
                     texts.push(x);
                 }
                 for (x, d) in dm {
                     if !d.is_empty() {
-                        dictionaries.push(crate::Attributes {
-                            owner: crate::Owner::Dimension(dimensions.len()),
-                            dictionaries: d,
-                        });
+                        dictionaries.push((crate::Owner::Dimension(dimensions.len()), d));
                     }
                     dimensions.push(x);
                 }
                 for (x, d) in rd {
                     if !d.is_empty() {
-                        dictionaries.push(crate::Attributes {
-                            owner: crate::Owner::RadialDimension(radial_dimensions.len()),
-                            dictionaries: d,
-                        });
+                        dictionaries
+                            .push((crate::Owner::RadialDimension(radial_dimensions.len()), d));
                     }
                     radial_dimensions.push(x);
                 }
@@ -1959,8 +2153,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     };
 
     let camera = match top.node(0x01FA).and_then(|n| {
-        n.map(|c| crate::settings26::camera(&c.need(0x34BC)?))
-            .transpose()
+        n.map(|c| {
+            let n = c.need(0x34BC)?;
+            let camera = crate::settings26::camera(&n)?;
+            carried.read_camera(Site::View, "", &camera, crate::settings26::camera_byte(&n));
+            Ok(camera)
+        })
+        .transpose()
     }) {
         Ok(c) => c,
         Err(_) => {
@@ -1974,16 +2173,18 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         if let Ok(ro) = r.need(0x733C) {
             let d = read_dictionaries(attrs_of(&ro));
             if !d.is_empty() {
-                dictionaries.push(crate::Attributes {
-                    owner: crate::Owner::RenderingOptions,
-                    dictionaries: d,
-                });
+                dictionaries.push((crate::Owner::RenderingOptions, d));
             }
         }
     }
     let rendering = match top.node(0x01FB).and_then(|n| {
-        n.map(|r| Ok(crate::settings26::rendering(&r.need(0x733C)?)))
-            .transpose()
+        n.map(|r| {
+            let n = r.need(0x733C)?;
+            let ro = crate::settings26::rendering(&n);
+            carried.read_paint_flag(Site::View, "", &ro, crate::settings26::paint_flag(&n));
+            Ok(ro)
+        })
+        .transpose()
     }) {
         Ok(r) => r,
         Err(_) => {
@@ -2001,7 +2202,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             None
         }
     };
-    let st = match crate::settings26::styles(&top, zip) {
+    let st = match crate::settings26::styles(&top, zip, &mut carried) {
         Ok(st) => st,
         Err(_) => {
             lenient("styles", 0x0206, false);
@@ -2014,7 +2215,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         .map(|(id, i)| (*id, *i as usize - 1))
         .collect();
     let (scenes, selected_scene) =
-        match crate::settings26::scenes(&top, &st.names, &layer_index, zip) {
+        match crate::settings26::scenes(&top, &st.names, &layer_index, zip, &mut carried) {
             Ok(s) => s,
             Err(_) => {
                 lenient("scenes", 0x0207, false);
@@ -2057,10 +2258,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     // The model's properties (§16.8), a dictionary of the model's own.
     let own = read_dictionaries(top.get(0x0209));
     if !own.is_empty() {
-        dictionaries.push(crate::Attributes {
-            owner: crate::Owner::Model,
-            dictionaries: own,
-        });
+        dictionaries.push((crate::Owner::Model, own));
     }
     // The settings' and lists' own dictionaries (§16.10).
     dictionaries.extend(crate::owners26::read(&top, scenes.len(), &hatches.index));
@@ -2095,6 +2293,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             snaps: snap_list,
             results: result_list,
             definition_links: &definition_links,
+            carried: &mut carried,
         },
         &mut diagnostics,
     );
@@ -2108,19 +2307,59 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             )
     });
     features.current_style = st.current.clone();
-    let carried_style = crate::CarriedStyle {
-        working: st.current_document.map(|(settings, items, strokes)| {
-            Box::new(crate::WorkingStyle {
-                settings,
-                items,
-                strokes,
-                as_read: rendering.clone(),
-            })
-        }),
-        documented: st.documented,
-    };
-    Ok(Model {
-        carried_style,
+    for (i, jpeg) in previews {
+        let d: Vec<_> = dictionaries
+            .iter()
+            .filter(|a| a.0 == crate::Owner::Material(i))
+            .flat_map(|a| a.1.iter().map(|d| d.dictionary.clone()))
+            .collect();
+        carried.read_material_preview(i, &materials[i], &d, &features, jpeg);
+    }
+    carried.read_current_text(&st.styles, st.active, &features, st.current_text);
+    if let Some((i, s)) = st.active.and_then(|i| Some((i, st.styles.get(i)?))) {
+        carried.read_active_style(i, &s.guid, s.settings.clone());
+    }
+    let working = st
+        .current_document
+        .map(|(settings, items, strokes)| crate::WorkingStyle {
+            settings,
+            items,
+            strokes,
+            as_read: rendering.clone(),
+            hatch_as_read: features.render_hatch.clone(),
+        });
+    carried.read_styles(st.documented, working);
+    carried.read_option_sets(option_sets(top.get(0x0200)), &attrs, &units, &animation);
+    // The nested blocks and the value records are no part of the model's
+    // dictionaries.
+    let mut nested = Vec::new();
+    let mut values = HashMap::new();
+    let mut counts: HashMap<crate::Owner, usize> = HashMap::new();
+    let dictionaries = dictionaries
+        .into_iter()
+        .map(|(owner, held)| {
+            let count = counts.entry(owner).or_default();
+            let dictionaries = held
+                .into_iter()
+                .map(|read| {
+                    if !read.nested.is_empty() {
+                        nested.push((owner, *count, read.nested));
+                    }
+                    for (at, record) in read.values {
+                        values.insert((owner, *count, at), record);
+                    }
+                    *count += 1;
+                    read.dictionary
+                })
+                .collect();
+            crate::Attributes {
+                owner,
+                dictionaries,
+            }
+        })
+        .collect();
+    let mut model = Model {
+        carried,
         container: crate::ctx::Container::Zip,
         version,
         model_guid,
@@ -2184,7 +2423,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         layer_links,
         material_links,
         diagnostics,
-    })
+    };
+    let mut carried = std::mem::take(&mut model.carried);
+    carried.read_dictionaries(&model, nested, values);
+    model.carried = carried;
+    Ok(model)
 }
 
 #[cfg(test)]

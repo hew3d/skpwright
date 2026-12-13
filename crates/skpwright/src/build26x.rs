@@ -4,7 +4,8 @@
 //! a model with empty features goes through none of it.
 
 use crate::builds::Held;
-use std::collections::HashSet;
+use crate::carried::Carried;
+use std::collections::{HashMap, HashSet};
 
 use crate::build26::folder_name;
 use crate::features::{base64, pattern_bytes};
@@ -36,7 +37,7 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
                     h.name, t.path
                 )));
             }
-            if p == "hatchpattern.xml" {
+            if p.eq_ignore_ascii_case("hatchpattern.xml") {
                 return Err(Error(format!(
                     "hatch pattern {:?} has the texture path {:?}, which is the entry of its definition",
                     h.name, t.path
@@ -189,6 +190,29 @@ fn validate_pages_misc(model: &Model) -> Result<(), Error> {
     Ok(())
 }
 
+/// The entry a physically based slot path names, in the material folder
+/// `folder`: the path itself where it is a whole entry name, else the path
+/// relative to the folder, with or without a leading `./`. A whole name in
+/// the folder gives the entry the relative form does. The reader and the
+/// writer both go by this; the writer refuses a whole name outside the
+/// folder.
+pub(crate) fn slot_entry(path: &str, folder: &str) -> String {
+    if path.starts_with("materials/") {
+        path.to_string()
+    } else {
+        format!("materials/{folder}/{}", path.trim_start_matches("./"))
+    }
+}
+
+/// The first key that a list of attributes holds more than once.
+fn repeated_key(attrs: &[(String, String)]) -> Option<&str> {
+    let mut seen = HashSet::new();
+    attrs
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .find(|k| !seen.insert(*k))
+}
+
 /// A path that stays inside the folder of the entry that names it.
 fn inside(path: &str) -> bool {
     let p = path.trim_start_matches("./");
@@ -198,6 +222,22 @@ fn inside(path: &str) -> bool {
 fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
     let f = &model.features;
     let mut seen = HashSet::new();
+    let folders = crate::build26::material_folders(&model.materials, &mut HashSet::new());
+    // The entries the textured materials write their images to. Member
+    // names that differ by case alone are one file to an extractor, so
+    // entries are compared in lower case.
+    let textures: HashSet<String> = model
+        .materials
+        .iter()
+        .zip(&folders)
+        .enumerate()
+        .filter_map(|(i, (mat, folder))| {
+            let file = crate::build26::texture_file_name(&model.carried, i, mat, folder)?;
+            Some(format!("materials/{folder}/{file}").to_ascii_lowercase())
+        })
+        .collect();
+    // The images of every material's slots, by entry.
+    let mut images: HashMap<String, (String, &[u8])> = HashMap::new();
     for (m, p) in &f.material_pbr {
         if *m >= model.materials.len() {
             return Err(Error(format!(
@@ -209,17 +249,8 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                 "material {m} has more than one set of physically based properties"
             )));
         }
-        let own = match &model.materials[*m] {
-            crate::Material::Textured {
-                texture: Some(t), ..
-            } => t
-                .rsplit(['/', '\\'])
-                .next()
-                .filter(|b| !b.is_empty())
-                .map(|b| b.replace([':', '*', '?', '"', '<', '>', '|'], "_")),
-            _ => None,
-        };
-        let mut paths: Vec<(&str, &[u8])> = Vec::new();
+        let folder = &folders[*m];
+        let own = format!("materials/{folder}/");
         for t in [&p.metallic, &p.roughness, &p.normal, &p.occlusion]
             .into_iter()
             .flatten()
@@ -230,22 +261,33 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                     t.path
                 )));
             }
-            let rel = t.path.trim_start_matches("./");
-            if rel == "material.xml" || (!t.png.is_empty() && own.as_deref() == Some(rel)) {
+            let entry = slot_entry(&t.path, folder);
+            // Another folder is another material's to write, or none's.
+            if !entry.starts_with(&own) {
                 return Err(Error(format!(
-                    "material {m} has the texture path {:?}, which is another entry of its folder",
+                    "material {m} has the texture path {:?}, which is outside its folder",
                     t.path
                 )));
             }
-            if let Some((_, other)) = paths.iter().find(|(r, _)| *r == rel) {
-                if !t.png.is_empty() && !other.is_empty() && *other != t.png.as_slice() {
-                    return Err(Error(format!(
-                        "material {m} has two different images at the texture path {:?}",
-                        t.path
-                    )));
+            let folded = entry.to_ascii_lowercase();
+            if folded.ends_with("/material.xml")
+                || (!t.png.is_empty() && textures.contains(&folded))
+            {
+                return Err(Error(format!(
+                    "material {m} has the texture path {:?}, which is another entry of the archive",
+                    t.path
+                )));
+            }
+            if !t.png.is_empty() {
+                if let Some((name, other)) = images.insert(folded, (entry.clone(), &t.png)) {
+                    if name != entry || other != t.png.as_slice() {
+                        return Err(Error(format!(
+                            "material {m} has two different images at the texture path {:?}",
+                            t.path
+                        )));
+                    }
                 }
             }
-            paths.push((rel, &t.png));
         }
         for (k, _) in p.other_material_attrs.iter().chain(&p.other_pbr_attrs) {
             if !is_xml_name(k) {
@@ -253,6 +295,31 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                     "material {m} has the attribute name {k:?}, which is not an XML name"
                 )));
             }
+        }
+        for list in [&p.other_material_attrs, &p.other_pbr_attrs] {
+            if let Some(k) = repeated_key(list) {
+                return Err(Error(format!(
+                    "material {m} has the attribute name {k:?} more than once"
+                )));
+            }
+        }
+        let fixed = p
+            .other_material_attrs
+            .iter()
+            .find(|(k, _)| {
+                crate::read26x::MATERIAL_ATTRS.contains(&k.as_str())
+                    || k == "xmlns"
+                    || k.starts_with("xmlns:")
+            })
+            .or_else(|| {
+                p.other_pbr_attrs
+                    .iter()
+                    .find(|(k, _)| matches!(k.as_str(), "xScale" | "yScale"))
+            });
+        if let Some((k, _)) = fixed {
+            return Err(Error(format!(
+                "material {m} has the attribute name {k:?}, which names an attribute written from its other fields"
+            )));
         }
         for t in [&p.metallic, &p.roughness, &p.normal, &p.occlusion]
             .into_iter()
@@ -267,28 +334,83 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                     "material {m} has the texture attribute name {k:?}, which is not an XML name"
                 )));
             }
+            if let Some(k) = repeated_key(&t.other_attrs) {
+                return Err(Error(format!(
+                    "material {m} has the texture attribute name {k:?} more than once"
+                )));
+            }
         }
     }
     let envs = f.environments.len();
-    for e in &f.environments {
-        if !inside(&e.image.path) {
+    // The folders the environments are written to, as `apply_environments`
+    // makes them.
+    let mut taken = HashSet::new();
+    let env_folders: Vec<String> = f
+        .environments
+        .iter()
+        .map(|e| crate::build26::folder_name(&e.name, &mut taken))
+        .collect();
+    for (e, folder) in f.environments.iter().zip(&env_folders) {
+        // The name is written to the XML and to the record; a character
+        // the XML cannot carry would leave the environment unfound on read.
+        if let Some(c) = e.name.chars().find(|c| !crate::xml26::xml_char(*c)) {
             return Err(Error(format!(
-                "environment {:?} has the image path {:?}, which leaves its folder",
-                e.name, e.image.path
+                "environment {:?} has a name holding {c:?}, a character XML cannot carry",
+                e.name
             )));
         }
-        if matches!(
-            e.image.path.trim_start_matches("./"),
-            "environment.xml" | "thumbnail.jpg"
-        ) {
-            return Err(Error(format!(
-                "environment {:?} has the image path {:?}, which is another entry of its folder",
-                e.name, e.image.path
-            )));
+        // An empty path names no image, and none is written.
+        if !e.image.path.is_empty() {
+            if let Some(c) = e.image.path.chars().find(|c| !crate::xml26::xml_char(*c)) {
+                return Err(Error(format!(
+                    "environment {:?} has the image path {:?}, which holds {c:?}, a character XML cannot carry",
+                    e.name, e.image.path
+                )));
+            }
+            let entry = crate::read26x::environment_image_entry(&e.image.path, folder);
+            let own = format!("environments/{folder}/");
+            let Some(member) = entry.strip_prefix(&own) else {
+                return Err(Error(format!(
+                    "environment {:?} has the image path {:?}, which is outside its folder",
+                    e.name, e.image.path
+                )));
+            };
+            if !inside(member) || member.split('/').any(|s| s == ".") {
+                return Err(Error(format!(
+                    "environment {:?} has the image path {:?}, which leaves its folder",
+                    e.name, e.image.path
+                )));
+            }
+            let member = member.trim_start_matches("./");
+            if ["environment.xml", "thumbnail.jpg"]
+                .iter()
+                .any(|taken| member.eq_ignore_ascii_case(taken))
+            {
+                return Err(Error(format!(
+                    "environment {:?} has the image path {:?}, which is another entry of its folder",
+                    e.name, e.image.path
+                )));
+            }
         }
         if let Some((k, _)) = e.other_attrs.iter().find(|(k, _)| !is_xml_name(k)) {
             return Err(Error(format!(
                 "environment {:?} has the attribute name {k:?}, which is not an XML name",
+                e.name
+            )));
+        }
+        if let Some(k) = repeated_key(&e.other_attrs) {
+            return Err(Error(format!(
+                "environment {:?} has the attribute name {k:?} more than once",
+                e.name
+            )));
+        }
+        if let Some((k, _)) = e
+            .other_attrs
+            .iter()
+            .find(|(k, _)| crate::read26x::ENVIRONMENT_ATTRS.contains(&k.as_str()))
+        {
+            return Err(Error(format!(
+                "environment {:?} has the attribute name {k:?}, which names an attribute written from its other fields",
                 e.name
             )));
         }
@@ -338,8 +460,7 @@ pub(crate) fn set_pbr_images(p: &crate::PbrMaterial, folder: &str, doc: &mut Doc
         .flatten()
     {
         if !t.png.is_empty() {
-            let rel = t.path.trim_start_matches("./");
-            doc.set_entry(&format!("materials/{folder}/{rel}"), t.png.clone());
+            doc.set_entry(&slot_entry(&t.path, folder), t.png.clone());
         }
     }
 }
@@ -363,14 +484,16 @@ pub(crate) fn apply_environments(
             let id = fresh();
             env_ids.push(id);
             let folder = folder_name(&e.name, &mut taken);
+            // The image, the XML, then the thumbnail
+            // (`corpus/2027/g-env.skp`).
+            if !e.image.path.is_empty() && !e.hdr.is_empty() {
+                let entry = crate::read26x::environment_image_entry(&e.image.path, &folder);
+                doc.set_entry(&entry, e.hdr.clone());
+            }
             doc.set_entry(
                 &crate::read26x::environment_entry(&folder),
                 crate::xml26::environment_xml(e).into_bytes(),
             );
-            if !e.hdr.is_empty() {
-                let rel = e.image.path.trim_start_matches("./");
-                doc.set_entry(&format!("environments/{folder}/{rel}"), e.hdr.clone());
-            }
             let mut item = vec![
                 Record::kids(0x05DC, vec![Record::narrow(0x05DE, id)]),
                 Record::string(0x7B0D, &e.name),
@@ -722,10 +845,11 @@ pub(crate) fn crs_section(c: &Crs) -> Record {
         (0x7E95, c.x_axis[1].to_le_bytes().to_vec()),
         (0x7E96, c.scale.to_le_bytes().to_vec()),
         (0x7E97, c.name.as_bytes().to_vec()),
-        (0x7E98, c.description.as_bytes().to_vec()),
-        (0x7E9C, c.map_zone.as_bytes().to_vec()),
     ];
+    // An empty string has no record.
     for (t, s) in [
+        (0x7E98, &c.description),
+        (0x7E9C, &c.map_zone),
         (0x7E99, &c.geodetic_datum),
         (0x7E9A, &c.vertical_datum),
         (0x7E9B, &c.map_projection),
@@ -874,8 +998,10 @@ fn unheld_items(model: &Model, row: &crate::builds::Row) -> std::collections::BT
 pub(crate) fn strip_to_row(
     model: &Model,
     row: &crate::builds::Row,
+    carried: &mut Carried,
 ) -> Option<(Model, Vec<String>)> {
     use crate::{Feature, Owner};
+    carried.drop_for(row);
     let holds = |f: Feature| f.first() <= row.major_minor();
     let mut newer: Vec<Feature> = model
         .features_used()
@@ -900,10 +1026,12 @@ pub(crate) fn strip_to_row(
             .iter()
             .filter(|s| s.settings.default_section_fill_style == Some(true))
     };
-    if row.style_item(DEFAULT_SECTION_FILL_STYLE_ITEM) == Held::No
-        && styles_with_fill().next().is_some()
-        && !newer.contains(&Feature::DefaultSectionFillStyle)
-    {
+    // Nor a scene's: `features_used` counts the view's alone.
+    let held_by_a_style = row.style_item(DEFAULT_SECTION_FILL_STYLE_ITEM) == Held::No
+        && styles_with_fill().next().is_some();
+    let held_by_a_scene = !holds(Feature::DefaultSectionFillStyle)
+        && renderings().any(|r| r.default_section_fill_style == Some(true));
+    if (held_by_a_style || held_by_a_scene) && !newer.contains(&Feature::DefaultSectionFillStyle) {
         newer.push(Feature::DefaultSectionFillStyle);
         newer.sort_unstable();
     }
@@ -1080,7 +1208,10 @@ pub(crate) fn strip_to_row(
                     s.hatch = None;
                 }
             }
-            Feature::RenderHatch => f.render_hatch = None,
+            Feature::RenderHatch => {
+                f.render_hatch = None;
+                carried.drop_render_hatch();
+            }
             Feature::LayerFolders => f.layer_folders.clear(),
             Feature::CurrentStyle => f.current_style = None,
             Feature::ModifiedStyle => {
@@ -1118,7 +1249,7 @@ pub(crate) fn strip_to_row(
         {
             r.default_section_fill_style = None;
         }
-        m.carried_style.drop_default_section_fill_style();
+        carried.drop_default_section_fill_style();
     }
     m.dictionaries.retain(|a| !feature_owned(a.owner));
     Some((m, notes))

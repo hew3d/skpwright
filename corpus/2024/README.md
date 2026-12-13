@@ -13,7 +13,7 @@ Release 2024 is written as `{24.0.594}`, the build of
 `OVHD_PANEL_SUPPORT.skp`. No web save of 2024 is here: none is under an
 admitted license.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|

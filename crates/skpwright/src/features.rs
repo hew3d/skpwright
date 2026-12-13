@@ -203,7 +203,7 @@ pub enum Feature {
     /// `Features::procedure_kinds` (§16.26).
     ProcedureKinds,
     /// `RenderingOptions::default_section_fill_style` set (`0x738c`,
-    /// §16.22), in the model's display settings or a scene's.
+    /// §16.22) in the model's display settings; a scene's is not written.
     DefaultSectionFillStyle,
 }
 
@@ -397,8 +397,10 @@ pub struct PbrTexture {
     /// for the next, in slot order.
     pub id: u32,
     /// The `path` attribute: the image's place relative to the material's
-    /// folder, e.g. `./tex.png`. Several slots given the same source image
-    /// are stored as separate entries (`tex.png`, `tex_1.png`, ...).
+    /// folder, e.g. `./tex.png`; a bare name is relative too. A whole entry
+    /// name is written only into the material's own folder. Several slots
+    /// given the same source image are stored as separate entries
+    /// (`tex.png`, `tex_1.png`, ...).
     pub path: String,
     /// The `file_name` attribute: the source image's file name.
     pub file_name: String,
@@ -787,7 +789,10 @@ pub struct HatchTexture {
 
 /// The hatch settings of the rendering options (`0x7388 > 0x7d0a`), the
 /// binary form of the style document's `hatch_pattern_settings` item.
-/// Its colour is the section fill colour, written twice.
+/// Its colour is the section fill colour, written twice: `color` reports the
+/// copy read here, and a writer takes
+/// [`RenderingOptions::section_fill_color`](crate::RenderingOptions) for
+/// both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderHatch {
     /// The fill colour (`0x7d0c`), RGBA.

@@ -89,6 +89,8 @@ scripts/verify.sh    Kaitai + reference-parser verification
 - The 2021+ container has one record layout. Releases differ by BUILD,
   not by revision alone, in which records, meta values, XML names and
   style items a file holds (revision 17 names two record sets). The
+  rules include the five records every 2027 save holds (`records-27`)
+  and the two preview rules (`material-thumbnail`, `layer-preview`). The
   build table (`builds.rs`, spec §16.27) has a row per (label, revision,
   desktop or web line). The reader has no revision branch and reads by
   absence; the writer follows a row. Public rows: 2021 `{21.1.332}` r11,
@@ -96,6 +98,10 @@ scripts/verify.sh    Kaitai + reference-parser verification
   2025 `{25.0.634}` r17, 2026 `{26.2.0}` r17 (web), 2027 `{27.0.267}`
   r18. By content the writer picks `{26.2.0}`, or `{27.0.267}` for a
   feature first seen at 27.
+- A model read from the 2021+ container carries values the public model
+  has no field for in the hidden `Model::carried`; the writer uses each
+  only while its owner (position, name, content) is as read, else the
+  row default (`docs/WRITING.md`).
 - Only a confirmed save is evidence for a release (definition in spec
   §16). A count over the pinned saves is cited as "N of 267 confirmed
   saves outside the corpus"; a pinned file is never named, and a
@@ -126,6 +132,8 @@ scripts/verify.sh    Kaitai + reference-parser verification
   grammar (`read17.rs`); `walk2.rs` + `entity.rs` serve only files the
   grammar refuses. For the 2026 container: `tools/skp26.py` (+
   `skp26_check.py` against the 2017 decode), ported in `read26.rs`.
+  `tools/skp26_dump.py` prints one archive file's entries, meta records,
+  history and style items.
 - `tools/carchive.py` / `skpwalk.py` / `skpparse.py` are FROZEN — they
   are the differential oracle (`crates/skpwright/tests/oracle.json`),
   not a place for new capability.
@@ -169,10 +177,11 @@ every row with identical rules, keeps its rule values and content; a
 file written for each release 2021 to 2027 from the 2017 corpus models
 conforms to its row; the mutation matrix over (rule, row) shows the
 committed saves detect every cell not listed by name in the test; the
-267 pinned saves pass the opt-in test; and the SketchUp web app opened
-the committed saves and the files written for 2021 to 2025 with no
-error, its downloads matching in content apart from what it changes on
-any re-save (spec §16.27, §16.28).
+267 pinned saves pass the opt-in tests; and the SketchUp web app opened
+a committed save of each release 2021 to 2025, rebuilt at its own row,
+and files written for 2026 and 2027 with no error or integrity warning,
+the downloads of the rebuilds matching their controls in content
+(spec §16.28, `docs/DEVELOPMENT.md`).
 Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Driving the SketchUp web app
@@ -220,4 +229,5 @@ or macOS. What works, and what to watch:
 - Analyze bytes: `python3 tools/skptool.py <cmd> corpus/2017/<file>.skp`
   (Python tooling is stdlib-only)
 - Test against local production-scale files (never committed): `SKPWRIGHT_EXTERNAL_MODELS=<dir> cargo test --workspace --release`
-- Test against the pinned saves of 2021 to 2025 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --test saves21`
+- Test against the pinned saves of 2021 to 2025 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --test saves21 --test integrity_word --test nested_dictionaries`
+- Compare the content of two files: `cargo run --release -p skpwright --example compare -- [--saved] [--list] A B`

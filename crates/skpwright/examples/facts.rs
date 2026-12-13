@@ -47,6 +47,21 @@ fn walk(r: &Record, parent: u16, out: &mut BTreeMap<String, Tag>) {
     }
 }
 
+/// Whether each layer's colour material (`0x3c8f > 0x32c8`) holds a preview
+/// (`0x32ce`); the (parent, tag) pairs do not tell it from a listed
+/// material's.
+fn layer_materials(r: &Record, under: u16, out: &mut Vec<bool>) {
+    let Body::Kids(kids) = &r.body else {
+        return;
+    };
+    if r.tag == 0x32C8 && under == 0x3C8F {
+        out.push(kids.iter().any(|k| k.tag == 0x32CE));
+    }
+    for k in kids {
+        layer_materials(k, r.tag, out);
+    }
+}
+
 fn facts(data: &[u8]) -> Result<Value, String> {
     let mut o = Map::new();
     let doc = Document::open(data).map_err(|e| e.to_string())?;
@@ -87,7 +102,14 @@ fn facts(data: &[u8]) -> Result<Value, String> {
 
     let mut tags = BTreeMap::new();
     match doc.clone().tree() {
-        Ok(root) => walk(&root, 0, &mut tags),
+        Ok(root) => {
+            walk(&root, 0, &mut tags);
+            let mut layers = Vec::new();
+            layer_materials(&root, 0, &mut layers);
+            if !layers.is_empty() {
+                o.insert("layer_preview".into(), json!(layers.contains(&true)));
+            }
+        }
         Err(e) => {
             o.insert("tree_error".into(), json!(e.to_string()));
         }

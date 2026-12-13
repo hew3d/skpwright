@@ -21,6 +21,7 @@ mod build_table;
 mod common;
 #[path = "common/conformance.rs"]
 mod conformance;
+mod thumbs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -40,13 +41,20 @@ const NO_ITEM: u32 = 9999;
 
 struct Case {
     name: String,
+    bytes: Vec<u8>,
     model: Model,
     own: &'static Row,
     rules: BTreeMap<String, Option<bool>>,
+    /// The material previews, which a rebuild keeps where the row has them.
+    previews: thumbs::Previews,
 }
 
+/// The one committed file outside the year directories that stands in the
+/// matrix: none inside them holds a material preview.
+const PREVIEW_CASE: &str = "pairs/webapp/box-mat-alu.skp";
+
 fn cases() -> Vec<Case> {
-    let mut out = Vec::new();
+    let mut all = Vec::new();
     for year in 2021..=2027 {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../corpus/{year}"));
         let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -55,25 +63,29 @@ fn cases() -> Vec<Case> {
             .filter(|n| n.ends_with(".skp") && !n.contains('~'))
             .collect();
         names.sort();
-        for n in names {
-            let name = format!("{year}/{n}");
-            let bytes = common::corpus_bytes(&name);
-            let Ok(model) = Model::parse(&bytes) else {
-                continue;
-            };
-            let Some(own) = row_of(&model) else { continue };
-            // A file the reader does not read whole (two of
-            // `corpus/2027`) cannot be compared with its rebuild.
-            if model.diagnostics.iter().any(|d| d.is_desync()) {
-                continue;
-            }
-            out.push(Case {
-                rules: rule_values(&bytes),
-                name,
-                model,
-                own,
-            });
+        all.extend(names.into_iter().map(|n| format!("{year}/{n}")));
+    }
+    all.push(PREVIEW_CASE.to_string());
+    let mut out = Vec::new();
+    for name in all {
+        let bytes = common::corpus_bytes(&name);
+        let Ok(model) = Model::parse(&bytes) else {
+            continue;
+        };
+        let Some(own) = row_of(&model) else { continue };
+        // A file the reader does not read whole (two of
+        // `corpus/2027`) cannot be compared with its rebuild.
+        if model.diagnostics.iter().any(|d| d.is_desync()) {
+            continue;
         }
+        out.push(Case {
+            rules: rule_values(&bytes),
+            previews: thumbs::previews(&bytes),
+            name,
+            bytes,
+            model,
+            own,
+        });
     }
     out
 }
@@ -101,12 +113,17 @@ fn rebuild(case: &Case, r: &Row, b: Build) -> Result<(), String> {
             .to_archive_with(ArchiveTarget::Build(b), ENV)
             .map_err(|e| e.to_string())?;
         let input = &case.model;
-        if let Some(v) = conformance::violations(&bytes, r, Mode::Written { input }).first() {
+        let source = &case.bytes;
+        let mode = Mode::Rebuilt { input, source };
+        if let Some(v) = conformance::violations(&bytes, r, mode).first() {
             return Err(v.clone());
         }
-        let back = conformance::assert_written(input, &bytes, r, &case.name);
+        let back = conformance::assert_rebuilt(input, source, &bytes, r, &case.name);
         if back.features_used() != input.features_used() {
             return Err("the features differ".into());
+        }
+        if r.rules.material_thumbnail && thumbs::previews(&bytes) != case.previews {
+            return Err("the material previews differ".into());
         }
         let after = rule_values(&bytes);
         for (rule, value) in &case.rules {
@@ -273,6 +290,10 @@ fn every_row_value_is_killed_by_a_committed_file() {
     for (rows, rules, why) in UNREACHABLE {
         eprintln!("listed: {rules:?} at {rows:?}: {why}");
     }
+    eprintln!(
+        "listed: layer-preview at every row whose saves hold none: no committed \
+         save of those rules holds one, so a rebuild has none to write"
+    );
     assert!(bad.is_empty(), "rebuilds fail:\n{}", bad.join("\n"));
 
     let expected_rows: BTreeSet<&str> = ROWS_WITHOUT_A_FILE.iter().copied().collect();
@@ -280,12 +301,25 @@ fn every_row_value_is_killed_by_a_committed_file() {
         without_files, expected_rows,
         "rows without a committed file"
     );
+    // Layer previews: turned on at a row that writes none, nothing writes
+    // one, as no committed save of its rules holds any.
+    let no_layer_previews: Vec<String> = ROWS
+        .iter()
+        .filter(|r| !r.rules.layer_preview)
+        .map(name_of)
+        .filter(|n| !ROWS_WITHOUT_A_FILE.contains(&n.as_str()))
+        .collect();
     let expected: BTreeSet<(&str, &str)> = UNREACHABLE
         .iter()
         .flat_map(|(rows, rules, _)| {
             rows.iter()
                 .flat_map(move |r| rules.iter().map(move |x| (*r, *x)))
         })
+        .chain(
+            no_layer_previews
+                .iter()
+                .map(|r| (r.as_str(), "layer-preview")),
+        )
         .collect();
     let survivors: Vec<_> = listed.difference(&expected).collect();
     let stale: Vec<_> = expected.difference(&listed).collect();
@@ -298,13 +332,15 @@ fn every_row_value_is_killed_by_a_committed_file() {
 
 /// Rows no committed file is a save of, nor of a row with identical rule
 /// values: none of their cells can be caught.
-const ROWS_WITHOUT_A_FILE: &[&str] = &["21.0.391", "21.0.392", "24.0.0 web", "24.0.483"];
+const ROWS_WITHOUT_A_FILE: &[&str] = &["24.0.0 web", "24.0.483"];
 
 /// The other cells no committed file can catch: the rows, the rules, why.
 const UNREACHABLE: &[(&[&str], &[&str], &str)] = &[
     (
         &[
             "21.0.339",
+            "21.0.391",
+            "21.0.392",
             "21.1.0 web",
             "21.1.298",
             "21.1.299",
@@ -328,7 +364,49 @@ const UNREACHABLE: &[(&[&str], &[&str], &str)] = &[
         "no committed save of these rules has a scene, so a rebuild writes no page",
     ),
     (
-        &["25.0.571", "25.0.575"],
+        &[
+            "21.0.339",
+            "21.0.391",
+            "21.0.392",
+            "21.1.0 web",
+            "21.1.298",
+            "21.1.299",
+            "21.1.331",
+            "21.1.332",
+            "22.0.0 web",
+            "22.0.315",
+            "22.0.316",
+            "22.0.353",
+            "22.0.354",
+            "22.1.0 web",
+            "23.0.0 web",
+            "23.0.366",
+            "23.0.397",
+            "23.0.419",
+            "23.1.0 web",
+            "23.1.315",
+            "23.1.340",
+            "23.2.0 web",
+            "24.0.0",
+            "24.0.484",
+            "24.0.553",
+            "24.0.594",
+            "24.0.595",
+            "25.0.571",
+            "25.0.575",
+            "25.0.634",
+            "25.0.660",
+            "27.0.267",
+        ],
+        &["material-thumbnail"],
+        "no committed save of these rules holds a material preview, so a \
+         rebuild has none to leave out, and none to write where the rule is \
+         wrongly on",
+    ),
+    // 26.2.0 and 27.0.267 differ in `records-27`, so no save of one stands
+    // for the other.
+    (
+        &["25.0.571", "25.0.575", "26.2.0 web", "27.0.267"],
         &["build-word"],
         "every committed save of these rules was last saved by the row's own \
          application, so a rebuild updates that history entry and appends none",

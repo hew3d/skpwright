@@ -22,7 +22,7 @@ under an admitted license, so none is committed, and these files stand
 for it: their builds have the same rules. No confirmed web save of 2025
 has been seen. `genuine_scenes_2025.skp` holds three scenes.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|

@@ -165,6 +165,9 @@ colour (`horizon_color`), the default section fill style
 (`default_section_fill_style`) and ambient occlusion
 (`ambient_occlusion`, `_distance`, `_intensity`, `_multiplier`,
 `_color_enabled`, `_color`; the three real values are `f32`, as stored).
+The default section fill style is a setting of the model's display
+settings: `features_used()` counts it there alone, and a scene's value
+is not written.
 `SceneProperties` gains `ENVIRONMENT` (512) and `POINT_CLOUD_DATA` (1024),
 and `Anchor::kind` 7, a point on a face (§16.25).
 
@@ -265,7 +268,7 @@ m.write("hatched.skp")?;
 | `hatch_patterns` | `HatchPattern`s: `name`, `color` (RGB), `x_scale`, `y_scale`, `rotation` (degrees), `pat_name` (the `.pat` path, `None` without line data), `lines` (`HatchLine`: `angle`, `origin`, `shift`, `offset`, `dashes` as `(on, off)` pairs), `texture` (`HatchTexture`: `id`, `path`, `file_name`, `png`), `thumbnail` (the JPEG) |
 | `material_hatch`, `instance_hatch` | `(material index, pattern index)` and `(index into Model::instances, pattern index)` |
 | `SectionPlane::hatch` | the plane's pattern index, `Option<usize>` (a field of `Model::geometry[..].sections[..]`) |
-| `render_hatch` | `Option<RenderHatch>`: the display settings' section hatch (`color` RGBA, scales, `rotation`, `pat_name`, `lines`, `texture_slots`); `None` while the defaults |
+| `render_hatch` | `Option<RenderHatch>`: the display settings' section hatch (`color` RGBA, scales, `rotation`, `pat_name`, `lines`, `texture_slots`); `None` while the defaults. `color` mirrors `section_fill_color`, which is the value a write takes |
 | `layer_folders` | `LayerFolder`s at the top of the tree: `name`, `hidden`, `hidden_on_new_pages`, `layers` (indices into `Model::layers`), `folders` (subfolders). A layer in no folder is listed nowhere |
 | `layer_line_styles` | `(layer index, line style index)`; the twelve stock styles are indices 0 to 11, 0 being `Solid Basic`. A file can hold more styles than those, and a writer leaves out a layer's index past 11 with a note naming the layer |
 | `layer_page_behaviour` | `(layer index, value)` for the layers whose value is not 0 |
@@ -375,7 +378,10 @@ not know at the top level of `model.dat` or among an entity container's
 children — where a newer release's additions would appear — is recorded
 as `Skipped { class: "unknown … record 0x…" }` rather than dropped;
 records inside settings sections are read by tag and unknown ones there
-are not reported. On a
+are not reported. A `material.xml` that is not UTF-8, an attribute value
+in it of a type the reader does not map, and a material preview whose
+entry cannot be read are each a `Skipped` too, and `verify` flags such a
+file. On a
 stream-container file the diagnostics are resyncs, skipped records, filtered runs and
 fallback decisions.
 
@@ -479,10 +485,45 @@ every corpus file shares, and, in a 2026 file, a stream-container definition's
 point (`Definition::point_m`), for which the 2026 container has no record.
 A `Document` edit keeps all of them.
 
+A model read from a 2026-container file also carries values the public
+model has no field for: previews of materials and layers, option-set
+order, a few bytes of the cameras and display settings, nested attribute
+dictionaries, and attribute values of four undecoded types, which read
+as `Value::Nil`. They sit in a hidden field that is in no JSON and no C
+structure. `Model::write` writes each one back while the object it
+belongs to keeps its name, its place in its list and its content, and
+writes the release's default once that object is edited, renamed, moved
+or removed. A stream-container write uses none of them
+(`docs/WRITING.md`, "Values carried from a read file").
+
+A write adds a note when it cannot keep something the model held:
+
+- entries of a material's dictionaries whose type the reader does not
+  map, once those dictionaries are edited;
+- a `Nil` or unknown typed value on a material of a stream-read model,
+  and a character XML cannot hold;
+- `PrintOptions` pairs at a release whose files hold four option sets;
+- a section hatch colour that differs from `section_fill_color`, which
+  is the value written;
+- a scene's own default section fill style, which no file holds;
+- nested dictionaries of a material record, and any nested dictionary on
+  a stream-container write.
+
+A write refuses, before it writes anything, a physically based slot path
+or an environment image path that points into another folder or names
+`material.xml`, an attribute key that repeats in one list or repeats an
+attribute the writer writes itself, and two entries whose names differ
+by case alone, and an environment name XML cannot carry. An environment
+with an empty image path is written without an image. On read, a slot
+or environment image path that points outside its own folder is
+reported as `Skipped` and its entry is not read.
+
 Beyond geometry and settings, a model carries what the files store of
 each object: `Model::dictionaries` holds the attribute dictionaries of
 the model and its objects (`Attributes { owner: Owner, dictionaries }`,
-each `Dictionary` a name and typed `Value` entries); every drawing
+each `Dictionary` a name and typed `Value` entries; a material's live
+in its `material.xml` in the 2026 container, which has no form for
+`Dictionary::flag` and does not hold it); every drawing
 element — text, dimension, guide, guide point, section plane, edge —
 has its `layer`, `material` and `hidden`; every one, faces, edges and
 placed images included, whether it `casts_shadows` and
@@ -610,7 +651,10 @@ index) and their watermarks, `watermarks` (the current view's), `fonts`,
 `"stream"`, `"zip"` or `"unknown"`. A `features` object (every list of
 `Model::features`, with image and archive entries reduced to their byte
 counts) is present only while the model uses a post-2017 feature, so the
-JSON of every earlier file is unchanged.
+JSON of every earlier file is unchanged. A material's dictionaries read
+from a 2026-container file appear in `attributes` under the owner
+`["material", i]`, and `styles[].description` is the description the
+style's document holds.
 
 `skpwright_mesh_json` / `Model::mesh_json` emit render-ready data: per-run
 vertices (metres), edges, faces as index rings with per-side material
@@ -655,9 +699,11 @@ world-space assembly in any language.
   SketchUp acceptance record in `docs/DEVELOPMENT.md`). A file written
   for a release 2021 to 2025 holds the label, revision, records and XML
   names its build's saves hold; each committed save of those releases,
-  rebuilt from its content at its own build, keeps them and its content;
-  and the SketchUp web app opened the written files with no error
-  (`docs/SKP_FORMAT.md` §16.27).
+  rebuilt from its content at its own build, keeps them and its content.
+  The SketchUp web app opened a committed save of each of those
+  releases rebuilt at its own build, and files written for 2026 and
+  2027, with no error or integrity warning; each download matched in
+  content (`docs/SKP_FORMAT.md` §16.27).
 - **Known limits of the 2026 style writer.** (1) From a
   stream-container model or one built in code, or where the active style
   was read without a style document, the active style's saved document is

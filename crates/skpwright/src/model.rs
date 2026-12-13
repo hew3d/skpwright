@@ -135,11 +135,12 @@ pub struct Model {
     /// clean file of releases 2013 to 2020 except for informational
     /// `RunFiltered` entries on files with known false-positive/fragment runs.
     pub diagnostics: Vec<Diagnostic>,
-    /// Carried state from reading, not API. Replacing or editing
-    /// [`rendering`](Model::rendering) makes the writer use the rendering
-    /// settings for the working style.
+    /// Carried state from reading, not API: what the file held that the
+    /// model has no field for, written again while its owner is as read.
+    /// Replacing or editing [`rendering`](Model::rendering) makes the
+    /// writer use the rendering settings for the working style.
     #[doc(hidden)]
-    pub carried_style: crate::CarriedStyle,
+    pub carried: crate::Carried,
 }
 
 impl Default for Model {
@@ -192,7 +193,7 @@ impl Default for Model {
             layer_links: Vec::new(),
             material_links: Vec::new(),
             diagnostics: Vec::new(),
-            carried_style: Default::default(),
+            carried: Default::default(),
         }
     }
 }
@@ -579,7 +580,7 @@ impl Model {
         let geo_located = geo_located(&attributes);
         let s17 = crate::settings17::read(d, None, &[]);
         Ok(Model {
-            carried_style: Default::default(),
+            carried: Default::default(),
             container: Container::Stream,
             version: hdr.version,
             model_guid: Some(hdr.model_guid),
@@ -1297,7 +1298,7 @@ impl Model {
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
         Some(Model {
-            carried_style: Default::default(),
+            carried: Default::default(),
             container: Container::Stream,
             version: hdr.version.clone(),
             model_guid: Some(hdr.model_guid.clone()),
@@ -1567,11 +1568,11 @@ impl Model {
         {
             out.push(crate::Feature::SectionHatch);
         }
+        // The view's alone: a scene's is not written (§16.22).
         if self
             .rendering
-            .iter()
-            .chain(self.scenes.iter().filter_map(|s| s.rendering.as_ref()))
-            .any(|r| r.default_section_fill_style == Some(true))
+            .as_ref()
+            .is_some_and(|r| r.default_section_fill_style == Some(true))
         {
             out.push(crate::Feature::DefaultSectionFillStyle);
         }

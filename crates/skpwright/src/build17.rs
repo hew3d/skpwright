@@ -3260,6 +3260,12 @@ impl<'m> Builder<'m> {
                 self.lost_dictionaries
             ));
         }
+        let nested = self.model.carried.nested_count(self.model);
+        if nested > 0 {
+            self.notes.push(format!(
+                "a stream-container file holds no nested dictionaries; those of {nested} dictionaries are left out"
+            ));
+        }
         if self.lost_unsaved > 0 {
             self.notes.push(format!(
                 "{} dictionaries of scene style, shadow or axes settings are left out: the scene does not save that property",

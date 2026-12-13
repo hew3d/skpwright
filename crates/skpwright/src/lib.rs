@@ -16,6 +16,7 @@ mod build26;
 mod build26x;
 mod builds;
 mod carchive;
+mod carried;
 pub mod ctx;
 mod deflate;
 mod doc17;
@@ -27,7 +28,8 @@ mod extract;
 mod features;
 mod file17;
 mod header;
-mod integrity;
+mod history;
+mod matdict;
 mod matwalk;
 mod mesh;
 mod model;
@@ -64,13 +66,13 @@ pub use tree26::{Body, Record};
 // `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
 #[cfg(feature = "mutation")]
 pub use builds::mutation as build_mutation;
+#[doc(hidden)]
+pub use carried::Carried;
 pub use model::{Error, Model, Node};
 #[cfg(feature = "mutation")]
 pub use release::mutation;
 pub use release::Release;
 pub use revision::{ArchiveTarget, Revision, SaveEntry};
-#[doc(hidden)]
-pub use settings::CarriedStyle;
 pub(crate) use settings::WorkingStyle;
 pub use settings::{
     Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,

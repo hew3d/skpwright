@@ -6,6 +6,106 @@ use std::path::PathBuf;
 
 use skpwright::{Material, Model};
 
+/// Set by `compare --list`: a failed check is recorded and the comparison
+/// goes on. Unset, as in every test, the first failed check panics.
+pub static LISTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The differences recorded while [`LISTING`] is set.
+pub static DIFFERENCES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn listing() -> bool {
+    LISTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One difference: a panic, or with [`LISTING`] set an entry of
+/// [`DIFFERENCES`].
+pub fn report(difference: String) {
+    if listing() {
+        DIFFERENCES.lock().unwrap().push(difference);
+    } else {
+        panic!("{difference}");
+    }
+}
+
+macro_rules! differ {
+    ($($m:tt)+) => {
+        report(format!($($m)+))
+    };
+}
+
+/// `assert!`, recorded instead while listing.
+macro_rules! check {
+    ($c:expr, $($m:tt)+) => {{
+        let held: bool = $c;
+        if !held && listing() {
+            differ!($($m)+);
+        } else {
+            assert!(held, $($m)+);
+        }
+    }};
+}
+
+/// `assert_eq!`, recorded instead while listing.
+macro_rules! check_eq {
+    ($a:expr, $b:expr, $($m:tt)+) => {{
+        let (left, right) = (&$a, &$b);
+        if *left != *right && listing() {
+            let short = |s: String| s.chars().take(300).collect::<String>();
+            differ!(
+                "{}: {} vs {}",
+                format!($($m)+),
+                short(format!("{left:?}")),
+                short(format!("{right:?}"))
+            );
+        } else {
+            assert_eq!(*left, *right, $($m)+);
+        }
+    }};
+}
+
+/// The `name: value` parts at the top level of a struct's `Debug` text.
+pub fn fields(debug: &str) -> Vec<String> {
+    let inner = match (debug.find(['{', '(']), debug.rfind(['}', ')'])) {
+        (Some(a), Some(b)) if a < b => &debug[a + 1..b],
+        _ => debug,
+    };
+    let (mut out, mut part, mut depth) = (Vec::new(), String::new(), 0i32);
+    let (mut quoted, mut escaped) = (false, false);
+    for c in inner.chars() {
+        if quoted {
+            quoted = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else {
+            match c {
+                '"' => quoted = true,
+                '{' | '[' | '(' => depth += 1,
+                '}' | ']' | ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(part.trim().to_string());
+                    part.clear();
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        part.push(c);
+    }
+    if !part.trim().is_empty() {
+        out.push(part.trim().to_string());
+    }
+    out
+}
+
+/// Set by `compare` between two files of the 2026 container, whose
+/// thumbnails and previews it does not compare: the application renders
+/// them anew, and a writer makes its own where the content holds none.
+pub static NO_PREVIEWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set by `compare` between two files whose display settings must agree in
+/// full (two of the 2026 container, or a file and SketchUp's save of it):
+/// [`same_rendering`] then leaves no field out.
+pub static EVERY_SETTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn model(rel: &str) -> Model {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../corpus")
@@ -233,9 +333,9 @@ pub fn font_of(m: &Model, i: Option<usize>) -> Option<skpwright::Font> {
 /// otherwise only their presence can be compared.
 pub fn same_anchor_entity(x: Option<u32>, y: Option<u32>, same_ids: bool, what: &str) {
     if same_ids {
-        assert_eq!(x, y, "{what}: anchor entity");
+        check_eq!(x, y, "{what}: anchor entity");
     } else {
-        assert_eq!(x.is_some(), y.is_some(), "{what}: anchor entity");
+        check_eq!(x.is_some(), y.is_some(), "{what}: anchor entity");
     }
 }
 
@@ -248,27 +348,28 @@ pub fn close3(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
 }
 
 pub fn same_camera(a: &skpwright::Camera, b: &skpwright::Camera, what: &str) {
-    assert!(
+    check!(
         close3(a.eye_m, b.eye_m, 1e-6),
         "{what}: eye {:?} vs {:?}",
         a.eye_m,
         b.eye_m
     );
-    assert!(close3(a.target_m, b.target_m, 1e-6), "{what}: target");
-    assert!(close3(a.up, b.up, 1e-9), "{what}: up");
-    assert_eq!(a.perspective, b.perspective, "{what}: perspective");
-    assert!(close(a.fov_deg, b.fov_deg, 1e-9), "{what}: fov");
-    assert!(
+    check!(close3(a.target_m, b.target_m, 1e-6), "{what}: target");
+    check!(close3(a.up, b.up, 1e-9), "{what}: up");
+    check_eq!(a.perspective, b.perspective, "{what}: perspective");
+    check!(close(a.fov_deg, b.fov_deg, 1e-9), "{what}: fov");
+    check!(
         close(a.parallel_height_m, b.parallel_height_m, 1e-6),
         "{what}: height"
     );
-    assert_eq!(
-        a.two_point_perspective, b.two_point_perspective,
+    check_eq!(
+        a.two_point_perspective,
+        b.two_point_perspective,
         "{what}: two-point"
     );
-    assert_eq!(a.aspect_ratio, b.aspect_ratio, "{what}: aspect ratio");
-    assert_eq!(a.scale_2d, b.scale_2d, "{what}: 2D scale");
-    assert_eq!(a.offset_2d, b.offset_2d, "{what}: 2D offset");
+    check_eq!(a.aspect_ratio, b.aspect_ratio, "{what}: aspect ratio");
+    check_eq!(a.scale_2d, b.scale_2d, "{what}: 2D scale");
+    check_eq!(a.offset_2d, b.offset_2d, "{what}: 2D offset");
 }
 
 /// Every rendering-option field the 2017 block carries.
@@ -279,12 +380,11 @@ pub fn same_rendering(
 ) {
     let mut a = a.clone();
     let mut b = b.clone();
-    // post-2017-only fields
-    a.section_fill = None;
-    b.section_fill = None;
-    a.section_fill_color = None;
-    b.section_fill_color = None;
-    for ro in [&mut a, &mut b] {
+    // Post-2017-only fields: a stream-container file holds none of them.
+    let every = EVERY_SETTING.load(std::sync::atomic::Ordering::Relaxed);
+    for ro in [&mut a, &mut b].into_iter().filter(|_| !every) {
+        ro.section_fill = None;
+        ro.section_fill_color = None;
         ro.horizon_color = None;
         ro.default_section_fill_style = None;
         ro.ambient_occlusion = None;
@@ -299,19 +399,24 @@ pub fn same_rendering(
         ro.dashes = None;
     }
     if a != b {
-        let (da, db) = (format!("{a:?}"), format!("{b:?}"));
-        let diff: Vec<String> = da
-            .split(", ")
-            .zip(db.split(", "))
+        let diff: Vec<String> = fields(&format!("{a:?}"))
+            .iter()
+            .zip(fields(&format!("{b:?}")).iter())
             .filter(|(x, y)| x != y)
             .map(|(x, y)| format!("{x} vs {y}"))
             .collect();
-        panic!("{what}: rendering options differ: {diff:?}");
+        if listing() {
+            for d in diff {
+                differ!("{what}: rendering options differ: {d}");
+            }
+        } else {
+            differ!("{what}: rendering options differ: {diff:?}");
+        }
     }
 }
 
 pub fn same_shadows(a: &skpwright::ShadowInfo, b: &skpwright::ShadowInfo, what: &str) {
-    assert_eq!(a, b, "{what}: shadow info");
+    check_eq!(a, b, "{what}: shadow info");
 }
 
 /// The web app adds its own "SketchUp" watermark to every file it saves.
@@ -344,19 +449,19 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     // Every geometry check applies to both containers.
     let _ = a_is_2017;
     if b.container == skpwright::Container::Zip {
-        assert!(is_archive_label(&b.version), "{what}: {}", b.version);
+        check!(is_archive_label(&b.version), "{what}: {}", b.version);
         // The conversion writes a fresh model GUID into meta/meta.dat.
         let guid = b.model_guid.as_deref().expect("2026 model GUID");
-        assert!(
+        check!(
             guid.len() == 32 && guid.chars().all(|c| c.is_ascii_hexdigit()),
             "{what}"
         );
         if !SAME_GUID_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
-            assert_ne!(b.model_guid, a.model_guid, "{what}");
+            check!(b.model_guid != a.model_guid, "{what}");
         }
-        assert_eq!(b.diagnostics, Vec::new(), "{what}");
+        check_eq!(b.diagnostics, Vec::new(), "{what}");
     } else {
-        assert!(b.diagnostics.iter().all(|d| !d.is_desync()), "{what}");
+        check!(b.diagnostics.iter().all(|d| !d.is_desync()), "{what}");
     }
 
     // 1. Every definition's (and the root's) geometry, by content.
@@ -368,7 +473,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 .map(run_sig),
         )
     };
-    assert!(sigs(a) == sigs(b), "{what}: definition geometry differs");
+    check!(sigs(a) == sigs(b), "{what}: definition geometry differs");
 
     // 2. Topology counts per run, and curve member counts.
     let topo = |m: &Model| multiset(m.geometry.iter().map(|r| format!("{:?}", r.topology)));
@@ -376,7 +481,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     if ta != tb {
         let only_a: Vec<_> = ta.iter().filter(|(k, n)| tb.get(*k) != Some(n)).collect();
         let only_b: Vec<_> = tb.iter().filter(|(k, n)| ta.get(*k) != Some(n)).collect();
-        panic!("{what}: topology counts differ:\n  a-only {only_a:#?}\n  b-only {only_b:#?}");
+        differ!("{what}: topology counts differ:\n  a-only {only_a:#?}\n  b-only {only_b:#?}");
     }
     let curves = |m: &Model| {
         multiset(
@@ -385,7 +490,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 .flat_map(|r| r.curve_members.iter().copied()),
         )
     };
-    assert_eq!(curves(a), curves(b), "{what}: curve member counts");
+    check_eq!(curves(a), curves(b), "{what}: curve member counts");
 
     // 3. The composed scene: every placed leaf's definition, world
     //    matrix, inherited material, layer and hidden flag.
@@ -424,7 +529,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         multiset(out)
     };
     let (sa, sb) = (scene(a), scene(b));
-    assert!(
+    check!(
         sa == sb,
         "{what}: scene differs ({} vs {} nodes)",
         sa.values().sum::<usize>(),
@@ -468,7 +573,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         }
         multiset(out)
     };
-    assert!(
+    check!(
         appearance(a) == appearance(b),
         "{what}: face/edge appearance differs"
     );
@@ -507,7 +612,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             }
         }))
     };
-    assert_eq!(mats(a), mats(b), "{what}: materials");
+    check_eq!(mats(a), mats(b), "{what}: materials");
     let layers = |m: &Model| {
         multiset(
             m.layers
@@ -515,7 +620,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 .map(|l| format!("{} {} {:?}", l.name, l.visible, l.rgba)),
         )
     };
-    assert_eq!(layers(a), layers(b), "{what}: layers");
+    check_eq!(layers(a), layers(b), "{what}: layers");
     // The active layer, by name; a reader that does not know it
     // stands for the default layer.
     let active = |m: &Model| {
@@ -523,7 +628,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             .get(m.active_layer.unwrap_or(0))
             .map(|l| l.name.clone())
     };
-    assert_eq!(active(a), active(b), "{what}: active layer");
+    check_eq!(active(a), active(b), "{what}: active layer");
     // The current paint material, by name.
     let current = |m: &Model| {
         m.current_material
@@ -533,12 +638,12 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 | skpwright::Material::Textured { name, .. } => name.clone(),
             })
     };
-    assert_eq!(current(a), current(b), "{what}: current material");
+    check_eq!(current(a), current(b), "{what}: current material");
 
     // 6. Document-level lists.
     let scene_names =
         |m: &skpwright::Model| -> Vec<String> { m.scenes.iter().map(|s| s.name.clone()).collect() };
-    assert_eq!(scene_names(a), scene_names(b), "{what}: scenes");
+    check_eq!(scene_names(a), scene_names(b), "{what}: scenes");
     let guides = |m: &Model| {
         multiset(m.guides.iter().map(|g| {
             (
@@ -547,7 +652,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             )
         }))
     };
-    assert_eq!(guides(a), guides(b), "{what}: guides");
+    check_eq!(guides(a), guides(b), "{what}: guides");
     // The definition flag is SketchUp's own state: its conversion
     // keeps it in one file and sets it in another.
     let same_container = a.container == b.container;
@@ -558,7 +663,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 .map(|d| (d.name.clone(), d.flag && same_container)),
         )
     };
-    assert_eq!(defs(a), defs(b), "{what}: definition names and flags");
+    check_eq!(defs(a), defs(b), "{what}: definition names and flags");
     // Every placement's GUID and flags, by the definition it places.
     let placements = |m: &Model| {
         multiset(m.geometry.iter().flat_map(|r| {
@@ -578,7 +683,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             })
         }))
     };
-    assert_eq!(
+    check_eq!(
         placements(a),
         placements(b),
         "{what}: placement GUIDs and flags"
@@ -605,7 +710,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             })
         }))
     };
-    assert_eq!(relationships(a), relationships(b), "{what}: relationships");
+    check_eq!(relationships(a), relationships(b), "{what}: relationships");
     // Classification schemas: the same archives, in order.
     let schemas = |m: &Model| -> Vec<(String, usize)> {
         m.classifications
@@ -613,11 +718,14 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             .map(|c| (c.name.clone(), c.data.len()))
             .collect()
     };
-    assert_eq!(schemas(a), schemas(b), "{what}: classifications");
+    check_eq!(schemas(a), schemas(b), "{what}: classifications");
     // Previews: SketchUp renders them anew whenever it saves, so they
     // are held byte for byte only between files it did not write in
     // the same container.
-    if a.container == b.container && !SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed) {
+    if a.container == b.container
+        && !SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed)
+        && !NO_PREVIEWS.load(std::sync::atomic::Ordering::Relaxed)
+    {
         let previews = |m: &Model| -> Vec<(String, Option<usize>, bool)> {
             let mut v: Vec<_> = m
                 .definitions
@@ -633,16 +741,16 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             v.sort();
             v
         };
-        assert_eq!(previews(a), previews(b), "{what}: definition previews");
-        assert_eq!(a.thumbnail, b.thumbnail, "{what}: model thumbnail");
-        assert_eq!(a.preview, b.preview, "{what}: model preview");
+        check_eq!(previews(a), previews(b), "{what}: definition previews");
+        check_eq!(a.thumbnail, b.thumbnail, "{what}: model thumbnail");
+        check_eq!(a.preview, b.preview, "{what}: model preview");
         let scene_previews = |m: &Model| -> Vec<Option<usize>> {
             m.scenes
                 .iter()
                 .map(|s| s.thumbnail.as_ref().map(|b| b.len()))
                 .collect()
         };
-        assert_eq!(
+        check_eq!(
             scene_previews(a),
             scene_previews(b),
             "{what}: scene previews"
@@ -743,7 +851,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                 .take(5)
                 .collect()
         };
-        panic!(
+        differ!(
             "{what}: dictionaries differ\n  a only: {:#?}\n  b only: {:#?}",
             only(&da, &db),
             only(&db, &da)
@@ -759,12 +867,12 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             )
         }))
     };
-    assert_eq!(
+    check_eq!(
         insts(a),
         insts(b),
         "{what}: instances (definition, name, group, translation)"
     );
-    assert!(b.instances.iter().all(|i| i.is_group.is_some()), "{what}");
+    check!(b.instances.iter().all(|i| i.is_group.is_some()), "{what}");
 }
 
 /// Settings, styles, scenes, annotations and definitions of `b` equal those
@@ -788,13 +896,13 @@ pub static SAVED_BY_SKETCHUP: std::sync::atomic::AtomicBool =
 fn style_order(a: &Model, b: &Model, what: &str) -> Vec<usize> {
     let names = |m: &Model| -> Vec<String> { m.styles.iter().map(|s| s.name.clone()).collect() };
     if !SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed) {
-        assert_eq!(names(a), names(b), "{what}: style names");
+        check_eq!(names(a), names(b), "{what}: style names");
         return (0..a.styles.len()).collect();
     }
     let (mut x, mut y) = (names(a), names(b));
     x.sort();
     y.sort();
-    assert_eq!(x, y, "{what}: style names");
+    check_eq!(x, y, "{what}: style names");
     let mut taken = vec![false; b.styles.len()];
     a.styles
         .iter()
@@ -810,7 +918,7 @@ fn style_order(a: &Model, b: &Model, what: &str) -> Vec<usize> {
 
 pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: bool) {
     if a_is_2017 {
-        assert_eq!(a.container, skpwright::Container::Stream, "{what}");
+        check_eq!(a.container, skpwright::Container::Stream, "{what}");
     }
     same_camera(
         a.camera.as_ref().expect("2017 camera"),
@@ -856,42 +964,45 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     }
     // The conversion recomputes the snap length in the display unit
     // (0.003937 m stored by 2017 versus 1/254 exactly).
-    assert!(
+    check!(
         close(ua.length_snap_length, ub.length_snap_length, 1e-6),
         "{what}: snap length {} vs {}",
         ua.length_snap_length,
         ub.length_snap_length
     );
     ub.length_snap_length = ua.length_snap_length;
-    assert_eq!(ua, ub, "{what}: units");
+    check_eq!(ua, ub, "{what}: units");
 
     // Document tail (§10.11): axes, annotation defaults, and the
     // settings kept in option sets. A 2017 file without texts holds
     // null text-default font references; the conversion assigns a font.
-    assert_eq!(a.axes, b.axes, "{what}: axes");
-    assert_eq!(
-        a.anti_aliased_textures, b.anti_aliased_textures,
+    check_eq!(a.axes, b.axes, "{what}: axes");
+    check_eq!(
+        a.anti_aliased_textures,
+        b.anti_aliased_textures,
         "{what}: anti-aliased textures"
     );
-    assert_eq!(a.animation, b.animation, "{what}: animation");
-    assert_eq!(a.geo_located, b.geo_located, "{what}: geo-located");
+    check_eq!(a.animation, b.animation, "{what}: animation");
+    check_eq!(a.geo_located, b.geo_located, "{what}: geo-located");
     let (ta, tb) = (
         a.text_defaults.as_ref().expect("2017 text defaults"),
         b.text_defaults.as_ref().expect("2026 text defaults"),
     );
-    assert_eq!(ta.arrow, tb.arrow, "{what}: text default arrow");
-    assert_eq!(ta.leader, tb.leader, "{what}: text default leader");
-    assert_eq!(
-        ta.leader_text_color, tb.leader_text_color,
+    check_eq!(ta.arrow, tb.arrow, "{what}: text default arrow");
+    check_eq!(ta.leader, tb.leader, "{what}: text default leader");
+    check_eq!(
+        ta.leader_text_color,
+        tb.leader_text_color,
         "{what}: leader text colour"
     );
-    assert_eq!(
-        ta.screen_text_color, tb.screen_text_color,
+    check_eq!(
+        ta.screen_text_color,
+        tb.screen_text_color,
         "{what}: screen text colour"
     );
     for (x, y) in [(ta.font, tb.font), (ta.screen_font, tb.screen_font)] {
         if x.is_some() {
-            assert_eq!(font_of(a, x), font_of(b, y), "{what}: text default font");
+            check_eq!(font_of(a, x), font_of(b, y), "{what}: text default font");
         }
     }
     let (da, db) = (
@@ -902,14 +1013,15 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             .as_ref()
             .expect("2026 dimension defaults"),
     );
-    assert_eq!(da.aligned, db.aligned, "{what}: dimension default aligned");
-    assert_eq!(da.arrow, db.arrow, "{what}: dimension default arrow");
-    assert_eq!(
-        da.text_position, db.text_position,
+    check_eq!(da.aligned, db.aligned, "{what}: dimension default aligned");
+    check_eq!(da.arrow, db.arrow, "{what}: dimension default arrow");
+    check_eq!(
+        da.text_position,
+        db.text_position,
         "{what}: dimension default text position"
     );
-    assert_eq!(da.color, db.color, "{what}: dimension default colour");
-    assert_eq!(
+    check_eq!(da.color, db.color, "{what}: dimension default colour");
+    check_eq!(
         (
             da.highlight_non_associated,
             da.radius_prefix,
@@ -924,7 +1036,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         ),
         "{what}: expert dimension settings"
     );
-    assert_eq!(
+    check_eq!(
         font_of(a, da.font),
         font_of(b, db.font),
         "{what}: dimension default font"
@@ -934,7 +1046,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     // into the active style, so that style of a converted file reads as
     // the 2017 document settings; the current watermarks match apart from the added one.
     let order = style_order(a, b, what);
-    assert_eq!(
+    check_eq!(
         a.active_style.map(|i| order[i]),
         b.active_style,
         "{what}: active style"
@@ -943,7 +1055,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     let active = match b.active_style {
         Some(i) => i,
         None => {
-            assert!(
+            check!(
                 a.styles.is_empty() && b.styles.is_empty(),
                 "{what}: active style"
             );
@@ -966,7 +1078,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
                 &y.settings.style_view(),
                 &format!("{what}: style {:?}", x.name),
             );
-            assert_eq!(
+            check_eq!(
                 own_watermarks(&x.watermarks),
                 own_watermarks(&y.watermarks),
                 "{what}: watermarks of style {:?}",
@@ -975,13 +1087,14 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         }
     }
     for (x, y) in a.styles.iter().zip(order.iter().map(|&i| &b.styles[i])) {
-        assert_eq!(
-            x.strokes, y.strokes,
+        check_eq!(
+            x.strokes,
+            y.strokes,
             "{what}: strokes of style {:?}",
             x.name
         );
     }
-    assert_eq!(
+    check_eq!(
         own_watermarks(&a.watermarks),
         own_watermarks(&b.watermarks),
         "{what}: watermarks"
@@ -989,22 +1102,22 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
 
     // Scenes: the conversion maps the 2017 property bits 1–64 onto the
     // same bits; every saved part reads the same.
-    assert_eq!(a.scenes.len(), b.scenes.len(), "{what}: scene count");
+    check_eq!(a.scenes.len(), b.scenes.len(), "{what}: scene count");
     for (sa, sb) in a.scenes.iter().zip(&b.scenes) {
         let what = format!("{what}: scene {:?}", sa.name);
-        assert_eq!(sa.name, sb.name, "{what}");
-        assert_eq!(sa.description, sb.description, "{what}: description");
+        check_eq!(sa.name, sb.name, "{what}");
+        check_eq!(sa.description, sb.description, "{what}: description");
         if a_is_2017 {
-            assert_eq!(sa.saved.0 & 0x7F, sb.saved.0 & 0x7F, "{what}: saved");
+            check_eq!(sa.saved.0 & 0x7F, sb.saved.0 & 0x7F, "{what}: saved");
         } else {
-            assert_eq!(sa.saved, sb.saved, "{what}: saved");
+            check_eq!(sa.saved, sb.saved, "{what}: saved");
         }
-        assert_eq!(sa.in_animation, sb.in_animation, "{what}: animation");
-        assert_eq!(sa.style, sb.style, "{what}: style");
+        check_eq!(sa.in_animation, sb.in_animation, "{what}: animation");
+        check_eq!(sa.style, sb.style, "{what}: style");
         let layer_names = |m: &Model, idx: &[usize]| -> Vec<String> {
             idx.iter().map(|&i| m.layers[i].name.clone()).collect()
         };
-        assert_eq!(
+        check_eq!(
             layer_names(a, &sa.hidden_layers),
             layer_names(b, &sb.hidden_layers),
             "{what}: hidden layers"
@@ -1012,32 +1125,32 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         match (&sa.camera, &sb.camera) {
             (Some(x), Some(y)) => same_camera(x, y, &what),
             (None, None) => {}
-            _ => panic!("{what}: camera presence"),
+            _ => differ!("{what}: camera presence"),
         }
         match (&sa.rendering, &sb.rendering) {
             (Some(x), Some(y)) => same_rendering(x, y, &what),
             (None, None) => {}
-            _ => panic!("{what}: rendering presence"),
+            _ => differ!("{what}: rendering presence"),
         }
         match (&sa.shadows, &sb.shadows) {
             (Some(x), Some(y)) => same_shadows(x, y, &what),
             (None, None) => {}
-            _ => panic!("{what}: shadow presence"),
+            _ => differ!("{what}: shadow presence"),
         }
         match (&sa.axes, &sb.axes) {
-            (Some(x), Some(y)) => assert_eq!(x, y, "{what}: axes"),
+            (Some(x), Some(y)) => check_eq!(x, y, "{what}: axes"),
             (None, None) => {}
-            _ => panic!("{what}: axes presence"),
+            _ => differ!("{what}: axes presence"),
         }
-        assert_eq!(sa.match_photo, sb.match_photo, "{what}: matched photo");
+        check_eq!(sa.match_photo, sb.match_photo, "{what}: matched photo");
         // house-plus's hidden entities are among the ids the conversion
         // renumbers, so only the count is compared there.
-        assert_eq!(
+        check_eq!(
             sa.hidden_entities.len(),
             sb.hidden_entities.len(),
             "{what}: hidden entities"
         );
-        assert_eq!(
+        check_eq!(
             sa.active_section_planes.len(),
             sb.active_section_planes.len(),
             "{what}: section planes"
@@ -1065,42 +1178,42 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             .collect()
     };
     let (ta, tb) = (texts(a), texts(b));
-    assert_eq!(
+    check_eq!(
         ta.keys().collect::<Vec<_>>(),
         tb.keys().collect::<Vec<_>>(),
         "{what}: texts"
     );
     for (key, x) in &ta {
-        let y = &tb[key];
+        let Some(y) = tb.get(key) else { continue };
         let what = format!("{what}: text {key:?}");
-        assert_eq!(x.content, y.content, "{what}");
-        assert!(
+        check_eq!(x.content, y.content, "{what}");
+        check!(
             close(x.screen_position[0], y.screen_position[0], 1e-9),
             "{what}: screen x"
         );
-        assert!(
+        check!(
             close(x.screen_position[1], y.screen_position[1], 1e-9),
             "{what}: screen y"
         );
-        assert_eq!(x.anchor.kind, y.anchor.kind, "{what}: anchor kind");
+        check_eq!(x.anchor.kind, y.anchor.kind, "{what}: anchor kind");
         same_anchor_entity(x.anchor.entity, y.anchor.entity, same_ids, &what);
-        assert!(
+        check!(
             close3(x.anchor.point_m, y.anchor.point_m, 1e-6),
             "{what}: anchor point"
         );
-        assert!(
+        check!(
             close3(x.leader_offset, y.leader_offset, 1e-6),
             "{what}: leader offset"
         );
-        assert_eq!(x.leader, y.leader, "{what}: leader");
-        assert_eq!(x.leader_hidden, y.leader_hidden, "{what}: leader hidden");
-        assert_eq!(x.arrow, y.arrow, "{what}: arrow");
-        assert!(
+        check_eq!(x.leader, y.leader, "{what}: leader");
+        check_eq!(x.leader_hidden, y.leader_hidden, "{what}: leader hidden");
+        check_eq!(x.arrow, y.arrow, "{what}: arrow");
+        check!(
             close3(x.view_direction, y.view_direction, 1e-9),
             "{what}: view direction"
         );
-        assert_eq!(font_of(a, x.font), font_of(b, y.font), "{what}: font");
-        assert_eq!(
+        check_eq!(font_of(a, x.font), font_of(b, y.font), "{what}: font");
+        check_eq!(
             drawn(
                 a,
                 x.layer,
@@ -1139,10 +1252,10 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             )
         }))
     };
-    assert_eq!(radials(a), radials(b), "{what}: radial dimensions");
+    check_eq!(radials(a), radials(b), "{what}: radial dimensions");
     if same_ids {
         let edges = |m: &Model| multiset(m.radial_dimensions.iter().map(|d| d.edge));
-        assert_eq!(edges(a), edges(b), "{what}: radial dimension edges");
+        check_eq!(edges(a), edges(b), "{what}: radial dimension edges");
     }
     let dims = |m: &Model| -> BTreeMap<i64, skpwright::Dimension> {
         m.dimensions
@@ -1151,29 +1264,29 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             .collect()
     };
     let (da, db) = (dims(a), dims(b));
-    assert_eq!(
+    check_eq!(
         da.keys().collect::<Vec<_>>(),
         db.keys().collect::<Vec<_>>(),
         "{what}: dimensions"
     );
     for (key, x) in &da {
-        let y = &db[key];
+        let Some(y) = db.get(key) else { continue };
         let what = format!("{what}: dimension at {key}");
-        assert_eq!(x.text_override, y.text_override, "{what}");
+        check_eq!(x.text_override, y.text_override, "{what}");
         for (p, q) in [(&x.start, &y.start), (&x.end, &y.end)] {
-            assert_eq!(p.kind, q.kind, "{what}: anchor kind");
+            check_eq!(p.kind, q.kind, "{what}: anchor kind");
             same_anchor_entity(p.entity, q.entity, same_ids, &what);
-            assert!(close3(p.point_m, q.point_m, 1e-6), "{what}: anchor point");
+            check!(close3(p.point_m, q.point_m, 1e-6), "{what}: anchor point");
         }
-        assert!(close3(x.normal, y.normal, 1e-9), "{what}: normal");
-        assert!(close3(x.x_axis, y.x_axis, 1e-9), "{what}: x axis");
-        assert!(close(x.offset_m, y.offset_m, 1e-6), "{what}: offset");
-        assert_eq!(x.text_position, y.text_position, "{what}: text position");
-        assert_eq!(x.aligned, y.aligned, "{what}: aligned");
-        assert_eq!(font_of(a, x.font), font_of(b, y.font), "{what}: font");
-        assert_eq!(x.arrow, y.arrow, "{what}: arrow");
-        assert_eq!(x.variant, y.variant, "{what}: variant");
-        assert_eq!(
+        check!(close3(x.normal, y.normal, 1e-9), "{what}: normal");
+        check!(close3(x.x_axis, y.x_axis, 1e-9), "{what}: x axis");
+        check!(close(x.offset_m, y.offset_m, 1e-6), "{what}: offset");
+        check_eq!(x.text_position, y.text_position, "{what}: text position");
+        check_eq!(x.aligned, y.aligned, "{what}: aligned");
+        check_eq!(font_of(a, x.font), font_of(b, y.font), "{what}: font");
+        check_eq!(x.arrow, y.arrow, "{what}: arrow");
+        check_eq!(x.variant, y.variant, "{what}: variant");
+        check_eq!(
             drawn(
                 a,
                 x.layer,
@@ -1214,7 +1327,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         v.sort();
         v
     };
-    assert_eq!(planes(a), planes(b), "{what}: section planes");
+    check_eq!(planes(a), planes(b), "{what}: section planes");
 
     // Definitions: behaviour and timestamp, by name.
     let defs = |m: &Model| -> BTreeMap<String, (skpwright::Behaviour, u32)> {
@@ -1227,11 +1340,11 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     let mut checked = 0;
     for (name, x) in &fa {
         if let Some(y) = fb.get(name) {
-            assert_eq!(x, y, "{what}: definition {name:?}");
+            check_eq!(x, y, "{what}: definition {name:?}");
             checked += 1;
         }
     }
-    assert!(
+    check!(
         checked >= fa.len().min(fb.len()) / 2,
         "{what}: definitions compared {checked}"
     );
@@ -1265,7 +1378,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
     if aa != ab {
         let only_a: Vec<_> = aa.iter().filter(|(k, n)| ab.get(k) != Some(n)).collect();
         let only_b: Vec<_> = ab.iter().filter(|(k, n)| aa.get(k) != Some(n)).collect();
-        panic!("{what}: arc curves differ:\n2017-only {only_a:?}\n2026-only {only_b:?}");
+        differ!("{what}: arc curves differ:\n2017-only {only_a:?}\n2026-only {only_b:?}");
     }
     let plain = |m: &Model| {
         multiset(m.geometry.iter().flat_map(|r| {
@@ -1275,7 +1388,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
                 .map(|c| c.members)
         }))
     };
-    assert_eq!(plain(a), plain(b), "{what}: plain curve member counts");
+    check_eq!(plain(a), plain(b), "{what}: plain curve member counts");
     // Edge → curve membership, by the edge's endpoints and the curve's
     // member count and kind.
     let membership = |m: &Model| {
@@ -1289,7 +1402,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
             })
         }))
     };
-    assert!(
+    check!(
         membership(a) == membership(b),
         "{what}: edge curve membership differs"
     );
@@ -1311,7 +1424,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
             })
         }))
     };
-    assert_eq!(points(a), points(b), "{what}: guide points");
+    check_eq!(points(a), points(b), "{what}: guide points");
     let polylines = |m: &Model| {
         multiset(m.geometry.iter().flat_map(|r| {
             r.polylines.iter().map(|p| {
@@ -1328,7 +1441,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
             })
         }))
     };
-    assert_eq!(polylines(a), polylines(b), "{what}: polylines");
+    check_eq!(polylines(a), polylines(b), "{what}: polylines");
     let guides = |m: &Model| {
         multiset(m.guides.iter().map(|g| {
             (
@@ -1345,7 +1458,7 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
             )
         }))
     };
-    assert_eq!(guides(a), guides(b), "{what}: guide bounds");
+    check_eq!(guides(a), guides(b), "{what}: guide bounds");
     // Kinds by definition name: both readers tell components, groups
     // and image definitions apart.
     let _ = a_is_2017;
@@ -1359,5 +1472,5 @@ pub fn assert_equivalent_curves(a: &Model, b: &Model, what: &str, a_is_2017: boo
         }
         out
     };
-    assert_eq!(kinds(a), kinds(b), "{what}: definition kinds by name");
+    check_eq!(kinds(a), kinds(b), "{what}: definition kinds by name");
 }

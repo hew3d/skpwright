@@ -10,35 +10,48 @@ use crate::ctx::Container;
 use crate::model::Model;
 use crate::release::Release;
 
+/// The option set (`0x61aa`) that some builds do not write.
+pub(crate) const PRINT_OPTIONS: &str = "PrintOptions";
+
 // The rules a row can have, one bit each. A rule that is off means the
 // records of `GATED_RECORDS` with that bit, or the value named, are left
 // out.
 
 /// `meta/meta.dat` holds `0x79`.
-pub(crate) const META_79: u16 = 1 << 0;
+pub(crate) const META_79: u32 = 1 << 0;
 /// The `ModelProperties` dictionary holds `IsLive`.
-pub(crate) const IS_LIVE: u16 = 1 << 1;
-pub(crate) const PAINT_FLAG: u16 = 1 << 2;
-pub(crate) const CHILD_MARKER: u16 = 1 << 3;
-pub(crate) const ZERO_63: u16 = 1 << 4;
-pub(crate) const BOX_FLAG: u16 = 1 << 5;
+pub(crate) const IS_LIVE: u32 = 1 << 1;
+pub(crate) const PAINT_FLAG: u32 = 1 << 2;
+pub(crate) const CHILD_MARKER: u32 = 1 << 3;
+pub(crate) const ZERO_63: u32 = 1 << 4;
+pub(crate) const BOX_FLAG: u32 = 1 << 5;
 /// Ambient occlusion on, its distance and intensity (the other three
 /// settings come with [`SECTION_214`]).
-pub(crate) const AMBIENT_OCCLUSION: u16 = 1 << 6;
-pub(crate) const CONTAINER_FLAG: u16 = 1 << 7;
+pub(crate) const AMBIENT_OCCLUSION: u32 = 1 << 6;
+pub(crate) const CONTAINER_FLAG: u32 = 1 << 7;
 /// The environment section.
-pub(crate) const SECTION_210: u16 = 1 << 8;
+pub(crate) const SECTION_210: u32 = 1 << 8;
 /// Every history entry holds a build word (`0xcd`).
-pub(crate) const HISTORY_BUILD: u16 = 1 << 9;
+pub(crate) const HISTORY_BUILD: u32 = 1 << 9;
 /// A page that saves the environment property holds `0x715b`.
-pub(crate) const PAGE_715B: u16 = 1 << 10;
-pub(crate) const SECTION_214: u16 = 1 << 11;
-pub(crate) const SECTION_213: u16 = 1 << 12;
+pub(crate) const PAGE_715B: u32 = 1 << 10;
+pub(crate) const SECTION_214: u32 = 1 << 11;
+pub(crate) const SECTION_213: u32 = 1 << 12;
 /// A page holds `0x715c`.
-pub(crate) const PAGE_715C: u16 = 1 << 13;
+pub(crate) const PAGE_715C: u32 = 1 << 13;
+/// The records only rows of 27 hold: the hatch list, the procedure
+/// registry, the coordinate reference system and, in every rendering
+/// record, the hatch settings and the default section fill style.
+pub(crate) const RECORDS_27: u32 = 1 << 14;
+/// A material may hold a preview: record `0x32ce` and the member
+/// `thumbnail.jpg` it names (§16.6).
+pub(crate) const MATERIAL_THUMBNAIL: u32 = 1 << 15;
+/// A layer's colour material may hold a preview too, at a row that also has
+/// [`MATERIAL_THUMBNAIL`]: the rows of which a save holds one.
+pub(crate) const LAYER_PREVIEW: u32 = 1 << 16;
 
 /// The records of `model.dat` a rule gates: (rule, parent tag, tag).
-pub(crate) const GATED_RECORDS: &[(u16, u16, u16)] = &[
+pub(crate) const GATED_RECORDS: &[(u32, u16, u16)] = &[
     (PAINT_FLAG, 0x733C, 0x7382),
     (CHILD_MARKER, 0x1388, 0x139E),
     (ZERO_63, 0x01F4, 0x0063),
@@ -58,18 +71,25 @@ pub(crate) const GATED_RECORDS: &[(u16, u16, u16)] = &[
     (SECTION_214, 0x733C, 0x738B),
     (SECTION_213, 0x01F4, 0x0213),
     (PAGE_715C, 0x7148, 0x715C),
+    (RECORDS_27, 0x01F4, 0x0211),
+    (RECORDS_27, 0x01F4, 0x0215),
+    (RECORDS_27, 0x0215, 0x7D82),
+    (RECORDS_27, 0x01F4, 0x0218),
+    (RECORDS_27, 0x733C, 0x7388),
+    (RECORDS_27, 0x733C, 0x738C),
 ];
 
 // The sets of rules that occur, each adding to the one before.
-const R8: u16 = 0;
-const R11: u16 = META_79 | IS_LIVE | PAINT_FLAG;
-const R11_CHILD: u16 = R11 | CHILD_MARKER;
-const R12: u16 = R11_CHILD | ZERO_63;
-const R13: u16 = R12 | BOX_FLAG;
-const R14: u16 = R13 | AMBIENT_OCCLUSION;
-const R14_CONTAINER: u16 = R14 | CONTAINER_FLAG;
-const R17: u16 = R14_CONTAINER | SECTION_210 | HISTORY_BUILD | PAGE_715B;
-const R26: u16 = R17 | SECTION_214 | SECTION_213 | PAGE_715C;
+const R8: u32 = 0;
+const R11: u32 = META_79 | IS_LIVE | PAINT_FLAG;
+const R11_CHILD: u32 = R11 | CHILD_MARKER;
+const R12: u32 = R11_CHILD | ZERO_63;
+const R13: u32 = R12 | BOX_FLAG;
+const R14: u32 = R13 | AMBIENT_OCCLUSION | MATERIAL_THUMBNAIL;
+const R14_CONTAINER: u32 = R14 | CONTAINER_FLAG;
+const R17: u32 = R14_CONTAINER | SECTION_210 | HISTORY_BUILD | PAGE_715B;
+const R26: u32 = R17 | SECTION_214 | SECTION_213 | PAGE_715C;
+const R27: u32 = R26 | RECORDS_27;
 
 /// How a row holds a style item id (decision 14): every confirmed save of
 /// the build, some of them, or none.
@@ -84,15 +104,24 @@ pub(crate) enum Held {
 /// rendering-options record holds: (id, variant type, text). Every row of 26
 /// and later writes [`crate::xml26::STYLE_CONSTANTS`]; an earlier row writes
 /// these too where every save of it holds them.
-/// The section fill (7015, 7016) takes what a converted model holds; a
-/// write at 2027 does not add it, although saves of 2027 hold it (a
-/// deviation from them).
+/// The section fill (7015, 7016) is the constant here for a model that says
+/// nothing of it; at rows of 26 and later a document without its own takes
+/// the view's (`xml26::style_xml`), so the constant applies before 26.
 pub(crate) const STYLE_CONSTANTS_BEFORE_26: [(u32, u32, &str); 4] = [
     (7015, 1, "0"),
     (7016, 4, "-16777216"),
     (8101, 1, "1"),
     (8104, 3, "32"),
 ];
+
+/// Whether the model was last saved by the web app, by the last entry of
+/// its save history.
+pub(crate) fn saved_on_web(model: &Model) -> bool {
+    model
+        .save_history()
+        .last()
+        .is_some_and(|e| e.app == "SketchUp Web")
+}
 
 /// One build.
 #[derive(Debug, Clone, Copy)]
@@ -109,11 +138,11 @@ pub(crate) struct Row {
     pub(crate) m70: u8,
     /// The build word of the history entry a write appends.
     pub(crate) build_word: Option<u64>,
-    rules: u16,
+    rules: u32,
 }
 
 impl Row {
-    pub(crate) fn has(&self, rule: u16) -> bool {
+    pub(crate) fn has(&self, rule: u32) -> bool {
         self.rules & rule != 0
     }
 
@@ -122,6 +151,11 @@ impl Row {
     pub(crate) fn style_item(&self, id: u32) -> Held {
         use Held::{No, Optional, Required};
         let (major, _) = self.major_minor();
+        // The default section fill style: in every style document of
+        // `corpus/2027/n-base.skp`, in none of `corpus/2026`.
+        if matches!(id, 7019 | 7020) {
+            return if major >= 27 { Optional } else { No };
+        }
         if major >= 26 {
             let constant = crate::xml26::STYLE_CONSTANTS.iter().any(|c| c.0 == id);
             return if constant { Required } else { Optional };
@@ -136,14 +170,52 @@ impl Row {
             6000..=6004 | 7006 | 7007 if is(&["21.0.339"]) => Optional,
             4007 => required(major >= 23),
             8100 | 8102 | 8103 => required(major >= 24),
-            8101 if is(&["24.0.594"]) => Optional,
-            8101 => required(major >= 24 && !(self.label == "24.0.0" && self.web)),
-            8104 if is(&["24.0.484", "24.0.594"]) => Optional,
-            8104 => {
-                required(is(&["24.0.595", "25.0.575"]) || (self.label == "24.0.0" && !self.web))
+            // A style that carries 8101 or 8104 keeps it at every row of 24
+            // and later (`corpus/2024/OVHD_PANEL_SUPPORT.skp` holds both).
+            8101 if major >= 24 && (is(&["24.0.594"]) || (self.label == "24.0.0" && self.web)) => {
+                Optional
             }
+            8101 => required(major >= 24),
+            8104 if is(&["24.0.595", "25.0.575"]) || (self.label == "24.0.0" && !self.web) => {
+                Required
+            }
+            8104 if major >= 24 => Optional,
             8105..=8107 => required(is(&["24.0.483"])),
             _ => No,
+        }
+    }
+
+    /// The option sets (`0x61aa`) a write holds, in order: those most saves
+    /// of the build hold, and for a desktop build of 21 to 25 with fewer
+    /// than three saves those most saves of the line hold. A desktop build
+    /// of 21 to 24 with one or two saves, all holding the same form, writes
+    /// that form: the four sets of its own saves, without `PrintOptions`
+    /// (`22.0.315`, `23.0.366`, `24.0.483`, `24.0.595`). `PrintOptions` is
+    /// otherwise written empty (`corpus/2021/Clip2040_v1.skp`,
+    /// `corpus/2025/SU_File.skp`, `corpus/2027/n-base.skp`).
+    pub(crate) fn option_sets(&self) -> &'static [&'static str] {
+        const UNITS: &str = "UnitsOptions";
+        const PAGE: &str = "PageOptions";
+        const SLIDESHOW: &str = "SlideshowOptions";
+        const NAMED: &str = "NamedOptions";
+        if self.major_minor().0 >= 27 {
+            &[NAMED, PAGE, PRINT_OPTIONS, SLIDESHOW, UNITS]
+        } else if self.web || self.major_minor().0 == 26 {
+            &[PAGE, NAMED, SLIDESHOW, UNITS]
+        } else if matches!(
+            self.label,
+            "21.0.392"
+                | "21.1.298"
+                | "21.1.331"
+                | "22.0.315"
+                | "22.0.353"
+                | "23.0.366"
+                | "24.0.483"
+                | "24.0.595"
+        ) {
+            &[NAMED, PAGE, SLIDESHOW, UNITS]
+        } else {
+            &[UNITS, PAGE, SLIDESHOW, NAMED, PRINT_OPTIONS]
         }
     }
 
@@ -190,7 +262,7 @@ const fn row(
     m77: u16,
     m70: u8,
     build_word: Option<u64>,
-    rules: u16,
+    rules: u32,
 ) -> Row {
     Row {
         label,
@@ -228,7 +300,7 @@ static ROWS: &[Row] = &[
     row("23.1.340", 13, DESKTOP, 23, 2, 1, None, R13), // candidate
     row("23.2.0", 13, WEB, 23, 3, 1, None, R13),       // 0x6f candidate
     row("24.0.0", 14, DESKTOP, 24, 1, 1, None, R14),   // candidate, 0x6f candidate
-    row("24.0.0", 14, WEB, 24, 1, 1, None, R14),       // 0x6f candidate
+    row("24.0.0", 14, WEB, 24, 1, 1, None, R14 | LAYER_PREVIEW), // 0x6f candidate
     row("24.0.483", 14, DESKTOP, 24, 1, 1, None, R14), // candidate, 0x6f candidate
     row("24.0.484", 14, DESKTOP, 24, 1, 1, None, R14), // 0x6f candidate
     row("24.0.553", 14, DESKTOP, 24, 1, 1, None, R14), // candidate
@@ -260,7 +332,7 @@ static ROWS: &[Row] = &[
         DESKTOP,
         24,
         2,
-        0,
+        1,
         Some(0x20a8516f5cae893a),
         R17,
     ),
@@ -274,7 +346,16 @@ static ROWS: &[Row] = &[
         Some(0x013d4d45ae09cc2a),
         R17,
     ), // candidate, 0x6f candidate
-    row("26.2.0", 17, WEB, 26, 1, 1, Some(0x0000000006ac60d8), R26),
+    row(
+        "26.2.0",
+        17,
+        WEB,
+        26,
+        1,
+        1,
+        Some(0x0000000006ac60d8),
+        R26 | LAYER_PREVIEW,
+    ),
     row(
         "27.0.267",
         18,
@@ -283,7 +364,7 @@ static ROWS: &[Row] = &[
         3,
         1,
         Some(0xb46a5c8db7a41a4f),
-        R26,
+        R27,
     ),
 ];
 
@@ -327,11 +408,11 @@ impl Build {
         if model.container != Container::Zip {
             return None;
         }
-        let web = model
-            .save_history()
-            .last()
-            .is_some_and(|e| e.app == "SketchUp Web");
-        Build::find(&model.version, Some(model.revision()?.number()), web)
+        Build::find(
+            &model.version,
+            Some(model.revision()?.number()),
+            saved_on_web(model),
+        )
     }
 
     fn find(version: &str, revision: Option<u16>, web: bool) -> Option<Build> {
@@ -369,7 +450,7 @@ pub mod mutation {
     use super::*;
 
     /// The boolean rules of the table, by name.
-    pub const FLAGS: [(&str, u16); 14] = [
+    pub const FLAGS: [(&str, u32); 17] = [
         ("meta-79", META_79),
         ("is-live", IS_LIVE),
         ("paint-flag", PAINT_FLAG),
@@ -384,6 +465,9 @@ pub mod mutation {
         ("section-213-0214", SECTION_214),
         ("section-213-0213", SECTION_213),
         ("page-715c", PAGE_715C),
+        ("records-27", RECORDS_27),
+        ("material-thumbnail", MATERIAL_THUMBNAIL),
+        ("layer-preview", LAYER_PREVIEW),
     ];
 
     /// The XML document a set-valued rule is about.

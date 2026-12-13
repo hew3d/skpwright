@@ -65,8 +65,15 @@ fn every_flipped_rule_fails_some_committed_save() {
         }),
         ("page-715b", |r| r.page_715b = !r.page_715b),
         ("page-715c", |r| r.page_715c = !r.page_715c),
+        ("material-thumbnail", |r| {
+            r.material_thumbnail = !r.material_thumbnail
+        }),
+        ("records-27", |r| r.records_27 = !r.records_27),
+        ("layer-preview", |r| r.layer_preview = !r.layer_preview),
     ];
-    let files = saves();
+    let mut files = saves();
+    // No committed save of 2021 to 2025 holds a material preview.
+    files.push("pairs/webapp/box-mat-alu.skp".into());
     for (name, flip) in flips {
         let caught = files.iter().any(|f| {
             let r = row_of(&common::model(f)).unwrap();
@@ -77,6 +84,19 @@ fn every_flipped_rule_fails_some_committed_save() {
         });
         assert!(caught, "{name}: no committed save notices");
     }
+}
+
+/// Text in a CDATA section is not markup: its tags, items and unpaired
+/// quotes add no members.
+#[test]
+fn text_in_cdata_adds_no_members() {
+    let xml = "<a xmlns=\"urn/x\"><b><![CDATA[<Fake one=\"1\">5\" > 4</Fake>\
+               <x:item id=\"7\"/><open a='>]]></b><c d=\"2\"/></a>";
+    let (mut names, mut items) = (Default::default(), Default::default());
+    conformance::xml_members(xml, &mut names, &mut items);
+    let names: Vec<String> = names.into_iter().collect();
+    assert_eq!(names, ["x:a", "x:b", "x:c", "x:c@d"]);
+    assert!(items.is_empty(), "{items:?}");
 }
 
 /// Decision 21 covers the `{25.0.634}` row through the 2025 fixtures of the

@@ -284,9 +284,9 @@ fn a_model_without_the_features_writes_none_of_their_records() {
         .unwrap();
     let doc = Document::open(&written).unwrap();
     let records = doc.records().unwrap();
-    for tag in ["0x0218", "0x7e90", "0x3c91"] {
-        assert!(!records.contains(tag), "{tag}");
-    }
+    assert!(!records.contains("0x3c91"));
+    // A file of 2027 holds the reference system record, empty without one.
+    assert!(records.contains("0x0218"));
     let back = doc.model().unwrap();
     assert!(back.features.is_empty());
     assert!(back.diagnostics.is_empty());
@@ -443,4 +443,65 @@ fn the_json_names_the_new_features() {
     let j = model("g-crs").to_json();
     assert!(j.contains("\"crs\"") && j.contains("\"TestCRS\""));
     assert!(j.contains("\"ambient_occlusion_distance\""));
+}
+
+/// An empty description and map zone have no record (`0x7e98`, `0x7e9c`):
+/// a rewrite holds the two where the file it read does.
+#[test]
+fn a_rewrite_adds_no_empty_coordinate_record() {
+    /// The tags of the records that tile `data`, and of those inside them.
+    fn tags(mut data: &[u8], out: &mut Vec<u16>) -> bool {
+        while data.len() >= 6 {
+            let tag = u16::from_le_bytes([data[0], data[1]]);
+            let len = u32::from_le_bytes([data[2], data[3], data[4], data[5]]) as usize;
+            let Some(body) = data.get(6..6 + len) else {
+                return false;
+            };
+            out.push(tag);
+            if tag == 0x7E90 {
+                assert!(tags(body, out), "the section tiles");
+            }
+            data = &data[6 + len..];
+        }
+        data.is_empty()
+    }
+    let held = |bytes: &[u8]| {
+        let tree = Document::open(bytes).unwrap().tree().unwrap();
+        let section = tree.get(0x0218).expect("the section").to_bytes();
+        let mut all = Vec::new();
+        assert!(tags(&section[6..], &mut all), "the section tiles");
+        assert!(all.contains(&0x7E91), "its fields: {all:04x?}");
+        [0x7E98, 0x7E9C].map(|t| all.iter().filter(|&&x| x == t).count())
+    };
+    let mut without = 0;
+    for name in [
+        "g-crs",
+        "j-crs-cal",
+        "j-crs-datum",
+        "j-crs-proj",
+        "j-crs-tgl",
+        "j-crs-unit-feet",
+        "j-crs-unit-us_survey_feet",
+        "j-crs-vert",
+    ] {
+        let data = bytes(name);
+        let m = model(name);
+        let crs = m.features.crs.as_ref().expect("a coordinate system");
+        let want = held(&data);
+        assert_eq!(
+            want,
+            [
+                !crs.description.is_empty() as usize,
+                !crs.map_zone.is_empty() as usize
+            ],
+            "{name}: the file read"
+        );
+        without += (want == [0, 0]) as usize;
+        let out = Document::from_model_with(&m, env())
+            .unwrap()
+            .write()
+            .unwrap();
+        assert_eq!(held(&out), want, "{name}");
+    }
+    assert!(without > 0, "a file without either");
 }

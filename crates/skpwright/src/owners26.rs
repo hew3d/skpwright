@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 
-use crate::read26::{attrs_of, entity_id, read_dictionaries, Node, Rec};
+use crate::read26::{attrs_of, entity_id, read_dictionaries, Dicts, Node, Rec};
 use crate::tree26::Record;
-use crate::{Attributes, Owner};
+use crate::Owner;
 
 const FOLDER: u16 = 0x3E80;
 const FOLDER_FOLDERS: u16 = 0x3E83;
@@ -39,7 +39,7 @@ pub(crate) fn read(
     top: &Node<'_>,
     scenes: usize,
     hatches: &HashMap<u32, usize>,
-) -> Vec<Attributes> {
+) -> Vec<(Owner, Dicts)> {
     let mut out = Vec::new();
     let mut add = |owner: Owner, rec: Option<Rec<'_>>| {
         let Some(Ok(n)) = rec.map(Node::of) else {
@@ -47,10 +47,7 @@ pub(crate) fn read(
         };
         let d = read_dictionaries(attrs_of(&n));
         if !d.is_empty() {
-            out.push(Attributes {
-                owner,
-                dictionaries: d,
-            });
+            out.push((owner, d));
         }
     };
     for (owner, [sec, list]) in LISTS {

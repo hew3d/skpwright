@@ -289,8 +289,11 @@ fn a_model_without_features_writes_no_hatch_entries() {
     assert!(back.features.is_empty());
     assert!(back.diagnostics.is_empty());
     assert!(!back.to_json().contains("\"features\""));
-    // The records hold no hatch list.
-    assert!(!doc.records().unwrap().contains("0x0211"));
+    // A file of 2027 holds the hatch list, empty without patterns, and no
+    // pattern item.
+    let records = doc.records().unwrap();
+    assert!(records.contains("0x0211"));
+    assert!(!records.contains("0x7d0b"));
 }
 
 #[test]
@@ -360,6 +363,16 @@ fn a_reference_past_the_list_is_refused() {
 fn a_texture_named_like_the_definition_is_refused() {
     let mut m = model("i-hatch-texture");
     for name in ["hatchpattern.xml", "./hatchpattern.xml"] {
+        m.features.hatch_patterns[0].texture.as_mut().unwrap().path = name.into();
+        assert!(Document::from_model_with(&m, env()).is_err(), "{name}");
+    }
+}
+
+/// Member names that differ by case alone are one file to an extractor.
+#[test]
+fn a_texture_named_like_the_definition_in_another_case_is_refused() {
+    let mut m = model("i-hatch-texture");
+    for name in ["HatchPattern.XML", "./HatchPattern.XML", "HATCHPATTERN.xml"] {
         m.features.hatch_patterns[0].texture.as_mut().unwrap().path = name.into();
         assert!(Document::from_model_with(&m, env()).is_err(), "{name}");
     }

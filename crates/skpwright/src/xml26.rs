@@ -6,11 +6,24 @@
 
 use crate::builds::Held;
 use crate::builds::Row;
-use crate::features::PbrMaterial;
+use std::collections::BTreeSet;
+
+use crate::carried::Carried;
+use crate::features::{base64, pattern_bytes, PbrMaterial, RenderHatch};
 use crate::settings::{RenderingOptions, RoKind, RoValue, Watermark, RO_FIELDS};
 use crate::tree26::Record;
 
-/// XML attribute/text escaping.
+/// Whether XML 1.0 can carry `c` at all (its `Char` production): the three
+/// whitespace controls, everything from U+0020 up except the surrogates
+/// and U+FFFE and U+FFFF.
+pub(crate) fn xml_char(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'
+    )
+}
+
+/// XML attribute/text escaping. Characters XML 1.0 cannot carry are dropped.
 pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -20,12 +33,21 @@ pub(crate) fn esc(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            // XML 1.0 has no way to carry other control characters.
-            c if c.is_control() && !matches!(c, '\t' | '\n' | '\r') => {}
+            c if !xml_char(c) => {}
             c => out.push(c),
         }
     }
     out
+}
+
+/// [`esc`] for an attribute value. A conforming reader turns a raw newline,
+/// tab or CR in an attribute into a space, so they are written as character
+/// references, which the readers of this crate decode.
+pub(crate) fn esc_attr(s: &str) -> String {
+    esc(s)
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;")
+        .replace('\r', "&#13;")
 }
 
 /// C's `%.17g`, which is how the style document prints its decimals
@@ -256,15 +278,17 @@ pub(crate) fn solid_material_xml(
     opacity: f64,
     colorize_type: u32,
     pbr: Option<&PbrMaterial>,
+    unused_trans: Option<f64>,
 ) -> String {
-    let (trans, use_trans) = trans_attrs_for(opacity, pbr);
+    let (trans, use_trans) = trans_attrs_for(opacity, pbr, unused_trans);
     solid_xml(row, name, rgb, &trans, use_trans, colorize_type, pbr)
 }
 
 /// [`trans_attrs`], an opaque material taking the unused `trans` its
-/// physically based properties carry.
-fn trans_attrs_for(opacity: f64, pbr: Option<&PbrMaterial>) -> (String, u8) {
-    match pbr.and_then(|p| p.trans_unused) {
+/// physically based properties carry or, without those, `unused`, the one
+/// its XML held when read.
+fn trans_attrs_for(opacity: f64, pbr: Option<&PbrMaterial>, unused: Option<f64>) -> (String, u8) {
+    match pbr.map_or(unused, |p| p.trans_unused) {
         Some(t) if opacity >= 1.0 => (g17(t), 0),
         _ => trans_attrs(opacity),
     }
@@ -317,9 +341,10 @@ pub(crate) fn textured_material_xml(
     opacity: f64,
     colorize_type: u32,
     p: Option<&PbrMaterial>,
+    unused_trans: Option<f64>,
 ) -> String {
     let kind = if colorized { 2 } else { 1 };
-    let (trans, use_trans) = trans_attrs_for(opacity, p);
+    let (trans, use_trans) = trans_attrs_for(opacity, p, unused_trans);
     let own = format!("materials/{folder}/");
     let path = match image_path.strip_prefix(&own) {
         Some(rest) => format!("./{rest}"),
@@ -408,18 +433,36 @@ pub(crate) fn value_item(v: &crate::StyleValue) -> (u32, String) {
     }
 }
 
+/// What a written style document takes from the current view rather than
+/// from its style.
+#[derive(Clone, Copy)]
+pub(crate) struct ViewSettings<'a> {
+    /// Items 7015 and 7016 of a document whose style has none, at rows of
+    /// 26 and later.
+    pub(crate) section_fill: bool,
+    pub(crate) section_fill_color: [u8; 4],
+    /// Items 7019 and 7020, at rows of 27.
+    pub(crate) hatch: &'a RenderHatch,
+    pub(crate) default_fill_style: bool,
+}
+
 /// A style document (§16.14, §16.10): one `<sty:item>` per setting in
 /// ascending id, the watermark list as item 5001, and the items the 2026
 /// document adds beyond the rendering-option table at their constant
-/// values.
+/// values. With `view` `None` the document holds the style's own settings
+/// alone, as the modified flag compares them. The colour items named in
+/// `old_colours` take variant type 5.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn style_xml(
     row: &Row,
     name: &str,
     desc: &str,
     ro: &RenderingOptions,
-    watermarks: &[(Watermark, String)],
+    watermarks: &[WatermarkEntry<'_>],
     extra: &[crate::StyleItem],
     strokes: Option<&crate::Strokes>,
+    view: Option<ViewSettings<'_>>,
+    old_colours: Option<&BTreeSet<u32>>,
 ) -> String {
     // (id, variant type, text)
     let mut items: Vec<(u32, u32, String)> = Vec::new();
@@ -444,6 +487,25 @@ pub(crate) fn style_xml(
         let (ty, text) = value_item(&x.value);
         items.push((x.id, ty, text));
     }
+    if let Some(v) = view {
+        if row.since((26, 0, 0)) {
+            let fill = [
+                (7015, RoKind::Bool, RoValue::Bool(v.section_fill)),
+                (7016, RoKind::Rgba, RoValue::Rgba(v.section_fill_color)),
+            ];
+            for (id, kind, value) in fill {
+                if have.insert(id) {
+                    let (ty, text) = ro_item(kind, value);
+                    items.push((id, ty, text));
+                }
+            }
+        }
+        // The view's, not the style's (`corpus/2027/j-sec-defaultfill.skp`).
+        items.retain(|i| i.0 != 7020);
+        have.insert(7020);
+        let (ty, text) = ro_item(RoKind::Bool, RoValue::Bool(v.default_fill_style));
+        items.push((7020, ty, text));
+    }
     for (id, ty, text) in STYLE_CONSTANTS
         .into_iter()
         .chain(crate::builds::STYLE_CONSTANTS_BEFORE_26)
@@ -453,12 +515,12 @@ pub(crate) fn style_xml(
         }
     }
     items.retain(|i| row.style_item(i.0) != Held::No);
-    // No save of 26 holds item 7020 (default section fill style). Off is
-    // what a style without it takes, so only a style with it on keeps it.
-    if row.since((26, 0, 0)) && !row.since((27, 0, 0)) {
-        items.retain(|i| !(i.0 == 7020 && i.2 == "0"));
-    }
     items.sort_by_key(|i| i.0);
+    for (id, ty, _) in &mut items {
+        if *ty == 4 && old_colours.is_some_and(|c| c.contains(id)) {
+            *ty = 5;
+        }
+    }
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n");
     out.push_str("<styleDocument xmlns=\"http://sketchup.google.com/schemas/sketchup/1.0/style\" xmlns:sty=\"http://sketchup.google.com/schemas/sketchup/1.0/style\">\n");
@@ -469,6 +531,9 @@ pub(crate) fn style_xml(
     ));
     let mut wrote_5001 = false;
     let mut wrote_strokes = strokes.is_none();
+    let mut hatch = view
+        .filter(|_| row.style_item(7019) != Held::No)
+        .map(|v| v.hatch);
     for (id, ty, text) in &items {
         if *id > crate::file17::ITEM_STROKES && !wrote_strokes {
             out.push_str(&strokes_item(row, strokes.unwrap()));
@@ -477,6 +542,11 @@ pub(crate) fn style_xml(
         if *id > 5001 && !wrote_5001 {
             out.push_str(&watermark_item(row, watermarks));
             wrote_5001 = true;
+        }
+        if *id > 7019 {
+            if let Some(h) = hatch.take() {
+                out.push_str(&hatch_item(h));
+            }
         }
         out.push_str(&format!(
             "    <sty:item id=\"{id}\">\n      <t:variant type=\"{ty}\">{text}</t:variant>\n    </sty:item>\n"
@@ -490,6 +560,24 @@ pub(crate) fn style_xml(
     }
     out.push_str("  </sty:style>\n</styleDocument>\n");
     out
+}
+
+/// Item 7019: the hatch of the section fill, the text form of `0x7388`
+/// (§16.22; `corpus/2027/n-base.skp`, `corpus/2027/g-render-hatch.skp`).
+fn hatch_item(h: &RenderHatch) -> String {
+    let pattern = if h.lines.is_empty() {
+        " hasPat=\"0\"".to_string()
+    } else {
+        format!(
+            " hasPat=\"1\" patName=\"{}\" patData=\"{}\"",
+            esc(&h.pat_name),
+            base64(&pattern_bytes(&h.lines))
+        )
+    };
+    format!(
+        "    <sty:item id=\"7019\">\n      <t:variant type=\"13\" xmlns:n1=\"http://sketchup.com/schemas/sketchup/1.0/hatchpattern\">\n        <n1:hatch_pattern_settings colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" hasTexture=\"0\" xScale=\"{}\" yScale=\"{}\" rotationAngle=\"{}\"{pattern}/>\n      </t:variant>\n    </sty:item>\n",
+        h.color[0], h.color[1], h.color[2], h.x_scale, h.y_scale, h.rotation,
+    )
 }
 
 /// The archive file name of a sketchy-edge style's `k`-th stroke image
@@ -542,15 +630,19 @@ fn strokes_item(row: &Row, st: &crate::Strokes) -> String {
     s
 }
 
+/// A watermark of a style document, its image's archive path, the
+/// `file_name` carried for it (without one the entry name is written) and
+/// its image's `id`.
+pub(crate) type WatermarkEntry<'a> = (Watermark, String, Option<&'a str>, u32);
+
 /// Item 5001: the watermark list, backgrounds before the `<MODEL SPACE>`
-/// separator and overlays after it. Each watermark comes with its archive
-/// image path.
-fn watermark_item(row: &Row, watermarks: &[(Watermark, String)]) -> String {
+/// separator and overlays after it.
+fn watermark_item(row: &Row, watermarks: &[WatermarkEntry<'_>]) -> String {
     let mut s = String::new();
     s.push_str("    <sty:item id=\"5001\">\n      <t:variant type=\"13\" xmlns:n0=\"http://sketchup.google.com/schemas/sketchup/1.0/wmlist\">\n");
-    // Before 26 a style without watermarks holds an empty list, without
-    // the `<MODEL SPACE>` separator.
-    if watermarks.is_empty() && !row.since((26, 0, 0)) {
+    // A style without watermarks holds an empty list, without the
+    // `<MODEL SPACE>` separator (`corpus/2027/n-base.skp`).
+    if watermarks.is_empty() {
         s.push_str("        <n0:wmlist count=\"0\"/>\n      </t:variant>\n    </sty:item>\n");
         return s;
     }
@@ -558,8 +650,8 @@ fn watermark_item(row: &Row, watermarks: &[(Watermark, String)]) -> String {
         "        <n0:wmlist count=\"{}\">\n          <n0:screenimages>\n",
         watermarks.len() + 1
     ));
-    let image = |w: &Watermark, path: &str| {
-        let file = path.rsplit('/').next().unwrap_or(path);
+    let image = |(w, path, file, id): &WatermarkEntry<'_>| {
+        let file = file.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
         let (fitting, stretch) = fitting_of(w);
         let types = if row.since(FITTING_SINCE) {
             format!(" fittingType=\"{fitting}\" stretchType=\"{stretch}\"")
@@ -574,7 +666,7 @@ fn watermark_item(row: &Row, watermarks: &[(Watermark, String)]) -> String {
         format!(
             "            <n0:screenimage name=\"{}\" info_found=\"0\" info_filename=\"{}\" info_time=\"{}\" position=\"{}\" tiled=\"{}\" stretched=\"{}\" maintainAR=\"{}\"{types} background=\"{}\" intensForAlpha=\"{}\" alphaScale=\"{}\" scale=\"{}\">\n\
              \x20             <n0:images>\n\
-             \x20               <n0:image id=\"1\" path=\"{}\"{file}/>\n\
+             \x20               <n0:image id=\"{id}\" path=\"{}\"{file}/>\n\
              \x20             </n0:images>\n\
              \x20           </n0:screenimage>\n",
             esc(&w.name),
@@ -591,12 +683,12 @@ fn watermark_item(row: &Row, watermarks: &[(Watermark, String)]) -> String {
             esc(path),
         )
     };
-    for (w, p) in watermarks.iter().filter(|(w, _)| w.background) {
-        s.push_str(&image(w, p));
+    for entry in watermarks.iter().filter(|e| e.0.background) {
+        s.push_str(&image(entry));
     }
     s.push_str("            <n0:screenimage name=\"&lt;MODEL SPACE&gt;\"/>\n");
-    for (w, p) in watermarks.iter().filter(|(w, _)| !w.background) {
-        s.push_str(&image(w, p));
+    for entry in watermarks.iter().filter(|e| !e.0.background) {
+        s.push_str(&image(entry));
     }
     s.push_str(
         "          </n0:screenimages>\n        </n0:wmlist>\n      </t:variant>\n    </sty:item>\n",
@@ -724,6 +816,7 @@ pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
 /// otherwise the history is carried and this save is recorded as SketchUp
 /// does: the last entry's time is updated when it names the writing
 /// application, else an entry is appended.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn meta_dat(
     guid: &[u8; 16],
     unit_name: &str,
@@ -731,6 +824,7 @@ pub(crate) fn meta_dat(
     when: u32,
     row: &crate::builds::Row,
     history: &[crate::SaveEntry],
+    carried: &Carried,
     [thumbnail, preview]: [&[u8]; 2],
 ) -> Vec<u8> {
     use crate::builds::{HISTORY_BUILD, META_79};
@@ -756,26 +850,22 @@ pub(crate) fn meta_dat(
         build,
     };
     let this_save = entry(&row.app(), when, row.build_word.unwrap_or(0));
-    // Known difference: SketchUp rewrites the carried entries' `0xcd` on a
-    // save by another application (§16.27, `rev-resave-box.skp`); the
-    // writer carries them unchanged.
     let mut entries = history.to_vec();
+    // Whether the last entry is this save's own, with its build's number.
+    let mut appended = true;
     if entries.is_empty() {
-        // The build word of the first entry is known for the 2026 and 2027
-        // rows only; elsewhere it is 0, as for an entry read with none.
-        let pre = match row.label {
-            "27.0.267" => 0x235e_c0de_4405_8c27,
-            "26.2.0" => 0x6bef0ae6,
-            _ => 0,
-        };
-        entries.push(entry("Pre SU 2021", when, pre));
+        entries.push(entry("Pre SU 2021", when, 0));
         entries.push(this_save);
     } else {
         match entries.last_mut() {
-            Some(last) if last.app == this_save.app => last.time = when,
+            Some(last) if last.app == this_save.app => {
+                last.time = when;
+                appended = false;
+            }
             _ => entries.push(this_save),
         }
     }
+    let own = appended.then(|| entries.len() - 1);
     // A saved path is not known: 2021 to 2025 take it empty.
     let path = if row.major_minor().0 <= 25 {
         String::new()
@@ -784,14 +874,28 @@ pub(crate) fn meta_dat(
     };
     let history = entries
         .iter()
-        .map(|e| {
+        .enumerate()
+        .map(|(i, e)| {
             let mut kids = vec![Record::string(0x00CB, &e.app), Record::u32(0x00CC, e.time)];
             if row.has(HISTORY_BUILD) {
-                kids.push(Record::leaf(0x00CD, e.build.to_le_bytes().to_vec()));
+                let number = if own == Some(i) {
+                    e.build
+                } else {
+                    // The first entry of a converted model is new: it had
+                    // no number.
+                    let source =
+                        (i < history.len() && !carried.had_no_number(i)).then_some(e.build);
+                    crate::history::number(&e.app, source, row.web, row.major_minor().0)
+                };
+                kids.push(Record::leaf(0x00CD, number.to_le_bytes().to_vec()));
             }
             Record::kids(0x00CA, kids)
         })
         .collect();
+    let meta_string = |i: usize| {
+        const TAGS: [u16; 4] = [0x006A, 0x006B, 0x006C, 0x006E];
+        Record::leaf(TAGS[i], carried.meta_strings()[i].clone())
+    };
     let mut kids = vec![
         Record::string(0x0075, row.label),
         Record::u16(0x0076, row.m76),
@@ -802,10 +906,10 @@ pub(crate) fn meta_dat(
         image(0x0067, "meta/model_thumbnail.png", thumbnail),
         image(0x0068, "meta/preview_thumbnail.png", preview),
         Record::u8(0x0069, 1),
-        Record::empty(0x006A),
-        Record::empty(0x006B),
-        Record::empty(0x006C),
-        Record::empty(0x006E),
+        meta_string(0),
+        meta_string(1),
+        meta_string(2),
+        meta_string(3),
         Record::u8(0x0071, 0),
     ];
     if row.has(META_79) {
@@ -881,9 +985,11 @@ mod tests {
             esc("a<b>&\"c\"'d'"),
             "a&lt;b&gt;&amp;&quot;c&quot;&apos;d&apos;"
         );
-        // Control characters XML 1.0 cannot carry are dropped; the three
-        // whitespace controls stay.
-        assert_eq!(esc("x\u{1}y\u{7f}\tz\n"), "xy\tz\n");
+        // Characters XML 1.0 cannot carry are dropped; the three whitespace
+        // controls and U+007F to U+009F stay.
+        assert_eq!(esc("x\u{1}y\u{7f}\tz\n"), "xy\u{7f}\tz\n");
+        assert_eq!(esc("a\u{fffe}b\u{ffff}c"), "abc");
+        assert_eq!(esc_attr("p\nq\tr\rs"), "p&#10;q&#9;r&#13;s");
     }
 
     #[test]
@@ -909,7 +1015,16 @@ mod tests {
     #[test]
     fn meta_dat_parses_as_records() {
         let row = crate::Build::of_revision(crate::Revision::R17).row();
-        let m = meta_dat(&[7u8; 16], "Inches", "x", 1, row, &[], [&[], &[]]);
+        let m = meta_dat(
+            &[7u8; 16],
+            "Inches",
+            "x",
+            1,
+            row,
+            &[],
+            &Carried::default(),
+            [&[], &[]],
+        );
         let mut notes = Vec::new();
         let r = Record::parse_model_dat(&m, &mut notes).unwrap();
         assert_eq!(r.tag, 0x64);

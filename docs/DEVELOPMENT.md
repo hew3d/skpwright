@@ -72,6 +72,9 @@ continue-past-unknown parsing has to be architected, not patched in.
     to 2027 writes from a local collection of saves, pin the confirmed
     ones, and write the table the conformance check holds written files
     to (see "The saves of 2021 to 2025").
+  - `skp26_dump.py` — one fact per line about a 2021-and-later save
+    (members, meta records, history, style items, watermark lists,
+    material dictionaries), for diffing one file against another.
 - **`ksy/skp.ksy`** — the Kaitai Struct grammar: the deterministic header
   and the formal record-type catalogue. The entity stream itself is a
   stateful object graph (running map indexes, lazily defined classes)
@@ -224,6 +227,24 @@ The current test suite is the acceptance record
   `{27.0.0}` at revision 18; each download matched its upload in content
   apart from what the app changes on a re-save of an untouched save too
   (`SKP_FORMAT.md` §16.28).
+- SketchUp web app acceptance of the per-row output and the carried
+  values (`docs/WRITING.md`): `box.skp` and `house.skp` written for 2026
+  and 2027, a committed save of each release 2021 to 2025 and
+  `theater-2026.skp` rebuilt at their own rows, files written with
+  material and layer previews, an edited file with one thumbnail and a
+  file with none, each with its integrity word computed, and rebuilds
+  with nested dictionaries and watermarks. Every file opened with no
+  error or integrity warning. The downloads of the rebuilds matched
+  their controls in content and kept the material dictionaries, style
+  descriptions, previews and nested dictionaries. The download of a
+  written 2017 model differs from the download of the 2017 file itself
+  by an empty `SU_DefinitionSet` dictionary on each definition, which
+  the app adds when it converts a stream file. The environment of
+  `corpus/2027/g-env.skp` is kept in the download; the app has no
+  environment panel, so it was not checked on screen. The app writes the
+  option sets in its own order and drops an empty `PrintOptions`, from
+  an original save too, so the order written is not something this
+  check shows.
 
 A third-party file is added to the corpus only under MIT, Apache-2.0,
 BSD-2-Clause, BSD-3-Clause, CC0-1.0, CC-BY-4.0 or GPL-3.0, whole and
@@ -297,7 +318,7 @@ the files they were saved from.
 Releases 2021 to 2025 are measured from saves by third parties. Only a
 **confirmed save** is
 evidence for what a release writes (`SKP_FORMAT.md` §16 defines it: a
-header label alone can be copied by any tool). 23 confirmed saves under
+header label alone can be copied by any tool). 25 confirmed saves under
 an admitted license are committed in `corpus/2021` to `corpus/2025`.
 The 267 others are pinned in `corpus/saves-2021-2025.sha256`, one
 `<sha256>  <path>` line per file, the path relative to the root of the
@@ -325,6 +346,11 @@ python3 -I tools/saves_facts.py corpus target/release/examples/facts OUTC
 python3 -I tools/build_table.py OUT/tables.json OUTC/tables.json crates/skpwright/tests/common/build_table.rs
 ```
 
+Those four commands regenerate the build table and are run again after a
+change to either tool or to the collection; the generated file is never
+edited by hand. `build_table.py` formats it with `rustfmt`, or with the
+binary `$RUSTFMT` names.
+
 `saves_facts.py` classifies every file, tabulates each rule by build and
 writes the pinned list; `build_table.py` writes the table the
 conformance check (`tests/common/conformance.rs`) holds written files
@@ -346,9 +372,31 @@ cover them.
 Two examples serve the same checks by hand: `cargo run --release -p
 skpwright --example rebuild -- IN OUT` writes a file anew from its model
 at its own row and prints the notes, and `--example compare --
-[--saved] ORIGINAL OTHER` compares two files by content (`--saved` for a
-SketchUp save of `ORIGINAL`, leaving out what SketchUp changes on every
-save).
+[--saved] [--list] ORIGINAL OTHER` compares two files by content.
+`--list` prints every difference instead of stopping at the first, and
+exits 1 when there is one.
+
+Between two archive files `compare` checks every display setting, the
+contents of `features`, the selected scene, the flat attributes, the
+fonts, the archive's images, the layer and material links and the save
+history. It leaves out the session count, the revision and the version,
+which are the target's, the carried values, and the thumbnails and
+previews, which the application regenerates. Between a stream file and
+an archive file it compares what it always did.
+
+`--saved` is for a SketchUp save of `ORIGINAL` and leaves out what
+SketchUp changes on every save: the app's own `watermarks/SketchUp.png`,
+`LengthSnapLength` and `IsLive` in the flat attributes, and the history
+entry the save appended. For the history it drops the last entry of each
+file, then the last entry of the longer one when the lengths differ by
+one, and compares the rest. Across the two containers `--saved` compares
+what it always did.
+
+`tools/skp26_dump.py FILE` prints one archive file's entries in order,
+its meta records, its history entries with their numbers and, per style
+document, the items with their types and the watermark list.
+`tests/common/build_table.rs` is generated by `tools/build_table.py`
+from a collection of saves and is never edited by hand.
 
 ## Finding fields the readers do not decode
 
@@ -469,7 +517,7 @@ whose rules are rows of the build table and not predicates of `Release`:
 cargo test --release -p skpwright --features mutation --test mutation_builds -- --nocapture
 ```
 
-A cell is one value of one row: each of the 14 rule flags, the label,
+A cell is one value of one row: each of the 17 rule flags, the label,
 the revision, the line, meta `0x76`, `0x77` and `0x70`, the build word,
 each required XML name left out and one outside the row's set added,
 each required style item left out and an item no save holds (9999)
@@ -480,19 +528,24 @@ with it wrong: the rebuilt file no longer conforms, no longer reads
 back to its content, or no longer keeps the rule values the save
 started with.
 
-Of the 3541 cells, 3103 are killed. The test lists the other 438 by
+Of the 3650 cells, 3328 are killed. The test lists the other 322 by
 name with the reason, and fails when the list and the survivors differ
 either way:
 
-- 398 are every cell of four rows no committed file stands for
-  (`21.0.391`, `21.0.392`, `24.0.0` web, `24.0.483`): no committed save
-  is of those builds or of a build with the same rules.
-- 38 are the two page rules (`page-715b`, `page-715c`) at 19 rows whose
+- 212 are every cell of two rows no committed file stands for (`24.0.0`
+  web, `24.0.483`): no committed save is of those builds or of a build
+  with the same rules.
+- 42 are the two page rules (`page-715b`, `page-715c`) at 21 rows whose
   committed saves hold no scene, so a rebuild writes no page. The rows
   written for releases 2021 to 2024 are among them.
-- 2 are the build word at `25.0.571` and `25.0.575`: every committed
-  save of those rules was last saved by the row's own application, so a
-  rebuild updates that history entry and appends none.
+- 32 are `material-thumbnail` and 32 `layer-preview`: no committed save
+  of those rules holds a preview, so a rebuild has none to write and
+  none to leave out.
+- 4 are the build word at `25.0.571`, `25.0.575`, `26.2.0` web and
+  `27.0.267`: every committed save of those rules was last saved by the
+  row's own application, so a rebuild updates that history entry and
+  appends none. The last two rows differ in `records-27`, so a save of
+  one no longer stands for the other.
 
 The fix for a listed cell is a confirmed save under an admitted license
 that kills it, never a file the writer made. CI runs both matrices.
@@ -507,22 +560,23 @@ Roughly in order of likely value:
   file that varies one setting.
 - **Saves of 2021 to 2025 the corpus lacks.** A committed save of
   `{25.0.634}`, the build release 2025 is written as; a save with a
-  scene for the rows of 2021 to 2024; a save for each of the four rows
-  the mutation matrix lists whole. Each needs a confirmed save under an
-  admitted license.
-- **The integrity word of other entry layouts.** The word is known for a
-  file with two thumbnails before `meta/meta.dat`. A save with one
-  thumbnail or none reads and round-trips, and an edit of it is refused
-  (`SKP_FORMAT.md` §16.16).
+  scene for the rows of 2021 to 2024; a save with a material preview
+  and a web save with a layer preview; a save for each of the two rows
+  the mutation matrix lists whole (`24.0.0` web, `24.0.483`). Each needs
+  a confirmed save under an admitted license.
+- **Nested dictionaries and undecoded value types in the public model.**
+  A dictionary's nested dictionaries and the attribute values of types
+  `0x38ac`, `0x38af`, `0x38b4` and `0x38b5` survive a rewrite as carried
+  bytes and are not in `Model`, the JSON or the C ABI
+  (`SKP_FORMAT.md` §16.8). Exposing them is an API change.
 - **Where the 2026-container writer differs from saves.** `docs/WRITING.md`
   lists what a written file leaves behind and where it differs from a
-  save of its release: style items at 2026 and 2027, the order of two
-  archive folders, the empty watermark list, a JPEG preview outside
-  2025, custom line styles, and the values of a few records the model
-  does not carry.
-- **Two `corpus/2027` files read with a skipped record.**
-  `n-attr-environments.skp` and `n-attr-hatchpatterns.skp` each report an
-  unknown record `0x05dc` under the list that holds the dictionary.
+  save of its release: the saved path, one-thumbnail files, a JPEG
+  preview outside 2025 and custom line styles.
+- **The integrity word of a file no save shows.** The rule is a
+  candidate for a file with no thumbnail or no `meta/meta.dat`, and a
+  few files that are not confirmed saves hold a word it does not give
+  (`SKP_FORMAT.md` §16.16).
 - **Remaining 2026 unknowns.** `docs/SKP_FORMAT.md` §16.16. New 2026
   evidence is cheapest as web-app conversions of 2017 corpus files
   (`corpus/2026/README.md`); settings the web app cannot edit come from

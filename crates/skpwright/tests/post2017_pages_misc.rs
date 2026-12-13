@@ -526,10 +526,12 @@ fn a_model_without_the_features_writes_none_of_their_records() {
         assert_ne!(with, written, "{f}");
         let doc = Document::open(&written).unwrap();
         let records = doc.records().unwrap();
-        for tag in [
-            "0x139d", "0x7530", "0x13a4", "0x13ec", "0x1588", "0x7ec2", "0x0215", "0x7d82",
-        ] {
+        for tag in ["0x139d", "0x7530", "0x13a4", "0x13ec", "0x1588", "0x7ec2"] {
             assert!(!records.contains(tag), "{f}: {tag}");
+        }
+        // A file of 2027 holds the procedure registry, empty without kinds.
+        for tag in ["0x0215", "0x7d82"] {
+            assert!(records.contains(tag), "{f}: {tag}");
         }
         let back = doc.model().unwrap();
         assert!(back.features.is_empty(), "{f}");

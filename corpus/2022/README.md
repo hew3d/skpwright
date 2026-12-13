@@ -13,7 +13,7 @@ SketchUp 2022 saves by third parties, whole and unmodified.
 Release 2022 is written as `{22.0.354}`, the build of `Outlet_Lock.skp`.
 `minecraft_torch.skp` holds a scene.
 
-Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for.
+Rules of the build table each file witnesses, by name. A rule missing from both columns is one the file holds no parent record for. The columns leave out `records-27`, `material-thumbnail` and `layer-preview`: no file here holds their records.
 
 | file | rules on | rules off |
 |---|---|---|

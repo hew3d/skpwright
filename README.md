@@ -176,13 +176,13 @@ content; spec §16.27).
 | 2018 | stream (§14.5) | native files in corpus (SketchUp 2027's save of each of the 92 2017 models read equivalent, 15 committed) | written by Skpwright (all 92 models) and accepted by SketchUp 2027 with matching content |
 | 2019 | stream (§14.5) | as 2018 (16 committed) | as 2018 |
 | 2020 | stream (§14.5) | as 2018 (20 committed) | as 2018 |
-| 2021 | 2026 (§16) | native files in corpus (4 third-party saves, `{21.0.339}` to `{21.1.332}`); 114 of 267 confirmed saves outside the corpus | written by Skpwright (`convert --to 2021`), conforms to the build table, and accepted by the SketchUp web app |
+| 2021 | 2026 (§16) | native files in corpus (6 third-party saves, `{21.0.339}` to `{21.1.332}`); 114 of 267 confirmed saves outside the corpus | written by Skpwright (`convert --to 2021`) and conforms to the build table; a committed save of the release rebuilt at its own build was opened by the SketchUp web app, its download matching in content |
 | 2022 | 2026 (§16) | native files in corpus (5 third-party saves, `{22.0.0}` to `{22.1.0}`); 90 of 267 confirmed saves outside the corpus | as 2021 (`convert --to 2022`) |
 | 2023 | 2026 (§16) | native files in corpus (4 third-party saves, `{23.0.0}` to `{23.1.340}`); 17 of 267 confirmed saves outside the corpus | as 2021 (`convert --to 2023`) |
 | 2024 | 2026 (§16) | native files in corpus (4 third-party saves, `{24.0.0}` to `{24.0.595}`); 33 of 267 confirmed saves outside the corpus | as 2021 (`convert --to 2024`) |
 | 2025 | 2026 (§16) | native files in corpus (6 third-party saves, `{25.0.571}` and `{25.0.575}`); 13 of 267 confirmed saves outside the corpus | as 2021 (`convert --to 2025`) |
-| 2026 (`{26.2.0}`) | 2026 (§16) | native files in corpus (91, saved by the web app; no hatch, environment, CRS or procedure sections) | written by Skpwright and accepted by the SketchUp web app and by SketchUp 2027 with no integrity warning |
-| 2027 (`{27.0.267}`) | 2026 (§16) | native files in corpus (88 one-change files, SketchUp Pro 2027; its saves of the 92 2017 models read equivalent) | written by Skpwright (every corpus file) and accepted by SketchUp 2027 with no integrity warning |
+| 2026 (`{26.2.0}`) | 2026 (§16) | native files in corpus (91, saved by the web app; no hatch, environment, CRS or procedure sections) | written by Skpwright and accepted by the SketchUp web app with no integrity warning, its download matching in content |
+| 2027 (`{27.0.267}`) | 2026 (§16) | native files in corpus (88 one-change files, SketchUp Pro 2027; its saves of the 92 2017 models read equivalent) | written by Skpwright (every corpus file) and accepted by the SketchUp web app with no integrity warning, its download matching in content |
 
 Notes: a file whose header strings are followed by a ZIP archive is read as
 the 2026 container whatever its version string. Releases before 2017 were
@@ -249,6 +249,13 @@ holds, and the model revision is the gate.
   (§16.27). A file written for a release before a feature's first leaves
   the feature out with a note per kind, and so does a stream-container
   file, which holds none of it.
+- **Values the model has no field for.** A file of releases 2021 to 2027
+  read into a `Model` and written again keeps its material dictionaries,
+  nested attribute dictionaries, style descriptions, the previews of
+  its materials and layers, and a set of smaller values, each for as
+  long as the object it belongs to is unedited
+  ([`docs/WRITING.md`](docs/WRITING.md), "Values carried from a read
+  file").
 
 **Caveats.** Every observed file of releases 3 to 6 and 2013 to 2016 was
 written by SketchUp Make 2017 saving to that release; releases 7 and 8 have also been read from files SketchUp 7 and 8 themselves wrote, models outside the repository;

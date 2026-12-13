@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::carried::Carried;
 use crate::features::{
     pattern_lines, unbase64, Crs, Environment, EnvironmentImage, HatchPattern, HatchTexture,
     LayerFolder, PageEnvironment, PageExtras, PbrMaterial, PbrTexture, Procedure, ProcedureKind,
@@ -72,6 +73,7 @@ use crate::features::FOLDER_DEPTH;
 /// The line style list (`0x0208 > 0x4074 > 0x4075`) of `0x4076` items.
 const LINE_STYLES: u16 = 0x0208;
 const LINE_STYLE: u16 = 0x4076;
+const LINE_STYLE_COLOUR: u16 = 0x407B;
 
 /// The coordinate reference system section (`0x0218`) and its record.
 const CRS_SECTION: u16 = 0x0218;
@@ -169,7 +171,7 @@ pub(crate) fn hatch_patterns(
     let Some(wrapper) = pool(&list, HATCH_WRAPPER, diags) else {
         return table;
     };
-    report_unknown(&wrapper, &[HATCH_ITEMS], "hatch list", diags);
+    report_unknown(&wrapper, &[ENTITY, HATCH_ITEMS], "hatch list", diags);
     let Some(items) = pool(&wrapper, HATCH_ITEMS, diags) else {
         return table;
     };
@@ -376,7 +378,7 @@ pub(crate) fn features(
         }
     }
     f.render_hatch = render_hatch(top, diags);
-    layer_features(top, layers, &mut f, diags);
+    layer_features(top, layers, &mut f, scanned.carried, diags);
     f.crs = crs(top, diags);
     pbr_materials(top, zip, materials, &mut f, diags);
     let env_index = environments(top, zip, &mut f, diags);
@@ -403,6 +405,8 @@ pub(crate) struct Scanned<'a> {
     pub(crate) results: Vec<(usize, Vec<PlacedInstance>)>,
     /// `(definition container id, index into the definitions)`, sorted.
     pub(crate) definition_links: &'a [(u32, usize)],
+    /// What the model carries for writing it again.
+    pub(crate) carried: &'a mut Carried,
 }
 
 /// A layer's index in `Model::layers` from its id.
@@ -416,10 +420,20 @@ fn layer_features(
     top: &Node<'_>,
     layers: &HashMap<u32, u16>,
     f: &mut Features,
+    carried: &mut Carried,
     diags: &mut Vec<Diagnostic>,
 ) {
     let line_styles: HashMap<u32, usize> = section(top, LINE_STYLES, &[0x4074, 0x4075], diags)
         .map(|list| {
+            // The colour of each, in list order.
+            carried.read_line_colours(
+                list.all(LINE_STYLE)
+                    .map_while(|r| {
+                        let n = Node::of(r).ok()?;
+                        n.get(LINE_STYLE_COLOUR)?.data.try_into().ok()
+                    })
+                    .collect(),
+            );
             list.all(LINE_STYLE)
                 .filter_map(|r| entity_id(&Node::of(r).ok()?).ok())
                 .enumerate()
@@ -728,7 +742,7 @@ fn render_hatch(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<RenderHat
 
 /// The attributes of `mat:material` the reader types; any other is kept
 /// on [`PbrMaterial::other_material_attrs`].
-const MATERIAL_ATTRS: [&str; 11] = [
+pub(crate) const MATERIAL_ATTRS: [&str; 11] = [
     "name",
     "type",
     "workflow",
@@ -854,6 +868,7 @@ fn pbr_materials(
             continue;
         };
         let xml = String::from_utf8_lossy(&bytes);
+        let (xml, _) = crate::matdict::split(&xml);
         let p = pbr_of(&xml, &folder, zip, diags, (r.off - 6, r.data.len() + 6));
         // Listed only with a `pbrMR` block, and not for the unused `trans`
         // alone: a material of an older file can hold it. An entry is
@@ -1002,11 +1017,12 @@ fn pbr_of(
                         .unwrap_or_default()
                 };
                 let path = a("path");
-                let entry = match path.strip_prefix("./") {
-                    Some(rel) => format!("materials/{folder}/{rel}"),
-                    None => path.clone(),
-                };
-                let png = zip.read(&entry).ok().flatten();
+                // A slot in another material's folder is not this
+                // material's: the writer refuses it, so it is reported and
+                // not read.
+                let entry = crate::build26x::slot_entry(&path, folder);
+                let inside = entry.starts_with(&format!("materials/{folder}/"));
+                let png = inside.then(|| zip.read(&entry).ok().flatten()).flatten();
                 if png.is_none() {
                     skipped(diags, entry, at.0, at.1);
                 }
@@ -1057,9 +1073,36 @@ const SCENE_FLAG_B: u16 = 0x7B10;
 const SCENE_SAVED: u16 = 0x7149;
 const SCENE_SAVED_ENVIRONMENT: u32 = 0x200;
 
+/// The attributes of `env:environment` that fields of the model hold.
+pub(crate) const ENVIRONMENT_ATTRS: [&str; 11] = [
+    "name",
+    "description",
+    "ibl_enabled",
+    "rotation_angle",
+    "skybox_enabled",
+    "skybox_gain",
+    "reflection_gain",
+    "shadow_light_enabled",
+    "shadow_light_positionX",
+    "shadow_light_positionY",
+    "ibl_filename",
+];
+
 /// The archive entry of an environment's settings, by its folder.
 pub(crate) fn environment_entry(folder: &str) -> String {
     format!("environments/{folder}/environment.xml")
+}
+
+/// The archive entry an environment's `ibl_image` path names: the path
+/// itself where it is a whole entry name under `environments/`, else the
+/// path relative to the environment's folder, with or without a leading
+/// `./`. The reader and the writer both go by this.
+pub(crate) fn environment_image_entry(path: &str, folder: &str) -> String {
+    if path.starts_with("environments/") {
+        path.to_string()
+    } else {
+        format!("environments/{folder}/{}", path.trim_start_matches("./"))
+    }
 }
 
 /// The environments and the current one; returns each environment's id as
@@ -1074,7 +1117,12 @@ fn environments(
     let Some(coll) = section(top, ENV_SECTION, &[ENV_COLLECTION], diags) else {
         return index;
     };
-    report_unknown(&coll, &[ENV_LIST, ENV_CURRENT], "environments", diags);
+    report_unknown(
+        &coll,
+        &[ENTITY, ENV_LIST, ENV_CURRENT],
+        "environments",
+        diags,
+    );
     if let Some(list) = pool(&coll, ENV_LIST, diags) {
         report_unknown(&list, &[ENV_ITEM], "environment list", diags);
         let mut names = NameIndex::default();
@@ -1134,12 +1182,17 @@ fn environment(
         }
     }
     let sanitized = crate::build26::folder_name(&name, &mut HashSet::new());
+    // A folder holds the environment only if its XML names it: two names
+    // can give one folder name.
+    let names_it = |bytes: &[u8]| {
+        environment_name_in(&String::from_utf8_lossy(bytes)).as_deref() == Some(name.as_str())
+    };
     let found = [preview, Some(name.clone()), Some(sanitized)]
         .into_iter()
         .flatten()
         .find_map(|f| {
             let bytes = zip.read(&environment_entry(&f)).ok().flatten()?;
-            Some((f, bytes))
+            names_it(&bytes).then_some((f, bytes))
         })
         .or_else(|| {
             let folder = names.folder_of(
@@ -1207,13 +1260,18 @@ fn environment(
             path: a.get("path").cloned().unwrap_or_default(),
             file_name: a.get("file_name").cloned().unwrap_or_default(),
         };
-        let entry = match e.image.path.strip_prefix("./") {
-            Some(rel) => format!("environments/{folder}/{rel}"),
-            None => e.image.path.clone(),
-        };
-        match zip.read(&entry).ok().flatten() {
-            Some(b) => e.hdr = b,
-            None => skipped(diags, entry, r.off - 6, r.data.len() + 6),
+        // Relative to the folder, with or without a leading `./`, unless it
+        // is a whole entry name.
+        // An empty path names no image.
+        // An image in another folder is not this environment's: the writer
+        // refuses it, so it is reported and not read.
+        if !e.image.path.is_empty() {
+            let entry = environment_image_entry(&e.image.path, &folder);
+            let inside = entry.starts_with(&format!("environments/{folder}/"));
+            match inside.then(|| zip.read(&entry).ok().flatten()).flatten() {
+                Some(b) => e.hdr = b,
+                None => skipped(diags, entry, r.off - 6, r.data.len() + 6),
+            }
         }
     }
     Ok((id, e))

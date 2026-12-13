@@ -89,8 +89,9 @@ pub struct SaveEntry {
     /// `0xcc`: the save time, seconds since 1970.
     pub time: u32,
     /// `0xcd`: a u64 per application (undecoded; candidate: a build
-    /// identifier). An entry carried over by a later save can change it.
-    /// The entries of the files of 2021 and 2022 hold none: read as 0.
+    /// identifier). The entries of the files of 2021 and 2022 hold none:
+    /// read as 0. An entry carried over by a later save can change it: the
+    /// web app keeps only its first byte.
     pub build: u64,
 }
 
@@ -100,6 +101,11 @@ pub(crate) struct Meta {
     /// `0x74`, when the record is there and holds a u16.
     pub(crate) revision: Option<u16>,
     pub(crate) history: Vec<SaveEntry>,
+    /// The strings `0x6a`, `0x6b`, `0x6c` and `0x6e`, as their bytes;
+    /// empty where the record is absent.
+    pub(crate) strings: [Vec<u8>; 4],
+    /// The indexes of the history entries that hold no `0xcd`.
+    pub(crate) unnumbered: Vec<usize>,
 }
 
 /// Read the revision and the save history from the content of
@@ -137,6 +143,8 @@ pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
             )),
         },
     }
+    out.strings =
+        [0x6A, 0x6B, 0x6C, 0x6E].map(|tag| top.get(tag).map_or_else(Vec::new, |r| r.data.to_vec()));
     let list = match top.node(0x78) {
         Ok(Some(n)) => match n
             .node(0xC8)
@@ -174,6 +182,9 @@ pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
                 out.history.len()
             ));
         }
+        if e.get(0xCD).is_none() {
+            out.unnumbered.push(out.history.len());
+        }
         out.history.push(SaveEntry {
             app: crate::read26::text(e.get(0xCB)),
             time: time.map_or(0, u32::from_le_bytes),
@@ -199,6 +210,7 @@ pub(crate) fn header_revision(header: &[u8]) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Carried;
 
     #[test]
     fn the_written_meta_reads_back() {
@@ -209,12 +221,34 @@ mod tests {
         }];
         for rev in Revision::WRITTEN {
             let row = crate::Build::of_revision(rev).row();
-            let m = crate::xml26::meta_dat(&[1; 16], "Inches", "x", 9, row, &history, [&[], &[]]);
+            let m = crate::xml26::meta_dat(
+                &[1; 16],
+                "Inches",
+                "x",
+                9,
+                row,
+                &history,
+                &Carried::default(),
+                [&[], &[]],
+            );
             let (meta, problems) = read_meta(&m);
             assert!(problems.is_empty(), "{problems:?}");
             assert_eq!(meta.revision, Some(rev.number()));
             assert_eq!(meta.history.len(), 2);
-            assert_eq!(meta.history[0], history[0]);
+            // Either row keeps the first byte of a carried number. Above it
+            // the web row writes the hash of the application, 0x6bef0ae6 for
+            // this one, and the row of 27 the upper bytes macOS saves hold
+            // for it.
+            let build = if row.web {
+                0x6bef_0a34
+            } else {
+                0x235e_c0de_4405_8c34
+            };
+            let carried = SaveEntry {
+                build,
+                ..history[0].clone()
+            };
+            assert_eq!(meta.history[0], carried, "{rev}");
             assert_eq!(meta.history[1].time, 9);
         }
     }

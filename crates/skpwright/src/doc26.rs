@@ -211,10 +211,7 @@ impl Document {
         }
     }
 
-    /// Remove an entry; `true` when it existed. Removing an entry before
-    /// `meta/meta.dat` moves it off the third place, the one layout the
-    /// integrity word is known for: [`write`](Self::write) then fails
-    /// rather than keep a stale word.
+    /// Remove an entry; `true` when it existed.
     pub fn remove_entry(&mut self, name: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.name != name);
@@ -278,58 +275,28 @@ impl Document {
             })
             .collect();
         let mut out = self.header.clone();
-        if self.edited {
+        // A header without the `VFF` block holds no word to write; the
+        // layout of the bytes between the tag and the word is free.
+        if self.edited && has_word_block(&self.header) {
             let crcs: Vec<u32> = streams.iter().map(|(c, _)| *c).collect();
-            match self.integrity_word(&crcs) {
-                Some(w) => {
-                    let at = out.len() - 4;
-                    out[at..].copy_from_slice(&w.to_le_bytes());
-                }
-                // The word is known only for `meta/meta.dat` as the third
-                // entry; keeping the header's old word would write a file
-                // SketchUp reports as failing its integrity checks.
-                None if self.entries.iter().any(|e| e.name == "meta/meta.dat") => {
-                    return Err(Error(
-                        "the integrity word is unknown for this entry layout (meta/meta.dat \
-                         must be the third entry of an edited document)"
-                            .into(),
-                    ));
-                }
-                None => {}
+            if let Some(w) = self.integrity_word(&crcs) {
+                let at = out.len() - 4;
+                out[at..].copy_from_slice(&w.to_le_bytes());
             }
         }
         out.extend(zip::write_archive(&out_entries).map_err(Error)?);
         Ok(out)
     }
 
-    /// The header's integrity word (§16.15): the CRC-32 of the first
-    /// entry-listing bytes of `meta/meta.dat` (all but its last four)
-    /// followed by a table of 32-bit words, one per entry — the even
-    /// entries' first, then the odd — each the CRC-32 of the entry's
-    /// content, less 42 for an odd entry, and for `meta/meta.dat` (always
-    /// the third entry) a word that depends on the entry count and on the
-    /// last four bytes of `meta.dat` (`integrity::meta_word`). `None`
-    /// where the layout or the count is not one whose word is known.
+    /// The header's integrity word (§16.15): the CRC-32 of a table of
+    /// 32-bit words, one per entry in archive order, the even entries'
+    /// first, then the odd. An even entry's word is the CRC-32 of its
+    /// content inverted; an odd entry's is that CRC-32 less 42.
     fn integrity_word(&self, crcs: &[u32]) -> Option<u32> {
-        let n = self.entries.len();
-        let meta = &self
-            .entries
-            .get(2)
-            .filter(|e| e.name == "meta/meta.dat")?
-            .content;
-        let tail: [u8; 4] = meta.get(meta.len().checked_sub(4)?..)?.try_into().ok()?;
-        let word = |i: usize| match i {
-            2 => crate::integrity::meta_word(n.div_ceil(2), tail),
-            i if i % 2 == 1 => Some(crcs[i].wrapping_sub(42)),
-            i => Some(crcs[i]),
-        };
-        let mut table = Vec::with_capacity(4 * n);
-        for i in (0..n).step_by(2).chain((1..n).step_by(2)) {
-            table.extend(word(i)?.to_le_bytes());
-        }
-        let mut data = meta.get(..meta.len().checked_sub(4)?)?.to_vec();
-        data.extend(table);
-        Some(zip::crc32(&data))
+        let even = crcs.iter().step_by(2).map(|&c| !c);
+        let odd = crcs.iter().skip(1).step_by(2).map(|&c| c.wrapping_sub(42));
+        let table: Vec<u8> = even.chain(odd).flat_map(u32::to_le_bytes).collect();
+        Some(zip::crc32(&table))
     }
 
     /// [`write`](Self::write) to a path.
@@ -481,18 +448,19 @@ impl Document {
     }
 
     /// Put the entries in the order SketchUp writes them: `meta/`,
-    /// hatch patterns, materials, watermarks, thumbnails, styles, scene thumbnails,
-    /// classifications, then `model.dat` last. `as_saves` puts matched
-    /// photos after materials and environments before classifications, as
-    /// later saves do (at 2021 to 2025 the place of matched photos is a
-    /// candidate: no save of those releases holds the folder); without it (2026 and 2027, as the
-    /// writer has emitted them) both follow classifications.
-    pub(crate) fn reorder_entries(&mut self, as_saves: bool) {
+    /// hatch patterns, materials, matched photos, watermarks, thumbnails,
+    /// styles, scene thumbnails, environments, classifications, then
+    /// `model.dat` last (`corpus/2027/g-env.skp`,
+    /// `corpus/2026/match-photo.skp`). No file holds environments beside
+    /// scene thumbnails, or matched photos beside hatch patterns: their
+    /// order in those pairs is a choice. The sort is stable, so the members
+    /// of a folder keep the order they were set in.
+    pub(crate) fn reorder_entries(&mut self) {
         let rank = |n: &str| -> (u8, u8) {
-            if as_saves && n.starts_with("matched_photos/") {
+            if n.starts_with("matched_photos/") {
                 return (2, 1);
             }
-            if as_saves && n.starts_with("environments/") {
+            if n.starts_with("environments/") {
                 return (6, 1);
             }
             let r = if n == "model.dat" {
@@ -532,6 +500,15 @@ impl Entries for Document {
             .map(|e| (e.name.clone(), e.content.len()))
             .collect()
     }
+}
+
+/// Whether the header ends in a `VFF` block: the tag, two bytes, four
+/// bytes and the integrity word.
+fn has_word_block(header: &[u8]) -> bool {
+    header
+        .len()
+        .checked_sub(13)
+        .is_some_and(|at| header[at..].starts_with(b"VFF"))
 }
 
 #[cfg(test)]

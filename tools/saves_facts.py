@@ -100,6 +100,8 @@ RECORD_RULES = [
     ("27/0218", [(0x01F4, 0x0218)]),
     ("27/13a4", [(0x1388, 0x13A4)]),
     ("27/7388", [(0x733C, 0x7388)]),
+    ("27/738c", [(0x733C, 0x738C)]),
+    ("27/7d82", [(0x0215, 0x7D82)]),
     ("unexplained-32ce", [(0x32C8, 0x32CE)]),
 ]
 
@@ -326,6 +328,8 @@ def classify(row):
         why.append("foreign streams")
     if row["members"][:1] != ["meta/model_thumbnail.png"]:
         why.append("first member is not the model thumbnail")
+    if any(d.startswith("EarlierCopy") for d in row.get("diagnostics", [])):
+        why.append("earlier copy")
     return why
 
 
@@ -345,6 +349,7 @@ def rule_values(row):
     for name, keys in RECORD_RULES:
         parent, tag = keys[0]
         v[name] = True if has(row, parent, tag) else False if parent_present(row, parent) else None
+    v["layer-preview"] = row.get("layer_preview")
     cds = [e["cd"] is not None for e in meta["history"]]
     v["history-build"] = all(cds) if all(cds) or not any(cds) else "mixed"
     return v
@@ -435,7 +440,7 @@ def tables(rows, files):
         for b, rs in ((b, builds[b]) for b in order)
     }
 
-    names = ["meta-79", "is-live"] + [n for n, _ in RECORD_RULES] + ["history-build"]
+    names = ["meta-79", "is-live"] + [n for n, _ in RECORD_RULES] + ["layer-preview", "history-build"]
     t["rules_by_build"] = {
         b: {n: counted(r["rules"][n] for r in builds[b]) for n in names} for b in order
     }
@@ -664,7 +669,7 @@ def main(argv):
     with open(os.path.join(outdir, "tables.json"), "w", encoding="utf-8") as f:
         json.dump(t, f, indent=1, sort_keys=False)
     columns = ["path", "sha256", "license", "allowed", "size", "label", "revision", "line", "why"]
-    rule_names = ["meta-79", "is-live"] + [n for n, _ in RECORD_RULES] + ["history-build"]
+    rule_names = ["meta-79", "is-live"] + [n for n, _ in RECORD_RULES] + ["layer-preview", "history-build"]
     with open(os.path.join(outdir, "rows.tsv"), "w", encoding="utf-8") as f:
         f.write("\t".join(columns + rule_names) + "\n")
         for r in rows:

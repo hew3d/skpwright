@@ -11,7 +11,9 @@ mod conformance;
 
 use std::path::PathBuf;
 
-use conformance::{assert_written, identical, is_web, row, row_of, rule_values, Row, ROWS};
+use conformance::{
+    assert_rebuilt, assert_written, identical, is_web, row, row_of, rule_values, Row, ROWS,
+};
 use skpwright::{
     ArchiveTarget, Build, Document, Feature, Model, Owner, PageEnvironment, PbrMaterial, Release,
     Revision, StreamDocument, Value, WriteEnv,
@@ -152,7 +154,7 @@ fn every_committed_save_rebuilds_at_its_row_and_the_identical_ones() {
             let (bytes, _) = m
                 .to_archive_with(ArchiveTarget::Build(b), env())
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
-            let back = assert_written(&m, &bytes, r, &what);
+            let back = assert_rebuilt(&m, &original, &bytes, r, &what);
             assert_eq!(back.features_used(), m.features_used(), "{what}");
             let after = rule_values(&bytes);
             for (rule, value) in &before {
@@ -488,7 +490,7 @@ fn default_section_fill_style_of_a_style_is_noted_once() {
     };
     for (release, label, ..) in TARGETS {
         let notes = noted(&style_only, release);
-        let lacks = !matches!(release, Release::R2026 | Release::R2027);
+        let lacks = release != Release::R2027;
         assert_eq!(notes.len(), usize::from(lacks), "{label}: {notes:?}");
         assert!(notes.iter().all(|n| n.contains("1 left out")), "{notes:?}");
         let notes = noted(&both, release);

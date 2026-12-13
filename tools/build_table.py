@@ -38,19 +38,21 @@ RULES = [
     ("section-213-0214",
      ["section-213/0214", "section-213/7389", "section-213/738a", "section-213/738b"]),
     ("section-213-0213", ["section-213/0213"]),
+    ("records-27",
+     ["27/0211", "27/0215", "27/7d82", "27/0218", "27/7388", "27/738c"]),
 ]
 
-# Page records that a build writes from the first confirmed save showing
-# them: the rule is on at every row from that version on.
-PAGE_RULES = [("page-715b", "7148/715b"), ("page-715c", "7148/715c")]
+# Records that a build writes from the first confirmed save showing them: the
+# rule is on at every row from that version on. They follow content as well (a
+# page that saves the property, a material with a preview), so the rows before
+# the first one shown hold none, and no row is shown to lack them.
+FIRST_RULES = [("page-715b", "7148/715b"), ("page-715c", "7148/715c"),
+               ("material-thumbnail", "32c8/32ce")]
 
-# Where the writer's 2026 and 2027 output differs from real saves of those
-# builds and is left as it is: the table allows it there, and these are
-# deviations, not observations.
-DEVIATIONS = {
-    "26.2.0 r17 web": "style items 8101 and 8104 are allowed although no save of this build holds them",
-    "27.0.267 r18 desktop": "style items 7015, 7016, 7019 and 7020 are not required although every save of this build holds them",
-}
+# A record that follows content and that only some builds write: the rule is
+# on at the rows whose own saves show it (a layer's colour material with a
+# preview).
+HELD_RULES = [("layer-preview", "layer-preview")]
 
 HEADER = """//! The build table the conformance check holds written files to (design
 //! decision 14), measured from the confirmed saves of 2021 to 2027
@@ -125,7 +127,7 @@ def slice_of(values, show=rust_str):
 def rows_of(d, c):
     builds = [b for b in d["builds"] if int(b.split(".")[0]) < 26 or b in LATER_ROWS]
     first = {}
-    for rule, pair in PAGE_RULES:
+    for rule, pair in FIRST_RULES:
         shown = [key(b.split()[0]) for b, tags in d["tags_by_build"].items() if pair in tags]
         if not shown:
             sys.exit(f"no confirmed save holds {pair}")
@@ -149,8 +151,11 @@ def rows_of(d, c):
             if len(count) > 1:
                 mixed.append((b, name, count))
             vals[name] = max(count, key=count.get)
-        for rule, _ in PAGE_RULES:
+        for rule, _ in FIRST_RULES:
             vals[rule] = key(label) >= first[rule]
+        for rule, k in HELD_RULES:
+            vals[rule] = shown[k].get("True", 0) > 0 or (
+                b in LATER_ROWS and c["rules_by_build"][b][k].get("True", 0) > 0)
         meta = d["meta_by_build"][b]
 
         def seen(tag):
@@ -177,9 +182,8 @@ def rows_of(d, c):
         items = d["style_items_by_build"][b]
         ir = sorted(int(k) for k, x in items.items() if x >= n)
         iu = sorted(int(k) for k in items)
-        # The two rows the writer already writes also answer to the corpus's
-        # own saves of that build (the writer's evidence), and to what it
-        # emits today (design decision 14: they stay as they are).
+        # The two rows of 26 and 27 also answer to the corpus's own saves of
+        # that build (the writer's evidence).
         if b in LATER_ROWS:
             cn = c["builds"][b]["n"]
             for kind, content, required, union in (
@@ -192,10 +196,17 @@ def rows_of(d, c):
             ci = c["style_items_by_build"][b]
             ir = [k for k in ir if ci.get(str(k), 0) >= cn]
             iu = sorted(set(iu) | {int(k) for k in ci})
-            if b.startswith("26."):
-                iu = sorted(set(iu) | {8101, 8104})
-            else:
-                ir = [k for k in ir if k not in (7015, 7016, 7019, 7020)]
+        # An array in a material dictionary follows content, not the build:
+        # a write keeps it wherever it writes the dictionary block, which is
+        # every row. No row requires it.
+        mu = sorted(set(mu) | {
+            "material:value", "material:value@type", "types:Attribute@count"})
+        # 8101 and 8104 follow the style, not the build: desktop saves and
+        # web downloads of files that carry them hold them, although some
+        # builds (the web ones among them) have no such save. A write at any
+        # row of 24 and later may keep them.
+        if int(b.split(".")[0]) >= 24:
+            iu = sorted(set(iu) | {8101, 8104})
         # Item 1013 (sketchy-edge strokes) follows content: a row may hold
         # it whether or not a save of the build does, and none has to.
         ir = [k for k in ir if k != 1013]
@@ -227,7 +238,7 @@ def render(d, c):
                     name not in first or key(version) < key(first[name])):
                 first[name] = version
 
-    fields = [r[0] for r in RULES] + [r[0] for r in PAGE_RULES]
+    fields = [r[0] for r in RULES + FIRST_RULES + HELD_RULES]
     out = [HEADER, ROW_STRUCT,
            "/// The scalar rules of the build table.\n"
            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct Rules {\n"
@@ -236,8 +247,6 @@ def render(d, c):
            "pub const ROWS: &[Row] = &[\n"]
     for r in rows:
         rules = ", ".join(f'{f.replace("-", "_")}: {str(r["vals"][f]).lower()}' for f in fields)
-        if r["build"] in DEVIATIONS:
-            out.append(f'    // Writer deviation: {DEVIATIONS[r["build"]]}.\n')
         out.append(
             f'    Row {{ label: "{r["label"]}", revision: {r["rev"]}, web: {str(r["web"]).lower()}, '
             f'saves: {r["n"]}, rules: Rules {{ {rules} }}, m76: {slice_of(r["m76"], str)}, '

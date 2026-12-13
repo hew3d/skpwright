@@ -27,7 +27,19 @@ releases, which changes three answers and one enum (see **Changed**).
   `Model::write_as`, `to_release` and their `_with` forms take those
   releases, and `ArchiveTarget::Release(release)` names one for
   `Model::to_archive` and `Document::from_model_for`. What a release
-  does not hold is left out, with a note for each kind.
+  does not hold is left out, with a note for each kind. Each desktop
+  release 2021 to 2025 holds the five option sets its saves hold, the
+  fifth an empty `PrintOptions`, and line-style colour 0.
+- **Reader and writer:** A model read from a 2026-container file and
+  written again keeps what the public model has no field for, each
+  value while the object it belongs to is unedited: nested attribute
+  dictionaries, attribute values of the four undecoded types `0x38ac`,
+  `0x38af`, `0x38b4` and `0x38b5` (a rewrite blanked them with no
+  note), the previews of materials and layers, the option sets and
+  their order, print settings, the camera and paint-tool bytes, the
+  meta strings, line-style colour, a watermark image's file name and
+  id, the type of a style colour, an image's entry name and a
+  material's unused transparency (`docs/WRITING.md`).
 - **Reader and writer:** `Release::R2021` to `R2027`, `Release::ARCHIVE`
   (those seven) and `Release::container()`. `Release::ALL` still lists
   the fourteen stream-container releases only.
@@ -40,8 +52,8 @@ releases, which changes three answers and one enum (see **Changed**).
   (JSON kind `earlier_copy`); it was refused. A write or a copy of it
   holds the last file alone, with a note. `Diagnostic` is not
   `#[non_exhaustive]`, so an exhaustive `match` on it needs the new arm.
-- **Corpus:** `corpus/2021` to `corpus/2025` hold 23 saves by third
-  parties (4, 5, 4, 4 and 6), whole and unmodified, each with its
+- **Corpus:** `corpus/2021` to `corpus/2025` hold 25 saves by third
+  parties (6, 5, 4, 4 and 6), whole and unmodified, each with its
   origin, author, license and hash. `corpus/saves-2021-2025.sha256` pins
   267 more confirmed saves that are not committed; they are read when
   `SKPWRIGHT_SAVES21_DIR` names the collection that holds them.
@@ -50,7 +62,12 @@ releases, which changes three answers and one enum (see **Changed**).
   value of each build's row wrong and requires a committed save to
   detect it.
 - **Spec:** §16.27 tabulates what each build of 2021 to 2027 writes and
-  states how the saves were chosen and the written files checked.
+  states how the saves were chosen and the written files checked. §16.15
+  gives the integrity word as one rule for every entry layout, and
+  §16.27 the numbers of the save history.
+- **Tools:** `tools/skp26_dump.py` prints an archive file's entries,
+  meta records, history and style items. The `compare` example lists
+  every difference with `--list`.
 
 ### Changed
 
@@ -77,6 +94,38 @@ releases, which changes three answers and one enum (see **Changed**).
   content as `{26.2.0}`.
 - JSON: `features.material_pbr` no longer lists a material for an
   attribute dictionary alone. The schema is unchanged.
+- JSON: a material's attribute dictionaries read from a 2026-container
+  file appear in `attributes` under the owner `["material", i]`, and
+  `styles[].description` is the style's description, where both were
+  missing or empty. No key is new.
+- A 2027 file holds five more records for every model, as every 2027
+  save does: the hatch-pattern, procedure and coordinate-reference
+  sections, empty without the feature, and the section hatch and default
+  fill style in each display-settings record. Its style documents hold
+  items 7019 and 7020.
+- 2026 and 2027 files hold style items 7015 and 7016 in every style
+  document, taken from the display settings where the style had none.
+- A style without a watermark is written with an empty watermark list at
+  every release; it was a list of one separator entry.
+- `environments/` and `matched_photos/` are written where saves place
+  them in the archive, and a material's preview after its
+  `material.xml`.
+- A model read from a `{26.x}` desktop save and written at revision 17
+  is labelled `{26.2.0}`; it kept the label read.
+- Save-history numbers are written as the target's application writes
+  them: an entry without a number gets one where it got 0, and a carried
+  number keeps its low byte alone.
+- A material's attribute dictionaries are written into its
+  `material.xml`, where SketchUp holds them; they were written into
+  `model.dat`.
+- A default section fill style set on a scene alone no longer makes a
+  by-content write choose 2027. No file holds one on a scene; it is
+  left out with a note.
+- A section hatch's colour is written as the section fill colour, which
+  it equals in every save. A hatch that named another colour adds a
+  note.
+- A stream-container write of a model read from the 2026 container holds
+  its style descriptions and material dictionaries.
 
 ### Fixed
 
@@ -111,6 +160,29 @@ releases, which changes three answers and one enum (see **Changed**).
   kept when writing release 2025, whose saves hold one.
 - Writing to a stream-container release reported page environments as
   dropped for a model that uses none.
+- An edit of a 2026-container file with one thumbnail was refused. The
+  integrity word is computed for every entry layout.
+- A style's description was written empty, and an apostrophe in one was
+  escaped again on each rewrite.
+- An edit of the active style's own settings did not mark the style
+  modified.
+- `corpus/2027/n-attr-environments.skp` and `n-attr-hatchpatterns.skp`
+  read with a skipped record; both read whole.
+- A material texture named without an extension lost the extension of
+  its image entry; a texture named `material.xml` overwrote the
+  document; a physically based slot path given as a whole entry name
+  lost its image.
+- Control characters U+007F to U+009F in a material's text were lost,
+  and line ends and tabs in a dictionary name did not survive. U+FFFE
+  and U+FFFF are left out with a note.
+- An empty coordinate-reference description or map zone was written as
+  an empty record; saves leave it out.
+- A material or environment attribute name given twice was written
+  twice, and two entries whose names differ by case alone were both
+  written; each is refused. An environment image path given as a bare
+  name was not read.
+- Two materials with identical images that each held their own copy were
+  written sharing one.
 
 ## [0.6.1] (2026-11-15)
 

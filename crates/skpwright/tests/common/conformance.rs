@@ -14,6 +14,10 @@ use skpwright::{Body, Document, Model, Owner, Record};
 pub use crate::build_table::{Row, Rules, CONTENT_NAMES, PAIRS, ROWS};
 use crate::common;
 
+/// The numbers of save-history entries as measured (`history/mod.rs`).
+#[path = "../history/mod.rs"]
+pub mod evidence;
+
 /// The row of the table with this label, revision and line.
 pub fn row(label: &str, revision: u16, web: bool) -> Option<&'static Row> {
     let label = label.trim_start_matches('{').trim_end_matches('}');
@@ -45,10 +49,13 @@ pub fn identical(a: &Row, b: &Row) -> bool {
 
 /// What a file is checked as: a save of SketchUp's, or a file this crate
 /// wrote from `input` (which holds the writer to decision 19 as well).
+/// `Rebuilt` is `Written` with the file `input` was read from, which tells a
+/// history entry without a number from one holding 0.
 #[derive(Clone, Copy)]
 pub enum Mode<'a> {
     Original,
     Written { input: &'a Model },
+    Rebuilt { input: &'a Model, source: &'a [u8] },
 }
 
 /// The rules of the table, each with the (parent, tag) pairs that carry it.
@@ -83,22 +90,36 @@ const RECORDS: &[(&str, &[(u16, u16)])] = &[
     ("section-213-0213", &[(0x01F4, 0x0213)]),
     ("page-715b", &[(0x7148, 0x715B)]),
     ("page-715c", &[(0x7148, 0x715C)]),
+    // Follows content: a material may have a preview, none has to.
+    ("material-thumbnail", &[(0x32C8, 0x32CE)]),
+    (
+        "records-27",
+        &[
+            (0x01F4, 0x0211),
+            (0x01F4, 0x0215),
+            (0x0215, 0x7D82),
+            (0x01F4, 0x0218),
+            (0x733C, 0x7388),
+            (0x733C, 0x738C),
+        ],
+    ),
 ];
 
 /// The payload a gated record holds in every confirmed save: its length,
-/// and whether every byte is zero.
-const PAYLOADS: &[((u16, u16), usize, bool)] = &[
-    ((0x733C, 0x7382), 1, false),
-    ((0x733C, 0x7383), 1, false),
-    ((0x733C, 0x7385), 4, false),
-    ((0x733C, 0x7386), 4, false),
-    ((0x34BC, 0x34CE), 1, false),
-    ((0x1388, 0x139E), 0, false),
-    ((0x1388, 0x139F), 1, false),
-    ((0x01F4, 0x0063), 4, true),
-    ((0x01F9, 0x0063), 4, true),
-    ((0x1770, 0x0063), 4, true),
-    ((0x1771, 0x0063), 4, true),
+/// and the largest value any of its bytes takes.
+const PAYLOADS: &[((u16, u16), usize, u8)] = &[
+    ((0x733C, 0x7382), 1, 1),
+    ((0x733C, 0x7383), 1, 0xFF),
+    ((0x733C, 0x7385), 4, 0xFF),
+    ((0x733C, 0x7386), 4, 0xFF),
+    ((0x733C, 0x738C), 1, 1),
+    ((0x34BC, 0x34CE), 1, 1),
+    ((0x1388, 0x139E), 0, 0xFF),
+    ((0x1388, 0x139F), 1, 0xFF),
+    ((0x01F4, 0x0063), 4, 0),
+    ((0x01F9, 0x0063), 4, 0),
+    ((0x1770, 0x0063), 4, 0),
+    ((0x1771, 0x0063), 4, 0),
 ];
 
 /// The bit of a page's saved properties (`0x7149`) under which it holds
@@ -127,6 +148,8 @@ fn rule_on(r: &Rules, name: &str) -> bool {
         "section-213-0213" => r.section_213_0213,
         "page-715b" => r.page_715b,
         "page-715c" => r.page_715c,
+        "material-thumbnail" => r.material_thumbnail,
+        "records-27" => r.records_27,
         _ => unreachable!("{name}"),
     }
 }
@@ -136,6 +159,8 @@ fn rule_on(r: &Rules, name: &str) -> bool {
 struct Tree {
     pairs: BTreeSet<(u16, u16)>,
     instances: BTreeMap<u16, Vec<BTreeSet<u16>>>,
+    /// For each layer's colour material, whether it holds a preview.
+    layer_materials: Vec<bool>,
     /// For each page (`0x7148`), its saved properties and child tags.
     pages: Vec<(u64, BTreeSet<u16>)>,
     /// Gated records whose payload no save holds.
@@ -151,6 +176,7 @@ impl Tree {
         let mut t = Tree {
             pairs: BTreeSet::new(),
             instances: BTreeMap::new(),
+            layer_materials: Vec::new(),
             pages: Vec::new(),
             payloads: BTreeSet::new(),
         };
@@ -160,15 +186,19 @@ impl Tree {
 
     fn walk(&mut self, r: &Record, parent: u16) {
         self.pairs.insert((parent, r.tag));
-        if let Some(&(_, len, zero)) = PAYLOADS.iter().find(|p| p.0 == (parent, r.tag)) {
+        if let Some(&(_, len, max)) = PAYLOADS.iter().find(|p| p.0 == (parent, r.tag)) {
             let ok = matches!(&r.body, Body::Leaf(b)
-                if b.len() == len && (!zero || b.iter().all(|&x| x == 0)));
+                if b.len() == len && b.iter().all(|&x| x <= max));
             if !ok {
                 self.payloads
                     .insert(format!("{parent:04x}/{:04x}: payload no save holds", r.tag));
             }
         }
         if let Body::Kids(kids) = &r.body {
+            if (parent, r.tag) == (0x3C8F, 0x32C8) {
+                self.layer_materials
+                    .push(kids.iter().any(|k| k.tag == 0x32CE));
+            }
             if r.tag == 0x7148 {
                 let saved = kids
                     .iter()
@@ -277,6 +307,30 @@ pub fn meta_dat(doc: &Document) -> Result<MetaDat, String> {
     Ok(out)
 }
 
+/// Whether `written` is the number `row` writes for the carried entry
+/// `entry`. `source` is the number its file holds, where that is known:
+/// otherwise a `build` of 0 stands for a number of 0 and for none.
+fn carried_number(
+    row: &Row,
+    entry: &skpwright::SaveEntry,
+    source: Option<Option<u64>>,
+    written: u64,
+) -> bool {
+    let sources = match source {
+        Some(number) => vec![number],
+        None if entry.build == 0 => vec![None, Some(0)],
+        None => vec![Some(entry.build)],
+    };
+    sources.into_iter().any(|number| {
+        let want = if row.web {
+            evidence::web(&entry.app, number)
+        } else {
+            evidence::desktop(&entry.app, number, version(row.label)[0])
+        };
+        written == want
+    })
+}
+
 /// The spelling of meta `0x6d` for a model's length unit.
 pub fn unit_name(length_unit: u32) -> &'static str {
     ["Inches", "Feet", "Millimeter", "Centimeter", "Meter"]
@@ -308,6 +362,11 @@ pub fn xml_members(xml: &str, names: &mut BTreeSet<String>, items: &mut BTreeSet
         rest = &rest[i + 1..];
         if let Some(c) = rest.strip_prefix("!--") {
             rest = c.find("-->").map_or("", |e| &c[e + 3..]);
+            continue;
+        }
+        // The text of a CDATA section is not markup, whatever it holds.
+        if let Some(c) = rest.strip_prefix("![CDATA[") {
+            rest = c.find("]]>").map_or("", |e| &c[e + 3..]);
             continue;
         }
         let mut quote = None;
@@ -421,6 +480,182 @@ fn member_rank(name: &str) -> Option<u8> {
         .map(|i| 3 + i as u8)
 }
 
+/// Folder pairs no confirmed save holds together: either order is allowed.
+/// Nothing orders `environments/` against `scene_thumbnails/`.
+/// `matched_photos/` and `hatchpatterns/` are ordered through `materials/`,
+/// which saves hold after the one and before the other, so the reverse of
+/// that order passes only in a file without materials.
+const UNORDERED: &[(&str, &str)] = &[
+    ("environments/", "scene_thumbnails/"),
+    ("matched_photos/", "hatchpatterns/"),
+];
+
+/// Whether `a` may stand before `b`.
+fn may_precede(a: &str, b: &str) -> bool {
+    let unordered = UNORDERED.iter().any(|&(x, y)| {
+        (a.starts_with(x) && b.starts_with(y)) || (a.starts_with(y) && b.starts_with(x))
+    });
+    unordered || member_rank(a) <= member_rank(b)
+}
+
+/// The image members the material documents name. A texture's own file may
+/// be called `thumbnail.jpg`, which makes it an image and no preview.
+fn texture_members(doc: &Document) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for name in doc.entry_names() {
+        let Some(folder) = name.strip_suffix("/material.xml") else {
+            continue;
+        };
+        let xml = String::from_utf8_lossy(doc.entry(name).unwrap_or_default()).into_owned();
+        // Each image element's path, relative to the folder or rooted.
+        for image in xml.split("<mat:image ").skip(1) {
+            let element = image.split('>').next().unwrap_or_default();
+            let Some(path) = element
+                .split(" path=\"")
+                .nth(1)
+                .or_else(|| element.strip_prefix("path=\""))
+                .and_then(|p| p.split('"').next())
+            else {
+                continue;
+            };
+            out.insert(match path.strip_prefix("./") {
+                Some(file) => format!("{folder}/{file}"),
+                None => path.to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// A material record's preview (`0x32ce > 0x2134`) names
+/// `thumbnail.jpg` of the record's own folder, and the two come together.
+/// Neither is written where the row has no previews.
+fn thumbnail_violations(doc: &Document, on: bool, out: &mut Vec<String>) -> Result<(), String> {
+    fn walk(r: &Record, out: &mut Vec<(String, String)>) {
+        let Body::Kids(kids) = &r.body else {
+            return;
+        };
+        if r.tag == 0x32C8 {
+            let child = |of: &Record, tag| match &of.body {
+                Body::Kids(k) => k.iter().find(|k| k.tag == tag).cloned(),
+                Body::Leaf(_) => None,
+            };
+            if let Some(item) = child(r, 0x32CE) {
+                // The item's `0x2134`, whether the tree opens the item or
+                // hands it over as bytes. Empty when it holds no such path.
+                let path = match (&item.body, child(&item, 0x2134)) {
+                    (_, Some(path)) => path.text(),
+                    (Body::Leaf(b), None) if b.starts_with(&[0x34, 0x21]) && b.len() >= 6 => {
+                        String::from_utf8_lossy(&b[6..]).into_owned()
+                    }
+                    _ => String::new(),
+                };
+                let folder = child(r, 0x32CC).map(|f| f.text()).unwrap_or_default();
+                out.push((folder, path));
+            }
+        }
+        for k in kids {
+            walk(k, out);
+        }
+    }
+    let root = doc
+        .clone()
+        .tree()
+        .map_err(|e| format!("model.dat does not parse: {e}"))?;
+    let mut records = Vec::new();
+    walk(&root, &mut records);
+    let images = texture_members(doc);
+    let mut members: BTreeSet<String> = doc
+        .entry_names()
+        .iter()
+        .filter(|n| n.starts_with("materials/") && n.ends_with("/thumbnail.jpg"))
+        .map(|n| n.to_string())
+        .filter(|n| !images.contains(n))
+        .collect();
+    if !on && !members.is_empty() {
+        out.push(format!("material-thumbnail: members {members:?}"));
+    }
+    for (folder, path) in records {
+        if path != format!("materials/{folder}/thumbnail.jpg") || !members.remove(&path) {
+            out.push(format!("preview of {folder} names {path}"));
+        }
+    }
+    if on && !members.is_empty() {
+        out.push(format!("previews no record names: {members:?}"));
+    }
+    Ok(())
+}
+
+/// The members of each `materials/<folder>/` and `environments/<name>/`
+/// stand together: the images, then the XML, then `thumbnail.jpg`.
+fn folder_violations(names: &[&str], images: &BTreeSet<String>, out: &mut Vec<String>) {
+    for (dir, xml) in [
+        ("materials/", "material.xml"),
+        ("environments/", "environment.xml"),
+    ] {
+        let mut folders: Vec<(&str, Vec<(usize, &str)>)> = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let Some((folder, file)) = name.strip_prefix(dir).and_then(|n| n.split_once('/'))
+            else {
+                continue;
+            };
+            match folders.iter_mut().find(|f| f.0 == folder) {
+                Some(f) => f.1.push((i, file)),
+                None => folders.push((folder, vec![(i, file)])),
+            }
+        }
+        for (folder, files) in folders {
+            let together = files.windows(2).all(|w| w[1].0 == w[0].0 + 1);
+            let at = files.iter().position(|f| f.1 == xml);
+            // Only the thumbnail follows the XML, and it comes last.
+            let after = at.map_or(&[][..], |i| &files[i + 1..]);
+            // A texture of that name stands among the images.
+            let thumbnail = files.iter().position(|f| {
+                f.1 == "thumbnail.jpg" && !images.contains(&format!("{dir}{folder}/thumbnail.jpg"))
+            });
+            let tail = matches!(after, [] | [(_, "thumbnail.jpg")])
+                && thumbnail.is_none_or(|i| i + 1 == files.len());
+            if !together || !tail {
+                let order: Vec<&str> = files.iter().map(|f| f.1).collect();
+                out.push(format!("member order in {dir}{folder}: {order:?}"));
+            }
+        }
+    }
+}
+
+/// The watermark list of every style document: `count` is the number of
+/// its entries, and a list without a watermark is empty, without the
+/// `<MODEL SPACE>` separator. A document without the item is allowed.
+fn watermark_list_violations(doc: &Document, out: &mut Vec<String>) {
+    for e in doc.entry_names() {
+        if !(e.starts_with("styles/") && e.ends_with("/style.xml")) {
+            continue;
+        }
+        let xml = String::from_utf8_lossy(doc.entry(e).unwrap_or_default());
+        let Some(start) = xml.find(":wmlist count=\"") else {
+            continue;
+        };
+        let rest = &xml[start + ":wmlist count=\"".len()..];
+        let count: usize = rest
+            .split('"')
+            .next()
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(usize::MAX);
+        let entries = xml.matches(":screenimage name=\"").count();
+        let separator = xml
+            .matches(":screenimage name=\"&lt;MODEL SPACE&gt;\"")
+            .count();
+        if count != entries {
+            out.push(format!(
+                "{e}: watermark list counts {count}, holds {entries}"
+            ));
+        }
+        if entries == separator && (count != 0 || xml.contains(":screenimages")) {
+            out.push(format!("{e}: a list without watermarks is not empty"));
+        }
+    }
+}
+
 /// The XML rules over the `file` of every entry under `dir`.
 #[allow(clippy::too_many_arguments)]
 fn xml_violations(
@@ -482,7 +717,19 @@ pub fn violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Vec<String> {
 
 fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    let written = matches!(mode, Mode::Written { .. });
+    let input = match mode {
+        Mode::Original => None,
+        Mode::Written { input } | Mode::Rebuilt { input, .. } => Some(input),
+    };
+    let written = input.is_some();
+    // The numbers of the source's history, where its bytes are given.
+    let numbers: Vec<Option<u64>> = match mode {
+        Mode::Rebuilt { source, .. } => {
+            let doc = Document::open(source).map_err(|e| format!("source: {e}"))?;
+            meta_dat(&doc)?.history.iter().map(|e| e.build).collect()
+        }
+        _ => Vec::new(),
+    };
     let doc = Document::open(bytes).map_err(|e| format!("does not open: {e}"))?;
     if let Err(e) = doc.verify(bytes) {
         out.push(format!("verify: {e}"));
@@ -587,20 +834,25 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
                 out.push(format!("last history entry is by {:?}", last.app));
             }
             if row.rules.history_build {
-                let carried = match mode {
-                    Mode::Written { input } => input
-                        .save_history()
-                        .last()
-                        .is_some_and(|e| e.app == last.app && Some(e.build) == last.build),
-                    Mode::Original => false,
-                };
+                // A save of the same application updates its entry, so
+                // the number is the carried one's.
+                let carried = input.is_some_and(|m| {
+                    let before = m.save_history();
+                    before.last().is_some_and(|e| {
+                        let source = numbers.get(before.len() - 1).copied();
+                        e.app == last.app
+                            && last
+                                .build
+                                .is_some_and(|b| carried_number(row, e, source, b))
+                    })
+                });
                 if !carried && !last.build.is_some_and(|b| row.new_cd.contains(&b)) {
                     out.push(format!("appended 0xcd is {:x?}", last.build));
                 }
             }
         }
     }
-    if let Mode::Written { input } = mode {
+    if let Some(input) = input {
         let before = input.save_history();
         let after = model.save_history();
         // A model with no history (a stream-container file) is written as
@@ -631,7 +883,8 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
                 let updated = same_app && i + 1 == before.len();
                 if a.app != b.app
                     || (!updated && a.time != b.time)
-                    || (row.rules.history_build && a.build != b.build)
+                    || (row.rules.history_build
+                        && !carried_number(row, a, numbers.get(i).copied(), b.build))
                 {
                     out.push(format!("history entry {i} is not carried: {b:?}"));
                 }
@@ -657,8 +910,9 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
     }
     for (name, pairs) in RECORDS {
         let on = rule_on(&row.rules, name);
-        // `0x715b` follows the page's saved properties, checked above.
-        let every = on && *name != "page-715b";
+        // `0x715b` follows the page's saved properties, checked above, and
+        // a preview follows the material.
+        let every = on && !matches!(*name, "page-715b" | "material-thumbnail");
         for &(parent, tag) in *pairs {
             let lacking = tree
                 .instances
@@ -679,8 +933,9 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
             }
         }
     }
-    if written && tree.pairs.contains(&(0x32C8, 0x32CE)) {
-        out.push("0x32ce is written".into());
+    thumbnail_violations(&doc, row.rules.material_thumbnail, &mut out)?;
+    if !row.rules.layer_preview && tree.layer_materials.contains(&true) {
+        out.push("layer-preview: a layer's colour material holds 32ce".into());
     }
 
     // IsLive.
@@ -724,15 +979,19 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
         &mut out,
     );
 
+    watermark_list_violations(&doc, &mut out);
+
     // Members.
     let names = doc.entry_names();
-    let ranks: Vec<Option<u8>> = names.iter().map(|n| member_rank(n)).collect();
-    // The 2026 and 2027 rows stay as the writer emits them (decision 14),
-    // which puts entries such as `environments/` after `classifications/`.
-    let ordered = !written || version(row.label)[0] <= 25;
-    if ranks.iter().any(Option::is_none) || (ordered && !ranks.windows(2).all(|w| w[0] <= w[1])) {
+    let known = names.iter().all(|n| member_rank(n).is_some());
+    let ordered = names
+        .iter()
+        .enumerate()
+        .all(|(i, a)| names[i + 1..].iter().all(|b| may_precede(a, b)));
+    if !known || !ordered {
         out.push(format!("member order {names:?}"));
     }
+    folder_violations(&names, &texture_members(&doc), &mut out);
     if written && !names.starts_with(&["meta/model_thumbnail.png", "meta/preview_thumbnail.png"]) {
         out.push("a written file does not start with two thumbnails".into());
     }
@@ -754,6 +1013,11 @@ pub fn rule_values(bytes: &[u8]) -> BTreeMap<String, Option<bool>> {
         "history-build".into(),
         meta.history.last().map(|e| e.build.is_some()),
     );
+    let layers = &tree.layer_materials;
+    v.insert(
+        "layer-preview".into(),
+        (!layers.is_empty()).then(|| layers.contains(&true)),
+    );
     for (name, pairs) in RECORDS {
         for &(parent, tag) in *pairs {
             let has_parent = tree.instances.contains_key(&parent);
@@ -769,7 +1033,18 @@ pub fn rule_values(bytes: &[u8]) -> BTreeMap<String, Option<bool>> {
 /// A file written from `input` at `row`: it conforms, and reads back to the
 /// content of `input`.
 pub fn assert_written(input: &Model, bytes: &[u8], row: &Row, what: &str) -> Model {
-    let v = violations(bytes, row, Mode::Written { input });
+    assert_mode(input, bytes, row, Mode::Written { input }, what)
+}
+
+/// [`assert_written`] for a model read from `source`, whose history numbers
+/// are then held to those bytes.
+pub fn assert_rebuilt(input: &Model, source: &[u8], bytes: &[u8], row: &Row, what: &str) -> Model {
+    let mode = Mode::Rebuilt { input, source };
+    assert_mode(input, bytes, row, mode, what)
+}
+
+fn assert_mode(input: &Model, bytes: &[u8], row: &Row, mode: Mode<'_>, what: &str) -> Model {
+    let v = violations(bytes, row, mode);
     assert!(
         v.is_empty(),
         "{what}: not conforming:\n  {}",

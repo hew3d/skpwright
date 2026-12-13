@@ -2416,7 +2416,8 @@ all four marks of SketchUp's own writer:
 - the first entry is `meta/model_thumbnail.png`.
 
 A file that fails one of them is read like any other and is evidence for
-no layout: a header string can be copied by any tool. Third-party files
+no layout: a header string can be copied by any tool. Neither is a file
+that holds an earlier whole copy of itself (§16.1), whatever its marks. Third-party files
 have no COLLADA export and no content dump; what they pin is checked by
 reproducing them byte for byte and by the rebuild of §16.27.
 
@@ -2485,12 +2486,12 @@ decompressed entry.
 | `0x73` | u16 1 in every file |
 | `0x67`, `0x68` | each `0x2328` {`0x2329` the image type, `0x232a` the archive path}: `meta/model_thumbnail.png` and `meta/preview_thumbnail.png`, type 4 (PNG) |
 | `0x69` | u8 1 in every corpus file (undecoded) |
-| `0x6a`, `0x6b` | strings, empty in every corpus file but one, a template, where they read as its name and description (`corpus/2024/startup_seed.skp`: `Plan View` at 0xb9, a sentence about the template at 0xc8; **candidate**) |
-| `0x6c`, `0x6e` | empty in every corpus file (undecoded) |
+| `0x6a`, `0x6b` | strings, empty in every corpus file but one, a template, where they read as its name and description (`corpus/2024/startup_seed.skp`: `Plan View` at 0xb9, a sentence about the template at 0xc8; **candidate**). Non-empty in 29 and 22 of 267 confirmed saves outside the corpus |
+| `0x6c`, `0x6e` | empty in every corpus file; `0x6c` is empty in all 267 confirmed saves outside the corpus and `0x6e` holds text in one (undecoded) |
 | `0x71`, `0x72` | u8 0 in every corpus file (undecoded) |
 | `0x79` | u8 0; absent at revision 8 and present from revision 11 (§16.27; `corpus/2021/Clip2040_v1.skp` at 0xda, where `corpus/2021/battery_door.skp` holds `0x72`) |
 | `0x6d` | the name of the model's length unit, singular but for inches: `Inches`, `Feet`, `Millimeter`, `Centimeter`, `Meter` (`corpus/2021/Clip2040_v1.skp` 0xe8 `Millimeter`; `corpus/2022/paraspigoli.skp` 0xe6 `Centimeter`; `corpus/2022/minecraft_torch.skp` 0xe6 `Meter`; `corpus/2025/genuine_count_2.skp` 0xe8 `Inches`; `corpus/2026/units-engineering.skp` 0xe6 `Feet`). Outside the corpus: 214 `Millimeter`, 27 `Meter`, 18 `Inches`, 8 `Centimeter` of 267 confirmed saves |
-| `0x70` | u8 1 in every corpus file, and 0 in 5 of the 7 `{25.0.634}` saves among the 267 outside the corpus (undecoded) |
+| `0x70` | u8 1 in every corpus file. It is 0 in 5 of the 7 `{25.0.634}` saves among the 267 outside the corpus, the five that hold one thumbnail; the two with two thumbnails hold 1 (undecoded) |
 | `0x6f` | a string: the path the file was saved to, on the saving machine. A desktop save holds a local path, a web-app save a path under `/files/offline/` or `/tmp/`. It can be empty (`corpus/2023/openskptestcube_1_2023.skp` at 0xfa; `corpus/2024/OVHD_PANEL_SUPPORT.skp` at 0xff) |
 
 Each entry's general-purpose flag word records the zlib level it was
@@ -2514,7 +2515,17 @@ The entries are listed in this order: `meta/model_thumbnail.png`,
 `corpus/2026/match-photo.skp`; `corpus/2022/minecraft_torch.skp` for
 `watermarks/` and `thumbnails/`). No confirmed save of 2021 to 2025
 holds `matched_photos/`, so its place there is a **candidate** taken
-from the 2026 file. A level-9 stream (all 25 in the corpus) is
+from the 2026 file. No file holds `environments/` together with
+`scene_thumbnails/`, or `matched_photos/` together with `hatchpatterns/`,
+so the order within each pair is unobserved.
+
+Inside a material's folder the texture images come first, then
+`material.xml`, then `thumbnail.jpg`
+(`corpus/pairs/webapp/box-mat-alu.skp`, `materials/[Aluminum]/`). Inside
+an environment's folder the image comes first, then `environment.xml`,
+then `thumbnail.jpg` (`corpus/2027/g-env.skp`).
+
+A level-9 stream (all 25 in the corpus) is
 reproduced by zlib 1.2.12 at level 9, and by this project's encoder
 (`docs/WRITING.md`).
 
@@ -2527,9 +2538,9 @@ then declares as type 1 with a quality `0x232c` of 90 (5 of 267, all
 
 A file that holds two whole `.skp` files end to end, each with its own
 header and archive, is read as the last of them (**candidate**: 2 files
-outside the corpus hold two, neither a confirmed save; one holds two
-different saves and the web app shows the second, the other two
-identical ones).
+outside the corpus hold two; one holds two different saves and the web
+app shows the second, the other two identical ones). Such a file is not
+a confirmed save.
 
 ### 16.2 The record tree
 
@@ -2721,7 +2732,7 @@ Light]1`); the texture image is stored under the basename of
 | `0x32ca` | u8: 1 when the material belongs to another entity (every layer colour, 166 of them; both image entities' `Image1`), else 0 |
 | `0x32cb` | empty in every observed file |
 | `0x32cd` | u32 JPEG quality (0–100), present only on JPEG-textured materials: 44, 53, 70, 80, 90, 92 and 99 observed, 70 the most common. Two library textures whose images use the standard scaled quantisation tables store exactly those tables' quality (92); imported images with standard tables of quality 75–100 store 70, so the field is a quality setting rather than a measurement of the image. It is the "u32 after JPEG texture payloads" of 2017, value for value (§8.1) |
-| `0x32ce` | `0x2134`: archive path of the material's thumbnail. No corpus file holds it. Of the 267 confirmed saves outside the corpus, 13 of the 33 of 24.x and 9 of the 13 of 25.x do and none of 2021 to 2023; no rule for which files hold it is known (§16.16) |
+| `0x32ce` | `0x2134`: archive path of the material's thumbnail, a `thumbnail.jpg` in the material's folder that follows `material.xml`. The web-app saves of `corpus/pairs/webapp/` hold it (`box-mat-alu.skp`: at model.dat 0xee5 and 0xf4b on listed materials, at 0xff3 and 0x1089 on layer colour materials). Of the 267 confirmed saves outside the corpus, 13 of the 33 of 24.x and 9 of the 13 of 25.x hold one and none of 2021 to 2023; no rule for which files hold it is known (§16.16) |
 | `0x32cf` | id of a hatch pattern, present only on a material that uses one (§16.17) |
 
 Its `material.xml` holds the rest, on one `<mat:material>` element:
@@ -2738,7 +2749,8 @@ Its `material.xml` holds the rest, on one `<mat:material>` element:
   is the tint `colorRed/Green/Blue` instead;
 - `<mat:image path>`: `./<file>` relative to the material's folder, or
   archive-rooted (`materials/<other>/<file>`) when another material owns
-  the bytes;
+  the bytes. Two materials with identical images can also each hold
+  their own copy (1 of 267 confirmed saves outside the corpus);
 - `colorizeType` (1 only on a library glass material), `workflow` (0),
   `pbrPromoState` (0; 2 on layer colours created in the web app) and a
   `<mat:pbrMR>` block (`enable_metalness`, `enable_roughness`,
@@ -2747,6 +2759,17 @@ Its `material.xml` holds the rest, on one `<mat:material>` element:
   `occlusionStrength`, `baseColorFactor`) whose values are identical in
   all 323 materials of the 2026 corpus. SketchUp 2027 varies them
   (§16.20). A file before 2025 holds fewer of these names (§16.20).
+
+A `trans` beside `useTrans="0"` is unused and kept as written, with or
+without a `<mat:pbrMR>` block (`corpus/2021/Bloc_parebaignoire_TO_STL.skp`,
+`materials/image/material.xml`: `trans="0.5" useTrans="0"` at 0x137, no
+block).
+
+A layer colour material holds a thumbnail in web-app saves (`24.0.0` web
+5 of 5 layer materials, `26.2.0` web 100 of 437) and in some saves of
+the desktop builds 26.1.188, 26.1.189, 26.2.242 and 26.2.243. No save of
+a desktop build with a row in the table of §16.27 holds one (0 of 133
+layer materials at 25.x, 0 of 160 at `27.0.267`).
 
 A material's attribute dictionaries are in the document and not in
 `model.dat`: an `<n0:AttributeDictionaries count>` element inside
@@ -2757,7 +2780,32 @@ count>` and `<n0:Attribute key type>` elements
 (`corpus/2022/minecraft_torch.skp`, `materials/Ty_Red/material.xml`:
 the declaration at 0x15c, the element at 0x199, two dictionaries of a
 renderer). The `xmlns:` attribute is a namespace declaration and no
-property of the material.
+property of the material. No material record of `model.dat` holds a
+dictionary in any archive file of the corpus.
+
+An `<n0:AttributeDictionary>` has a `name` and a `count` and no type.
+An `<n0:Attribute>` holds its value as text, with a `type` code:
+
+| `type` | value | witness |
+|---|---|---|
+| 4 | integer | `corpus/2022/minecraft_torch.skp` |
+| 6 | float | 58 of 267 confirmed saves outside the corpus hold a block; no corpus file holds this code |
+| 7 | bool, `0` or `1` | `corpus/2023/test_axes.skp` |
+| 10 | string, always in a CDATA section | `corpus/2022/minecraft_torch.skp`, `corpus/2022/paraspigoli.skp` |
+| 11 | array, a `count` and nested `<value type="4">` elements | no corpus file |
+
+The meanings are read from the shapes of the values, and the codes are
+those of the value records of §16.8 (**candidate** for 6 and 11, which
+no corpus file holds). A carriage return inside a CDATA section is
+stored raw (3 blocks, none in a corpus file);
+what SketchUp reads back from it is unmeasured. No file holds a value
+with `]]>` in it or a string inside an array, so the writer's forms for
+both, a split CDATA section and a CDATA element, are **candidates**. So
+is an array at a `{21.x}` build: the first save with one is `{22.0.354}`.
+
+The texture image's entry name is the basename of `textureFilename`.
+Where that name has no extension the entry has the image's own (1 of
+267 confirmed saves outside the corpus).
 
 `0x30d6` (in `0x01f7`) is the current paint material's id (web-app pair:
 selecting a material for painting).
@@ -2795,6 +2843,30 @@ An attribute set `0x36b1 > 0x36b2 > 0x36b3` holds a dictionary: name
 `0x38a4` records. A typed value is one child: `0x38a7` i32, `0x38a9`
 f64, `0x38aa` bool (1 byte), `0x38ad` string, `0x38ae` array. Option
 sets (`0x61ac`) use the same values with key tag `0x61ad`.
+
+Four more value types hold plain data and are undecoded. Their meanings
+are **candidates**, read from the sizes and from the name of the file
+that holds all four (`corpus/2025/attribute_bool_time_2025.skp`, the
+first of each at the model.dat offset given):
+
+| tag | payload | candidate meaning | offset |
+|---|---|---|---|
+| `0x38ac` | 4 bytes, a u32 | a time, in seconds since 1970 | 0x1347 |
+| `0x38af` | 8 bytes, one f64 | a length | 0x1255 |
+| `0x38b4` | 24 bytes, three f64 | a point | 0x12f7 |
+| `0x38b5` | 24 bytes, three f64 | a vector | 0x1363 |
+
+They occur alone and as elements of an array. Among the 267 confirmed
+saves outside the corpus, 1, 2, 11 and 1 files hold them.
+
+A dictionary can hold dictionaries of its own. `0x36b3` has four
+children: `0x36b0`, the nested dictionaries; the name `0x36b4`; the
+entries `0x36b5`; and `0x36b7`, 0 in every file (undecoded). `0x36b0`
+is empty in every corpus file. Where it is not, it holds `0x05dc >
+0x05dd > 0x36b1 > 0x36b2 > 0x36b3`, the layout of the dictionary
+itself, to several levels, with no id and no reference to a record
+outside the block (4 of 267 confirmed saves outside the corpus; no
+corpus file).
 
 The model's `ModelProperties` (`0x0209`) holds `IsLive` in every file
 from revision 11 (`corpus/2021/Clip2040_v1.skp`, the key at 0xb0) and in
@@ -2875,7 +2947,7 @@ styles before 2019, layer folders before 2020, styles before 6).
 | `0x34cc` / `0x34cd` | f64 | 2D pan in two-point perspective, fractions of the view |
 | `0x34c9` | f64 | the camera's image width in model units (inches), 0 while unset (`corpus/2027/j-camera-width.skp`; in a stream-container file the first f64 of the camera tail, `corpus/2020/camera-width.skp`) |
 | `0x34c6` / `0x34c7` | u8 | 1 / 0 (undecoded) |
-| `0x34ce` | u8 | 0 in every corpus file, and 1 in 12 of the 267 confirmed saves outside the corpus (undecoded). Present from `{22.0.353}` (`corpus/2022/Camera_holder_Magician.skp` at 0x510) and absent before (`corpus/2022/v_slot_RPI_mount.skp`, revision 12; §16.27) |
+| `0x34ce` | u8 | 0 in every corpus file but `corpus/third-party/theater-2026.skp`, which holds 1 in 31 of its 753 records (the first at 0x37699), and 1 in 11 of the 267 confirmed saves outside the corpus (undecoded). Present from `{22.0.353}` (`corpus/2022/Camera_holder_Magician.skp` at 0x510) and absent before (`corpus/2022/v_slot_RPI_mount.skp`, revision 12; §16.27) |
 | `0x34c8` | — | empty (undecoded) |
 
 In a definition's thumbnail camera, `0x34c0` / `0x34c1` are 0 / 0 for a
@@ -2959,7 +3031,7 @@ this order:
 | `0x737a` | f64 | 0.3491 (20° in radians; undecoded) |
 | `0x737c` / `0x737d` | u8 / f64 | Match Photo background photo / its opacity [8000 / 8001] |
 | `0x737e` / `0x737f` | u8 / f64 | Match Photo foreground photo / its opacity [8002 / 8003] |
-| `0x7382` | u8 | 1 when the paint tool was active at save time (no style item; not a setting) |
+| `0x7382` | u8 | 1 when the paint tool was active at save time (no style item; not a setting). 1 in 8 of the 22 files of `corpus/2021/` to `corpus/2025/` that hold the record and in 103 of 182 among the 267 confirmed saves outside the corpus |
 | `0x7383` | u8 | ambient occlusion on [8100] |
 | `0x7385` | f32 | ambient occlusion distance [8102], 10.0 by default |
 | `0x7386` | f32 | ambient occlusion intensity [8103], 0 by default |
@@ -2968,7 +3040,8 @@ this order:
 | `0x738a` | RGBA | ambient occlusion colour [8106], opaque black by default |
 
 `0x7388` and `0x738c` are absent from the 2026 files and present in every
-2027 file; the ambient occlusion and horizon records are present in
+`0x733c` of a 2027 file, the model's and each scene's
+(`corpus/2027/g-page-folders.skp`, 3 of 3; §16.22); the ambient occlusion and horizon records are present in
 both, at their defaults in the 2026 files.
 
 The last seven records arrive with the build (§16.27). A `{21.0.339}`
@@ -3027,7 +3100,8 @@ it is not the live source for these settings.
 holding alternating key `0x61ad` / typed value `0x38a4` records (§16.8).
 The keys are self-describing: `PageOptions` (`ShowTransition`,
 `TransitionTime`), `NamedOptions` (empty), `SlideshowOptions`
-(`LoopSlideshow`, `SlideTime`) and `UnitsOptions`:
+(`LoopSlideshow`, `SlideTime`), `PrintOptions` (empty) and
+`UnitsOptions`:
 
 | key | values (web-app pairs) |
 |---|---|
@@ -3057,6 +3131,29 @@ The animation keys are Model Info ▸ Animation: `ShowTransition` (bool),
 `LocationSource` (`Manual` after Model Info ▸ Geo-location ▸ Set Manual
 Location, which sets the first three) and `ModelTranslationX` / `Y`.
 Both sets carry over from 2017 files unchanged.
+
+Which sets a file holds, and their order, follow the build that saved it
+and not the model. Four orders occur (the model.dat offsets are those of
+the set names):
+
+| sets, in order | builds | witness |
+|---|---|---|
+| `PageOptions`, `NamedOptions`, `SlideshowOptions`, `UnitsOptions` | the web app, 2021 to 2026 | `corpus/2026/box.skp` (0x10b, 0x171, 0x18f, 0x1f4), `corpus/2021/tool_holder_4.skp` |
+| `NamedOptions`, `PageOptions`, `SlideshowOptions`, `UnitsOptions` | desktop `{21.0.392}`, `{21.1.298}`, `{21.1.331}`, `{22.0.353}`; by one or two saves each `{22.0.315}`, `{23.0.366}`, `{24.0.483}`, `{24.0.595}` | `corpus/2022/Camera_holder_Magician.skp` (0x10b, 0x129, 0x18f, 0x1f4), `corpus/2024/test_export.skp` |
+| `UnitsOptions`, `PageOptions`, `SlideshowOptions`, `NamedOptions`, `PrintOptions` | every other desktop build of 2021 to 2025 | `corpus/2021/Clip2040_v1.skp` (0x101, 0x30e, 0x374, 0x3d9, 0x3f7), `corpus/2025/SU_File.skp` |
+| `NamedOptions`, `PageOptions`, `PrintOptions`, `SlideshowOptions`, `UnitsOptions` | `{27.x}` | `corpus/2027/n-base.skp` (0x10b, 0x129, 0x18f, 0x1ad, 0x212) |
+
+Of the 267 confirmed saves outside the corpus, 164 hold the five sets of
+the third row, 75 the first row's four and 28 the second row's. Every
+save of the desktop builds `{21.1.332}`, `{22.0.354}`, `{23.1.315}`,
+`{24.0.594}` and `{25.0.634}` holds the five (9, 29, 6, 3 and 7 saves,
+corpus files included). Every `PrintOptions` set is empty. At `{27.x}`
+the order of the fourth row is in 138 of 140 confirmed saves; the other
+two hold `PageOptions`, `UnitsOptions`, `SlideshowOptions`,
+`PrintOptions`, `NamedOptions`. A build with no save of its own, or with
+saves that disagree, is taken to hold the third row's five
+(**candidate**). A few saves hold `Print.*` keys inside `NamedOptions`,
+some with f32 values.
 
 ### 16.13 Text, dimensions and fonts
 
@@ -3140,7 +3237,12 @@ position, converted by the web app.
 Styles `0x6978` (`0x0206`): `0x6979` lists style records `0x6b6c`
 {entity base, GUID `0x6b6d`, description `0x6b6e`, name `0x6b6f`, the
 ids of the style's watermark records `0x6b70` (`box`: its one `0x2ee0`
-record's id)}; `0x697a` is the active style id, `0x697b` a
+record's id)}. The description record is empty and the text is the
+`desc` attribute of the style's document: `0x6b6e` is empty in the
+style records of all 25 files of `corpus/2021/` to `corpus/2025/`, 24
+of which hold text in `desc`, and in 294 of the 295 style records of
+the 267 confirmed saves outside the corpus (`corpus/2026/box.skp`:
+`desc=` at 0x130 of `style.xml`). `0x697a` is the active style id, `0x697b` a
 style record for the active style's current settings (`<name>_1`),
 and `0x697c` a u8: 1 while the current settings (`0x697b`) differ from
 the active style in a setting the style holds, the 2026 form of the
@@ -3187,7 +3289,13 @@ are in the named style's `style.xml`, at the `<sty:item>` element.
 | 6000 to 6004, 7006, 7007 | 1 of 267 confirmed saves outside the corpus, a `{21.0.339}` save with a sketchy style (**candidate**; undecoded) |
 
 Items 8101 and 8104 are in no `{26.2.0}` or `{27.0.267}` corpus file and
-no 2017 conversion; what they set is undecoded.
+no 2017 conversion; what they set is undecoded. Within one build some
+saves hold 8104 and others lack it (`{24.0.594}`, above), so the two
+items are taken to follow the style and not the build (**candidate**).
+
+Items 7015 and 7016 of the current-settings document equal the display
+settings' `0x7376` and `0x7373` in every `{26.x}` and `{27.x}` file with
+one view (`corpus/2026/box.skp`, `corpus/2027/j-sec-fillcolor.skp`).
 
 A stroke image (`<image>` under item 1013) and a watermark image carry
 `file_name` only in later saves, and a watermark's `<screenimage>`
@@ -3199,10 +3307,25 @@ corpus the watermark image's `file_name` is first seen at `{23.1.0}` and
 the other names at `{25.0.634}`; before that a stroke image is named by
 `path` alone.
 
-A style with no watermark holds `<n0:wmlist count="0"/>` in a desktop
-save (every desktop save of `corpus/2021/` to `corpus/2025/`, and
-`corpus/2027/f-hatch-pattern.skp`). A web-app save holds two entries,
-the `<MODEL SPACE>` separator and the app's own watermark.
+A style with no watermark holds `<n0:wmlist count="0"/>`, an element
+with no child, in a desktop save (every desktop save of `corpus/2021/`
+to `corpus/2025/`, and `corpus/2027/f-hatch-pattern.skp` at 0xc63). A
+web-app save holds two entries, the `<MODEL SPACE>` separator and the
+app's own watermark, so the empty list at a web build is a
+**candidate**. The list's elements take the prefix `n0:` or `n1:`,
+whichever the document binds to the namespace
+(`corpus/pairs/webapp/box-sty-airbrush.skp`: four documents use `n1:`).
+
+A watermark's `<image>` has an `id`, a `path` and, in later saves, a
+`file_name`. The ids of one document differ from image to image
+(`corpus/pairs/make2017-web/d17-wm-two-overlay.skp`: 1, 2 and 3 at
+0xe22, 0x1007 and 0x11cd of the `_1` document); other saves hold values
+that are not positions, and the rule is undecoded. The web app's own
+watermark has `file_name="my_sketchup_watermark.png"` under the entry
+`watermarks/SketchUp.png` (`corpus/2026/box.skp`, 0xe10). A watermark
+whose name holds a colon is stored under the part of the name after the
+last colon (**candidate**: 1 of 267 confirmed saves outside the
+corpus).
 
 The style documents and the current settings of `model.dat` may differ.
 Candidate (one file): `corpus/2025/genuine_scenes_2025.skp` holds section
@@ -3216,7 +3339,11 @@ style documents.
 Line styles (`0x0208 > 0x4074 > 0x4075`) `0x4076` ×N: entity base, name
 `0x4077`, dash pattern `0x4078` (text: comma-separated lengths,
 negative for gaps), `0x407a` / `0x4079` (f64 1.0), colour `0x407b`,
-`0x407c` (u8 0). The same twelve stock patterns appear in every file, with
+`0x407c` (u8 0). The colour is `00 00 00 00` in saves of 2021 to 2025
+(`corpus/2021/battery_door.skp` at 0x92c; 21 of the 25 files of
+`corpus/2021/` to `corpus/2025/`, 243 of 267 confirmed saves outside the
+corpus) and `00 00 00 ff` in those of 2026 and 2027
+(`corpus/2026/box.skp` at 0x973). The same twelve stock patterns appear in every file, with
 the ids 0x12f5 to 0x1300 in the files of `corpus/2027`
 (`f-hatch-pattern.skp`: the id fields at 0x9a5 to 0xe9b). A layer names one by id (`0x3c91`, §16.18). The stream
 container lists the same twelve, by name and pattern, from release 2019
@@ -3303,49 +3430,34 @@ converted by the web app.
 checksum SketchUp 2027 verifies on opening: a file whose word is wrong
 (for instance a good file with the word of another) opens after a
 "failed file integrity checks" warning. It is, with the zip entries
-`e[0] … e[n-1]` in archive order, `n` their number, `meta` the content of
-`meta/meta.dat` (always `e[2]`) and `crc` the CRC-32 (IEEE, the zip's own
-entry checksum) of an entry's uncompressed content:
+`e[0] … e[n-1]` in archive order and `crc` the CRC-32 (IEEE, the zip's
+own entry checksum) of an entry's uncompressed content:
 
 ```
-word(i) = crc(e[i])           i even
+word(i) = NOT crc(e[i])       i even
 word(i) = crc(e[i]) − 42      i odd (mod 2³²)
-word(2) = V(⌈n/2⌉)            instead of crc(meta)
 table   = word(0) word(2) word(4) … word(1) word(3) …   (u32 LE, evens first, then odds)
-word    = CRC-32( meta[0 .. len−4] ‖ table )
+word    = CRC-32(table)
 ```
 
-The last four bytes of `meta.dat` are not covered by the CRC; they enter
-`word(2)` instead: `word(2) = V(⌈n/2⌉) ⊕ R(tail)`, `tail` those four
-bytes and `R` the reflected CRC-32 register after them, started at 0 and
-without the checksum's inversions. `V(1) = 0xFFFFFFFF`,
-`V(2) = 0`, and `V(k+1)` is `V(k)` complemented and run back through four
-zero bytes of the reflected CRC-32 register (`r ← ((r ⊕ T[i]) << 8) | i`
-four times, `i` the table index whose entry has `r`'s top byte). The tail
-is the high half of the last save-history entry's u64 (§16.27): `00 00 00
-00` in the web-app files (every `{26.2.0}` file of the corpus), so `word(2) = V(k)`;
-`8d 5c 6a b4` in SketchUp 2027's, `R = 0x298B4D8A`. A file before
-`{25.0.571}` has no such u64 (§16.27), and its tail is the last entry's
-time, the u32 `0xcc`. The header's version
-string and revision byte are not covered: `corpus/2027/rev-ver-25.skp`
-(label `{25.0.000}`) and `rev-hdr-99.skp` (revision byte 99) keep the word
-of `f-hatch-pattern.skp`, from which they differ only there. The rule
-reproduces the word of every file of `corpus/2026` and `corpus/2027`, 92 SketchUp 2027 saves of the 2017 models, 45
-saves of one model with 0 to 44 added materials and about a thousand
-saves of one model that differ only in `meta.dat` (its GUID, time and
-temporary path). Recompressing, storing or reordering nothing changes the
-word; changing any entry's content, adding an entry, reordering entries,
-or renaming one does. Why SketchUp builds its checksum from this
-table is not known; the formula is exact on every sample. `Document::write`
-computes it for a document that was edited or built.
+No entry is special: the rule does not depend on the number of entries
+or on where `meta/meta.dat` sits. The header's version string and
+revision byte are not covered: `corpus/2027/rev-ver-25.skp` (label
+`{25.0.000}`) and `rev-hdr-99.skp` (revision byte 99) keep the word of
+`f-hatch-pattern.skp`, from which they differ only there. Recompressing
+or storing an entry changes nothing; changing any entry's content,
+adding an entry or reordering entries changes the word.
+Why SketchUp builds its checksum from this table is not known.
 
-The same rule holds for every build back to `{21.0.339}`, with no
-constant of the build in it: it gives the stored word of every file of
-`corpus/2021/` to `corpus/2025/`, and of 262 of the 267 confirmed saves
-outside the corpus after an edit of their content. The other 5 hold one
-thumbnail (§16.1), so `meta/meta.dat` is their second entry, and the rule
-for that layout is not known (§16.16); `Document::write` refuses an
-edited file of it and writes an unedited one back as it was.
+The rule holds for every build back to `{21.0.339}`, with no constant of
+the build in it. It gives the stored word of all 424 archive files of
+the corpus and of all 267 confirmed saves outside it, the 5 with one
+thumbnail included, where `meta/meta.dat` is the second entry (§16.1).
+A file with no thumbnail, and one with no `meta/meta.dat`, is in no
+confirmed save, so the rule there is a **candidate**. `Document::write`
+computes the word for a document that was edited or built, when the
+header ends in the 13 bytes of §16.1, and writes an unedited document
+back as it was.
 
 ### 16.16 Known unknowns
 
@@ -3355,18 +3467,15 @@ edited file of it and writes an unedited one back as it was.
 - `meta/meta.dat`: `0x73`, `0x76` and `0x77` (`0x76` and `0x77` did not
   change whether SketchUp 2027 opened a file, §16.27; `0x73` was not
   varied); `0x69`, `0x6c`, `0x6e`, `0x70`, `0x71`, `0x72` and `0x79`
-  (§16.1); the save-history u64 `0xcd`, and what an entry carried from an
-  earlier save holds there in a file of 2025, since no confirmed save of
-  2025 has more than one entry; and the highest revision that SketchUp
+  (§16.1); the function behind the save-history u64 `0xcd` of a desktop
+  save (§16.27), and what an entry carried from an earlier save holds
+  there in a file of 2025, since no confirmed save of 2025 has more than
+  one entry; and the highest revision that SketchUp
   2026, the web app and each release of 2021 to 2025 open.
-- The integrity word of a file with one thumbnail, where `meta/meta.dat`
-  is the second entry (§16.1, §16.15): the rule of §16.15 does not give
-  it, and neither does that rule with the meta word moved to the first or
-  third place of the table, with a word added for the missing thumbnail,
-  or with an entry's compressed size, compressed CRC, name CRC or Adler-32
-  in place of its CRC. A file with no thumbnail, `meta/meta.dat` first,
-  is not a layout any confirmed save holds, and its word is not
-  established either.
+- The integrity word of a file with no thumbnail or with no
+  `meta/meta.dat` (§16.15): no confirmed save has either layout. A few
+  files that are not confirmed saves hold a word the rule does not give;
+  what wrote them is not known.
 - Whether a model preview that is a JPEG (§16.1) is accepted by a build
   other than `{25.0.634}`, the one whose saves hold one.
 - A file that holds two `.skp` files end to end (§16.1): how SketchUp
@@ -3375,8 +3484,13 @@ edited file of it and writes an unedited one back as it was.
   reading of `0x01fc` (never moved); which photo `0x0202` names when a
   file holds more than one.
 - Materials: which files hold the thumbnail path `0x32ce` (§16.6). It is
-  in some saves of 2024 and 2025 and in none of 2021 to 2023, and no
-  property of the file or the material separates those that hold it.
+  in web-app saves, in some desktop saves of 2024 and 2025 and in none
+  of 2021 to 2023, and no property of the file or the material separates
+  those that hold it.
+- Attributes: the meanings of the value types `0x38ac`, `0x38af`,
+  `0x38b4` and `0x38b5`, the nested-dictionary record's `0x36b7`, and
+  what SketchUp reads back from a carriage return in a material
+  dictionary's text (§16.6, §16.8).
 - The camera's `0x34ce` (§16.9): its meaning, and when it is 1.
 - Containers: the meaning of `0x139f`'s bits 1 and 2; `0x139e`; what a
   relationship means; whether a placed container whose entities give no
@@ -3416,7 +3530,8 @@ edited file of it and writes an unedited one back as it was.
   line-style list that differs from the twelve stock styles in number,
   order or name (no corpus file holds one).
 - Styles: what items 8101 and 8104 set, and items 6000 to 6004, 7006 and
-  7007 (§16.14); why the current settings of `model.dat` and the two
+  7007 (§16.14); the rule behind a watermark image's `id`; the text one
+  confirmed save holds in the current-settings description record; why the current settings of `model.dat` and the two
   style documents can differ, and which the application reads for each
   setting (§16.14, one file).
 - Hatch patterns: a texture hatch in the section hatch settings (what
@@ -3841,12 +3956,20 @@ typed, with no unit conversion. Style items 8101 and 8104 are in no
 item 7016) and `0x7372` (section cut colour, item 7005) are as in §16.10;
 `j-sec-fillcolor.skp` (fill (11, 22, 33), cut (44, 55, 66)) sets `0x7373`
 `0b 16 21 ff` (0x72b), `0x7372` `2c 37 42 ff` (0x721) and the hatch
-settings' `0x7d0c` (0x741) to the fill colour. `0x738c` (u8, 0 by default)
+settings' `0x7d0c` (0x741) to the fill colour. The two are equal in the
+display settings of every confirmed `{27.x}` save (183 of 183). `0x738c` (u8, 0 by default)
 is the default section fill style flag, item 7020 (type 1):
 `j-sec-defaultfill.skp` sets it alone, at 0x77b. In the record order,
 `0x7388` and `0x738c` follow `0x7373`, and the ambient occlusion
 records come last: `…0x7372, 0x7373, 0x7388, 0x738c, 0x7374, …, 0x7382,
 0x7383, 0x7385, 0x7386, 0x738b, 0x7389, 0x738a`.
+
+A scene's display settings hold both records too. In all 71 scene
+records of the confirmed `{27.x}` saves, `0x7388` holds the default
+values with that record's own fill colour and `0x738c` is 0. None of
+those files has a hatch or the default fill style set in the model's
+own settings, and every scene's fill colour is black, so whether a scene
+can hold its own hatch, colour or flag is a **candidate**.
 
 **Hidden geometry and objects.** `0x7380` and `0x7381` (§16.10) are the
 only settings `g-render-hidden.skp` changes (0x5ad, 0x5b4; items 7017,
@@ -3856,7 +3979,15 @@ only settings `g-render-hidden.skp` changes (0x5ad, 0x5b4; items 7017,
 `<n1:hatch_pattern_settings colorRed colorGreen colorBlue hasTexture
 xScale yScale rotationAngle hasPat [patName patData]/>` in the
 namespace of the hatch document, the text form of `0x7388 > 0x7d0a`
-(§16.17); `patName` and `patData` appear with `hasPat="1"`.
+(§16.17); `patName` and `patData` appear with `hasPat="1"`. It sits
+between items 7018 and 7020. The current-settings document holds the
+display settings' hatch, and item 7020 holds their `0x738c`. Without a
+hatch pattern the item is the default block in black, whatever the
+section fill colour: `j-sec-fillcolor.skp` holds `colorRed="0"
+colorGreen="0" colorBlue="0"` at 0x1260 beside a fill colour of (11,
+22, 33). A named style's document holds that black block and 7020 = 0
+in all 140 confirmed `{27.x}` saves, including those whose
+current-settings document holds 1.
 
 **Modified-style flag.** `0x0206 > 0x6978 > 0x697c` is 1 in exactly the
 files listed in §16.14 (the byte is at 0x1c167 in the single-option files,
@@ -3866,9 +3997,9 @@ differ from the active style in a style setting (§16.14).
 
 **The current-settings record.** `0x0206 > 0x6978 > 0x697b > 0x6b6c` holds a
 name (`0x6b6f`, the folder of its `styles/<name>/style.xml`, the active
-style's name with `_1` unless it was renamed), the description of its
-document (the `desc` attribute of that style document, which the style's
-own record may leave empty) and, in the list's sibling `0x697c`, the
+style's name with `_1` unless it was renamed), a description `0x6b6e` that is
+normally empty, as in a list record (§16.14: the text is the `desc`
+attribute of the document) and, in the list's sibling `0x697c`, the
 modified flag. `Features::current_style` carries them while any differs
 from the plain copy: `corpus/2027/j-ro-*.skp` and `j-sec-*.skp` set the
 flag; a style renamed in the Styles panel renames this record and its
@@ -3904,7 +4035,8 @@ Eastings, northings and height are stored as typed, not converted to
 inches (**candidate**: metres). A system set with only a name and
 nothing else holds a scale of 0.0254 and the other numbers zero
 (`j-crs-*.skp` set eastings 1, northings 2, height 3 and scale 1 first).
-The records a field leaves unset are absent. The section has no archive
+The records a field leaves unset are absent, the description and the
+map zone included (`j-crs-vert.skp` holds neither). The section has no archive
 entry.
 
 ### 16.24 Scene additions
@@ -4168,7 +4300,7 @@ build and 2027 the build of `corpus/2027`.
 | 2022 | `{22.0.354}` | 13 | desktop | 22, 0 | 1 | `SketchUp Client (Windows) 22.0.354` | none | `corpus/2022/Outlet_Lock.skp` |
 | 2023 | `{23.1.315}` | 13 | desktop | 23, 2 | 1 | `SketchUp Client (Windows) 23.1.315` | none | `corpus/2023/openskptestcube_1_2023.skp` |
 | 2024 | `{24.0.594}` | 14 | desktop | 24, 1 | 1 | `SketchUp Client (Windows) 24.0.594` | none | `corpus/2024/OVHD_PANEL_SUPPORT.skp` |
-| 2025 | `{25.0.634}` | 17 | desktop | 24, 2 | 0 | `SketchUp Client (Windows) 25.0.634` | `0x20a8516f5cae893a` | none; `corpus/2025/` holds `{25.0.571}` and `{25.0.575}`, which have the same rules |
+| 2025 | `{25.0.634}` | 17 | desktop | 24, 2 | 1 | `SketchUp Client (Windows) 25.0.634` | `0x20a8516f5cae893a` | none; `corpus/2025/` holds `{25.0.571}` and `{25.0.575}`, which have the same rules |
 | 2026 | `{26.2.0}` | 17 | web | 26, 1 | 1 | `SketchUp Web` | `0x06ac60d8` | `corpus/2026/box.skp` |
 | 2027 | `{27.0.267}` | 18 | desktop | 26, 3 | 1 | `SketchUp Client (MacQt) 27.0.267` | `0xb46a5c8db7a41a4f` | `corpus/2027/f-hatch-pattern.skp` |
 
@@ -4176,7 +4308,9 @@ No file of `{25.0.634}` is in the corpus: none of the 7 confirmed saves
 of that build is under a license the corpus admits. All 7, and
 the one `{25.0.660}` save, agree with the six files of `corpus/2025/` on
 every rule below, on the order of the meta records and on the shape of
-the history entry. `0x70` is 0 in 5 of the 7 and 1 in 2. The application
+the history entry. `0x70` is 0 in the 5 of the 7 that hold one thumbnail
+and 1 in the 2 that hold two, the layout the row is written in (§16.1).
+The application
 string is the Windows one of each build; a save on macOS names
 `SketchUp Client (Mac)` with the same version
 (`corpus/2022/Camera_holder_Magician.skp`, `SketchUp Client (Mac)
@@ -4204,12 +4338,19 @@ later, then the earlier ones.
 | section-214 | `0x01f4 > 0x0214`; `0x733c > 0x7389`, `0x738a`, `0x738b` | a build of 2026 | 0 of 267 | `corpus/2026/box.skp` 0x1c138; 0x7b3, 0x7bd, 0x7ac | `corpus/2025/SU_File.skp` |
 | section-213 | `0x01f4 > 0x0213 > 0x7d64 > 0x7d65` | a build of 2026 | 0 of 267 | `corpus/2026/box.skp` 0x1c223 | `SU_File.skp` |
 | page-715c | `0x7148 > 0x715c`, empty | a build of 2026 | not counted | `corpus/2026/two-scenes.skp` 0x1db71, 0x1e187 | `genuine_scenes_2025.skp` |
+| records-27 | `0x01f4 > 0x0211`, `0x01f4 > 0x0215 > 0x7d82`, `0x01f4 > 0x0218`, `0x733c > 0x7388`, `0x733c > 0x738c` | `{27.0.267}` | 0 of 267 | `corpus/2027/n-base.skp` 0xf10, 0x1c273 and 0x1c279, 0x1c27f, 0x72f, 0x775 | `corpus/2026/box.skp` |
+| material-thumbnail | `0x32c8 > 0x32ce` on a listed material (§16.6); a file of the build may hold none | `{24.0.0}` | 18 of 46; 0 of 221 | `corpus/pairs/webapp/box-mat-alu.skp` 0xee5 | `corpus/2023/openskptestcube_1_2023.skp` |
+| layer-preview | `0x32ce` on a layer's colour material (§16.6); a file of the build may hold none | `24.0.0` web and `26.2.0` web only | 5 of 267, all of 2024 | `box-mat-alu.skp` 0xff3 | `corpus/2027/n-base.skp` |
 
 The four saves that hold `0x139e` before `{21.1.331}` are web-app saves
-labelled `{21.1.0}`, 4 of the 5 with that label. The 2027 sections and
-records (`0x0211`, `0x0215`, `0x0218`, `0x13a4`, `0x7388`, `0x738c`)
-follow the model's content as well as the build and are no rule of the
-table; the first three are in every SketchUp 2027 file (§16.3).
+labelled `{21.1.0}`, 4 of the 5 with that label. The records of
+records-27 follow the build and not the model: all 140 confirmed
+`{27.x}` saves hold them, 21 of those not conversions of one model, and
+a file whose model uses none of the features holds the three sections
+empty, `0x7388` with default values and `0x738c` 0 (§16.3, §16.22).
+`0x13a4` follows the model's content and is no rule of the table. The
+two preview rules are on where a save of the row holds the record; no
+save of a desktop row holds a layer's (§16.6).
 
 The 35 rows, each group holding the rules of the group above and its
 own. A row marked * is a **candidate**: fewer than three confirmed
@@ -4226,13 +4367,14 @@ saves hold it.
 | `23.0.0` web*, `23.0.366`*, `23.0.397`*, `23.0.419` | 13 | 22, 5 | |
 | `23.1.0` web, `23.1.315`, `23.1.340`* | 13 | 23, 2 | |
 | `23.2.0` web | 13 | 23, 3 | |
-| `24.0.0`*, `24.0.0` web, `24.0.483`*, `24.0.484`, `24.0.553`* | 14 | 24, 1 | ambient-occlusion |
+| `24.0.0`*, `24.0.0` web, `24.0.483`*, `24.0.484`, `24.0.553`* | 14 | 24, 1 | ambient-occlusion, material-thumbnail; layer-preview at `24.0.0` web |
 | `24.0.594`, `24.0.595`* | 14 | 24, 1 | container-flag |
 | `25.0.571`, `25.0.575`*, `25.0.634`, `25.0.660`* | 17 | 24, 2 | section-210, history-build, page-715b |
-| `26.2.0` web | 17 | 26, 1 | section-214, section-213, page-715c |
-| `27.0.267` | 18 | 26, 3 | |
+| `26.2.0` web | 17 | 26, 1 | section-214, section-213, page-715c, layer-preview |
+| `27.0.267` | 18 | 26, 3 | records-27 |
 
-Twenty rows have a corpus file: `21.0.339`, `21.1.299`, `21.1.0` web,
+Twenty-two rows have a corpus file: `21.0.339`, `21.0.391`, `21.0.392`,
+`21.1.299`, `21.1.0` web,
 `21.1.332`, `22.0.0` web, `22.0.353`, `22.0.354`, `22.1.0` web, `23.0.0`
 web, `23.0.366`, `23.1.315`, `23.1.340`, desktop `24.0.0`, `24.0.553`,
 `24.0.594`, `24.0.595`, `25.0.571`, `25.0.575`, `26.2.0` and `27.0.267`
@@ -4285,7 +4427,11 @@ the XML names and style items of the build. A release that does not
 hold something the model has leaves it out. By content a file is
 `{26.2.0}` (revision 17) or, only when the model holds a feature first
 seen in 2027, `{27.0.267}` (revision 18); no other row is chosen by
-content.
+content, and a default section fill style set on a scene alone does not
+count. The label is the row's, also for a model read from a `{26.x}`
+desktop save and written at revision 17. A row of 27 writes the records
+of records-27 for every model. `docs/WRITING.md` gives what the writer
+does with each value a file held that the model has no field for.
 
 **How a written file is checked.** No application of 2021 to 2025 opened
 a written file. The evidence for those rows is of three other kinds.
@@ -4312,9 +4458,15 @@ a written file. The evidence for those rows is of three other kinds.
   `house.skp` written as each release of 2021 to 2025, and one corpus
   file of each year rebuilt at its own row, all with no error. Each
   download held the content of the file uploaded, apart from what the
-  app changes on any save (§16.28).
+  app changes on any save (§16.28). With the per-row
+  option sets, style items, history numbers and member order of this
+  section it opened, with no error or integrity warning, `box.skp` and
+  `house.skp` written at `{26.2.0}` and `{27.0.267}` and one corpus file
+  of each year rebuilt at its own row, and each rebuild's download held
+  the content of its control. The check cannot show the order of the
+  option sets, which the app rewrites (§16.28).
 
-Where a written file differs today from the saves of its row:
+Where a written file differs from the saves of its row:
 
 - `0x6f` is written empty at the rows of 2021 to 2025. Most saves hold a
   path there (among the 267: 107 of 114 of 2021, 89 of 90 of 2022, 15 of
@@ -4322,30 +4474,20 @@ Where a written file differs today from the saves of its row:
 - Two thumbnails are written at every row; 5 of the 7 `{25.0.634}` saves
   hold one. A JPEG preview is kept at the rows of 2025 and left out, with
   a note, at the others (§16.1).
-- `0x34ce` is written 0 whatever the file read held (§16.9).
-- At the rows of 2025 an entry carried from a file without `0xcd`, and
-  the `Pre SU 2021` entry given to a model without a history, get `0xcd`
-  0. No confirmed save of 2025 has more than one entry, so what SketchUp
-  2025 writes there is not known.
-- At `{26.2.0}` and `{27.0.267}`: style items 7015, 7016 and 7020 are
-  written only for a model read from a file that held them, and 7019 is
-  not written, where every save of those builds in the corpus holds 7015
-  and 7016 and SketchUp 2027's hold all four; items 8101 and 8104 read from a save of 2024 or 2025 are kept,
-  where no save of those builds holds them; `environments/` and
-  `matched_photos/` are placed after `classifications/` (§16.1); and a
-  style without a watermark gets a list of one entry, the `<MODEL SPACE>`
-  separator, where SketchUp 2027 writes `count="0"` (§16.14).
+- A custom line style, a style image other than a stroke or a watermark,
+  a scene thumbnail that is not a PNG and an attribute of `mat:material`
+  the reader has no field for are left out. No confirmed save holds any
+  of them.
 
 **Save history.** `0x78 > 0xc8 > 0xc9` holds one entry `0xca` per
 application that saved the model, oldest first: `0xcb` the application
 (string), `0xcc` u32 the save time (seconds since 1970), `0xcd` a u64
-(undecoded; candidate: a build identifier; the same for one application
-in every file except the re-save of `box.skp`, below). `0xcd` is on no
-entry of a file saved before `{25.0.571}` and on every entry of a file
-saved from it on: 0 of 254 and 13 of 13 among the 267 confirmed saves
-outside the corpus (`corpus/2024/test_export.skp`, two entries of
-`0xcb` and `0xcc` alone; `corpus/2025/attribute_bool_time_2025.skp`,
-`0xcd` at meta 0x166).
+that follows from the application string and the application that
+wrote the file. `0xcd` is on no entry of a file saved before
+`{25.0.571}` and on every entry of a file saved from it on: 0 of 254
+and 13 of 13 among the 267 confirmed saves outside the corpus
+(`corpus/2024/test_export.skp`, two entries of `0xcb` and `0xcc` alone;
+`corpus/2025/attribute_bool_time_2025.skp`, `0xcd` at meta 0x166).
 
 | `0xcb` | `0xcd` | in |
 |---|---|---|
@@ -4357,6 +4499,28 @@ outside the corpus (`corpus/2024/test_export.skp`, two entries of
 | `SketchUp Client (Windows) 25.0.634` | `0x20a8516f5cae893a` | 6 of the 7 `{25.0.634}` saves among the 267 confirmed saves outside the corpus; the seventh holds `0x20a8516f5cae893b` |
 | `SketchUp Client (Windows) 25.0.660` | `0x013d4d45ae09cc2a` | the one `{25.0.660}` save among the 267 (**candidate**) |
 
+The web app's value is a hash of the application string. `H(app)` is
+MurmurHash2 in 32 bits (multiplier `0x5bd1e995`, shift 24, seed 0) over
+the UTF-16LE bytes of the string, without a terminator, and the upper
+four bytes of the u64 are 0. All 182 history entries of `corpus/2026`
+hold `H` of their string: `0x06ac60d8` for `SketchUp Web`, `0x6bef0ae6`
+for `Pre SU 2021`. The web app gives `H(app)` to its own entry and to an
+entry it carries that had no `0xcd`. An entry it carries with a value
+`v` gets `(H(app) & ~0xff) | (v & 0xff)`: the low byte is kept and the
+rest replaced (84 carried entries of files the web app saved again,
+compared with the files uploaded; those downloads are not in the
+corpus).
+
+A desktop save follows the same form with another function, `D`. Each
+application string has one value per saving platform, Windows or macOS,
+and entries of one string on one platform differ in the low byte alone.
+A desktop save of a file with carried entries writes `(D(app) & ~0xff) |
+(v & 0xff)`: `rev-resave-box.skp`, SketchUp 2027's save of `box.skp`,
+turns `0x6bef0ae6` into `0x235ec0de44058ce6` and `0x06ac60d8` into
+`0xd4011a64e46081d8`, and keeps the entries' times (1790350883,
+1790350914). `D` is undecoded: it is known only as the values saves
+hold, and the 64-bit MurmurHash of the same bytes does not give them.
+
 A history lists the builds a model passed through
 (`corpus/2022/Outlet_Lock.skp`: Windows 21.0.332, Mac 22.0.353, Windows
 22.0.403, Windows 22.0.354, from meta 0x152), and a web-app save of an
@@ -4365,20 +4529,21 @@ meta 0x179).
 
 A save by the application of the last entry updates that entry's time
 (`rev-resave-hatch.skp`: the second entry's time 1793835798 → 1793910168,
-nothing appended); a save by another application appends an entry
-(`rev-resave-box.skp`: `Pre SU 2021`, `SketchUp Web`, then `SketchUp
-Client (MacQt) 27.0.267`). That save also rewrote the carried entries'
-`0xcd`, keeping each one's low byte (`0x6bef0ae6` → `0x235ec0de44058ce6`,
-`0x06ac60d8` → `0xd4011a64e46081d8`) and kept their times (1790350883,
-1790350914, those of `box.skp`); the save of `rev-resave-hatch.skp`,
-which appended nothing, changed no `0xcd`. The value a carried entry
-gets depends on the build that writes it and not on the entry alone, so
-the low byte is not the whole rule (**candidate**; `rev-resave-box.skp`
-is the one corpus file with rewritten entries). The writer copies carried
-`0xcd` values unchanged. The u64's high half
-is the tail of `meta.dat` that enters the integrity word (§16.15). The
-writer carries a model's history and records its own save the same way;
-a model without one gets the two entries of a converted model.
+nothing appended, no `0xcd` changed); a save by another application
+appends an entry (`rev-resave-box.skp`: `Pre SU 2021`, `SketchUp Web`,
+then `SketchUp Client (MacQt) 27.0.267`).
+
+The writer carries a model's history and records its own save the same
+way; a model without one gets the two entries of a converted model. A
+row before `{25.0.571}` writes no `0xcd`. A web row writes the web
+app's values. A desktop row that writes `0xcd` gives a carried entry
+`(D & ~0xff) | (v & 0xff)` when a save of the row's own platform holds
+a value for the string, and the value as read when none does. An entry
+without a number gets `D`, or `H(app)` where no desktop save holds the
+string (**candidate**). The values for the rows of 2025 other than each
+build's own entry come from Windows saves of 2026 and 2027, since no
+confirmed save of 2025 carries an entry of another application
+(**candidate**).
 
 ### 16.28 What a web-app save changes
 
@@ -4418,8 +4583,20 @@ Two more changes were seen in one file each (**candidates**):
   0x34c0, comes back `00 00 00 ff`, the value of item 7016 in both style
   documents (§16.14).
 
+The option sets come back in the app's own order whatever the file
+held: `PageOptions`, `NamedOptions`, `SlideshowOptions`, `UnitsOptions`,
+with an empty `PrintOptions` dropped. The download of
+`corpus/2021/Clip2040_v1.skp`, which holds five sets with `UnitsOptions`
+first (§16.12), has those four. Pairs inside a set are kept: eight
+`Print.*` pairs in the `NamedOptions` of one save outside the corpus
+came back whole. A stream file the app converts gains an empty
+`SU_DefinitionSet` dictionary (`Price`, `Size`, `Url`) on each
+definition (`corpus/2026/box.skp` holds it; `corpus/2017/box.skp` does
+not).
+
 A comparison of a file with the web app's save of it leaves out the snap
-length and bit `0x200`, and nothing else of the model.
+length, bit `0x200` and the order of the option sets, and nothing else
+of the model.
 
 ## Appendix A. Class catalogue
 

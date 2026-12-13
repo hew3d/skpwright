@@ -2,14 +2,45 @@
 //! holds the content of the first, else a panic naming the difference.
 //!
 //! ```text
-//! cargo run --release -p skpwright --example compare -- [--saved] ORIGINAL OTHER
+//! cargo run --release -p skpwright --example compare -- [--saved] [--list] ORIGINAL OTHER
 //! ```
+//!
+//! `--list`: every difference is printed, one to a line, then their number,
+//! and the exit status is 1 when there is one.
+//!
+//! Between two files of the 2026 container, and with `--saved` between two
+//! files of one container, everything the model holds is compared: all
+//! display settings, the post-2017 features (image bytes by length), the
+//! selected scene, the flat attributes, the fonts, the images of the
+//! archive (names and sizes), the layer and material links, and the save
+//! history (application and time of every entry but the last, the
+//! application of the last; see below for `--saved`). Left out there:
+//!
+//! - the session count, the revision and the version label: they are the
+//!   target's, not the content's;
+//! - the carried state: not part of the model, and what it writes is
+//!   compared where the model shows it;
+//! - thumbnails and previews, between two files of the 2026 container: the
+//!   application renders them anew, and a writer makes its own where the
+//!   content holds none, so neither their bytes nor their presence is
+//!   content.
+//!
+//! Between a file of the stream container and one of the 2026 container the
+//! post-2017 content is not compared: the stream container holds none.
 //!
 //! `--saved`: `OTHER` is SketchUp's own save of `ORIGINAL` (a web-app
 //! download). What SketchUp changes on every save is left out: the
 //! `SU_DefinitionSet`, `SU_InstanceSet` and `IsLive` additions that
 //! `ORIGINAL` lacks, the contributor key, preview images, the order of styles
-//! and definition flags it sets.
+//! and definition flags it sets, and the history entry it appends. Also the
+//! app's own watermark image among the images of the archive
+//! (`watermarks/SketchUp.png`), and `LengthSnapLength` and `IsLive` in the
+//! flat attributes, which repeat changes left out elsewhere.
+//!
+//! The save history under `--saved`: the last entry of each file is
+//! dropped, and where the rest then differ in length by one, the last of the
+//! longer too. What remains is compared by application and time, its final
+//! entry by application only.
 //!
 //! Two values the web app changes on any save are left out as well:
 //!
@@ -24,7 +55,7 @@ mod common;
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use skpwright::{Container, Model, Owner};
+use skpwright::{Attribute, Container, Document, Features, Model, Owner, SaveEntry};
 
 /// Take out of `saved` what SketchUp adds that `original` does not hold.
 fn without_additions(original: &Model, saved: &mut Model) {
@@ -82,6 +113,240 @@ fn as_saved(m: &mut Model) {
     }
 }
 
+/// Report the elements of two lists that differ, a struct's by field.
+fn list<T: PartialEq + std::fmt::Debug>(what: &str, name: &str, a: &[T], b: &[T]) {
+    if a.len() != b.len() {
+        common::report(format!(
+            "{what}: {name}: {} vs {} entries",
+            a.len(),
+            b.len()
+        ));
+    }
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        if x != y {
+            item(what, &format!("{name}[{i}]"), x, y);
+        }
+    }
+}
+
+/// Report two unequal values, a struct's by field.
+fn item<T: std::fmt::Debug>(what: &str, name: &str, x: &T, y: &T) {
+    let short = |s: &str| s.chars().take(200).collect::<String>();
+    let (x, y) = (format!("{x:?}"), format!("{y:?}"));
+    let (fx, fy) = (common::fields(&x), common::fields(&y));
+    if fx.len() != fy.len() {
+        common::report(format!("{what}: {name}: {} vs {}", short(&x), short(&y)));
+        return;
+    }
+    for (p, q) in fx.iter().zip(&fy).filter(|(p, q)| p != q) {
+        common::report(format!("{what}: {name}: {} vs {}", short(p), short(q)));
+    }
+}
+
+/// Features with each image reduced to its length, and no thumbnail.
+fn by_length(f: &Features) -> Features {
+    let length = |b: &mut Vec<u8>| *b = b.len().to_string().into_bytes();
+    let mut f = f.clone();
+    for (_, p) in &mut f.material_pbr {
+        for t in [
+            &mut p.metallic,
+            &mut p.roughness,
+            &mut p.normal,
+            &mut p.occlusion,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            length(&mut t.png);
+        }
+    }
+    for e in &mut f.environments {
+        length(&mut e.hdr);
+        e.thumbnail = None;
+    }
+    for h in &mut f.hatch_patterns {
+        if let Some(t) = &mut h.texture {
+            length(&mut t.png);
+        }
+        h.thumbnail = None;
+    }
+    f
+}
+
+fn features(a: &Features, b: &Features, what: &str) {
+    // Destructured so that a new field is compared or the build fails.
+    let Features {
+        hatch_patterns,
+        material_hatch,
+        instance_hatch,
+        render_hatch,
+        layer_folders,
+        current_style,
+        layer_line_styles,
+        layer_page_behaviour,
+        crs,
+        material_pbr,
+        environments,
+        current_environment,
+        scene_environment,
+        scene_pages,
+        snaps,
+        procedures,
+        procedure_kinds,
+    } = by_length(a);
+    let b = by_length(b);
+    macro_rules! lists {
+        ($($f:ident),*) => {
+            $(list(what, concat!("features.", stringify!($f)), &$f, &b.$f);)*
+        };
+    }
+    lists!(
+        hatch_patterns,
+        material_hatch,
+        instance_hatch,
+        layer_folders,
+        layer_line_styles,
+        layer_page_behaviour,
+        material_pbr,
+        environments,
+        scene_environment,
+        scene_pages,
+        snaps,
+        procedures,
+        procedure_kinds
+    );
+    macro_rules! values {
+        ($($f:ident),*) => {
+            $(if $f != b.$f {
+                item(what, concat!("features.", stringify!($f)), &$f, &b.$f);
+            })*
+        };
+    }
+    values!(render_hatch, current_style, crs, current_environment);
+}
+
+/// The image members of an archive and their sizes, thumbnails and previews
+/// left out.
+fn images(path: &str) -> Vec<(String, usize)> {
+    let doc = Document::read(path).unwrap_or_else(|e| {
+        eprintln!("{path}: {e}");
+        std::process::exit(1);
+    });
+    let mut out: Vec<_> = doc
+        .entry_names()
+        .into_iter()
+        .filter(|n| {
+            let n = n.to_ascii_lowercase();
+            (n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg"))
+                && !n.contains("thumbnail")
+        })
+        .map(|n| (n.to_string(), doc.entry(n).map_or(0, <[u8]>::len)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Every entry but the last by application and time, the last by
+/// application. With `saved`, first the last entry of each is dropped, the
+/// one SketchUp appends among them, and then the last of a list that is
+/// longer than the other by one.
+fn history(a: &[SaveEntry], b: &[SaveEntry], what: &str, saved: bool) {
+    let (mut a, mut b) = (a, b);
+    if saved {
+        a = &a[..a.len().saturating_sub(1)];
+        b = &b[..b.len().saturating_sub(1)];
+        if a.len() == b.len() + 1 {
+            a = &a[..b.len()];
+        } else if b.len() == a.len() + 1 {
+            b = &b[..a.len()];
+        }
+    }
+    // The final entry both hold.
+    let last = a.len().min(b.len()).saturating_sub(1);
+    let entries = |h: &[SaveEntry]| -> Vec<(String, Option<u32>)> {
+        h.iter()
+            .enumerate()
+            .map(|(i, e)| (e.app.clone(), (i != last).then_some(e.time)))
+            .collect()
+    };
+    list(what, "save_history", &entries(a), &entries(b));
+}
+
+/// The entries of `a` that `b` lacks, counting repeats.
+fn only<T: std::fmt::Debug>(a: &[T], b: &[T]) -> Vec<String> {
+    let mut b: Vec<String> = b.iter().map(|x| format!("{x:?}")).collect();
+    a.iter()
+        .map(|x| format!("{x:?}"))
+        .filter(|x| match b.iter().position(|y| y == x) {
+            Some(i) => {
+                b.swap_remove(i);
+                false
+            }
+            None => true,
+        })
+        .collect()
+}
+
+/// What the shared checks do not look at.
+fn everything_else(x: &Model, y: &Model, paths: [&str; 2], what: &str, saved: bool) {
+    features(&x.features, &y.features, what);
+    if x.selected_scene != y.selected_scene {
+        common::report(format!(
+            "{what}: selected scene: {:?} vs {:?}",
+            x.selected_scene, y.selected_scene
+        ));
+    }
+    // A flat list over the option sets and dictionaries: by content.
+    let attributes = |m: &Model| -> Vec<Attribute> {
+        m.attributes
+            .iter()
+            .filter(|a| !saved || !["LengthSnapLength", "IsLive"].contains(&a.key.as_str()))
+            .cloned()
+            .collect()
+    };
+    let (ax, ay) = (attributes(x), attributes(y));
+    for a in only(&ax, &ay) {
+        common::report(format!("{what}: attributes: only in the first: {a}"));
+    }
+    for a in only(&ay, &ax) {
+        common::report(format!("{what}: attributes: only in the second: {a}"));
+    }
+    list(what, "fonts", &x.fonts, &y.fonts);
+    if x.container == Container::Zip {
+        let held = |path: &str| {
+            let mut v = images(path);
+            v.retain(|(name, _)| !saved || name != "watermarks/SketchUp.png");
+            v
+        };
+        let (a, b) = (held(paths[0]), held(paths[1]));
+        for i in only(&a, &b) {
+            common::report(format!("{what}: images: only in the first: {i}"));
+        }
+        for i in only(&b, &a) {
+            common::report(format!("{what}: images: only in the second: {i}"));
+        }
+    }
+    list(what, "layer_links", &x.layer_links, &y.layer_links);
+    list(what, "material_links", &x.material_links, &y.material_links);
+    history(&x.save_history, &y.save_history, what, saved);
+}
+
+/// Run one group of shared checks. While listing, a check that cannot go
+/// on past a difference ends its group and is listed too.
+fn group(name: &str, check: impl FnOnce()) {
+    if !common::listing() {
+        return check();
+    }
+    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
+        let text = e
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        common::report(format!("{name}: stopped early: {text}"));
+    }
+}
+
 fn read(path: &str) -> Model {
     Model::read(path).unwrap_or_else(|e| {
         eprintln!("{path}: {e}");
@@ -91,12 +356,14 @@ fn read(path: &str) -> Model {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let saved = args.first().is_some_and(|a| a == "--saved");
-    if saved {
-        args.remove(0);
-    }
+    let mut flag = |name: &str| {
+        let n = args.len();
+        args.retain(|a| a != name);
+        args.len() != n
+    };
+    let (saved, listing) = (flag("--saved"), flag("--list"));
     let [a, b] = &args[..] else {
-        eprintln!("usage: compare [--saved] ORIGINAL OTHER");
+        eprintln!("usage: compare [--saved] [--list] ORIGINAL OTHER");
         std::process::exit(2);
     };
     let what = format!("{a} vs {b}");
@@ -110,10 +377,42 @@ fn main() {
         as_saved(&mut y);
         y.units.length_snap_length = x.units.length_snap_length;
     }
+    let every = x.container == y.container && (x.container == Container::Zip || saved);
+    common::EVERY_SETTING.store(every, Relaxed);
+    let archives = x.container == Container::Zip && y.container == Container::Zip;
+    common::NO_PREVIEWS.store(archives, Relaxed);
+    if listing {
+        common::LISTING.store(true, Relaxed);
+        std::panic::set_hook(Box::new(|_| {}));
+    }
     let stream = x.container == Container::Stream;
-    common::assert_equivalent_geometry(&x, &y, &what, stream);
-    common::assert_equivalent_settings(&x, &y, &what, stream);
-    common::assert_equivalent_curves(&x, &y, &what, stream);
-    assert_eq!(x.features_used(), y.features_used(), "{what}: features");
-    println!("match");
+    group("geometry", || {
+        common::assert_equivalent_geometry(&x, &y, &what, stream)
+    });
+    group("settings", || {
+        common::assert_equivalent_settings(&x, &y, &what, stream)
+    });
+    group("curves", || {
+        common::assert_equivalent_curves(&x, &y, &what, stream)
+    });
+    if x.features_used() != y.features_used() {
+        common::report(format!(
+            "{what}: features: {:?} vs {:?}",
+            x.features_used(),
+            y.features_used()
+        ));
+    }
+    if every {
+        everything_else(&x, &y, [a, b], &what, saved);
+    }
+    let differences = common::DIFFERENCES.lock().unwrap();
+    if differences.is_empty() {
+        println!("match");
+        return;
+    }
+    for d in differences.iter() {
+        println!("{}", d.replace('\n', " "));
+    }
+    println!("{} differences", differences.len());
+    std::process::exit(1);
 }

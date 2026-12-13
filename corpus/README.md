@@ -13,7 +13,7 @@ and the SDK's acceptance tests parse all of them.
 | [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. |
 | [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: whole-file read and write coverage for every release (the grammar of spec §14 holds 3 to 8 and 2013–2020). Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models. |
 | [`2018/`](2018/), [`2019/`](2019/), [`2020/`](2020/) | SketchUp 2018, 2019 and 2020 saves (spec §14.5), the checkpoint set below written by SketchUp 2027 with its save-copy option for the release, from the same-named 2017 models. |
-| [`2021/`](2021/) … [`2025/`](2025/) | SketchUp 2021 to 2025 saves by third parties, the 2026 container, whole and unmodified: 4, 5, 4, 4 and 6 files. Each directory's README lists origin, author, license, sha256, label, revision and the build-table rules each file witnesses. See "Saves of 2021 to 2025" below. |
+| [`2021/`](2021/) … [`2025/`](2025/) | SketchUp 2021 to 2025 saves by third parties, the 2026 container, whole and unmodified: 6, 5, 4, 4 and 6 files. Each directory's README lists origin, author, license, sha256, label, revision and the build-table rules each file witnesses. See "Saves of 2021 to 2025" below. |
 | [`saves-2021-2025.sha256`](saves-2021-2025.sha256) | The hashes of 267 more confirmed saves of 2021 to 2025 that are not committed. |
 | [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
@@ -98,7 +98,9 @@ evidence for what each build of those releases writes (spec §16.27).
 Only a confirmed save counts (the spec defines it), because any tool can
 copy a version label. The picks put a committed file on both sides of
 every rule of the build table where an admitted file exists, with a
-desktop and a web save per release where both exist.
+desktop and a web save per release where both exist. The files of these
+five directories are as small as that coverage allows, and none is over
+1 MB: the largest is 535,398 bytes.
 
 The files have no `.dae` or `.json` ground truth in [`model/`](model/)
 and `scripts/verify.sh` does not cover them. Each reads with no

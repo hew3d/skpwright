@@ -514,10 +514,16 @@ fn check(m: &Model, b: &Model, what: &str) {
                     .filter(|(_, v)| *v != Value::Nil || b.container == Container::Stream)
                     .map(|(k, v)| format!("{k}={v:?}"))
                     .collect();
+                // A material's dictionaries sit in its `material.xml`,
+                // which has no form for the flag.
+                let flag = match a.owner {
+                    Owner::Material(_) if b.container == Container::Zip => 0,
+                    _ => d.flag,
+                };
                 out.entry(owner.clone()).or_default().push(format!(
                     "{} {} [{}]",
                     d.name,
-                    d.flag,
+                    flag,
                     e.join(";")
                 ));
             }
@@ -588,7 +594,12 @@ fn every_carried_field_survives_a_2017_write() {
 fn every_carried_field_survives_a_2026_write() {
     let m = model();
     let doc = Document::from_model(&m).unwrap();
-    assert!(doc.notes().is_empty(), "{:?}", doc.notes());
+    // The `Nil` of each of the material's two dictionaries has no form in
+    // `material.xml`.
+    assert_eq!(
+        doc.notes(),
+        ["2 values of material dictionaries are of types material.xml is not known to hold and are left out"]
+    );
     let b = Model::parse(&doc.write().unwrap()).unwrap();
     assert_eq!(b.container, Container::Zip);
     check(&m, &b, "2026");
