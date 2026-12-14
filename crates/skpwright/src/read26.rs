@@ -19,6 +19,7 @@ use crate::zip::{Archive, Entries};
 use crate::{
     AttrValue, Attribute, Definition, Diagnostic, FaceTexture, GeometryRun, Guide, Image, Instance,
     Layer, Material, Mesh, MeshEdge, MeshFace, PlacedInstance, SectionPlane, Topology, INCH,
+    MAX_NESTING,
 };
 
 const M_PER_INCH: f64 = 0.0254;
@@ -320,6 +321,10 @@ pub(crate) struct ReadDictionary {
     pub(crate) dictionary: crate::Dictionary,
     /// The payload of its nested block, empty where it has none.
     nested: Vec<u8>,
+    /// The block holds records that the children do not.
+    unknown: bool,
+    /// The level of a dictionary below this one that was not read.
+    cut: Option<usize>,
 }
 
 /// The dictionaries of one owner as read.
@@ -527,14 +532,20 @@ fn material(
     let block = match block {
         Ok(Some(b)) => {
             diags.extend(b.unread.iter().map(|w| unread(w)));
+            diags.extend(b.ignored.iter().map(|name| Diagnostic::Skipped {
+                class: format!("material.xml element {name}"),
+                at: rec.at,
+                bytes: rec.len,
+            }));
             Some((
                 b.dictionaries,
                 crate::carried::MaterialBlock {
                     text: as_read.then(|| b.text.to_string()),
-                    unread: b.unread.len(),
+                    unread: b.unread.len() + b.ignored.len(),
                     // Counted with the record's dictionaries.
                     held: 0,
                 },
+                b.cut,
             ))
         }
         Ok(None) => None,
@@ -650,7 +661,11 @@ fn material_preview(
 }
 
 /// The dictionaries a material's document holds, and the block's text.
-type MaterialDictionaries = (Vec<crate::Dictionary>, crate::carried::MaterialBlock);
+type MaterialDictionaries = (
+    Vec<crate::Dictionary>,
+    crate::carried::MaterialBlock,
+    Option<usize>,
+);
 
 // ---------------------------------------------------------------- entities
 
@@ -919,33 +934,125 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
     };
     let mut out = Vec::new();
     for d in set.kids.iter().filter(|k| k.tag == ATTR_DICTIONARY) {
-        let Ok(d) = Node::of(*d) else { continue };
-        let mut entries = Vec::new();
-        if let Some(pairs) = d.get(ATTR_PAIRS) {
-            let Ok(kids) = records(pairs.data, pairs.off) else {
-                continue;
-            };
-            let mut key: Option<String> = None;
-            for k in kids {
-                if k.tag == ATTR_KEY {
-                    key = Some(String::from_utf8_lossy(k.data).into_owned());
-                } else if k.tag == VALUE {
-                    if let Some(key) = key.take() {
-                        entries.push((key, dictionary_value(k)));
-                    }
-                }
-            }
-        }
-        let dictionary = crate::Dictionary {
-            name: text(d.get(ATTR_NAME)),
-            entries,
-            flag: uint(d.get(ATTR_TAIL)).unwrap_or(0),
+        let (mut unknown, mut cut) = (false, None);
+        let Some(dictionary) = read_dictionary(*d, 0, &mut unknown, &mut cut) else {
+            continue;
         };
-        let nested = d.get(ATTR_NESTED).map_or(&[][..], |r| r.data);
+        let nested = child(*d, ATTR_NESTED).map_or(&[][..], |r| r.data);
         out.push(ReadDictionary {
             dictionary,
             nested: nested.to_vec(),
+            unknown,
+            cut,
         });
+    }
+    out
+}
+
+/// The dictionary of one `0x36b3` record, `level` levels below those of
+/// its owner, with the children its `0x36b0` holds. `unknown` is set for a
+/// record inside that block that is not read, `cut` to the level of a
+/// dictionary past [`MAX_NESTING`]. `None` for a record that does not
+/// parse.
+fn read_dictionary(
+    d: Rec<'_>,
+    level: usize,
+    unknown: &mut bool,
+    cut: &mut Option<usize>,
+) -> Option<crate::Dictionary> {
+    let d = Node::of(d).ok()?;
+    let mut entries = Vec::new();
+    // Something in the pairs that the entries do not hold; it counts only
+    // inside a block.
+    let mut odd = false;
+    if let Some(pairs) = d.get(ATTR_PAIRS) {
+        let kids = records(pairs.data, pairs.off).ok()?;
+        let mut key: Option<String> = None;
+        for k in kids {
+            if k.tag == ATTR_KEY {
+                odd |= key.is_some();
+                key = Some(String::from_utf8_lossy(k.data).into_owned());
+            } else if k.tag == VALUE {
+                if let Some(key) = key.take() {
+                    odd |= value_unread(k, 0);
+                    entries.push((key, dictionary_value(k)));
+                } else {
+                    odd = true;
+                }
+            } else {
+                odd = true;
+            }
+        }
+        odd |= key.is_some();
+    }
+    *unknown |= odd && level > 0;
+    let children = match d.get(ATTR_NESTED) {
+        Some(block) if !block.data.is_empty() => read_block(block, level + 1, unknown, cut),
+        _ => Vec::new(),
+    };
+    Some(crate::Dictionary {
+        name: text(d.get(ATTR_NAME)),
+        entries,
+        flag: uint(d.get(ATTR_TAIL)).unwrap_or(0),
+        children,
+    })
+}
+
+/// The dictionaries of a nested block, `0x05dc > 0x05dd > 0x36b1 > 0x36b2 >
+/// 0x36b3`, at `level`.
+fn read_block(
+    block: Rec<'_>,
+    level: usize,
+    unknown: &mut bool,
+    cut: &mut Option<usize>,
+) -> Vec<crate::Dictionary> {
+    let mut set = Some(block);
+    for tag in [ENTITY, ENTITY_ATTRS, ATTR_ROOT, ATTR_SET] {
+        set = set.and_then(|r| {
+            let kids = match records(r.data, r.off) {
+                Ok(kids) => kids,
+                // A payload that is not records is not a dictionary: it is
+                // noted when it is lost, unlike an empty wrapper.
+                Err(_) => {
+                    *unknown |= !r.data.is_empty();
+                    Vec::new()
+                }
+            };
+            // A wrapper with nothing in it holds no dictionary.
+            *unknown |= kids.len() > 1 || kids.first().is_some_and(|k| k.tag != tag);
+            kids.into_iter().find(|k| k.tag == tag)
+        });
+    }
+    let Some(set) = set else { return Vec::new() };
+    let Ok(kids) = records(set.data, set.off) else {
+        *unknown = true;
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for d in kids {
+        if d.tag != ATTR_DICTIONARY {
+            *unknown = true;
+        } else if level > MAX_NESTING {
+            *cut = Some(level);
+        } else {
+            let tags = [ATTR_NESTED, ATTR_NAME, ATTR_PAIRS, ATTR_TAIL];
+            // One bit per known tag: an unknown tag or a second of a known
+            // one is noted, in time linear in the number of records.
+            let mut seen = [false; 4];
+            for k in records(d.data, d.off).unwrap_or_default() {
+                match tags.iter().position(|&t| t == k.tag) {
+                    Some(i) => {
+                        *unknown |= seen[i];
+                        seen[i] = true;
+                    }
+                    None => *unknown = true,
+                }
+            }
+            match read_dictionary(d, level, unknown, cut) {
+                Some(d) => out.push(d),
+                None => *unknown = true,
+            }
+        }
     }
     out
 }
@@ -990,6 +1097,27 @@ fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
                 .unwrap_or_default(),
         ),
         _ => Value::Nil,
+    }
+}
+
+/// Whether the value record `r` holds something [`dictionary_value`] does
+/// not take.
+fn value_unread(r: Rec<'_>, depth: u32) -> bool {
+    let Ok(kids) = records(r.data, r.off) else {
+        return true;
+    };
+    match kids[..] {
+        [] => false,
+        [v] if v.tag == VALUE_ARRAY => {
+            depth >= 32
+                || records(v.data, v.off).map_or(true, |items| {
+                    items
+                        .into_iter()
+                        .any(|i| i.tag != VALUE || value_unread(i, depth + 1))
+                })
+        }
+        [_] => dictionary_value(r) == crate::Value::Nil,
+        _ => true,
     }
 }
 
@@ -1450,10 +1578,11 @@ fn key_values(r: Rec<'_>, key_tag: u16, out: &mut Vec<Attribute>) -> Result<(), 
 /// Collect attribute dictionaries (0x36b1 > 0x36b2 > 0x36b3 > 0x36b5) and
 /// model option sets (0x61ac) from `r`'s subtree, in document order.
 /// Descends only through container records: payloads that do not tile as
-/// records (numeric leaves) are skipped. Depth-limited: observed nesting
-/// is under 20, and a crafted file must not exhaust the stack.
+/// records (numeric leaves) are skipped. Depth-limited: a dictionary's
+/// entries lie under 20 records deep, each level of nesting adds 7, and a
+/// crafted file must not exhaust the stack.
 fn attributes(r: Rec<'_>, out: &mut Vec<Attribute>, depth: u32) -> Result<(), Error> {
-    if depth > 64 {
+    if depth > 24 + 7 * MAX_NESTING as u32 {
         return Ok(());
     }
     match r.tag {
@@ -1678,12 +1807,14 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                 // another name.
                 let mut d = Dicts::new();
                 let mut in_document = None;
-                if let Some((own, b)) = block {
+                if let Some((own, b, mut cut)) = block {
                     d = own
                         .into_iter()
                         .map(|dictionary| ReadDictionary {
                             dictionary,
                             nested: Vec::new(),
+                            unknown: false,
+                            cut: cut.take(),
                         })
                         .collect();
                     in_document = Some(b);
@@ -2351,8 +2482,10 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         });
     carried.read_styles(st.documented, working);
     carried.read_option_sets(option_sets(top.get(0x0200)), &attrs, &units, &animation);
-    // The nested blocks are no part of the model's dictionaries.
+    // The nested blocks' bytes are no part of the model's dictionaries. A
+    // cut is reported once for an owner.
     let mut nested = Vec::new();
+    let mut cut_owners = std::collections::HashSet::new();
     let mut counts: HashMap<crate::Owner, usize> = HashMap::new();
     let dictionaries = dictionaries
         .into_iter()
@@ -2361,8 +2494,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             let dictionaries = held
                 .into_iter()
                 .map(|read| {
+                    if let Some(level) = read.cut {
+                        if cut_owners.insert(owner) {
+                            diagnostics.push(Diagnostic::DictionaryNesting { owner, level });
+                        }
+                    }
                     if !read.nested.is_empty() {
-                        nested.push((owner, *count, read.nested));
+                        nested.push((owner, *count, read.nested, read.unknown));
                     }
                     *count += 1;
                     read.dictionary

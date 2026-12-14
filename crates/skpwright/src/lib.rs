@@ -533,6 +533,22 @@ pub enum Value {
     Direction([f64; 3]),
 }
 
+/// The deepest level of [`Dictionary::children`] read and written, counted
+/// in dictionaries below those of the owner.
+pub(crate) const MAX_NESTING: usize = 16;
+
+/// How many dictionaries `set` holds, those below them included.
+pub(crate) fn count_dictionaries(set: &[Dictionary]) -> usize {
+    set.iter()
+        .map(|d| 1 + count_dictionaries(&d.children))
+        .sum()
+}
+
+/// The note of a writer about dictionaries deeper than [`MAX_NESTING`].
+pub(crate) fn deep_note(count: usize) -> String {
+    format!("{count} nested dictionaries more than {MAX_NESTING} levels deep are left out")
+}
+
 /// An attribute dictionary: a named set of keys and values that an
 /// object carries, as SketchUp's extensions and dynamic components store
 /// their data.
@@ -544,6 +560,18 @@ pub struct Dictionary {
     /// A 2017 field after the entries, 0 or 1, not decoded; kept for a
     /// round trip.
     pub flag: u32,
+    /// The dictionaries this one holds of its own, in stored order.
+    pub children: Vec<Dictionary>,
+}
+
+impl Dictionary {
+    /// A dictionary named `name` with no entries and no children.
+    pub fn new(name: impl Into<String>) -> Self {
+        Dictionary {
+            name: name.into(),
+            ..Dictionary::default()
+        }
+    }
 }
 
 /// What owns a set of dictionaries: the model or an object of it, named
@@ -872,6 +900,10 @@ pub enum Diagnostic {
         at: usize,
         bytes: usize,
     },
+    /// Attribute dictionaries past the nesting limit, or a stored one
+    /// reached a second time, are left out; `level` counts dictionary
+    /// levels below those of the owner.
+    DictionaryNesting { owner: Owner, level: usize },
     /// A candidate run was dropped by the reference filters — recorded, never
     /// silent (Phase 0.4).
     RunFiltered {

@@ -115,6 +115,7 @@ content as ordinary model content).
 | `animation.skp` | `box.skp` with Model Info ▸ Animation ▸ scene transition time set to 5 seconds (`TransitionTime`, §10.5). |
 | `geo-located.skp` | `box.skp` with Model Info ▸ Geo-location ▸ Set Manual Location at latitude 41.5, longitude −100.25 (`UsesGeoReferencing`, `Latitude`, `Longitude`, §10.5). |
 | `attributes.skp` | A dynamic component — attribute containers/dictionaries and every typed value encoding. |
+| `attr-nested.skp` | `box.skp` plus nested attribute dictionaries, set through the Ruby console. Model: `outer` (`a` = 1) holding `inner` (`b` = 2.5) holding `leaf` (`c` = "x"). Top face, painted with a new material `attr-mat` (255, 0, 0): `outer` (`a` = 1) holding `inner` (`b` = 2.5). The material `attr-mat`: the same two levels. |
 | `feature-pack.skp` | Box A (one soft+smooth edge, one hidden edge, hidden top face), imported `pin-fixed-distort.skp` and `attributes.skp`, then a guide line, guide point, section plane, leader + screen text, linear dimension and placed image back to back in one root list, plus two scenes — pins every annotation body's exact extent (each is followed by the next one's record). |
 | `guide-point-tape.skp` | `box.skp` plus a guide point from the Tape Measure at (0.5 m, 0, 0): the guide point's u8 is 1, as in `construction-point.skp` (§10.3). |
 | `camera-two-point-pan.skp` | `box.skp` in two-point perspective, panned: the 2D pan at the camera tail's +17 and +25 (§10.6). |

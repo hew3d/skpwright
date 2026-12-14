@@ -142,6 +142,12 @@ The `h-` files and `g-def-thumbcam`, `g-page-*` and `g-sections-two` use the sam
 
 The other single-option page files (`k-page-<option>-off`, one per page option) each clear one bit of the saved-properties word; the committed ones pin the camera, hidden-geometry and environment bits (`crates/skpwright/tests/post2017_pages_misc.rs`).
 
+## Nested attribute dictionaries
+
+| file | purpose |
+|---|---|
+| `attr-nested.skp` | `2017/attr-nested.skp` opened and downloaded by the SketchUp web app, header version `{27.0.0}`; not built from the base model of the files above. Every level is kept: three on the model and two on the face, as `0x36b0` blocks in `model.dat`; two on the material `attr-mat`, as nested `AttributeDictionaries` elements in its `material.xml` |
+
 ## Model revision (spec §16.27)
 
 The `rev-resave-` files are SketchUp 2027's saves of an unmodified

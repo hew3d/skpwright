@@ -10,6 +10,21 @@ mod common;
 
 use std::path::PathBuf;
 
+/// The web app's download of a 2017 corpus model, committed in
+/// `corpus/2027` (decision 23 of the nested-dictionaries design). Read by
+/// the test below, and left out of the opt-in loop, whose directory holds
+/// saves of the models made elsewhere and does not hold this one.
+const COMMITTED_2027: [&str; 1] = ["attr-nested.skp"];
+
+#[test]
+fn the_committed_2027_download_reads_equivalent_to_its_2017_original() {
+    common::SAVED_BY_2027.store(true, std::sync::atomic::Ordering::Relaxed);
+    for name in COMMITTED_2027 {
+        let (old, new) = (format!("2017/{name}"), format!("2027/{name}"));
+        common::assert_equivalent_geometry(&common::model(&old), &common::model(&new), &new, true);
+    }
+}
+
 #[test]
 fn every_2027_save_of_a_2017_model_reads_equivalent_to_the_original() {
     let Some(dir) = std::env::var_os("SKPWRIGHT_TWINS27_DIR").map(PathBuf::from) else {
@@ -21,6 +36,9 @@ fn every_2027_save_of_a_2017_model_reads_equivalent_to_the_original() {
     for e in std::fs::read_dir(&corpus).unwrap() {
         let p = e.unwrap().path();
         if p.extension().and_then(|x| x.to_str()) != Some("skp") {
+            continue;
+        }
+        if COMMITTED_2027.iter().any(|c| p.ends_with(c)) {
             continue;
         }
         let twin = dir.join(p.file_name().unwrap());

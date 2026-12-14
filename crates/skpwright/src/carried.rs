@@ -132,6 +132,14 @@ struct Kept<T> {
     value: T,
 }
 
+/// The note for `count` dictionaries whose nested blocks hold records that
+/// the model does not read and that a write leaves out.
+pub(crate) fn unknown_note(count: usize) -> String {
+    format!(
+        "records the model does not read in the nested blocks of {count} dictionaries are left out, the blocks not being written as read"
+    )
+}
+
 /// Keep the entries whose owner `now` still has the fingerprint.
 fn retain<K: Ord, T>(map: &mut BTreeMap<K, Kept<T>>, now: impl Fn(&K) -> Option<Print>) {
     map.retain(|key, kept| now(key) == Some(kept.print));
@@ -337,7 +345,13 @@ impl OwnerPrints {
 /// What the nested block of a dictionary belongs to: the dictionary and its
 /// owner.
 fn nested_print((kind, identity): &OwnerPrint, dictionary: &Dictionary) -> Print {
-    Print::of(&(kind, identity, &dictionary.name, &dictionary.entries))
+    Print::of(&(
+        kind,
+        identity,
+        &dictionary.name,
+        &dictionary.entries,
+        &dictionary.children,
+    ))
 }
 
 /// The dictionaries of each owner, in the order the model holds them.
@@ -645,7 +659,15 @@ fn options_print(attributes: &[Attribute], units: &Units, animation: &Animation)
 
 /// Hashed the same way in every map, so that two reads of a file hold the
 /// blocks in one order.
-type NestedBlocks = HashMap<(Owner, usize), Kept<Vec<u8>>, BuildHasherDefault<DefaultHasher>>;
+type NestedBlocks = HashMap<(Owner, usize), Kept<NestedBlock>, BuildHasherDefault<DefaultHasher>>;
+
+/// A dictionary's nested block as read.
+#[derive(Debug, Clone)]
+pub(crate) struct NestedBlock {
+    pub(crate) payload: Vec<u8>,
+    /// It holds records that the dictionary's children do not.
+    pub(crate) unknown: bool,
+}
 
 /// What reading a file keeps for writing it again. Not API: see
 /// [`Model::carried`](crate::Model).
@@ -784,14 +806,14 @@ impl Carried {
     pub(crate) fn read_dictionaries(
         &mut self,
         model: &Model,
-        blocks: Vec<(Owner, usize, Vec<u8>)>,
+        blocks: Vec<(Owner, usize, Vec<u8>, bool)>,
     ) {
         let mut prints = OwnerPrints::default();
         let held = by_owner(model);
-        for (owner, index, block) in blocks {
+        for (owner, index, payload, unknown) in blocks {
             if let Some(d) = held.get(&owner).and_then(|d| d.get(index)) {
                 let print = nested_print(prints.of(model, owner), d);
-                let value = block;
+                let value = NestedBlock { payload, unknown };
                 self.nested.insert((owner, index), Kept { print, value });
             }
         }
@@ -1041,17 +1063,6 @@ impl Carried {
         });
     }
 
-    /// How many dictionaries of `model` have a nested block, for the note
-    /// of a writer that writes none.
-    pub(crate) fn nested_count(&self, model: &Model) -> usize {
-        let mut c = Carried {
-            nested: self.nested.clone(),
-            ..Carried::default()
-        };
-        c.retain_nested(model);
-        c.nested.len()
-    }
-
     /// Drop the material previews that no longer show their material:
     /// `written` is `model` without what the row written leaves out.
     pub(crate) fn drop_changed_previews(&mut self, model: &Model, written: &Model) {
@@ -1081,11 +1092,25 @@ impl Carried {
     }
 
     /// The nested block of the dictionary at `index` of those of `owner`,
-    /// empty where none is carried.
-    pub(crate) fn nested_block(&self, owner: Owner, index: usize) -> &[u8] {
+    /// where one is carried.
+    pub(crate) fn nested_block(&self, owner: Owner, index: usize) -> Option<&NestedBlock> {
+        self.nested.get(&(owner, index)).map(|k| &k.value)
+    }
+
+    /// How many of the blocks that `matched`, these held to a model, no
+    /// longer has held records that the model does not.
+    pub(crate) fn unknown_dropped(&self, matched: &Carried) -> usize {
         self.nested
-            .get(&(owner, index))
-            .map_or(&[], |k| &k.value[..])
+            .iter()
+            .filter(|(key, k)| k.value.unknown && !matched.nested.contains_key(key))
+            .count()
+    }
+
+    /// How many carried blocks hold records the model does not read. A
+    /// stream write never writes a block as read, so each of these loses
+    /// its records, edited or not.
+    pub(crate) fn unknown_count(&self) -> usize {
+        self.nested.values().filter(|k| k.value.unknown).count()
     }
 
     /// What was read of the XML of `material`, the one at `index`.

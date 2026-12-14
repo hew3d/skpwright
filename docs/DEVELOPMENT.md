@@ -43,6 +43,35 @@ attempts left no trace in the saved file (a diffusion image, the open
 group or component), and the specification records them as unknown
 rather than as absent.
 
+### Author a stream-container file with a console script
+
+SketchUp Make 2017 is the one application here that saves the stream
+container, and some content has no menu: nested attribute dictionaries
+(`corpus/2017/attr-nested.skp`) are set from the Ruby console. Make 2017
+runs on macOS and is driven through System Events (menus, dialogs, save
+sheets), for which the terminal needs the Accessibility permission.
+
+1. Copy the base file to a scratch directory and open the copy. Wait
+   for the window titled `<name>.skp - SketchUp Make 2017`.
+2. Open Window ▸ Ruby Console. The console is a floating window: raise
+   it, set its text field to one line and press Return. Its output
+   cannot be read from outside, so every script writes a log file.
+3. Load the script by absolute path, then call it. The script checks
+   that the active model is the scratch copy before it changes
+   anything, because another document may be open.
+4. File ▸ Save A Copy As…, with Go to Folder (Cmd-Shift-G) for the
+   directory. Wait until the file stops growing.
+5. Close the scratch document without saving, open the saved copy and
+   have the script report what the model holds. Only this step shows
+   what the file stored.
+6. With the saved copy open, export the COLLADA file from the console.
+
+The console creates a dictionary on a dictionary the way it creates one
+on an object, and the model, a face and a material each take one. The
+values a script sets are the file's known constants, as typed
+dimensions are for geometry. A script is an instrument: nothing in it
+is evidence for a byte.
+
 Record bodies were decoded smallest-first (vertex → edge → face → solids
 → components → materials → UVs), each promoted into the spec only with a
 corpus file and offsets as evidence. Three oracle tiers gate correctness:
@@ -239,7 +268,14 @@ The current test suite is the acceptance record
   descriptions, previews and nested dictionaries. The download of a
   written 2017 model differs from the download of the 2017 file itself
   by an empty `SU_DefinitionSet` dictionary on each definition, which
-  the app adds when it converts a stream file. The environment of
+  the app adds when it converts a stream file. Nested dictionaries
+  written from the model went through as three files made from
+  `corpus/2017/attr-nested.skp`: written for 2027, that file written
+  back as 2017, and `corpus/2027/attr-nested.skp` with `a` of each
+  `outer` changed from 1 to 7. Each opened with no error or integrity
+  warning, and each download holds every level (`outer` > `inner` >
+  `leaf` on the model, `outer` > `inner` on the face and the material),
+  the third with 7 in all three. The environment of
   `corpus/2027/g-env.skp` is kept in the download; the app has no
   environment panel, so it was not checked on screen. The app writes the
   option sets in its own order and drops an empty `PrintOptions`, from
@@ -276,7 +312,8 @@ SKPWRIGHT_YEARS_DIR=/path/to/years cargo test --workspace --release --test years
 
 — a list of evidence roots (separated as `PATH` is), each holding both
 a `saves` and a `v8run` directory, each directory a release or baseline
-holding one `.skp` per model of `corpus/2017` (92 files):
+holding one `.skp` per model of `corpus/2017` but `attr-nested.skp`
+(92 files):
 
 ```
 years/saves/2013 … 2016     the releases 2013 to 2016
@@ -564,12 +601,17 @@ Roughly in order of likely value:
   and a web save with a layer preview; a save for each of the two rows
   the mutation matrix lists whole (`24.0.0` web, `24.0.483`). Each needs
   a confirmed save under an admitted license.
-- **Nested dictionaries in the public model.** A dictionary's nested
-  dictionaries survive a rewrite of a 2026-container file as carried
-  bytes and are not in `Model`, the JSON or the C ABI
-  (`SKP_FORMAT.md` §16.8). The stream reader does not read the ones a
-  stream file holds, so a conversion from a stream file loses them with
-  no note (`WRITING.md`). Exposing them is an API change.
+- **One flat attribute list from both readers.** `Model::attributes`
+  is built by different rules in the two containers: the 2026-container
+  reader does not list the entries of a material's `material.xml`, and
+  the stream reader leaves out numbers of magnitude 1e6 or more. The
+  dictionary trees (`Model::dictionaries`) agree. Making the lists
+  agree changes the JSON of existing files.
+- **Nested dictionaries: forms with one witness.** The nested
+  `AttributeDictionaries` element of a `material.xml` is seen in one
+  2027 save and written at every row from 2021, and the second form of
+  an empty nested block is seen in one save outside the corpus
+  (`SKP_FORMAT.md` §16.6, §16.8).
 - **Where the 2026-container writer differs from saves.** `docs/WRITING.md`
   lists what a written file leaves behind and where it differs from a
   save of its release: the saved path, one-thumbnail files, a JPEG

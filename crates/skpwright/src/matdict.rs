@@ -15,7 +15,7 @@ use std::collections::HashSet;
 
 use crate::read26::{tag_end, unescape, xml_attrs};
 use crate::xml26::{esc_attr_uncounted, g17, xml_char};
-use crate::{Dictionary, Value};
+use crate::{count_dictionaries, Dictionary, Value, MAX_NESTING};
 
 /// The prefix a generated block uses. A block read from a document keeps
 /// the prefix the document gives it.
@@ -74,15 +74,22 @@ fn open(xml: &str) -> Option<(usize, &str)> {
 
 /// Elements and arrays nest no deeper in any file; a hostile document must
 /// not exhaust the stack.
-const DEPTH: usize = 40;
+/// A dictionary `k` levels down is `2 + 2k` elements deep, so this holds
+/// every level read with arrays nested far past any seen. What is deeper
+/// is passed over.
+const DEPTH: usize = 80;
 
 /// The dictionary block of one document.
 pub(crate) struct Block<'a> {
     /// The block's text, from its open tag to its close tag.
     pub text: &'a str,
     pub dictionaries: Vec<Dictionary>,
-    /// What the model does not take, one description each.
+    /// The values the model does not take, one description each.
     pub unread: Vec<String>,
+    /// The names of the elements inside a dictionary that are not read.
+    pub ignored: Vec<String>,
+    /// The level of a dictionary below the owner's own that was not read.
+    pub cut: Option<usize>,
 }
 
 #[derive(Default)]
@@ -93,6 +100,8 @@ struct Element<'a> {
     children: Vec<Element<'a>>,
     text: String,
     cdata: Option<String>,
+    /// Elements in it are deeper than [`DEPTH`] and were passed over.
+    truncated: bool,
 }
 
 impl Element<'_> {
@@ -102,23 +111,29 @@ impl Element<'_> {
 }
 
 /// The element that starts `s`, and its length. `None` for a document that
-/// ends inside it or nests too deep.
+/// ends inside it.
 fn element(s: &str) -> Option<(Element<'_>, usize)> {
     let mut open: Vec<Element<'_>> = Vec::new();
     let mut at = 0;
+    // The open elements past `DEPTH`, which are not kept.
+    let mut deeper = 0usize;
     loop {
         let rest = &s[at..];
         if let Some(c) = rest.strip_prefix("<![CDATA[") {
             let end = c.find("]]>")?;
-            open.last_mut()?
-                .cdata
-                .get_or_insert_default()
-                .push_str(&c[..end]);
+            let e = open.last_mut()?;
+            if deeper == 0 {
+                e.cdata.get_or_insert_default().push_str(&c[..end]);
+            }
             at += "<![CDATA[".len() + end + 3;
         } else if rest.starts_with("<!--") {
             at += rest.find("-->")? + 3;
         } else if rest.starts_with("</") {
             at += rest.find('>')? + 1;
+            if deeper > 0 {
+                deeper -= 1;
+                continue;
+            }
             let done = open.pop()?;
             match open.last_mut() {
                 Some(parent) => parent.children.push(done),
@@ -135,19 +150,23 @@ fn element(s: &str) -> Option<(Element<'_>, usize)> {
                 ..Element::default()
             };
             at += end + 1;
-            if rest[..end].ends_with('/') {
+            if deeper > 0 || open.len() >= DEPTH {
+                open.last_mut()?.truncated = true;
+                deeper += usize::from(!rest[..end].ends_with('/'));
+            } else if rest[..end].ends_with('/') {
                 match open.last_mut() {
                     Some(parent) => parent.children.push(e),
                     None => return Some((e, at)),
                 }
-            } else if open.len() < DEPTH {
-                open.push(e);
             } else {
-                return None;
+                open.push(e);
             }
         } else {
             let end = rest.find('<')?;
-            open.last_mut()?.text.push_str(&rest[..end]);
+            let e = open.last_mut()?;
+            if deeper == 0 {
+                e.text.push_str(&rest[..end]);
+            }
             at += end;
         }
     }
@@ -155,9 +174,21 @@ fn element(s: &str) -> Option<(Element<'_>, usize)> {
 
 /// The value of an `Attribute` or `value` element; `None`, and noted, where
 /// its type or text is not one this reads.
-fn value(e: &Element<'_>, unread: &mut Vec<String>) -> Option<Value> {
+fn value(e: &Element<'_>, found: &mut Found) -> Option<Value> {
     let code = e.attr("type").unwrap_or_default();
     let text = e.text.trim();
+    if e.truncated {
+        found
+            .unread
+            .push(format!("value of type {code} nested too deep"));
+        return None;
+    }
+    // Only an array holds elements; any in a scalar value are not read.
+    if code != "11" {
+        found
+            .ignored
+            .extend(e.children.iter().map(|c| c.name.to_string()));
+    }
     let v = match code.as_str() {
         "4" => text.parse().ok().map(Value::Int),
         "6" => text.parse().ok().map(Value::Double),
@@ -170,17 +201,21 @@ fn value(e: &Element<'_>, unread: &mut Vec<String>) -> Option<Value> {
             Some(c) => c.clone(),
             None => unescape(text),
         })),
-        "11" => Some(Value::Array(
-            e.children
-                .iter()
-                .filter(|c| c.name == "value")
-                .filter_map(|c| value(c, unread))
-                .collect(),
-        )),
+        "11" => {
+            let mut items = Vec::new();
+            for c in &e.children {
+                if c.name != "value" {
+                    found.ignored.push(c.name.to_string());
+                } else if let Some(v) = value(c, found) {
+                    items.push(v);
+                }
+            }
+            Some(Value::Array(items))
+        }
         _ => None,
     };
     if v.is_none() {
-        unread.push(format!("value of type {code}"));
+        found.unread.push(format!("value of type {code}"));
     }
     v
 }
@@ -194,36 +229,73 @@ pub(crate) fn split(xml: &str) -> (Cow<'_, str>, Result<Option<Block<'_>>, ()>) 
     let Some((root, len)) = element(&xml[start..]) else {
         return (Cow::Borrowed(xml), Err(()));
     };
-    let dictionary = format!("{prefix}:AttributeDictionary");
-    let attribute = format!("{prefix}:Attribute");
-    let mut unread = Vec::new();
-    let dictionaries = root
-        .children
-        .iter()
-        .filter(|d| d.name == dictionary)
-        .map(|d| Dictionary {
-            name: d.attr("name").unwrap_or_default(),
-            entries: d
-                .children
-                .iter()
-                .filter(|a| a.name == attribute)
-                .filter_map(|a| {
-                    let v = value(a, &mut unread)?;
-                    Some((a.attr("key").unwrap_or_default(), v))
-                })
-                .collect(),
-            flag: 0,
-        })
-        .collect();
+    let names = Names {
+        list: format!("{prefix}:AttributeDictionaries"),
+        dictionary: format!("{prefix}:AttributeDictionary"),
+        attribute: format!("{prefix}:Attribute"),
+    };
+    let mut found = Found::default();
+    let mut dictionaries = Vec::new();
+    for d in &root.children {
+        if d.name == names.dictionary {
+            dictionaries.push(dictionary(d, 0, &names, &mut found));
+        } else {
+            found.ignored.push(d.name.to_string());
+        }
+    }
     let rest = [&xml[..start], &xml[start + len..]].concat();
     (
         Cow::Owned(rest),
         Ok(Some(Block {
             text: &xml[start..start + len],
             dictionaries,
-            unread,
+            unread: found.unread,
+            ignored: found.ignored,
+            cut: found.cut,
         })),
     )
+}
+
+/// The element names of one block, under its prefix.
+struct Names {
+    list: String,
+    dictionary: String,
+    attribute: String,
+}
+
+/// What reading a block's dictionaries leaves out.
+#[derive(Default)]
+struct Found {
+    unread: Vec<String>,
+    ignored: Vec<String>,
+    cut: Option<usize>,
+}
+
+/// The dictionary of the element `d`, `level` levels below those of the
+/// owner: its own `Attribute` elements, and the dictionaries of the
+/// `AttributeDictionaries` elements in it. The XML holds no flag.
+fn dictionary(d: &Element<'_>, level: usize, names: &Names, found: &mut Found) -> Dictionary {
+    let mut out = Dictionary::new(d.attr("name").unwrap_or_default());
+    for e in &d.children {
+        if e.name == names.attribute {
+            if let Some(v) = value(e, found) {
+                out.entries.push((e.attr("key").unwrap_or_default(), v));
+            }
+        } else if e.name == names.list {
+            for c in &e.children {
+                if c.name != names.dictionary {
+                    found.ignored.push(c.name.to_string());
+                } else if level >= MAX_NESTING {
+                    found.cut = Some(level + 1);
+                } else {
+                    out.children.push(dictionary(c, level + 1, names, found));
+                }
+            }
+        } else {
+            found.ignored.push(e.name.to_string());
+        }
+    }
+    out
 }
 
 /// `s` as CDATA sections: `]]>` cannot stand in one, so it is split
@@ -288,37 +360,90 @@ fn encode(
 }
 
 /// The block of `dictionaries`, laid out as
-/// `corpus/2022/minecraft_torch.skp` has it. `lost` counts the values left
-/// out for their type, `dropped` the characters XML cannot carry.
-pub(crate) fn block(dictionaries: &[Dictionary], lost: &mut usize, dropped: &mut usize) -> String {
-    let mut out = format!(
+/// `corpus/2022/minecraft_torch.skp` has it, and the children of a
+/// dictionary as `corpus/2027/attr-nested.skp` has them. `lost` counts the
+/// values left out for their type, `dropped` the characters XML cannot
+/// carry, `deep` the dictionaries nested past [`MAX_NESTING`].
+pub(crate) fn block(
+    dictionaries: &[Dictionary],
+    lost: &mut usize,
+    dropped: &mut usize,
+    deep: &mut usize,
+) -> String {
+    let mut left_out = LeftOut {
+        lost,
+        dropped,
+        deep,
+    };
+    list(dictionaries, 4, 0, &mut left_out)
+}
+
+/// The counts of [`block`].
+struct LeftOut<'a> {
+    lost: &'a mut usize,
+    dropped: &'a mut usize,
+    deep: &'a mut usize,
+}
+
+/// The `AttributeDictionaries` element of `dictionaries`, `level`
+/// dictionaries below those of the owner and `indent` spaces deep, from its
+/// `<`.
+fn list(dictionaries: &[Dictionary], indent: usize, level: usize, out: &mut LeftOut) -> String {
+    let mut xml = format!(
         "<{PREFIX}:AttributeDictionaries count=\"{}\">",
         dictionaries.len()
     );
     for d in dictionaries {
-        let mut body = String::new();
-        let mut count = 0;
-        for (key, v) in &d.entries {
-            *dropped += key.chars().filter(|&c| !xml_char(c)).count();
-            match encode(v, 8, lost, dropped) {
-                Some((code, more, content)) => {
-                    count += 1;
-                    body.push_str(&format!(
-                        "\n        <{PREFIX}:Attribute key=\"{}\" type=\"{code}\"{more}>{content}</{PREFIX}:Attribute>",
-                        esc_attr_uncounted(key)
-                    ));
-                }
-                None => *lost += 1,
-            }
-        }
-        *dropped += d.name.chars().filter(|&c| !xml_char(c)).count();
-        out.push_str(&format!(
-            "\n      <{PREFIX}:AttributeDictionary name=\"{}\" count=\"{count}\">{body}\n      </{PREFIX}:AttributeDictionary>",
-            esc_attr_uncounted(&d.name)
-        ));
+        let element = element_of(d, indent + 2, level, out);
+        xml.push_str(&format!("\n{:1$}{element}", "", indent + 2));
     }
-    out.push_str(&format!("\n    </{PREFIX}:AttributeDictionaries>"));
-    out
+    xml.push_str(&format!(
+        "\n{:indent$}</{PREFIX}:AttributeDictionaries>",
+        ""
+    ));
+    xml
+}
+
+/// The `AttributeDictionary` element of `d`: its children before its own
+/// entries, which alone its `count` counts.
+fn element_of(d: &Dictionary, indent: usize, level: usize, out: &mut LeftOut) -> String {
+    let inner = indent + 2;
+    let mut body = String::new();
+    if level >= MAX_NESTING {
+        *out.deep += count_dictionaries(&d.children);
+    } else if !d.children.is_empty() {
+        let children = list(&d.children, inner, level + 1, out);
+        body.push_str(&format!("\n{:inner$}{children}", ""));
+    }
+    let mut count = 0;
+    for (key, v) in &d.entries {
+        *out.dropped += key.chars().filter(|&c| !xml_char(c)).count();
+        match encode(v, inner, out.lost, out.dropped) {
+            Some((code, more, content)) => {
+                count += 1;
+                body.push_str(&format!(
+                    "\n{:inner$}<{PREFIX}:Attribute key=\"{}\" type=\"{code}\"{more}>{content}</{PREFIX}:Attribute>",
+                    "",
+                    esc_attr_uncounted(key)
+                ));
+            }
+            None => *out.lost += 1,
+        }
+    }
+    *out.dropped += d.name.chars().filter(|&c| !xml_char(c)).count();
+    format!(
+        "<{PREFIX}:AttributeDictionary name=\"{}\" count=\"{count}\">{body}\n{:indent$}</{PREFIX}:AttributeDictionary>",
+        esc_attr_uncounted(&d.name),
+        ""
+    )
+}
+
+/// The dictionaries of `dictionaries`, children included, whose flag is not
+/// 0: the block holds no flag, so a write leaves each one's flag out.
+pub(crate) fn flagged<'a>(dictionaries: impl Iterator<Item = &'a Dictionary>) -> usize {
+    dictionaries
+        .map(|d| usize::from(d.flag != 0) + flagged(d.children.iter()))
+        .sum()
 }
 
 /// A material document with `block` last in its `mat:material`, which

@@ -373,6 +373,9 @@ pub(crate) struct Typed {
     pub rendering_dictionaries: Vec<crate::Dictionary>,
     /// The dictionaries of the document's settings and lists (§16.8).
     pub settings_dictionaries: Vec<(crate::Owner, Vec<crate::Dictionary>)>,
+    /// Where dictionaries were left out, by owner and by object slot.
+    pub dictionary_cuts: Vec<(crate::Owner, usize)>,
+    pub slot_cuts: Vec<(usize, usize)>,
     pub thumbnail: Option<Vec<u8>>,
     pub preview: Option<Vec<u8>>,
     pub definition_thumbnails: std::collections::HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
@@ -455,6 +458,8 @@ impl Model {
             model_dictionaries: r.model_dictionaries,
             rendering_dictionaries: r.rendering_dictionaries,
             settings_dictionaries: r.settings_dictionaries,
+            dictionary_cuts: r.dictionary_cuts,
+            slot_cuts: r.slot_cuts,
             thumbnail: r.thumbnail,
             preview: r.preview,
             definition_thumbnails: r.definition_thumbnails,
@@ -1269,6 +1274,19 @@ impl Model {
             }
         };
         diagnostics.insert(0, Diagnostic::ContinuousWalk { base: cw.base });
+        if let Some(t) = typed.as_ref() {
+            let slots = t
+                .slot_cuts
+                .iter()
+                .filter_map(|&(slot, level)| Some((*owners.get(&slot)?, level)));
+            diagnostics.extend(
+                t.dictionary_cuts
+                    .iter()
+                    .copied()
+                    .chain(slots)
+                    .map(|(owner, level)| Diagnostic::DictionaryNesting { owner, level }),
+            );
+        }
         diagnostics.extend(
             cw.bound
                 .iter()
@@ -1982,21 +2000,7 @@ impl Model {
             j.key("owner");
             owner_json(j, a.owner);
             j.key("dictionaries");
-            j.arr(&a.dictionaries, |j, d| {
-                j.begin_obj();
-                j.m_str("name", &d.name);
-                j.m_usize("flag", d.flag as usize);
-                j.key("entries");
-                j.arr(&d.entries, |j, (k, v)| {
-                    j.begin_arr();
-                    j.comma();
-                    j.raw_str(k);
-                    j.comma();
-                    value_json(j, v);
-                    j.end_arr();
-                });
-                j.end_obj();
-            });
+            j.arr(&a.dictionaries, dictionary_json);
             j.end_obj();
         });
 
@@ -2193,6 +2197,12 @@ impl Model {
                     Diagnostic::Truncated { at } => {
                         j.m_str("kind", "truncated");
                         j.m_usize("at", *at);
+                    }
+                    Diagnostic::DictionaryNesting { owner, level } => {
+                        j.m_str("kind", "dictionary_nesting");
+                        j.key("owner");
+                        owner_json(j, *owner);
+                        j.m_usize("level", *level);
                     }
                     Diagnostic::Skipped { class, at, bytes } => {
                         j.m_str("kind", "skipped");
@@ -2731,6 +2741,27 @@ fn owner_json(j: &mut Json, o: crate::Owner) {
         j.raw_usize(i);
     }
     j.end_arr();
+}
+
+/// A dictionary, with `children` only where it holds some.
+fn dictionary_json(j: &mut Json, d: &crate::Dictionary) {
+    j.begin_obj();
+    j.m_str("name", &d.name);
+    j.m_usize("flag", d.flag as usize);
+    j.key("entries");
+    j.arr(&d.entries, |j, (k, v)| {
+        j.begin_arr();
+        j.comma();
+        j.raw_str(k);
+        j.comma();
+        value_json(j, v);
+        j.end_arr();
+    });
+    if !d.children.is_empty() {
+        j.key("children");
+        j.arr(&d.children, dictionary_json);
+    }
+    j.end_obj();
 }
 
 /// A dictionary value as `[type, value]`; an array's value is a list of

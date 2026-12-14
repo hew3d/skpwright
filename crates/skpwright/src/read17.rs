@@ -12,7 +12,7 @@
 //! read from — materials, layers, scenes, styles — as the grammar's own
 //! typed records.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ar17::{Collected, Frame, S16};
 use crate::carchive::{Child, Slot};
@@ -25,7 +25,7 @@ use crate::model::Error;
 use crate::settings::*;
 use crate::settings17::Settings17;
 use crate::walk2::{Continuous, DefSpan};
-use crate::{AttrValue, Attribute, Image, Material, INCH};
+use crate::{AttrValue, Attribute, Image, Material, INCH, MAX_NESTING};
 
 fn child(p: &Ptr) -> Child {
     match p.id() {
@@ -91,8 +91,13 @@ pub(crate) fn kept(b: &Body) -> bool {
 }
 
 /// The attribute container an object names in its preamble, or, for a
-/// material, in its texture.
+/// material, in its texture. A dictionary owns none of its own.
 pub(crate) fn attributes_of(b: &Body) -> Option<u32> {
+    // A nested dictionary names its container as any entity does; what it
+    // holds is read with the dictionary.
+    if matches!(b, Body::AttrNamed(_)) {
+        return None;
+    }
     if let Body::Material(m) = b {
         if let Some(id) = m.texture.as_ref().and_then(|t| t.attrs.id()) {
             return Some(id);
@@ -408,6 +413,10 @@ pub(crate) struct Read17 {
     /// the lists, the styles, the axes, the shadow settings, the line
     /// styles, the scenes and their copies, and the layer folders.
     pub settings_dictionaries: Vec<(crate::Owner, Vec<crate::Dictionary>)>,
+    /// Where dictionaries were left out (§10.5), and the level of the first:
+    /// of the model and its settings, and of objects by their slot.
+    pub dictionary_cuts: Vec<(crate::Owner, usize)>,
+    pub slot_cuts: Vec<(usize, usize)>,
     /// The model's preview images.
     pub thumbnail: Option<Vec<u8>>,
     pub preview: Option<Vec<u8>>,
@@ -516,7 +525,32 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
     let images = images(&ids, &records);
     let settings = settings(&f, &ids, &records, &walk);
     let features = features(&f, &records);
-    let settings_dictionaries = settings_dictionaries(&f, &records, &settings.styles);
+    let mut dictionary_cuts = Vec::new();
+    let settings_dictionaries =
+        settings_dictionaries(&f, &records, &settings.styles, &mut dictionary_cuts);
+    let mut own = |owner, containers: &[Option<u32>]| {
+        let containers = containers.iter().flatten().copied();
+        let (dictionaries, cut) = dictionaries_of(containers, &records);
+        dictionary_cuts.extend(cut.map(|level| (owner, level)));
+        dictionaries
+    };
+    let rendering_dictionaries = own(
+        crate::Owner::RenderingOptions,
+        &[f.rendering.pre.attrs.id()],
+    );
+    let model_dictionaries = own(
+        crate::Owner::Model,
+        &[f.space.pre.attrs.id(), f.properties.id()],
+    );
+    let mut slot_cuts = Vec::new();
+    let dictionaries = owned
+        .iter()
+        .filter_map(|&(owner, container)| {
+            let (dicts, cut) = dictionaries_of([container], &records);
+            slot_cuts.extend(cut.map(|level| (owner as usize, level)));
+            (!dicts.is_empty()).then_some((owner as usize, dicts))
+        })
+        .collect();
     let slack = (!f.slack.is_empty()).then(|| (d.len() - f.slack.len(), f.slack.len()));
     Ok(Read17 {
         walk,
@@ -529,26 +563,12 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         settings,
         active_layer: f.space.active_layer.id().map(|id| id as usize),
         current_material: f.space.current_material.id().map(|id| id as usize),
-        dictionaries: owned
-            .iter()
-            .filter_map(|&(owner, container)| {
-                let dicts = dictionaries_of(container, &records);
-                (!dicts.is_empty()).then_some((owner as usize, dicts))
-            })
-            .collect(),
+        dictionaries,
         settings_dictionaries,
-        rendering_dictionaries: f
-            .rendering
-            .pre
-            .attrs
-            .id()
-            .map(|id| dictionaries_of(id, &records))
-            .unwrap_or_default(),
-        model_dictionaries: [&f.space.pre.attrs, &f.properties]
-            .into_iter()
-            .filter_map(|p| p.id())
-            .flat_map(|id| dictionaries_of(id, &records))
-            .collect(),
+        rendering_dictionaries,
+        model_dictionaries,
+        dictionary_cuts,
+        slot_cuts,
         thumbnail: image_bytes(&f.thumbnail, &records),
         preview: image_bytes(&f.preview, &records),
         classifications: f
@@ -610,12 +630,14 @@ fn settings_dictionaries(
     f: &File17,
     records: &HashMap<u32, Body>,
     styles: &[Style],
+    cuts: &mut Vec<(crate::Owner, usize)>,
 ) -> Vec<(crate::Owner, Vec<crate::Dictionary>)> {
     use crate::Owner;
     let mut out = Vec::new();
     let mut add = |owner: Owner, pre: &Pre| {
         if let Some(id) = pre.attrs.id() {
-            let d = dictionaries_of(id, records);
+            let (d, cut) = dictionaries_of([id], records);
+            cuts.extend(cut.map(|level| (owner, level)));
             if !d.is_empty() {
                 out.push((owner, d));
             }
@@ -693,25 +715,80 @@ fn settings_dictionaries(
     out
 }
 
-fn dictionaries_of(container: u32, records: &HashMap<u32, Body>) -> Vec<crate::Dictionary> {
+/// The dictionaries of one owner, from each of its attribute containers in
+/// turn, with their children (§10.5); a face's texture placement in a
+/// container is not one. Each container and dictionary is entered once, and
+/// no dictionary past [`MAX_NESTING`] levels. The second value is the level
+/// of the first dictionary left out for either reason.
+fn dictionaries_of(
+    containers: impl IntoIterator<Item = u32>,
+    records: &HashMap<u32, Body>,
+) -> (Vec<crate::Dictionary>, Option<usize>) {
+    let mut entered = HashSet::new();
+    let mut deep = HashSet::new();
+    let mut cut = None;
+    let dictionaries = containers
+        .into_iter()
+        .flat_map(|c| contained(c, 0, records, &mut entered, &mut deep, &mut cut))
+        .collect();
+    (dictionaries, cut)
+}
+
+/// The dictionaries of the container at `container`, `level` levels below
+/// those of the owner, in order. `deep` holds the containers already
+/// checked past the limit, which a second check would find unchanged.
+fn contained(
+    container: u32,
+    level: usize,
+    records: &HashMap<u32, Body>,
+    entered: &mut HashSet<u32>,
+    deep: &mut HashSet<u32>,
+    cut: &mut Option<usize>,
+) -> Vec<crate::Dictionary> {
     let Some(Body::AttrContainer(c)) = records.get(&container) else {
         return Vec::new();
     };
-    c.dictionaries
-        .iter()
-        .filter_map(|p| match records.get(&p.id()?)? {
-            Body::AttrNamed(d) => Some(crate::Dictionary {
-                name: d.name.text(),
-                entries: d
-                    .entries
-                    .iter()
-                    .map(|e| (e.key.text(), value(&e.value)))
-                    .collect(),
-                flag: d.tail,
+    let is_dictionary = |id: &u32| matches!(records.get(id), Some(Body::AttrNamed(_)));
+    // A container past the limit is left unentered, so a shallower
+    // dictionary that names it still reads it.
+    if level > MAX_NESTING {
+        if deep.insert(container)
+            && c.dictionaries
+                .iter()
+                .filter_map(Ptr::id)
+                .any(|id| is_dictionary(&id))
+        {
+            cut.get_or_insert(level);
+        }
+        return Vec::new();
+    }
+    if !entered.insert(container) {
+        cut.get_or_insert(level);
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for id in c.dictionaries.iter().filter_map(Ptr::id) {
+        let Some(Body::AttrNamed(d)) = records.get(&id) else {
+            continue;
+        };
+        if !entered.insert(id) {
+            cut.get_or_insert(level);
+            continue;
+        }
+        out.push(crate::Dictionary {
+            name: d.name.text(),
+            entries: d
+                .entries
+                .iter()
+                .map(|e| (e.key.text(), value(&e.value)))
+                .collect(),
+            flag: d.tail,
+            children: d.pre.attrs.id().map_or_else(Vec::new, |inner| {
+                contained(inner, level + 1, records, entered, deep, cut)
             }),
-            _ => None,
-        })
-        .collect()
+        });
+    }
+    out
 }
 
 /// The image an object pointer names, whatever its format (§8.2).
@@ -807,9 +884,40 @@ fn attributes(f: &File17, ids: &[u32], records: &HashMap<u32, Body>) -> Vec<Attr
         .flat_map(|s| s.entries.iter())
         .filter_map(attribute)
         .collect();
-    for id in ids {
-        if let Some(Body::AttrNamed(d)) = records.get(id) {
-            out.extend(d.entries.iter().filter_map(attribute));
+    // A dictionary's children are stored before its entries. Objects
+    // written inside another take later slots than it.
+    let inside = |holder: u32| -> Vec<u32> {
+        let Some(Body::AttrNamed(d)) = records.get(&holder) else {
+            return Vec::new();
+        };
+        let container = d.pre.attrs.id().filter(|&c| c > holder);
+        match container.and_then(|c| records.get(&c)) {
+            Some(Body::AttrContainer(c)) => c
+                .dictionaries
+                .iter()
+                .filter_map(Ptr::id)
+                .filter(|&id| id > holder)
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut listed = HashSet::new();
+    for &id in ids {
+        if !listed.insert(id) {
+            continue;
+        }
+        let mut open = vec![(id, inside(id).into_iter())];
+        while let Some((holder, children)) = open.last_mut() {
+            if let Some(child) = children.next() {
+                if listed.insert(child) {
+                    open.push((child, inside(child).into_iter()));
+                }
+                continue;
+            }
+            if let Some(Body::AttrNamed(d)) = records.get(holder) {
+                out.extend(d.entries.iter().filter_map(attribute));
+            }
+            open.pop();
         }
     }
     out
@@ -1641,16 +1749,573 @@ mod tests {
         }
     }
 
-    /// Survey: which classes of object carry attribute dictionaries, and
-    /// the dictionary names and value types they hold.
+    // ------------------------------------------------ nested dictionaries
+
+    use crate::file17::{AttrContainer, AttrNamed, Body, File17, Pre, Ptr};
+    use crate::Owner;
+    use std::collections::HashMap;
+
+    fn nested_file() -> Vec<u8> {
+        std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/attr-nested.skp"),
+        )
+        .unwrap()
+    }
+
+    fn body_of(p: &mut Ptr) -> &mut Body {
+        match p {
+            Ptr::New(o) => &mut o.body,
+            other => panic!("not written here: {other:?}"),
+        }
+    }
+
+    /// The model's `outer` record.
+    fn outer_of(f: &mut File17) -> &mut AttrNamed {
+        let Body::AttrContainer(c) = body_of(&mut f.space.pre.attrs) else {
+            panic!("the model's container");
+        };
+        c.dictionaries
+            .iter_mut()
+            .filter_map(|p| match p {
+                Ptr::New(o) => match &mut o.body {
+                    Body::AttrNamed(d) => Some(d),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .find(|d| d.name.text() == "outer")
+            .expect("outer")
+    }
+
+    fn named_record(id: u32, name: &str, attrs: Ptr) -> Ptr {
+        Ptr::new(
+            id,
+            Body::AttrNamed(AttrNamed {
+                pre: Pre { attrs, pid: 0 },
+                name: name.into(),
+                ..Default::default()
+            }),
+        )
+    }
+
+    fn container_record(id: u32, dictionaries: Vec<Ptr>) -> Ptr {
+        Ptr::new(
+            id,
+            Body::AttrContainer(AttrContainer {
+                pre: Pre::default(),
+                dictionaries,
+            }),
+        )
+    }
+
+    /// The model's `outer` with what `change` gives it, read back.
+    fn read_changed(
+        change: impl FnOnce(&mut AttrNamed),
+    ) -> (crate::Dictionary, Vec<(Owner, usize)>) {
+        let mut f = File17::read(&nested_file()).unwrap();
+        change(outer_of(&mut f));
+        let m = Model::parse(&f.write().unwrap()).unwrap();
+        assert!(
+            m.diagnostics.contains(&Diagnostic::WholeFile),
+            "{:?}",
+            m.diagnostics
+        );
+        let cut = m
+            .diagnostics
+            .iter()
+            .filter_map(|d| match d {
+                Diagnostic::DictionaryNesting { owner, level } => Some((*owner, *level)),
+                _ => None,
+            })
+            .collect();
+        let outer = m
+            .dictionaries
+            .iter()
+            .filter(|a| a.owner == Owner::Model)
+            .flat_map(|a| &a.dictionaries)
+            .find(|d| d.name == "outer")
+            .expect("outer")
+            .clone();
+        (outer, cut)
+    }
+
+    /// Give `outer` a chain of `levels` dictionaries below it.
+    fn chain(outer: &mut AttrNamed, levels: u32) {
+        let mut attrs = Ptr::Null;
+        for n in (1..=levels).rev() {
+            let dictionary = named_record(1_000_000 + 2 * n, "level", attrs);
+            attrs = container_record(1_000_001 + 2 * n, vec![dictionary]);
+        }
+        outer.pre.attrs = attrs;
+    }
+
+    fn depth_of(d: &crate::Dictionary) -> usize {
+        d.children.first().map_or(0, |c| 1 + depth_of(c))
+    }
+
+    #[test]
+    fn the_stream_reader_cuts_past_sixteen_levels() {
+        let (outer, cut) = read_changed(|d| chain(d, 16));
+        assert_eq!((depth_of(&outer), cut), (16, vec![]));
+        let (outer, cut) = read_changed(|d| chain(d, 20));
+        assert_eq!((depth_of(&outer), cut), (16, vec![(Owner::Model, 17)]));
+    }
+
+    /// A container first reached past the limit, and cut there, is still
+    /// read where a shallower dictionary names it.
+    #[test]
+    fn a_container_cut_deep_is_read_where_it_is_shallow() {
+        let (outer, cut) = read_changed(|d| {
+            let deep = named_record(900_000, "deep", Ptr::Null);
+            let mut attrs = container_record(900_001, vec![deep]);
+            for n in (1..=16u32).rev() {
+                let dictionary = named_record(1_000_000 + 2 * n, "level", attrs);
+                attrs = container_record(1_000_001 + 2 * n, vec![dictionary]);
+            }
+            let Ptr::New(chain) = attrs else {
+                panic!("a new container");
+            };
+            let Body::AttrContainer(mut c) = chain.body else {
+                panic!("a container");
+            };
+            let shallow = named_record(900_002, "shallow", Ptr::Ref(900_001));
+            c.dictionaries.push(shallow);
+            d.pre.attrs = Ptr::new(chain.id, Body::AttrContainer(c));
+        });
+        assert_eq!(cut, [(Owner::Model, 17)]);
+        let names: Vec<&str> = outer.children.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["level", "shallow"]);
+        let below: Vec<&str> = outer.children[1]
+            .children
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(below, ["deep"]);
+    }
+
+    /// A container past the limit that many level-16 dictionaries name is
+    /// entered once, not rescanned for each of them: N back-references to a
+    /// non-dictionary object in a shared container C, named by M level-16
+    /// dictionaries, is M × N work with a rescan per name.
+    #[test]
+    fn a_container_cut_deep_is_scanned_once_not_per_name() {
+        const N: u32 = 70_000;
+        const M: u32 = 70_000;
+        let started = std::time::Instant::now();
+        let (outer, _) = read_changed(|d| {
+            // C's first entry is a container that is not a dictionary; the
+            // rest refer back to it, so each scan of C finds N non-dictionaries.
+            let x = Ptr::new(
+                800_000,
+                Body::AttrContainer(AttrContainer {
+                    pre: Pre::default(),
+                    dictionaries: Vec::new(),
+                }),
+            );
+            let mut entries = vec![x];
+            entries.extend((1..N).map(|_| Ptr::Ref(800_000)));
+            // C is written in the top container, ahead of every reference to it.
+            let mut top = vec![Ptr::new(
+                800_001,
+                Body::AttrContainer(AttrContainer {
+                    pre: Pre::default(),
+                    dictionaries: entries,
+                }),
+            )];
+            let level16: Vec<Ptr> = (0..M)
+                .map(|i| named_record(2_000_000 + i, "level", Ptr::Ref(800_001)))
+                .collect();
+            let mut attrs = container_record(900_100, level16);
+            for n in (1..=15u32).rev() {
+                let dictionary = named_record(1_000_000 + 2 * n, "level", attrs);
+                attrs = container_record(1_000_001 + 2 * n, vec![dictionary]);
+            }
+            let Ptr::New(chain) = attrs else {
+                panic!("a new container");
+            };
+            let Body::AttrContainer(c) = chain.body else {
+                panic!("a container");
+            };
+            top.extend(c.dictionaries);
+            d.pre.attrs = Ptr::new(
+                chain.id,
+                Body::AttrContainer(AttrContainer {
+                    pre: Pre::default(),
+                    dictionaries: top,
+                }),
+            );
+        });
+        let elapsed = started.elapsed();
+        let mut level = &outer;
+        for _ in 0..15 {
+            level = &level.children[0];
+        }
+        assert_eq!(level.children.len(), M as usize);
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "read in {elapsed:?}"
+        );
+    }
+
+    /// Two pointers to one dictionary: two wide at every level would be
+    /// 2^16 dictionaries inside the depth limit.
+    #[test]
+    fn a_repeated_dictionary_is_read_once() {
+        let (outer, cut) = read_changed(|d| {
+            let child = named_record(1_000_000, "child", Ptr::Null);
+            d.pre.attrs = container_record(1_000_001, vec![child, Ptr::Ref(1_000_000)]);
+        });
+        assert_eq!(outer.children.len(), 1);
+        assert_eq!(cut.len(), 1);
+        assert_eq!(cut[0].0, Owner::Model);
+
+        let (outer, cut) = read_changed(|d| {
+            let mut attrs = Ptr::Null;
+            for n in (1..=16u32).rev() {
+                let id = 1_000_000 + 2 * n;
+                let dictionary = named_record(id, "level", attrs);
+                attrs = container_record(id + 1, vec![dictionary, Ptr::Ref(id)]);
+            }
+            d.pre.attrs = attrs;
+        });
+        assert_eq!((depth_of(&outer), outer.children.len()), (16, 1));
+        assert!(!cut.is_empty() && cut.iter().all(|c| c.0 == Owner::Model));
+    }
+
+    #[test]
+    fn a_pointer_back_to_an_ancestor_ends_there() {
+        let mut f = File17::read(&nested_file()).unwrap();
+        let Ptr::New(container) = &f.space.pre.attrs else {
+            panic!("the model's container");
+        };
+        let root = container.id;
+        outer_of(&mut f).pre.attrs = container_record(
+            1_000_001,
+            vec![named_record(1_000_000, "child", Ptr::Ref(root))],
+        );
+        let m = Model::parse(&f.write().unwrap()).unwrap();
+        let outer = m
+            .dictionaries
+            .iter()
+            .filter(|a| a.owner == Owner::Model)
+            .flat_map(|a| &a.dictionaries)
+            .find(|d| d.name == "outer")
+            .expect("outer");
+        assert_eq!(outer.children.len(), 1);
+        assert!(outer.children[0].children.is_empty());
+        assert!(
+            m.diagnostics.iter().any(|d| matches!(
+                d,
+                Diagnostic::DictionaryNesting {
+                    owner: Owner::Model,
+                    ..
+                }
+            )),
+            "{:?}",
+            m.diagnostics
+        );
+    }
+
+    /// A nested `CAttributeNamed` names its container as any entity does,
+    /// and is no owner of attributes for that.
+    #[test]
+    fn a_nested_dictionary_is_no_owner_of_its_own() {
+        let (_, c) = File17::collect(&nested_file()).unwrap();
+        let dictionaries = c
+            .attributes
+            .iter()
+            .filter(|(owner, _)| matches!(c.records.get(owner), Some(Body::AttrNamed(_))))
+            .count();
+        assert_eq!(dictionaries, 0);
+    }
+
+    /// A textured material's container hangs from the entity preamble, as
+    /// in files SketchUp writes, not from the texture. The reader accepts
+    /// either, so a read back cannot tell the two apart.
+    #[test]
+    fn a_textured_materials_container_hangs_from_its_preamble() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2026/house.skp");
+        let mut m = Model::parse(&std::fs::read(path).unwrap()).unwrap();
+        let at = m
+            .materials
+            .iter()
+            .position(|x| matches!(x, crate::Material::Textured { .. }))
+            .expect("a textured material");
+        let crate::Material::Textured { name, .. } = &m.materials[at] else {
+            unreachable!();
+        };
+        let name = name.clone();
+        let owner = Owner::Material(at);
+        m.dictionaries.retain(|a| a.owner != owner);
+        let mut dictionary = crate::Dictionary::new("textured");
+        dictionary.children = vec![crate::Dictionary::new("child")];
+        m.dictionaries.push(crate::Attributes {
+            owner,
+            dictionaries: vec![dictionary],
+        });
+        let built = crate::build17::from_model_for(&m, crate::Release::R2017).unwrap();
+        let (_, c) = File17::collect(&built.file.write().unwrap()).unwrap();
+        let material = c
+            .records
+            .values()
+            .find_map(|b| match b {
+                Body::Material(x) if x.name.text() == name => Some(x),
+                _ => None,
+            })
+            .expect("the material");
+        let texture = material.texture.as_ref().expect("its texture");
+        assert_eq!(texture.attrs.id(), None, "texture.attrs");
+        let container = material.pre.attrs.id().expect("pre.attrs");
+        let Some(Body::AttrContainer(held)) = c.records.get(&container) else {
+            panic!("pre.attrs names no container");
+        };
+        let names: Vec<String> = held
+            .dictionaries
+            .iter()
+            .filter_map(|p| match c.records.get(&p.id()?) {
+                Some(Body::AttrNamed(d)) => Some(d.name.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["textured"]);
+    }
+
+    /// Every record that holds others, as text, and sorted. A store id is
+    /// given relative to that of the record, so the order in which the
+    /// subtree is laid out is part of the text.
+    fn holders(file: &[u8]) -> Vec<String> {
+        fn text(root: u32, id: u32, records: &HashMap<u32, Body>) -> String {
+            let at = i64::from(id) - i64::from(root);
+            at.to_string()
+                + " "
+                + &match records.get(&id) {
+                    Some(Body::AttrNamed(d)) => format!(
+                        "named pid={} four={:?} name={:?} entries={:?} tail={} {}",
+                        d.pre.pid,
+                        d.four,
+                        d.name.text(),
+                        d.entries,
+                        d.tail,
+                        d.pre.attrs.id().map_or(String::new(), |next| format!(
+                            "[{}]",
+                            text(root, next, records)
+                        )),
+                    ),
+                    Some(Body::AttrContainer(c)) => format!(
+                        "container pid={} attrs={} {}",
+                        c.pre.pid,
+                        c.pre.attrs.id().is_some(),
+                        c.dictionaries
+                            .iter()
+                            .filter_map(|p| p.id())
+                            .map(|k| format!("({})", text(root, k, records)))
+                            .collect::<String>()
+                    ),
+                    _ => String::new(),
+                }
+        }
+        let (_, c) = File17::collect(file).unwrap();
+        let mut out: Vec<String> = c
+            .records
+            .iter()
+            .filter(|(_, b)| matches!(b, Body::AttrNamed(d) if d.pre.attrs.id().is_some()))
+            .map(|(id, _)| text(*id, *id, &c.records))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The nested records of a rebuild are the ones SketchUp 2017 wrote:
+    /// their preambles, their four bytes, their order and their tails.
+    #[test]
+    fn a_rebuild_writes_the_nested_records_of_the_source() {
+        let source = nested_file();
+        let want = holders(&source);
+        assert_eq!(want.len(), 4, "{want:#?}");
+        let model = Model::parse(&source).unwrap();
+        let built = crate::build17::from_model_for(&model, crate::Release::R2017).unwrap();
+        assert_eq!(holders(&built.file.write().unwrap()), want);
+    }
+
+    /// What the nested dictionaries of one file, or of several, look
+    /// like (§10.5). Counts only: a level is a dictionary's depth below
+    /// those of its owner.
+    #[derive(Default)]
+    struct NestedSurvey {
+        files: usize,
+        max_level: usize,
+        /// Dictionaries by level.
+        levels: std::collections::BTreeMap<usize, usize>,
+        /// `four` of a `CAttributeNamed`, by (nested, bytes).
+        four: std::collections::BTreeMap<(bool, [u8; 4]), usize>,
+        /// Whether the prefix pid is nonzero, by (object, nested, nonzero).
+        pids: std::collections::BTreeMap<(&'static str, bool, bool), usize>,
+        /// Store ids of what a nested pointer names, against the holder.
+        order: std::collections::BTreeMap<&'static str, usize>,
+        /// `tail` by (nested, value).
+        tail: std::collections::BTreeMap<(bool, u32), usize>,
+    }
+
+    impl NestedSurvey {
+        fn file(&mut self, c: &crate::ar17::Collected) {
+            let records = &c.records;
+            let inner: std::collections::HashSet<u32> = records
+                .values()
+                .filter_map(|b| match b {
+                    Body::AttrNamed(d) => d.pre.attrs.id(),
+                    _ => None,
+                })
+                .collect();
+            if inner.is_empty() {
+                return;
+            }
+            self.files += 1;
+            let mut uses: std::collections::HashMap<u32, usize> = Default::default();
+            for b in records.values() {
+                match b {
+                    Body::AttrNamed(d) => {
+                        if let Some(id) = d.pre.attrs.id() {
+                            *uses.entry(id).or_default() += 1;
+                        }
+                    }
+                    Body::AttrContainer(c) => {
+                        for p in &c.dictionaries {
+                            if let Some(id) = p.id() {
+                                *uses.entry(id).or_default() += 1;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            *self.order.entry("objects named twice").or_default() +=
+                uses.values().filter(|&&n| n > 1).count();
+            let mut roots: Vec<u32> = records
+                .iter()
+                .filter(|(id, b)| matches!(b, Body::AttrContainer(_)) && !inner.contains(id))
+                .map(|(id, _)| *id)
+                .collect();
+            roots.sort();
+            let mut todo: Vec<(u32, usize)> = roots.into_iter().map(|r| (r, 0)).collect();
+            while let Some((container, level)) = todo.pop() {
+                let Some(Body::AttrContainer(c)) = records.get(&container) else {
+                    continue;
+                };
+                let nested = level > 0;
+                *self
+                    .pids
+                    .entry(("container", nested, c.pre.pid != 0))
+                    .or_default() += 1;
+                if c.pre.attrs.id().is_some() {
+                    *self.order.entry("a container with attributes").or_default() += 1;
+                }
+                let mut before = container;
+                for p in &c.dictionaries {
+                    let Some(id) = p.id() else { continue };
+                    let Some(Body::AttrNamed(d)) = records.get(&id) else {
+                        continue;
+                    };
+                    assert!(level < 1000, "a chain of dictionaries does not end");
+                    self.max_level = self.max_level.max(level);
+                    *self.levels.entry(level).or_default() += 1;
+                    *self.four.entry((nested, d.four)).or_default() += 1;
+                    *self.tail.entry((nested, d.tail)).or_default() += 1;
+                    *self
+                        .pids
+                        .entry(("dictionary", nested, d.pre.pid != 0))
+                        .or_default() += 1;
+                    if nested {
+                        // A class declaration takes a slot too, so the
+                        // first of each class is two on.
+                        let step = match id.checked_sub(before) {
+                            Some(1) => "child id: previous + 1",
+                            Some(2) => "child id: previous + 2",
+                            Some(_) => "child id: further on",
+                            None => "child id: earlier",
+                        };
+                        *self.order.entry(step).or_default() += 1;
+                    }
+                    before = id;
+                    if let Some(next) = d.pre.attrs.id() {
+                        let step = match next.checked_sub(id) {
+                            Some(1) => "container id: holder + 1",
+                            Some(2) => "container id: holder + 2",
+                            Some(_) => "container id: further on",
+                            None => "container id: earlier",
+                        };
+                        *self.order.entry(step).or_default() += 1;
+                        // The next sibling follows the whole subtree.
+                        let mut last = next;
+                        let mut walk = vec![next];
+                        while let Some(k) = walk.pop() {
+                            last = last.max(k);
+                            match records.get(&k) {
+                                Some(Body::AttrContainer(c)) => {
+                                    walk.extend(c.dictionaries.iter().filter_map(|p| p.id()))
+                                }
+                                Some(Body::AttrNamed(d)) => walk.extend(d.pre.attrs.id()),
+                                _ => {}
+                            }
+                        }
+                        before = last;
+                        todo.push((next, level + 1));
+                    }
+                }
+            }
+        }
+
+        fn print(&self, what: &str) {
+            eprintln!(
+                "{what}: files with nesting {}, max level {}\n  dictionaries by level {:?}\n  \
+                 four (nested, bytes) {:?}\n  pid (object, nested, nonzero) {:?}\n  \
+                 ids {:?}\n  tail (nested, value) {:?}",
+                self.files,
+                self.max_level,
+                self.levels,
+                self.four,
+                self.pids,
+                self.order,
+                self.tail,
+            );
+        }
+    }
+
+    /// Every `.skp` below `dir`.
+    fn skp_below(dir: PathBuf) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir];
+        while let Some(d) = todo.pop() {
+            for p in std::fs::read_dir(&d)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+            {
+                if p.is_dir() {
+                    todo.push(p);
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("skp")) {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Survey: which classes of object carry attribute dictionaries, the
+    /// dictionary names and value types they hold, and how dictionaries
+    /// nest. `SKPWRIGHT_SURVEY_DIR` names a directory to read whole in
+    /// place of the default files.
     #[test]
     #[ignore]
     fn survey_the_attributes() {
-        use crate::file17::{AttrVal, Body, File17};
+        use crate::file17::AttrVal;
         let mut owners: std::collections::BTreeMap<String, usize> = Default::default();
-        let mut names: std::collections::BTreeMap<(String, String), usize> = Default::default();
+        let mut names: std::collections::BTreeMap<String, usize> = Default::default();
         let mut types: std::collections::BTreeMap<String, usize> = Default::default();
-        let mut nested = 0;
+        let mut all = NestedSurvey::default();
+        // Textured materials, by the pointers that name a container.
+        let mut textured: std::collections::BTreeMap<&str, usize> = Default::default();
         fn kind(v: &AttrVal, types: &mut std::collections::BTreeMap<String, usize>) {
             let k = match v {
                 AttrVal::Nil => "nil",
@@ -1672,52 +2337,61 @@ mod tests {
             };
             *types.entry(k.to_string()).or_default() += 1;
         }
-        for path in files() {
+        let paths = match std::env::var_os("SKPWRIGHT_SURVEY_DIR") {
+            Some(dir) => skp_below(PathBuf::from(dir)),
+            None => files(),
+        };
+        for path in paths {
             let Ok(d) = std::fs::read(&path) else {
                 continue;
             };
-            if d.len() > 60_000_000 {
+            if crate::detect_container(&d) != crate::Container::Stream {
                 continue;
             }
-            let Ok((f, c)) = File17::collect(&d) else {
+            let Ok((_, c)) = File17::collect(&d) else {
                 continue;
             };
-            let file_container = f.space.pre.attrs.id();
             for (owner, container) in &c.attributes {
                 let class = match c.map.get(*owner as usize) {
                     Some(crate::carchive::Slot::Object(e)) => e.class_name().to_string(),
                     _ => "?".into(),
                 };
-                *owners.entry(class.clone()).or_default() += 1;
-                let Some(Body::AttrContainer(_)) = c.records.get(container) else {
-                    continue;
-                };
-                // The dictionaries of this container.
-                for (id, b) in &c.records {
-                    let Body::AttrNamed(dict) = b else { continue };
-                    let _ = id;
-                    let _ = dict;
+                if matches!(c.records.get(container), Some(Body::AttrContainer(_))) {
+                    *owners.entry(class).or_default() += 1;
                 }
             }
-            let _ = file_container;
             for b in c.records.values() {
-                let Body::AttrNamed(dict) = b else { continue };
-                if dict.pre.attrs.id().is_some() {
-                    nested += 1;
+                if let Body::Material(m) = b {
+                    if let Some(t) = &m.texture {
+                        let what = match (t.attrs.id(), m.pre.attrs.id()) {
+                            (Some(_), Some(_)) => "both pointers",
+                            (Some(_), None) => "texture.attrs",
+                            (None, Some(_)) => "pre.attrs",
+                            (None, None) => "none",
+                        };
+                        *textured.entry(what).or_default() += 1;
+                    }
                 }
-                let owner = "dictionary";
-                *names
-                    .entry((owner.to_string(), dict.name.text()))
-                    .or_default() += 1;
+                let Body::AttrNamed(dict) = b else { continue };
+                *names.entry(dict.name.text()).or_default() += 1;
                 for e in &dict.entries {
                     kind(&e.value, &mut types);
                 }
             }
+            let mut one = NestedSurvey::default();
+            one.file(&c);
+            if one.files > 0 {
+                let release = crate::header::parse_header(&d).map(|h| h.version);
+                one.print(&format!("{release:?} {}", path.display()));
+                all.file(&c);
+            }
         }
-        eprintln!("owners: {owners:?}\ntypes: {types:?}\nnested dictionaries: {nested}");
+        eprintln!("owners: {owners:?}\ntypes: {types:?}");
+        all.print("all");
+        eprintln!("textured materials by attribute pointer: {textured:?}");
         let mut v: Vec<_> = names.into_iter().collect();
         v.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-        for ((_, name), n) in v.iter().take(40) {
+        for (name, n) in v.iter().take(40) {
             eprintln!("{n:>7} {name:?}");
         }
     }

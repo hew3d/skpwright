@@ -43,6 +43,7 @@ fn dict(name: &str, tag: i32) -> Dictionary {
             ("nothing".into(), Value::Nil),
         ],
         flag: (tag % 2) as u32,
+        children: Vec::new(),
     }
 }
 
@@ -595,10 +596,13 @@ fn every_carried_field_survives_a_2026_write() {
     let m = model();
     let doc = Document::from_model(&m).unwrap();
     // The `Nil` of each of the material's two dictionaries has no form in
-    // `material.xml`.
+    // `material.xml`, and neither does the flag one of them has.
     assert_eq!(
         doc.notes(),
-        ["2 values of material dictionaries are of types material.xml is not known to hold and are left out"]
+        [
+            "2 values of material dictionaries are of types material.xml is not known to hold and are left out",
+            "1 dictionaries of materials have a flag, which material.xml does not hold, and it is left out",
+        ]
     );
     let b = Model::parse(&doc.write().unwrap()).unwrap();
     assert_eq!(b.container, Container::Zip);
@@ -1055,6 +1059,7 @@ fn a_shadow_studys_time_and_direction_survive_a_2017_write() {
             ("SunRise".into(), Value::Time(1_024_634_242)),
         ],
         flag: 0,
+        children: Vec::new(),
     };
     m.dictionaries = vec![
         Attributes {

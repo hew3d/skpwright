@@ -172,7 +172,7 @@ content; spec §16.27).
 |---|---|---|---|
 | 3, 4, 5, 6, 7, 8 | stream (§14.4) | native files in corpus (10 per release, written by SketchUp Make 2017 saving to the release) | written by Skpwright and accepted by SketchUp Make 2017 |
 | 2013 to 2016 | stream (§14.2) | native files in corpus (10 per release, written by SketchUp Make 2017) | written by Skpwright and accepted by SketchUp Make 2017 |
-| 2017 | stream (§2-§13) | native files in corpus (92 authored pairs, third-party models) | written by Skpwright and accepted by SketchUp Make 2017 |
+| 2017 | stream (§2-§13) | native files in corpus (93 authored pairs, third-party models) | written by Skpwright and accepted by SketchUp Make 2017 |
 | 2018 | stream (§14.5) | native files in corpus (SketchUp 2027's save of each of the 92 2017 models read equivalent, 15 committed) | written by Skpwright (all 92 models) and accepted by SketchUp 2027 with matching content |
 | 2019 | stream (§14.5) | as 2018 (16 committed) | as 2018 |
 | 2020 | stream (§14.5) | as 2018 (20 committed) | as 2018 |
@@ -199,7 +199,7 @@ saving build. In the stream container the build does not change the
 layout (spec §2); in the 2026 container it decides which records a file
 holds, and the model revision is the gate.
 
-- **Reading at scale.** Every 2017 corpus file but `section-plane-deactivated.skp` has a 2026 twin; each twin
+- **Reading at scale.** Every 2017 corpus file but `section-plane-deactivated.skp` and `attr-nested.skp` has a 2026 twin; each twin
   reads equivalent to its original (geometry, hierarchy, materials,
   layers, UVs, scenes, guides, document settings), and the COLLADA-oracle
   tests run on both containers. The 2026 reader is the faster and lighter
@@ -251,7 +251,7 @@ holds, and the model revision is the gate.
   file, which holds none of it.
 - **Values the model has no field for.** A file of releases 2021 to 2027
   read into a `Model` and written again keeps its material dictionaries,
-  nested attribute dictionaries, style descriptions, the previews of
+  style descriptions, the previews of
   its materials and layers, and a set of smaller values, each for as
   long as the object it belongs to is unedited
   ([`docs/WRITING.md`](docs/WRITING.md), "Values carried from a read
@@ -261,8 +261,8 @@ holds, and the model revision is the gate.
 written by SketchUp Make 2017 saving to that release; releases 7 and 8 have also been read from files SketchUp 7 and 8 themselves wrote, models outside the repository;
 nothing written by SketchUp 3 to 6 themselves has been seen, so a few
 layout details of those releases are marked candidate in the spec. Release
-2017 has 92 authored minimal pairs, COLLADA oracles and production-scale
-third-party models, and 2026 has a twin of every 2017 file but one plus a
+2017 has 93 authored minimal pairs, COLLADA oracles and production-scale
+third-party models, and 2026 has a twin of every 2017 file but two plus a
 production model; each other stream-container release has ten committed
 files (eleven from 2018; the checkpoint set,
 [`corpus/README.md`](corpus/README.md)),

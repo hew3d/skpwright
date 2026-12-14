@@ -1,24 +1,31 @@
-//! An attribute dictionary (`0x36b3`) can hold dictionaries of its own, in
-//! `0x36b0`, to several levels:
-//! `0x05dc > 0x05dd > 0x36b1 > 0x36b2 > 0x36b3 > 0x36b0 > …`. They are not in
-//! `Model::dictionaries`; a rewrite in the 2026 container puts the block of a
-//! dictionary back byte for byte while that dictionary and its owner are as
-//! read.
+//! Dictionaries that hold dictionaries: nested `CAttributeNamed` in a stream
+//! file (§10.5), and in a 2021+ file record `0x36b3` with its `0x36b0`,
+//! `0x05dc > 0x05dd > 0x36b1 > 0x36b2 > 0x36b3 > 0x36b0 > …` (§16.8), or
+//! nested XML in a material's document. They are `Dictionary::children`, read
+//! and written at every level, up to 16 below the owner's own.
 //!
-//! No committed file holds any, so they are added to `2026/box.skp` through
-//! `Document`. With `SKPWRIGHT_SAVES21_DIR` naming the collection of
-//! third-party files, the confirmed saves that hold some are checked too.
-//! They are found by size and hash. Unset, that test passes without running.
+//! `2017/attr-nested.skp` and `2027/attr-nested.skp` (its web-app
+//! conversion) hold them on the model, a face and a material. Deeper and
+//! more varied trees are added to `2026/box.skp` through `Document`.
+//!
+//! With `SKPWRIGHT_SAVES21_DIR` naming the collection of third-party files,
+//! the confirmed saves that hold some are checked too; they are found by
+//! size and hash. With `SKPWRIGHT_EXTERNAL_MODELS`, the stream files there
+//! are converted and back. Unset, those tests pass without running.
+//! `SKPWRIGHT_NESTED_OUT` names a file that
+//! [`an_edited_top_level_entry_keeps_every_child`] writes its output to.
 
 mod common;
 mod written;
 
 use std::path::{Path, PathBuf};
 
-use common::{model, sha256};
+use std::collections::BTreeMap;
+
+use common::{corpus_bytes, model, sha256};
 use skpwright::{
-    ArchiveTarget, Attributes, Build, Dictionary, Model, Owner, Record, Release, StreamDocument,
-    Value,
+    ArchiveTarget, Attributes, Build, Diagnostic, Dictionary, Model, Owner, Record, Release,
+    StreamDocument, Value,
 };
 use written::*;
 
@@ -126,11 +133,8 @@ fn fill(r: &mut Record, seen: &mut Vec<String>) {
 fn flat_fixture() -> Vec<u8> {
     let mut m = model(BOX);
     for (owner, name) in HOLDERS {
-        let dictionary = Dictionary {
-            name: name.to_string(),
-            entries: vec![("k".to_string(), Value::Text(name.to_string()))],
-            flag: 0,
-        };
+        let mut dictionary = Dictionary::new(name);
+        dictionary.entries = vec![("k".to_string(), Value::Text(name.to_string()))];
         match m.dictionaries.iter_mut().find(|a| a.owner == owner) {
             Some(a) => a.dictionaries.push(dictionary),
             None => m.dictionaries.push(Attributes {
@@ -182,8 +186,10 @@ fn names(blocks: &[(String, Vec<u8>)]) -> Vec<&str> {
     blocks.iter().map(|b| b.0.as_str()).collect()
 }
 
+/// The row the model's file was written at; 2027 for the web app's
+/// `{27.0.0}`, which the table has no row for.
 fn own_row(m: &Model) -> ArchiveTarget {
-    ArchiveTarget::Build(Build::of_model(m).expect("a row"))
+    Build::of_model(m).map_or(ArchiveTarget::Release(Release::R2027), ArchiveTarget::Build)
 }
 
 fn to(m: &Model, target: ArchiveTarget) -> Vec<u8> {
@@ -214,12 +220,323 @@ fn the_fixture_holds_a_block_on_every_holder() {
     assert_eq!(got, want);
 }
 
-/// Nested dictionaries are no part of the public model.
+// ---------------------------------------------------------------- trees
+
+fn dict(name: &str, entries: Vec<(&str, Value)>, children: Vec<Dictionary>) -> Dictionary {
+    let mut d = Dictionary::new(name);
+    d.entries = entries
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    d.children = children;
+    d
+}
+
+/// The children [`nested`] gives a holder.
+fn fixture_children(mark: &str) -> Vec<Dictionary> {
+    let grandchild = dict(
+        "grandchild",
+        vec![("Position", Value::Vector([1.0, 2.0, 3.0]))],
+        vec![],
+    );
+    let child = dict(
+        "child",
+        vec![
+            ("mark", Value::Text(mark.to_string())),
+            ("is_hidden", Value::Bool(true)),
+            ("Sharpness", Value::Double(0.25)),
+            ("Vertices", Value::Array(vec![Value::Int(3), Value::Int(8)])),
+        ],
+        vec![grandchild],
+    );
+    vec![child, dict("sibling", vec![], vec![])]
+}
+
+/// `outer` of the model in the corpus pair.
+fn model_outer() -> Dictionary {
+    let leaf = dict("leaf", vec![("c", Value::Text("x".to_string()))], vec![]);
+    let inner = dict("inner", vec![("b", Value::Double(2.5))], vec![leaf]);
+    dict("outer", vec![("a", Value::Int(1))], vec![inner])
+}
+
+/// `outer` of the face and of the material in the corpus pair.
+fn short_outer() -> Dictionary {
+    let inner = dict("inner", vec![("b", Value::Double(2.5))], vec![]);
+    dict("outer", vec![("a", Value::Int(1))], vec![inner])
+}
+
+const FACE: Owner = Owner::Face(1, 1);
+const MATERIAL: Owner = Owner::Material(1);
+const STREAM: &str = "2017/attr-nested.skp";
+const TWIN: &str = "2027/attr-nested.skp";
+
+/// Every dictionary `name` with its owner, ordered by owner.
+fn trees(m: &Model, name: &str) -> Vec<(Owner, Dictionary)> {
+    let mut out: Vec<(Owner, Dictionary)> = m
+        .dictionaries
+        .iter()
+        .flat_map(|a| a.dictionaries.iter().map(move |d| (a.owner, d)))
+        .filter(|(_, d)| d.name == name)
+        .map(|(o, d)| (o, d.clone()))
+        .collect();
+    out.sort_by_key(|(o, _)| format!("{o:?}"));
+    out
+}
+
+fn ordered(mut v: Vec<(Owner, Dictionary)>) -> Vec<(Owner, Dictionary)> {
+    v.sort_by_key(|(o, _)| format!("{o:?}"));
+    v
+}
+
+fn corpus_trees() -> Vec<(Owner, Dictionary)> {
+    ordered(vec![
+        (Owner::Model, model_outer()),
+        (FACE, short_outer()),
+        (MATERIAL, short_outer()),
+    ])
+}
+
+fn parse(bytes: &[u8]) -> Model {
+    Model::parse(bytes).unwrap()
+}
+
+/// The bytes and notes of `m` as a stream file of `release`.
+fn stream(m: &Model, release: Release) -> (Vec<u8>, Vec<String>) {
+    let doc = StreamDocument::from_model_with(m, release, env())
+        .unwrap_or_else(|e| panic!("{release:?}: {e}"));
+    (doc.write(), doc.notes().to_vec())
+}
+
+/// `Model::attributes`, each entry with how often it stands.
+fn flat_attributes(m: &Model) -> BTreeMap<String, usize> {
+    flat_attributes_except(m, &[])
+}
+
+/// `flat_attributes` without the entries whose key is in `skip`.
+fn flat_attributes_except(m: &Model, skip: &[&str]) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for a in m
+        .attributes
+        .iter()
+        .filter(|a| !skip.contains(&a.key.as_str()))
+    {
+        *out.entry(format!("{a:?}")).or_insert(0) += 1;
+    }
+    out
+}
+
+/// The entries of `source` that `out` has not, each with how often.
+fn lost_entries(source: &Model, out: &Model) -> BTreeMap<String, usize> {
+    let got = flat_attributes(out);
+    flat_attributes(source)
+        .into_iter()
+        .map(|(entry, n)| {
+            let left = n.saturating_sub(got.get(&entry).copied().unwrap_or(0));
+            (entry, left)
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+// The two readers build `Model::attributes` by different rules, so the list
+// is compared in the source's container, directly or after a round trip back
+// to it; across containers the dictionary trees are compared. The two known
+// differences are named by cause below and checked to be exactly that.
+
+/// Known reader difference, material documents: the stream reader lists the
+/// numbers and bools of a material's dictionaries, the archive reader does
+/// not list those of `material.xml`. These are what the material's `outer`
+/// of the corpus pair gives the stream list.
+fn material_document_entries() -> BTreeMap<String, usize> {
+    let mut m = model(BOX);
+    m.attributes = [
+        ("a", skpwright::AttrValue::Int(1)),
+        ("b", skpwright::AttrValue::F64(2.5)),
+    ]
+    .into_iter()
+    .map(|(key, value)| skpwright::Attribute {
+        key: key.to_string(),
+        value,
+    })
+    .collect();
+    flat_attributes(&m)
+}
+
+/// Known reader difference, large numbers: the stream reader's list drops
+/// numbers of magnitude 1e6 or more, the archive reader's keeps them. In the
+/// corpus pair these are the model's two translations.
+fn large_number_entries(m: &Model) -> BTreeMap<String, usize> {
+    let mut only = model(BOX);
+    only.attributes = m
+        .attributes
+        .iter()
+        .filter(|a| matches!(a.value, skpwright::AttrValue::F64(x) if x.abs() >= 1e6))
+        .cloned()
+        .collect();
+    let keys: Vec<&str> = only.attributes.iter().map(|a| a.key.as_str()).collect();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert!(
+        keys.contains(&"ModelTranslationX") && keys.contains(&"ModelTranslationY"),
+        "{keys:?}"
+    );
+    flat_attributes(&only)
+}
+
+/// `out` has every entry of `source` whose key is not in `skip`, as often.
+fn has_the_entries(source: &Model, out: &Model, what: &str, skip: &[&str]) {
+    let got = flat_attributes_except(out, skip);
+    for (entry, n) in flat_attributes_except(source, skip) {
+        assert!(
+            got.get(&entry).is_some_and(|&g| g >= n),
+            "{what}: {n}x {entry}, found {:?}",
+            got.get(&entry)
+        );
+    }
+}
+
+// ---------------------------------------------------------------- reading
+
 #[test]
-fn nested_dictionaries_are_not_listed() {
-    let with = Model::parse(&fixture()).unwrap();
-    let without = Model::parse(&flat_fixture()).unwrap();
-    assert_eq!(with.dictionaries, without.dictionaries);
+fn stream_read_lists_children() {
+    assert_eq!(trees(&model(STREAM), "outer"), corpus_trees());
+}
+
+#[test]
+fn archive_read_lists_children() {
+    assert_eq!(trees(&model(TWIN), "outer"), corpus_trees());
+}
+
+#[test]
+fn nested_dictionaries_are_listed() {
+    let with = parse(&fixture());
+    for (owner, name) in HOLDERS {
+        let found = trees(&with, name);
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].0, owner, "{name}");
+        assert_eq!(found[0].1.children, fixture_children(name), "{name}");
+    }
+}
+
+/// A child is no dictionary of its owner's list.
+#[test]
+fn a_child_is_not_listed_beside_its_parent() {
+    for m in [model(STREAM), model(TWIN), parse(&fixture())] {
+        for name in ["inner", "leaf", "child", "grandchild", "sibling"] {
+            assert!(trees(&m, name).is_empty(), "{name}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------- rebuilds
+
+#[test]
+fn a_rebuild_of_each_corpus_file_keeps_every_level_and_attribute() {
+    // The stream file: the list in its own container, and after 2027 and
+    // back. In 2027 it lacks the material document's entries and no other.
+    let source = model(STREAM);
+    let old = parse(&stream(&source, Release::R2017).0);
+    assert_eq!(trees(&old, "outer"), corpus_trees(), "{STREAM}, stream");
+    has_the_entries(&source, &old, "stream", &[]);
+    let archive = parse(&to(&source, ArchiveTarget::ByContent));
+    assert_eq!(
+        trees(&archive, "outer"),
+        corpus_trees(),
+        "{STREAM}, archive"
+    );
+    assert_eq!(
+        lost_entries(&source, &archive),
+        material_document_entries(),
+        "{STREAM}, archive"
+    );
+    let back = parse(&stream(&archive, Release::R2017).0);
+    assert_eq!(trees(&back, "outer"), corpus_trees(), "{STREAM}, back");
+    has_the_entries(&source, &back, "archive and back", &[]);
+
+    // The 2027 twin: the list in its own container, and after 2017 and back.
+    // In 2017 it lacks the large numbers and no other.
+    let source = model(TWIN);
+    let archive = parse(&to(&source, own_row(&source)));
+    assert_eq!(trees(&archive, "outer"), corpus_trees(), "{TWIN}, archive");
+    has_the_entries(&source, &archive, "archive", &[]);
+    let old = parse(&stream(&source, Release::R2017).0);
+    assert_eq!(trees(&old, "outer"), corpus_trees(), "{TWIN}, stream");
+    assert_eq!(
+        lost_entries(&source, &old),
+        large_number_entries(&source),
+        "{TWIN}, stream"
+    );
+    let back = parse(&write(&old, Release::R2027).0);
+    assert_eq!(trees(&back, "outer"), corpus_trees(), "{TWIN}, back");
+    has_the_entries(&source, &back, "stream and back", &[]);
+}
+
+/// The flat list of a 2021+ file does not depend on whether a dictionary
+/// that has nothing to do with an entry holds another: the entries of
+/// `material.xml` are not listed either way.
+#[test]
+fn an_unrelated_nesting_dictionary_does_not_change_the_flat_list() {
+    fn flatten(m: &mut Model) {
+        for d in m.dictionaries.iter_mut().flat_map(|a| &mut a.dictionaries) {
+            d.children.clear();
+        }
+    }
+    let mut m = model(TWIN);
+    flatten(&mut m);
+    let flat = parse(&write(&m, Release::R2027).0);
+    // Text only, so the added dictionaries bring no entry of their own.
+    let text = |k| vec![(k, Value::Text("t".to_string()))];
+    m.dictionaries.push(Attributes {
+        owner: Owner::Layer(0),
+        dictionaries: vec![dict(
+            "unrelated",
+            text("k"),
+            vec![dict("below", text("j"), vec![])],
+        )],
+    });
+    let nested = parse(&write(&m, Release::R2027).0);
+    assert_eq!(trees(&nested, "unrelated").len(), 1);
+    assert_eq!(trees(&nested, "unrelated")[0].1.children.len(), 1);
+    assert_eq!(trees(&flat, "outer"), trees(&nested, "outer"));
+    assert_eq!(flat_attributes(&nested), flat_attributes(&flat));
+}
+
+/// One release of each attribute layout: with the tail after the entries
+/// (from 7) and without it.
+#[test]
+fn each_attribute_layout_keeps_every_level() {
+    let source = model(STREAM);
+    for release in [Release::R6, Release::R2013, Release::R2020] {
+        // Release 6 holds no ModelProperties, so its rebuild has neither of
+        // these attributes.
+        let skip: &[&str] = if release == Release::R6 {
+            &["IsClassified", "IsDynamic"]
+        } else {
+            &[]
+        };
+        let back = parse(&stream(&source, release).0);
+        assert_eq!(trees(&back, "outer"), corpus_trees(), "{release:?}");
+        has_the_entries(&source, &back, &format!("{release:?}"), skip);
+    }
+}
+
+#[test]
+fn stream_to_archive_and_back_keeps_every_level() {
+    let source = model(STREAM);
+    let archive = parse(&write(&source, Release::R2027).0);
+    assert_eq!(trees(&archive, "outer"), corpus_trees(), "2027");
+    let back = parse(&stream(&archive, Release::R2017).0);
+    assert_eq!(trees(&back, "outer"), corpus_trees(), "2017 again");
+    has_the_entries(&source, &back, "2017 again", &[]);
+}
+
+#[test]
+fn archive_to_stream_and_back_keeps_every_level() {
+    let source = model(TWIN);
+    let old = parse(&stream(&source, Release::R2017).0);
+    assert_eq!(trees(&old, "outer"), corpus_trees(), "2017");
+    let back = parse(&write(&old, Release::R2027).0);
+    assert_eq!(trees(&back, "outer"), corpus_trees(), "2027 again");
+    has_the_entries(&source, &back, "2027 again", &[]);
 }
 
 #[test]
@@ -241,8 +558,10 @@ fn a_rewrite_keeps_every_block_byte_for_byte() {
     }
 }
 
+/// An edit of an owning dictionary's own entries or name generates its
+/// block from the children, which are the stored ones.
 #[test]
-fn an_edit_to_the_owning_dictionary_drops_its_block() {
+fn an_edit_to_an_owning_dictionary_keeps_its_block() {
     type Edit = fn(&mut Dictionary);
     let edits: [(&str, Edit); 3] = [
         ("a value", |d| d.entries[0].1 = Value::Int(1)),
@@ -256,24 +575,129 @@ fn an_edit_to_the_owning_dictionary_drops_its_block() {
         for (what, edit) in edits {
             let mut m = Model::parse(&file).unwrap();
             edit(dictionary(&mut m, owner, name));
+            let new_name = dictionary_names(&m, owner, name);
             let got = blocks(&to(&m, own_row(&m)));
-            let want: Vec<&str> = {
-                let mut v: Vec<&str> = HOLDERS.iter().map(|h| h.1).filter(|n| *n != name).collect();
-                v.sort();
-                v
-            };
-            assert_eq!(names(&got), want, "{name}: {what}");
-            for (n, held) in got {
-                assert_eq!(held, nested(&n).to_bytes(), "{name}: {what}: {n}");
-            }
+            let mut want: Vec<(String, Vec<u8>)> = HOLDERS
+                .iter()
+                .map(|h| {
+                    let as_written = if h.1 == name { &new_name[..] } else { h.1 };
+                    (as_written.to_string(), nested(h.1).to_bytes())
+                })
+                .collect();
+            want.sort();
+            assert_eq!(got, want, "{name}: {what}");
         }
     }
 }
 
-/// The key of a block is its dictionary's place in the owner's list: after
-/// the removal of an earlier one, no other dictionary takes the block.
+/// The name of the dictionary of `owner` that is `name`, or `name` with
+/// an `x`.
+fn dictionary_names(m: &Model, owner: Owner, name: &str) -> String {
+    m.dictionaries
+        .iter()
+        .filter(|a| a.owner == owner)
+        .flat_map(|a| &a.dictionaries)
+        .find(|d| d.name == name || d.name == format!("{name}x"))
+        .expect("the dictionary")
+        .name
+        .clone()
+}
+
 #[test]
-fn a_block_does_not_move_to_another_dictionary() {
+fn an_edited_top_level_entry_keeps_every_child() {
+    let mut m = model(TWIN);
+    for owner in [Owner::Model, FACE, MATERIAL] {
+        dictionary(&mut m, owner, "outer").entries[0].1 = Value::Int(7);
+    }
+    let bytes = to(&m, own_row(&m));
+    if let Some(path) = std::env::var_os("SKPWRIGHT_NESTED_OUT") {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let mut want = corpus_trees();
+    for (_, d) in &mut want {
+        d.entries[0].1 = Value::Int(7);
+    }
+    assert_eq!(trees(&parse(&bytes), "outer"), want);
+}
+
+#[test]
+fn an_edited_child_is_written() {
+    for archive in [true, false] {
+        let mut m = model(TWIN);
+        for owner in [Owner::Model, FACE, MATERIAL] {
+            let outer = dictionary(&mut m, owner, "outer");
+            assert_eq!(outer.children.len(), 1, "{owner:?}: inner");
+            outer.children[0].entries[0].1 = Value::Double(3.5);
+        }
+        let bytes = if archive {
+            to(&m, own_row(&m))
+        } else {
+            stream(&m, Release::R2017).0
+        };
+        let mut want = corpus_trees();
+        for (_, d) in &mut want {
+            d.children[0].entries[0].1 = Value::Double(3.5);
+        }
+        assert_eq!(trees(&parse(&bytes), "outer"), want, "archive: {archive}");
+    }
+}
+
+#[test]
+fn a_childs_flag_survives_a_write() {
+    let mut m = model(TWIN);
+    dictionary(&mut m, Owner::Model, "outer").children[0].flag = 1;
+    let mut want = corpus_trees();
+    for (_, d) in want.iter_mut().filter(|t| t.0 == Owner::Model) {
+        d.children[0].flag = 1;
+    }
+    for (what, writer) in WRITERS {
+        assert_eq!(trees(&parse(&writer(&m).0), "outer"), want, "{what}");
+    }
+}
+
+/// Take the dictionary `name` from `from` and give it to `to`.
+fn move_to(m: &mut Model, name: &str, from: Owner, to: Owner) {
+    let mut moved = None;
+    for a in m.dictionaries.iter_mut().filter(|a| a.owner == from) {
+        if let Some(at) = a.dictionaries.iter().position(|d| d.name == name) {
+            moved = Some(a.dictionaries.remove(at));
+        }
+    }
+    let dictionary = moved.expect("the dictionary");
+    match m.dictionaries.iter_mut().find(|a| a.owner == to) {
+        Some(a) => a.dictionaries.push(dictionary),
+        None => m.dictionaries.push(Attributes {
+            owner: to,
+            dictionaries: vec![dictionary],
+        }),
+    }
+}
+
+#[test]
+fn a_moved_dictionary_keeps_its_children() {
+    for file in [STREAM, TWIN] {
+        let mut m = model(file);
+        move_to(&mut m, "outer", Owner::Model, Owner::Layer(0));
+        let want = ordered(vec![
+            (Owner::Layer(0), model_outer()),
+            (FACE, short_outer()),
+            (MATERIAL, short_outer()),
+        ]);
+        let target = if file == TWIN {
+            own_row(&m)
+        } else {
+            ArchiveTarget::ByContent
+        };
+        assert_eq!(trees(&parse(&to(&m, target)), "outer"), want, "{file}");
+        let old = parse(&stream(&m, Release::R2017).0);
+        assert_eq!(trees(&old, "outer"), want, "{file}: stream");
+    }
+}
+
+/// After the removal of an earlier dictionary every other one keeps its
+/// own block, at its new place.
+#[test]
+fn removing_an_earlier_dictionary_keeps_every_other_block() {
     let mut m = Model::parse(&fixture()).unwrap();
     let list = m
         .dictionaries
@@ -287,39 +711,296 @@ fn a_block_does_not_move_to_another_dictionary() {
         .unwrap();
     list.dictionaries.remove(at);
     let got = blocks(&to(&m, own_row(&m)));
-    for (name, held) in &got {
-        assert_eq!(*held, nested(name).to_bytes(), "{name}");
-    }
-    let got = names(&got);
-    assert!(!got.contains(&"nest_model"), "{got:?}");
-    for kept in ["nest_definition", "nest_face", "nest_layer"] {
-        assert!(got.contains(&kept), "{kept}: {got:?}");
-    }
+    let mut want: Vec<(String, Vec<u8>)> = HOLDERS
+        .iter()
+        .filter(|h| h.1 != "nest_model")
+        .map(|h| (h.1.to_string(), nested(h.1).to_bytes()))
+        .collect();
+    want.sort();
+    assert_eq!(got, want);
 }
 
-/// The fingerprint takes the owner's name.
 #[test]
-fn renaming_the_owner_drops_its_blocks() {
+fn renaming_the_owner_keeps_its_blocks() {
     let file = fixture();
     let mut m = Model::parse(&file).unwrap();
     m.layers[0].name.push('x');
-    let got = blocks(&to(&m, own_row(&m)));
-    assert_eq!(
-        names(&got),
-        ["nest_definition", "nest_face", "nest_model", "nest_model_2"]
-    );
+    assert_eq!(blocks(&to(&m, own_row(&m))), blocks(&file));
 }
 
-/// The stream container carries none: a file written from the model read
-/// back from it holds empty blocks. (Passes before the change.)
 #[test]
-fn a_stream_file_carries_no_block() {
-    let m = Model::parse(&fixture()).unwrap();
-    let stream = StreamDocument::from_model(&m, Release::R2017)
-        .unwrap()
-        .write();
-    let back = Model::parse(&stream).unwrap();
-    assert!(blocks(&write(&back, Release::R2027).0).is_empty());
+fn renaming_a_material_keeps_its_children() {
+    let mut m = model(TWIN);
+    match &mut m.materials[1] {
+        skpwright::Material::Solid { name, .. } | skpwright::Material::Textured { name, .. } => {
+            name.push('x')
+        }
+    }
+    assert_eq!(trees(&parse(&to(&m, own_row(&m))), "outer"), corpus_trees());
+}
+
+// ------------------------------------------- generated blocks, stored form
+
+/// Add an entry to every dictionary whose name is one of `names`: the
+/// carried block is no longer of the dictionary as read, and the write
+/// generates it from the children. Returns how many were touched.
+fn touch(m: &mut Model, names: &[&str]) -> usize {
+    let mut n = 0;
+    for d in m.dictionaries.iter_mut().flat_map(|a| &mut a.dictionaries) {
+        if names.contains(&d.name.as_str()) {
+            d.entries
+                .push(("skpwright_probe".to_string(), Value::Int(1)));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// `file` written at its own row with the block of every dictionary that
+/// has one generated.
+fn regenerated(file: &[u8]) -> Vec<u8> {
+    let want = blocks(file);
+    let mut m = parse(file);
+    let held: Vec<&str> = names(&want);
+    assert!(touch(&mut m, &held) >= want.len(), "every holder is listed");
+    to(&m, own_row(&m))
+}
+
+/// The `0x36b0` payloads that hold something, sorted: equal before and
+/// after a write that generates each of them.
+fn generated_equals_stored(file: &[u8]) -> Result<(), String> {
+    let want = blocks(file);
+    let got = blocks(&regenerated(file));
+    if got == want {
+        return Ok(());
+    }
+    Err(format!(
+        "{} blocks, {} of them equal to the {} stored",
+        got.len(),
+        got.iter().filter(|b| want.binary_search(b).is_ok()).count(),
+        want.len()
+    ))
+}
+
+#[test]
+fn generated_blocks_equal_the_fixtures() {
+    generated_equals_stored(&fixture()).unwrap();
+}
+
+#[test]
+fn generated_blocks_equal_the_web_twin() {
+    let file = corpus_bytes(TWIN);
+    assert_eq!(names(&blocks(&file)), ["outer", "outer"]);
+    generated_equals_stored(&file).unwrap();
+}
+
+/// A stream file carries no bytes: every block written from it is
+/// generated, and is the one the web app wrote for the same tree.
+#[test]
+fn blocks_generated_from_a_stream_file_equal_the_web_twin() {
+    let out = write(&model(STREAM), Release::R2027).0;
+    assert_eq!(blocks(&out), blocks(&corpus_bytes(TWIN)));
+}
+
+// ------------------------------------------------------- unknown records
+
+/// A record the model does not read survives in a block while the block
+/// is written as read; a generated block loses it, with a note.
+#[test]
+fn a_generated_block_notes_the_unknown_records_it_loses() {
+    // Added before the tree is serialized: once parsed, a block is a leaf
+    // whose records `add_unknown` cannot reach.
+    let plain = fixture();
+    let odd = odd_fixture();
+    assert_ne!(
+        blocks(&odd),
+        blocks(&plain),
+        "the unknown record is in a block"
+    );
+
+    let m = parse(&odd);
+    let (same, _) = write(&m, Release::R2027);
+    assert_eq!(blocks(&same), blocks(&odd), "unedited");
+
+    let notes = |file: &[u8]| {
+        let mut m = parse(file);
+        assert_eq!(touch(&mut m, &["nest_model"]), 1);
+        write(&m, Release::R2027).1
+    };
+    let (with, without) = (notes(&odd), notes(&plain));
+    assert_eq!(with.len(), without.len() + 1, "{with:?}");
+    assert_eq!(unknown_lost(&with), Some(1), "{with:?}");
+    assert_eq!(unknown_lost(&without), None, "{without:?}");
+}
+
+/// [`fixture`] with a record the model does not read in the `child` of every
+/// holder's block.
+fn odd_fixture() -> Vec<u8> {
+    fn add_unknown(r: &mut Record) {
+        let is_child =
+            r.tag == 0x36B3 && r.get(0x36B4).map(Record::text).as_deref() == Some("child");
+        if let Some(kids) = r.children_mut() {
+            kids.iter_mut().for_each(add_unknown);
+            if is_child {
+                kids.push(Record::leaf(0x7ABC, vec![1]));
+            }
+        }
+    }
+    let mut d = doc(&flat_fixture());
+    let mut tree = d.tree().expect("model.dat");
+    let mut seen = Vec::new();
+    fill(&mut tree, &mut seen);
+    assert_eq!(seen.len(), HOLDERS.len(), "{seen:?}");
+    add_unknown(&mut tree);
+    d.set_tree(&tree);
+    d.write().unwrap()
+}
+
+/// The count of the note about unknown records left out of nested blocks,
+/// where there is one.
+fn unknown_lost(notes: &[String]) -> Option<usize> {
+    const BEFORE: &str = "records the model does not read in the nested blocks of ";
+    let mut found = notes.iter().filter_map(|n| n.strip_prefix(BEFORE));
+    let note = found.next()?;
+    assert!(found.next().is_none(), "one note: {notes:?}");
+    let count = note.split(' ').next().and_then(|t| t.parse().ok());
+    Some(count.unwrap_or_else(|| panic!("{note}")))
+}
+
+/// `box.skp` with `with` as the `0x36b0` of `nest_model`.
+fn with_model_block(with: &Record) -> Vec<u8> {
+    fn replace(r: &mut Record, with: &Record) {
+        let holder =
+            r.tag == 0x36B3 && r.get(0x36B4).map(Record::text).as_deref() == Some("nest_model");
+        if let Some(kids) = r.children_mut() {
+            if holder {
+                let at = kids.iter().position(|k| k.tag == 0x36B0).expect("0x36b0");
+                kids[at] = with.clone();
+            } else {
+                kids.iter_mut().for_each(|k| replace(k, with));
+            }
+        }
+    }
+    let mut d = doc(&flat_fixture());
+    let mut tree = d.tree().expect("model.dat");
+    replace(&mut tree, with);
+    d.set_tree(&tree);
+    d.write().unwrap()
+}
+
+/// A block, or a wrapper inside it, whose payload is not records holds
+/// something the model does not read: written as read while the dictionary
+/// is unedited, and noted when a generated block takes its place.
+#[test]
+fn a_block_that_is_not_records_is_noted_when_it_is_lost() {
+    // A record header whose length runs past the payload.
+    let garbage = vec![0xDC, 0x05, 0xFF, 0xFF, 0x00, 0x00, 0x01, 0x02];
+    let bad = |tag| Record::leaf(tag, garbage.clone());
+    let cases = [
+        ("0x36b0", bad(0x36B0)),
+        ("0x05dc", Record::kids(0x36B0, vec![bad(0x05DC)])),
+        (
+            "0x05dd",
+            Record::kids(0x36B0, vec![Record::kids(0x05DC, vec![bad(0x05DD)])]),
+        ),
+        (
+            "0x36b1",
+            Record::kids(
+                0x36B0,
+                vec![Record::kids(
+                    0x05DC,
+                    vec![Record::kids(0x05DD, vec![bad(0x36B1)])],
+                )],
+            ),
+        ),
+    ];
+    let mut problems = Vec::new();
+    for (what, held) in cases {
+        let file = with_model_block(&held);
+        let stored = vec![("nest_model".to_string(), held.to_bytes())];
+        assert_eq!(blocks(&file), stored, "{what}: the fixture");
+
+        let mut m = parse(&file);
+        let (same, notes) = write(&m, Release::R2027);
+        assert_eq!(blocks(&same), stored, "{what}: unedited");
+        assert_eq!(unknown_lost(&notes), None, "{what}: {notes:?}");
+
+        assert_eq!(touch(&mut m, &["nest_model"]), 1);
+        let (_, notes) = write(&m, Release::R2027);
+        if unknown_lost(&notes) != Some(1) {
+            problems.push(format!("{what}: {notes:?}"));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A stream target writes no block as read, so every dictionary whose block
+/// holds unknown records loses them, edited or not: the same note and count
+/// as an archive write that generates each of those blocks.
+#[test]
+fn a_stream_write_notes_the_unknown_records_it_loses() {
+    let held: Vec<&str> = HOLDERS.iter().map(|h| h.1).collect();
+    let odd = parse(&odd_fixture());
+    let mut edited = odd.clone();
+    assert_eq!(touch(&mut edited, &held), HOLDERS.len());
+    // A removed dictionary counts, for either target.
+    let mut removed = edited.clone();
+    for a in &mut removed.dictionaries {
+        a.dictionaries.retain(|d| d.name != "nest_model");
+    }
+
+    let archive = unknown_lost(&write(&edited, Release::R2027).1);
+    assert_eq!(archive, Some(HOLDERS.len()), "archive");
+    for (what, m) in [
+        ("unedited", &odd),
+        ("edited", &edited),
+        ("removed", &removed),
+    ] {
+        let notes = stream(m, Release::R2017).1;
+        assert_eq!(unknown_lost(&notes), archive, "{what}: {notes:?}");
+    }
+
+    let plain = parse(&fixture());
+    let mut plain_edited = plain.clone();
+    assert_eq!(touch(&mut plain_edited, &held), HOLDERS.len());
+    for (what, m) in [("unedited", &plain), ("edited", &plain_edited)] {
+        let notes = stream(m, Release::R2017).1;
+        assert_eq!(unknown_lost(&notes), None, "{what}: {notes:?}");
+    }
+}
+
+/// A stream file holds the children as dictionaries of its own, and the
+/// blocks written from it are the stored ones.
+#[test]
+fn a_stream_file_carries_every_level() {
+    let file = fixture();
+    let m = Model::parse(&file).unwrap();
+    let back = parse(&stream(&m, Release::R2017).0);
+    for (owner, name) in HOLDERS {
+        let found = trees(&back, name);
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].0, owner, "{name}");
+        assert_eq!(found[0].1.children, fixture_children(name), "{name}");
+    }
+    assert_eq!(blocks(&write(&back, Release::R2027).0), blocks(&file));
+}
+
+/// The check for unknown records in a block takes time linear in their
+/// number: unknown records and then repeats of a known one, a million
+/// each, took tens of seconds when every record was compared with all
+/// those before it.
+#[test]
+fn a_block_of_very_many_records_reads_in_linear_time() {
+    const HALF: usize = 1_000_000;
+    let mut kids = vec![Record::empty(0x36B0)];
+    kids.extend((0..HALF).map(|_| Record::empty(0x7ABC)));
+    kids.extend((0..HALF).map(|_| Record::string(0x36B4, "wide")));
+    let file = with_model_block(&block(vec![Record::kids(0x36B3, kids)]));
+    let start = std::time::Instant::now();
+    let m = Model::parse(&file).unwrap();
+    let took = start.elapsed();
+    assert_eq!(trees(&m, "nest_model")[0].1.children.len(), 1);
+    assert!(took.as_secs() < 10, "read in {took:?}");
 }
 
 // ------------------------------------------- equal dictionaries, two owners
@@ -386,11 +1067,11 @@ fn twin_fixture(file: &str, owners: [Owner; 2], ids: [u32; 2]) -> Vec<u8> {
         );
         m.dictionaries.push(Attributes {
             owner,
-            dictionaries: vec![Dictionary {
-                name: "twin".to_string(),
-                entries: vec![("k".to_string(), Value::Text("same".to_string()))],
-                flag: 0,
-            }],
+            dictionaries: vec![dict(
+                "twin",
+                vec![("k", Value::Text("same".to_string()))],
+                vec![],
+            )],
         });
     }
     let mut d = doc(&write(&m, Release::R2027).0);
@@ -428,7 +1109,8 @@ fn instance_twins() -> (Vec<u8>, [u32; 2]) {
     (twin_fixture(HOUSE, owners, ids), ids)
 }
 
-/// Each surviving owner holds its own block or none.
+/// Each surviving owner holds its own block, generated where the carried
+/// bytes no longer fit.
 fn assert_no_block_moved(m: &Model, ids: [u32; 2], survivors: &[usize]) {
     let got = twins(&to(m, own_row(m)));
     let found: Vec<u32> = got.iter().map(|t| t.0).collect();
@@ -437,9 +1119,10 @@ fn assert_no_block_moved(m: &Model, ids: [u32; 2], survivors: &[usize]) {
     assert_eq!(found, want, "the owners of `twin`");
     for (id, held) in got {
         let at = ids.iter().position(|&i| i == id).unwrap();
-        assert!(
-            held.len() == EMPTY || held == nested(MARKS[at]).to_bytes(),
-            "the {} owner holds another block",
+        assert_eq!(
+            held,
+            nested(MARKS[at]).to_bytes(),
+            "the {} owner",
             MARKS[at]
         );
     }
@@ -522,21 +1205,570 @@ fn a_block_does_not_move_to_the_instance_that_takes_a_deleted_ones_place() {
 
 // --------------------------------------------------------- the stream notes
 
-/// A stream target writes no block, and its notes say so.
+fn says_nested(notes: &[String]) -> usize {
+    notes
+        .iter()
+        .filter(|n| n.contains("nested dictionar"))
+        .count()
+}
+
+/// A stream target writes every level, with nothing to note.
 #[test]
-fn a_stream_file_notes_the_blocks_it_drops() {
-    let notes = |file: &[u8]| {
-        let m = Model::parse(file).unwrap();
-        StreamDocument::from_model(&m, Release::R2017)
-            .unwrap()
-            .notes()
-            .to_vec()
+fn a_stream_file_notes_no_nested_dictionaries() {
+    let m = Model::parse(&fixture()).unwrap();
+    let notes = stream(&m, Release::R2017).1;
+    assert_eq!(says_nested(&notes), 0, "{notes:?}");
+}
+
+/// The first number of the note about a release without attributes.
+fn left_out(m: &Model) -> usize {
+    let notes = stream(m, Release::R3).1;
+    let note = notes
+        .iter()
+        .find(|n| n.starts_with("attribute dictionaries are not stored"))
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    note.rsplit("; ")
+        .next()
+        .and_then(|t| t.split(' ').next())
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("{note}"))
+}
+
+#[test]
+fn a_release_without_attributes_counts_the_children() {
+    let flat = model(BOX);
+    let mut deep = model(BOX);
+    let add = |m: &mut Model, children| {
+        m.dictionaries.push(Attributes {
+            owner: Owner::Layer(0),
+            dictionaries: vec![dict("counted", vec![], children)],
+        })
     };
-    let says = |n: &&String| n.contains("nested dictionar");
-    let without = notes(&flat_fixture());
-    assert_eq!(without.iter().filter(says).count(), 0, "{without:?}");
-    let with = notes(&fixture());
-    assert_eq!(with.iter().filter(says).count(), 1, "{with:?}");
+    let mut flat_one = flat;
+    add(&mut flat_one, vec![]);
+    let inner = dict("inner", vec![], vec![dict("leaf", vec![], vec![])]);
+    add(&mut deep, vec![inner]);
+    assert_eq!(left_out(&deep), left_out(&flat_one) + 2);
+}
+
+/// What the writer applies to a dictionary it applies to a child.
+#[test]
+fn an_entry_a_child_cannot_hold_is_noted() {
+    let noted = |key: &str| {
+        let mut m = model(BOX);
+        let child = dict("child", vec![(key, Value::Int(1))], vec![]);
+        m.dictionaries.push(Attributes {
+            owner: Owner::Layer(0),
+            dictionaries: vec![dict("holder", vec![], vec![child])],
+        });
+        stream(&m, Release::R2017)
+            .1
+            .iter()
+            .filter(|n| n.contains("empty key"))
+            .count()
+    };
+    assert_eq!((noted("k"), noted("")), (0, 1));
+}
+
+/// A release without the tail notes the flag of a child as of any other.
+#[test]
+fn the_flag_of_a_child_is_noted_by_a_release_without_it() {
+    let notes = |flag| {
+        let mut m = model(BOX);
+        m.dictionaries.clear();
+        let mut child = Dictionary::new("child");
+        child.flag = flag;
+        m.dictionaries.push(Attributes {
+            owner: Owner::Layer(0),
+            dictionaries: vec![dict("holder", vec![], vec![child])],
+        });
+        stream(&m, Release::R6)
+            .1
+            .iter()
+            .filter(|n| n.contains("dictionary flags"))
+            .count()
+    };
+    assert_eq!((notes(0), notes(1)), (0, 1));
+}
+
+/// The settings and lists are owners like any other.
+#[test]
+fn the_dictionaries_of_settings_keep_their_children() {
+    let owners = [Owner::RenderingOptions, Owner::Materials, Owner::ShadowInfo];
+    let mut m = model(BOX);
+    for owner in owners {
+        m.dictionaries.retain(|a| a.owner != owner);
+        m.dictionaries.push(Attributes {
+            owner,
+            dictionaries: vec![dict("settings", vec![], vec![short_outer()])],
+        });
+    }
+    let want = trees(&m, "settings");
+    for (what, writer) in WRITERS {
+        let back = parse(&writer(&m).0);
+        assert_eq!(trees(&back, "settings"), want, "{what}");
+    }
+}
+
+// ----------------------------------------------------------------- limits
+
+/// The deepest level kept, counted below the owner's own dictionaries.
+const LIMIT: usize = 16;
+
+/// A dictionary `deep` with `levels` dictionaries below it, each inside
+/// the one before.
+fn chain(levels: usize) -> Dictionary {
+    let mut d = dict("level", vec![("n", Value::Int(levels as i32))], vec![]);
+    for n in (1..levels).rev() {
+        d = dict("level", vec![("n", Value::Int(n as i32))], vec![d]);
+    }
+    let children = if levels == 0 { vec![] } else { vec![d] };
+    dict("deep", vec![("n", Value::Int(0))], children)
+}
+
+fn depth_of(d: &Dictionary) -> usize {
+    d.children.first().map_or(0, |c| 1 + depth_of(c))
+}
+
+/// The twin with a chain on the model and one on the material, which is
+/// written as XML.
+fn with_chains(levels: usize) -> Model {
+    let mut m = model(TWIN);
+    for owner in [Owner::Model, MATERIAL] {
+        m.dictionaries.push(Attributes {
+            owner,
+            dictionaries: vec![chain(levels)],
+        });
+    }
+    m
+}
+
+fn assert_chains(m: &Model, levels: usize, what: &str) {
+    let found = trees(m, "deep");
+    let want = ordered(vec![
+        (Owner::Model, chain(levels)),
+        (MATERIAL, chain(levels)),
+    ]);
+    assert_eq!(found.len(), 2, "{what}");
+    for (f, w) in found.iter().zip(&want) {
+        assert_eq!((f.0, depth_of(&f.1)), (w.0, levels), "{what}");
+        assert_eq!(f, w, "{what}");
+    }
+}
+
+fn nesting_diagnostics(m: &Model) -> Vec<(Owner, usize)> {
+    m.diagnostics
+        .iter()
+        .filter_map(|d| match d {
+            Diagnostic::DictionaryNesting { owner, level } => Some((*owner, *level)),
+            _ => None,
+        })
+        .collect()
+}
+
+type Writer = (&'static str, fn(&Model) -> (Vec<u8>, Vec<String>));
+
+const WRITERS: [Writer; 2] = [
+    ("stream", |m| stream(m, Release::R2017)),
+    ("archive", |m| write(m, Release::R2027)),
+];
+
+#[test]
+fn sixteen_levels_are_written_and_read_without_a_note() {
+    for (what, writer) in WRITERS {
+        let (bytes, notes) = writer(&with_chains(LIMIT));
+        let (_, plain) = writer(&with_chains(0));
+        assert_eq!(notes, plain, "{what}");
+        let back = parse(&bytes);
+        assert_chains(&back, LIMIT, what);
+        assert_eq!(nesting_diagnostics(&back), [], "{what}");
+    }
+}
+
+/// Four levels too many on each of two owners: the writers leave out
+/// eight dictionaries and say how many.
+#[test]
+fn the_writers_cut_past_sixteen_levels() {
+    for (what, writer) in WRITERS {
+        let (bytes, notes) = writer(&with_chains(LIMIT + 4));
+        let (_, kept) = writer(&with_chains(LIMIT));
+        let added: Vec<&String> = notes.iter().filter(|n| !kept.contains(n)).collect();
+        assert!(
+            !added.is_empty()
+                && added.iter().all(|n| n.contains("dictionar"))
+                && added.iter().any(|n| n.split_whitespace().any(|w| w == "8")),
+            "{what}: {notes:?}"
+        );
+        let back = parse(&bytes);
+        assert_chains(&back, LIMIT, what);
+        assert_eq!(nesting_diagnostics(&back), [], "{what}");
+    }
+}
+
+/// `box.skp` with a chain of `levels` records below a model dictionary.
+fn deep_records(levels: usize) -> Vec<u8> {
+    fn level(n: usize, levels: usize) -> Record {
+        let below = if n == levels {
+            Record::empty(0x36B0)
+        } else {
+            block(vec![level(n + 1, levels)])
+        };
+        record(
+            "level",
+            vec![(
+                "n",
+                typed(Record::leaf(0x38A7, (n as i32).to_le_bytes().to_vec())),
+            )],
+            below,
+        )
+    }
+    fn fill_deep(r: &mut Record, with: &Record) {
+        let holder =
+            r.tag == 0x36B3 && r.get(0x36B4).map(Record::text).as_deref() == Some("nest_model");
+        if let Some(kids) = r.children_mut() {
+            if holder {
+                let at = kids.iter().position(|k| k.tag == 0x36B0).expect("0x36b0");
+                kids[at] = with.clone();
+            } else {
+                kids.iter_mut().for_each(|k| fill_deep(k, with));
+            }
+        }
+    }
+    let mut d = doc(&flat_fixture());
+    let mut tree = d.tree().expect("model.dat");
+    fill_deep(&mut tree, &block(vec![level(1, levels)]));
+    d.set_tree(&tree);
+    d.write().unwrap()
+}
+
+#[test]
+fn the_archive_reader_cuts_past_sixteen_levels() {
+    let whole = parse(&deep_records(LIMIT));
+    assert_eq!(depth_of(&trees(&whole, "nest_model")[0].1), LIMIT);
+    assert_eq!(nesting_diagnostics(&whole), []);
+
+    let cut = parse(&deep_records(LIMIT + 4));
+    assert_eq!(depth_of(&trees(&cut, "nest_model")[0].1), LIMIT);
+    let found = nesting_diagnostics(&cut);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0], (Owner::Model, LIMIT + 1));
+    let json: serde_json::Value = serde_json::from_str(&cut.to_json()).unwrap();
+    assert!(
+        json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["kind"] == "dictionary_nesting" && d["owner"][0] == "model"),
+        "{}",
+        json["diagnostics"]
+    );
+}
+
+// --------------------------------------------------------------- material
+
+const MATERIAL_XML: &str = "materials/attr-mat/material.xml";
+
+fn material_xml(bytes: &[u8]) -> String {
+    let d = doc(bytes);
+    String::from_utf8(d.entry(MATERIAL_XML).expect("material.xml").to_vec()).unwrap()
+}
+
+/// The dictionary block of a material document, first tag to last.
+fn xml_block(xml: &str) -> &str {
+    const OPEN: &str = "<n0:AttributeDictionaries";
+    const CLOSE: &str = "</n0:AttributeDictionaries>";
+    let at = xml.find(OPEN).expect("a block");
+    let end = xml.rfind(CLOSE).expect("closes") + CLOSE.len();
+    &xml[at..end]
+}
+
+/// The web twin with its material's block replaced.
+fn twin_with_block(block: &str) -> Vec<u8> {
+    let file = corpus_bytes(TWIN);
+    let xml = material_xml(&file);
+    let xml = xml.replace(xml_block(&xml), block);
+    let mut d = doc(&file);
+    d.set_entry(MATERIAL_XML, xml.into_bytes());
+    d.write().unwrap()
+}
+
+/// The block generated for the tree of the stream file is the web app's:
+/// children before the entries, each dictionary counting its own.
+#[test]
+fn a_material_dictionary_with_children_is_written_as_nested_xml() {
+    let out = write(&model(STREAM), Release::R2027).0;
+    let want = material_xml(&corpus_bytes(TWIN));
+    assert_eq!(xml_block(&material_xml(&out)), xml_block(&want));
+}
+
+#[test]
+fn an_unedited_material_block_is_written_as_read() {
+    let m = model(TWIN);
+    let out = to(&m, own_row(&m));
+    let want = material_xml(&corpus_bytes(TWIN));
+    assert_eq!(xml_block(&material_xml(&out)), xml_block(&want));
+}
+
+/// A dictionary read flat from a document and given a child.
+#[test]
+fn a_child_added_to_a_material_dictionary_is_written() {
+    let mut m = model("2022/minecraft_torch.skp");
+    let owner = m
+        .dictionaries
+        .iter()
+        .map(|a| a.owner)
+        .find(|o| matches!(o, Owner::Material(_)))
+        .expect("a material with dictionaries");
+    let list = &mut m
+        .dictionaries
+        .iter_mut()
+        .find(|a| a.owner == owner)
+        .unwrap()
+        .dictionaries;
+    list[0].children = vec![short_outer()];
+    let want = list.clone();
+    let (bytes, notes) = write(&m, Release::R2027);
+    assert_eq!(says_nested(&notes), 0, "{notes:?}");
+    let got: Vec<Dictionary> = parse(&bytes)
+        .dictionaries
+        .into_iter()
+        .filter(|a| a.owner == owner)
+        .flat_map(|a| a.dictionaries)
+        .collect();
+    assert_eq!(got, want);
+}
+
+/// `levels` dictionaries below `deep`, as XML, the deepest holding an
+/// array nested eight deep.
+fn xml_chain(levels: usize) -> String {
+    let mut array = "<value type=\"4\">1</value>".to_string();
+    for _ in 0..7 {
+        array = format!("<value type=\"11\" count=\"1\">{array}</value>");
+    }
+    let mut d = format!(
+        "<n0:AttributeDictionary name=\"level\" count=\"1\">\
+         <n0:Attribute key=\"a\" type=\"11\" count=\"1\">{array}</n0:Attribute>\
+         </n0:AttributeDictionary>"
+    );
+    for n in (0..levels).rev() {
+        let name = if n == 0 { "deep" } else { "level" };
+        d = format!(
+            "<n0:AttributeDictionary name=\"{name}\" count=\"0\">\
+             <n0:AttributeDictionaries count=\"1\">{d}</n0:AttributeDictionaries>\
+             </n0:AttributeDictionary>"
+        );
+    }
+    format!("<n0:AttributeDictionaries count=\"1\">{d}</n0:AttributeDictionaries>")
+}
+
+#[test]
+fn the_xml_reader_cuts_past_sixteen_levels() {
+    let whole = parse(&twin_with_block(&xml_chain(LIMIT)));
+    assert_eq!(nesting_diagnostics(&whole), []);
+    let found = trees(&whole, "deep");
+    assert_eq!((found[0].0, depth_of(&found[0].1)), (MATERIAL, LIMIT));
+    let mut deepest = &found[0].1;
+    while let Some(c) = deepest.children.first() {
+        deepest = c;
+    }
+    let mut array = Value::Int(1);
+    for _ in 0..8 {
+        array = Value::Array(vec![array]);
+    }
+    assert_eq!(deepest.entries, [("a".to_string(), array)]);
+
+    let cut = parse(&twin_with_block(&xml_chain(LIMIT + 4)));
+    let found = trees(&cut, "deep");
+    assert_eq!((found[0].0, depth_of(&found[0].1)), (MATERIAL, LIMIT));
+    let notes = nesting_diagnostics(&cut);
+    assert_eq!(notes.len(), 1, "{:?}", cut.diagnostics);
+    assert_eq!(notes[0], (MATERIAL, LIMIT + 1));
+}
+
+#[test]
+fn an_element_the_xml_reader_ignores_is_reported() {
+    let file = corpus_bytes(TWIN);
+    let block = material_xml(&file);
+    let block = xml_block(&block);
+    let odd = block.replacen(
+        "<n0:Attribute key=\"a\"",
+        "<n0:Unknown/><n0:Attribute key=\"a\"",
+        1,
+    );
+    assert_ne!(odd, block);
+    let skipped = |b: &str| {
+        parse(&twin_with_block(b))
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d, Diagnostic::Skipped { .. }))
+            .count()
+    };
+    assert_eq!(skipped(&odd), skipped(block) + 1);
+}
+
+/// An element that is no dictionary in the outermost list, and one that is
+/// no `value` in an array, are reported like any other ignored element.
+#[test]
+fn every_element_the_xml_reader_drops_is_reported() {
+    let skipped = |b: &str| {
+        parse(&twin_with_block(b))
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d, Diagnostic::Skipped { .. }))
+            .count()
+    };
+    let block = xml_chain(0);
+    let in_root = block.replacen(
+        "<n0:AttributeDictionary ",
+        "<n0:Unknown/><n0:AttributeDictionary ",
+        1,
+    );
+    let in_array = block.replacen("<value type=\"4\">", "<other/><value type=\"4\">", 1);
+    let mut problems = Vec::new();
+    for (what, odd) in [("root list", in_root), ("array", in_array)] {
+        assert_ne!(odd, block, "{what}");
+        let (got, want) = (skipped(&odd), skipped(&block) + 1);
+        if got != want {
+            problems.push(format!("{what}: {got} skipped, expected {want}"));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A scalar `Attribute` or `value` (types 4, 6, 7 and 10) has no children to
+/// read, so each child element it holds is reported like any other dropped
+/// element.
+#[test]
+fn every_child_of_a_scalar_value_is_reported() {
+    let skipped = |b: &str| {
+        parse(&twin_with_block(b))
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d, Diagnostic::Skipped { .. }))
+            .count()
+    };
+    let attribute = |code: &str, text: &str, extra: &str| {
+        format!(
+            "<n0:AttributeDictionaries count=\"1\">\
+             <n0:AttributeDictionary name=\"level\" count=\"1\">\
+             <n0:Attribute key=\"k\" type=\"{code}\">{text}{extra}</n0:Attribute>\
+             </n0:AttributeDictionary>\
+             </n0:AttributeDictionaries>"
+        )
+    };
+    let mut problems = Vec::new();
+    let mut check = |what: String, block: String, odd: String| {
+        assert_ne!(odd, block, "{what}");
+        let (got, want) = (skipped(&odd), skipped(&block) + 1);
+        if got != want {
+            problems.push(format!("{what}: {got} skipped, expected {want}"));
+        }
+    };
+    for (code, text) in [("4", "5"), ("6", "1.5"), ("7", "1"), ("10", "text")] {
+        check(
+            format!("attribute of type {code}"),
+            attribute(code, text, ""),
+            attribute(code, text, "<n0:Extra/>"),
+        );
+    }
+    let block = xml_chain(0);
+    let scalar = "<value type=\"4\">1</value>";
+    assert!(block.contains(scalar), "the array's scalar");
+    check(
+        "value of type 4 in an array".to_string(),
+        block.clone(),
+        block.replacen(scalar, "<value type=\"4\">1<other/></value>", 1),
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A material document holds no flag: the writer counts the dictionaries,
+/// children included, whose flag it leaves out.
+#[test]
+fn the_flags_a_material_document_cannot_hold_are_noted() {
+    let written = |flag: u32| {
+        let mut m = model(STREAM);
+        let outer = dictionary(&mut m, MATERIAL, "outer");
+        outer.flag = flag;
+        outer.children[0].flag = flag;
+        let mut leaf = Dictionary::new("leaf");
+        leaf.flag = flag;
+        outer.children[0].children = vec![leaf];
+        outer.children.push(Dictionary::new("plain"));
+        write(&m, Release::R2027).1
+    };
+    let (without, with) = (written(0), written(1));
+    let added: Vec<&String> = with.iter().filter(|n| !without.contains(n)).collect();
+    assert_eq!(added.len(), 1, "one note more: {with:?}");
+    assert!(
+        added[0].contains("flag") && added[0].split_whitespace().any(|w| w == "3"),
+        "{added:?}"
+    );
+    assert!(
+        !without.iter().any(|n| n.contains("flag")),
+        "no flag, no note: {without:?}"
+    );
+}
+
+/// A textured material's dictionaries are read from the pointer they are
+/// written to.
+#[test]
+fn a_textured_material_keeps_its_dictionaries_through_a_stream_write() {
+    for children in [vec![], vec![short_outer()]] {
+        let mut m = model("2026/house.skp");
+        let at = m
+            .materials
+            .iter()
+            .position(|x| matches!(x, skpwright::Material::Textured { .. }))
+            .expect("a textured material");
+        let owner = Owner::Material(at);
+        m.dictionaries.retain(|a| a.owner != owner);
+        let added = vec![dict("textured", vec![("k", Value::Int(5))], children)];
+        m.dictionaries.push(Attributes {
+            owner,
+            dictionaries: added.clone(),
+        });
+        let back = parse(&stream(&m, Release::R2017).0);
+        assert!(matches!(
+            back.materials[at],
+            skpwright::Material::Textured { .. }
+        ));
+        assert_eq!(trees(&back, "textured"), [(owner, added[0].clone())]);
+    }
+}
+
+// ------------------------------------------------------------------- JSON
+
+#[test]
+fn json_lists_children_only_where_there_are_some() {
+    fn check(d: &serde_json::Value, want: &Dictionary) {
+        let object = d.as_object().unwrap();
+        assert_eq!(d["name"], want.name.as_str());
+        assert_eq!(d["flag"], want.flag);
+        assert_eq!(d["entries"].as_array().unwrap().len(), want.entries.len());
+        assert_eq!(
+            object.contains_key("children"),
+            !want.children.is_empty(),
+            "{d}"
+        );
+        assert_eq!(object.len(), if want.children.is_empty() { 3 } else { 4 });
+        if !want.children.is_empty() {
+            let children = d["children"].as_array().unwrap();
+            assert_eq!(children.len(), want.children.len());
+            for (d, want) in children.iter().zip(&want.children) {
+                check(d, want);
+            }
+        }
+    }
+    let mut m = model(BOX);
+    m.dictionaries = vec![Attributes {
+        owner: Owner::Model,
+        dictionaries: vec![model_outer(), Dictionary::new("plain")],
+    }];
+    let json: serde_json::Value = serde_json::from_str(&m.to_json()).unwrap();
+    let listed = &json["dictionaries"][0]["dictionaries"];
+    check(&listed[0], &model_outer());
+    check(&listed[1], &Dictionary::new("plain"));
 }
 
 // ----------------------------------------------- a material record's block
@@ -572,38 +1804,39 @@ fn material_record_fixture(held: Option<&Record>) -> Vec<u8> {
     d.write().unwrap()
 }
 
-fn says_dropped(notes: &[String]) -> usize {
-    notes
+/// The dictionaries of the materials that hold the children of
+/// `on_a_material`.
+fn on_materials(m: &Model) -> usize {
+    let want = fixture_children("on_a_material");
+    m.dictionaries
         .iter()
-        .filter(|n| n.contains("nested dictionar"))
+        .filter(|a| matches!(a.owner, Owner::Material(_)))
+        .flat_map(|a| &a.dictionaries)
+        .filter(|d| d.children == want)
         .count()
 }
 
-/// A block on a material record's dictionary that the write leaves out is
-/// noted.
+/// A material record's dictionary keeps its children in every release,
+/// whether it stays in the record or goes to the document.
 #[test]
-fn a_dropped_block_of_a_material_record_is_noted() {
-    let held = nested("on_a_material");
-    let bytes = held.to_bytes();
-    let file = material_record_fixture(Some(&held));
+fn a_record_dictionary_of_a_material_keeps_its_children() {
+    let file = material_record_fixture(Some(&nested("on_a_material")));
     let m = Model::parse(&file).unwrap();
-    let plain = Model::parse(&material_record_fixture(None)).unwrap();
+    assert_eq!(on_materials(&m), 1, "read");
     for release in RELEASES {
-        let (_, notes) = write(&plain, release);
-        assert_eq!(says_dropped(&notes), 0, "{release:?}: {notes:?}");
         let (out, notes) = write(&m, release);
-        if !blocks(&out).iter().any(|b| b.1 == bytes) {
-            assert_eq!(says_dropped(&notes), 1, "{release:?}: {notes:?}");
-        }
+        assert_eq!(says_nested(&notes), 0, "{release:?}: {notes:?}");
+        assert_eq!(on_materials(&parse(&out)), 1, "{release:?}");
     }
 }
 
 #[test]
-fn a_stream_file_notes_the_dropped_block_of_a_material_record() {
+fn a_stream_file_keeps_the_children_of_a_material_record() {
     let file = material_record_fixture(Some(&nested("on_a_material")));
     let m = Model::parse(&file).unwrap();
-    let stream = StreamDocument::from_model(&m, Release::R2017).unwrap();
-    assert_eq!(says_dropped(stream.notes()), 1, "{:?}", stream.notes());
+    let (out, notes) = stream(&m, Release::R2017);
+    assert_eq!(says_nested(&notes), 0, "{notes:?}");
+    assert_eq!(on_materials(&parse(&out)), 1);
 }
 
 // ---------------------------------------------------------------- saves
@@ -639,8 +1872,9 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
     }
 }
 
-#[test]
-fn saves_with_nested_dictionaries_keep_every_block() {
+/// Call `f` with the bytes and the short hash of each of the saves, when
+/// the collection is named.
+fn each_save(mut f: impl FnMut(&str, &[u8])) {
     let Some(root) = std::env::var_os("SKPWRIGHT_SAVES21_DIR").map(PathBuf::from) else {
         return;
     };
@@ -648,7 +1882,6 @@ fn saves_with_nested_dictionaries_keep_every_block() {
     walk(&root, &mut files);
     files.sort();
     let mut left: Vec<&str> = NESTED.iter().map(|f| f.1).collect();
-    let mut problems = Vec::new();
     for (path, size) in files {
         if !NESTED.iter().any(|f| f.0 == size) {
             continue;
@@ -659,20 +1892,155 @@ fn saves_with_nested_dictionaries_keep_every_block() {
             continue;
         };
         left.remove(at);
-        let want = blocks(&data);
-        assert!(!want.is_empty(), "{}: a block", &hash[..12]);
-        let m = Model::parse(&data).unwrap();
+        f(&hash[..12], &data);
+    }
+    assert!(left.is_empty(), "not found in the collection: {left:?}");
+}
+
+#[test]
+fn saves_with_nested_dictionaries_keep_every_block() {
+    let mut problems = Vec::new();
+    each_save(|hash, data| {
+        let want = blocks(data);
+        assert!(!want.is_empty(), "{hash}: a block");
+        let m = Model::parse(data).unwrap();
         let got = blocks(&to(&m, own_row(&m)));
         if got != want {
             problems.push(format!(
-                "{}: {} blocks, {} of them equal to the {} of the save",
-                &hash[..12],
+                "{hash}: {} blocks, {} of them equal to the {} of the save",
                 got.len(),
                 got.iter().filter(|b| want.binary_search(b).is_ok()).count(),
                 want.len()
             ));
         }
+    });
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The second stored spelling of "no children", `0x36b0 > 0x05dc > 0x05dd >
+/// empty 0x36b1`. The model does not tell it from the empty `0x36b0`, which
+/// is what a generated block of a dictionary without children is.
+fn empty_wrapper_form() -> Vec<u8> {
+    let form = Record::kids(
+        0x36B0,
+        vec![Record::kids(
+            0x05DC,
+            vec![Record::kids(0x05DD, vec![Record::empty(0x36B1)])],
+        )],
+    )
+    .to_bytes();
+    assert_eq!(form.len(), 24);
+    form
+}
+
+/// [`generated_equals_stored`], with one difference allowed: a stored block
+/// of the [`empty_wrapper_form`] generated as the empty `0x36b0`.
+fn generated_equals_stored_but_for_the_empty_wrapper(file: &[u8]) -> Result<(), String> {
+    let empty = |bytes: &[u8], name: &str| {
+        let mut all = Vec::new();
+        holders(&root(bytes), &mut all);
+        let none = Record::empty(0x36B0).to_bytes();
+        all.iter().filter(|b| b.0 == name && b.1 == none).count()
+    };
+    let out = regenerated(file);
+    let mut extra = blocks(&out);
+    let mut missing = Vec::new();
+    for block in blocks(file) {
+        match extra.iter().position(|b| *b == block) {
+            Some(at) => {
+                extra.remove(at);
+            }
+            None => missing.push(block),
+        }
     }
-    assert!(left.is_empty(), "not found in the collection: {left:?}");
+    let form = empty_wrapper_form();
+    let other = missing.iter().filter(|b| b.1 != form).count();
+    // Each allowed difference is an empty `0x36b0` the output has and the
+    // file had not.
+    let mut wanted: BTreeMap<&str, usize> = BTreeMap::new();
+    for b in missing.iter().filter(|b| b.1 == form) {
+        *wanted.entry(&b.0).or_insert(0) += 1;
+    }
+    let unmatched: usize = wanted
+        .iter()
+        .map(|(name, n)| n.saturating_sub(empty(&out, name).saturating_sub(empty(file, name))))
+        .sum();
+    if extra.is_empty() && other == 0 && unmatched == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "{} stored blocks not generated beyond the empty wrapper form, {} generated not stored, \
+         {unmatched} of the empty wrapper form not generated as an empty block",
+        other,
+        extra.len()
+    ))
+}
+
+#[test]
+fn saves_with_nested_dictionaries_generate_the_stored_blocks() {
+    let mut problems = Vec::new();
+    each_save(|hash, data| {
+        if let Err(e) = generated_equals_stored_but_for_the_empty_wrapper(data) {
+            problems.push(format!("{hash}: {e}"));
+        }
+    });
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// --------------------------------------------------------- external streams
+
+/// The dictionaries below those of the owners.
+fn children_count(m: &Model) -> usize {
+    fn below(d: &Dictionary) -> usize {
+        d.children.iter().map(|c| 1 + below(c)).sum()
+    }
+    m.dictionaries
+        .iter()
+        .flat_map(|a| &a.dictionaries)
+        .map(below)
+        .sum()
+}
+
+/// Each stream file of the named directory keeps its count of nested
+/// dictionaries through a conversion to 2027 and back, and every entry of
+/// `Model::attributes` (the conversion adds a few of its own).
+#[test]
+fn external_stream_files_keep_their_counts_to_2027_and_back() {
+    let Some(root) = std::env::var_os("SKPWRIGHT_EXTERNAL_MODELS").map(PathBuf::from) else {
+        return;
+    };
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    files.sort();
+    let mut problems = Vec::new();
+    let mut nested_sources = 0;
+    for (path, _) in files {
+        if !path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("skp"))
+        {
+            continue;
+        }
+        let data = std::fs::read(&path).unwrap();
+        if skpwright::detect_container(&data) != skpwright::Container::Stream {
+            continue;
+        }
+        let source = parse(&data);
+        nested_sources += usize::from(children_count(&source) > 0);
+        let counts = |m: &Model| (children_count(m), m.attributes.len());
+        let archive = parse(&write(&source, Release::R2027).0);
+        let back = parse(&stream(&archive, Release::R2017).0);
+        let got = (counts(&source), counts(&archive), counts(&back));
+        eprintln!("(nested, attributes): source, 2027, 2017 {got:?}");
+        let have = flat_attributes(&back);
+        let lost: usize = flat_attributes(&source)
+            .iter()
+            .map(|(entry, n)| n.saturating_sub(have.get(entry).copied().unwrap_or(0)))
+            .sum();
+        if got.1 .0 != got.0 .0 || got.2 .0 != got.0 .0 || lost > 0 {
+            problems.push(format!("{}: {got:?}, {lost} entries lost", path.display()));
+        }
+    }
+    assert!(nested_sources > 0, "no stream file there holds nesting");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

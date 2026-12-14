@@ -267,6 +267,7 @@ fn edited_dictionaries_are_generated_from_the_model() {
         name: "probe".to_string(),
         entries,
         flag: 0,
+        children: Vec::new(),
     }];
     set_dictionaries(&mut m, "Ty_Red", edited.clone());
     for release in [Release::R2021, Release::R2026, Release::R2027] {
@@ -299,6 +300,7 @@ fn an_added_dictionary_is_written_to_the_material_xml() {
         name: "added".to_string(),
         entries: vec![("k".to_string(), Value::Int(5))],
         flag: 0,
+        children: Vec::new(),
     }];
     for (file, textured) in [(TORCH, false), ("2026/house.skp", true)] {
         let mut m = model(file);
@@ -336,6 +338,7 @@ fn a_value_with_no_xml_type_is_noted() {
                 name: "probe".to_string(),
                 entries,
                 flag: 0,
+                children: Vec::new(),
             }],
         );
         write(&m, Release::R2027)
@@ -517,6 +520,7 @@ fn single(name: &str, key: &str, value: Value) -> Vec<Dictionary> {
         name: name.to_string(),
         entries: vec![(key.to_string(), value)],
         flag: 0,
+        children: Vec::new(),
     }]
 }
 

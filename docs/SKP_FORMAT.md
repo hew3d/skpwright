@@ -919,6 +919,34 @@ tag. **CAttributeNamed** (schema 1): preamble + 4 bytes + utf16
 dictionary name + entries `[utf16 key + type:u8 + value]` terminated by
 an empty-string key, + u32.
 
+A dictionary holds dictionaries of its own through its preamble. The
+preamble's attribute pointer, null on a dictionary without children,
+leads to a `CAttributeContainer` whose children are `CAttributeNamed`
+objects, and each of those can hold a container in turn. The pointer
+is the first thing in the body, so a dictionary's children are stored
+before its own pid mask, 4 bytes, name and entries. `corpus/2017/attr-nested.skp`
+holds three trees, each object inline at its first use:
+
+| owner | objects, by the offset of the class tag |
+|---|---|
+| model | `outer` 0x24c9, its container 0x24cb, `inner` 0x24d0, its container 0x24d2, `leaf` 0x24d7 with a null pointer at 0x24d9 |
+| top face | the face's container 0x120b2, `outer` 0x120b7, its container 0x120b9, `inner` 0x120be |
+| material `attr-mat` | the material's container 0x25aa, `outer` 0x25af, its container 0x25b1, `inner` 0x25b6 |
+
+In the model's tree `leaf` ends with its empty key at 0x24f9 and its u32
+at 0x24fd, the null tag at 0x2501 ends the container of `inner`, and
+only then come the pid mask of `inner` (0x2503), its 4 bytes (0x2504),
+its name (0x2508) and its entry. The container of `outer` ends with the
+null tag at 0x252d, before the name of `outer` at 0x2534.
+
+A nested dictionary and the container that holds it have no persistent
+id (pid mask 0), the 4 bytes are 0 and the u32 after the entries is 0:
+in this file and in each of the 22,938 nested dictionaries of 6 files
+outside the corpus, saved by releases 2015 to 2017. A top-level
+dictionary's u32 can be 1 (this file, 0x24c5, the dictionary before
+`outer`). The deepest nesting in those files is three levels below the
+owner's own dictionaries.
+
 Value types: `0x00` nil (no bytes), `0x04` i32, `0x05` f32 (the
 `Print.*` keys of a model's print settings), `0x06` f64, `0x07` bool
 (u8), `0x09` u32 seconds since 1970-01-01 UTC (the `ShadowTime`,
@@ -2789,19 +2817,33 @@ An `<n0:Attribute>` holds its value as text, with a `type` code:
 | `type` | value | witness |
 |---|---|---|
 | 4 | integer | `corpus/2022/minecraft_torch.skp` |
-| 6 | float | 58 of 267 confirmed saves outside the corpus hold a block; no corpus file holds this code |
+| 6 | float | `corpus/2027/attr-nested.skp`, `materials/attr-mat/material.xml`, 0x506 (`2.5`); 58 of 267 confirmed saves outside the corpus hold a block |
 | 7 | bool, `0` or `1` | `corpus/2023/test_axes.skp` |
 | 10 | string, always in a CDATA section | `corpus/2022/minecraft_torch.skp`, `corpus/2022/paraspigoli.skp` |
 | 11 | array, a `count` and nested `<value type="4">` elements | no corpus file |
 
 The meanings are read from the shapes of the values, and the codes are
-those of the value records of §16.8 (**candidate** for 6 and 11, which
-no corpus file holds). A carriage return inside a CDATA section is
+those of the value records of §16.8 (**candidate** for 11, which no
+corpus file holds). A carriage return inside a CDATA section is
 stored raw (3 blocks, none in a corpus file);
 what SketchUp reads back from it is unmeasured. No file holds a value
 with `]]>` in it or a string inside an array, so the writer's forms for
 both, a split CDATA section and a CDATA element, are **candidates**. So
 is an array at a `{21.x}` build: the first save with one is `{22.0.354}`.
+
+An `<n0:AttributeDictionary>` holds its nested dictionaries as a child
+`<n0:AttributeDictionaries count>` element, placed before its own
+`<n0:Attribute>` elements. Its `count` counts its own entries and not
+the nested dictionaries. `corpus/2027/attr-nested.skp`,
+`materials/attr-mat/material.xml`: the outer list at 0x438, `outer` at
+0x463 with `count="1"`, its nested list at 0x49b, `inner` at 0x4ca with
+`b` at 0x506, and `a` of `outer` after the nested list, at 0x588. The
+file is the web app's conversion of `corpus/2017/attr-nested.skp`
+(§10.5), so the form is that of a 2027 save; no save of 2021 to 2026
+shows one. Of 2,521 archive files examined, in the corpus and outside
+it, this is the only one whose `AttributeDictionary` holds an element
+other than `Attribute`. The document holds no counterpart of a
+dictionary's `0x36b7` (§16.8).
 
 The texture image's entry name is the basename of `textureFilename`.
 Where that name has no extension the entry has the image's own (1 of
@@ -2868,11 +2910,31 @@ stream type `0x05`, the f32.
 A dictionary can hold dictionaries of its own. `0x36b3` has four
 children: `0x36b0`, the nested dictionaries; the name `0x36b4`; the
 entries `0x36b5`; and `0x36b7`, 0 in every file (undecoded). `0x36b0`
-is empty in every corpus file. Where it is not, it holds `0x05dc >
-0x05dd > 0x36b1 > 0x36b2 > 0x36b3`, the layout of the dictionary
-itself, to several levels, with no id and no reference to a record
-outside the block (4 of 267 confirmed saves outside the corpus; no
-corpus file).
+comes first and is empty on a dictionary without children. On one with
+children it holds `0x05dc > 0x05dd > 0x36b1 > 0x36b2`, and in that one
+`0x36b3` per child, each with the same four children: the layout of the
+dictionary itself, recursively, with no id (`0x05de`) and no reference
+to a record outside the block.
+
+`corpus/2027/attr-nested.skp` holds two such blocks (model.dat offsets
+of the records):
+
+| owner | records |
+|---|---|
+| model | `outer` `0x36b3` 0x1b92b, its `0x36b0` 0x1b931 (172 bytes); `inner` `0x36b3` 0x1b94f, its `0x36b0` 0x1b955 (82 bytes); `leaf` `0x36b3` 0x1b973, its empty `0x36b0` 0x1b979 |
+| top face | `outer` `0x36b3` 0x1bee3, its `0x36b0` 0x1bee9 (90 bytes); `inner` `0x36b3` 0x1bf07, its empty `0x36b0` 0x1bf0d |
+
+Every `0x36b7` in the two trees is 0. The file is the SketchUp web
+app's conversion of `corpus/2017/attr-nested.skp`, whose stream layout
+is in §10.5. The conversion keeps every level: three on the model, two
+on the face, and two on the material, which are in its `material.xml`
+(§16.6) and not in `model.dat`.
+
+4 of 267 confirmed saves outside the corpus hold blocks. In one of
+them, 2 dictionaries without children hold a `0x36b0` of 24 bytes,
+`0x05dc > 0x05dd > 0x36b1` with the `0x36b1` empty, where every other
+such dictionary holds the empty `0x36b0`. It reads as no children
+(**candidate**; no corpus file).
 
 The model's `ModelProperties` (`0x0209`) holds `IsLive` in every file
 from revision 11 (`corpus/2021/Clip2040_v1.skp`, the key at 0xb0) and in
@@ -4666,7 +4728,7 @@ of the stream or of another record; **undecoded** and **unobserved** =
 | CPolyline3d | 0 | entity lists | Full | object | a chain of points; the Line tool's polylines are plain edges (§10.13) |
 | CFaceTextureCoords | 4 | face attribute containers | Full | object | matrices + pins (§9) |
 | CAttribute | 0 | (base class) | Resync | inline | never observed standalone |
-| CAttributeNamed | 1 | attribute containers | Full | object | typed key/values (§10.5) |
+| CAttributeNamed | 1 | attribute containers | Full | object | typed key/values; nested dictionaries in its preamble's container (§10.5) |
 | CAttributeContainer | 0 | entity preambles, document | Full | object | children until null (§10.5) |
 | CComponentDefinition | 10 | the model's definition list | Full | object | an entity container + provenance, behaviour, kind, thumbnail (§7.1) |
 | CComponentBehavior | 5 | definition records | manager | inline |  |

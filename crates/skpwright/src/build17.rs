@@ -20,7 +20,8 @@ use crate::file17::*;
 use crate::model::Error;
 use crate::settings::{RenderingOptions, RoKind, RoValue, RO_FIELDS};
 use crate::{
-    AttrValue, DefinitionKind, GeometryRun, Material, Model, Release, Scene, SceneProperties, INCH,
+    count_dictionaries, deep_note, AttrValue, DefinitionKind, GeometryRun, Material, Model,
+    Release, Scene, SceneProperties, INCH, MAX_NESTING,
 };
 
 const M_PER_INCH: f64 = 0.0254;
@@ -232,6 +233,8 @@ struct Builder<'m> {
     /// Dictionaries and texture placements a release without attributes
     /// left out (§14, 3 → 4).
     lost_dictionaries: usize,
+    /// Dictionaries nested deeper than [`MAX_NESTING`], left out.
+    lost_deep: usize,
     /// Dictionaries of a scene's sub-record the scene does not save.
     lost_unsaved: usize,
     lost_placements: usize,
@@ -545,12 +548,42 @@ fn entry(key: &str, value: AttrVal) -> Entry {
     }
 }
 
-/// A dictionary as the 2017 record.
-/// A dictionary as the 2017 record. An entry the record cannot hold, an
-/// empty key or a value nested deeper than eight arrays, is left out and
-/// counted.
-fn named(d: &crate::Dictionary, lost: &mut usize) -> AttrNamed {
-    AttrNamed {
+/// A dictionary as the 2017 record, `level` dictionaries below those of its
+/// owner, its children in a container of its own (§10.5); the store ids
+/// follow the stream, a container before what it holds. An entry the record
+/// cannot hold, an empty key or a value nested deeper than eight arrays, is
+/// left out and counted in `lost`; a child past [`MAX_NESTING`] is left out
+/// and counted in `deep`.
+fn named(
+    d: &crate::Dictionary,
+    level: usize,
+    next_id: &mut u32,
+    lost: &mut usize,
+    deep: &mut usize,
+) -> Ptr {
+    *next_id += 1;
+    let id = *next_id;
+    let mut pre = Pre::default();
+    if level >= MAX_NESTING {
+        *deep += count_dictionaries(&d.children);
+    } else if !d.children.is_empty() {
+        *next_id += 1;
+        let container = *next_id;
+        let dictionaries = d
+            .children
+            .iter()
+            .map(|c| named(c, level + 1, next_id, lost, deep))
+            .collect();
+        pre.attrs = Ptr::new(
+            container,
+            Body::AttrContainer(AttrContainer {
+                pre: Pre::default(),
+                dictionaries,
+            }),
+        );
+    }
+    let body = AttrNamed {
+        pre,
         name: S16::new(&d.name),
         entries: d
             .entries
@@ -565,7 +598,13 @@ fn named(d: &crate::Dictionary, lost: &mut usize) -> AttrNamed {
             .collect(),
         tail: d.flag,
         ..Default::default()
-    }
+    };
+    Ptr::new(id, Body::AttrNamed(body))
+}
+
+/// Whether a dictionary of `set`, or one below, has its flag set.
+fn has_flag(set: &[crate::Dictionary]) -> bool {
+    set.iter().any(|d| d.flag != 0 || has_flag(&d.children))
 }
 
 /// How deep a value nests arrays.
@@ -836,17 +875,14 @@ impl<'m> Builder<'m> {
         // A release without attributes (§14, 3 → 4) holds no container;
         // the notes count what is left out.
         if !self.release.has_attributes() {
-            self.lost_dictionaries += dicts.len();
+            self.lost_dictionaries += count_dictionaries(&dicts);
             self.lost_placements += more.len();
             return Ptr::Null;
         }
         let mut lost = 0;
         let mut children: Vec<Ptr> = dicts
             .iter()
-            .map(|d| {
-                let id = self.id();
-                Ptr::new(id, Body::AttrNamed(named(d, &mut lost)))
-            })
+            .map(|d| named(d, 0, &mut self.next_id, &mut lost, &mut self.lost_deep))
             .collect();
         if lost > 0 {
             self.notes.push(format!(
@@ -1239,7 +1275,7 @@ impl<'m> Builder<'m> {
                 .dicts
                 .iter()
                 .filter(|(o, _)| matches!(o, crate::Owner::LineStyle(k) if *k >= LINE_STYLES.len()))
-                .map(|(_, d)| d.len())
+                .map(|(_, d)| count_dictionaries(d))
                 .sum();
             self.lost_dictionaries += extra;
         }
@@ -2669,11 +2705,7 @@ impl<'m> Builder<'m> {
         }
         if release.has_attributes()
             && !release.attribute_has_tail()
-            && model
-                .dictionaries
-                .iter()
-                .flat_map(|a| &a.dictionaries)
-                .any(|d| d.flag != 0)
+            && model.dictionaries.iter().any(|a| has_flag(&a.dictionaries))
         {
             self.notes.push(format!(
                 "dictionary flags are not stored by release {}",
@@ -3147,7 +3179,8 @@ impl<'m> Builder<'m> {
                         (8, crate::Owner::SceneAxes(k)),
                     ] {
                         if flags & bit == 0 {
-                            self.lost_unsaved += self.dicts.get(&owner).map_or(0, |d| d.len());
+                            self.lost_unsaved +=
+                                self.dicts.get(&owner).map_or(0, |d| count_dictionaries(d));
                             continue;
                         }
                         let attrs = self.container(owner, Vec::new());
@@ -3267,11 +3300,12 @@ impl<'m> Builder<'m> {
                 self.lost_dictionaries
             ));
         }
-        let nested = self.model.carried.nested_count(self.model);
-        if nested > 0 {
-            self.notes.push(format!(
-                "a stream-container file does not store nested dictionaries; those of {nested} dictionaries are left out"
-            ));
+        if self.lost_deep > 0 {
+            self.notes.push(deep_note(self.lost_deep));
+        }
+        let unknown = self.model.carried.unknown_count();
+        if unknown > 0 {
+            self.notes.push(crate::carried::unknown_note(unknown));
         }
         if self.lost_unsaved > 0 {
             self.notes.push(format!(
@@ -3351,6 +3385,7 @@ impl<'m> Builder<'m> {
             name: "GeoReference".into(),
             entries,
             flag: 0,
+            children: Vec::new(),
         })
     }
 }
@@ -3428,6 +3463,7 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
         fonts: Vec::new(),
         styles: Vec::new(),
         lost_dictionaries: 0,
+        lost_deep: 0,
         lost_unsaved: 0,
         lost_placements: 0,
         instance_names: model

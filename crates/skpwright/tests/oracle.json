@@ -261,6 +261,309 @@
   "scenes": [],
   "version": "{17.3.116}"
  },
+ "attr-nested.skp": {
+  "attributes": [
+   [
+    "ShowTransition",
+    "bool",
+    true
+   ],
+   [
+    "TransitionTime",
+    "f64",
+    2.0
+   ],
+   [
+    "LoopSlideshow",
+    "bool",
+    true
+   ],
+   [
+    "SlideTime",
+    "f64",
+    1.0
+   ],
+   [
+    "LengthPrecision",
+    "int",
+    4
+   ],
+   [
+    "LengthFormat",
+    "int",
+    1
+   ],
+   [
+    "LengthUnit",
+    "int",
+    0
+   ],
+   [
+    "LengthSnapEnabled",
+    "bool",
+    true
+   ],
+   [
+    "LengthSnapLength",
+    "f64",
+    0.0625
+   ],
+   [
+    "AnglePrecision",
+    "int",
+    1
+   ],
+   [
+    "AngleSnapEnabled",
+    "bool",
+    true
+   ],
+   [
+    "SnapAngle",
+    "f64",
+    15.0
+   ],
+   [
+    "SuppressUnitsDisplay",
+    "bool",
+    false
+   ],
+   [
+    "ForceInchDisplay",
+    "bool",
+    false
+   ],
+   [
+    "IsClassified",
+    "bool",
+    false
+   ],
+   [
+    "IsDynamic",
+    "bool",
+    false
+   ],
+   [
+    "temp",
+    "int",
+    0
+   ],
+   [
+    "GeoReferenceNorthAngle",
+    "f64",
+    0.155731
+   ],
+   [
+    "Latitude",
+    "f64",
+    40.018309
+   ],
+   [
+    "Longitude",
+    "f64",
+    -105.242139
+   ],
+   [
+    "UsesGeoReferencing",
+    "bool",
+    false
+   ],
+   [
+    "VersionKey",
+    "int",
+    1000
+   ],
+   [
+    "b",
+    "f64",
+    2.5
+   ],
+   [
+    "a",
+    "int",
+    1
+   ],
+   [
+    "b",
+    "f64",
+    2.5
+   ],
+   [
+    "a",
+    "int",
+    1
+   ],
+   [
+    "ContextID",
+    "int",
+    4
+   ],
+   [
+    "VersionKey",
+    "int",
+    1000
+   ],
+   [
+    "temp",
+    "int",
+    0
+   ],
+   [
+    "_formatversion",
+    "f64",
+    1.0
+   ],
+   [
+    "_has_movetool_behaviors",
+    "f64",
+    0.0
+   ],
+   [
+    "Dark",
+    "int",
+    45
+   ],
+   [
+    "DaylightSavings",
+    "bool",
+    false
+   ],
+   [
+    "DisplayNorth",
+    "bool",
+    false
+   ],
+   [
+    "DisplayOnAllFaces",
+    "bool",
+    true
+   ],
+   [
+    "DisplayOnGroundPlane",
+    "bool",
+    true
+   ],
+   [
+    "DisplayShadows",
+    "bool",
+    false
+   ],
+   [
+    "EdgesCastShadows",
+    "bool",
+    false
+   ],
+   [
+    "Latitude",
+    "f64",
+    40.018309
+   ],
+   [
+    "Light",
+    "int",
+    80
+   ],
+   [
+    "Longitude",
+    "f64",
+    -105.242139
+   ],
+   [
+    "NorthAngle",
+    "f64",
+    0.0
+   ],
+   [
+    "TZOffset",
+    "f64",
+    -7.0
+   ],
+   [
+    "UseSunForAllShading",
+    "bool",
+    false
+   ],
+   [
+    "b",
+    "f64",
+    2.5
+   ],
+   [
+    "a",
+    "int",
+    1
+   ]
+  ],
+  "definitions": [],
+  "format_guid": "f13f27f054ed42edb7b06e4c90937d55",
+  "geometry_runs": [
+   {
+    "edges": 4,
+    "faces": 1,
+    "loops": 1,
+    "resolved": [
+     12,
+     12
+    ],
+    "start": 73592,
+    "vertices": 4
+   }
+  ],
+  "guides": [],
+  "images": [
+   {
+    "bytes": 1793,
+    "kind": "png"
+   },
+   {
+    "bytes": 3711,
+    "kind": "png"
+   },
+   {
+    "bytes": 10728,
+    "kind": "png"
+   }
+  ],
+  "instances": [],
+  "layers": [
+   {
+    "name": "Layer0",
+    "rgba": [
+     255,
+     84,
+     84,
+     255
+    ],
+    "visible": true
+   }
+  ],
+  "materials": [
+   {
+    "kind": "solid",
+    "name": "Default",
+    "opacity": 1.0,
+    "rgba": [
+     255,
+     255,
+     255,
+     255
+    ]
+   },
+   {
+    "kind": "solid",
+    "name": "attr-mat",
+    "opacity": 1.0,
+    "rgba": [
+     255,
+     0,
+     0,
+     255
+    ]
+   }
+  ],
+  "scenes": [],
+  "version": "{17.3.116}"
+ },
  "attributes.skp": {
   "attributes": [
    [

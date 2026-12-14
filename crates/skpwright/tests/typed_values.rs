@@ -188,6 +188,7 @@ fn a_stream_file_keeps_the_values_and_a_built_nil_gains_none() {
                     ("list".to_string(), Value::Array(vec![Value::Nil])),
                 ],
                 flag: 0,
+                children: Vec::new(),
             }],
         }],
         ..Default::default()
@@ -351,6 +352,7 @@ fn stream_values_are_written_as_their_records() {
             name: "probe_model".to_string(),
             entries: entries.clone(),
             flag: 0,
+            children: Vec::new(),
         }],
     }];
     let stream = StreamDocument::from_model(&m, Release::R2017)
@@ -497,6 +499,7 @@ fn fixture() -> Vec<u8> {
             .map(|(k, _, _)| (k.to_string(), Value::Nil))
             .collect(),
         flag: 0,
+        children: Vec::new(),
     };
     match m.dictionaries.iter_mut().find(|a| a.owner == Owner::Model) {
         Some(a) => a.dictionaries.push(dictionary),

@@ -75,6 +75,7 @@ fn files() -> (Vec<u8>, Vec<u8>) {
             .map(|i| (format!("k{i}"), Value::Nil))
             .collect(),
         flag: 0,
+        children: Vec::new(),
     };
     match m.dictionaries.iter_mut().find(|a| a.owner == Owner::Model) {
         Some(a) => a.dictionaries.push(dictionary),

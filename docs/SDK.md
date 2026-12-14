@@ -39,7 +39,7 @@ surgical edits, and `Model::write`, which authors a 2026 file, and
 
 ```toml
 [dependencies]
-skpwright = "0.6"
+skpwright = "0.7"
 ```
 
 The core crate's only runtime dependency is a pure-Rust DEFLATE decoder.
@@ -353,6 +353,13 @@ its last record (spec §2). `Diagnostic::EarlierCopy { len }` (JSON kind
 `earlier_copy`), also informational, marks a 2026-container file that is two
 whole files back to back: the last is read, and a write or a copy of it holds
 that one alone, so it does not reproduce the input byte for byte.
+`Diagnostic::DictionaryNesting { owner, level }` (JSON kind
+`dictionary_nesting`) reports attribute dictionaries a reader left out:
+those nested more than 16 levels below the owner's own dictionaries, and
+a stored dictionary a stream file reaches a second time. `level` is the
+level of the first dictionary not read, the owner's own dictionaries
+being level 0, so a cut at the depth limit reports 17. A reader reports
+one per owner, and it counts as a desync, as `Skipped` does.
 `Features::min_revision` covers the `Features` fields only; use
 `Model::min_revision` for section-plane hatch and the default section fill style.
 
@@ -488,8 +495,8 @@ A `Document` edit keeps all of them.
 
 A model read from a 2026-container file also carries values the public
 model has no field for: previews of materials and layers, option-set
-order, a few bytes of the cameras and display settings, and nested
-attribute dictionaries. They sit in a hidden field that is in no JSON
+order, a few bytes of the cameras and display settings, and the stored
+bytes of each dictionary's nested dictionaries. They sit in a hidden field that is in no JSON
 and no C structure. `Model::write` writes each one back while the object
 it belongs to keeps its name, its place in its list and its content, and
 writes the release's default once that object is edited, renamed, moved
@@ -498,14 +505,33 @@ is carried the same way from a file of either container and written to
 both, bit for bit, while the face's vertices and normal are as read
 (`docs/WRITING.md`, "Values carried from a read file").
 
-Nested dictionaries are not supported by the public model. A
-`Dictionary` holds entries and no dictionaries of its own. Those of a
-2026-container file survive a write to the 2026 container, as carried
-bytes, while the dictionary that holds them is unedited. A write to a
-stream release leaves them out with a note. Those of a stream file are
-not read, so a model read from one is written to either container
-without them and with no note. `Document` and `StreamDocument` keep
-them.
+A `Dictionary` holds its nested dictionaries in `children`, each a
+`Dictionary` with its own name, entries, flag and children, in stored
+order. Both containers store them, both readers fill the field and both
+writers write from it, so every level survives a conversion in either
+direction, an edit, a move and a rename of the owner. Three limits
+apply:
+
+- A reader stops 16 levels below the owner's own dictionaries, with
+  `Diagnostic::DictionaryNesting`. A writer leaves out what a model
+  holds deeper than that, with a note counting the dictionaries. The
+  deepest nesting measured in real files is 3 levels.
+- A stream release without attribute dictionaries leaves them all out;
+  its note counts the children too.
+- A file the stream grammar refuses is read on the continuous path,
+  which yields no dictionaries, as before.
+
+A 2026-container write puts back the stored bytes of a nested block
+while the dictionary, its children and its owner are as read, and
+generates the block from `children` otherwise. A block can hold records
+the model does not read; they survive only in the stored bytes, and a
+write that generates the block, or writes a stream file, adds a note
+counting the dictionaries that lost them. `Document` and
+`StreamDocument` keep every byte.
+
+`Dictionary::new(name)` makes an empty dictionary. `Dictionary` is not
+`#[non_exhaustive]`: a struct literal names `children` or ends with
+`..Dictionary::new(name)`.
 
 Attribute values of every type the stream container holds are read from
 both containers: `Value::Time`, `Bytes8`, `Vector` and `Direction` are
@@ -528,8 +554,13 @@ A write adds a note when it cannot keep something the model held:
 - a section hatch colour that differs from `section_fill_color`, which
   is the value written;
 - a scene's own default section fill style, which no file holds;
-- nested dictionaries of a material record, and any nested dictionary on
-  a stream-container write.
+- dictionaries nested more than 16 levels deep;
+- records the model does not read in a dictionary's nested block, when
+  the block is not written back as read (the count includes a
+  dictionary that was removed, which the writer cannot tell from one
+  that was replaced);
+- a non-zero `Dictionary::flag` on a material's dictionary or one of its
+  children, which `material.xml` does not hold.
 
 A write refuses, before it writes anything, a physically based slot path
 or an environment image path that points into another folder or names
@@ -546,8 +577,9 @@ environment image path that points outside its own folder, is reported as
 Beyond geometry and settings, a model carries what the files store of
 each object: `Model::dictionaries` holds the attribute dictionaries of
 the model and its objects (`Attributes { owner: Owner, dictionaries }`,
-each `Dictionary` a name and typed `Value` entries; a material's live
-in its `material.xml` in the 2026 container, which has no form for
+each `Dictionary` a name, typed `Value` entries and its nested
+dictionaries in `children`; a material's live in its `material.xml` in
+the 2026 container, children as nested elements, which has no form for
 `Dictionary::flag` and does not hold it); every drawing
 element — text, dimension, guide, guide point, section plane, edge —
 has its `layer`, `material` and `hidden`; every one, faces, edges and
@@ -677,9 +709,16 @@ index) and their watermarks, `watermarks` (the current view's), `fonts`,
 `Model::features`, with image and archive entries reduced to their byte
 counts) is present only while the model uses a post-2017 feature, so the
 JSON of every earlier file is unchanged. A material's dictionaries read
-from a 2026-container file appear in `attributes` under the owner
+from a 2026-container file appear in `dictionaries` under the owner
 `["material", i]`, and `styles[].description` is the description the
-style's document holds. An attribute value is `[type, value]`, the type
+style's document holds. A dictionary object has a `children` array,
+each element of the same shape, only when the dictionary holds nested
+dictionaries, so the JSON of a file without them is unchanged. The flat
+`attributes` list holds the integer, double and bool entries of every
+level. The two readers build it by different rules (the 2026-container
+reader does not list the entries of `material.xml`, and the stream
+reader leaves out numbers of magnitude 1e6 or more), so compare
+`dictionaries`, not `attributes`, across containers. An attribute value is `[type, value]`, the type
 one of `nil`, `int`, `float`, `double`, `bool`, `text`, `array`, `time`,
 `bytes`, `vector` and `direction`, from either container. A number that
 is infinite or not a number is `null`.
@@ -803,9 +842,9 @@ placements, styles, preview image and so on; `docs/SKP_FORMAT.md`
   by SketchUp 2027 (`corpus/2027`). The files of 2021 to 2025 are saves
   by third parties, picked from the confirmed saves of each release
   (spec §16), and the 2025 files come from one source.
-- **Evidence depth.** Release 2017 has 92 authored minimal pairs, COLLADA
+- **Evidence depth.** Release 2017 has 93 authored minimal pairs, COLLADA
   oracles and production-scale third-party models; 2026 has a twin of
-  every 2017 file but one plus a production model, and the post-2017
+  every 2017 file but two plus a production model, and the post-2017
   features have one-change files of their own; each other
   stream-container release has ten
   committed files (the checkpoint set, `corpus/README.md`; eleven from

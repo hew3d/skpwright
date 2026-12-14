@@ -761,6 +761,49 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     // the model's properties and the `SU_DefinitionSet` and
     // `SU_InstanceSet` dictionaries of its own, so those are compared
     // only between files of one container.
+    // One line per dictionary and per child at any depth, with the path
+    // of names above it (a top-level dictionary's line is unchanged).
+    fn dictionary_lines(
+        kind: &str,
+        path: &str,
+        d: &skpwright::Dictionary,
+        same_container: bool,
+        out: &mut Vec<String>,
+    ) {
+        if !same_container && d.name.starts_with("SU_") && d.name.ends_with("Set") {
+            return;
+        }
+        let entries: Vec<String> = d
+            .entries
+            .iter()
+            .filter(|(k, _v)| {
+                !(SAVED_BY_2027.load(std::sync::atomic::Ordering::Relaxed)
+                    && d.name == "GSU_ContributorsInfo"
+                    && k == "LastModifiedByKey")
+            })
+            .filter(|(k, v)| {
+                same_container
+                    || !(matches!(v, skpwright::Value::Nil)
+                        || (d.name == "ModelProperties" && k == "IsLive"))
+            })
+            .map(|(k, v)| format!("{k}={v:?}"))
+            .collect();
+        // SketchUp keeps a dictionary's entries in key order when it saves.
+        let mut entries = entries;
+        if SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed) {
+            entries.sort();
+        }
+        out.push(format!("{kind} {path} {}", entries.join("; ")));
+        for c in &d.children {
+            dictionary_lines(
+                kind,
+                &format!("{path} > {:?}", c.name),
+                c,
+                same_container,
+                out,
+            );
+        }
+    }
     let dictionaries = |m: &Model| {
         multiset(m.dictionaries.iter().flat_map(|x| {
             let kind = match x.owner {
@@ -810,36 +853,13 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                     }
                 }
             };
-            x.dictionaries
-                .iter()
-                .filter(move |_| !kind.is_empty())
-                .filter(move |d| {
-                    same_container || !(d.name.starts_with("SU_") && d.name.ends_with("Set"))
-                })
-                .map(move |d| {
-                    let entries: Vec<String> = d
-                        .entries
-                        .iter()
-                        .filter(|(k, _v)| {
-                            !(SAVED_BY_2027.load(std::sync::atomic::Ordering::Relaxed)
-                                && d.name == "GSU_ContributorsInfo"
-                                && k == "LastModifiedByKey")
-                        })
-                        .filter(|(k, v)| {
-                            same_container
-                                || !(matches!(v, skpwright::Value::Nil)
-                                    || (d.name == "ModelProperties" && k == "IsLive"))
-                        })
-                        .map(|(k, v)| format!("{k}={v:?}"))
-                        .collect();
-                    // SketchUp keeps a dictionary's entries in key
-                    // order when it saves.
-                    let mut entries = entries;
-                    if SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed) {
-                        entries.sort();
-                    }
-                    format!("{kind} {:?} {}", d.name, entries.join("; "))
-                })
+            let mut out = Vec::new();
+            if !kind.is_empty() {
+                for d in &x.dictionaries {
+                    dictionary_lines(kind, &format!("{:?}", d.name), d, same_container, &mut out);
+                }
+            }
+            out
         }))
     };
     let (da, db) = (dictionaries(a), dictionaries(b));

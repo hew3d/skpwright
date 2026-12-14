@@ -66,6 +66,11 @@ scripts/verify.sh    Kaitai + reference-parser verification
   1-based store map; back-references are GLOBAL and the pre-model slot
   base is calibrated per file from structural anchors (§4s / spec §3.2).
 - Every entity body starts `<attr-container ptr> <pid mask> <pid>`.
+- A dictionary holds nested dictionaries in both containers: in a stream
+  file on the `CAttributeNamed`'s own attribute pointer, stored before
+  its name and entries (spec §10.5); in a 2021+ file in its `0x36b0`
+  record, or as nested XML for a material (§16.8, §16.6). They read into
+  `Dictionary::children`, 16 levels at most.
 - Coordinates are f64 inches; `1 m = 39.37007874015748"`.
 - Class tags are per-file (lazy inline definition) — never hardcode them.
 - Scale escalations exist and must stay exercised: `7F FF` big-tag past
@@ -159,7 +164,7 @@ catalogue is machine-checked against `CVersionMap`. Every release's committed fi
 back byte for byte, the written files of every release up to 2017 were
 opened and re-saved by SketchUp Make 2017 with matching content, and the
 mutation test shows the committed files detect every per-release rule
-that reading them or writing them back consults. Every 2017 corpus file but `section-plane-deactivated.skp` has a 2026 twin, and every
+that reading them or writing them back consults. Every 2017 corpus file but `section-plane-deactivated.skp` and `attr-nested.skp` has a 2026 twin, and every
 twin (and theater-2026) reads equivalent to its 2017 original (geometry, scene, materials, layers,
 UVs, scenes, guides, document settings; `images`/`attributes` differ by
 design), and
@@ -181,7 +186,14 @@ committed saves detect every cell not listed by name in the test; the
 a committed save of each release 2021 to 2025, rebuilt at its own row,
 and files written for 2026 and 2027 with no error or integrity warning,
 the downloads of the rebuilds matching their controls in content
-(spec §16.28, `docs/DEVELOPMENT.md`).
+(spec §16.28, `docs/DEVELOPMENT.md`). `corpus/2017/attr-nested.skp` and
+the web app's conversion of it, `corpus/2027/attr-nested.skp`, read to
+the same dictionary trees at every level; each keeps them through a
+rebuild in either container, an edit, a move and a rename; and the
+blocks and the material XML generated from the trees equal those the
+twin stores. The web app opened that file written for 2027, written
+back as 2017, and the twin with an edited entry, with no error or
+integrity warning, and each download holds every level.
 Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Driving the SketchUp web app

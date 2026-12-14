@@ -32,15 +32,27 @@ releases, which changes three answers and one enum (see **Changed**).
   fifth an empty `PrintOptions`, and line-style colour 0.
 - **Reader and writer:** A model read from a 2026-container file and
   written again keeps what the public model has no field for, each
-  value while the object it belongs to is unedited: nested attribute
-  dictionaries, the previews of materials and layers, the option sets
+  value while the object it belongs to is unedited: the stored bytes
+  of nested attribute dictionaries, the previews of materials and
+  layers, the option sets
   and their order, print settings, the camera and paint-tool bytes, the
   meta strings, line-style colour, a watermark image's file name and
   id, the type of a style colour, an image's entry name and a
-  material's unused transparency (`docs/WRITING.md`). Nested
-  dictionaries are not in the public model: a conversion to a stream
-  release leaves them out with a note, and those a stream file holds
-  are not read.
+  material's unused transparency (`docs/WRITING.md`).
+- **Reader and writer:** Nested attribute dictionaries are read from
+  and written to both containers at every level
+  (`Dictionary::children`). A conversion in either direction keeps
+  them, and so does an edit, a move or a rename of their owner. They
+  were not read from a stream file, and a 2026-container file lost them
+  on a conversion to a stream release and on any edit of the dictionary
+  that held them. A material's are nested elements of its
+  `material.xml`. Readers stop 16 levels below the owner's own
+  dictionaries and writers leave out what is deeper, with a note; real
+  files reach 3 (spec §10.5, §16.6, §16.8).
+- **Corpus:** `corpus/2017/attr-nested.skp` holds nested dictionaries
+  on the model, a face and a material, and
+  `corpus/2027/attr-nested.skp` is the SketchUp web app's conversion of
+  it, which keeps every level.
 - **Reader and writer:** Attribute values of the time, eight-byte,
   vector and direction types are read from and written to the 2026
   container (`0x38ac`, `0x38af`, `0x38b4`, `0x38b5`; spec §16.8). They
@@ -79,6 +91,25 @@ releases, which changes three answers and one enum (see **Changed**).
 
 ### Changed
 
+- `Dictionary` has a new public field, `children`. Code that builds a
+  `Dictionary` with a struct literal no longer compiles: name the field,
+  end the literal with `..Default::default()`, or use the new
+  `Dictionary::new(name)`.
+- `Diagnostic` has a new variant, `DictionaryNesting { owner, level }`
+  (JSON kind `dictionary_nesting`), for dictionaries left out at the
+  depth limit or reached a second time. An exhaustive `match` needs the
+  arm. It counts as a desync.
+- JSON: a dictionary that holds nested dictionaries has a `children`
+  array, each element a dictionary of the same shape. A dictionary
+  without them has no such key, so the JSON of a file without nested
+  dictionaries is unchanged. The text `skpwright_model_json` returns
+  gains the key the same way; the C ABI has no new function.
+- A write no longer adds the note that a stream-container file does not
+  store nested dictionaries, nor the note for those of a material
+  record. Three notes are new: dictionaries nested more than 16 levels
+  deep, records the model does not read in a nested block that is not
+  written back as read, and a non-zero flag on a material's dictionary,
+  which `material.xml` does not hold.
 - `ArchiveTarget` has new variants. It is not `#[non_exhaustive]`, so an
   exhaustive `match` on it needs an arm for them.
 - `Model` has a new hidden field. Code that builds a `Model` naming
@@ -103,7 +134,7 @@ releases, which changes three answers and one enum (see **Changed**).
 - JSON: `features.material_pbr` no longer lists a material for an
   attribute dictionary alone. The schema is unchanged.
 - JSON: a material's attribute dictionaries read from a 2026-container
-  file appear in `attributes` under the owner `["material", i]`, and
+  file appear in `dictionaries` under the owner `["material", i]`, and
   `styles[].description` is the style's description, where both were
   missing or empty. No key is new.
 - JSON: an attribute value of the time, eight-byte, vector or direction

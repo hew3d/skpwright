@@ -24,7 +24,8 @@ use crate::settings::{
 use crate::tree26::Record;
 use crate::xml26;
 use crate::{
-    AttrValue, DefinitionKind, GeometryRun, Material, MeshFace, Model, Scene, SceneProperties,
+    count_dictionaries, deep_note, AttrValue, DefinitionKind, GeometryRun, Material, MeshFace,
+    Model, Scene, SceneProperties, MAX_NESTING,
 };
 
 const M_PER_INCH: f64 = 0.0254;
@@ -294,8 +295,10 @@ fn watermark_images(
 #[derive(Clone)]
 struct Held {
     dictionary: crate::Dictionary,
-    /// The payload of its nested block, empty where there is none.
+    /// The payload of its nested block as read, empty where none is carried.
     nested: Vec<u8>,
+    /// The carried block holds records that the children do not.
+    unknown: bool,
 }
 
 impl Held {
@@ -304,38 +307,79 @@ impl Held {
         Held {
             dictionary,
             nested: Vec::new(),
+            unknown: false,
         }
     }
 }
 
-/// A dictionary of the model (§16.8).
-fn dictionary_record(held: &Held, lost: &mut usize) -> Record {
+/// What writing dictionaries leaves out.
+#[derive(Default)]
+struct Lost {
+    /// Values of types the container is not known to hold.
+    values: usize,
+    /// Dictionaries nested deeper than [`MAX_NESTING`].
+    deep: usize,
+}
+
+/// A dictionary of the model (§16.8), its nested block as carried or, where
+/// none is, generated from its children.
+fn dictionary_record(held: &Held, lost: &mut Lost) -> Record {
     let Held {
         dictionary: d,
         nested,
+        ..
     } = held;
+    let block = if nested.is_empty() {
+        nested_block(&d.children, 1, lost)
+    } else {
+        Record::leaf(0x36B0, &nested[..])
+    };
+    record_holding(d, block, lost)
+}
+
+/// The dictionary record of `d` around its nested block.
+fn record_holding(d: &crate::Dictionary, block: Record, lost: &mut Lost) -> Record {
     let mut kv = Vec::with_capacity(d.entries.len() * 2);
     for (k, v) in &d.entries {
-        match model_value(v, lost) {
+        match model_value(v, &mut lost.values) {
             Some(r) => {
                 kv.push(Record::string(0x36B6, k));
                 kv.push(r);
             }
-            None => *lost += 1,
+            None => lost.values += 1,
         }
     }
     Record::kids(
         0x36B3,
         vec![
-            if nested.is_empty() {
-                Record::empty(0x36B0)
-            } else {
-                Record::leaf(0x36B0, &nested[..])
-            },
+            block,
             Record::string(0x36B4, &d.name),
             Record::kids(0x36B5, kv),
             Record::u32(0x36B7, d.flag),
         ],
+    )
+}
+
+/// The nested block (`0x36b0`) of the dictionaries `children`, `level`
+/// dictionaries below those of the owner: an entity base without an id,
+/// empty where there are none.
+fn nested_block(children: &[crate::Dictionary], level: usize, lost: &mut Lost) -> Record {
+    if level > MAX_NESTING {
+        lost.deep += count_dictionaries(children);
+    }
+    if children.is_empty() || level > MAX_NESTING {
+        return Record::empty(0x36B0);
+    }
+    let set = children
+        .iter()
+        .map(|c| {
+            let below = nested_block(&c.children, level + 1, lost);
+            record_holding(c, below, lost)
+        })
+        .collect();
+    Record::kids(
+        0x36B0,
+        vec![Record::kids(0x05DC, vec![attribute_record(set)])],
     )
 }
 
@@ -972,7 +1016,7 @@ struct Tables {
     dicts: HashMap<crate::Owner, Vec<Held>>,
     /// Dictionary values of a type the 2026 container is not known to
     /// hold, left out.
-    lost_values: usize,
+    lost: Lost,
     /// Relationships left out: an entity they name is not in their list.
     lost_relationships: usize,
     /// The runs placed from the root (`live_runs`).
@@ -1005,7 +1049,7 @@ impl Tables {
         }
         let mut set: Vec<Record> = dicts
             .iter()
-            .map(|d| dictionary_record(d, &mut self.lost_values))
+            .map(|d| dictionary_record(d, &mut self.lost))
             .collect();
         set.extend(more);
         Some(attribute_record(set))
@@ -2871,13 +2915,16 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
                 let held = by_owner.entry(a.owner).or_default();
                 for d in &a.dictionaries {
                     let mut read = Held::new(d.clone());
-                    read.nested = carried.nested_block(a.owner, held.len()).to_vec();
+                    if let Some(block) = carried.nested_block(a.owner, held.len()) {
+                        read.nested = block.payload.clone();
+                        read.unknown = block.unknown;
+                    }
                     held.push(read);
                 }
             }
             by_owner
         },
-        lost_values: 0,
+        lost: Lost::default(),
         lost_relationships: 0,
         live: live_runs(model),
         bounds: HashMap::new(),
@@ -2916,7 +2963,10 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
     let mut material_records = Vec::with_capacity(model.materials.len());
     let image_materials = crate::build17::image_materials(model);
     let (mut lost_unread, mut lost_material, mut lost_chars) = (0, 0, 0);
-    let mut lost_nested = 0;
+    let mut lost_flags = 0;
+    // Dictionaries whose carried block held records the model does not and
+    // is not written.
+    let mut lost_unknown = model.carried.unknown_dropped(carried);
     let folders = material_folders(&model.materials, &mut taken);
     let members = image_members(model, carried, &folders);
     for (mat, folder) in model.materials.iter().zip(folders) {
@@ -2942,17 +2992,24 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
                 lost_unread += as_read.map_or(0, |b| b.unread);
                 let dicts: Vec<crate::Dictionary> =
                     held.iter().map(|d| d.dictionary.clone()).collect();
-                let block = (!dicts.is_empty())
-                    .then(|| crate::matdict::block(&dicts, &mut lost_material, &mut lost_chars));
+                let block = (!dicts.is_empty()).then(|| {
+                    crate::matdict::block(
+                        &dicts,
+                        &mut lost_material,
+                        &mut lost_chars,
+                        &mut tables.lost.deep,
+                    )
+                });
                 (block, held, &held[..0])
             }
         };
-        lost_nested += in_document.iter().filter(|d| !d.nested.is_empty()).count();
+        lost_unknown += in_document.iter().filter(|d| d.unknown).count();
+        lost_flags += crate::matdict::flagged(in_document.iter().map(|d| &d.dictionary));
         let mut record_entity = entity(id);
         if let (false, Some(kids)) = (in_record.is_empty(), record_entity.children_mut()) {
             let set = in_record
                 .iter()
-                .map(|d| dictionary_record(d, &mut tables.lost_values))
+                .map(|d| dictionary_record(d, &mut tables.lost))
                 .collect();
             kids.push(attribute_record(set));
         }
@@ -3291,7 +3348,7 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
     let mut jpegs_left_out = 0usize;
     let model_own: Vec<Record> = properties
         .iter()
-        .map(|d| dictionary_record(d, &mut tables.lost_values))
+        .map(|d| dictionary_record(d, &mut tables.lost))
         .collect();
     let mut def_records = Vec::with_capacity(model.definitions.len());
     // Each definition after the definitions it places, as SketchUp writes
@@ -4480,7 +4537,7 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
     }
     if lost_unread > 0 {
         doc.notes.push(format!(
-            "{lost_unread} values of a material's dictionaries are of XML types that are not read and are left out, the dictionaries having changed"
+            "{lost_unread} values or elements of a material's dictionaries are not read and are left out, the dictionaries having changed"
         ));
     }
     if lost_material > 0 {
@@ -4488,21 +4545,27 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
             "{lost_material} values of material dictionaries are of types material.xml is not known to hold and are left out"
         ));
     }
-    if lost_nested > 0 {
-        doc.notes.push(format!(
-            "material.xml is not known to hold nested dictionaries; those of {lost_nested} material dictionaries are left out"
-        ));
+    if lost_unknown > 0 {
+        doc.notes.push(crate::carried::unknown_note(lost_unknown));
     }
     if lost_chars > 0 {
         doc.notes.push(format!(
             "{lost_chars} characters XML 1.0 cannot carry are left out of material dictionaries"
         ));
     }
-    if tables.lost_values > 0 {
+    if lost_flags > 0 {
+        doc.notes.push(format!(
+            "{lost_flags} dictionaries of materials have a flag, which material.xml does not hold, and it is left out"
+        ));
+    }
+    if tables.lost.values > 0 {
         doc.notes.push(format!(
             "{} dictionary values are of types the 2026 container is not known to hold and are left out",
-            tables.lost_values
+            tables.lost.values
         ));
+    }
+    if tables.lost.deep > 0 {
+        doc.notes.push(deep_note(tables.lost.deep));
     }
     doc.notes.extend(model.earlier_copy_note());
     doc.reorder_entries();
@@ -4635,6 +4698,7 @@ fn geo_reference(model: &Model) -> Option<crate::Dictionary> {
         name: "GeoReference".into(),
         entries,
         flag: 0,
+        children: Vec::new(),
     })
 }
 

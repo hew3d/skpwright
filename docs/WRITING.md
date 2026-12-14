@@ -494,10 +494,10 @@ code carries nothing, and one read from a stream file only the planes.
 | the type of a style colour item (4 or 5) | the style document | 4 |
 | a style's and the current settings' `0x6b6e` text | the description | empty |
 | the stored current-settings document | the display settings and the section hatch | generated |
-| a dictionary's nested dictionaries `0x36b0` | the owner and that dictionary | empty |
+| the stored bytes of a dictionary's nested block `0x36b0` | the owner, that dictionary and its children | generated from `Dictionary::children` |
 | a face's plane `0x0dad` | the face's persistent id, vertices and normal | the offset midway between the face's vertices |
 
-Four of these have conditions of their own.
+Six of these have conditions of their own.
 
 - **Option sets.** The row decides which sets exist: a five-set row adds
   an empty `PrintOptions` to a source that held four, and a four-set row
@@ -515,7 +515,20 @@ Four of these have conditions of their own.
 - **Material dictionaries.** After an edit the block is generated from
   the model. Entries of a type the reader does not map are then lost,
   with a note counting them. A `material.xml` that is not UTF-8 is
-  diagnosed and its block is not carried.
+  diagnosed and its block is not carried. The fingerprint covers the
+  children of every dictionary, and an element the reader ignores
+  inside an `AttributeDictionary` counts as an entry it does not map.
+- **Nested blocks.** The stored bytes go back while the fingerprint
+  holds, so an unedited rewrite is byte for byte. After an edit of the
+  dictionary or a child, a move or a rename of the owner, the block is
+  generated from the children the model holds, in the form of
+  `SKP_FORMAT.md` §16.8, and a dictionary without children gets the
+  empty `0x36b0`. Records the model does not read inside a block are in
+  the stored bytes alone: a generated block and a stream-container file
+  lose them, with one note counting the dictionaries. The carry is keyed
+  by position, so the count includes a dictionary that was removed. A
+  block read past the depth limit and left unedited is written back
+  whole; once edited it holds the 16 levels the model has.
 - **Watermark images.** A watermark keeps its `file_name` and `id` when
   another watermark of its list is added or removed. Watermarks that
   change order lose them: after a swap, or a move of one past the
@@ -542,25 +555,37 @@ codes are known, so a value of any other type on a material is left out
 of a 2026-container file. A value of a type the reader does not know
 reads as `Nil` and is written as an empty value.
 
-Nested dictionaries are not in the public model. A `Dictionary` holds
-entries and no dictionaries of its own, and the JSON shows none. What
-happens to the dictionaries a dictionary holds depends on the two
-containers:
+Nested dictionaries are model content: `Dictionary::children`, filled
+by both readers and written by both writers at every level.
 
 | read from | written to | nested dictionaries |
 |---|---|---|
-| 2026 container | 2026 container | kept as carried bytes while the dictionary that holds them is as read; left out, with no note, once it is edited |
-| 2026 container | stream container | left out, with a note counting the dictionaries |
-| stream container | either | not read, so left out with no note |
+| 2026 container | 2026 container | the stored block while the dictionary, its children and its owner are as read; otherwise a block generated from `children` |
+| 2026 container | stream container | a `CAttributeContainer` of `CAttributeNamed` on each dictionary that has children (`SKP_FORMAT.md` §10.5) |
+| stream container | 2026 container | generated blocks; a material's as nested elements in its `material.xml` |
+| stream container | stream container | as read, level for level |
 
-A stream file can hold them, on the attribute container of the
-dictionary itself, and the stream reader does not follow it. A lossless
-rewrite (`Document`, `StreamDocument`) keeps them in both containers.
+A stream writer gives a nested dictionary and its container no
+persistent id, zero in the 4 bytes and the dictionary's flag as the
+trailing u32, and stores the objects inline in the order real files
+use: `corpus/2017/attr-nested.skp`, rebuilt from its model at release
+2017, holds the nested records of the original. Each level gets what a
+top-level dictionary gets: the array depth limit, the empty-key rule
+and the loss counts.
 
-Style descriptions and material dictionaries are model content, not
-carried values: a stream-container write of an archive-read model holds
-them too. A material record's nested dictionaries are not written to `material.xml`
-or to a stream file, and are left out with a note.
+Three things are left out, each with a note. Dictionaries nested more
+than 16 levels below the owner's own are counted in one note per write.
+A stream release without attribute dictionaries leaves out all of them,
+and its count includes the children. A material's dictionaries go to
+`material.xml` at every level, which holds no flag: a non-zero
+`Dictionary::flag` there, on a dictionary or a child, is counted in a
+note. The nested XML form is witnessed for a 2027 save alone
+(`SKP_FORMAT.md` §16.6) and is written at every row from 2021. A
+dictionary read from a material's `model.dat` record stays in the
+record unless it is moved, with its children in a block.
+
+Style descriptions and material dictionaries are model content too: a
+stream-container write of an archive-read model holds them.
 
 ### What a 2026-container file written from a model leaves behind
 
@@ -782,8 +807,7 @@ open in SketchUp 2027 and re-save with matching content.
 a 2026 model is written as release 2017: the split of hidden geometry from hidden
 objects (one setting in 2017), scene property bits past 64, `Model::features`
 (with a note per kind), and the records `SKP_FORMAT.md` §16.16 lists as
-undecoded. Nested dictionaries are left out too, with a note; the
-stream container can hold them, and the model cannot. Area and volume units, section fill and its colour, and the
+undecoded. Area and volume units, section fill and its colour, and the
 style items a later SketchUp adds are written: a 2017 file holds them
 when a later SketchUp saved it, and SketchUp 2017 ignores what it does
 not know (§10.8, §16.12). A style item whose 2026 value type has no
@@ -870,7 +894,7 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `tests/mutation_builds.rs` (`--features mutation`) | the mutation matrix over the build table (`DEVELOPMENT.md`): each value of each row made wrong fails the rebuild check of a committed save, or is listed by name with its reason |
 | `tests/resave26.rs` (opt-in) | SketchUp's re-save of a written file reads equivalent to it, through the same harness |
 | `tests/resave17.rs` (opt-in) | SketchUp Make 2017's save of a written release-2017 file reads equivalent to it and passes the whole-file grammar |
-| acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file Skpwright wrote. Releases 2018 to 2020 and the post-2017 features: files written by Skpwright opened and re-saved in SketchUp 2027, whose content matched the written files apart from the thumbnails it regenerates. Releases 2021 to 2025: the committed saves, files written for each release and rebuilds of committed saves at their own row opened in the SketchUp web app with no error; each download matched its upload in content apart from what the app changes on any re-save (§16.28). The current output went through the web app as well: `box.skp` and `house.skp` written for 2026 and 2027, one committed save of each release 2021 to 2025 and `theater-2026.skp` rebuilt at their own rows, files with material and layer previews, an edited file with one thumbnail and one with none, and files with nested dictionaries and watermarks. All opened with no error or integrity warning, and each download matched its control in content. A written 2017 model's download differs from the download of the 2017 file itself in one thing, an empty `SU_DefinitionSet` dictionary the app adds to each definition when it converts a stream file. A written environment is kept in the download; the app showed no environment panel to check it on screen |
+| acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file Skpwright wrote. Releases 2018 to 2020 and the post-2017 features: files written by Skpwright opened and re-saved in SketchUp 2027, whose content matched the written files apart from the thumbnails it regenerates. Releases 2021 to 2025: the committed saves, files written for each release and rebuilds of committed saves at their own row opened in the SketchUp web app with no error; each download matched its upload in content apart from what the app changes on any re-save (§16.28). The current output went through the web app as well: `box.skp` and `house.skp` written for 2026 and 2027, one committed save of each release 2021 to 2025 and `theater-2026.skp` rebuilt at their own rows, files with material and layer previews, an edited file with one thumbnail and one with none, and files with nested dictionaries and watermarks. All opened with no error or integrity warning, and each download matched its control in content. A written 2017 model's download differs from the download of the 2017 file itself in one thing, an empty `SU_DefinitionSet` dictionary the app adds to each definition when it converts a stream file. Three files with nested dictionaries written from `corpus/2017/attr-nested.skp` opened the same way: the model written for 2027, that file written back as 2017, and `corpus/2027/attr-nested.skp` with `a` of each `outer` changed from 1 to 7. Each download holds every level on the model, the face and the material, and the third holds 7 in all three. A written environment is kept in the download; the app showed no environment panel to check it on screen |
 
 Fuzz-shaped hardening carries over from the reader: the document layer
 refuses what the reader refuses (unframeable `model.dat`, bad CRCs,

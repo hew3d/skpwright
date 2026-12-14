@@ -55,31 +55,46 @@ mod common;
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use skpwright::{Attribute, Container, Document, Features, Model, Owner, SaveEntry};
+use skpwright::{Attribute, Container, Dictionary, Document, Features, Model, Owner, SaveEntry};
+
+/// Every dictionary of `ds` and of its children, at any depth.
+fn all_dictionaries<'a>(ds: &'a [Dictionary], out: &mut Vec<&'a Dictionary>) {
+    for d in ds {
+        out.push(d);
+        all_dictionaries(&d.children, out);
+    }
+}
 
 /// Take out of `saved` what SketchUp adds that `original` does not hold.
+/// Applies at every level of nesting.
 fn without_additions(original: &Model, saved: &mut Model) {
-    let held = |name: &str| {
-        original
-            .dictionaries
-            .iter()
-            .flat_map(|a| &a.dictionaries)
-            .any(|d| d.name == name)
-    };
-    let is_live = original
+    let mut held_dicts = Vec::new();
+    for a in &original.dictionaries {
+        all_dictionaries(&a.dictionaries, &mut held_dicts);
+    }
+    let held = |name: &str| held_dicts.iter().any(|d| d.name == name);
+    let mut model_dicts = Vec::new();
+    for a in original
         .dictionaries
         .iter()
         .filter(|a| a.owner == Owner::Model)
-        .flat_map(|a| &a.dictionaries)
+    {
+        all_dictionaries(&a.dictionaries, &mut model_dicts);
+    }
+    let is_live = model_dicts
+        .iter()
         .any(|d| d.name == "ModelProperties" && d.entries.iter().any(|(k, _)| k == "IsLive"));
-    for a in &mut saved.dictionaries {
-        a.dictionaries
-            .retain(|d| !(d.name.starts_with("SU_") && d.name.ends_with("Set")) || held(&d.name));
-        for d in &mut a.dictionaries {
+    fn prune(ds: &mut Vec<Dictionary>, held: &dyn Fn(&str) -> bool, is_live: bool) {
+        ds.retain(|d| !(d.name.starts_with("SU_") && d.name.ends_with("Set")) || held(&d.name));
+        for d in ds.iter_mut() {
             if d.name == "ModelProperties" && !is_live {
                 d.entries.retain(|(k, _)| k != "IsLive");
             }
+            prune(&mut d.children, held, is_live);
         }
+    }
+    for a in &mut saved.dictionaries {
+        prune(&mut a.dictionaries, &held, is_live);
     }
     saved.dictionaries.retain(|a| !a.dictionaries.is_empty());
 }
@@ -102,14 +117,16 @@ fn as_saved(m: &mut Model) {
         mark(&mut s.thumbnail);
         s.saved.0 &= !0x200;
     }
-    for x in &mut m.dictionaries {
-        for d in x
-            .dictionaries
-            .iter_mut()
-            .filter(|d| d.name == "GSU_ContributorsInfo")
-        {
-            d.entries.retain(|(k, _)| k != "LastModifiedByKey");
+    fn contributors(ds: &mut [Dictionary]) {
+        for d in ds {
+            if d.name == "GSU_ContributorsInfo" {
+                d.entries.retain(|(k, _)| k != "LastModifiedByKey");
+            }
+            contributors(&mut d.children);
         }
+    }
+    for x in &mut m.dictionaries {
+        contributors(&mut x.dictionaries);
     }
 }
 

@@ -126,12 +126,24 @@ fn facts(data: &[u8]) -> Result<Value, String> {
             o.insert("diagnostics".into(), json!(diags));
             o.insert("length_unit".into(), json!(m.units.length_unit));
             o.insert("min_revision".into(), json!(m.min_revision().number()));
+            // The first `ModelProperties` at any depth under the model.
+            fn find<'a>(
+                ds: &'a [skpwright::Dictionary],
+                name: &str,
+            ) -> Option<&'a skpwright::Dictionary> {
+                ds.iter().find_map(|d| {
+                    if d.name == name {
+                        Some(d)
+                    } else {
+                        find(&d.children, name)
+                    }
+                })
+            }
             let props = m
                 .dictionaries
                 .iter()
                 .filter(|a| a.owner == Owner::Model)
-                .flat_map(|a| &a.dictionaries)
-                .find(|d| d.name == "ModelProperties");
+                .find_map(|a| find(&a.dictionaries, "ModelProperties"));
             o.insert("model_properties".into(), json!(props.is_some()));
             o.insert(
                 "is_live".into(),

@@ -24,6 +24,7 @@ fn dict(owner: Owner) -> Attributes {
             name: "d".into(),
             entries: Vec::new(),
             flag: 0,
+            children: Vec::new(),
         }],
     }
 }

@@ -772,12 +772,13 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
     if !release.has_view_watermarks() && m.anti_aliased_textures == Some(false) {
         v.push("the anti-aliased textures setting is not stored");
     }
+    // A flag of a child, at any depth, counts too.
+    fn flagged(ds: &[skpwright::Dictionary]) -> bool {
+        ds.iter().any(|d| d.flag != 0 || flagged(&d.children))
+    }
     if release.has_attributes()
         && !release.attribute_has_tail()
-        && m.dictionaries
-            .iter()
-            .flat_map(|a| &a.dictionaries)
-            .any(|d| d.flag != 0)
+        && m.dictionaries.iter().any(|a| flagged(&a.dictionaries))
     {
         v.push("dictionary flags are not stored");
     }
