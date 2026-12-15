@@ -15,7 +15,7 @@ use std::collections::HashSet;
 
 use crate::read26::{tag_end, unescape, xml_attrs};
 use crate::xml26::{esc_attr_uncounted, g17, xml_char};
-use crate::{count_dictionaries, Dictionary, Value, MAX_NESTING};
+use crate::{Dictionary, Value, MAX_NESTING};
 
 /// The prefix a generated block uses. A block read from a document keeps
 /// the prefix the document gives it.
@@ -363,38 +363,28 @@ fn encode(
 /// `corpus/2022/minecraft_torch.skp` has it, and the children of a
 /// dictionary as `corpus/2027/attr-nested.skp` has them. `lost` counts the
 /// values left out for their type, `dropped` the characters XML cannot
-/// carry, `deep` the dictionaries nested past [`MAX_NESTING`].
-pub(crate) fn block(
-    dictionaries: &[Dictionary],
-    lost: &mut usize,
-    dropped: &mut usize,
-    deep: &mut usize,
-) -> String {
-    let mut left_out = LeftOut {
-        lost,
-        dropped,
-        deep,
-    };
-    list(dictionaries, 4, 0, &mut left_out)
+/// carry. `dictionaries` are cut at [`MAX_NESTING`]
+/// ([`bounded_dictionaries`](crate::bounded_dictionaries)).
+pub(crate) fn block(dictionaries: &[Dictionary], lost: &mut usize, dropped: &mut usize) -> String {
+    let mut left_out = LeftOut { lost, dropped };
+    list(dictionaries, 4, &mut left_out)
 }
 
 /// The counts of [`block`].
 struct LeftOut<'a> {
     lost: &'a mut usize,
     dropped: &'a mut usize,
-    deep: &'a mut usize,
 }
 
-/// The `AttributeDictionaries` element of `dictionaries`, `level`
-/// dictionaries below those of the owner and `indent` spaces deep, from its
-/// `<`.
-fn list(dictionaries: &[Dictionary], indent: usize, level: usize, out: &mut LeftOut) -> String {
+/// The `AttributeDictionaries` element of `dictionaries`, `indent` spaces
+/// deep, from its `<`.
+fn list(dictionaries: &[Dictionary], indent: usize, out: &mut LeftOut) -> String {
     let mut xml = format!(
         "<{PREFIX}:AttributeDictionaries count=\"{}\">",
         dictionaries.len()
     );
     for d in dictionaries {
-        let element = element_of(d, indent + 2, level, out);
+        let element = element_of(d, indent + 2, out);
         xml.push_str(&format!("\n{:1$}{element}", "", indent + 2));
     }
     xml.push_str(&format!(
@@ -406,13 +396,11 @@ fn list(dictionaries: &[Dictionary], indent: usize, level: usize, out: &mut Left
 
 /// The `AttributeDictionary` element of `d`: its children before its own
 /// entries, which alone its `count` counts.
-fn element_of(d: &Dictionary, indent: usize, level: usize, out: &mut LeftOut) -> String {
+fn element_of(d: &Dictionary, indent: usize, out: &mut LeftOut) -> String {
     let inner = indent + 2;
     let mut body = String::new();
-    if level >= MAX_NESTING {
-        *out.deep += count_dictionaries(&d.children);
-    } else if !d.children.is_empty() {
-        let children = list(&d.children, inner, level + 1, out);
+    if !d.children.is_empty() {
+        let children = list(&d.children, inner, out);
         body.push_str(&format!("\n{:inner$}{children}", ""));
     }
     let mut count = 0;
@@ -441,9 +429,13 @@ fn element_of(d: &Dictionary, indent: usize, level: usize, out: &mut LeftOut) ->
 /// The dictionaries of `dictionaries`, children included, whose flag is not
 /// 0: the block holds no flag, so a write leaves each one's flag out.
 pub(crate) fn flagged<'a>(dictionaries: impl Iterator<Item = &'a Dictionary>) -> usize {
-    dictionaries
-        .map(|d| usize::from(d.flag != 0) + flagged(d.children.iter()))
-        .sum()
+    let mut open: Vec<&Dictionary> = dictionaries.collect();
+    let mut count = 0;
+    while let Some(d) = open.pop() {
+        count += usize::from(d.flag != 0);
+        open.extend(&d.children);
+    }
+    count
 }
 
 /// A material document with `block` last in its `mat:material`, which

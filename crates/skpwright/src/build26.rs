@@ -24,8 +24,8 @@ use crate::settings::{
 use crate::tree26::Record;
 use crate::xml26;
 use crate::{
-    count_dictionaries, deep_note, AttrValue, DefinitionKind, GeometryRun, Material, MeshFace,
-    Model, Scene, SceneProperties, MAX_NESTING,
+    deep_note, AttrValue, DefinitionKind, GeometryRun, Material, MeshFace, Model, Scene,
+    SceneProperties,
 };
 
 const M_PER_INCH: f64 = 0.0254;
@@ -330,7 +330,7 @@ fn dictionary_record(held: &Held, lost: &mut Lost) -> Record {
         ..
     } = held;
     let block = if nested.is_empty() {
-        nested_block(&d.children, 1, lost)
+        nested_block(&d.children, lost)
     } else {
         Record::leaf(0x36B0, &nested[..])
     };
@@ -360,20 +360,18 @@ fn record_holding(d: &crate::Dictionary, block: Record, lost: &mut Lost) -> Reco
     )
 }
 
-/// The nested block (`0x36b0`) of the dictionaries `children`, `level`
-/// dictionaries below those of the owner: an entity base without an id,
-/// empty where there are none.
-fn nested_block(children: &[crate::Dictionary], level: usize, lost: &mut Lost) -> Record {
-    if level > MAX_NESTING {
-        lost.deep += count_dictionaries(children);
-    }
-    if children.is_empty() || level > MAX_NESTING {
+/// The nested block (`0x36b0`) of the dictionaries `children`: an entity
+/// base without an id, empty where there are none. The dictionaries are cut
+/// at the nesting limit
+/// ([`bounded_dictionaries`](crate::bounded_dictionaries)).
+fn nested_block(children: &[crate::Dictionary], lost: &mut Lost) -> Record {
+    if children.is_empty() {
         return Record::empty(0x36B0);
     }
     let set = children
         .iter()
         .map(|c| {
-            let below = nested_block(&c.children, level + 1, lost);
+            let below = nested_block(&c.children, lost);
             record_holding(c, below, lost)
         })
         .collect();
@@ -1017,6 +1015,8 @@ struct Tables {
     /// Dictionary values of a type the 2026 container is not known to
     /// hold, left out.
     lost: Lost,
+    /// What the nesting limit cut from each owner's dictionaries.
+    cut: HashMap<crate::Owner, crate::Cut>,
     /// Relationships left out: an entity they name is not in their list.
     lost_relationships: usize,
     /// The runs placed from the root (`live_runs`).
@@ -1044,6 +1044,11 @@ impl Tables {
     /// `more` (a face's texture placement); none when there is nothing.
     fn attributes(&mut self, owner: crate::Owner, more: Option<Record>) -> Option<Record> {
         let dicts = self.dicts.get(&owner).cloned().unwrap_or_default();
+        // The model's own are written in two parts and counted once, where
+        // they are taken apart.
+        if owner != crate::Owner::Model {
+            self.count_cut(owner);
+        }
         if dicts.is_empty() && more.is_none() {
             return None;
         }
@@ -1053,6 +1058,11 @@ impl Tables {
             .collect();
         set.extend(more);
         Some(attribute_record(set))
+    }
+
+    /// Count the dictionaries the nesting limit leaves out of `owner`'s.
+    fn count_cut(&mut self, owner: crate::Owner) {
+        self.lost.deep += self.cut.get(&owner).map_or(0, |c| c.dictionaries);
     }
 
     fn note(&mut self, pid: u32, id: u64, is_root: bool) {
@@ -2812,6 +2822,10 @@ fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<Build, Erro
 pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<Document, Error> {
     // What the model carries, held to the model as it was handed over.
     let mut carried = model.carried.matching(model);
+    // A tree nested past the limit is cut before anything walks or copies
+    // it.
+    let (model, cut) = model.within_nesting();
+    let model = &*model;
     // A slot path read from a file follows what it named there.
     let model = &*crate::build26x::follow_slot_paths(model, &carried);
     validate(model)?;
@@ -2824,11 +2838,11 @@ pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<
     let row = &crate::builds::mutation::row(target);
     let doc = if let Some((kept, notes)) = crate::build26x::strip_to_row(model, row, &mut carried) {
         carried.drop_changed_previews(model, &kept);
-        let mut doc = build(&kept, row, &carried)?;
+        let mut doc = build(&kept, row, &carried, &cut)?;
         doc.notes.splice(0..0, notes);
         doc
     } else {
-        build(model, row, &carried)?
+        build(model, row, &carried, &cut)?
     };
     #[cfg(feature = "mutation")]
     let doc = {
@@ -2842,8 +2856,13 @@ pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<
 /// The document of `model` as the build `row` writes it, which holds every
 /// feature the model has. `model` is validated; `carried` holds what of its
 /// carried values applies.
-fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error> {
-    let (doc, dropped) = xml26::counting(|| build_document(model, row, carried));
+fn build(
+    model: &Model,
+    row: &Row,
+    carried: &Carried,
+    cut: &HashMap<crate::Owner, crate::Cut>,
+) -> Result<Document, Error> {
+    let (doc, dropped) = xml26::counting(|| build_document(model, row, carried, cut));
     let mut doc = doc?;
     if dropped > 0 {
         doc.notes.push(format!(
@@ -2853,7 +2872,12 @@ fn build(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error>
     Ok(doc)
 }
 
-fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Document, Error> {
+fn build_document(
+    model: &Model,
+    row: &Row,
+    carried: &Carried,
+    cut: &HashMap<crate::Owner, crate::Cut>,
+) -> Result<Document, Error> {
     let mut doc = Document::blank(&row.version(), crate::Revision(row.revision));
     let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
@@ -2925,6 +2949,7 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
             by_owner
         },
         lost: Lost::default(),
+        cut: cut.clone(),
         lost_relationships: 0,
         live: live_runs(model),
         bounds: HashMap::new(),
@@ -2992,19 +3017,20 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
                 lost_unread += as_read.map_or(0, |b| b.unread);
                 let dicts: Vec<crate::Dictionary> =
                     held.iter().map(|d| d.dictionary.clone()).collect();
-                let block = (!dicts.is_empty()).then(|| {
-                    crate::matdict::block(
-                        &dicts,
-                        &mut lost_material,
-                        &mut lost_chars,
-                        &mut tables.lost.deep,
-                    )
-                });
+                let block = (!dicts.is_empty())
+                    .then(|| crate::matdict::block(&dicts, &mut lost_material, &mut lost_chars));
                 (block, held, &held[..0])
             }
         };
         lost_unknown += in_document.iter().filter(|d| d.unknown).count();
+        // `held` borrows `tables.dicts`, so the fields are named.
+        let cut = tables.cut.get(&crate::Owner::Material(index));
+        let cut = cut.copied().unwrap_or_default();
+        tables.lost.deep += cut.dictionaries;
         lost_flags += crate::matdict::flagged(in_document.iter().map(|d| &d.dictionary));
+        // A cut tree is never the one a block was read from, so what lies
+        // past the limit is of the document.
+        lost_flags += cut.flags;
         let mut record_entity = entity(id);
         if let (false, Some(kids)) = (in_record.is_empty(), record_entity.children_mut()) {
             let set = in_record
@@ -3313,6 +3339,7 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
         .dicts
         .remove(&crate::Owner::Model)
         .unwrap_or_default();
+    tables.count_cut(crate::Owner::Model);
     let (mut properties, mut rest): (Vec<_>, Vec<_>) = own
         .into_iter()
         .partition(|d| d.dictionary.name == "ModelProperties");
@@ -4567,6 +4594,7 @@ fn build_document(model: &Model, row: &Row, carried: &Carried) -> Result<Documen
     if tables.lost.deep > 0 {
         doc.notes.push(deep_note(tables.lost.deep));
     }
+    doc.notes.extend(model.dictionary_cut_note());
     doc.notes.extend(model.earlier_copy_note());
     doc.reorder_entries();
     Ok(doc)
@@ -4656,8 +4684,6 @@ fn thumbnail_camera() -> Camera {
     }
 }
 
-/// The root container's `GeoReference` dictionary, from the model's
-/// attributes when it carries a geo-location.
 /// The `GeoReference` dictionary the model's settings give (§16.8): the
 /// geo-location keys among its attributes, with the flag; none for a
 /// model without any.

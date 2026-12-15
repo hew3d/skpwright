@@ -63,7 +63,8 @@ println!("{} ({} definitions, {} materials)",
 | `definitions` | component/group definitions (`name`, `guid`, map slot, `behaviour`, `timestamp`) |
 | `instances` | placements: persistent id (`pid`), definition ref, 13-value transform, name, global store-map `slot` |
 | `geometry` | per-definition/root `GeometryRun`s: resolved `Topology` counts, a materialized `Mesh`, child `PlacedInstance`s, placed `SectionPlane`s, `GuidePoint`s and 3D `Polyline`s |
-| `materials`, `layers`, `guides`, `attributes`, `images` | appearance and document data |
+| `materials`, `layers`, `guides`, `images` | appearance and document data |
+| `attributes` | the entries of the option sets (units, animation and similar settings) whose value is an integer, a double or a boolean, in stored order: `Attribute { key, value: AttrValue }`. The entries of attribute dictionaries are in `dictionaries` |
 | `scenes` | the document's named views, as typed `Scene`s (see below) |
 | `features` | what only the 2026 container holds: hatch patterns, layer folders, environments, physically based materials, the coordinate reference system, snaps, procedures and the newer page settings (see "Post-2017 features") |
 | `camera`, `rendering`, `shadows`, `units` | the current view and document settings: `Camera`, `RenderingOptions`, `ShadowInfo`, `Units` |
@@ -187,10 +188,12 @@ in the stream container (§10.11) and from `0x020c` in 2026 (§16.3).
 
 `Model::animation` (`Animation`: `transitions`, `transition_s`,
 `delay_s` — seconds each scene is shown — and `loop_slideshow`) and
-`Model::geo_located` (the model has a geo-location set) are read from
-the model's attribute dictionary in both containers rather than a
-dedicated settings record; `animation` defaults to all-zero/`false`
-fields when the corresponding attributes are absent.
+`Model::geo_located` (the model has a geo-location set) have no
+settings record of their own in either container. `animation` is read
+from the option-set entries in `Model::attributes` and defaults to
+all-zero/`false` fields when they are absent. `geo_located` is set when
+a dictionary in `Model::dictionaries`, at any depth, holds
+`UsesGeoReferencing` set.
 
 `scenes` changed in 0.4.0 from `Vec<String>` (names only) to
 `Vec<Scene>`: each `Scene` carries its name, description, which parts
@@ -509,13 +512,17 @@ A `Dictionary` holds its nested dictionaries in `children`, each a
 `Dictionary` with its own name, entries, flag and children, in stored
 order. Both containers store them, both readers fill the field and both
 writers write from it, so every level survives a conversion in either
-direction, an edit, a move and a rename of the owner. Three limits
+direction, an edit, a move and a rename of the owner. Four limits
 apply:
 
 - A reader stops 16 levels below the owner's own dictionaries, with
   `Diagnostic::DictionaryNesting`. A writer leaves out what a model
   holds deeper than that, with a note counting the dictionaries. The
   deepest nesting measured in real files is 3 levels.
+- The stack a write or `to_json` needs does not grow with the depth of
+  a tree built in code. Cloning, comparing or dropping a tree nested
+  thousands of levels deep can overflow the stack, depending on the
+  thread's stack size.
 - A stream release without attribute dictionaries leaves them all out;
   its note counts the children too.
 - A file the stream grammar refuses is read on the continuous path,
@@ -555,6 +562,9 @@ A write adds a note when it cannot keep something the model held:
   is the value written;
 - a scene's own default section fill style, which no file holds;
 - dictionaries nested more than 16 levels deep;
+- a source file whose dictionaries the reader cut at 16 levels: the note
+  gives the number of owners, and the written file holds those levels
+  only where an unedited block went back as stored;
 - records the model does not read in a dictionary's nested block, when
   the block is not written back as read (the count includes a
   dictionary that was removed, which the writer cannot tell from one
@@ -713,15 +723,26 @@ from a 2026-container file appear in `dictionaries` under the owner
 `["material", i]`, and `styles[].description` is the description the
 style's document holds. A dictionary object has a `children` array,
 each element of the same shape, only when the dictionary holds nested
-dictionaries, so the JSON of a file without them is unchanged. The flat
-`attributes` list holds the integer, double and bool entries of every
-level. The two readers build it by different rules (the 2026-container
-reader does not list the entries of `material.xml`, and the stream
-reader leaves out numbers of magnitude 1e6 or more), so compare
-`dictionaries`, not `attributes`, across containers. An attribute value is `[type, value]`, the type
-one of `nil`, `int`, `float`, `double`, `bool`, `text`, `array`, `time`,
-`bytes`, `vector` and `direction`, from either container. A number that
-is infinite or not a number is `null`.
+dictionaries, so the JSON of a file without them is unchanged. A
+dictionary value is `[type, value]`, the type one of `nil`, `int`,
+`float`, `double`, `bool`, `text`, `array`, `time`, `bytes`, `vector`
+and `direction`, from either container. A number that is infinite or
+not a number is `null`.
+
+The `attributes` array is `Model::attributes`: one `[key, type, value]`
+per integer, double or boolean entry of the option sets, the type `int`,
+`f64` or `bool`, in stored order. It holds no dictionary entry; those
+are under `dictionaries`. `corpus/2017/box.skp` lists 14 entries.
+
+Both readers build the list by one rule, with no limit on a number's
+size. A stream file and its 2026-container twin list the same entries
+with three differences. The order is each container's own. SketchUp's
+conversion adds `AreaUnit`, `VolumeUnit`, `AreaPrecision` and
+`VolumePrecision`. It also stores the engineering length format
+(`LengthFormat` 2) as decimal feet (`LengthFormat` 0, `LengthUnit` 1).
+A stream file the grammar does not read whole is the exception: it is
+scanned for entries, and its list holds dictionary entries as well,
+numbers of magnitude 1e6 or more left out.
 
 `skpwright_mesh_json` / `Model::mesh_json` emit render-ready data: per-run
 vertices (metres), edges, faces as index rings with per-side material
@@ -741,9 +762,11 @@ world-space assembly in any language.
   units, styles, scenes' saved parts, axes, annotation defaults,
   anti-aliased textures, animation, and geo-location), and the 2026
   benchmark meets the same COLLADA oracle. `images` (every archive
-  image) and `attributes` (explicitly typed in 2026, a byte scan in 2017)
-  legitimately differ between the two, as does the conversion's own
-  added watermark (see `docs/SKP_FORMAT.md` §16.14). ZIP entries over
+  image) legitimately differs between the two, as does the conversion's
+  own added watermark (see `docs/SKP_FORMAT.md` §16.14). `attributes`
+  holds the same entries in both, apart from the area and volume keys
+  the conversion adds and the engineering length format it stores as
+  decimal feet. ZIP entries over
   1 GiB, or claiming more compression than DEFLATE can reach, are
   refused. Every file of every release in the corpus reads whole by one
   grammar and writes back byte for byte (`docs/SKP_FORMAT.md` §14), the

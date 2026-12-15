@@ -32,8 +32,9 @@ use crate::features::{
 use crate::settings::RoValue;
 use crate::tree26::Record;
 use crate::{
-    Animation, Attribute, Camera, Dictionary, GeometryRun, Layer, Material, MeshFace, Model, Owner,
-    RenderingOptions, SaveEntry, Style, Units, Watermark, WorkingStyle,
+    bounded_dictionaries, Animation, Attribute, Camera, Cut, Dictionary, GeometryRun, Layer,
+    Material, MeshFace, Model, Owner, RenderingOptions, SaveEntry, Style, Units, Watermark,
+    WorkingStyle,
 };
 
 /// A hash of an owner's fields.
@@ -342,16 +343,18 @@ impl OwnerPrints {
     }
 }
 
+/// The dictionaries of an owner as a print takes them: cut at the nesting
+/// limit, with what the cut leaves out. A tree nested past the limit is none
+/// that was read, and the stack a print needs does not grow with its depth.
+type Printed = (Vec<Dictionary>, Cut);
+
 /// What the nested block of a dictionary belongs to: the dictionary and its
-/// owner.
+/// owner. Its own flag is stored beside the block (`0x36b7`), not in it, so
+/// a change to the flag alone keeps the block.
 fn nested_print((kind, identity): &OwnerPrint, dictionary: &Dictionary) -> Print {
-    Print::of(&(
-        kind,
-        identity,
-        &dictionary.name,
-        &dictionary.entries,
-        &dictionary.children,
-    ))
+    let (mut own, cut) = bounded_dictionaries([dictionary]);
+    own.iter_mut().for_each(|d| d.flag = 0);
+    Print::of(&(kind, identity, own, cut))
 }
 
 /// The dictionaries of each owner, in the order the model holds them.
@@ -450,7 +453,7 @@ fn pre_order<'a>(list: &'a [LayerFolder], out: &mut Vec<&'a LayerFolder>) {
 }
 
 /// A material's name and dictionaries, which its block belongs to.
-fn material_print(material: &Material, dictionaries: &[Dictionary]) -> Print {
+fn material_print(material: &Material, dictionaries: &Printed) -> Print {
     let (Material::Solid { name, .. } | Material::Textured { name, .. }) = material;
     Print::of(&(name, dictionaries))
 }
@@ -460,7 +463,7 @@ fn material_print(material: &Material, dictionaries: &[Dictionary]) -> Print {
 /// length and CRC-32.
 fn material_preview_print(
     material: &Material,
-    dictionaries: &[Dictionary],
+    dictionaries: &Printed,
     features: &Features,
     index: usize,
 ) -> Print {
@@ -727,13 +730,14 @@ pub struct Carried {
 }
 
 /// The dictionaries of the material at `index`.
-fn material_dictionaries(model: &Model, index: usize) -> Vec<Dictionary> {
-    model
-        .dictionaries
-        .iter()
-        .filter(|a| a.owner == Owner::Material(index))
-        .flat_map(|a| a.dictionaries.iter().cloned())
-        .collect()
+fn material_dictionaries(model: &Model, index: usize) -> Printed {
+    bounded_dictionaries(
+        model
+            .dictionaries
+            .iter()
+            .filter(|a| a.owner == Owner::Material(index))
+            .flat_map(|a| &a.dictionaries),
+    )
 }
 
 // ---- reading
@@ -844,7 +848,7 @@ impl Carried {
         dictionaries: &[Dictionary],
         block: MaterialBlock,
     ) {
-        let print = material_print(material, dictionaries);
+        let print = material_print(material, &bounded_dictionaries(dictionaries));
         self.material_blocks.insert(
             index,
             Kept {
@@ -864,7 +868,8 @@ impl Carried {
         features: &Features,
         jpeg: Vec<u8>,
     ) {
-        let print = material_preview_print(material, dictionaries, features, index);
+        let dictionaries = bounded_dictionaries(dictionaries);
+        let print = material_preview_print(material, &dictionaries, features, index);
         self.material_previews
             .insert(index, Kept { print, value: jpeg });
     }

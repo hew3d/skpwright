@@ -48,7 +48,10 @@ releases, which changes three answers and one enum (see **Changed**).
   that held them. A material's are nested elements of its
   `material.xml`. Readers stop 16 levels below the owner's own
   dictionaries and writers leave out what is deeper, with a note; real
-  files reach 3 (spec §10.5, §16.6, §16.8).
+  files reach 3 (spec §10.5, §16.6, §16.8). The stack a write or
+  `to_json` needs does not grow with the depth of a tree built in code.
+  Cloning, comparing or dropping a tree nested thousands of levels deep
+  can still overflow the stack.
 - **Corpus:** `corpus/2017/attr-nested.skp` holds nested dictionaries
   on the model, a face and a material, and
   `corpus/2027/attr-nested.skp` is the SketchUp web app's conversion of
@@ -77,6 +80,10 @@ releases, which changes three answers and one enum (see **Changed**).
   origin, author, license and hash. `corpus/saves-2021-2025.sha256` pins
   267 more confirmed saves that are not committed; they are read when
   `SKPWRIGHT_SAVES21_DIR` names the collection that holds them.
+- **Tests:** The comparison of a stream file with its 2026-container
+  twin covers `Dictionary::flag` and `Model::attributes`. A material's
+  flags are left out, since `material.xml` holds none, and so are the
+  option-set entries SketchUp's conversion adds or changes.
 - **Tests:** A second mutation matrix (`cargo test --release -p
   skpwright --features mutation --test mutation_builds`) makes each
   value of each build's row wrong and requires a committed save to
@@ -91,6 +98,34 @@ releases, which changes three answers and one enum (see **Changed**).
 
 ### Changed
 
+- `Model::attributes` holds the entries of the option sets and nothing
+  else: every entry of the units, animation and similar sets whose value
+  is an integer, a double or a boolean, in stored order. It also held
+  the entries of attribute dictionaries, which are in
+  `Model::dictionaries` in full. Both readers build the list by one
+  rule, so a stream file and its 2026-container twin list the same
+  entries, apart from the four area and volume keys SketchUp's
+  conversion adds and the engineering length format it stores as
+  decimal feet. A stream file the grammar does not read whole keeps the list
+  of the byte scan, dictionary entries included.
+- JSON: the `attributes` array shrinks accordingly for every file; that
+  of `corpus/2017/box.skp` holds 14 entries. Keys such as `Latitude`,
+  `ModelTranslationX` and `IsLive` are under `dictionaries` alone. The
+  shape of an entry is unchanged.
+- The stream reader no longer leaves a number of magnitude 1e6 or more
+  out of the list, nor a double that is not a number, and a boolean byte
+  other than 0 or 1 is listed as true. `units` and `animation` of a
+  stream file that holds such an option value take it, as they always
+  did for a 2026-container file. No corpus file holds one.
+- `Model::geo_located` is read from the dictionaries: it is set when a
+  dictionary at any depth holds `UsesGeoReferencing` set. Every corpus
+  file reads to the value it had.
+- A model read from a file and written after its `dictionaries` were
+  emptied gets a `GeoReference` dictionary with `UsesGeoReferencing`
+  alone when `geo_located` is set. The writers used to fill it with the
+  latitude, longitude and translations found in the list. A model built
+  in code that puts those keys in `attributes` is written with them as
+  before.
 - `Dictionary` has a new public field, `children`. Code that builds a
   `Dictionary` with a struct literal no longer compiles: name the field,
   end the literal with `..Default::default()`, or use the new
@@ -106,10 +141,13 @@ releases, which changes three answers and one enum (see **Changed**).
   gains the key the same way; the C ABI has no new function.
 - A write no longer adds the note that a stream-container file does not
   store nested dictionaries, nor the note for those of a material
-  record. Three notes are new: dictionaries nested more than 16 levels
+  record. Four notes are new: dictionaries nested more than 16 levels
   deep, records the model does not read in a nested block that is not
-  written back as read, and a non-zero flag on a material's dictionary,
-  which `material.xml` does not hold.
+  written back as read, a non-zero flag on a material's dictionary,
+  which `material.xml` does not hold, and a source file whose
+  dictionaries the reader cut at 16 levels. The last names the number of
+  owners cut; the written file holds those levels only where an unedited
+  block went back as stored.
 - `ArchiveTarget` has new variants. It is not `#[non_exhaustive]`, so an
   exhaustive `match` on it needs an arm for them.
 - `Model` has a new hidden field. Code that builds a `Model` naming
@@ -255,6 +293,9 @@ releases, which changes three answers and one enum (see **Changed**).
   (`docs/WRITING.md`).
 - Two different watermark images with one CRC-32 and otherwise equal
   watermarks were written to a stream-container file as one.
+- A dictionary's flag record (`0x36b7`) longer than four bytes read as
+  0 with no report. The flag is read from the low four bytes and the
+  record is reported as `Skipped`. No known file holds one.
 - Reading or writing a model with thousands of materials of one name
   took time that grew with the square of their number.
 

@@ -156,12 +156,28 @@ fn matches_python_reference() {
             exp_obj.insert("model_guid".into(), g);
         }
 
+        // The flat list holds the option sets only, which the reference's
+        // byte scan lists first: the rest of its list is dictionary
+        // entries, and is not compared.
+        let got_list = act.as_object_mut().unwrap().remove("attributes");
+        let exp_list = exp.as_object_mut().unwrap().remove("attributes");
+        let got_list = got_list.as_ref().and_then(Value::as_array).unwrap();
+        let exp_list = exp_list.as_ref().and_then(Value::as_array).unwrap();
+        assert!(!got_list.is_empty(), "{file}: no attributes");
+        assert!(got_list.len() <= exp_list.len(), "{file}: attributes");
+        for (i, (g, e)) in got_list.iter().zip(exp_list).enumerate() {
+            if let Err(e) = eq(g, e, &format!("{file}.attributes[{i}]")) {
+                failures.push(e);
+                break;
+            }
+        }
+
         checked += 1;
         if let Err(e) = eq(&act, &exp, file) {
             failures.push(e);
         }
     }
-    assert!(checked > 0, "no corpus files checked");
+    assert_eq!(checked, 33, "corpus files checked");
     if !failures.is_empty() {
         panic!(
             "{}/{} files diverged:\n{}",

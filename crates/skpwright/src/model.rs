@@ -3,6 +3,9 @@
 //!
 //! Port of `parse_model` in `tools/skpwalk.py`.
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
 use crate::ctx::Container;
 use crate::settings::{
     Animation, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, RenderingOptions,
@@ -11,8 +14,23 @@ use crate::settings::{
 use crate::{
     extract, geometry_runs_with_diagnostics, header, AttrValue, Attribute, Definition, Diagnostic,
     GeometryRun, Guide, Image, Instance, Layer, Material, PlacedInstance, RunFilterReason,
-    SectionPlane, Topology, INCH,
+    SectionPlane, Topology, INCH, MAX_NESTING,
 };
+
+/// `$model` with `$dictionaries` in the place of its own, which are not
+/// copied. The fields named are every other one, or it does not compile.
+macro_rules! with_dictionaries {
+    ($model:expr, $dictionaries:expr, [$($field:ident),* $(,)?]) => {{
+        let Model {
+            $($field,)*
+            dictionaries: _,
+        } = $model;
+        Model {
+            $($field: $field.clone(),)*
+            dictionaries: $dictionaries,
+        }
+    }};
+}
 
 /// Everything decoded from a `.skp` file.
 #[derive(Debug, Clone)]
@@ -43,11 +61,14 @@ pub struct Model {
     /// last).
     pub selected_scene: Option<usize>,
     pub guides: Vec<Guide>,
+    /// The entries of the option sets (units, animation and similar
+    /// settings) whose value is an integer, a double or a boolean, in
+    /// stored order. A stream file that is not read whole is scanned for
+    /// entries instead, and the list then holds dictionary entries too.
     pub attributes: Vec<Attribute>,
     /// The attribute dictionaries of the model and its objects, by
     /// owner, in the order the file holds them. The stream-container reader
-    /// and the 2026 reader fill it; `attributes` remains the flat list of
-    /// the numbers and switches among them and among the option sets.
+    /// and the 2026 reader fill it.
     /// The settings and lists of the 2026 container (the current style,
     /// axes, shadow settings, line styles, scenes, layer folders, hatch
     /// patterns) are owners too, `Owner::CurrentStyle` and the like.
@@ -1319,7 +1340,10 @@ impl Model {
         };
         let units = Units::from_attributes(&attributes);
         let animation = Animation::from_attributes(&attributes);
-        let geo_located = geo_located(&attributes);
+        let geo_located = match typed {
+            Some(_) => geo_located_in(&dictionaries),
+            None => geo_located(&attributes),
+        };
         let mut carried = crate::Carried::default();
         carried.read_planes(planes.into_inner());
         Some(Model {
@@ -1640,6 +1664,106 @@ impl Model {
             let doc = crate::Document::from_model_for(self, target)?;
             Ok((doc.write()?, doc.notes().to_vec()))
         })
+    }
+
+    /// The note of a write of a model whose read left out dictionaries at
+    /// the nesting limit. It does not tell which of them a replayed block
+    /// still holds.
+    pub(crate) fn dictionary_cut_note(&self) -> Option<String> {
+        let owners: HashSet<crate::Owner> = self
+            .diagnostics
+            .iter()
+            .filter_map(|d| match d {
+                Diagnostic::DictionaryNesting { owner, .. } => Some(*owner),
+                _ => None,
+            })
+            .collect();
+        let count = owners.len();
+        let plural = if count == 1 { "owner" } else { "owners" };
+        (count > 0).then(|| {
+            format!(
+                "the file read held dictionaries nested past {MAX_NESTING} levels at {count} {plural}; those levels are in the written file only where an unedited block was replayed"
+            )
+        })
+    }
+
+    /// This model with every owner's dictionaries cut at the nesting limit,
+    /// and what the cut leaves out of each owner's. A writer takes a model
+    /// through here before anything clones or walks its dictionaries. The
+    /// model is handed back itself where none is nested that deep.
+    pub(crate) fn within_nesting(&self) -> (Cow<'_, Model>, HashMap<crate::Owner, crate::Cut>) {
+        let mut cut: HashMap<crate::Owner, crate::Cut> = HashMap::new();
+        let dictionaries: Vec<crate::Attributes> = self
+            .dictionaries
+            .iter()
+            .map(|a| {
+                let (dictionaries, left) = crate::bounded_dictionaries(&a.dictionaries);
+                if left.dictionaries > 0 {
+                    let owner = cut.entry(a.owner).or_default();
+                    owner.dictionaries += left.dictionaries;
+                    owner.flags += left.flags;
+                }
+                crate::Attributes {
+                    owner: a.owner,
+                    dictionaries,
+                }
+            })
+            .collect();
+        let model = if cut.is_empty() {
+            Cow::Borrowed(self)
+        } else {
+            Cow::Owned(with_dictionaries!(
+                self,
+                dictionaries,
+                [
+                    version,
+                    container,
+                    model_guid,
+                    definitions,
+                    instances,
+                    geometry,
+                    materials,
+                    layers,
+                    active_layer,
+                    current_material,
+                    scenes,
+                    selected_scene,
+                    guides,
+                    attributes,
+                    classifications,
+                    images,
+                    thumbnail,
+                    preview,
+                    camera,
+                    rendering,
+                    shadows,
+                    units,
+                    styles,
+                    active_style,
+                    watermarks,
+                    fonts,
+                    texts,
+                    dimensions,
+                    radial_dimensions,
+                    axes,
+                    text_defaults,
+                    dimension_defaults,
+                    anti_aliased_textures,
+                    app_session_count,
+                    revision,
+                    save_history,
+                    features,
+                    animation,
+                    geo_located,
+                    definition_links,
+                    layer_links,
+                    material_links,
+                    diagnostics,
+                    carried,
+                ]
+            ))
+        };
+        (model, cut)
     }
 
     /// The note of a write of a model read from a doubled file.
@@ -2684,6 +2808,23 @@ fn cmaterial_declared_count(d: &[u8]) -> Option<usize> {
     (c <= 100_000).then_some(c)
 }
 
+/// Whether some dictionary, at any depth, holds `UsesGeoReferencing` set.
+pub(crate) fn geo_located_in(dictionaries: &[crate::Attributes]) -> bool {
+    let mut open: Vec<&crate::Dictionary> =
+        dictionaries.iter().flat_map(|a| &a.dictionaries).collect();
+    while let Some(d) = open.pop() {
+        if d.entries.iter().any(|(k, v)| {
+            k == "UsesGeoReferencing"
+                && matches!(v, crate::Value::Bool(true) | crate::Value::Int(1..))
+        }) {
+            return true;
+        }
+        open.extend(&d.children);
+    }
+    false
+}
+
+/// The geo-located flag of a byte scan, which finds no dictionaries.
 fn geo_located(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.key == "UsesGeoReferencing"
@@ -2743,8 +2884,39 @@ fn owner_json(j: &mut Json, o: crate::Owner) {
     j.end_arr();
 }
 
-/// A dictionary, with `children` only where it holds some.
+/// A dictionary, with `children` only where it holds some. The stack it
+/// needs does not grow with their depth.
 fn dictionary_json(j: &mut Json, d: &crate::Dictionary) {
+    // The children not yet written of each open dictionary.
+    let mut open = Vec::new();
+    let mut next = Some(d);
+    loop {
+        if let Some(d) = next.take() {
+            dictionary_head(j, d);
+            if d.children.is_empty() {
+                j.end_obj();
+            } else {
+                j.key("children");
+                j.begin_arr();
+                open.push(d.children.iter());
+            }
+        }
+        let Some(rest) = open.last_mut() else {
+            return;
+        };
+        next = rest.next();
+        if next.is_some() {
+            j.comma();
+        } else {
+            open.pop();
+            j.end_arr();
+            j.end_obj();
+        }
+    }
+}
+
+/// A dictionary's object up to its `children`, left open.
+fn dictionary_head(j: &mut Json, d: &crate::Dictionary) {
     j.begin_obj();
     j.m_str("name", &d.name);
     j.m_usize("flag", d.flag as usize);
@@ -2757,11 +2929,6 @@ fn dictionary_json(j: &mut Json, d: &crate::Dictionary) {
         value_json(j, v);
         j.end_arr();
     });
-    if !d.children.is_empty() {
-        j.key("children");
-        j.arr(&d.children, dictionary_json);
-    }
-    j.end_obj();
 }
 
 /// A dictionary value as `[type, value]`; an array's value is a list of

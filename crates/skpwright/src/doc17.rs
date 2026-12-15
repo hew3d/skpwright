@@ -172,6 +172,7 @@ impl StreamDocument {
         let mut doc = StreamDocument::open(&bytes)
             .map_err(|e| Error(format!("the written file does not read back: {e}")))?;
         doc.notes = built.notes;
+        doc.notes.extend(model.dictionary_cut_note());
         doc.notes.extend(model.earlier_copy_note());
         Ok(doc)
     }

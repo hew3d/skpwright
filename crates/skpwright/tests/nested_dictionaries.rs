@@ -307,85 +307,48 @@ fn stream(m: &Model, release: Release) -> (Vec<u8>, Vec<String>) {
     (doc.write(), doc.notes().to_vec())
 }
 
-/// `Model::attributes`, each entry with how often it stands.
-fn flat_attributes(m: &Model) -> BTreeMap<String, usize> {
-    flat_attributes_except(m, &[])
+/// The entries of every dictionary of `m` at any depth, each with its
+/// owner and the names above it, and with how often it stands.
+fn all_entries(m: &Model) -> BTreeMap<String, usize> {
+    entries_by(m, |owner| format!("{owner:?}"))
 }
 
-/// `flat_attributes` without the entries whose key is in `skip`.
-fn flat_attributes_except(m: &Model, skip: &[&str]) -> BTreeMap<String, usize> {
+/// [`all_entries`] with the kind of each owner and not its indices, for
+/// files whose entities a write puts in another order.
+fn entries_by_kind(m: &Model) -> BTreeMap<String, usize> {
+    entries_by(m, |owner| {
+        let owner = format!("{owner:?}");
+        owner.split('(').next().unwrap().to_string()
+    })
+}
+
+fn entries_by(m: &Model, key: impl Fn(Owner) -> String) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    for a in m
-        .attributes
+    let mut open: Vec<(String, &Dictionary)> = m
+        .dictionaries
         .iter()
-        .filter(|a| !skip.contains(&a.key.as_str()))
-    {
-        *out.entry(format!("{a:?}")).or_insert(0) += 1;
+        .flat_map(|a| a.dictionaries.iter().map(|d| (key(a.owner), d)))
+        .collect();
+    while let Some((above, d)) = open.pop() {
+        let path = format!("{above} > {}", d.name);
+        // The dictionary itself, so one without entries counts too.
+        *out.entry(path.clone()).or_insert(0) += 1;
+        for entry in &d.entries {
+            *out.entry(format!("{path} {entry:?}")).or_insert(0) += 1;
+        }
+        open.extend(d.children.iter().map(|c| (path.clone(), c)));
     }
     out
 }
 
-/// The entries of `source` that `out` has not, each with how often.
-fn lost_entries(source: &Model, out: &Model) -> BTreeMap<String, usize> {
-    let got = flat_attributes(out);
-    flat_attributes(source)
-        .into_iter()
-        .map(|(entry, n)| {
-            let left = n.saturating_sub(got.get(&entry).copied().unwrap_or(0));
-            (entry, left)
-        })
-        .filter(|(_, n)| *n > 0)
-        .collect()
-}
-
-// The two readers build `Model::attributes` by different rules, so the list
-// is compared in the source's container, directly or after a round trip back
-// to it; across containers the dictionary trees are compared. The two known
-// differences are named by cause below and checked to be exactly that.
-
-/// Known reader difference, material documents: the stream reader lists the
-/// numbers and bools of a material's dictionaries, the archive reader does
-/// not list those of `material.xml`. These are what the material's `outer`
-/// of the corpus pair gives the stream list.
-fn material_document_entries() -> BTreeMap<String, usize> {
-    let mut m = model(BOX);
-    m.attributes = [
-        ("a", skpwright::AttrValue::Int(1)),
-        ("b", skpwright::AttrValue::F64(2.5)),
-    ]
-    .into_iter()
-    .map(|(key, value)| skpwright::Attribute {
-        key: key.to_string(),
-        value,
-    })
-    .collect();
-    flat_attributes(&m)
-}
-
-/// Known reader difference, large numbers: the stream reader's list drops
-/// numbers of magnitude 1e6 or more, the archive reader's keeps them. In the
-/// corpus pair these are the model's two translations.
-fn large_number_entries(m: &Model) -> BTreeMap<String, usize> {
-    let mut only = model(BOX);
-    only.attributes = m
-        .attributes
-        .iter()
-        .filter(|a| matches!(a.value, skpwright::AttrValue::F64(x) if x.abs() >= 1e6))
-        .cloned()
-        .collect();
-    let keys: Vec<&str> = only.attributes.iter().map(|a| a.key.as_str()).collect();
-    assert_eq!(keys.len(), 2, "{keys:?}");
-    assert!(
-        keys.contains(&"ModelTranslationX") && keys.contains(&"ModelTranslationY"),
-        "{keys:?}"
-    );
-    flat_attributes(&only)
-}
-
-/// `out` has every entry of `source` whose key is not in `skip`, as often.
-fn has_the_entries(source: &Model, out: &Model, what: &str, skip: &[&str]) {
-    let got = flat_attributes_except(out, skip);
-    for (entry, n) in flat_attributes_except(source, skip) {
+/// `out` has every dictionary and entry of `source`, as often, those of the
+/// dictionaries named in `skip` left out.
+fn has_the_dictionaries(source: &Model, out: &Model, what: &str, skip: &[&str]) {
+    let got = all_entries(out);
+    for (entry, n) in all_entries(source) {
+        if skip.iter().any(|s| entry.contains(&format!("> {s}"))) {
+            continue;
+        }
         assert!(
             got.get(&entry).is_some_and(|&g| g >= n),
             "{what}: {n}x {entry}, found {:?}",
@@ -430,49 +393,38 @@ fn a_child_is_not_listed_beside_its_parent() {
 // ---------------------------------------------------------------- rebuilds
 
 #[test]
-fn a_rebuild_of_each_corpus_file_keeps_every_level_and_attribute() {
-    // The stream file: the list in its own container, and after 2027 and
-    // back. In 2027 it lacks the material document's entries and no other.
+fn a_rebuild_of_each_corpus_file_keeps_every_level_and_entry() {
+    // The stream file: in its own container, and after 2027 and back.
     let source = model(STREAM);
     let old = parse(&stream(&source, Release::R2017).0);
     assert_eq!(trees(&old, "outer"), corpus_trees(), "{STREAM}, stream");
-    has_the_entries(&source, &old, "stream", &[]);
+    has_the_dictionaries(&source, &old, "stream", &[]);
     let archive = parse(&to(&source, ArchiveTarget::ByContent));
     assert_eq!(
         trees(&archive, "outer"),
         corpus_trees(),
         "{STREAM}, archive"
     );
-    assert_eq!(
-        lost_entries(&source, &archive),
-        material_document_entries(),
-        "{STREAM}, archive"
-    );
+    has_the_dictionaries(&source, &archive, "archive", &[]);
     let back = parse(&stream(&archive, Release::R2017).0);
     assert_eq!(trees(&back, "outer"), corpus_trees(), "{STREAM}, back");
-    has_the_entries(&source, &back, "archive and back", &[]);
+    has_the_dictionaries(&source, &back, "archive and back", &[]);
 
-    // The 2027 twin: the list in its own container, and after 2017 and back.
-    // In 2017 it lacks the large numbers and no other.
+    // The 2027 twin: in its own container, and after 2017 and back.
     let source = model(TWIN);
     let archive = parse(&to(&source, own_row(&source)));
     assert_eq!(trees(&archive, "outer"), corpus_trees(), "{TWIN}, archive");
-    has_the_entries(&source, &archive, "archive", &[]);
+    has_the_dictionaries(&source, &archive, "archive", &[]);
     let old = parse(&stream(&source, Release::R2017).0);
     assert_eq!(trees(&old, "outer"), corpus_trees(), "{TWIN}, stream");
-    assert_eq!(
-        lost_entries(&source, &old),
-        large_number_entries(&source),
-        "{TWIN}, stream"
-    );
+    has_the_dictionaries(&source, &old, "stream", &[]);
     let back = parse(&write(&old, Release::R2027).0);
     assert_eq!(trees(&back, "outer"), corpus_trees(), "{TWIN}, back");
-    has_the_entries(&source, &back, "stream and back", &[]);
+    has_the_dictionaries(&source, &back, "stream and back", &[]);
 }
 
-/// The flat list of a 2021+ file does not depend on whether a dictionary
-/// that has nothing to do with an entry holds another: the entries of
-/// `material.xml` are not listed either way.
+/// The flat list of a 2021+ file holds no dictionary entry, so it does not
+/// depend on what the dictionaries hold.
 #[test]
 fn an_unrelated_nesting_dictionary_does_not_change_the_flat_list() {
     fn flatten(m: &mut Model) {
@@ -497,7 +449,7 @@ fn an_unrelated_nesting_dictionary_does_not_change_the_flat_list() {
     assert_eq!(trees(&nested, "unrelated").len(), 1);
     assert_eq!(trees(&nested, "unrelated")[0].1.children.len(), 1);
     assert_eq!(trees(&flat, "outer"), trees(&nested, "outer"));
-    assert_eq!(flat_attributes(&nested), flat_attributes(&flat));
+    assert_eq!(nested.attributes, flat.attributes);
 }
 
 /// One release of each attribute layout: with the tail after the entries
@@ -506,16 +458,15 @@ fn an_unrelated_nesting_dictionary_does_not_change_the_flat_list() {
 fn each_attribute_layout_keeps_every_level() {
     let source = model(STREAM);
     for release in [Release::R6, Release::R2013, Release::R2020] {
-        // Release 6 holds no ModelProperties, so its rebuild has neither of
-        // these attributes.
+        // Release 6 holds no ModelProperties.
         let skip: &[&str] = if release == Release::R6 {
-            &["IsClassified", "IsDynamic"]
+            &["ModelProperties"]
         } else {
             &[]
         };
         let back = parse(&stream(&source, release).0);
         assert_eq!(trees(&back, "outer"), corpus_trees(), "{release:?}");
-        has_the_entries(&source, &back, &format!("{release:?}"), skip);
+        has_the_dictionaries(&source, &back, &format!("{release:?}"), skip);
     }
 }
 
@@ -526,7 +477,7 @@ fn stream_to_archive_and_back_keeps_every_level() {
     assert_eq!(trees(&archive, "outer"), corpus_trees(), "2027");
     let back = parse(&stream(&archive, Release::R2017).0);
     assert_eq!(trees(&back, "outer"), corpus_trees(), "2017 again");
-    has_the_entries(&source, &back, "2017 again", &[]);
+    has_the_dictionaries(&source, &back, "2017 again", &[]);
 }
 
 #[test]
@@ -536,7 +487,7 @@ fn archive_to_stream_and_back_keeps_every_level() {
     assert_eq!(trees(&old, "outer"), corpus_trees(), "2017");
     let back = parse(&write(&old, Release::R2027).0);
     assert_eq!(trees(&back, "outer"), corpus_trees(), "2027 again");
-    has_the_entries(&source, &back, "2027 again", &[]);
+    has_the_dictionaries(&source, &back, "2027 again", &[]);
 }
 
 #[test]
@@ -854,6 +805,24 @@ fn odd_fixture() -> Vec<u8> {
     add_unknown(&mut tree);
     d.set_tree(&tree);
     d.write().unwrap()
+}
+
+/// The flag is stored beside a dictionary's block, not in it: a change to
+/// the flag alone writes the block as read, with the new flag.
+#[test]
+fn a_changed_flag_keeps_the_block_as_read() {
+    let file = odd_fixture();
+    let stored = blocks(&file);
+    for (owner, name) in HOLDERS {
+        let mut m = parse(&file);
+        let flag = &mut dictionary(&mut m, owner, name).flag;
+        assert_eq!(*flag, 0, "{name}");
+        *flag = 1;
+        let (out, notes) = write(&m, Release::R2027);
+        assert_eq!(unknown_lost(&notes), None, "{name}: {notes:?}");
+        assert_eq!(blocks(&out), stored, "{name}");
+        assert_eq!(dictionary(&mut parse(&out), owner, name).flag, 1, "{name}");
+    }
 }
 
 /// The count of the note about unknown records left out of nested blocks,
@@ -2002,8 +1971,9 @@ fn children_count(m: &Model) -> usize {
 }
 
 /// Each stream file of the named directory keeps its count of nested
-/// dictionaries through a conversion to 2027 and back, and every entry of
-/// `Model::attributes` (the conversion adds a few of its own).
+/// dictionaries through a conversion to 2027 and back, and every dictionary
+/// entry on an owner of the same kind (the conversion adds a few of its own,
+/// and the writers number the entities anew).
 #[test]
 fn external_stream_files_keep_their_counts_to_2027_and_back() {
     let Some(root) = std::env::var_os("SKPWRIGHT_EXTERNAL_MODELS").map(PathBuf::from) else {
@@ -2027,13 +1997,13 @@ fn external_stream_files_keep_their_counts_to_2027_and_back() {
         }
         let source = parse(&data);
         nested_sources += usize::from(children_count(&source) > 0);
-        let counts = |m: &Model| (children_count(m), m.attributes.len());
+        let counts = |m: &Model| (children_count(m), entries_by_kind(m).len());
         let archive = parse(&write(&source, Release::R2027).0);
         let back = parse(&stream(&archive, Release::R2017).0);
         let got = (counts(&source), counts(&archive), counts(&back));
-        eprintln!("(nested, attributes): source, 2027, 2017 {got:?}");
-        let have = flat_attributes(&back);
-        let lost: usize = flat_attributes(&source)
+        eprintln!("(nested, entries): source, 2027, 2017 {got:?}");
+        let have = entries_by_kind(&back);
+        let lost: usize = entries_by_kind(&source)
             .iter()
             .map(|(entry, n)| n.saturating_sub(have.get(entry).copied().unwrap_or(0)))
             .sum();

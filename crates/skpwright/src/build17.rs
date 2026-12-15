@@ -21,7 +21,7 @@ use crate::model::Error;
 use crate::settings::{RenderingOptions, RoKind, RoValue, RO_FIELDS};
 use crate::{
     count_dictionaries, deep_note, AttrValue, DefinitionKind, GeometryRun, Material, Model,
-    Release, Scene, SceneProperties, INCH, MAX_NESTING,
+    Release, Scene, SceneProperties, INCH,
 };
 
 const M_PER_INCH: f64 = 0.0254;
@@ -235,6 +235,8 @@ struct Builder<'m> {
     lost_dictionaries: usize,
     /// Dictionaries nested deeper than [`MAX_NESTING`], left out.
     lost_deep: usize,
+    /// What the nesting limit cut from each owner's dictionaries.
+    cut: HashMap<crate::Owner, crate::Cut>,
     /// Dictionaries of a scene's sub-record the scene does not save.
     lost_unsaved: usize,
     lost_placements: usize,
@@ -552,28 +554,16 @@ fn entry(key: &str, value: AttrVal) -> Entry {
 /// owner, its children in a container of its own (§10.5); the store ids
 /// follow the stream, a container before what it holds. An entry the record
 /// cannot hold, an empty key or a value nested deeper than eight arrays, is
-/// left out and counted in `lost`; a child past [`MAX_NESTING`] is left out
-/// and counted in `deep`.
-fn named(
-    d: &crate::Dictionary,
-    level: usize,
-    next_id: &mut u32,
-    lost: &mut usize,
-    deep: &mut usize,
-) -> Ptr {
+/// left out and counted in `lost`. `d` is cut at the nesting limit
+/// ([`bounded_dictionaries`](crate::bounded_dictionaries)).
+fn named(d: &crate::Dictionary, next_id: &mut u32, lost: &mut usize) -> Ptr {
     *next_id += 1;
     let id = *next_id;
     let mut pre = Pre::default();
-    if level >= MAX_NESTING {
-        *deep += count_dictionaries(&d.children);
-    } else if !d.children.is_empty() {
+    if !d.children.is_empty() {
         *next_id += 1;
         let container = *next_id;
-        let dictionaries = d
-            .children
-            .iter()
-            .map(|c| named(c, level + 1, next_id, lost, deep))
-            .collect();
+        let dictionaries = d.children.iter().map(|c| named(c, next_id, lost)).collect();
         pre.attrs = Ptr::new(
             container,
             Body::AttrContainer(AttrContainer {
@@ -600,11 +590,6 @@ fn named(
         ..Default::default()
     };
     Ptr::new(id, Body::AttrNamed(body))
-}
-
-/// Whether a dictionary of `set`, or one below, has its flag set.
-fn has_flag(set: &[crate::Dictionary]) -> bool {
-    set.iter().any(|d| d.flag != 0 || has_flag(&d.children))
 }
 
 /// How deep a value nests arrays.
@@ -865,6 +850,16 @@ impl<'m> Builder<'m> {
             .unwrap_or_else(|| crate::build26::random_guid(&mut self.seed))
     }
 
+    /// Count the dictionaries the nesting limit leaves out of `owner`'s.
+    fn count_cut(&mut self, owner: crate::Owner) {
+        let left = self.cut.get(&owner).map_or(0, |c| c.dictionaries);
+        if self.release.has_attributes() {
+            self.lost_deep += left;
+        } else {
+            self.lost_dictionaries += left;
+        }
+    }
+
     /// The attribute container of an owner (§10.5): its dictionaries and
     /// `more` (a face's texture placement); null when there is nothing.
     fn container(&mut self, owner: crate::Owner, more: Vec<Ptr>) -> Ptr {
@@ -876,13 +871,21 @@ impl<'m> Builder<'m> {
         // the notes count what is left out.
         if !self.release.has_attributes() {
             self.lost_dictionaries += count_dictionaries(&dicts);
+            if owner != crate::Owner::Model {
+                self.count_cut(owner);
+            }
             self.lost_placements += more.len();
             return Ptr::Null;
+        }
+        // The model's own are written in two parts and counted once, where
+        // they are taken apart.
+        if owner != crate::Owner::Model {
+            self.count_cut(owner);
         }
         let mut lost = 0;
         let mut children: Vec<Ptr> = dicts
             .iter()
-            .map(|d| named(d, 0, &mut self.next_id, &mut lost, &mut self.lost_deep))
+            .map(|d| named(d, &mut self.next_id, &mut lost))
             .collect();
         if lost > 0 {
             self.notes.push(format!(
@@ -1275,7 +1278,7 @@ impl<'m> Builder<'m> {
                 .dicts
                 .iter()
                 .filter(|(o, _)| matches!(o, crate::Owner::LineStyle(k) if *k >= LINE_STYLES.len()))
-                .map(|(_, d)| count_dictionaries(d))
+                .map(|(o, d)| count_dictionaries(d) + self.cut.get(o).map_or(0, |c| c.dictionaries))
                 .sum();
             self.lost_dictionaries += extra;
         }
@@ -2705,7 +2708,11 @@ impl<'m> Builder<'m> {
         }
         if release.has_attributes()
             && !release.attribute_has_tail()
-            && model.dictionaries.iter().any(|a| has_flag(&a.dictionaries))
+            && (model
+                .dictionaries
+                .iter()
+                .any(|a| crate::matdict::flagged(a.dictionaries.iter()) > 0)
+                || self.cut.values().any(|c| c.flags > 0))
         {
             self.notes.push(format!(
                 "dictionary flags are not stored by release {}",
@@ -2965,6 +2972,7 @@ impl<'m> Builder<'m> {
         // model without them takes the properties of a new document and
         // a `GeoReference` built from its settings.
         let own = self.dicts.remove(&crate::Owner::Model).unwrap_or_default();
+        self.count_cut(crate::Owner::Model);
         let (properties, rest): (Vec<_>, Vec<_>) =
             own.into_iter().partition(|d| d.name == "ModelProperties");
         f.properties = if !release.has_option_sets() {
@@ -2997,8 +3005,7 @@ impl<'m> Builder<'m> {
             self.container(crate::Owner::Model, Vec::new())
         };
         // A model built without dictionaries takes a `GeoReference` from
-        // its geo-location settings; one read from a file holds its own,
-        // and its flat attributes may name another object's location.
+        // its geo-location settings; one read from a file holds its own.
         let mut rest = rest;
         if model.dictionaries.is_empty() {
             rest.extend(self.geo_reference_dictionary());
@@ -3180,7 +3187,8 @@ impl<'m> Builder<'m> {
                     ] {
                         if flags & bit == 0 {
                             self.lost_unsaved +=
-                                self.dicts.get(&owner).map_or(0, |d| count_dictionaries(d));
+                                self.dicts.get(&owner).map_or(0, |d| count_dictionaries(d))
+                                    + self.cut.get(&owner).map_or(0, |c| c.dictionaries);
                             continue;
                         }
                         let attrs = self.container(owner, Vec::new());
@@ -3347,8 +3355,6 @@ impl<'m> Builder<'m> {
         })
     }
 
-    /// The model's attribute container: the `GeoReference` dictionary
-    /// when the model carries a geographic location.
     /// The `GeoReference` dictionary the model's settings give: the
     /// geo-location keys among its attributes, with the flag; none for
     /// a model without any.
@@ -3431,6 +3437,10 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
             Release::grammar_releases()
         )));
     }
+    // A tree nested past the limit is cut before anything walks or copies
+    // it.
+    let (model, cut) = model.within_nesting();
+    let model = &*model;
     crate::build26::validate(model)?;
     let max_pid = model.max_pid();
     let mut fonts = model.fonts.clone();
@@ -3466,6 +3476,7 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
         lost_deep: 0,
         lost_unsaved: 0,
         lost_placements: 0,
+        cut,
         instance_names: model
             .instances
             .iter()

@@ -166,8 +166,9 @@ opened and re-saved by SketchUp Make 2017 with matching content, and the
 mutation test shows the committed files detect every per-release rule
 that reading them or writing them back consults. Every 2017 corpus file but `section-plane-deactivated.skp` and `attr-nested.skp` has a 2026 twin, and every
 twin (and theater-2026) reads equivalent to its 2017 original (geometry, scene, materials, layers,
-UVs, scenes, guides, document settings; `images`/`attributes` differ by
-design), and
+UVs, scenes, guides, document settings, and `attributes` apart from the
+area and volume keys and the engineering length format the conversion
+changes; `images` differ by design), and
 theater-2026 meets the theater
 COLLADA oracle. The stream-container reader also reads production-scale
 models beyond the corpus, checked by the opt-in

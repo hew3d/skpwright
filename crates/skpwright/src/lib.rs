@@ -503,7 +503,7 @@ pub struct Guide {
     pub stipple: u16,
 }
 
-/// A typed attribute-dictionary value.
+/// A typed value of an option-set entry.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttrValue {
     Int(i32),
@@ -539,9 +539,60 @@ pub(crate) const MAX_NESTING: usize = 16;
 
 /// How many dictionaries `set` holds, those below them included.
 pub(crate) fn count_dictionaries(set: &[Dictionary]) -> usize {
-    set.iter()
-        .map(|d| 1 + count_dictionaries(&d.children))
-        .sum()
+    let mut open: Vec<&Dictionary> = set.iter().collect();
+    let mut count = 0;
+    while let Some(d) = open.pop() {
+        count += 1;
+        open.extend(&d.children);
+    }
+    count
+}
+
+/// What a copy cut at [`MAX_NESTING`] leaves out.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Cut {
+    /// The dictionaries past the limit.
+    pub(crate) dictionaries: usize,
+    /// Those of them with a flag other than 0.
+    pub(crate) flags: usize,
+}
+
+/// A copy of `set` and of the dictionaries below it down to
+/// [`MAX_NESTING`], and what lies deeper. The stack it needs does not
+/// grow with the depth of `set`, unlike that of `Clone`: the writers take
+/// dictionaries through here.
+pub(crate) fn bounded_dictionaries<'a>(
+    set: impl IntoIterator<Item = &'a Dictionary>,
+) -> (Vec<Dictionary>, Cut) {
+    let shallow = |d: &Dictionary| Dictionary {
+        name: d.name.clone(),
+        entries: d.entries.clone(),
+        flag: d.flag,
+        children: Vec::new(),
+    };
+    let mut cut = Cut::default();
+    let mut out = Vec::new();
+    for top in set {
+        // Each open dictionary: its copy and the children not yet copied.
+        let mut open = vec![(shallow(top), top.children.iter())];
+        while let Some((_, rest)) = open.last_mut() {
+            if let Some(d) = rest.next() {
+                // `open` holds one dictionary for each level above `d`.
+                if open.len() <= MAX_NESTING {
+                    open.push((shallow(d), d.children.iter()));
+                } else {
+                    cut.dictionaries += count_dictionaries(std::slice::from_ref(d));
+                    cut.flags += matdict::flagged(std::iter::once(d));
+                }
+            } else if let Some((done, _)) = open.pop() {
+                match open.last_mut() {
+                    Some((up, _)) => up.children.push(done),
+                    None => out.push(done),
+                }
+            }
+        }
+    }
+    (out, cut)
 }
 
 /// The note of a writer about dictionaries deeper than [`MAX_NESTING`].
@@ -561,6 +612,11 @@ pub struct Dictionary {
     /// round trip.
     pub flag: u32,
     /// The dictionaries this one holds of its own, in stored order.
+    ///
+    /// The readers and writers stop at 16 levels below an owner's
+    /// dictionaries. Cloning, comparing or dropping a tree built in code
+    /// and nested thousands of levels deep can overflow the stack,
+    /// depending on the size of the thread's stack.
     pub children: Vec<Dictionary>,
 }
 
@@ -713,7 +769,9 @@ pub struct Attributes {
     pub dictionaries: Vec<Dictionary>,
 }
 
-/// One attribute key/value (model options, geo-location, dynamic-component params).
+/// One entry of an option set of the model: the units, animation and
+/// similar settings. The entries of attribute dictionaries are in
+/// [`Model::dictionaries`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attribute {
     pub key: String,

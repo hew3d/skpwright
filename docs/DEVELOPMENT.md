@@ -419,11 +419,13 @@ fonts, the archive's images, the layer and material links and the save
 history. It leaves out the session count, the revision and the version,
 which are the target's, the carried values, and the thumbnails and
 previews, which the application regenerates. Between a stream file and
-an archive file it compares what it always did.
+an archive file it compares what it always did, and the flat attributes
+less what SketchUp's conversion changes: the area and volume keys it
+adds and the engineering length format.
 
 `--saved` is for a SketchUp save of `ORIGINAL` and leaves out what
 SketchUp changes on every save: the app's own `watermarks/SketchUp.png`,
-`LengthSnapLength` and `IsLive` in the flat attributes, and the history
+`LengthSnapLength` in the flat attributes, and the history
 entry the save appended. For the history it drops the last entry of each
 file, then the last entry of the longer one when the lengths differ by
 one, and compares the rest. Across the two containers `--saved` compares
@@ -601,12 +603,6 @@ Roughly in order of likely value:
   and a web save with a layer preview; a save for each of the two rows
   the mutation matrix lists whole (`24.0.0` web, `24.0.483`). Each needs
   a confirmed save under an admitted license.
-- **One flat attribute list from both readers.** `Model::attributes`
-  is built by different rules in the two containers: the 2026-container
-  reader does not list the entries of a material's `material.xml`, and
-  the stream reader leaves out numbers of magnitude 1e6 or more. The
-  dictionary trees (`Model::dictionaries`) agree. Making the lists
-  agree changes the JSON of existing files.
 - **Nested dictionaries: forms with one witness.** The nested
   `AttributeDictionaries` element of a `material.xml` is seen in one
   2027 save and written at every row from 2021, and the second form of

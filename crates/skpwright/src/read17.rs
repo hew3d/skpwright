@@ -521,7 +521,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         v
     };
     let (materials, material_links) = materials(&ids, &records);
-    let attributes = attributes(&f, &ids, &records);
+    let attributes = attributes(&f);
     let images = images(&ids, &records);
     let settings = settings(&f, &ids, &records, &walk);
     let features = features(&f, &records);
@@ -864,9 +864,9 @@ fn materials(ids: &[u32], records: &HashMap<u32, Body>) -> (Vec<Material>, Vec<(
 
 fn attribute(e: &Entry) -> Option<Attribute> {
     let value = match &e.value {
-        AttrVal::I32(v) if v.unsigned_abs() < 1_000_000 => AttrValue::Int(*v),
-        AttrVal::F64(v) if !v.is_nan() && v.abs() < 1e6 => AttrValue::F64(*v),
-        AttrVal::Bool(b) if *b <= 1 => AttrValue::Bool(*b == 1),
+        AttrVal::I32(v) => AttrValue::Int(*v),
+        AttrVal::F64(v) => AttrValue::F64(*v),
+        AttrVal::Bool(b) => AttrValue::Bool(*b != 0),
         _ => return None,
     };
     Some(Attribute {
@@ -875,52 +875,14 @@ fn attribute(e: &Entry) -> Option<Attribute> {
     })
 }
 
-/// The numbers and the switches of the option sets and of every
-/// attribute dictionary, in the order the file holds them.
-fn attributes(f: &File17, ids: &[u32], records: &HashMap<u32, Body>) -> Vec<Attribute> {
-    let mut out: Vec<Attribute> = f
-        .option_sets
+/// The numbers and the switches of the option sets, in the order the file
+/// holds them.
+fn attributes(f: &File17) -> Vec<Attribute> {
+    f.option_sets
         .iter()
         .flat_map(|s| s.entries.iter())
         .filter_map(attribute)
-        .collect();
-    // A dictionary's children are stored before its entries. Objects
-    // written inside another take later slots than it.
-    let inside = |holder: u32| -> Vec<u32> {
-        let Some(Body::AttrNamed(d)) = records.get(&holder) else {
-            return Vec::new();
-        };
-        let container = d.pre.attrs.id().filter(|&c| c > holder);
-        match container.and_then(|c| records.get(&c)) {
-            Some(Body::AttrContainer(c)) => c
-                .dictionaries
-                .iter()
-                .filter_map(Ptr::id)
-                .filter(|&id| id > holder)
-                .collect(),
-            _ => Vec::new(),
-        }
-    };
-    let mut listed = HashSet::new();
-    for &id in ids {
-        if !listed.insert(id) {
-            continue;
-        }
-        let mut open = vec![(id, inside(id).into_iter())];
-        while let Some((holder, children)) = open.last_mut() {
-            if let Some(child) = children.next() {
-                if listed.insert(child) {
-                    open.push((child, inside(child).into_iter()));
-                }
-                continue;
-            }
-            if let Some(Body::AttrNamed(d)) = records.get(holder) {
-                out.extend(d.entries.iter().filter_map(attribute));
-            }
-            open.pop();
-        }
-    }
-    out
+        .collect()
 }
 
 fn images(ids: &[u32], records: &HashMap<u32, Body>) -> Vec<Image> {
@@ -1563,6 +1525,9 @@ mod tests {
     /// before; the end of a definition whose thumbnail is a JPEG, which
     /// the walk puts before the image's quality (§8.2); the previews,
     /// the dictionaries and the active layer, which the walk never read.
+    /// The flat attribute list is the exception. The walk cannot tell a
+    /// dictionary's entries from an option set's and lists both, so the
+    /// grammar's list is its entries in order with some left out.
     #[test]
     fn the_grammar_reads_what_the_walk_reads() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
@@ -1605,9 +1570,14 @@ mod tests {
                 for s in &mut g.styles {
                     s.items.clear();
                 }
+                let mut scanned = w.attributes.iter();
+                assert!(
+                    g.attributes.iter().all(|a| scanned.any(|b| a == b)),
+                    "{name}: attributes"
+                );
                 for ((part, a), (_, b)) in parts(&w).into_iter().zip(parts(&g)) {
                     let (a, b) = match part {
-                        "text_defaults" => continue,
+                        "attributes" | "text_defaults" => continue,
                         "geometry" => {
                             let ends = |t: String| -> String {
                                 t.lines()

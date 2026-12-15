@@ -26,7 +26,10 @@
 //!   content.
 //!
 //! Between a file of the stream container and one of the 2026 container the
-//! post-2017 content is not compared: the stream container holds none.
+//! post-2017 content is not compared: the stream container holds none. The
+//! flat attributes, the entries of the option sets, are compared by content
+//! less what SketchUp's conversion changes: the area and volume keys it
+//! adds, and the engineering length format it turns into another.
 //!
 //! `--saved`: `OTHER` is SketchUp's own save of `ORIGINAL` (a web-app
 //! download). What SketchUp changes on every save is left out: the
@@ -34,8 +37,8 @@
 //! `ORIGINAL` lacks, the contributor key, preview images, the order of styles
 //! and definition flags it sets, and the history entry it appends. Also the
 //! app's own watermark image among the images of the archive
-//! (`watermarks/SketchUp.png`), and `LengthSnapLength` and `IsLive` in the
-//! flat attributes, which repeat changes left out elsewhere.
+//! (`watermarks/SketchUp.png`), and `LengthSnapLength` in the flat
+//! attributes, which repeats a change left out elsewhere.
 //!
 //! The save history under `--saved`: the last entry of each file is
 //! dropped, and where the rest then differ in length by one, the last of the
@@ -313,11 +316,11 @@ fn everything_else(x: &Model, y: &Model, paths: [&str; 2], what: &str, saved: bo
             x.selected_scene, y.selected_scene
         ));
     }
-    // A flat list over the option sets and dictionaries: by content.
+    // The entries of the option sets: by content.
     let attributes = |m: &Model| -> Vec<Attribute> {
         m.attributes
             .iter()
-            .filter(|a| !saved || !["LengthSnapLength", "IsLive"].contains(&a.key.as_str()))
+            .filter(|a| !saved || a.key != "LengthSnapLength")
             .cloned()
             .collect()
     };

@@ -763,11 +763,14 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     // only between files of one container.
     // One line per dictionary and per child at any depth, with the path
     // of names above it (a top-level dictionary's line is unchanged).
+    // A material's dictionaries in the 2026 container are XML, which has
+    // no form for the flag.
     fn dictionary_lines(
         kind: &str,
         path: &str,
         d: &skpwright::Dictionary,
         same_container: bool,
+        flags: bool,
         out: &mut Vec<String>,
     ) {
         if !same_container && d.name.starts_with("SU_") && d.name.ends_with("Set") {
@@ -793,13 +796,19 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         if SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed) {
             entries.sort();
         }
-        out.push(format!("{kind} {path} {}", entries.join("; ")));
+        let flag = if flags {
+            format!(" flag={}", d.flag)
+        } else {
+            String::new()
+        };
+        out.push(format!("{kind} {path}{flag} {}", entries.join("; ")));
         for c in &d.children {
             dictionary_lines(
                 kind,
                 &format!("{path} > {:?}", c.name),
                 c,
                 same_container,
+                flags,
                 out,
             );
         }
@@ -855,8 +864,11 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             };
             let mut out = Vec::new();
             if !kind.is_empty() {
+                let flags = !(kind == "material"
+                    && [a.container, b.container].contains(&skpwright::Container::Zip));
                 for d in &x.dictionaries {
-                    dictionary_lines(kind, &format!("{:?}", d.name), d, same_container, &mut out);
+                    let path = format!("{:?}", d.name);
+                    dictionary_lines(kind, &path, d, same_container, flags, &mut out);
                 }
             }
             out
@@ -877,6 +889,25 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             only(&db, &da)
         );
     }
+    // The flat list of the option sets, between a stream file and one of
+    // the 2026 container. Their order differs, and is not compared.
+    if !same_container {
+        let (x, y) = option_entries(a, b, what);
+        if x != y {
+            let only = |x: &BTreeMap<String, usize>, y: &BTreeMap<String, usize>| -> Vec<String> {
+                x.iter()
+                    .filter(|(k, n)| y.get(*k) != Some(n))
+                    .map(|(k, n)| format!("{n}x {k}"))
+                    .take(8)
+                    .collect()
+            };
+            differ!(
+                "{what}: attributes differ\n  a only: {:?}\n  b only: {:?}",
+                only(&x, &y),
+                only(&y, &x)
+            );
+        }
+    }
     let insts = |m: &Model| {
         multiset(m.instances.iter().map(|i| {
             (
@@ -895,8 +926,43 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     check!(b.instances.iter().all(|i| i.is_group.is_some()), "{what}");
 }
 
-/// Settings, styles, scenes, annotations and definitions of `b` equal those
-/// of `a`.
+/// The flat lists of a stream file and a file of the 2026 container, each
+/// entry with how often it stands, less what SketchUp's conversion changes:
+/// it adds the area and volume keys, and in `units-engineering.skp` turns the
+/// engineering length format into another with another unit. `what` names the
+/// files compared.
+fn option_entries(
+    a: &Model,
+    b: &Model,
+    what: &str,
+) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    let stream = if a.container == skpwright::Container::Stream {
+        a
+    } else {
+        b
+    };
+    let holds = |m: &Model, key: &str| m.attributes.iter().any(|x| x.key == key);
+    let mut skip: Vec<&str> = ["AreaUnit", "VolumeUnit", "AreaPrecision", "VolumePrecision"]
+        .into_iter()
+        .filter(|k| !holds(stream, k))
+        .collect();
+    if what.contains("units-engineering") {
+        skip.extend(["LengthFormat", "LengthUnit"]);
+    }
+    let counted = |m: &Model| {
+        multiset(
+            m.attributes
+                .iter()
+                .filter(|x| !skip.contains(&x.key.as_str()))
+                .map(|x| match x.value {
+                    skpwright::AttrValue::F64(v) => format!("{} f64 {v:.6}", x.key),
+                    ref v => format!("{} {v:?}", x.key),
+                }),
+        )
+    };
+    (counted(a), counted(b))
+}
+
 /// Set by a test of files SketchUp saved. SketchUp writes the styles of
 /// a document in an order of its own (its save of a file it wrote
 /// itself moves them), so the styles of such a pair are matched by name;
@@ -936,6 +1002,8 @@ fn style_order(a: &Model, b: &Model, what: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Settings, styles, scenes, annotations and definitions of `b` equal those
+/// of `a`.
 pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: bool) {
     if a_is_2017 {
         check_eq!(a.container, skpwright::Container::Stream, "{what}");

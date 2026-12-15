@@ -325,6 +325,9 @@ pub(crate) struct ReadDictionary {
     unknown: bool,
     /// The level of a dictionary below this one that was not read.
     cut: Option<usize>,
+    /// The `(at, bytes)` of each flag record of this dictionary or of one
+    /// nested in it that is longer than four bytes, read from its low four.
+    long_flags: Vec<(usize, usize)>,
 }
 
 /// The dictionaries of one owner as read.
@@ -934,8 +937,9 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
     };
     let mut out = Vec::new();
     for d in set.kids.iter().filter(|k| k.tag == ATTR_DICTIONARY) {
-        let (mut unknown, mut cut) = (false, None);
-        let Some(dictionary) = read_dictionary(*d, 0, &mut unknown, &mut cut) else {
+        let (mut unknown, mut cut, mut long_flags) = (false, None, Vec::new());
+        let Some(dictionary) = read_dictionary(*d, 0, &mut unknown, &mut cut, &mut long_flags)
+        else {
             continue;
         };
         let nested = child(*d, ATTR_NESTED).map_or(&[][..], |r| r.data);
@@ -944,6 +948,7 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
             nested: nested.to_vec(),
             unknown,
             cut,
+            long_flags,
         });
     }
     out
@@ -952,13 +957,15 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
 /// The dictionary of one `0x36b3` record, `level` levels below those of
 /// its owner, with the children its `0x36b0` holds. `unknown` is set for a
 /// record inside that block that is not read, `cut` to the level of a
-/// dictionary past [`MAX_NESTING`]. `None` for a record that does not
+/// dictionary past [`MAX_NESTING`], and each flag record longer than four
+/// bytes is added to `long_flags`. `None` for a record that does not
 /// parse.
 fn read_dictionary(
     d: Rec<'_>,
     level: usize,
     unknown: &mut bool,
     cut: &mut Option<usize>,
+    long_flags: &mut Vec<(usize, usize)>,
 ) -> Option<crate::Dictionary> {
     let d = Node::of(d).ok()?;
     let mut entries = Vec::new();
@@ -986,14 +993,28 @@ fn read_dictionary(
         odd |= key.is_some();
     }
     *unknown |= odd && level > 0;
+    // A flag longer than four bytes is read from its low four, and noted.
+    let tail = d.get(ATTR_TAIL);
+    if let Some(t) = tail.filter(|t| t.data.len() > 4) {
+        long_flags.push((t.off - 6, t.data.len() + 6));
+    }
+    let flag = tail.map_or(0, |t| {
+        uint(Some(Rec {
+            data: &t.data[..t.data.len().min(4)],
+            ..t
+        }))
+        .unwrap_or(0)
+    });
     let children = match d.get(ATTR_NESTED) {
-        Some(block) if !block.data.is_empty() => read_block(block, level + 1, unknown, cut),
+        Some(block) if !block.data.is_empty() => {
+            read_block(block, level + 1, unknown, cut, long_flags)
+        }
         _ => Vec::new(),
     };
     Some(crate::Dictionary {
         name: text(d.get(ATTR_NAME)),
         entries,
-        flag: uint(d.get(ATTR_TAIL)).unwrap_or(0),
+        flag,
         children,
     })
 }
@@ -1005,6 +1026,7 @@ fn read_block(
     level: usize,
     unknown: &mut bool,
     cut: &mut Option<usize>,
+    long_flags: &mut Vec<(usize, usize)>,
 ) -> Vec<crate::Dictionary> {
     let mut set = Some(block);
     for tag in [ENTITY, ENTITY_ATTRS, ATTR_ROOT, ATTR_SET] {
@@ -1048,7 +1070,7 @@ fn read_block(
                     None => *unknown = true,
                 }
             }
-            match read_dictionary(d, level, unknown, cut) {
+            match read_dictionary(d, level, unknown, cut, long_flags) {
                 Some(d) => out.push(d),
                 None => *unknown = true,
             }
@@ -1559,12 +1581,12 @@ fn typed_value(r: Rec<'_>) -> Result<Option<AttrValue>, Error> {
     })
 }
 
-/// Alternating `key_tag` key / 0x38a4 typed-value records; the int, f64 and
+/// Alternating option-key / 0x38a4 typed-value records; the int, f64 and
 /// bool values surface (the same value kinds as the 2017 path).
-fn key_values(r: Rec<'_>, key_tag: u16, out: &mut Vec<Attribute>) -> Result<(), Error> {
+fn key_values(r: Rec<'_>, out: &mut Vec<Attribute>) -> Result<(), Error> {
     let mut key: Option<String> = None;
     for k in records(r.data, r.off)? {
-        if k.tag == key_tag {
+        if k.tag == OPTION_KEY {
             key = Some(String::from_utf8_lossy(k.data).into_owned());
         } else if k.tag == VALUE {
             if let (Some(key), Some(value)) = (key.take(), typed_value(k)?) {
@@ -1575,19 +1597,18 @@ fn key_values(r: Rec<'_>, key_tag: u16, out: &mut Vec<Attribute>) -> Result<(), 
     Ok(())
 }
 
-/// Collect attribute dictionaries (0x36b1 > 0x36b2 > 0x36b3 > 0x36b5) and
-/// model option sets (0x61ac) from `r`'s subtree, in document order.
-/// Descends only through container records: payloads that do not tile as
-/// records (numeric leaves) are skipped. Depth-limited: a dictionary's
-/// entries lie under 20 records deep, each level of nesting adds 7, and a
-/// crafted file must not exhaust the stack.
+/// Collect the model option sets (0x61ac) from `r`'s subtree, in document
+/// order. Attribute dictionaries (0x36b1) are not entered. Descends only
+/// through container records: payloads that do not tile as records (numeric
+/// leaves) are skipped. Depth-limited: a crafted file must not exhaust the
+/// stack.
 fn attributes(r: Rec<'_>, out: &mut Vec<Attribute>, depth: u32) -> Result<(), Error> {
-    if depth > 24 + 7 * MAX_NESTING as u32 {
+    if depth > 24 {
         return Ok(());
     }
     match r.tag {
-        ATTR_PAIRS => return key_values(r, ATTR_KEY, out),
-        OPTION_PAIRS => return key_values(r, OPTION_KEY, out),
+        ATTR_ROOT => return Ok(()),
+        OPTION_PAIRS => return key_values(r, out),
         VERTEX_POINT | FACE_PLANE | INSTANCE_TRANSFORM | TEXTURE_MATRIX | TEXTURE_EXTRA
         | GUIDE_LINE_GEOMETRY | DEFINITION_GUID => return Ok(()),
         _ => {}
@@ -1815,6 +1836,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                             nested: Vec::new(),
                             unknown: false,
                             cut: cut.take(),
+                            long_flags: Vec::new(),
                         })
                         .collect();
                     in_document = Some(b);
@@ -2451,13 +2473,6 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     carried.read_slot_owners(slot_owners(&features, &materials, &folder_materials));
     let units = crate::settings::Units::from_attributes(&attrs);
     let animation = crate::settings::Animation::from_attributes(&attrs);
-    let geo_located = attrs.iter().any(|a| {
-        a.key == "UsesGeoReferencing"
-            && matches!(
-                a.value,
-                crate::AttrValue::Bool(true) | crate::AttrValue::Int(1..)
-            )
-    });
     features.current_style = st.current.clone();
     for (i, jpeg) in previews {
         let d: Vec<_> = dictionaries
@@ -2487,7 +2502,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     let mut nested = Vec::new();
     let mut cut_owners = std::collections::HashSet::new();
     let mut counts: HashMap<crate::Owner, usize> = HashMap::new();
-    let dictionaries = dictionaries
+    let dictionaries: Vec<crate::Attributes> = dictionaries
         .into_iter()
         .map(|(owner, held)| {
             let count = counts.entry(owner).or_default();
@@ -2498,6 +2513,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                         if cut_owners.insert(owner) {
                             diagnostics.push(Diagnostic::DictionaryNesting { owner, level });
                         }
+                    }
+                    for &(at, bytes) in &read.long_flags {
+                        diagnostics.push(Diagnostic::Skipped {
+                            class: "dictionary flag record longer than four bytes".into(),
+                            at,
+                            bytes,
+                        });
                     }
                     if !read.nested.is_empty() {
                         nested.push((owner, *count, read.nested, read.unknown));
@@ -2512,6 +2534,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             }
         })
         .collect();
+    let geo_located = crate::model::geo_located_in(&dictionaries);
     let mut model = Model {
         carried,
         container: crate::ctx::Container::Zip,

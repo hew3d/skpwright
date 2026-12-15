@@ -272,7 +272,7 @@ reference, and instance paths resolve through instances only.
 
 | section | source |
 |---|---|
-| attribute dictionaries `0x0209`, option sets `0x0200` | `Model::attributes`, `units`, `animation`, `geo_located` — `UnitsOptions`, `PageOptions`, `SlideshowOptions`, `GeoReference` and the generic dictionaries. The row decides which sets are written and in what order (below) |
+| attribute dictionaries `0x0209`, option sets `0x0200` | `Model::dictionaries` for the dictionaries; `units` and `animation` for `UnitsOptions`, `PageOptions` and `SlideshowOptions`. `Model::attributes`, the list of option-set entries a reader fills, is not written. A model with no dictionaries at all gets a `GeoReference` from `geo_located` and from the geo-location keys a caller put in `attributes`. The row decides which sets are written and in what order (below) |
 | camera `0x01fa`, rendering `0x01fb`, shadows `0x0204`, axes `0x01fc` | the typed settings; undecoded records at their constant values |
 | line styles `0x0208` | the twelve stock patterns of every file |
 | hatch patterns `0x0211`, environments `0x0210`, procedure registry `0x0215`, coordinate reference system `0x0218` | `Model::features`. A row of 2027 writes `0x0211`, `0x0215` and `0x0218` for every model, empty without the feature; no other row writes them |
@@ -528,7 +528,11 @@ Six of these have conditions of their own.
   lose them, with one note counting the dictionaries. The carry is keyed
   by position, so the count includes a dictionary that was removed. A
   block read past the depth limit and left unedited is written back
-  whole; once edited it holds the 16 levels the model has.
+  whole; once edited it holds the 16 levels the model has. Every write
+  of a model whose read cut dictionaries at the limit, to either
+  container, adds one note with the number of owners cut. The note does
+  not tell which blocks went back whole, so it also appears on a write
+  that lost nothing.
 - **Watermark images.** A watermark keeps its `file_name` and `id` when
   another watermark of its list is added or removed. Watermarks that
   change order lose them: after a swap, or a move of one past the
@@ -575,6 +579,8 @@ and the loss counts.
 
 Three things are left out, each with a note. Dictionaries nested more
 than 16 levels below the owner's own are counted in one note per write.
+A writer cuts such a model before it copies or walks a dictionary, so
+the stack a write needs does not grow with the nesting depth.
 A stream release without attribute dictionaries leaves out all of them,
 and its count includes the children. A material's dictionaries go to
 `material.xml` at every level, which holds no flag: a non-zero

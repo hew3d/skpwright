@@ -466,6 +466,20 @@ fn rewrites_of_the_fixture_conform() {
     }
 }
 
+/// The fingerprint of the sets is the list, the units and the animation: a
+/// rebuild of an unedited model finds them as read and replays every set,
+/// pairs of types the list does not hold among them.
+#[test]
+fn an_unedited_rebuild_replays_the_carried_sets() {
+    let file = fixture();
+    let m = Model::parse(&file).unwrap();
+    let got = option_sets(&write(&m, Release::R2027).0);
+    assert_eq!(got, option_sets(&file));
+    let again = Model::parse(&write(&m, Release::R2027).0).unwrap();
+    assert_eq!(again.attributes, m.attributes);
+    assert_eq!(option_sets(&write(&again, Release::R2027).0), got);
+}
+
 // ------------------------------------------------------------------ edits
 
 /// After `edit` the sets are those of a model that carries none, with no
