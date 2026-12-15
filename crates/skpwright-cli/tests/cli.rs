@@ -377,8 +377,7 @@ fn convert_prints_the_writer_note_for_an_edgeless_radial() {
     let r = skpwright(&["convert", &path(&input)]);
     assert_eq!(r.code, OK, "{}", r.err);
     assert!(
-        r.err
-            .contains("note: 1 radial dimensions hold their arc instead of naming an edge"),
+        r.err.contains("note: 1 radial dimensions name no edge"),
         "{}",
         r.err
     );

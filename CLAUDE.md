@@ -174,7 +174,7 @@ theater-2026 meets the theater
 COLLADA oracle. The stream-container reader also reads production-scale
 models beyond the corpus, checked by the opt-in
 `crates/skpwright/tests/external_models.rs` against local third-party
-files. The checkpoint sets of releases 2018 to 2020 read whole and write
+files, and refuses the rest with a typed error. The checkpoint sets of releases 2018 to 2020 read whole and write
 back byte for byte, and the files written for those releases and for the
 post-2017 features were opened and re-saved by SketchUp 2027 with
 matching content apart from the thumbnails it regenerates. Five real

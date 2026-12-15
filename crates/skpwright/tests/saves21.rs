@@ -1,16 +1,19 @@
 //! Real files of releases 2021 to 2025 that are pinned but not committed.
 //! With `SKPWRIGHT_SAVES21_DIR` naming the collection that holds them,
-//! every file `corpus/saves-2021-2025.sha256` lists
-//! (`<sha256>`, two spaces, the path relative to the collection;
-//! `tools/saves_facts.py` writes it) must be there with that hash, verify
-//! with no foreign stream, repack to its own bytes and read with no
-//! unknown record. Files the list does not name are ignored. Unset, the
-//! test passes without running.
+//! every hash `corpus/saves-2021-2025.sha256` lists (one bare SHA-256 per
+//! line, in the order `tools/saves_facts.py --list` writes them) must be
+//! found in the collection's `MANIFEST.tsv` by its hash, with that hash on
+//! the file, verify with no foreign stream, repack to its own bytes and
+//! read with no unknown record. A missing or changed file is one collected
+//! problem, reported with its hash and the path the manifest gives. Files
+//! the list does not name are ignored. Unset, the test passes without
+//! running.
 mod common;
 mod thumbs;
 
 use std::path::{Path, PathBuf};
 
+use common::{locate, read_manifest};
 use skpwright::{ArchiveTarget, Body, Build, Diagnostic, Document, Model, Record};
 
 /// The first thing wrong with a listed file.
@@ -39,22 +42,64 @@ fn check(path: &Path, hash: &str) -> Result<(), String> {
     }
 }
 
+/// The file of the list, `corpus/saves-2021-2025.sha256`.
+fn list_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/saves-2021-2025.sha256")
+}
+
+/// The hashes the list pins, in list order. Read once per test.
+fn listed() -> Vec<String> {
+    let list = list_path();
+    let text = std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
+    text.lines()
+        .map(|line| {
+            assert!(
+                line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{}: malformed line {line:?}",
+                list.display()
+            );
+            line.to_string()
+        })
+        .collect()
+}
+
+/// The collection root and its manifest: (hash, path) pairs.
+type Collection = (PathBuf, Vec<(String, String)>);
+
+/// The collection root and its manifest, or `None` when
+/// `SKPWRIGHT_SAVES21_DIR` is unset. An unreadable manifest is an error,
+/// which the caller reports: it names the manifest file.
+fn collection() -> Result<Option<Collection>, String> {
+    let Some(root) = std::env::var_os("SKPWRIGHT_SAVES21_DIR").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let manifest = read_manifest(&root)?;
+    Ok(Some((root, manifest)))
+}
+
 #[test]
 fn every_pinned_save_of_2021_to_2025_reads_whole() {
     let Some(root) = std::env::var_os("SKPWRIGHT_SAVES21_DIR").map(PathBuf::from) else {
         return;
     };
-    let list =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/saves-2021-2025.sha256");
-    let text = std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
-    assert!(!text.is_empty(), "{}: no files listed", list.display());
+    let hashes = listed();
+    assert!(
+        !hashes.is_empty(),
+        "{}: no files listed",
+        list_path().display()
+    );
     let mut problems = Vec::new();
-    for line in text.lines() {
-        let (hash, rel) = line
-            .split_once("  ")
-            .unwrap_or_else(|| panic!("{}: malformed line {line:?}", list.display()));
-        if let Err(e) = check(&root.join(rel), hash) {
-            problems.push(format!("{rel}: {e}"));
+    let manifest = read_manifest(&root).unwrap_or_else(|e| {
+        problems.push(format!("manifest: {e}"));
+        Vec::new()
+    });
+    for hash in &hashes {
+        let Some(path) = locate(&manifest, hash) else {
+            problems.push(format!("{hash}: no file of that hash in the manifest"));
+            continue;
+        };
+        if let Err(e) = check(&root.join(path), hash) {
+            problems.push(format!("{hash} ({path}): {e}"));
         }
     }
     assert!(
@@ -69,19 +114,17 @@ fn every_pinned_save_of_2021_to_2025_reads_whole() {
 /// it is rebuilt at its own row: the writer does not drop or replace them.
 #[test]
 fn a_pinned_25_0_634_save_keeps_its_jpeg_model_preview() {
-    let Some(root) = std::env::var_os("SKPWRIGHT_SAVES21_DIR").map(PathBuf::from) else {
+    let Some((root, manifest)) = collection().unwrap_or_else(|e| panic!("{e}")) else {
         return;
     };
-    let list =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/saves-2021-2025.sha256");
-    let text = std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
     let mut checked = 0;
     let mut problems = Vec::new();
-    for line in text.lines() {
-        let Some((_, rel)) = line.split_once("  ") else {
+    for hash in listed() {
+        let Some(path) = locate(&manifest, &hash) else {
             continue;
         };
-        let Ok(data) = std::fs::read(root.join(rel)) else {
+        let rel = format!("{hash} ({path})");
+        let Ok(data) = std::fs::read(root.join(path)) else {
             continue;
         };
         let Ok(model) = Model::parse(&data) else {
@@ -152,19 +195,17 @@ fn kids(r: &Record) -> &[Record] {
 /// it comes, and the order is kept when the names are the same.
 #[test]
 fn a_pinned_save_with_print_pairs_keeps_its_option_sets() {
-    let Some(root) = std::env::var_os("SKPWRIGHT_SAVES21_DIR").map(PathBuf::from) else {
+    let Some((root, manifest)) = collection().unwrap_or_else(|e| panic!("{e}")) else {
         return;
     };
-    let list =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/saves-2021-2025.sha256");
-    let text = std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
     let mut checked = 0;
     let mut problems = Vec::new();
-    for line in text.lines() {
-        let Some((_, rel)) = line.split_once("  ") else {
+    for hash in listed() {
+        let Some(path) = locate(&manifest, &hash) else {
             continue;
         };
-        let Ok(data) = std::fs::read(root.join(rel)) else {
+        let rel = format!("{hash} ({path})");
+        let Ok(data) = std::fs::read(root.join(path)) else {
             continue;
         };
         let source = option_sets(&data);
@@ -214,19 +255,17 @@ fn a_pinned_save_with_print_pairs_keeps_its_option_sets() {
 /// its own row, on listed materials and layer materials alike.
 #[test]
 fn a_pinned_save_with_material_previews_keeps_them() {
-    let Some(root) = std::env::var_os("SKPWRIGHT_SAVES21_DIR").map(PathBuf::from) else {
+    let Some((root, manifest)) = collection().unwrap_or_else(|e| panic!("{e}")) else {
         return;
     };
-    let list =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/saves-2021-2025.sha256");
-    let text = std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
     let mut checked = 0;
     let mut problems = Vec::new();
-    for line in text.lines() {
-        let Some((_, rel)) = line.split_once("  ") else {
+    for hash in listed() {
+        let Some(path) = locate(&manifest, &hash) else {
             continue;
         };
-        let Ok(data) = std::fs::read(root.join(rel)) else {
+        let rel = format!("{hash} ({path})");
+        let Ok(data) = std::fs::read(root.join(path)) else {
             continue;
         };
         if thumbs::preview_members(&data).is_empty() {

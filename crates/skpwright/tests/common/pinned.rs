@@ -72,22 +72,38 @@ pub fn sha256(data: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
-/// The file of the collection `root` whose hash is `hash`, found through
-/// the manifest `root/MANIFEST.tsv` (path in column 0, hash in column 5),
-/// with its hash checked; `tag` names it in a failure.
-pub fn pinned_file(root: &Path, hash: &str, tag: &str) -> Vec<u8> {
+/// The `(hash, path)` pairs of the manifest `root/MANIFEST.tsv` (path in
+/// column 0, hash in column 5), in manifest order. Read it once and pass
+/// it to [`locate`] for each hash.
+pub fn read_manifest(root: &Path) -> Result<Vec<(String, String)>, String> {
     let manifest = root.join("MANIFEST.tsv");
-    let text = std::fs::read_to_string(&manifest)
-        .unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
-    let rel = text
+    let text =
+        std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    Ok(text
         .lines()
         .filter_map(|l| {
             let c: Vec<&str> = l.split('\t').collect();
-            (c.get(5) == Some(&hash)).then(|| c[0].to_string())
+            (c.len() > 5).then(|| (c[5].to_string(), c[0].to_string()))
         })
-        .next()
+        .collect())
+}
+
+/// The path, relative to the collection, of the first entry of `manifest`
+/// whose hash is `hash`.
+pub fn locate<'a>(manifest: &'a [(String, String)], hash: &str) -> Option<&'a str> {
+    manifest
+        .iter()
+        .find(|(h, _)| h == hash)
+        .map(|(_, path)| path.as_str())
+}
+
+/// The file of the collection `root` whose hash is `hash`, found through
+/// the manifest, with its hash checked; `tag` names it in a failure.
+pub fn pinned_file(root: &Path, hash: &str, tag: &str) -> Vec<u8> {
+    let manifest = read_manifest(root).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let rel = locate(&manifest, hash)
         .unwrap_or_else(|| panic!("{tag}: no file of that hash in the manifest"));
-    let data = std::fs::read(root.join(&rel)).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let data = std::fs::read(root.join(rel)).unwrap_or_else(|e| panic!("{tag}: {e}"));
     assert_eq!(sha256(&data), hash, "{tag}: the file's hash differs");
     data
 }

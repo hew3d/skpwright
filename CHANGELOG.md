@@ -142,6 +142,15 @@ releases, which changes three answers and one enum (see **Changed**).
 
 ### Changed
 
+- **Corpus:** `corpus/saves-2021-2025.sha256` holds one SHA-256 per
+  line and no path. The opt-in test finds each save by its hash in
+  `MANIFEST.tsv` at the root of the collection `SKPWRIGHT_SAVES21_DIR`
+  names, and `tools/saves_facts.py --list` writes the hashes alone.
+- **Writer:** The note for radial dimensions left out of a
+  2026-container file because they name no edge now reads "radial
+  dimensions name no edge, which this writer cannot express in the 2026
+  container, and are left out". It said they hold their arc, which is
+  wrong for a dimension whose arc is the default one (spec §10.12).
 - `Model::attributes` holds the entries of the option sets and nothing
   else: every entry of the units, animation and similar sets whose value
   is an integer, a double or a boolean, in stored order. It also held

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Facts about the 2021-and-later saves a local collection holds, and the
-pinned list of the confirmed ones, which `tests/saves21.rs` reads under
+pinned list of the confirmed ones (hashes only), which `tests/saves21.rs` reads under
 `SKPWRIGHT_SAVES21_DIR`.
 
   python3 -I tools/saves_facts.py COLLECTION EXTRACTOR OUTDIR
@@ -11,9 +11,11 @@ source, origin_url, license, size_bytes, sha256, skp_version); with it
 only the files it names are read. EXTRACTOR is the built `facts` example.
 OUTDIR receives `tables.json` (every table, and a row per file) and
 `rows.tsv`. `tools/build_table.py` turns the tables of the collection and
-of `corpus/` into the conformance check's build table. `--list` writes the `<sha256>  <relpath>` lines of the
+of `corpus/` into the conformance check's build table. `--list` writes the
 confirmed saves of releases 2021 to 2025 that are not committed under
-`corpus/` (matched by sha256).
+`corpus/` (matched by sha256), one bare SHA-256 per line, in relative-path
+order, and no paths: `tests/saves21.rs` finds each file by its hash in the
+collection's `MANIFEST.tsv`.
 
 A file is a confirmed save when its last save-history application string
 is `SketchUp Client (Windows|Mac|MacQt) V` with V the header's version, or
@@ -681,7 +683,7 @@ def main(argv):
         lines = sorted((r["path"], r["sha256"]) for r in rows
                        if not r["why"] and r["major"] in LISTED and r["sha256"] not in in_corpus)
         with open(out_list, "w", encoding="utf-8", newline="\n") as f:
-            f.writelines(f"{h}  {p}\n" for p, h in lines)
+            f.writelines(f"{h}\n" for _, h in lines)
     for m, v in t["majors"].items():
         print(m, v["files"], "files,", v["confirmed"], "confirmed")
 

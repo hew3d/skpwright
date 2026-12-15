@@ -1089,10 +1089,11 @@ fn a_shadow_studys_time_and_direction_survive_a_2017_write() {
     }
 }
 
-/// A radial dimension that names no edge holds the measured arc itself,
-/// as a `CArcCurve`'s 14 f64 after the diameter byte (§10.12, read from
-/// a third-party 2017 model): the arc survives a 2017 write, and the file
-/// reads whole, reproduces byte for byte and walks without a desync.
+/// A radial dimension that names no edge holds an arc in the edge's
+/// place, as a `CArcCurve`'s 14 f64 after the diameter byte (§10.12,
+/// read from stream files outside the corpus): the arc survives a 2017
+/// write, and the file reads whole, reproduces byte for byte and walks
+/// without a desync.
 #[test]
 fn radial_dimension_without_an_edge_carries_its_arc() {
     let mut m = Model::read(corpus("2017/dimension-radius-arc.skp")).unwrap();
@@ -1155,7 +1156,7 @@ fn radial_dimension_without_an_edge_carries_its_arc() {
     assert!(
         doc.notes()
             .iter()
-            .any(|n| n.contains("hold their arc instead of naming an edge")),
+            .any(|n| n.contains("radial dimensions name no edge")),
         "{:?}",
         doc.notes()
     );

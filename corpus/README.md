@@ -111,10 +111,11 @@ content at its own build (`crates/skpwright/tests/saves_committed.rs`,
 
 `saves-2021-2025.sha256` pins the 267 confirmed saves whose licenses
 keep them out of the repository: 114 of 2021, 90 of 2022, 17 of 2023, 33
-of 2024 and 13 of 2025. Each line is a sha256, two spaces and the path
-under the root of the collection the saves were measured in.
-`crates/skpwright/tests/saves21.rs` reads them when
-`SKPWRIGHT_SAVES21_DIR` names that root (`docs/DEVELOPMENT.md`).
+of 2024 and 13 of 2025. Each line is a sha256; the list holds no file
+name. `crates/skpwright/tests/saves21.rs` reads the saves when
+`SKPWRIGHT_SAVES21_DIR` names the root of the collection they were
+measured in, finding each by its hash in the collection's
+`MANIFEST.tsv` (`docs/DEVELOPMENT.md`).
 
 ## Stream files pinned by hash
 

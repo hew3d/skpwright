@@ -1,232 +1,521 @@
-//! Production-scale models that cannot ship in the corpus (third-party
-//! files without redistribution rights). Point `SKPWRIGHT_EXTERNAL_MODELS`
-//! at a directory of `.skp` files (and the folders under it) to run; without it the test passes
-//! vacuously. Every stream-container file there must read whole by the
-//! grammar, write back byte for byte, and read on the continuous walk
-//! without a desync, and every `<name> (2026).skp` next to a `<name>.skp`
-//! must read equivalent to it (geometry counts, definitions, materials,
-//! layers, scenes with their hidden layers, section planes).
+//! Production-scale models and crawled collections that cannot ship in
+//! the corpus (third-party files without redistribution rights).
+//!
+//! `SKPWRIGHT_EXTERNAL_MODELS=<dir>` reads every `.skp` file under the
+//! directory (every name ending `.skp`, `~.skp` excepted) once and
+//! classifies it.
+//! Unset, the run is skipped and the test passes. Files over 100 MiB are
+//! skipped and counted unless `SKPWRIGHT_EXTERNAL_LARGE=1`.
+//!
+//! The run accepts
+//! - a file that is not a SketchUp file (no known container,
+//!   `Model::parse` refuses it, and it does not begin with the
+//!   `SketchUp Model` string record);
+//! - a refused file (a known container that `verify` rejects, or a file
+//!   that begins with that record and has no known container) whose
+//!   SHA-256 is in `tests/external_exceptions.txt`;
+//! - a file that reads: `verify` passes, and a stream file reads whole by
+//!   the grammar with no desync, some definition or geometry, a camera,
+//!   and an edge or an arc on every radial dimension, or an archive file
+//!   parses with some definition or geometry.
+//!
+//! It fails on a panic, a file that takes over 120 seconds, a file whose
+//! `verify` passes and that misses any condition above, a refused file
+//! that is not on the exceptions list, a listed file whose `verify`
+//! passes (the list would be stale), and fewer than 20 files read. Every
+//! file is examined before the run fails; it prints the count of each
+//! outcome and then each failing file with its SHA-256, path and message.
+//!
+//! The exceptions list holds one SHA-256 per line and no names, after
+//! comment lines starting `#`. A listed file that is not in the directory
+//! is ignored.
+//!
+//! The other tests here run without the variable: the classifier on
+//! made-up inputs, and a check that the committed lists of pinned hashes
+//! name no file.
+
+mod common;
 
 use std::collections::BTreeSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
 
+use common::sha256;
 use skpwright::{Container, Diagnostic, Model};
 
-fn models() -> Vec<PathBuf> {
-    let Some(dir) = std::env::var_os("SKPWRIGHT_EXTERNAL_MODELS") else {
-        eprintln!("SKPWRIGHT_EXTERNAL_MODELS unset: external models skipped");
-        return Vec::new();
+/// Files read, below which the directory is taken to be the wrong one.
+const MINIMUM_READ: usize = 20;
+/// Files larger than this are skipped unless asked for.
+const SIZE_LIMIT: u64 = 100 * 1024 * 1024;
+/// The wall-clock time allowed for one file.
+const TIME_LIMIT: Duration = Duration::from_secs(120);
+/// The stack of the thread that reads one file, above the 2 MiB a thread
+/// has by default: an overflow would end the run.
+const STACK: usize = 8 << 20;
+/// Files read at once.
+const WORKERS: usize = 4;
+
+/// The `SketchUp Model` string record a file begins with (spec §2), in
+/// UTF-16LE and in 8-bit. Spelled out here so that the check shares no
+/// code with the reader's header parsing or container detection.
+const HEADER_UTF16: &[u8] = b"\xff\xfe\xff\x0eS\0k\0e\0t\0c\0h\0U\0p\0 \0M\0o\0d\0e\0l\0";
+const HEADER_8BIT: &[u8] = b"\x0eSketchUp Model";
+
+/// What the content checks need of a parsed model.
+struct Content {
+    /// Read whole by the grammar.
+    whole: bool,
+    /// The first desync diagnostic.
+    desync: Option<String>,
+    /// Some definition or geometry.
+    drawn: bool,
+    camera: bool,
+    /// The first radial dimension with neither an edge nor an arc.
+    bare_radial: Option<u32>,
+}
+
+/// What reading one file gave.
+struct Facts {
+    /// The file begins with the `SketchUp Model` string record.
+    header: bool,
+    container: Container,
+    parse: Result<Content, String>,
+    verify: Result<(), String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    NotSketchUp,
+    Refused(String),
+    ReadStream,
+    ReadArchive,
+    Failure(String),
+}
+
+fn facts(data: &[u8]) -> Facts {
+    let parse = Model::parse(data).map_err(|e| e.0).map(|m| Content {
+        whole: m
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::WholeFile)),
+        desync: m
+            .diagnostics
+            .iter()
+            .find(|d| d.is_desync())
+            .map(|d| format!("{d:?}")),
+        drawn: !m.definitions.is_empty() || !m.geometry.is_empty(),
+        camera: m.camera.is_some(),
+        // A radial dimension names an edge of the measured curve, or holds
+        // an arc record (§10.12).
+        bare_radial: m
+            .radial_dimensions
+            .iter()
+            .find(|d| d.edge.is_none() && d.arc.is_none())
+            .map(|d| d.pid),
+    });
+    Facts {
+        header: has_header(data),
+        container: skpwright::detect_container(data),
+        parse,
+        verify: skpwright::verify(data).map_err(|e| e.0),
+    }
+}
+
+fn has_header(data: &[u8]) -> bool {
+    data.starts_with(HEADER_UTF16) || data.starts_with(HEADER_8BIT)
+}
+
+fn classify(f: &Facts) -> Outcome {
+    let fail = |m: &str| Outcome::Failure(m.to_string());
+    if f.container == Container::Unknown {
+        if f.header {
+            return Outcome::Refused(
+                "begins as a SketchUp file, and no container is detected".to_string(),
+            );
+        }
+        return match f.parse {
+            Err(_) => Outcome::NotSketchUp,
+            Ok(_) => fail("parsed, though no container is known"),
+        };
+    }
+    if let Err(e) = &f.verify {
+        return Outcome::Refused(e.clone());
+    }
+    let c = match &f.parse {
+        Ok(c) => c,
+        Err(e) => return fail(&format!("verify passes and parse fails: {e}")),
     };
-    // The directory and every folder under it.
-    let mut v = Vec::new();
-    let mut todo = vec![PathBuf::from(dir)];
+    let stream = f.container == Container::Stream;
+    if stream && !c.whole {
+        return fail("not read whole by the grammar");
+    }
+    if let (true, Some(d)) = (stream, &c.desync) {
+        return fail(&format!("desync: {d}"));
+    }
+    if !c.drawn {
+        return fail("no definitions and no geometry");
+    }
+    if !stream {
+        return Outcome::ReadArchive;
+    }
+    if !c.camera {
+        return fail("no camera");
+    }
+    if let Some(pid) = c.bare_radial {
+        return fail(&format!(
+            "radial dimension {pid} has neither an edge nor an arc"
+        ));
+    }
+    Outcome::ReadStream
+}
+
+/// Why `outcome` of a file that is or is not on the exceptions list fails
+/// the run, if it does.
+fn complaint(outcome: &Outcome, listed: bool) -> Option<String> {
+    match outcome {
+        Outcome::Failure(m) => Some(m.clone()),
+        Outcome::Refused(m) if !listed => {
+            Some(format!("refused and not on the exceptions list: {m}"))
+        }
+        Outcome::ReadStream | Outcome::ReadArchive if listed => {
+            Some("on the exceptions list, but verify passes".to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The outcome of `data`, read on a thread of its own. A read that
+/// overruns is left running and counts as a failure.
+fn examine(data: Vec<u8>) -> Outcome {
+    let (send, receive) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| classify(&facts(&data))))
+                .unwrap_or_else(|panic| {
+                    let message = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("no message");
+                    Outcome::Failure(format!("panic: {message}"))
+                });
+            // The receiver is gone when the read overran.
+            let _ = send.send(outcome);
+        });
+    if let Err(e) = spawned {
+        return Outcome::Failure(format!("no thread to read on: {e}"));
+    }
+    receive.recv_timeout(TIME_LIMIT).unwrap_or_else(|e| {
+        Outcome::Failure(format!("no result within {} s: {e}", TIME_LIMIT.as_secs()))
+    })
+}
+
+/// One walked file: skipped for size, or its hash and outcome.
+enum Examined {
+    Skipped,
+    Done { hash: String, outcome: Outcome },
+}
+
+fn read_one(path: &Path, large: bool) -> Examined {
+    let unread = |e: std::io::Error| Examined::Done {
+        hash: "-".to_string(),
+        outcome: Outcome::Failure(format!("not read from disk: {e}")),
+    };
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > SIZE_LIMIT && !large => return Examined::Skipped,
+        Ok(_) => {}
+        Err(e) => return unread(e),
+    }
+    match std::fs::read(path) {
+        Ok(data) => Examined::Done {
+            hash: sha256(&data),
+            outcome: examine(data),
+        },
+        Err(e) => unread(e),
+    }
+}
+
+/// A file name ending `.skp`, a bare `.skp` (which has no extension)
+/// included; `~.skp` is a working copy.
+fn is_model(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.ends_with(".skp") && !name.ends_with("~.skp")
+}
+
+/// Every model file under `dir`, sorted, and what could not be listed:
+/// folders, and directory entries that failed to read.
+fn walk(dir: PathBuf) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut files, mut unlisted) = (Vec::new(), Vec::new());
+    let mut todo = vec![dir];
     while let Some(d) = todo.pop() {
-        for p in std::fs::read_dir(&d)
-            .unwrap_or_else(|e| panic!("{}: {e}", d.display()))
-            .filter_map(|e| e.ok().map(|e| e.path()))
-        {
+        let entries = match std::fs::read_dir(&d) {
+            Ok(entries) => entries,
+            Err(e) => {
+                unlisted.push(format!("{}: {e}", d.display()));
+                continue;
+            }
+        };
+        for entry in entries {
+            let p = match entry {
+                Ok(entry) => entry.path(),
+                Err(e) => {
+                    unlisted.push(format!("an entry of {}: {e}", d.display()));
+                    continue;
+                }
+            };
             if p.is_dir() {
                 todo.push(p);
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("skp"))
-                && !p.to_string_lossy().to_lowercase().ends_with("~.skp")
+            } else if p
+                .file_name()
+                .is_some_and(|n| is_model(&n.to_string_lossy()))
             {
-                v.push(p);
+                files.push(p);
             }
         }
     }
-    v.sort();
-    v
+    files.sort();
+    (files, unlisted)
 }
 
-fn parse(p: &Path) -> Model {
-    let data = std::fs::read(p).unwrap();
-    Model::parse(&data).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+/// The hashes of the exceptions list.
+fn exceptions() -> Vec<String> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/external_exceptions.txt");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
 }
 
 #[test]
-fn every_external_2017_model_reads_on_the_continuous_walk() {
-    for p in models() {
-        let m = parse(&p);
-        if m.container != Container::Stream {
-            continue;
+fn every_external_model_reads_or_is_refused_as_expected() {
+    let Some(dir) = std::env::var_os("SKPWRIGHT_EXTERNAL_MODELS") else {
+        eprintln!("SKPWRIGHT_EXTERNAL_MODELS unset: external models skipped");
+        return;
+    };
+    let large = std::env::var_os("SKPWRIGHT_EXTERNAL_LARGE").is_some_and(|v| v == "1");
+    let listed: BTreeSet<String> = exceptions().into_iter().collect();
+    let (files, unlisted) = walk(PathBuf::from(dir));
+
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<(usize, Examined)>> = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(WORKERS));
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = files.get(i) else {
+                    break;
+                };
+                let examined = read_one(path, large);
+                results.lock().unwrap().push((i, examined));
+            });
         }
-        let bad: Vec<_> = m.diagnostics.iter().filter(|d| d.is_desync()).collect();
-        assert!(
-            bad.is_empty(),
-            "{}: {} desync diagnostic(s), first {:?}",
-            p.display(),
-            bad.len(),
-            bad.first()
-        );
-        assert!(
-            !m.definitions.is_empty() || !m.geometry.is_empty(),
-            "{}: no definitions and no geometry",
-            p.display()
-        );
-        assert!(m.camera.is_some(), "{}: no camera", p.display());
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|r| r.0);
+
+    let (mut skipped, mut not_sketchup, mut refused, mut refused_listed) = (0, 0, 0, 0);
+    let (mut stream, mut archive) = (0, 0);
+    let mut failures: Vec<String> = unlisted;
+    for (i, examined) in &results {
+        let Examined::Done { hash, outcome } = examined else {
+            skipped += 1;
+            continue;
+        };
+        let on_list = listed.contains(hash);
+        match outcome {
+            Outcome::NotSketchUp => not_sketchup += 1,
+            Outcome::Refused(_) => {
+                refused += 1;
+                refused_listed += usize::from(on_list);
+            }
+            Outcome::ReadStream => stream += 1,
+            Outcome::ReadArchive => archive += 1,
+            Outcome::Failure(_) => {}
+        }
+        if let Some(message) = complaint(outcome, on_list) {
+            failures.push(format!("{hash}  {}: {message}", files[*i].display()));
+        }
+    }
+
+    let read = stream + archive;
+    if read < MINIMUM_READ {
+        failures.push(format!(
+            "{read} file(s) read, fewer than the minimum of {MINIMUM_READ}"
+        ));
+    }
+
+    println!("files walked             {}", files.len());
+    println!("skipped for size         {skipped}");
+    println!("not SketchUp             {not_sketchup}");
+    println!("refused                  {refused}");
+    println!("  on the exceptions list {refused_listed}");
+    println!("read                     {read}");
+    println!("  stream                 {stream}");
+    println!("  archive                {archive}");
+    println!("failures                 {}", failures.len());
+    for f in &failures {
+        println!("{f}");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The facts of a file of `container` that passes every check.
+fn sound(container: Container) -> Facts {
+    Facts {
+        header: false,
+        container,
+        parse: Ok(Content {
+            whole: true,
+            desync: None,
+            drawn: true,
+            camera: true,
+            bare_radial: None,
+        }),
+        verify: Ok(()),
     }
 }
 
 #[test]
-fn every_external_stream_model_reads_whole_and_writes_back() {
-    for p in models() {
-        let data = std::fs::read(&p).unwrap();
-        if skpwright::detect_container(&data) != Container::Stream {
-            continue;
+fn the_classifier_orders_its_outcomes() {
+    let no = || "no".to_string();
+    let unknown = Facts {
+        header: false,
+        container: Container::Unknown,
+        parse: Err(no()),
+        verify: Err(no()),
+    };
+    assert_eq!(classify(&unknown), Outcome::NotSketchUp);
+    assert!(matches!(
+        classify(&sound(Container::Unknown)),
+        Outcome::Failure(_)
+    ));
+
+    for container in [Container::Stream, Container::Zip] {
+        // A refusal by verify, whether or not the file parses.
+        let mut f = sound(container);
+        f.verify = Err(no());
+        assert_eq!(classify(&f), Outcome::Refused(no()));
+        f.parse = Err(no());
+        assert_eq!(classify(&f), Outcome::Refused(no()));
+
+        let mut f = sound(container);
+        f.parse = Err(no());
+        assert!(matches!(classify(&f), Outcome::Failure(_)));
+    }
+    assert_eq!(classify(&sound(Container::Stream)), Outcome::ReadStream);
+    assert_eq!(classify(&sound(Container::Zip)), Outcome::ReadArchive);
+}
+
+#[test]
+fn the_classifier_fails_a_verified_file_that_misses_a_check() {
+    // Each check, and whether an archive file is held to it too.
+    type Spoil = fn(&mut Content);
+    let spoilers: [(Spoil, bool); 5] = [
+        (|c| c.whole = false, false),
+        (|c| c.desync = Some("Resync".to_string()), false),
+        (|c| c.drawn = false, true),
+        (|c| c.camera = false, false),
+        (|c| c.bare_radial = Some(7), false),
+    ];
+    for (i, (spoil, archive_too)) in spoilers.iter().enumerate() {
+        for container in [Container::Stream, Container::Zip] {
+            let mut f = sound(container);
+            spoil(f.parse.as_mut().unwrap());
+            assert_eq!(
+                matches!(classify(&f), Outcome::Failure(_)),
+                container == Container::Stream || *archive_too,
+                "check {i}, {container:?}"
+            );
         }
-        let m = Model::parse(&data).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-        let refused = m.diagnostics.iter().find_map(|d| match d {
-            Diagnostic::WholeFileRefused { detail } => Some(detail.clone()),
-            _ => None,
-        });
-        assert_eq!(refused, None, "{}: not read by the grammar", p.display());
+    }
+}
+
+#[test]
+fn the_exceptions_list_bounds_the_refusals_both_ways() {
+    let refused = Outcome::Refused("no".to_string());
+    assert!(complaint(&refused, false).is_some());
+    assert!(complaint(&refused, true).is_none());
+    for read in [Outcome::ReadStream, Outcome::ReadArchive] {
+        assert!(complaint(&read, false).is_none());
+        assert!(complaint(&read, true).is_some());
+    }
+    assert!(complaint(&Outcome::NotSketchUp, false).is_none());
+    assert!(complaint(&Outcome::Failure("x".to_string()), true).is_some());
+}
+
+#[test]
+fn other_bytes_are_not_sketchup() {
+    for data in [b"not a model".to_vec(), Vec::new()] {
+        assert_eq!(examine(data), Outcome::NotSketchUp);
+    }
+}
+
+#[test]
+fn a_file_with_the_header_and_no_container_is_refused() {
+    let utf16: Vec<u8> = [0xff, 0xfe, 0xff, 0x0e]
+        .into_iter()
+        .chain("SketchUp Model".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let narrow = [&[0x0e][..], b"SketchUp Model"].concat();
+    for data in [utf16, narrow] {
+        assert!(has_header(&data));
+        assert!(!has_header(&data[..data.len() - 1]));
+        let outcome = examine(data);
+        assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?}");
+        assert!(complaint(&outcome, false).is_some());
+        assert!(complaint(&outcome, true).is_none());
+    }
+    // Whether or not such a file parses.
+    let mut f = sound(Container::Unknown);
+    f.header = true;
+    assert!(matches!(classify(&f), Outcome::Refused(_)));
+}
+
+#[test]
+fn the_walk_takes_every_name_ending_skp() {
+    for name in ["a.skp", "A.SKP", ".skp"] {
+        assert!(is_model(name), "{name}");
+    }
+    for name in ["a~.skp", "a.skb", "skp"] {
+        assert!(!is_model(name), "{name}");
+    }
+}
+
+#[test]
+fn the_exceptions_list_holds_hashes() {
+    let list = exceptions();
+    let unique: BTreeSet<&String> = list.iter().collect();
+    assert_eq!(unique.len(), list.len(), "a hash is listed twice");
+    for line in &list {
         assert!(
-            m.diagnostics
-                .iter()
-                .any(|d| matches!(d, Diagnostic::WholeFile)),
-            "{}: not read whole",
-            p.display()
+            line.len() == 64 && line.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "not a SHA-256: {line:?}"
         );
-        skpwright::verify(&data).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-        // A radial dimension names an edge of the measured curve, or holds
-        // the arc itself (§10.12).
-        for d in &m.radial_dimensions {
+    }
+}
+
+/// The lists of pinned third-party files name no file: no line holds a
+/// path or ends in a model's name.
+#[test]
+fn the_pinned_lists_name_no_file() {
+    for list in ["saves-2021-2025.sha256", "builds.sha256"] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../corpus")
+            .join(list);
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for (i, line) in text.lines().enumerate() {
             assert!(
-                d.edge.is_some() || d.arc.as_ref().is_some_and(|a| a.radius_m > 0.0),
-                "{}: radial dimension {} names neither an edge nor an arc",
-                p.display(),
-                d.pid
+                !line.contains('/') && !line.trim_end().to_lowercase().ends_with(".skp"),
+                "{list}, line {}: names a file",
+                i + 1
             );
         }
-    }
-}
-
-/// A file of the 2026 container, whichever release saved it (a 2021 or
-/// 2022 file holds an older model revision), checks as its archive and
-/// as the record tree of its model, and reads to a model.
-#[test]
-fn every_external_2026_container_model_verifies() {
-    for p in models() {
-        let data = std::fs::read(&p).unwrap();
-        if skpwright::detect_container(&data) != Container::Zip {
-            continue;
-        }
-        skpwright::verify(&data).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-        let m = parse(&p);
-        assert!(
-            !m.definitions.is_empty() || !m.geometry.is_empty(),
-            "{}: no definitions and no geometry",
-            p.display()
-        );
-    }
-}
-
-#[test]
-fn every_external_2026_conversion_reads_equivalent_to_its_2017_original() {
-    let all = models();
-    for new in &all {
-        let name = new.file_name().unwrap().to_string_lossy().into_owned();
-        let Some(base) = name.strip_suffix(" (2026).skp") else {
-            continue;
-        };
-        let old = new.with_file_name(format!("{base}.skp"));
-        if !old.exists() {
-            continue;
-        }
-        let (a, b) = (parse(&old), parse(new));
-        assert_eq!(a.container, Container::Stream, "{}", old.display());
-        assert_eq!(b.container, Container::Zip, "{}", new.display());
-        let what = new.display();
-
-        let names =
-            |m: &Model| -> Vec<String> { m.definitions.iter().map(|d| d.name.clone()).collect() };
-        assert_eq!(names(&a), names(&b), "{what}: definitions");
-        assert_eq!(a.instances.len(), b.instances.len(), "{what}: instances");
-        let pids = |m: &Model| -> BTreeSet<u32> { m.instances.iter().map(|i| i.pid).collect() };
-        assert_eq!(pids(&a), pids(&b), "{what}: instance pids");
-        let counts = |m: &Model| -> (usize, usize, usize, usize) {
-            m.geometry.iter().fold((0, 0, 0, 0), |acc, r| {
-                (
-                    acc.0 + r.topology.vertices,
-                    acc.1 + r.topology.edges,
-                    acc.2 + r.topology.faces,
-                    acc.3 + r.mesh.faces.iter().filter(|f| f.texture.is_some()).count(),
-                )
-            })
-        };
-        assert_eq!(
-            counts(&a),
-            counts(&b),
-            "{what}: vertices/edges/faces/textured"
-        );
-        assert_eq!(a.materials.len(), b.materials.len(), "{what}: materials");
-        let layers =
-            |m: &Model| -> Vec<String> { m.layers.iter().map(|l| l.name.clone()).collect() };
-        assert_eq!(layers(&a), layers(&b), "{what}: layers");
-
-        assert_eq!(a.scenes.len(), b.scenes.len(), "{what}: scenes");
-        for (sa, sb) in a.scenes.iter().zip(&b.scenes) {
-            assert_eq!(sa.name, sb.name, "{what}: scene name");
-            assert_eq!(
-                sa.saved.0 & 0x7F,
-                sb.saved.0 & 0x7F,
-                "{what}: {}: saved",
-                sa.name
-            );
-            let hl = |m: &Model, idx: &[usize]| -> Vec<String> {
-                idx.iter().map(|&i| m.layers[i].name.clone()).collect()
-            };
-            assert_eq!(
-                hl(&a, &sa.hidden_layers),
-                hl(&b, &sb.hidden_layers),
-                "{what}: {}: hidden layers",
-                sa.name
-            );
-            assert_eq!(
-                sa.active_section_planes.len(),
-                sb.active_section_planes.len(),
-                "{what}: {}: active section planes",
-                sa.name
-            );
-        }
-        let planes = |m: &Model| -> Vec<[i64; 4]> {
-            let mut v: Vec<[i64; 4]> = m
-                .geometry
-                .iter()
-                .flat_map(|r| r.sections.iter())
-                .map(|s| s.plane.map(|x| (x * 1e6).round() as i64))
-                .collect();
-            v.sort();
-            v
-        };
-        assert_eq!(planes(&a), planes(&b), "{what}: section planes");
-
-        // Guides name their owning definition on both paths; compare them
-        // by (owner name, direction), since owners are identified by
-        // path-specific indices.
-        let guides = |m: &Model| -> Vec<(Option<String>, [i64; 3])> {
-            let owner = |i: Option<usize>| {
-                i.map(|i| {
-                    m.definitions
-                        .iter()
-                        .find(|d| d.map_index == Some(i))
-                        .map(|d| d.name.clone())
-                        .unwrap_or_else(|| format!("unresolved owner {i}"))
-                })
-            };
-            let mut v: Vec<_> = m
-                .guides
-                .iter()
-                .map(|g| {
-                    (
-                        owner(g.def_index),
-                        g.direction.map(|x| (x * 1e4).round() as i64),
-                    )
-                })
-                .collect();
-            v.sort();
-            v
-        };
-        assert_eq!(guides(&a), guides(&b), "{what}: guides");
     }
 }

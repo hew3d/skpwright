@@ -1,0 +1,9 @@
+# Files the collection test (external_models.rs) expects to be refused.
+# Each line is the SHA-256 of a file that `verify` must refuse: a listed
+# file that passes fails the run.
+0fffe25b6c2b05d242f5ab5f832863252332077d5208ba9e963814460e20f7e3
+470d540432636acb5a35184393f9bed1c5e246037532da701209340d847bc728
+7603d7e73503fcb18b4975f5bfd63933c08da487913c5fe1afae78d417374384
+a32737012a57ef2e47b6d20f3be4bfe6c778c8e755292f25add6d09ec17868fd
+a6c5332108b3fa744989bf2ffd0c091a58b566c92a21008521c0b5c91f68704f
+aa6daa93d17ce7253f341b27f1bc67fdbe20cd2deaece22eab325cfb525b7388

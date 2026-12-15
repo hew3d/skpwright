@@ -1465,8 +1465,8 @@ object reference      an edge of the measured arc or circle    [0x5dc1]
 f64                   the leader's angle on the curve, radians [0x5dc3]
 f64                   the leader end's offset from the curve   [0x5dc4]
 u8                    1 a diameter (the circle), 0 a radius (the arc) [0x5dc5]
-14 f64                only when the edge reference is null: the measured
-                      arc, laid out as a CArcCurve's (§6.4)
+14 f64                only when the edge reference is null: an arc,
+                      laid out as a CArcCurve's (§6.4)
 ```
 
 The reference names a `CEdge`, not the curve: the circle's measured
@@ -1490,13 +1490,43 @@ puts its end at (93.191, −33.103), and its twin's bounds reach exactly
 there. A radial dimension lives in the entity list like a linear one;
 each of these files ends its root list with it.
 
-A radial dimension whose edge reference is null holds the measured arc
-itself: after the diameter byte come the 14 f64 of a `CArcCurve` (§6.4),
-centre, normal, radius-scaled x axis, start and end angle, y axis, in
-inches in the frame of the dimension's entity list. Seen on one
-third-party 2017 model (`{17.1.173}`, 920,694 bytes, the dimension in
-a component definition's entity list; the record at 0x981be, after the
-class definition at 0x981a5): pid 2761, edge `00 00` at 0x981d7,
+A radial dimension whose edge reference is null holds an arc in the
+edge's place: after the diameter byte come the 14 f64 of a `CArcCurve`
+(§6.4), in inches in the frame of the dimension's entity list. From the
+edge reference:
+
+```
++0    00 00    the null edge reference
++2    f64      the leader's angle
++10   f64      the leader end's offset
++18   u8       diameter or radius
++19   3 f64    centre
++43   3 f64    normal
++67   3 f64    x axis, scaled by the radius
++91   f64      start angle
++99   f64      end angle
++107  3 f64    y axis
++131           the next record
+```
+
+No corpus file holds such a record. The counts are over a collection
+of stream files outside the corpus (not the 267 pinned saves, which
+are of the other container). 90 of its files hold radial dimensions,
+309 records, and the grammar reads each file whole. 249 records name an
+edge. 60, in 26 files of releases 7 to 20 (`{7.1}` to `{20.0}`), have a
+null edge and this layout.
+
+In 42 of the 60 (21 files, releases 7, 8 and 14 to 17) the arc is not
+the default one described below. 40 of them have a positive radius, a
+unit normal and `y = normal × x` to within 1e-6. One has radius 0 and
+both axes zero with a centre off the origin, normal +z and angles 0 and
+2π. One has a y axis whose length differs from its x axis's. Neither a
+positive radius nor `y = normal × x` is therefore a rule of the record.
+
+One more such record is in a third-party 2017 model that is not in the
+collection (`{17.1.173}`, 920,694 bytes, the dimension in a component
+definition's entity list; the record at 0x981be, after the class
+definition at 0x981a5): pid 2761, edge `00 00` at 0x981d7,
 leader (1.0249, 0.6626), radius byte 0 at 0x981e9, then from 0x981ea
 the 14 f64: centre (0.7330, 0, 1.7550), normal (0, 1, 0), x axis
 (0, 0, 4), angles 0 and π/2, y axis (4, 0, 0). This is a quarter arc
@@ -1504,22 +1534,39 @@ of radius 4, and `y = normal × x` holds. The 14 f64 span 112 bytes,
 0x981ea to 0x98259, so the next record, a `CDimensionLinear`, starts
 at 0x9825a, the byte after the 14th f64 (at 0x98252).
 
+With a null edge the arc may be the default one: centre (0, 0, 0),
+normal (0, 0, 1), x axis (0, 0, 0), angles 0 and 2π
+(`18 2d 44 54 fb 21 19 40`), y axis (0, 0, 0), so radius 0. Every zero
+is positive zero, and the 112 bytes are the same in all 18 such
+records. They are in 8 stream files outside the corpus, releases 8 to
+20: one labelled `{8.0.4811}` (1 record), three `{16.0.19912}` (2
+each), and one each of `{16.1.1451}` (4), `{17.2.2555}` (2),
+`{17.3.116}` (4) and `{20.0.363}` (1). The three `{16.0.19912}` files
+hold the same two leaders, and the `{16.1.1451}` and `{17.3.116}` files
+the same four, so the 18 records are 10 distinct ones. Their leader
+values are finite and non-zero (angles 0.018 to 5.99, offsets −0.83 to
+5.77), and the diameter byte takes both values. Three of the 8 files
+also hold a null-edge record with another arc. A default arc has no
+axes for the leader's angle to turn in, so the rule above places no
+leader end.
+
 Every radial dimension of the corpus (`dimension-radial`,
 `dimension-radial-2`, `dimension-radius-arc` and `annotation-order` of
 every release) names an edge and holds no arc. Read without the arc,
 the 112 bytes after the diameter byte were taken for records.
 
-The dimension's list holds no edges. The group that holds it is placed
-at (−0.7330, 0, −1.7550) inches, which puts the arc's centre on the
-origin of the list that places the group. Three component definitions
-of the model hold quarter arcs of radius 4 centred on their own
-origin, with the same normal, x axis and angles. The arc is therefore
-likely a copy of an arc in another entity list, which the edge
-reference cannot name: it has no instance path (unlike a linear
-dimension's anchors, §10.1). Which edit leaves a dimension
-without its edge, and how the 2026 container stores one (no `0x5dc2` has
-been seen), are not known: the condition (a null edge) and the arc's
-presence are taken from this one model and are a **candidate**.
+In the `{17.1.173}` model the dimension's list holds no edges. The
+group that holds it is placed at (−0.7330, 0, −1.7550) inches, which
+puts the arc's centre on the origin of the list that places the group.
+Three component definitions of the model hold quarter arcs of radius 4
+centred on their own origin, with the same normal, x axis and angles.
+That arc is therefore likely a copy of an arc in another entity list,
+which the edge reference cannot name: it has no instance path (unlike a
+linear dimension's anchors, §10.1). Which edit leaves a dimension
+without its edge, when SketchUp stores the default arc, and how the
+2026 container stores either (no `0x5dc2` has been seen) are not known.
+The layout is a **candidate**: no committed file holds a null edge, and
+a test holds the rule on a file made from `dimension-radius-arc`.
 
 ### 10.13 CPolyline3d (schema 0)
 

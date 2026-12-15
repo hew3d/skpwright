@@ -298,14 +298,38 @@ by hash only and never committed.
 Beyond the corpus, `crates/skpwright/tests/external_models.rs` is an
 opt-in check against production-scale third-party `.skp` files that
 cannot be redistributed and are never added to the repository or
-corpus. Point `SKPWRIGHT_EXTERNAL_MODELS` at a local directory of them —
+corpus. Point `SKPWRIGHT_EXTERNAL_MODELS` at a local directory of them:
 
 ```sh
-SKPWRIGHT_EXTERNAL_MODELS=/path/to/models cargo test --workspace --release
+SKPWRIGHT_EXTERNAL_MODELS=/path/to/models cargo test --release -p skpwright --test external_models -- --nocapture
 ```
 
-— and every 2017 file there must read exactly, with no desync, and every `<name> (2026).skp` next to a `<name>.skp` must read
-equivalent to it. Unset (the default), the test passes vacuously.
+The test reads every file under the directory whose name ends `.skp`,
+except names ending `~.skp`, once each, and gives each one outcome:
+
+| outcome | condition | the run |
+|---|---|---|
+| not SketchUp | no container is detected, `Model::parse` returns an error, and the file does not begin with the `SketchUp Model` string record | accepts it |
+| refused | a container is detected and `verify` returns an error, or no container is detected in a file that begins with the `SketchUp Model` string record | fails unless the file is on the exceptions list |
+| read | `verify` passes; a stream file reads whole by the grammar with no desync, some definition or geometry, a camera, and an edge or an arc on every radial dimension; an archive file parses with some definition or geometry | accepts it |
+| failure | a panic, a read of more than 120 seconds, or a file whose `verify` passes and that misses a condition of *read* | fails |
+
+The run also fails when fewer than 20 files read, so a wrong directory
+cannot pass. It examines every file before it fails, then prints the
+count of each outcome and each failing file with its SHA-256, path and
+message. That output is local and shows paths; anything committed gives
+the hash.
+
+`crates/skpwright/tests/external_exceptions.txt` lists the files that
+must be refused: one SHA-256 per line, no names, after comment lines
+starting `#`. A refused file that is not listed fails the run, which is
+how a regression in the reader shows. A listed file whose `verify`
+passes fails it too, so the list cannot go stale. A listed file that is
+not in the directory is ignored.
+
+Files over 100 MiB are skipped and counted unless
+`SKPWRIGHT_EXTERNAL_LARGE=1`. With `SKPWRIGHT_EXTERNAL_MODELS` unset
+(the default) the run is skipped and the test passes.
 
 The releases before 2017 (3 to 8 and 2013 to
 2016) have a second opt-in check, `crates/skpwright/tests/years.rs`. The
@@ -365,9 +389,11 @@ evidence for what a release writes (`SKP_FORMAT.md` §16 defines it: a
 header label alone can be copied by any tool). 25 confirmed saves under
 an admitted license are committed in `corpus/2021` to `corpus/2025`.
 The 267 others are pinned in `corpus/saves-2021-2025.sha256`, one
-`<sha256>  <path>` line per file, the path relative to the root of the
-collection they were measured in. `crates/skpwright/tests/saves21.rs`
-reads them when `SKPWRIGHT_SAVES21_DIR` names that root:
+SHA-256 per line and no file name. `crates/skpwright/tests/saves21.rs`
+reads them when `SKPWRIGHT_SAVES21_DIR` names the root of the
+collection they were measured in, finding each by its hash in the
+collection's `MANIFEST.tsv` (its columns are given under "The five
+stream files pinned by hash"):
 
 ```sh
 SKPWRIGHT_SAVES21_DIR=/path/to/collection cargo test --release -p skpwright --test saves21
@@ -375,7 +401,8 @@ SKPWRIGHT_SAVES21_DIR=/path/to/collection cargo test --release -p skpwright --te
 
 Each listed file must be there with its hash, verify, reproduce byte for
 byte and read with no unknown record; a missing or changed file fails
-the test by name, and files the list does not name are ignored. Unset,
+the test, which gives its hash, and files the list does not hold are
+ignored. Unset,
 the test passes without running. A spec claim cites committed files and
 offsets. A count over the pinned saves is written as "N of 267 confirmed
 saves outside the corpus"; a pinned file is never named, and the saved

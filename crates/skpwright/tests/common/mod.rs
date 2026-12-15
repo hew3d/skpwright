@@ -8,7 +8,7 @@ use skpwright::{Material, Model};
 
 mod pinned;
 #[allow(unused_imports)]
-pub use pinned::{pinned_file, sha256};
+pub use pinned::{locate, pinned_file, read_manifest, sha256};
 
 /// Set by `compare --list`: a failed check is recorded and the comparison
 /// goes on. Unset, as in every test, the first failed check panics.

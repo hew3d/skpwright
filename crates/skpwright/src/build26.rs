@@ -1025,8 +1025,8 @@ struct Tables {
     bounds: HashMap<usize, Option<[[f64; 3]; 2]>>,
     /// Radial dimensions whose edge the container does not hold.
     lost_radial_dimensions: usize,
-    /// Radial dimensions holding their arc rather than an edge (§10.12),
-    /// a form not observed in the 2026 container.
+    /// Radial dimensions that name no edge (§10.12), whatever arc they
+    /// hold: a form not observed in the 2026 container.
     lost_edgeless_radials: usize,
     /// Texts and dimensions with an anchor on where two edges meet whose
     /// second edge the file does not hold.
@@ -4547,7 +4547,7 @@ fn build_document(
     }
     if tables.lost_edgeless_radials > 0 {
         doc.notes.push(format!(
-            "{} radial dimensions hold their arc instead of naming an edge, which this writer cannot express in the 2026 container, and are left out",
+            "{} radial dimensions name no edge, which this writer cannot express in the 2026 container, and are left out",
             tables.lost_edgeless_radials
         ));
     }
