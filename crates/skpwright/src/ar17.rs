@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use crate::file17::{Body, Obj, Ptr};
 use crate::model::Error;
+use crate::release::ClassVersions;
 use crate::Release;
 
 pub(crate) type R<T = ()> = Result<T, Error>;
@@ -121,6 +122,20 @@ impl Collected {
 pub(crate) struct Ar<'a> {
     /// The release whose layouts the stream holds.
     release: Release,
+    /// The class versions the file's own inventory states, once read
+    /// (§14); before, those of the release's.
+    classes: ClassVersions,
+    /// The inventory read or written is the one the stream build labelled
+    /// 21 states ([`Release::stream_21_map`]).
+    stream_21: bool,
+    /// The strings are in the 8-bit form (§2): a length byte and that
+    /// many bytes, each one code unit.
+    eight_bit: bool,
+    /// Reading the 8-bit form: the bytes of 0x80 and above in strings,
+    /// whose code page is unknown.
+    high_bytes: usize,
+    /// The offset of the first of them.
+    high_first: Option<usize>,
     /// Reading: the objects are collected, and every pointer read is a
     /// reference to one.
     collected: Option<Collected>,
@@ -170,6 +185,44 @@ impl<'a> Ar<'a> {
         self.release
     }
 
+    /// The class versions of the file's inventory.
+    pub fn classes(&self) -> ClassVersions {
+        self.classes
+    }
+
+    /// The inventory has been read or is being written: the class
+    /// versions it states, and whether it is the stream build labelled
+    /// 21's.
+    pub fn set_inventory(&mut self, classes: ClassVersions, stream_21: bool) {
+        self.classes = classes;
+        self.stream_21 = stream_21;
+    }
+
+    /// Strings are in the 8-bit form.
+    pub fn eight_bit(&self) -> bool {
+        self.eight_bit
+    }
+
+    /// Strings are read and written in the 8-bit form.
+    pub fn set_eight_bit(&mut self, on: bool) {
+        self.eight_bit = on;
+    }
+
+    /// Bytes of 0x80 and above the strings read held (8-bit form).
+    pub fn high_bytes(&self) -> usize {
+        self.high_bytes
+    }
+
+    /// The offset of the first of them.
+    pub fn high_first(&self) -> Option<usize> {
+        self.high_first
+    }
+
+    /// The inventory is the stream build labelled 21's.
+    pub fn stream_21(&self) -> bool {
+        self.stream_21
+    }
+
     /// Reading, with the objects collected.
     pub fn collecting(&self) -> bool {
         self.collected.is_some()
@@ -212,6 +265,11 @@ impl<'a> Ar<'a> {
     pub fn reader(d: &'a [u8], pos: usize, release: Release) -> Ar<'a> {
         Ar {
             release,
+            classes: ClassVersions::of(release),
+            stream_21: false,
+            eight_bit: false,
+            high_bytes: 0,
+            high_first: None,
             collected: None,
             open: Vec::new(),
             rd: Some(d),
@@ -232,6 +290,11 @@ impl<'a> Ar<'a> {
     pub fn writer(release: Release) -> Ar<'static> {
         Ar {
             release,
+            classes: ClassVersions::of(release),
+            stream_21: false,
+            eight_bit: false,
+            high_bytes: 0,
+            high_first: None,
             collected: None,
             open: Vec::new(),
             rd: None,
@@ -399,6 +462,9 @@ impl<'a> Ar<'a> {
     /// A UTF-16 string record (§2.1): `FF FE FF`, the escalating length,
     /// the code units.
     pub fn str(&mut self, v: &mut S16) -> R {
+        if self.eight_bit {
+            return self.str8(v);
+        }
         if self.reading() {
             let at = self.pos;
             let mut m = [0u8; 3];
@@ -451,6 +517,72 @@ impl<'a> Ar<'a> {
             }
             for u in &v.0 {
                 self.out.extend_from_slice(&u.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+
+    /// A string record of the 8-bit form (§2): the escalating length (a
+    /// WORD after `FF` below 0xFFFE, then `FF FF FF` and a DWORD; `FF FE`
+    /// is the UTF-16 marker and is refused here; escalation is not witnessed), then the bytes,
+    /// each one code unit. A byte of 0x80 and above is kept as that code
+    /// unit and counted ([`Ar::high_bytes`]): its code page is unknown.
+    fn str8(&mut self, v: &mut S16) -> R {
+        if self.reading() {
+            let at = self.pos;
+            let mut b = 0u8;
+            self.u8(&mut b)?;
+            let mut n = b as usize;
+            if b == 0xFF {
+                let mut w = 0u16;
+                self.u16(&mut w)?;
+                n = w as usize;
+                if w == 0xFFFE {
+                    return err(format!(
+                        "string at {at:#x} starts with the UTF-16 marker in an 8-bit file"
+                    ));
+                }
+                if w == 0xFFFF {
+                    let mut dw = 0u32;
+                    self.u32(&mut dw)?;
+                    n = dw as usize;
+                }
+            }
+            if n > self.remaining() {
+                return err(format!(
+                    "string of {n} bytes at {at:#x} runs past the stream"
+                ));
+            }
+            let mut raw = vec![0u8; n];
+            let body = self.pos;
+            self.bytes(&mut raw)?;
+            self.high_bytes += raw.iter().filter(|b| **b >= 0x80).count();
+            if self.high_first.is_none() {
+                self.high_first = raw.iter().position(|b| *b >= 0x80).map(|i| body + i);
+            }
+            v.0 = raw.iter().map(|&b| u16::from(b)).collect();
+        } else {
+            let n = v.0.len();
+            // A length of 0xFFFE after 0xFF is the UTF-16 marker, so the
+            // WORD form stops below it and the DWORD form takes over.
+            if n < 0xFF {
+                self.out.push(n as u8);
+            } else if n < 0xFFFE {
+                self.out.push(0xFF);
+                self.out.extend_from_slice(&(n as u16).to_le_bytes());
+            } else {
+                let n32 =
+                    u32::try_from(n).map_err(|_| Error("string exceeds the u32 length".into()))?;
+                self.out.extend_from_slice(&[0xFF, 0xFF, 0xFF]);
+                self.out.extend_from_slice(&n32.to_le_bytes());
+            }
+            for u in &v.0 {
+                let b = u8::try_from(*u).map_err(|_| {
+                    Error(format!(
+                        "character {u:#x} does not fit the 8-bit string form"
+                    ))
+                })?;
+                self.out.push(b);
             }
         }
         Ok(())

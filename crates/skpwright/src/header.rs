@@ -21,6 +21,9 @@ pub struct Header {
 /// Read a `FF FE FF <len:u8>` UTF-16LE string record at `off`; return the string
 /// and the offset just past it. `None` if the record is malformed / truncated.
 fn read_str_record(d: &[u8], off: usize) -> Option<(String, usize)> {
+    if is_8bit(d) {
+        return read_str_record_8bit(d, off);
+    }
     if off + 4 > d.len() || &d[off..off + 3] != b"\xff\xfe\xff" {
         return None;
     }
@@ -30,6 +33,36 @@ fn read_str_record(d: &[u8], off: usize) -> Option<(String, usize)> {
         return None;
     }
     Some((decode_utf16le(&d[off + 4..end]), end))
+}
+
+/// Whether the file is in the 8-bit string form (§2): every string a
+/// length byte and that many bytes, so the file opens with `0E` and
+/// `SketchUp Model` where the UTF-16 form has `FF FE FF 0E`. One release 3
+/// file is known.
+pub(crate) fn is_8bit(d: &[u8]) -> bool {
+    d.starts_with(b"\x0eSketchUp Model")
+}
+
+/// A string record at `off` (8-bit form): the escalating length (a byte;
+/// `FF` and a WORD below 0xFFFE; `FF FF FF` and a DWORD), then the bytes,
+/// each one character. `FF FE` is the UTF-16 marker and is refused.
+fn read_str_record_8bit(d: &[u8], off: usize) -> Option<(String, usize)> {
+    let b = *d.get(off)? as usize;
+    let (n, start) = if b != 0xFF {
+        (b, off + 1)
+    } else {
+        let w = u16::from_le_bytes(d.get(off + 1..off + 3)?.try_into().ok()?);
+        match w {
+            0xFFFE => return None,
+            0xFFFF => {
+                let dw = u32::from_le_bytes(d.get(off + 3..off + 7)?.try_into().ok()?);
+                (dw as usize, off + 7)
+            }
+            w => (w as usize, off + 3),
+        }
+    };
+    let end = start.checked_add(n)?;
+    Some((d.get(start..end)?.iter().map(|&b| b as char).collect(), end))
 }
 
 pub fn parse_header(d: &[u8]) -> Option<Header> {

@@ -203,6 +203,10 @@ fn no_stream_layout_answers_for_an_archive_release() {
         curve_has_ends,
         keeps_own_version,
         line_style_has_second_id,
+        group_run_len,
+        early_build,
+        empty_layers_have_active,
+        view_has_aa_byte,
     ];
     // Under the mutation feature every predicate is named by a rule: none
     // is left out of the list above.

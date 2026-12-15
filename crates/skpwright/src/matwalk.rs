@@ -265,13 +265,14 @@ fn record(d: &[u8], mut p: usize, dibs: &mut usize, attrs: &mut usize) -> Option
 }
 
 /// Span of one typed attribute value (mirrors `entity::attr_value`).
-fn attr_value_end(d: &[u8], p: usize, t: u8, depth: u32) -> Option<usize> {
+pub(crate) fn attr_value_end(d: &[u8], p: usize, t: u8, depth: u32) -> Option<usize> {
     if depth > 8 {
         return None;
     }
     match t {
         0x00 => Some(p),
-        0x04 => Some(p + 4),
+        0x04 | 0x05 => Some(p + 4),
+        0x14 => Some(p + 104),
         0x06 | 0x0c => Some(p + 8),
         0x07 => Some(p + 1),
         0x0a => utf16(d, p).map(|(_, np)| np),

@@ -216,7 +216,14 @@ A file of any release from 3 to 2020 is read whole by its grammar (`Diagnostic::
 every record in the place the format gives it, nothing searched for. A
 file the grammar refuses — one holding a structure that is not decoded,
 named in `Diagnostic::WholeFileRefused` — is served by the continuous
-walk. The **byte-scan fallback** — used only when both fail, for a
+walk. Two cases stand apart (spec §2, §14.6). A stream file
+labelled 21 whose class map is that of the one such build seen is read
+whole by release 2020's layouts; `Model::version` is its label and
+`Model::release()` is `None`. A file whose strings are 8-bit is read by
+the grammar or not at all: the walk and the byte scans read the UTF-16
+form only, so `Model::parse` and `StreamDocument::open` return an error
+that names the form, and `geometry_runs_with_diagnostics` returns no
+runs and one `WholeFileRefused`. The **byte-scan fallback** — used only when both fail, for a
 stream-container file the grammar refuses and the continuous walk
 cannot read (a damaged file, or one of a version the grammar does not
 hold), and recorded as a diagnostic when it triggers — cannot resolve these as fully: it leaves `texts`, `dimensions`,
@@ -356,6 +363,11 @@ its last record (spec §2). `Diagnostic::EarlierCopy { len }` (JSON kind
 `earlier_copy`), also informational, marks a 2026-container file that is two
 whole files back to back: the last is read, and a write or a copy of it holds
 that one alone, so it does not reproduce the input byte for byte.
+`Diagnostic::UnknownCodePage { at, bytes }` (JSON kind
+`unknown_code_page`), informational too, counts the string bytes of 0x80
+and above in a stream file of the 8-bit string form (spec §2), the
+first at `at`: their code page is unknown, and they are kept and written
+back as read.
 `Diagnostic::DictionaryNesting { owner, level }` (JSON kind
 `dictionary_nesting`) reports attribute dictionaries a reader left out:
 those nested more than 16 levels below the owner's own dictionaries, and
@@ -540,21 +552,38 @@ counting the dictionaries that lost them. `Document` and
 `#[non_exhaustive]`: a struct literal names `children` or ends with
 `..Dictionary::new(name)`.
 
-Attribute values of every type the stream container holds are read from
-both containers: `Value::Time`, `Bytes8`, `Vector` and `Direction` are
-the 2026 records `0x38ac`, `0x38af`, `0x38b4` and `0x38b5`
-(`docs/SKP_FORMAT.md` §16.8). `Value::Float` alone has no known 2026
-record. `Model::selected_scene` is written as it stands: `None` selects
+Attribute values of the types the stream container holds are read from
+both containers, with two exceptions: `Value::Time`, `Bytes8`, `Vector`
+and `Direction` are the 2026 records `0x38ac`, `0x38af`, `0x38b4` and
+`0x38b5` (`docs/SKP_FORMAT.md` §16.8), and `Value::Float` and
+`Value::Transform` have no known 2026 record.
+
+`Value::Transform([f64; 13])` is the stream type `0x14`: nine row-major
+matrix values, three of translation and one scalar, in stored order
+(candidate, seen in one file; `docs/SKP_FORMAT.md` §10.5). It is read
+at every stream release and written from release 8. A write to the 2026
+container or to a stream release below 8 leaves it out where it stands:
+a transform in an array goes and the rest of the array stays.
+
+The 2026 reader gives `Nil` for an attribute value it does not take,
+with `Diagnostic::UnreadValue { at, bytes }` (JSON kind `unread_value`).
+That covers a value record of a type the reader does not know, a known
+type whose payload has the wrong size, and an array that holds either.
+It is informational: the rest of the file is read in place, and a
+2026-container write rebuilt from the model holds nil there.
+
+`Model::selected_scene` is written as it stands: `None` selects
 no scene in either container.
 
 A write adds a note when it cannot keep something the model held:
 
 - entries of a material's dictionaries whose type the reader does not
   map, once those dictionaries are edited;
-- a `Value::Float` written to the 2026 container, which has no known
-  record for one;
-- a `Nil`, time, eight-byte, vector, direction or float value on a
-  material, whose `material.xml` has no known code for it;
+- a `Value::Float` or `Value::Transform` written to the 2026 container,
+  which has no known record for one, and a `Value::Transform` written
+  to a stream release below 8;
+- a `Nil`, time, eight-byte, vector, direction, transform or float value
+  on a material, whose `material.xml` has no known code for it;
 - characters XML 1.0 cannot carry, in any text that goes into one of the
   file's XML documents, counted in a note;
 - `PrintOptions` pairs at a release whose files hold four option sets;
@@ -725,9 +754,9 @@ style's document holds. A dictionary object has a `children` array,
 each element of the same shape, only when the dictionary holds nested
 dictionaries, so the JSON of a file without them is unchanged. A
 dictionary value is `[type, value]`, the type one of `nil`, `int`,
-`float`, `double`, `bool`, `text`, `array`, `time`, `bytes`, `vector`
-and `direction`, from either container. A number that is infinite or
-not a number is `null`.
+`float`, `double`, `bool`, `text`, `array`, `time`, `bytes`, `vector`,
+`direction` and `transform` (13 numbers; the stream container only). A
+number that is infinite or not a number is `null`.
 
 The `attributes` array is `Model::attributes`: one `[key, type, value]`
 per integer, double or boolean entry of the option sets, the type `int`,

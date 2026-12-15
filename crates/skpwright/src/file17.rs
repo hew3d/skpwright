@@ -11,6 +11,7 @@
 
 use crate::ar17::{Ar, R, S16};
 use crate::model::Error;
+use crate::release::ClassVersions;
 use crate::Release;
 
 /// A payload: an image, a schema archive, a block of fields.
@@ -172,6 +173,9 @@ pub(crate) enum AttrVal {
     /// A direction (the shadow study's `SunDirection`), 3 × f64 like
     /// [`AttrVal::Vec3`] under its own type byte.
     Dir3([f64; 3]),
+    /// A transform (type `0x14`, key `Transform` in a dictionary `Paste`):
+    /// read at any stream release, written from release 8; 13 f64.
+    Xform([f64; 13]),
 }
 
 impl AttrVal {
@@ -188,6 +192,7 @@ impl AttrVal {
             AttrVal::Raw8(_) => 0x0C,
             AttrVal::Vec3(_) => 0x11,
             AttrVal::Dir3(_) => 0x12,
+            AttrVal::Xform(_) => 0x14,
         }
     }
     fn of_type(t: u8, at: usize) -> R<AttrVal> {
@@ -203,6 +208,7 @@ impl AttrVal {
             0x0C => AttrVal::Raw8([0; 8]),
             0x11 => AttrVal::Vec3([0.0; 3]),
             0x12 => AttrVal::Dir3([0.0; 3]),
+            0x14 => AttrVal::Xform([0.0; 13]),
             other => return Err(Error(format!("attribute value type {other:#x} at {at:#x}"))),
         })
     }
@@ -301,9 +307,12 @@ pub(crate) struct Space {
     pub layers_pre: Pre,
     pub layers: Vec<Ptr>,
     pub active_layer: Ptr,
-    /// Three bytes, a string and nine bytes after the active layer, from
-    /// 2020 (§14): all empty or zero in every file seen.
-    pub groups: ([u8; 3], S16, Vec<Ptr>, [u8; 5]),
+    /// Three bytes, a string, a list and a run of zero bytes after the
+    /// active layer, in a file whose inventory names `CLayerGroup` (§14):
+    /// all empty or zero in every file seen. The run is the first
+    /// five bytes, or six from `CLayerGroup` 3
+    /// ([`Release::group_run_len_in`]); the sixth is kept as read.
+    pub groups: ([u8; 3], S16, Vec<Ptr>, [u8; 6]),
     pub definitions: Vec<Ptr>,
     pub entities: Vec<Ptr>,
     /// `CRelationship` objects.
@@ -1195,6 +1204,7 @@ fn attr_value(ar: &mut Ar, v: &mut AttrVal, depth: u32) -> R {
         AttrVal::Str(s) => ar.str(s),
         AttrVal::Raw8(b) => ar.bytes(b),
         AttrVal::Vec3(p) | AttrVal::Dir3(p) => ar.f64s(p),
+        AttrVal::Xform(p) => ar.f64s(p),
         AttrVal::Array(items) => {
             if depth > 8 {
                 return Err(Error("attribute arrays nest deeper than 8".into()));
@@ -1376,12 +1386,26 @@ fn space(ar: &mut Ar, v: &mut Space) -> R {
     ar.ptr_to(&mut v.current_material, MATERIAL)?;
     pre(ar, &mut v.layers_pre)?;
     ar.ptrs(&mut v.layers)?;
-    ar.ptr_to(&mut v.active_layer, LAYER)?;
-    if ar.release().space_has_groups() {
+    // Release 3 stores no active layer after an empty list (§14).
+    if !v.layers.is_empty() || ar.release().empty_layers_have_active() {
+        ar.ptr_to(&mut v.active_layer, LAYER)?;
+    } else if !ar.reading() && v.active_layer != Ptr::Null {
+        return Err(Error(format!(
+            "release {} stores no active layer after an empty layer list",
+            ar.release().number()
+        )));
+    }
+    if ar.release().space_has_groups_in(ar.classes()) {
         ar.bytes(&mut v.groups.0)?;
         ar.str(&mut v.groups.1)?;
         ar.ptrs(&mut v.groups.2)?;
-        ar.bytes(&mut v.groups.3)?;
+        let n = ar.release().group_run_len_in(ar.classes());
+        // The run is at most six bytes; a longer one (a rule mutated to
+        // one byte more) is a refusal, not an overrun.
+        let Some(run) = v.groups.3.get_mut(..n) else {
+            return Err(Error(format!("a group run of {n} bytes")));
+        };
+        ar.bytes(run)?;
     }
     ar.ptrs(&mut v.definitions)?;
     ar.mark(1);
@@ -1467,11 +1491,12 @@ fn axes(ar: &mut Ar, v: &mut Axes17) -> R {
     ar.u8(&mut v.shown)
 }
 
-/// The display settings: the preamble, then the release's block, the
-/// parts of the 2017 one it holds ([`Release::rendering_parts`]).
+/// The display settings: the preamble, then the file's block, the
+/// parts of the 2017 one its release holds ([`Release::rendering_parts`]),
+/// or its early build's ([`Release::early_build_in`]).
 fn rendering(ar: &mut Ar, v: &mut Rendering17) -> R {
     pre(ar, &mut v.pre)?;
-    let n = ar.release().rendering_len();
+    let n = ar.release().rendering_len_in(ar.classes());
     ar.vec(&mut v.fields.0, n)
 }
 
@@ -1760,17 +1785,30 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
                     let end = name.text() == END_OF_VERSION_MAP;
                     v.push((name, schema));
                     if end {
-                        return Ok(());
+                        break;
                     }
                 }
+            } else {
+                if v.last().map(|e| e.0.text()) != Some(END_OF_VERSION_MAP.to_string()) {
+                    return Err(Error("the version map has no end marker".into()));
+                }
+                for (name, schema) in v.iter_mut() {
+                    ar.str(name)?;
+                    ar.u32(schema)?;
+                }
             }
-            if v.last().map(|e| e.0.text()) != Some(END_OF_VERSION_MAP.to_string()) {
-                return Err(Error("the version map has no end marker".into()));
-            }
-            for (name, schema) in v.iter_mut() {
-                ar.str(name)?;
-                ar.u32(schema)?;
-            }
+            // What the inventory states is what the layouts that follow
+            // ask (§14).
+            let named: Vec<(String, u32)> = v.iter().map(|(n, s)| (n.text(), *s)).collect();
+            ar.set_inventory(
+                ClassVersions::of_entries(named.iter().map(|(n, s)| (n.as_str(), *s))),
+                named
+                    .iter()
+                    .map(|(n, s)| (n.as_str(), *s))
+                    .eq(Release::stream_21_map()
+                        .into_iter()
+                        .chain([(END_OF_VERSION_MAP, 0)])),
+            );
             Ok(())
         }
         Body::Dib(v) => dib(ar, v),
@@ -2023,9 +2061,20 @@ pub(crate) struct File17 {
     pub guid: [u8; 16],
     pub doc_name: S16,
     pub seed: u32,
+    /// Every string of the file is in the 8-bit form (§2): a length byte
+    /// and that many bytes. Kept so the file writes back byte for byte.
+    pub eight_bit: bool,
+    /// Bytes of 0x80 and above in the strings read, in the 8-bit form,
+    /// whose code page is unknown (0 in the UTF-16 form).
+    pub high_bytes: usize,
+    /// The offset of the first of them.
+    pub high_first: Option<usize>,
     /// Class schemas the stream declares differently from the version
     /// map (files of release 17.0 declare `CComponentDefinition` 11).
     pub declared: Vec<(String, u16)>,
+    /// The class versions the file's inventory states, for the layouts
+    /// that read them (§14).
+    pub classes: ClassVersions,
     // ---- the archive
     /// The class inventory, a `CVersionMap` object.
     pub version_map: Ptr,
@@ -2092,7 +2141,11 @@ impl Default for File17 {
             guid: [0; 16],
             doc_name: S16::default(),
             seed: 0,
+            eight_bit: false,
+            high_bytes: 0,
+            high_first: None,
             declared: Vec::new(),
+            classes: ClassVersions::of(Release::R2017),
             version_map: Ptr::Null,
             root: [2, 1200, 6, 0, 0],
             thumbnail: Ptr::Null,
@@ -2163,6 +2216,11 @@ fn option_sets(ar: &mut Ar, f: &mut File17) -> R {
 fn archive(ar: &mut Ar, f: &mut File17) -> R {
     let rel = ar.release();
     ar.ptr_to(&mut f.version_map, &["CVersionMap"])?;
+    // A stream body labelled 21 is read by release 2020's layouts when
+    // its inventory is the one that build states, and by no layout else.
+    if Release::of_version(&f.version.text()) == Some(Release::R2021) && !ar.stream_21() {
+        return Err(unsupported(Some(Release::R2021), &f.version.text()));
+    }
     for v in f.root[..rel.root_words()].iter_mut() {
         ar.u32(v)?;
     }
@@ -2262,7 +2320,9 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     if !rel.has_view_watermarks() {
         return Ok(());
     }
-    ar.u8(&mut f.anti_aliased_textures)?;
+    if rel.view_has_aa_byte_in(ar.classes()) {
+        ar.u8(&mut f.anti_aliased_textures)?;
+    }
     if rel.has_schema_list() {
         ar.ptrs(&mut f.schemas)?;
         if rel.has_tail_count() {
@@ -2280,12 +2340,40 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
 }
 
 impl File17 {
+    /// The release whose display-settings block the file holds: its own,
+    /// or release 6's for the early build of release 7
+    /// ([`Release::early_build_in`]).
+    pub fn display_release(&self) -> Release {
+        if self.release.early_build_in(self.classes) {
+            Release::R6
+        } else {
+            self.release
+        }
+    }
+}
+
+/// The refusal of a file whose release the grammar does not hold.
+fn unsupported(found: Option<Release>, version: &str) -> Error {
+    let named = match found {
+        Some(r) => format!("release {} ({version})", r.number()),
+        None => format!("version {version}"),
+    };
+    Error(format!(
+        "{UNSUPPORTED}: a file of {named} is read as a model, but its records \
+         are not: the grammar is that of {}",
+        Release::grammar_releases()
+    ))
+}
+
+impl File17 {
     /// Read a stream-container file. Every byte is framed: a class without a layout,
     /// a reference that names no object, or bytes left after the last
     /// record are errors.
     pub fn read(d: &[u8]) -> R<File17> {
         let release = Self::release_of(d)?;
-        Self::read_with(Ar::reader(d, 0, release)).map(|(f, _)| f)
+        let mut ar = Ar::reader(d, 0, release);
+        ar.set_eight_bit(crate::header::is_8bit(d));
+        Self::read_with(ar).map(|(f, _)| f)
     }
 
     /// Read a stream-container file for the model it holds: the fields between the
@@ -2293,7 +2381,9 @@ impl File17 {
     /// objects as they were collected.
     pub fn collect(d: &[u8]) -> R<(File17, crate::ar17::Collected)> {
         let release = Self::release_of(d)?;
-        let (f, ar) = Self::read_with(Ar::collector(d, 0, release))?;
+        let mut ar = Ar::collector(d, 0, release);
+        ar.set_eight_bit(crate::header::is_8bit(d));
+        let (f, ar) = Self::read_with(ar)?;
         let collected = ar
             .into_collected()
             .ok_or_else(|| Error("the reader collected nothing".into()))?;
@@ -2310,25 +2400,16 @@ impl File17 {
         let version = crate::header::parse_header(d)
             .ok_or_else(|| Error("malformed .skp header".into()))?
             .version;
-        match Release::of_version(&version) {
-            Some(r) if r.grammar() => Ok(r),
-            found => {
-                let named = match found {
-                    Some(r) => format!("release {} ({version})", r.number()),
-                    None => format!("version {version}"),
-                };
-                Err(Error(format!(
-                    "{UNSUPPORTED}: a file of {named} is read as a model, but its records \
-                     are not: the grammar is that of {}",
-                    Release::grammar_releases()
-                )))
-            }
-        }
+        // A body labelled 21 is read as release 2020's until its
+        // inventory says otherwise (`archive`).
+        Release::of_stream_label(&version)
+            .ok_or_else(|| unsupported(Release::of_version(&version), &version))
     }
 
     fn read_with(mut ar: Ar<'_>) -> R<(File17, Ar<'_>)> {
         let mut f = File17 {
             release: ar.release(),
+            eight_bit: ar.eight_bit(),
             ..File17::default()
         };
         ar.str(&mut f.doc_type)?;
@@ -2337,6 +2418,9 @@ impl File17 {
         ar.str(&mut f.doc_name)?;
         ar.u32(&mut f.seed)?;
         archive(&mut ar, &mut f)?;
+        f.classes = ar.classes();
+        f.high_bytes = ar.high_bytes();
+        f.high_first = ar.high_first();
         // A collector holds the version map apart, and writes nothing;
         // any other reader has it here, or the file has none.
         if !ar.collecting() {
@@ -2394,6 +2478,7 @@ impl File17 {
     pub fn write(&self) -> R<Vec<u8>> {
         let mut f = self.clone();
         let mut ar = Ar::writer(self.release);
+        ar.set_eight_bit(self.eight_bit);
         // The inventory itself is declared with schema 0.
         ar.set_schema("CVersionMap", 0);
         for (class, schema) in self.schemas()?.iter().chain(&self.declared) {
@@ -2684,6 +2769,7 @@ pub(crate) fn write_flat_keeping(
         return Err(Error("the file has no version map".into()));
     };
     let mut ar = Ar::writer(f.release);
+    ar.set_eight_bit(f.eight_bit);
     ar.set_schema("CVersionMap", 0);
     for (name, schema) in map {
         ar.set_schema(&name.text(), *schema as u16);
@@ -2950,6 +3036,11 @@ mod tests {
             return None;
         }
         let (version, _) = crate::header_info(&head)?;
+        // Keyed on the label on purpose, unlike the reader
+        // ([`Release::of_stream_label`]): a file labelled 21 is read only
+        // when its map is the stream-21 table, and the tests that use this
+        // count and compare files by release; the build labelled 21 is
+        // held by the pinned-file test, not by these.
         Release::of_version(&version).filter(|r| r.grammar())
     }
 
@@ -3234,6 +3325,7 @@ mod tests {
             }
         });
         f.release = Release::R2017;
+        f.classes = ClassVersions::of(Release::R2017);
         f.version = S16::default();
         f.guid = [0; 16];
         f.seed = 0;
@@ -3561,3 +3653,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod builds_tests;

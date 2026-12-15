@@ -414,7 +414,7 @@ fn model_value(v: &crate::Value, lost: &mut usize) -> Option<Record> {
             }
             one(Record::kids(0x38AE, inner))
         }
-        Value::Float(_) => None,
+        Value::Float(_) | Value::Transform(_) => None,
     }
 }
 

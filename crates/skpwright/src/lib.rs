@@ -531,6 +531,22 @@ pub enum Value {
     Vector([f64; 3]),
     /// A direction (2017 type `0x12`): the shadow study's `SunDirection`.
     Direction([f64; 3]),
+    /// A transform (stream type `0x14`, read from any stream release and
+    /// written from release 8; the key
+    /// `Transform` of a dictionary `Paste`): 13 doubles in the order
+    /// stored, nine row-major matrix values, three of translation and one
+    /// scalar. Candidate: seen in one file, whose instance holds an
+    /// identity matrix, so the order of the nine and the meaning of the
+    /// thirteenth are unverified.
+    ///
+    /// [`Instance::transform`] is another 13-number transform with the
+    /// same order (row-major 3x3, translation in inches, then `w`); that
+    /// this value is the same transform in the same units is not shown.
+    /// The 2026 container has no known record for it: a write to it, and
+    /// a stream write below release 8, leave the transform out (the rest
+    /// of an array holding it stays) and count it in the notes. The
+    /// 2026 reader gives `Nil` for a record it does not know.
+    Transform([f64; 13]),
 }
 
 /// The deepest level of [`Dictionary::children`] read and written, counted
@@ -958,6 +974,11 @@ pub enum Diagnostic {
         at: usize,
         bytes: usize,
     },
+    /// A 2026-container attribute value that is, or holds, a value of a type
+    /// the reader does not take (`bytes` bytes from `at`) reads as nil; a
+    /// 2026 write rebuilt from the model holds nil there.
+    /// Informational: the rest of the file is read in place.
+    UnreadValue { at: usize, bytes: usize },
     /// Attribute dictionaries past the nesting limit, or a stored one
     /// reached a second time, are left out; `level` counts dictionary
     /// levels below those of the owner.
@@ -1055,6 +1076,11 @@ pub enum Diagnostic {
     /// a longer earlier save (candidate, §2). They are not part of the
     /// model; the file writes back with them. Informational.
     SlackAfterLastRecord { at: usize, len: usize },
+    /// A file in the 8-bit string form (§2) holds `bytes` bytes of 0x80
+    /// and above in its strings, the first at `at`: their code page is
+    /// unknown. They are kept as read and written back as they are.
+    /// Informational.
+    UnknownCodePage { at: usize, bytes: usize },
     /// A 2026-container file is two whole files back to back: the last is
     /// read, and the `len` bytes of the earlier one are ignored (candidate).
     /// Writing the model, or copying the file, gives the last one alone.
@@ -1104,22 +1130,44 @@ impl Diagnostic {
                 | Diagnostic::NewerRevision { .. }
                 | Diagnostic::MalformedMeta { .. }
                 | Diagnostic::SlackAfterLastRecord { .. }
+                | Diagnostic::UnknownCodePage { .. }
+                | Diagnostic::UnreadValue { .. }
                 | Diagnostic::EarlierCopy { .. }
         )
     }
 }
 
+/// Whether the file is in the 8-bit string form (§2).
+#[doc(hidden)]
+pub fn is_8bit_form(d: &[u8]) -> bool {
+    header::is_8bit(d)
+}
+
 /// Walk and resolve every user-geometry run, applying the reference parser's
-/// filters (drop degenerate + low-confidence runs).
+/// filters (drop degenerate + low-confidence runs). The byte scan knows
+/// only the UTF-16 string form: a file in the 8-bit form (§2) gives no
+/// runs (see [`geometry_runs_with_diagnostics`]).
 pub fn geometry_runs(d: &[u8]) -> Vec<GeometryRun> {
     geometry_runs_with_diagnostics(d).0
 }
 
 /// [`geometry_runs`] plus every recorded [`Diagnostic`] (Phase 0.4): per-run
 /// resync/truncation/skip events and the run-filter decisions.
+///
+/// A file in the 8-bit string form (§2) is not scanned, since the scan
+/// knows only the UTF-16 form: the result is empty, with one
+/// [`Diagnostic::WholeFileRefused`] that says so.
 pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagnostic>) {
     let mut out = Vec::new();
     let mut diagnostics = Vec::new();
+    if header::is_8bit(d) {
+        diagnostics.push(Diagnostic::WholeFileRefused {
+            detail: "a file in the 8-bit string form (§2) is read by the grammar only; \
+                     the byte scan finds no runs in it"
+                .into(),
+        });
+        return (out, diagnostics);
+    }
     for run in walk::walk_definitions(d) {
         // A run the filters DROP was a false-positive candidate (the scan
         // over-generates by design — thumbnails, dynamic-component

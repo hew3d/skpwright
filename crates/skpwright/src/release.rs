@@ -17,6 +17,47 @@ use crate::Container;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Release(u8);
 
+/// The versions a file's own class inventory states for the classes
+/// whose layouts differ between builds of one release (§14): the group
+/// block after a space's active layer and its run
+/// ([`Release::space_has_groups_in`], [`Release::group_run_len_in`]), and
+/// the display settings of the early build of release 7
+/// ([`Release::early_build_in`]). A class the inventory does not list is
+/// `None`. Everything else a layout asks stays keyed on the release.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ClassVersions {
+    /// `CLayerGroup`.
+    pub layer_group: Option<u32>,
+    /// `CRenderingOptions`.
+    pub rendering_options: Option<u32>,
+}
+
+impl ClassVersions {
+    /// What the inventory `map` states.
+    pub fn of_entries<'a>(map: impl IntoIterator<Item = (&'a str, u32)>) -> ClassVersions {
+        let mut v = ClassVersions {
+            layer_group: None,
+            rendering_options: None,
+        };
+        for (class, schema) in map {
+            match class {
+                "CLayerGroup" => v.layer_group = Some(schema),
+                "CRenderingOptions" => v.rendering_options = Some(schema),
+                _ => {}
+            }
+        }
+        v
+    }
+
+    /// What the release's own inventory states.
+    pub fn of(release: Release) -> ClassVersions {
+        if release.container() != Container::Stream {
+            return ClassVersions::of_entries([]);
+        }
+        ClassVersions::of_entries(release.version_map())
+    }
+}
+
 /// The classes of release 17.3 with their schemas (§3.3, Appendix A), in
 /// the order every file lists them: alphabetical, the order of every
 /// release. The end marker is not listed.
@@ -348,6 +389,10 @@ rules! {
     HasLineStyles has_line_styles,
     SpaceHasGroups space_has_groups,
     LineStyleHasSecondId line_style_has_second_id,
+    GroupRunLen group_run_len,
+    EarlyBuild early_build,
+    EmptyLayersHaveActive empty_layers_have_active,
+    ViewHasAaByte view_has_aa_byte,
 }
 
 /// A rule's answer at a release, as the predicates return it.
@@ -1167,6 +1212,128 @@ impl Release {
     /// `corpus/2020/box.skp`: `00 00 03 f5 12` twice against once).
     pub fn line_style_has_second_id(self) -> bool {
         (self < Release::R2020).mutated(Rule::LineStyleHasSecondId, self)
+    }
+
+    /// The run of zero bytes that ends the group block after the active
+    /// layer (§14): five bytes where the block is stored; the
+    /// inventory's `CLayerGroup` 3 makes it six ([`Release::group_run_len_in`]).
+    #[doc(hidden)]
+    pub fn group_run_len(self) -> usize {
+        5usize.mutated(Rule::GroupRunLen, self)
+    }
+
+    /// Whether the build is the early one of its release (§14): by the
+    /// inventory, release 7 with a `CRenderingOptions` below 35 holds the
+    /// display settings of release 6 and no final anti-aliased-textures
+    /// byte ([`Release::early_build_in`]). No release is early by itself.
+    #[doc(hidden)]
+    pub fn early_build(self) -> bool {
+        false.mutated(Rule::EarlyBuild, self)
+    }
+
+    /// Whether a space whose layer list is empty still stores the
+    /// active-layer pointer after it. Release 3 does not (**candidate**:
+    /// one stream file, the fourth definition of the 8-bit release 3 file
+    /// holds no pointer after an empty list); every other release does.
+    #[doc(hidden)]
+    pub fn empty_layers_have_active(self) -> bool {
+        (self != Release::R3).mutated(Rule::EmptyLayersHaveActive, self)
+    }
+
+    /// Whether a space stores the group block after its active layer,
+    /// by the file's own inventory (§14): when it names `CLayerGroup`.
+    /// Asked at the release the file's layouts are those of. Every file
+    /// of the corpus and 7,947 stream files outside it agree with
+    /// [`Release::space_has_groups`] but one, an intermediate build labelled
+    /// 2020 that names no `CLayerGroup`.
+    pub(crate) fn space_has_groups_in(self, classes: ClassVersions) -> bool {
+        classes
+            .layer_group
+            .is_some()
+            .mutated(Rule::SpaceHasGroups, self)
+    }
+
+    /// The run that ends the group block: six bytes from `CLayerGroup` 3
+    /// (**candidate**: the one stream file that has it), else five.
+    pub(crate) fn group_run_len_in(self, classes: ClassVersions) -> usize {
+        usize::from(classes.layer_group.is_some_and(|v| v >= 3))
+            .wrapping_add(5)
+            .mutated(Rule::GroupRunLen, self)
+    }
+
+    /// Whether the file is the early build of release 7: its inventory
+    /// has `CRenderingOptions` below 35, the version every other file of
+    /// releases 6 and 7 outside it states as 32 (release 6) or 35
+    /// (**candidate**: one file). `CBackgroundImage` and `CSketchUpModel`
+    /// separate the files of releases 6 and 7 exactly as it does, so the
+    /// structure alone does not choose among the three; the display
+    /// settings' own class is taken.
+    pub(crate) fn early_build_in(self, classes: ClassVersions) -> bool {
+        (self == Release::R7 && classes.rendering_options.is_some_and(|v| v < 35))
+            .mutated(Rule::EarlyBuild, self)
+    }
+
+    /// The display-settings parts of the file's release by its inventory:
+    /// the early build of release 7 holds release 6's.
+    pub(crate) fn rendering_parts_in(self, classes: ClassVersions) -> &'static [(usize, usize)] {
+        if self.early_build_in(classes) {
+            rendering_parts_of(6)
+        } else {
+            self.rendering_parts()
+        }
+    }
+
+    /// The length of the file's display-settings block.
+    pub(crate) fn rendering_len_in(self, classes: ClassVersions) -> usize {
+        self.rendering_parts_in(classes)
+            .iter()
+            .map(|(a, b)| b - a)
+            .sum()
+    }
+
+    /// Whether the view ends in the anti-aliased-textures byte by the
+    /// release alone: from release 7 ([`Release::view_has_aa_byte_in`]
+    /// takes the early build out).
+    #[doc(hidden)]
+    pub fn view_has_aa_byte(self) -> bool {
+        self.has_view_watermarks()
+            .mutated(Rule::ViewHasAaByte, self)
+    }
+
+    /// Whether the view ends in the anti-aliased-textures byte: from
+    /// release 7, but not in the early build of it
+    /// ([`Release::early_build_in`]). Its own rule: the evidence does not
+    /// say whether the byte follows the display settings' class version or
+    /// the block of 179 bytes, and the two are taken together.
+    pub(crate) fn view_has_aa_byte_in(self, classes: ClassVersions) -> bool {
+        self.view_has_aa_byte() && !self.early_build_in(classes)
+    }
+
+    /// The stream release whose layouts a file labelled `label` is read
+    /// by: its own when the grammar holds it, and release 2020's for a
+    /// stream-container body labelled 21 ([`Release::stream_21_map`]);
+    /// the body is then checked against that map, which no other file
+    /// labelled 21 or later holds. `None` for any other label.
+    pub(crate) fn of_stream_label(label: &str) -> Option<Release> {
+        match Release::of_version(label) {
+            Some(r) if r.grammar() => Some(r),
+            Some(Release::R2021) => Some(Release::R2020),
+            _ => None,
+        }
+    }
+
+    /// The inventory of the stream build labelled 21 (§14): release
+    /// 2020's with `CLayerGroup` 3 and `CViewPage` 14.
+    pub(crate) fn stream_21_map() -> Vec<(&'static str, u32)> {
+        Release::R2020
+            .version_map()
+            .into_iter()
+            .map(|(c, v)| match c {
+                "CLayerGroup" => (c, 3),
+                "CViewPage" => (c, 14),
+                _ => (c, v),
+            })
+            .collect()
     }
 
     /// The release's version map without its end marker: the 2017 map

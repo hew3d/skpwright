@@ -94,8 +94,13 @@ impl StreamDocument {
             Ok(r) => r.walk.map,
             Err(refused) => crate::walk2::walk(d)
                 .map_err(|f| {
+                    let form = if crate::header::is_8bit(d) {
+                        " (a file in the 8-bit string form (§2) is read by the grammar only)"
+                    } else {
+                        ""
+                    };
                     Error(format!(
-                        "the file cannot be read for editing: {}; the walk stops in {} at {:#x} ({})",
+                        "the file cannot be read for editing: {}{form}; the walk stops in {} at {:#x} ({})",
                         refused.0, f.stage, f.at, f.detail
                     ))
                 })?

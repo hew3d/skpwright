@@ -24,8 +24,13 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
     }
     match skpwright::detect_container(data) {
         skpwright::Container::Stream => {
-            let classes = skpwright::inventory(data).map(|v| v.len()).unwrap_or(0);
-            outln!(out, "classes   {classes}");
+            if skpwright::is_8bit_form(data) {
+                // The inventory scan knows the UTF-16 string form only.
+                outln!(out, "classes   not counted (8-bit string form)");
+            } else {
+                let classes = skpwright::inventory(data).map(|v| v.len()).unwrap_or(0);
+                outln!(out, "classes   {classes}");
+            }
             let release = skpwright::Release::of_version(&version)
                 .filter(|r| r.container() == skpwright::Container::Stream);
             if let Some(r) = release {
@@ -125,6 +130,18 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
                 outln!(
                     out,
                     "note: {len} bytes after the last record, from 0x{at:x}, are kept as read"
+                );
+            }
+            skpwright::Diagnostic::UnknownCodePage { at, bytes } => {
+                outln!(
+                    out,
+                    "note: {bytes} string bytes of 0x80 and above, the first at 0x{at:x}, have an unknown code page and are kept as read"
+                );
+            }
+            skpwright::Diagnostic::UnreadValue { at, bytes } => {
+                outln!(
+                    out,
+                    "note: an attribute value of {bytes} bytes at 0x{at:x} is, or holds, a value of a type that is not read; it reads as nil, and a rebuilt 2026 write holds nil"
                 );
             }
             skpwright::Diagnostic::MalformedMeta { detail } => {
@@ -359,4 +376,55 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
 
 fn round3(v: [f64; 3]) -> [f64; 3] {
     v.map(|x| (x * 1e3).round() / 1e3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file that opens in the 8-bit string form: the document tag, a
+    /// release 3 label and a model id, and nothing more.
+    fn eight_bit_header() -> Vec<u8> {
+        let mut d = b"\x0eSketchUp Model\x08{3.1.33}".to_vec();
+        d.extend([0xAB; 16]);
+        // An empty document name, the document id and the first class tag.
+        d.extend([0, 0, 0, 0, 0, 0xFF, 0xFF]);
+        d
+    }
+
+    fn text(f: impl FnOnce(&mut dyn Write)) -> String {
+        let mut out = Vec::new();
+        f(&mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn id_does_not_count_the_classes_of_an_8_bit_file() {
+        let d = eight_bit_header();
+        let out = text(|o| id(&d, o).unwrap());
+        assert!(
+            out.contains("classes   not counted (8-bit string form)"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn model_prints_the_note_of_an_unknown_code_page() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/3/box.skp");
+        let data = std::fs::read(dir).unwrap();
+        let mut m = skpwright::Model::parse(&data).unwrap();
+        m.diagnostics
+            .push(skpwright::Diagnostic::UnknownCodePage { at: 0x40, bytes: 3 });
+        let out = text(|o| summary("x.skp", &m, &data, o));
+        assert!(
+            out.contains(
+                "note: 3 string bytes of 0x80 and above, the first at 0x40, have an unknown code page"
+            ),
+            "{out}"
+        );
+        m.diagnostics
+            .push(skpwright::Diagnostic::UnreadValue { at: 0x50, bytes: 9 });
+        let out = text(|o| summary("x.skp", &m, &data, o));
+        assert!(out.contains("note: an attribute value of 9 bytes at 0x50"), "{out}");
+    }
 }

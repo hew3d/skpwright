@@ -355,7 +355,8 @@ fn encode(
         | Value::Time(_)
         | Value::Bytes8(_)
         | Value::Vector(_)
-        | Value::Direction(_) => None,
+        | Value::Direction(_)
+        | Value::Transform(_) => None,
     }
 }
 

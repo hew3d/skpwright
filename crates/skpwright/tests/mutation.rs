@@ -41,6 +41,46 @@ use std::path::{Path, PathBuf};
 use skpwright::mutation::{self, Rule};
 use skpwright::{Diagnostic, Model, Release, StreamDocument, WriteEnv};
 
+/// The cells no committed file can kill, by rule, release and reason.
+/// Each is checked to be asked and to survive (below), so an entry cannot
+/// go stale: a committed file that comes to kill it, or a rule that stops
+/// asking it, fails the test until the entry is removed.
+const UNKILLABLE: &[(&str, u8, &str)] = &[(
+    "early_build",
+    6,
+    "the early build of release 7 is told by its class versions, and a \
+     file of release 6 holds release 6's display settings whichever way \
+     the answer is taken (spec §14); the cells for the releases around \
+     it are killed",
+)];
+
+/// The rules no committed file asks at any release, with the reason.
+/// Each is checked to be asked nowhere, and every rule asked nowhere must
+/// be listed, so a new rule cannot pass the matrix as a row of `-`; an
+/// entry goes stale when a committed file comes to ask it. What stands
+/// in for the matrix is named in the reason.
+const NEVER_ASKED: &[(&str, &str)] = &[
+    (
+        "stores_dynamic_attributes",
+        "a rule of content, not layout: neither reading nor writing a file \
+         asks it, only the test that converts a model to an older release \
+         (`file17.rs`, `a_model_writes_alike_as_every_grammar_release`)",
+    ),
+    (
+        "camera_stores_aspect",
+        "a rule of content, not layout: asked only by the same conversion \
+         test as `stores_dynamic_attributes`",
+    ),
+    (
+        "empty_layers_have_active",
+        "only a space whose layer list is empty asks it, and no committed file \
+         holds one at any release; release 3 is witnessed by the synthetic test \
+         `a_release_3_space_with_an_empty_layer_list_stores_no_active_layer_pointer` and every other \
+         release by `other_releases_keep_the_active_layer_pointer_after_an_empty_layer_list`, \
+         both in `file17/builds_tests.rs` and the second an assumption (spec §14)",
+    ),
+];
+
 /// The save time and seed `tests/years.rs` writes a file back with.
 const ENV: WriteEnv = WriteEnv {
     unix_time: 1_500_000_000,
@@ -59,6 +99,12 @@ fn release_dir(r: Release) -> String {
     } else {
         r.number().to_string()
     }
+}
+
+/// The release of a version number: `Release::of_name` takes 3 to 8 and
+/// 13 to 20 as they are written in a version string.
+fn release_of(n: u8) -> Release {
+    Release::of_name(u32::from(n)).unwrap_or_else(|| panic!("no release {n}"))
 }
 
 /// The releases other than 2017 that the grammar holds: 3 to 8, 2013 to
@@ -358,7 +404,10 @@ fn every_reachable_release_rule_is_killed_by_a_committed_file() {
             }
             out += &format!(" {:>4}", real);
             match v.as_slice() {
-                [] => survivors.push(at(rule, r)),
+                [] => {
+                    survivors.push(at(rule, r));
+                    continue;
+                }
                 [(file, crit, why)] => {
                     single.push(format!("{}: {file} [{crit}] ({why})", at(rule, r)))
                 }
@@ -393,9 +442,50 @@ fn every_reachable_release_rule_is_killed_by_a_committed_file() {
     for s in &single {
         eprintln!("  {s}");
     }
+    let listed = |cell: &str| {
+        UNKILLABLE
+            .iter()
+            .any(|(rule, r, _)| *cell == format!("{rule} at {}", release_dir(release_of(*r))))
+    };
+    let stale: Vec<_> = UNKILLABLE
+        .iter()
+        .filter(|(rule, r, _)| {
+            let cell = format!("{rule} at {}", release_dir(release_of(*r)));
+            !survivors.contains(&cell)
+        })
+        .map(|(rule, r, _)| format!("{rule} at {r}"))
+        .collect();
     assert!(
-        survivors.is_empty(),
-        "no committed file kills {}",
-        survivors.join(", ")
+        stale.is_empty(),
+        "listed as unkillable, but asked and killed or not asked: {}",
+        stale.join(", ")
     );
+    let unlisted: Vec<_> = survivors.iter().filter(|c| !listed(c)).collect();
+    assert!(unlisted.is_empty(), "no committed file kills {unlisted:?}");
+
+    // A rule asked at no release at all must be listed by name.
+    let asked_rule = |rule: Rule| kills.keys().any(|(r, _)| *r == rule);
+    let silent: Vec<_> = Rule::ALL
+        .iter()
+        .filter(|r| !asked_rule(**r) && !NEVER_ASKED.iter().any(|(n, _)| *n == r.name()))
+        .map(|r| r.name())
+        .collect();
+    assert!(
+        silent.is_empty(),
+        "no committed file asks {silent:?}: list it in NEVER_ASKED with its reason"
+    );
+    let asked_listed: Vec<_> = NEVER_ASKED
+        .iter()
+        .filter(|(n, _)| Rule::ALL.iter().any(|r| r.name() == *n && asked_rule(*r)))
+        .map(|(n, _)| *n)
+        .collect();
+    assert!(
+        asked_listed.is_empty(),
+        "listed as never asked, but asked: {asked_listed:?}"
+    );
+    let unknown: Vec<_> = NEVER_ASKED
+        .iter()
+        .filter(|(n, _)| !Rule::ALL.iter().any(|r| r.name() == *n))
+        .collect();
+    assert!(unknown.is_empty(), "no such rule: {unknown:?}");
 }

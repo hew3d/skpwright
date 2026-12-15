@@ -15,6 +15,7 @@ and the SDK's acceptance tests parse all of them.
 | [`2018/`](2018/), [`2019/`](2019/), [`2020/`](2020/) | SketchUp 2018, 2019 and 2020 saves (spec §14.5), the checkpoint set below written by SketchUp 2027 with its save-copy option for the release, from the same-named 2017 models. |
 | [`2021/`](2021/) … [`2025/`](2025/) | SketchUp 2021 to 2025 saves by third parties, the 2026 container, whole and unmodified: 6, 5, 4, 4 and 6 files. Each directory's README lists origin, author, license, sha256, label, revision and the build-table rules each file witnesses. See "Saves of 2021 to 2025" below. |
 | [`saves-2021-2025.sha256`](saves-2021-2025.sha256) | The hashes of 267 more confirmed saves of 2021 to 2025 that are not committed. |
+| [`builds.sha256`](builds.sha256) | The hashes of five stream files that are not committed, each the one witness of a structure no committed file holds. See "Stream files pinned by hash" below. |
 | [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
 
@@ -114,6 +115,28 @@ of 2024 and 13 of 2025. Each line is a sha256, two spaces and the path
 under the root of the collection the saves were measured in.
 `crates/skpwright/tests/saves21.rs` reads them when
 `SKPWRIGHT_SAVES21_DIR` names that root (`docs/DEVELOPMENT.md`).
+
+## Stream files pinned by hash
+
+`builds.sha256` pins five real stream files that are not committed. Each
+is the only file seen with its structure, so the spec states the rule
+as a candidate (spec §2, §10.5, §14.6). A line is a sha256, two spaces
+and a tag for what the file witnesses; the list holds no file name.
+
+| tag | label | witnesses |
+|---|---|---|
+| `stream-21` | `{21.0.0}` | a stream-container body labelled 21: release 2020's layout with a group block one byte longer |
+| `no-layer-group` | `{20.0.0}` | a build labelled 2020 whose class map lists no `CLayerGroup`, with no group block |
+| `early-7` | `{7.0.4591}` | an early build of release 7 with release 6's display settings and no final byte |
+| `ansi-3` | `{3.1.33}` | 8-bit strings throughout, and no active-layer pointer after an empty layer list |
+| `attribute-transform` | `{8.0.11752}` | an attribute value of type `0x14`, 13 doubles |
+
+`crates/skpwright/tests/builds_pinned.rs` reads them when
+`SKPWRIGHT_BUILDS_DIR` names the root of the collection that holds
+them, finding each by its hash in the collection's `MANIFEST.tsv`
+(`docs/DEVELOPMENT.md`). Each must read whole by the grammar and repack
+byte for byte. Without the collection the rules are tested on synthetic
+files made from committed ones.
 
 ## Authoring conventions
 

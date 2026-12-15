@@ -195,9 +195,16 @@ opened the committed saves of 2021 to 2025 and the files written for
 those releases with no error, and its downloads match the uploads in
 content apart from what it changes on any re-save (spec §16.28). A
 file's version string is `{A.B.C}`: `A` is the release and `B.C` the
-saving build. In the stream container the build does not change the
-layout (spec §2); in the 2026 container it decides which records a file
-holds, and the model revision is the gate.
+saving build. In the stream container the build changes the layout of
+no committed file (spec §2); in the 2026 container it decides which
+records a file holds, and the model revision is the gate. Five more
+kinds of real stream file read whole and copy byte for byte: a stream
+body labelled 21, a build labelled 2020 without the layer-folder block,
+an early build of release 7, a release 3 file with 8-bit strings and a
+release 8 file with a 13-number attribute value. One file of each was
+seen; none is committed, their hashes are in
+[`corpus/builds.sha256`](corpus/builds.sha256), and the spec marks
+their rules as candidates (§2, §10.5, §14.6).
 
 - **Reading at scale.** Every 2017 corpus file but `section-plane-deactivated.skp` and `attr-nested.skp` has a 2026 twin; each twin
   reads equivalent to its original (geometry, hierarchy, materials,

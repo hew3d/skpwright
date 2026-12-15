@@ -1376,8 +1376,12 @@ fn r_cattributecontainer(ar: &mut CArchive) -> Result<Entity, Stall> {
 fn attr_value(ar: &mut CArchive, t: u8, depth: u32) -> Result<(), Stall> {
     match t {
         0x00 => {} // nil: no value bytes
-        0x04 => {
+        0x04 | 0x05 => {
             ar.take(4)?;
+        }
+        // a transform: thirteen f64 (104 bytes).
+        0x14 => {
+            ar.take(104)?;
         }
         0x06 => {
             ar.take(8)?;
@@ -1630,5 +1634,24 @@ mod alloc_dos_tests {
         let mut ar = CArchive::new(&d, 0);
         // Must return Err (a stall at EOF), reached without a huge allocation.
         assert!(ar.read_object().is_err());
+    }
+}
+
+#[cfg(test)]
+mod attr_value_tests {
+    use super::attr_value;
+    use crate::carchive::CArchive;
+
+    /// The fallback walk spans a transform (type 0x14, 13 f64) and a
+    /// 4-byte float (type 0x05), as the grammar does.
+    #[test]
+    fn walk_spans_transform_and_f32() {
+        for (t, len) in [(0x14u8, 104usize), (0x05, 4)] {
+            let d = vec![0u8; len + 3];
+            let mut ar = CArchive::new(&d, 0);
+            attr_value(&mut ar, t, 0).unwrap();
+            assert_eq!(ar.pos, len, "type {t:#x}");
+            assert_eq!(crate::matwalk::attr_value_end(&d, 0, t, 0), Some(len));
+        }
     }
 }

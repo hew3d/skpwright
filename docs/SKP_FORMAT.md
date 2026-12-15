@@ -86,9 +86,35 @@ under the one grammar of their release and write back byte for byte (the
 16.0.19912, 16.1.1449 and 16.1.1451; 17.0.1, 17.1.174, 17.2.2554 and
 17.2.2555; 20.0.373 and 20.2.172; and in the 2026 container 21.0.0,
 22.0.353, 26.2.0 and 26.2.242). The corpus holds `{17.3.116}` and the
-one string the tool writes for each release (§14.3). No difference of
-layout between builds of one release was observed; a build-dependent rule
-would show as a file that does not reproduce, and none did.
+one string the tool writes for each release (§14.3). None of those 99
+files differs in layout from the others of its release. Of 7,948 stream
+files outside the corpus four do, and each is told by its own bytes, not
+by `B.C`: one stores its strings in the 8-bit form (below), and three
+list class versions in `CVersionMap` that are not their release's
+(§14.6).
+
+**The 8-bit string form.** One stream file outside the corpus (1 of
+7,948, labelled `{3.1.33}`) holds no UTF-16 string. Every string record
+(the header's, the class names in the version map, the strings in every
+record) is the 8-bit record of §2.1, so the file opens
+
+```
+0x00  0E + "SketchUp Model" (8-bit)   document-type string record
+0x0F  08 + "{3.1.33}"       (8-bit)   version string record
+0x18  16 bytes                        model GUID
+0x28  00                              string record, empty
+0x29  u32                             doc id / save seed
+0x2D  …                               MFC CArchive object stream
+```
+
+and its version map lists `09 "CArcCurve" 01 00 00 00`. Class tags and
+their `<len:u16>` ASCII names (§2.1, §3.1) are as in every file: `FF FF 00 00
+0B 00 "CVersionMap"` at 0x2D. A reader tells the form by the first 15
+bytes. Everything else in the file is the release 3 layout (§14.4) with
+the one rule of §14.6. **Candidate** throughout: one file, and no
+committed file is in this form. The grammar reads and writes it; the
+continuous walk, the byte scans and `ksy/skp.ksy` know only the UTF-16
+form, so a file in the 8-bit form that the grammar refuses is not read.
 
 **Bytes after the last record.** A stream-container file may hold bytes
 after its last record: in one third-party file of release 7
@@ -124,6 +150,17 @@ Two string encodings appear throughout:
   byte of `0xFF` is followed by a `u16` length, and a `u16` of `0xFFFF` by
   a `u32` (observed in practice for names over 255 characters —
   `corpus/2017/long-name.skp`).
+- **8-bit string record** (the 8-bit form of §2 only): `<len:u8>` then
+  `len` bytes, one character each. It is the UTF-16 record without its
+  `FF FE FF`. Every string of the one file in this form is shorter than
+  255 bytes and holds no byte of 0x80 or above, so two things are
+  unwitnessed. The length escalation is read as public MFC `CString`
+  behavior gives it: `FF` and a `u16` for a length below 0xFFFE, `FF FF
+  FF` and a `u32` from there, and `FF FE` after the first `FF` refused,
+  being the UTF-16 marker. A byte of 0x80 or above has an unknown code
+  page: the reader keeps it as the code unit of the same value, writes
+  it back as read and reports the count
+  (`Diagnostic::UnknownCodePage`).
 - **ASCII string (class names):** `<len:u16>` then `len` ASCII bytes.
 
 ### 2.2 Save-to-save noise [§3]
@@ -958,6 +995,22 @@ scalar, `0x11` a 3 × f64 point/vector (a plugin dictionary on a
 third-party house), `0x12` a 3 × f64 direction (the `SunDirection` of
 a `ShadowInfo` dictionary, a unit vector).
 
+`0x14` is 13 × f64 (104 bytes after the type byte). **Candidate**: 1
+stream file outside the corpus holds one, a release 8 file
+(`{8.0.11752}`), under the key `Transform` of a dictionary named
+`Paste`. The values are `1 0 0 0 1 0 0 0 1`, then 10.83, 7.223 and −0.63
+(rounded), then 1.0: the shape of an instance transform (§7.3), nine
+values of a row-major 3×3, three of translation and a scalar. The matrix
+is the identity, so the order of the nine is not shown, and neither is
+the unit of the three or the meaning of the thirteenth. Of 7,947 stream
+files outside the corpus 8 hold a dictionary named `Paste`, and this is
+the only value of the type in any of them; no committed file holds one.
+The reader takes the type at every stream release. The writer writes it
+from release 8 and leaves it out below, with a note; that releases
+after 8 hold it is unwitnessed, and no SketchUp has opened a written
+file that holds one. The 2026 container has no known record for it
+(§16.8).
+
 Dictionaries carry model options (units, snap settings), geo-location,
 and dynamic-component parameters.
 
@@ -1530,7 +1583,9 @@ to 8 is the 2013 layout minus or plus those of §14.4, and a release from
 grammar (`crates/skpwright/src/file17.rs`, with the predicates and version
 maps in `release.rs`) takes each rule as one release-dependent field. A
 release's version map (Appendix C) fixes which classes the file lists;
-it is the first thing read and identifies the release's schemas.
+it is the first thing read and identifies the release's schemas. Three
+rules read the file's own map in place of the release, for builds whose
+map is not their release's (§14.6).
 
 Where an entry below says a difference was measured on all 92 pairs, the
 pairs are same-session saves of every `corpus/2017` file in the two
@@ -1883,7 +1938,8 @@ reads it.
   `corpus/6/match-photo.skp`) against 12 bytes in 7, whose last byte
   is the anti-aliasing flag (0 in `corpus/7/render-aa-off.skp` only, at 0x115f4, where
   `corpus/7/box.skp` holds `01`).
-  **Candidate** for which bytes are the run.
+  **Candidate** for which bytes are the run. One early build of release
+  7 has the list without the byte (§14.6).
 
 **Release 5 to 6** (rules in 3 to 5; the map gains `CBackgroundImage`,
 `CSkpStyle`, `CSkpStyleManager` and `CWatermarkManager`, bumps `CCamera`
@@ -2311,7 +2367,9 @@ numbers, and the files it writes open in SketchUp 2027.
   followed by the definition count (`01 00 00 00`, 0x27f6); the
   definition's at 0x316a (pointer `1e 00`; a definition holds no
   definitions, so its count is 0). Without folders the 16 bytes are the
-  same in every file. A `CLayerGroup` object is
+  same in every file. The block is there when the file's map lists
+  `CLayerGroup`, which one build labelled 2020 does not (§14.6). A
+  `CLayerGroup` object is
 
   ```
   <preamble>   attribute pointer + pid mask + persistent id (§5.1)
@@ -2350,6 +2408,115 @@ What the grammar does not know of 2018 to 2020 is the meaning of the
 inserted display-settings bytes, and whether the schema bumps of the classes listed above
 accompany layouts the eleven files do not exercise.
 
+### 14.6 Builds whose layout is not their release's
+
+The rules of §14.2 to §14.5 follow the release the label names. Every
+committed stream file (372) lists its release's column of Appendix C in
+`CVersionMap`, and so do 7,941 of 7,948 stream files outside the corpus.
+The seven others:
+
+| files | label | map | read |
+|---|---|---|---|
+| 3 | `{15.0.0}` | release 2014's: `CArcCurve` 2, where 2015 lists 3 | whole, by release 2015's rules; the number comes with no layout (§14.2 R8) |
+| 1 | `{7.0.4591}` | release 7's with `CRenderingOptions` 32, `CBackgroundImage` 6, `CSketchUpModel` 21 | the early build of release 7, below |
+| 1 | `{20.0.0}` | release 2019's with `CCustomLineStyle` 3, `CRenderingOptions` 39 | the intermediate build labelled 2020, below |
+| 1 | `{21.0.0}` | release 2020's with `CLayerGroup` 3, `CViewPage` 14 | the stream build labelled 21, below |
+| 1 | `{99.1.0}` | release 2018's | refused by the grammar: the label names no release. Relabelled as 2018, the body reads whole |
+
+Three files therefore hold a layout that is not their label's, and each
+says so in its map. The grammar reads the map where it decides these
+rules, and keeps every other rule on the release:
+
+| rule | asks | answer |
+|---|---|---|
+| `space_has_groups` | whether the map lists `CLayerGroup` | the group block follows a space's active layer (§14.5) when it does |
+| `group_run_len` | the version of `CLayerGroup` | the block ends in six zero bytes from 3, else five |
+| `early_build` | release 7 and `CRenderingOptions` below 35 | the display settings are release 6's and the file has no final byte |
+| `view_has_aa_byte` | release 7 or later, and not the early build | the file ends in the anti-aliased-textures byte |
+| `empty_layers_have_active` | the release alone | release 3 stores no active-layer pointer after an empty layer list |
+
+Each rule is a **candidate** resting on one file, and no committed file
+holds any of the structures. The files are pinned by hash in
+`corpus/builds.sha256` with the 8-bit file of §2 and the file of §10.5's
+type `0x14`, five in all, and read by an opt-in test
+(`docs/DEVELOPMENT.md`). Positions below are relative to a structure.
+A model read from one of these files and written to a release is written
+by that release's ordinary rules: the writer makes none of these builds.
+
+**The early build of release 7** (`{7.0.4591}`; 1 of 303 release 7
+stream files outside the corpus, the other 302 listing 35, 9 and 22).
+The map is release 7's (55 classes, `CAttributeNamed` 1,
+`CComponentBehavior` 5) except three numbers that lie between release
+6's and 7's: `CRenderingOptions` 32 (release 6: 32), `CBackgroundImage`
+6 (1) and `CSketchUpModel` 21 (18).
+
+- **Display settings.** The block is the 179 bytes of release 6
+  (`rendering_len`, §14.4), not 187: the display settings and what
+  follows them up to the model's space take 8 bytes fewer than in a
+  regular release 7 file. The model reads the fields past +178 as the
+  default document's, as in release 6.
+- **No final byte.** The file ends one byte early. A regular release 7
+  file ends in the anti-aliased-textures byte (§14.4,
+  `has_view_watermarks`); this one ends in 12 zero bytes, and the
+  setting reads as unknown. The view's watermark list, which release 7
+  introduces with the byte, is present.
+
+The three class numbers separate the files of releases 6 and 7 alike,
+so the file does not say which of them the layout follows. The rule
+takes `CRenderingOptions`, the class of the display settings, and
+applies at release 7 only. Whether the missing byte follows that number
+or the 179-byte block is not shown either: both are absent in the one
+file and present in every other.
+
+**The intermediate build labelled 2020** (`{20.0.0}`; 1 of 152 stream
+files labelled 20 outside the corpus, the other 151 listing
+`CLayerGroup` 2). The map is release 2019's 60 classes with two of
+2020's numbers, `CCustomLineStyle` 3 and `CRenderingOptions` 39. It
+does not list `CLayerGroup`, and `CLayerManager` 4, `CSkpStyle` 1 and
+`CViewPage` 12 are 2019's. The file is release 2020's layout without
+the group block: after the model's active-layer pointer comes the
+definition count (`01 00 00 00`) and the definition's class tag, where a
+regular file has the 16 bytes of §14.5 between them. The dash patterns
+and the 213-byte display settings are 2020's, as `CCustomLineStyle` 3
+and `CRenderingOptions` 39 say. `CLayerManager`, `CSkpStyle` and
+`CViewPage` change no byte the grammar reads (§14.5). Presence by the
+map gives the release's own answer for every other file: none of the
+7,793 stream files labelled below 20 outside the corpus lists
+`CLayerGroup`.
+
+**The stream build labelled 21** (`{21.0.0}`; 1 of 7,948). Releases 2021
+and later are the 2026 container (§16), and this is the only stream file
+outside the corpus labelled 21 to 27. The map is release 2020's 61
+classes with `CLayerGroup` 3 and `CViewPage` 14. The file reads whole
+and reproduces under release 2020's rules with one difference: the
+group block is 17 bytes, its closing run six zero bytes where 2020 has
+five. The model and each of the 10 definitions hold one, 11 in all, and
+the sixth byte is zero in each. What it stores is unknown; the reader
+keeps it and writes it back. The file holds no scene and no layer
+folder, so what `CViewPage` 14 and `CLayerGroup` 3 change in those
+objects, if anything, is unwitnessed: they are read as 2020's.
+
+The grammar reads a stream body labelled 21 only when its map is this
+one, entry for entry, and refuses any other stream body labelled 21 or
+later. The reader reports the label as stored and names no release for
+the file.
+
+**Release 3: no active layer after an empty layer list**
+(`empty_layers_have_active`). The 8-bit file of §2 is release 3's layout
+except in one definition, its fourth, whose layer list is empty (count
+0). The first three definitions hold one layer each, followed by a
+2-byte back-reference to it as the active layer. In the fourth, 14 zero
+bytes lie between the end of the drawing-element base and the entity
+count, where the material count (4 bytes), the current material (2),
+the layer count (4), the active-layer pointer (2) and the definition
+count (4) would take 16. Read without the pointer, the file reads whole
+and reproduces. No other stream file at hand has a space with an empty
+layer list, in the corpus or among the 7,793 labelled below 20 outside
+it, so the rule's scope is an assumption in both directions: that every
+release 3 file omits the pointer, and that every later release stores
+it. The one file does not say whether the omission belongs to release
+3, to its build or to the 8-bit form.
+
 ## 15. Known unknowns
 
 Every byte of a 2017 file is framed (§4); what follows is framed and
@@ -2375,6 +2542,11 @@ and managers whose fields the stream holds inline (§4).
 
 Unknown bytes inside otherwise-exact records:
 
+- The sixth byte that ends the group block of the stream build labelled
+  21; what the three class numbers of the early build of release 7
+  mark (§14.6).
+- Attribute value type `0x14`: the order of the nine matrix values, the
+  unit of the three and the meaning of the thirteenth (§10.5).
 - The root header's u32 1200 and 6, the 15 bytes after the first
   thumbnail and the 8 bytes after the display settings (§4).
 - CFaceTextureCoords: the leading u32; the per-side trailing f64 triples;

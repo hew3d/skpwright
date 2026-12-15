@@ -95,6 +95,50 @@ releases, which changes three answers and one enum (see **Changed**).
 - **Tools:** `tools/skp26_dump.py` prints an archive file's entries,
   meta records, history and style items. The `compare` example lists
   every difference with `--list`.
+- **Reader:** Five real stream files that the grammar refused now read
+  whole and copy byte for byte, each the only file of its kind among
+  7,948 stream files outside the corpus:
+  - a stream-container file labelled `{21.0.0}`, read by release 2020's
+    layouts with a group block one byte longer;
+  - a build labelled `{20.0.0}` whose class map lists no `CLayerGroup`
+    and which holds no group block;
+  - an early build of release 7 (`{7.0.4591}`) with release 6's display
+    settings and no final anti-aliased-textures byte;
+  - a release 8 file with an attribute value of type `0x14`;
+  - a release 3 file whose strings are 8-bit, with no active-layer
+    pointer after an empty layer list.
+
+  `json`, `model` and `mesh` served the first four from the continuous
+  walk and lost content there; the release 3 file was not recognized as
+  a `.skp`. Each rule is a candidate in the spec, and none of the files
+  is committed (§2, §10.5, §14.6).
+- **Reader and writer:** `Value::Transform([f64; 13])` is the stream
+  attribute type `0x14`: nine row-major matrix values, three of
+  translation and a scalar, in stored order. It is read at every stream
+  release and written from release 8. JSON: `["transform", [13
+  numbers]]`. The fallback walk steps over the type, and over the
+  32-bit float (`0x05`), where it stopped.
+- **Reader:** `Diagnostic::UnknownCodePage { at, bytes }` (JSON kind
+  `unknown_code_page`) counts the string bytes of 0x80 and above in a
+  file of the 8-bit form, whose code page is unknown. They are kept and
+  written back as read. Informational.
+- **Reader:** `Diagnostic::UnreadValue { at, bytes }` (JSON kind
+  `unread_value`) marks a 2026-container attribute value that is, or
+  holds, a value the reader does not take: a type it does not know, or
+  a payload of the wrong size. Informational.
+- **CLI:** `id` prints `classes   not counted (8-bit string form)` for a
+  file of the 8-bit form, and `model` prints a note for each of the two
+  new diagnostics.
+- **Corpus:** `corpus/builds.sha256` pins the five files by hash, each
+  with a tag for the rule it witnesses. They are read when
+  `SKPWRIGHT_BUILDS_DIR` names the collection that holds them
+  (`tests/builds_pinned.rs`).
+- **Tests:** The mutation test names the cells no committed file can
+  kill (`UNKILLABLE`, one cell) and the rules no committed file asks
+  (`NEVER_ASKED`, three rules), and fails when either list goes stale.
+- **Spec:** §2 and §2.1 describe the 8-bit string form, §10.5 value type
+  `0x14`, and the new §14.6 the three builds whose layout is not their
+  release's and the release 3 rule.
 
 ### Changed
 
@@ -210,6 +254,28 @@ releases, which changes three answers and one enum (see **Changed**).
   note.
 - A stream-container write of a model read from the 2026 container holds
   its style descriptions and material dictionaries.
+- `Value` has a new variant, `Transform`, and `Diagnostic` has two,
+  `UnknownCodePage` and `UnreadValue`. Neither enum is
+  `#[non_exhaustive]`, so an exhaustive `match` on either needs the new
+  arms.
+- A write to the 2026 container, to a material's `material.xml` or to a
+  stream release below 8 leaves a `Value::Transform` out and counts it
+  in a note. In an array only the transform goes; the other elements
+  stay. The stream writer's note now reads "dictionary entries with an
+  empty key, arrays nested past eight, or values or array elements the
+  release cannot hold".
+- A stream body labelled 21 that is not the stream build of §14.6 is
+  still served by the continuous walk, and its diagnostics now start
+  with `WholeFileRefused`: the grammar tries the file before the walk
+  does. The same holds in JSON (`whole_file_refused`).
+- A 2026-container attribute value the reader does not take still reads
+  as `Value::Nil`, and now adds `UnreadValue`. A file that holds one
+  lists a diagnostic where it listed none; it is not a desync.
+- A file of the 8-bit string form that the grammar refuses is an error
+  from `Model::parse` and `StreamDocument::open` that names the form.
+  `geometry_runs_with_diagnostics` returns no runs for such a file, with
+  one `WholeFileRefused`: the walk and the byte scans read the UTF-16
+  form only.
 
 ### Fixed
 

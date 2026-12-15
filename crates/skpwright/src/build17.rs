@@ -553,17 +553,22 @@ fn entry(key: &str, value: AttrVal) -> Entry {
 /// A dictionary as the 2017 record, `level` dictionaries below those of its
 /// owner, its children in a container of its own (§10.5); the store ids
 /// follow the stream, a container before what it holds. An entry the record
-/// cannot hold, an empty key or a value nested deeper than eight arrays, is
-/// left out and counted in `lost`. `d` is cut at the nesting limit
+/// cannot hold, an empty key, a value nested deeper than eight arrays or a
+/// transform below release 8, is left out and counted in `lost`. `d` is
+/// cut at the nesting limit
 /// ([`bounded_dictionaries`](crate::bounded_dictionaries)).
-fn named(d: &crate::Dictionary, next_id: &mut u32, lost: &mut usize) -> Ptr {
+fn named(d: &crate::Dictionary, release: Release, next_id: &mut u32, lost: &mut usize) -> Ptr {
     *next_id += 1;
     let id = *next_id;
     let mut pre = Pre::default();
     if !d.children.is_empty() {
         *next_id += 1;
         let container = *next_id;
-        let dictionaries = d.children.iter().map(|c| named(c, next_id, lost)).collect();
+        let dictionaries = d
+            .children
+            .iter()
+            .map(|c| named(c, release, next_id, lost))
+            .collect();
         pre.attrs = Ptr::new(
             container,
             Body::AttrContainer(AttrContainer {
@@ -583,6 +588,12 @@ fn named(d: &crate::Dictionary, next_id: &mut u32, lost: &mut usize) -> Ptr {
                     *lost += 1;
                     return None;
                 }
+                // Below release 8 a transform is left out where it
+                // stands, as in the archive writers: a lone one with
+                // its entry, one in an array alone.
+                if release < Release::R8 && holds_transform(v) {
+                    return without_transforms(v, lost).map(|v| entry(k, value17(&v)));
+                }
                 Some(entry(k, value17(v)))
             })
             .collect(),
@@ -590,6 +601,35 @@ fn named(d: &crate::Dictionary, next_id: &mut u32, lost: &mut usize) -> Ptr {
         ..Default::default()
     };
     Ptr::new(id, Body::AttrNamed(body))
+}
+
+/// Whether `v` is, or an array holds, a [`Value::Transform`](crate::Value),
+/// which the stream container writes from release 8 (type `0x14`; reading
+/// takes it at any stream release).
+fn holds_transform(v: &crate::Value) -> bool {
+    match v {
+        crate::Value::Transform(_) => true,
+        crate::Value::Array(items) => items.iter().any(holds_transform),
+        _ => false,
+    }
+}
+
+/// `v` without its [`Value::Transform`](crate::Value) elements, each
+/// counted in `lost`; `None` for a transform itself.
+fn without_transforms(v: &crate::Value, lost: &mut usize) -> Option<crate::Value> {
+    match v {
+        crate::Value::Transform(_) => {
+            *lost += 1;
+            None
+        }
+        crate::Value::Array(items) => Some(crate::Value::Array(
+            items
+                .iter()
+                .filter_map(|i| without_transforms(i, lost))
+                .collect(),
+        )),
+        other => Some(other.clone()),
+    }
 }
 
 /// How deep a value nests arrays.
@@ -614,6 +654,7 @@ fn value17(v: &crate::Value) -> AttrVal {
         Value::Bytes8(b) => AttrVal::Raw8(*b),
         Value::Vector(p) => AttrVal::Vec3(*p),
         Value::Direction(p) => AttrVal::Dir3(*p),
+        Value::Transform(p) => AttrVal::Xform(*p),
     }
 }
 
@@ -885,11 +926,11 @@ impl<'m> Builder<'m> {
         let mut lost = 0;
         let mut children: Vec<Ptr> = dicts
             .iter()
-            .map(|d| named(d, &mut self.next_id, &mut lost))
+            .map(|d| named(d, self.release, &mut self.next_id, &mut lost))
             .collect();
         if lost > 0 {
             self.notes.push(format!(
-                "{lost} dictionary entries with an empty key or arrays nested past eight are left out"
+                "{lost} dictionary entries with an empty key, arrays nested past eight, or values or array elements the release cannot hold are left out"
             ));
         }
         children.extend(more);
@@ -2509,6 +2550,7 @@ impl<'m> Builder<'m> {
         }
         let mut f = File17 {
             release,
+            classes: crate::release::ClassVersions::of(release),
             version: S16::new(release.version_string()),
             seed: u32::from_le_bytes(crate::env::random_bytes()),
             ..Default::default()

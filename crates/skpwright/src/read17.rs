@@ -393,6 +393,11 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
 /// from: the structure the entities are grouped by, and everything that
 /// is no entity.
 pub(crate) struct Read17 {
+    /// Bytes of 0x80 and above in the strings of an 8-bit file (§2), of
+    /// an unknown code page.
+    pub high_bytes: usize,
+    /// The offset of the first of them.
+    pub high_first: usize,
     pub walk: Continuous,
     pub materials: Vec<Material>,
     pub material_links: Vec<(u16, usize)>,
@@ -553,6 +558,8 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         .collect();
     let slack = (!f.slack.is_empty()).then(|| (d.len() - f.slack.len(), f.slack.len()));
     Ok(Read17 {
+        high_bytes: f.high_bytes,
+        high_first: f.high_first.unwrap_or(0),
         walk,
         slack,
         features,
@@ -617,6 +624,7 @@ fn value(v: &AttrVal) -> crate::Value {
         AttrVal::Raw8(b) => Value::Bytes8(*b),
         AttrVal::Vec3(p) => Value::Vector(*p),
         AttrVal::Dir3(p) => Value::Direction(*p),
+        AttrVal::Xform(p) => Value::Transform(*p),
     }
 }
 
@@ -1115,7 +1123,7 @@ fn settings(
     let mut s = Settings17::default();
     let mut displayed = false;
     s.camera = camera_of(&f.camera, records, f.release);
-    if let Some((ro, shown)) = rendering(&f.rendering, f.release) {
+    if let Some((ro, shown)) = rendering(&f.rendering, f.display_release()) {
         displayed = shown;
         s.rendering = Some(ro);
     }
@@ -1123,7 +1131,7 @@ fn settings(
     // A release without the byte (§14, 6 → 7) leaves the setting unknown.
     s.anti_aliased_textures = f
         .release
-        .has_view_watermarks()
+        .view_has_aa_byte_in(f.classes)
         .then_some(f.anti_aliased_textures != 0);
     s.axes = Some(axes(&f.axes));
 
@@ -1196,7 +1204,7 @@ fn settings(
         let flags = sc.flags;
         let has = |bit: u32| flags & bit != 0;
         let view = has(2)
-            .then(|| rendering(&sc.rendering, f.release))
+            .then(|| rendering(&sc.rendering, f.display_release()))
             .flatten();
         let shown = view.as_ref().map(|(_, shown)| *shown);
         let slots = |v: &[Ptr]| -> Vec<usize> {
@@ -2304,6 +2312,7 @@ mod tests {
                 AttrVal::Vec3(_) => "vec3",
                 AttrVal::Time(_) => "time",
                 AttrVal::Dir3(_) => "dir3",
+                AttrVal::Xform(_) => "xform",
             };
             *types.entry(k.to_string()).or_default() += 1;
         }

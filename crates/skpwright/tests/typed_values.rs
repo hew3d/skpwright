@@ -567,3 +567,38 @@ fn an_edited_array_is_written_from_the_model() {
         assert_eq!(pairs(&to(&m, own_row(&m)), NAME), want, "{key}");
     }
 }
+
+/// Give the first value record of the first dictionary pairs list `r`
+/// holds a type no reader knows; true when one was found.
+fn make_unknown(r: &mut Record) -> bool {
+    if r.tag == 0x36B5 {
+        let list = r.children_mut().expect("pairs");
+        let at = list.iter().position(|k| k.tag == 0x38A4).expect("a value");
+        list[at] = Record::kids(0x38A4, vec![Record::leaf(0x38FE, vec![1, 2, 3])]);
+        return true;
+    }
+    r.children_mut()
+        .is_some_and(|kids| kids.iter_mut().any(make_unknown))
+}
+
+/// A value of a type the reader does not take reads as nil and is
+/// reported, but it is no desync: the walk is whole.
+#[test]
+fn an_unread_value_is_reported_and_is_no_desync() {
+    let mut d = doc(&corpus_bytes(WITNESS));
+    let mut tree = d.tree().unwrap();
+    assert!(make_unknown(&mut tree));
+    d.set_tree(&tree);
+    let m = parse(&d.write().unwrap());
+    let unread: Vec<_> = m
+        .diagnostics
+        .iter()
+        .filter(|x| matches!(x, skpwright::Diagnostic::UnreadValue { .. }))
+        .collect();
+    assert_eq!(unread.len(), 1, "{:?}", m.diagnostics);
+    assert!(
+        !m.diagnostics.iter().any(|x| x.is_desync()),
+        "{:?}",
+        m.diagnostics
+    );
+}

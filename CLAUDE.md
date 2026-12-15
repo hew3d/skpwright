@@ -50,6 +50,7 @@ corpus/2017/         authored minimal pairs (README lists purposes)
 corpus/3/ … 8/ 2013/ … 2016/ 2018/ … 2020/   SketchUp releases 3 to 8 and 2013–2016, 2018–2020 saves, one directory per release, each holding the checkpoint set (corpus/README.md)
 corpus/2021/ … 2025/ third-party saves of SketchUp 2021 to 2025, whole and unmodified, under their own licenses (each README lists origin, license, hash, label, revision, rules witnessed)
 corpus/saves-2021-2025.sha256   hashes of 267 more confirmed saves of 2021 to 2025, not committed (opt-in test, SKPWRIGHT_SAVES21_DIR)
+corpus/builds.sha256   hashes of five stream files of unusual builds, not committed (opt-in test, SKPWRIGHT_BUILDS_DIR)
 corpus/model/        ground truth keyed by 2017 file name: .dae (COLLADA), .json (content dump)
 corpus/third-party/  the benchmark model in both containers (stream and 2026)
 corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
@@ -176,7 +177,12 @@ models beyond the corpus, checked by the opt-in
 files. The checkpoint sets of releases 2018 to 2020 read whole and write
 back byte for byte, and the files written for those releases and for the
 post-2017 features were opened and re-saved by SketchUp 2027 with
-matching content apart from the thumbnails it regenerates. The committed
+matching content apart from the thumbnails it regenerates. Five real
+stream files outside the corpus, pinned by hash and not committed, read
+whole and repack byte for byte under the opt-in test (spec §2, §10.5,
+§14.6: a stream body labelled 21, a 2020 build without the group block,
+an early release 7 build, 8-bit strings at release 3, value type
+`0x14`); their rules are candidates, held by synthetic tests. The committed
 saves of 2021 to 2025 read whole with no diagnostic, verify and repack
 byte for byte; each rebuilt from its content at its own row, and at
 every row with identical rules, keeps its rule values and content; a
@@ -244,4 +250,5 @@ or macOS. What works, and what to watch:
   (Python tooling is stdlib-only)
 - Test against local production-scale files (never committed): `SKPWRIGHT_EXTERNAL_MODELS=<dir> cargo test --workspace --release`
 - Test against the pinned saves of 2021 to 2025 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --test saves21 --test integrity_word --test nested_dictionaries`
+- Test against the five pinned stream files (never committed): `SKPWRIGHT_BUILDS_DIR=<collection root> cargo test --release -p skpwright --test builds_pinned` (and `--lib builds_tests` for the in-crate half)
 - Compare the content of two files: `cargo run --release -p skpwright --example compare -- [--saved] [--list] A B`

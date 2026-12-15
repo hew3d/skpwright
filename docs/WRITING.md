@@ -550,14 +550,19 @@ Six of these have conditions of their own.
 Dictionary values of the time, eight-byte, vector and direction types
 (`0x38ac`, `0x38af`, `0x38b4`, `0x38b5`; `SKP_FORMAT.md` §16.8) are
 model content, not carried values: `Value::Time`, `Bytes8`, `Vector` and
-`Direction`, read from and written to both containers. Two losses
+`Direction`, read from and written to both containers. Three losses
 remain, each with a note counting the values. A 32-bit float
 (`Value::Float`, stream type `0x05`) has no known record in the 2026
-container and is left out of one. A material's dictionaries live in
-`material.xml`, where only the integer, double, bool, text and array
-codes are known, so a value of any other type on a material is left out
-of a 2026-container file. A value of a type the reader does not know
-reads as `Nil` and is written as an empty value.
+container and is left out of one. A transform (`Value::Transform`,
+stream type `0x14`) has none either, and no stream file before release
+8 is known to hold one: it is left out of a 2026-container file and of
+a stream file below release 8, and written to a stream file from
+release 8. A material's dictionaries live in `material.xml`, where only
+the integer, double, bool, text and array codes are known, so a value
+of any other type on a material is left out of a 2026-container file.
+In an array, the value left out goes alone and the other elements stay.
+A value of a type the reader does not know reads as `Nil`, with
+`Diagnostic::UnreadValue`, and is written as an empty value.
 
 Nested dictionaries are model content: `Dictionary::children`, filled
 by both readers and written by both writers at every level.

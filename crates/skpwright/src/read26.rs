@@ -328,6 +328,10 @@ pub(crate) struct ReadDictionary {
     /// The `(at, bytes)` of each flag record of this dictionary or of one
     /// nested in it that is longer than four bytes, read from its low four.
     long_flags: Vec<(usize, usize)>,
+    /// The `(at, bytes)` of each value record of this dictionary or of one
+    /// nested in it that is not read (a type this reader does not know,
+    /// or a payload of the wrong size): the entry holds `Nil`.
+    unread_values: Vec<(usize, usize)>,
 }
 
 /// The dictionaries of one owner as read.
@@ -938,8 +942,15 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
     let mut out = Vec::new();
     for d in set.kids.iter().filter(|k| k.tag == ATTR_DICTIONARY) {
         let (mut unknown, mut cut, mut long_flags) = (false, None, Vec::new());
-        let Some(dictionary) = read_dictionary(*d, 0, &mut unknown, &mut cut, &mut long_flags)
-        else {
+        let mut unread_values = Vec::new();
+        let Some(dictionary) = read_dictionary(
+            *d,
+            0,
+            &mut unknown,
+            &mut cut,
+            &mut long_flags,
+            &mut unread_values,
+        ) else {
             continue;
         };
         let nested = child(*d, ATTR_NESTED).map_or(&[][..], |r| r.data);
@@ -949,6 +960,7 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
             unknown,
             cut,
             long_flags,
+            unread_values,
         });
     }
     out
@@ -958,14 +970,15 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
 /// its owner, with the children its `0x36b0` holds. `unknown` is set for a
 /// record inside that block that is not read, `cut` to the level of a
 /// dictionary past [`MAX_NESTING`], and each flag record longer than four
-/// bytes is added to `long_flags`. `None` for a record that does not
-/// parse.
+/// bytes is added to `long_flags`, and each value record that is not read
+/// to `unread_values`. `None` for a record that does not parse.
 fn read_dictionary(
     d: Rec<'_>,
     level: usize,
     unknown: &mut bool,
     cut: &mut Option<usize>,
     long_flags: &mut Vec<(usize, usize)>,
+    unread_values: &mut Vec<(usize, usize)>,
 ) -> Option<crate::Dictionary> {
     let d = Node::of(d).ok()?;
     let mut entries = Vec::new();
@@ -981,7 +994,11 @@ fn read_dictionary(
                 key = Some(String::from_utf8_lossy(k.data).into_owned());
             } else if k.tag == VALUE {
                 if let Some(key) = key.take() {
-                    odd |= value_unread(k, 0);
+                    let unread = value_unread(k, 0);
+                    if unread {
+                        unread_values.push((k.off - 6, k.data.len() + 6));
+                    }
+                    odd |= unread;
                     entries.push((key, dictionary_value(k)));
                 } else {
                     odd = true;
@@ -1007,7 +1024,7 @@ fn read_dictionary(
     });
     let children = match d.get(ATTR_NESTED) {
         Some(block) if !block.data.is_empty() => {
-            read_block(block, level + 1, unknown, cut, long_flags)
+            read_block(block, level + 1, unknown, cut, long_flags, unread_values)
         }
         _ => Vec::new(),
     };
@@ -1027,6 +1044,7 @@ fn read_block(
     unknown: &mut bool,
     cut: &mut Option<usize>,
     long_flags: &mut Vec<(usize, usize)>,
+    unread_values: &mut Vec<(usize, usize)>,
 ) -> Vec<crate::Dictionary> {
     let mut set = Some(block);
     for tag in [ENTITY, ENTITY_ATTRS, ATTR_ROOT, ATTR_SET] {
@@ -1070,7 +1088,7 @@ fn read_block(
                     None => *unknown = true,
                 }
             }
-            match read_dictionary(d, level, unknown, cut, long_flags) {
+            match read_dictionary(d, level, unknown, cut, long_flags, unread_values) {
                 Some(d) => out.push(d),
                 None => *unknown = true,
             }
@@ -1837,6 +1855,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                             unknown: false,
                             cut: cut.take(),
                             long_flags: Vec::new(),
+                            unread_values: Vec::new(),
                         })
                         .collect();
                     in_document = Some(b);
@@ -2520,6 +2539,9 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                             at,
                             bytes,
                         });
+                    }
+                    for &(at, bytes) in &read.unread_values {
+                        diagnostics.push(Diagnostic::UnreadValue { at, bytes });
                     }
                     if !read.nested.is_empty() {
                         nested.push((owner, *count, read.nested, read.unknown));

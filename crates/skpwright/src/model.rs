@@ -445,13 +445,17 @@ impl Model {
             }
         }
         let hdr = header::parse_header(d).ok_or_else(|| Error("malformed .skp header".into()))?;
-        if !crate::Release::of_version(&hdr.version).is_some_and(crate::Release::grammar) {
+        if crate::Release::of_stream_label(&hdr.version).is_none() {
             // A release whose layouts the grammar does not hold (§14).
-            return Self::parse_walk(d, hdr);
+            return Self::refuse_8bit(d, Err(&hdr.version))
+                .map_or_else(|| Self::parse_walk(d, hdr), Err);
         }
         match Self::parse_grammar(d, &hdr) {
             Ok(m) => Ok(m),
             Err(detail) => {
+                if let Some(e) = Self::refuse_8bit(d, Ok(&detail)) {
+                    return Err(e);
+                }
                 // Which reader served the file is never silent.
                 let mut m = Self::parse_walk(d, hdr)?;
                 m.diagnostics
@@ -459,6 +463,26 @@ impl Model {
                 Ok(m)
             }
         }
+    }
+
+    /// The walk and the byte scans know only the UTF-16 string form, so
+    /// a file in the 8-bit form (§2) that the grammar does not read is
+    /// refused, with the form named. `why` is the grammar's refusal, or
+    /// for a label that names no release the grammar holds (so that it
+    /// was not tried) that label.
+    fn refuse_8bit(d: &[u8], why: Result<&str, &str>) -> Option<Error> {
+        header::is_8bit(d).then(|| {
+            Error(match why {
+                Ok(detail) => format!(
+                    "a file in the 8-bit string form (§2) is read by the grammar only, and \
+                     the grammar did not read it: {detail}"
+                ),
+                Err(label) => format!(
+                    "a file in the 8-bit string form (§2) is read by the grammar only, and \
+                     its label {label} names no release the grammar holds"
+                ),
+            })
+        })
     }
 
     /// The model by the whole-file grammar ([`crate::read17`]): the
@@ -491,7 +515,7 @@ impl Model {
         let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed))
             .ok_or("an instance names a definition the file does not hold")?;
         // A release without instance identifiers reads none (§14, 2013).
-        if crate::Release::of_version(&hdr.version).is_some_and(|r| !r.instance_has_guid()) {
+        if crate::Release::of_stream_label(&hdr.version).is_some_and(|r| !r.instance_has_guid()) {
             for p in m.geometry.iter_mut().flat_map(|g| g.placed.iter_mut()) {
                 p.guid.clear();
             }
@@ -500,6 +524,12 @@ impl Model {
             }
         }
         m.diagnostics.insert(0, Diagnostic::WholeFile);
+        if r.high_bytes > 0 {
+            m.diagnostics.push(Diagnostic::UnknownCodePage {
+                at: r.high_first,
+                bytes: r.high_bytes,
+            });
+        }
         if let Some((at, len)) = slack {
             m.diagnostics
                 .push(Diagnostic::SlackAfterLastRecord { at, len });
@@ -2298,6 +2328,8 @@ impl Model {
                             | Diagnostic::NewerRevision { .. }
                             | Diagnostic::MalformedMeta { .. }
                             | Diagnostic::SlackAfterLastRecord { .. }
+                            | Diagnostic::UnknownCodePage { .. }
+                            | Diagnostic::UnreadValue { .. }
                             | Diagnostic::EarlierCopy { .. }
                     )
             })
@@ -2420,6 +2452,18 @@ impl Model {
                         j.m_str("kind", "slack_after_last_record");
                         j.m_usize("at", *at);
                         j.m_usize("len", *len);
+                    }
+                    Diagnostic::UnknownCodePage { at, bytes } => {
+                        // Informational; serialized (see the filter above).
+                        j.m_str("kind", "unknown_code_page");
+                        j.m_usize("at", *at);
+                        j.m_usize("bytes", *bytes);
+                    }
+                    Diagnostic::UnreadValue { at, bytes } => {
+                        // Informational; serialized (see the filter above).
+                        j.m_str("kind", "unread_value");
+                        j.m_usize("at", *at);
+                        j.m_usize("bytes", *bytes);
                     }
                     Diagnostic::MalformedMeta { detail } => {
                         // Informational; serialized (see the filter above).
@@ -2991,6 +3035,11 @@ fn value_json(j: &mut Json, v: &crate::Value) {
         }
         Value::Direction(p) => {
             j.raw_str("direction");
+            j.comma();
+            j.f64_arr(p);
+        }
+        Value::Transform(p) => {
+            j.raw_str("transform");
             j.comma();
             j.f64_arr(p);
         }
