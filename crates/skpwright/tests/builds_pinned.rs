@@ -179,12 +179,15 @@ fn the_early_release_7_build_reads_whole() {
 fn transforms(m: &Model) -> Vec<[f64; 13]> {
     fn walk(d: &skpwright::Dictionary, out: &mut Vec<[f64; 13]>) {
         if d.name == "Paste" {
-            out.extend(d.entries.iter().filter(|e| e.0 == "Transform").map(
-                |e| match e.1 {
-                    skpwright::Value::Transform(t) => t,
-                    ref other => panic!("not a transform: {other:?}"),
-                },
-            ));
+            out.extend(
+                d.entries
+                    .iter()
+                    .filter(|e| e.0 == "Transform")
+                    .map(|e| match e.1 {
+                        skpwright::Value::Transform(t) => t,
+                        ref other => panic!("not a transform: {other:?}"),
+                    }),
+            );
         }
         d.children.iter().for_each(|c| walk(c, out));
     }

@@ -425,6 +425,9 @@ mod tests {
         m.diagnostics
             .push(skpwright::Diagnostic::UnreadValue { at: 0x50, bytes: 9 });
         let out = text(|o| summary("x.skp", &m, &data, o));
-        assert!(out.contains("note: an attribute value of 9 bytes at 0x50"), "{out}");
+        assert!(
+            out.contains("note: an attribute value of 9 bytes at 0x50"),
+            "{out}"
+        );
     }
 }
