@@ -92,6 +92,17 @@ releases, which changes three answers and one enum (see **Changed**).
   states how the saves were chosen and the written files checked. §16.15
   gives the integrity word as one rule for every entry layout, and
   §16.27 the numbers of the save history.
+- **Tests:** The opt-in `external_models` test takes a mixed
+  collection. It reads every `.skp` file under
+  `SKPWRIGHT_EXTERNAL_MODELS` once, each on its own thread with a
+  120-second limit, gives each file one outcome and reports them all.
+  It stopped at the first file it could not read. A file that is not a
+  SketchUp file is accepted. A file the reader refuses must be listed by
+  hash in `tests/external_exceptions.txt`. A run that reads fewer than
+  20 files fails, and a file over 100 MiB is skipped unless
+  `SKPWRIGHT_EXTERNAL_LARGE=1` is set. Run with that variable on a
+  local collection, the test read 8,515 `.skp` files with no failure:
+  7,947 of the stream container and 568 of the 2026 container.
 - **Tools:** `tools/skp26_dump.py` prints an archive file's entries,
   meta records, history and style items. The `compare` example lists
   every difference with `--list`.
