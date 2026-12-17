@@ -69,7 +69,7 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
             return Err(Error(format!("a layer line style names layer {l}")));
         }
     }
-    for &(l, _) in &f.layer_page_behaviour {
+    for &(l, _) in &f.layer_page_behavior {
         if l >= layers {
             return Err(Error(format!("a layer page behavior names layer {l}")));
         }
@@ -1069,7 +1069,7 @@ pub(crate) fn apply_layer_features(
 ) -> Vec<u64> {
     let f = &model.features;
     let mut folder_ids = Vec::new();
-    if !f.layer_line_styles.is_empty() || !f.layer_page_behaviour.is_empty() {
+    if !f.layer_line_styles.is_empty() || !f.layer_page_behavior.is_empty() {
         let styles: Vec<u64> = top
             .path_mut(&[0x0208, 0x4074, 0x4075])
             .and_then(|l| match &l.body {
@@ -1095,7 +1095,7 @@ pub(crate) fn apply_layer_features(
         {
             let mut layers: Vec<&mut Record> =
                 layers.iter_mut().filter(|r| r.tag == 0x3C8C).collect();
-            for &(l, b) in &f.layer_page_behaviour {
+            for &(l, b) in &f.layer_page_behavior {
                 if let Some(r) = layers.get_mut(l) {
                     r.set(Record::u32(0x3C90, b));
                 }
@@ -1190,7 +1190,7 @@ pub(crate) fn crs_section(c: &Crs) -> Record {
             fields.push((t, s.as_bytes().to_vec()));
         }
     }
-    if let Some(m) = c.map_unit_metres {
+    if let Some(m) = c.map_unit_meters {
         fields.push((0x7E9E, m.to_le_bytes().to_vec()));
     }
     for (t, b) in &c.unknown {
@@ -1440,7 +1440,7 @@ pub(crate) fn strip_to_row(
                 .count(),
             Feature::LayerFolders => folders(&f.layer_folders),
             Feature::LayerLineStyles => f.layer_line_styles.len(),
-            Feature::LayerPageBehaviour => f.layer_page_behaviour.len(),
+            Feature::LayerPageBehavior => f.layer_page_behavior.len(),
             Feature::PbrMaterials => f
                 .material_pbr
                 .iter()
@@ -1560,7 +1560,7 @@ pub(crate) fn strip_to_row(
                 }
             }
             Feature::LayerLineStyles => f.layer_line_styles.clear(),
-            Feature::LayerPageBehaviour => f.layer_page_behaviour.clear(),
+            Feature::LayerPageBehavior => f.layer_page_behavior.clear(),
             Feature::Crs => f.crs = None,
             Feature::PbrMaterials => f
                 .material_pbr

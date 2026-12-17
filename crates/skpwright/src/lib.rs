@@ -75,7 +75,7 @@ pub use release::Release;
 pub use revision::{ArchiveTarget, Revision, SaveEntry};
 pub(crate) use settings::WorkingStyle;
 pub use settings::{
-    Anchor, Animation, Axes, Behaviour, Camera, Dimension, DimensionDefaults, Font, Leader,
+    Anchor, Animation, Axes, Behavior, Camera, Dimension, DimensionDefaults, Font, Leader,
     MatchPhoto, RadialDimension, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes,
     Style, StyleItem, StyleValue, Text, TextDefaults, Units, Watermark,
 };
@@ -155,7 +155,7 @@ pub struct Definition {
     /// The library path the definition was loaded from (empty when none).
     pub source_path: String,
     /// Component behavior (§7.1, §16.5).
-    pub behaviour: Behaviour,
+    pub behavior: Behavior,
     /// UNIX time of the definition's last edit; 0 when the reader could
     /// not see it.
     pub timestamp: u32,
@@ -191,7 +191,7 @@ impl Default for Definition {
             kind: DefinitionKind::Component,
             description: String::new(),
             source_path: String::new(),
-            behaviour: Behaviour::default(),
+            behavior: Behavior::default(),
             timestamp: 0,
             map_index: None,
             thumbnail: None,

@@ -435,7 +435,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         let turns = SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed)
             && m.definitions
                 .iter()
-                .any(|d| Some(&d.name) == n.definition.as_ref() && d.behaviour.always_faces_camera);
+                .any(|d| Some(&d.name) == n.definition.as_ref() && d.behavior.always_faces_camera);
         let mut world = n.world;
         if turns {
             // The place alone: the last column of the first three rows.
@@ -1357,11 +1357,11 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     };
     check_eq!(planes(a), planes(b), "{what}: section planes");
 
-    // Definitions: behaviour and timestamp, by name.
-    let defs = |m: &Model| -> BTreeMap<String, (skpwright::Behaviour, u32)> {
+    // Definitions: behavior and timestamp, by name.
+    let defs = |m: &Model| -> BTreeMap<String, (skpwright::Behavior, u32)> {
         m.definitions
             .iter()
-            .map(|d| (d.name.clone(), (d.behaviour.clone(), d.timestamp)))
+            .map(|d| (d.name.clone(), (d.behavior.clone(), d.timestamp)))
             .collect()
     };
     let (fa, fb) = (defs(a), defs(b));

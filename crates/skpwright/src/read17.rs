@@ -163,7 +163,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
                 source: v.source.text(),
                 guid: hex(&v.guid),
                 timestamp: v.timestamp,
-                behaviour: Behaviour {
+                behavior: Behavior {
                     glues_to_surface: v.mid[28] != 0,
                     cuts_opening: v.mid[29] != 0,
                     glue_plane: u32::from_le_bytes([v.mid[30], v.mid[31], v.mid[32], v.mid[33]]),
@@ -1057,7 +1057,7 @@ fn style(
                 let value = match v {
                     StyleVal::U8(x) => Some(crate::StyleValue::Bool(*x != 0)),
                     StyleVal::U32(x) => Some(crate::StyleValue::Int(*x as i32)),
-                    StyleVal::Rgba(x) => Some(crate::StyleValue::Colour(*x)),
+                    StyleVal::Rgba(x) => Some(crate::StyleValue::Color(*x)),
                     StyleVal::F64(x) => Some(crate::StyleValue::Double(*x)),
                     StyleVal::F32(_) | StyleVal::Ptr(_) => None,
                 };
@@ -1315,7 +1315,7 @@ fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
             continue;
         };
         if l.tail != 0 {
-            out.layer_page_behaviour.push((i, l.tail));
+            out.layer_page_behavior.push((i, l.tail));
         }
         if let Some(s) = l
             .style

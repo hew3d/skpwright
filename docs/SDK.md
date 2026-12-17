@@ -60,7 +60,7 @@ println!("{} ({} definitions, {} materials)",
 |---|---|
 | `version`, `model_guid` | header identification (`model_guid` is `Some` for every file read, from the stream container's header or a 2026 file's `meta/meta.dat`, and `None` only for a model built in code) |
 | `container` | which file layout the model was read from: `Container::Stream` or `Container::Zip` |
-| `definitions` | component/group definitions (`name`, `guid`, map slot, `behaviour`, `timestamp`) |
+| `definitions` | component/group definitions (`name`, `guid`, map slot, `behavior`, `timestamp`) |
 | `instances` | placements: persistent id (`pid`), definition ref, 13-value transform, name, global store-map `slot` |
 | `geometry` | per-definition/root `GeometryRun`s: resolved `Topology` counts, a materialized `Mesh`, child `PlacedInstance`s, placed `SectionPlane`s, `GuidePoint`s and 3D `Polyline`s |
 | `materials`, `layers`, `guides`, `images` | appearance and document data |
@@ -134,7 +134,7 @@ structs, shared by both readers: `Camera`, `RenderingOptions`,
 `ShadowInfo`, `Units`, `Style`, `Watermark`, `Axes`, `TextDefaults`,
 `DimensionDefaults`, `Animation`, `SceneProperties`, `Scene`, `Font`,
 `Anchor`, `Leader`, `Text`, `Dimension`, `RadialDimension`, `Strokes`,
-`MatchPhoto`, and `Behaviour` (a definition's component behavior). Positions are in meters and angles in degrees,
+`MatchPhoto`, and `Behavior` (a definition's component behavior). Positions are in meters and angles in degrees,
 matching the rest of the API; the one value kept in the document's
 display unit is `Units::length_snap_length`.
 
@@ -208,7 +208,7 @@ scene names now reads `scene.name` on each `Scene`.
 `Text` and `Dimension` are annotation entities (persistent id, an
 `Anchor` — what they're attached to: kind, point, and the anchored
 entity's persistent id when one is stored — and a `font` index into
-`Model::fonts`); `Definition` gained `behaviour: Behaviour` (glue,
+`Model::fonts`); `Definition` gained `behavior: Behavior` (glue,
 cuts-opening, camera-facing, shadow flags) and `timestamp` (the
 definition's last-edit time, UNIX seconds, 0 when unavailable).
 
@@ -281,7 +281,7 @@ m.write("hatched.skp")?;
 | `render_hatch` | `Option<RenderHatch>`: the display settings' section hatch (`color` RGBA, scales, `rotation`, `pat_name`, `lines`, `texture_slots`); `None` while the defaults. `color` mirrors `section_fill_color`, which is the value a write takes |
 | `layer_folders` | `LayerFolder`s at the top of the tree: `name`, `hidden`, `hidden_on_new_pages`, `layers` (indices into `Model::layers`), `folders` (subfolders). A layer in no folder is listed nowhere |
 | `layer_line_styles` | `(layer index, line style index)`; the twelve stock styles are indices 0 to 11, 0 being `Solid Basic`. A file can hold more styles than those, and a writer leaves out a layer's index past 11 with a note naming the layer |
-| `layer_page_behaviour` | `(layer index, value)` for the layers whose value is not 0 |
+| `layer_page_behavior` | `(layer index, value)` for the layers whose value is not 0 |
 | `crs` | `Option<Crs>`: `eastings`, `northings`, `height`, `x_axis` (2D), `scale`, `name`, `description`, `map_zone`, `unknown` (records not understood, kept as `(tag, bytes)`) |
 | `material_pbr` | `(material index, PbrMaterial)`: `workflow`, `promo_state`, `enable_*` flags, `metallic_factor`, `roughness_factor`, `normal_map_style` (0 OpenGL, 1 DirectX), `normal_scale`, `occlusion_strength`, `base_color_factor`, `scale`, four `Option<PbrTexture>` slots (`metallic`, `roughness`, `normal`, `occlusion`; each with `id`, `path`, `file_name`, `png`), and the attributes and elements the reader does not type. A plain material is not listed. A material whose block is at the defaults apart from `promo_state` is listed, but is not counted by `features_used()` and takes no note when a write leaves the block out. A material with an occlusion slot also counts as `Feature::OcclusionMaps`, which a write at 2026 leaves out with a note |
 | `environments`, `current_environment` | `Environment`s (`name`, `description`, `rotation_angle`, `skybox_gain`, `reflection_gain`, `ibl_enabled`, `skybox_enabled`, `shadow_light_enabled`, `shadow_light_position`, `ibl_filename`, `image`, `hdr` bytes, `thumbnail` JPEG) and the index of the current one |

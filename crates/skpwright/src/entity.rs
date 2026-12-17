@@ -337,7 +337,7 @@ pub struct DefMeta {
     pub timestamp: u32,
     /// Component behavior (§7.1), decoded from the bytes after the
     /// timestamp.
-    pub behaviour: crate::settings::Behaviour,
+    pub behavior: crate::settings::Behavior,
     /// The first byte after the timestamp (§7.1).
     pub flag: bool,
     /// The three f64 after it, inches (§7.1).
@@ -1255,7 +1255,7 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
     let desc = ar.utf16()?;
     let source = ar.utf16()?; // library provenance path
     let timestamp = ar.u4()?;
-    // Behaviour (§7.1): after the timestamp come a u32 and 24 bytes, then
+    // Behavior (§7.1): after the timestamp come a u32 and 24 bytes, then
     // u8 glues, u8 cuts, u32 plane, u8 bits (1 faces the camera, 2 shadows
     // face the sun).
     let p = ar.pos;
@@ -1265,8 +1265,8 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
             .map_or(0.0, |b| f64::from_le_bytes(b.try_into().unwrap()))
     };
     let point_in = [f8_at(p + 1), f8_at(p + 9), f8_at(p + 17)];
-    let behaviour = match ar.d.get(p + 28..p + 39) {
-        Some(b) => crate::settings::Behaviour {
+    let behavior = match ar.d.get(p + 28..p + 39) {
+        Some(b) => crate::settings::Behavior {
             glues_to_surface: b[0] != 0,
             cuts_opening: b[1] != 0,
             glue_plane: u32::from_le_bytes([b[2], b[3], b[4], b[5]]),
@@ -1307,7 +1307,7 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
             source,
             guid,
             timestamp,
-            behaviour,
+            behavior,
             flag,
             point_in,
         }),

@@ -217,10 +217,10 @@ fn glue() {
     assert!(root(&m).mesh.faces.iter().any(|f| f.pid == 0x12b1));
     assert_eq!(root(&m).placed[0].pid, 0x130b);
     let d = &m.definitions[definition(&m, "GL")];
-    assert!(d.behaviour.glues_to_surface);
+    assert!(d.behavior.glues_to_surface);
     assert!(
         !m.definitions[definition(&m, "Chris")]
-            .behaviour
+            .behavior
             .glues_to_surface
     );
 }
@@ -464,7 +464,7 @@ fn model_to_file_to_model() {
         assert_eq!(names(&back), names(&m), "{f}");
         for (a, b) in back.definitions.iter().zip(&m.definitions) {
             assert_eq!(a.thumbnail_camera, b.thumbnail_camera, "{f}: {}", a.name);
-            assert_eq!(a.behaviour, b.behaviour, "{f}: {}", a.name);
+            assert_eq!(a.behavior, b.behavior, "{f}: {}", a.name);
             assert_eq!(a.kind, b.kind, "{f}: {}", a.name);
         }
         assert_eq!(back.fonts, m.fonts, "{f}");

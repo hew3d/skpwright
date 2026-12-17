@@ -94,9 +94,9 @@ fn a_guide_keeps_its_dash_pattern() {
 }
 
 #[test]
-fn the_stream_releases_keep_page_times_layer_behaviour_and_camera_width() {
+fn the_stream_releases_keep_page_times_layer_behavior_and_camera_width() {
     for y in ["2018", "2019", "2020", "2027"] {
-        let (pages, behaviour, width) = if y == "2027" {
+        let (pages, behavior, width) = if y == "2027" {
             (
                 "2027/k-page-times.skp",
                 "2027/f-layer-pagebehavior.skp",
@@ -115,13 +115,13 @@ fn the_stream_releases_keep_page_times_layer_behaviour_and_camera_width() {
         assert_eq!(extra[0].1.transition_s, Some(1.25), "{y}");
         assert_eq!(extra[0].1.delay_s, Some(3.5), "{y}");
         assert_eq!(
-            read(behaviour).features.layer_page_behaviour,
+            read(behavior).features.layer_page_behavior,
             [(1, 1)],
             "{y}"
         );
         assert_eq!(read(width).camera.unwrap().image_width, 50.0, "{y}");
     }
-    // A page's times and a layer's behaviour write to the stream and back.
+    // A page's times and a layer's behavior write to the stream and back.
     let m = read("2027/k-page-times.skp");
     let (bytes, notes) = m.to_release(Release::R2019).unwrap();
     assert!(
@@ -139,8 +139,8 @@ fn the_stream_releases_keep_page_times_layer_behaviour_and_camera_width() {
         "{notes:?}"
     );
     assert_eq!(
-        Model::parse(&bytes).unwrap().features.layer_page_behaviour,
-        m.features.layer_page_behaviour
+        Model::parse(&bytes).unwrap().features.layer_page_behavior,
+        m.features.layer_page_behavior
     );
 }
 
@@ -279,11 +279,11 @@ fn a_coordinate_system_keeps_its_datum_projection_unit_and_names() {
         ("tgl", |c| c.tgl_id == "tgl-1"),
         ("cal", |c| c.calibration_file_name == "cal.txt"),
         ("unit-feet", |c| {
-            c.map_unit == "foot" && c.map_unit_metres == Some(0.3048)
+            c.map_unit == "foot" && c.map_unit_meters == Some(0.3048)
         }),
         ("unit-us_survey_feet", |c| {
             c.map_unit == "US survey foot"
-                && c.map_unit_metres
+                && c.map_unit_meters
                     .is_some_and(|m| (m - 0.3048006096).abs() < 1e-9)
         }),
     ];

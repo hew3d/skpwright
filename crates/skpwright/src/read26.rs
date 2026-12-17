@@ -2025,7 +2025,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                 slots
                     .definition_name
                     .insert(id, text(d.get(DEFINITION_NAME)));
-                let behaviour = match crate::settings26::behaviour(&d) {
+                let behavior = match crate::settings26::behavior(&d) {
                     Ok(b) => b,
                     Err(_) => {
                         diagnostics.push(Diagnostic::Skipped {
@@ -2087,7 +2087,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                     guid,
                     ents,
                     rec,
-                    behaviour,
+                    behavior,
                     timestamp,
                     provenance,
                     (thumbnail, thumbnail_camera),
@@ -2165,7 +2165,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     let mut texts = Vec::new();
     let mut dimensions = Vec::new();
     let mut radial_dimensions = Vec::new();
-    for (id, name, guid, ents, rec, behaviour, timestamp, provenance, preview, flag) in &defs {
+    for (id, name, guid, ents, rec, behavior, timestamp, provenance, preview, flag) in &defs {
         definition_links.push((*id, definitions.len()));
         if let Ok(h) = drawing(ents) {
             let d = read_dictionaries(h.attrs);
@@ -2182,7 +2182,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             kind: provenance.0,
             description: provenance.1.clone(),
             source_path: provenance.2.clone(),
-            behaviour: behaviour.clone(),
+            behavior: behavior.clone(),
             timestamp: *timestamp,
             map_index: Some(*id as usize),
             thumbnail: preview.0.clone(),

@@ -1333,7 +1333,7 @@ impl<'m> Builder<'m> {
             if self.release.layer_has_words() {
                 if let Some(&(_, v)) = model
                     .features
-                    .layer_page_behaviour
+                    .layer_page_behavior
                     .iter()
                     .find(|(li, _)| *li == index)
                 {
@@ -2101,7 +2101,7 @@ impl<'m> Builder<'m> {
         for (k, v) in inches(d.point_m).iter().enumerate() {
             put(&mut mid, 1 + 8 * k, &v.to_le_bytes());
         }
-        let b = &d.behaviour;
+        let b = &d.behavior;
         mid[28] = b.glues_to_surface as u8;
         mid[29] = b.cuts_opening as u8;
         put(&mut mid, 30, &b.glue_plane.to_le_bytes());
@@ -2207,7 +2207,7 @@ impl<'m> Builder<'m> {
                     crate::StyleValue::Bool(b) => vec![StyleVal::U8(*b as u8)],
                     crate::StyleValue::Int(i) => vec![StyleVal::U32(*i as u32)],
                     crate::StyleValue::Double(f) => vec![StyleVal::F64(*f)],
-                    crate::StyleValue::Colour(c) => vec![StyleVal::Rgba(*c)],
+                    crate::StyleValue::Color(c) => vec![StyleVal::Rgba(*c)],
                     crate::StyleValue::Other { .. } => values,
                 },
                 _ => values,
@@ -2272,7 +2272,7 @@ impl<'m> Builder<'m> {
                 crate::StyleValue::Bool(b) => StyleVal::U8(*b as u8),
                 crate::StyleValue::Int(i) => StyleVal::U32(*i as u32),
                 crate::StyleValue::Double(f) => StyleVal::F64(*f),
-                crate::StyleValue::Colour(c) => StyleVal::Rgba(*c),
+                crate::StyleValue::Color(c) => StyleVal::Rgba(*c),
                 crate::StyleValue::Other { kind, text } => {
                     // A value every 2026 file holds loses nothing.
                     let constant = crate::xml26::STYLE_CONSTANTS
@@ -2636,7 +2636,7 @@ impl<'m> Builder<'m> {
                 if release.layer_has_words() {
                     0
                 } else {
-                    ft.layer_page_behaviour.len()
+                    ft.layer_page_behavior.len()
                 },
             ),
             ("the coordinate reference system", ft.crs.is_some() as usize),
@@ -2767,7 +2767,7 @@ impl<'m> Builder<'m> {
             ));
         }
         if !release.definition_has_extra()
-            && model.definitions.iter().any(|d| d.behaviour.extra != 0)
+            && model.definitions.iter().any(|d| d.behavior.extra != 0)
         {
             self.notes.push(format!(
                 "the behavior word after a definition's bits is not stored by release {}",
@@ -2778,7 +2778,7 @@ impl<'m> Builder<'m> {
             && model
                 .definitions
                 .iter()
-                .any(|d| d.behaviour.always_faces_camera || d.behaviour.shadows_face_sun)
+                .any(|d| d.behavior.always_faces_camera || d.behavior.shadows_face_sun)
         {
             self.notes.push(format!(
                 "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release {}",

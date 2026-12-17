@@ -504,7 +504,7 @@ fn as_held_by(mut m: Model, release: Release) -> Model {
     }
     if !release.definition_has_extra() {
         for d in &mut m.definitions {
-            d.behaviour.extra = 0;
+            d.behavior.extra = 0;
         }
     }
     if !release.photo_has_size() {
@@ -574,8 +574,8 @@ fn as_held_by(mut m: Model, release: Release) -> Model {
     }
     if !release.definition_has_bits() {
         for d in &mut m.definitions {
-            d.behaviour.always_faces_camera = false;
-            d.behaviour.shadows_face_sun = false;
+            d.behavior.always_faces_camera = false;
+            d.behavior.shadows_face_sun = false;
         }
     }
     if !release.guide_has_tail() {
@@ -790,13 +790,13 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
     {
         v.push("dictionary flags are not stored");
     }
-    if !release.definition_has_extra() && m.definitions.iter().any(|d| d.behaviour.extra != 0) {
+    if !release.definition_has_extra() && m.definitions.iter().any(|d| d.behavior.extra != 0) {
         v.push("the behavior word after a definition's bits is not stored");
     }
     if !release.definition_has_bits()
         && m.definitions
             .iter()
-            .any(|d| d.behaviour.always_faces_camera || d.behaviour.shadows_face_sun)
+            .any(|d| d.behavior.always_faces_camera || d.behavior.shadows_face_sun)
     {
         v.push("the behavior bits of definitions");
     }

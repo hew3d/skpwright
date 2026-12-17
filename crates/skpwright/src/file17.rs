@@ -1423,7 +1423,7 @@ fn definition(ar: &mut Ar, v: &mut Def17) -> R {
     ar.str(&mut v.description)?;
     ar.str(&mut v.source)?;
     ar.u32(&mut v.timestamp)?;
-    // The flag and the point, a zero run, then the behaviour, a u32 and
+    // The flag and the point, a zero run, then the behavior, a u32 and
     // the kind (§7.1).
     ar.bytes(&mut v.mid[..25])?;
     let n = ar.release().space_run_len();

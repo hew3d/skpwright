@@ -712,7 +712,7 @@ pub fn component_tree(
             kind: Default::default(),
             description: String::new(),
             source_path: String::new(),
-            behaviour: Default::default(),
+            behavior: Default::default(),
             timestamp: 0,
             map_index: None, // byte-scan path: the global slot is unknown
             thumbnail: None,

@@ -2211,7 +2211,7 @@ at the default document's, x-ray opacity and the fields past +178 as the
 default document's (6), `back_edges` false and the photo settings on at
 1.0 and 0.8 (7), scene thumbnails none (3 to 7), a guide unbounded (3), a
 camera target one inch along its direction (3), dictionary flags and
-`Behaviour::extra` 0 (3 to 6). A writer for the release says what it
+`Behavior::extra` 0 (3 to 6). A writer for the release says what it
 drops in a note and writes the rest.
 
 **Candidates.** The grammar fixes a place or a reading for each of
@@ -2976,7 +2976,7 @@ Behavior `0x1b58` (one-change pairs on a web-app component):
 | `0x1b5c` | u8: cuts an opening (kept when gluing is off) |
 | `0x1b5d` | u8: always faces the camera (set on the stock "Chris" figure) |
 | `0x1b5e` | u8: shadows face the sun |
-| `0x1b5a` | u32: 0, except `0x7A` and `0x7F` on two dynamic components (theater, feature-pack) — the same value as the 2017 field after the behavior bits (§7.1); meaning undecoded, carried as `Behaviour::extra` |
+| `0x1b5a` | u32: 0, except `0x7A` and `0x7F` on two dynamic components (theater, feature-pack) — the same value as the 2017 field after the behavior bits (§7.1); meaning undecoded, carried as `Behavior::extra` |
 
 An instance `0x1964`: drawing element (material ref = the instance's
 paint, inherited as in §9.4), name `0x1965`, transform `0x1966` (13 f64,

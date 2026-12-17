@@ -911,11 +911,11 @@ pub(crate) fn radial_dimensions(
 }
 
 /// A definition's `0x1b58` behavior (§16.5).
-pub(crate) fn behaviour(def: &Node<'_>) -> Result<Behaviour, Error> {
+pub(crate) fn behavior(def: &Node<'_>) -> Result<Behavior, Error> {
     let Some(b) = def.node(0x1B58)? else {
-        return Ok(Behaviour::default());
+        return Ok(Behavior::default());
     };
-    Ok(Behaviour {
+    Ok(Behavior {
         glues_to_surface: flag(b.get(0x1B5B)),
         glue_plane: uint(b.get(0x1B59)).unwrap_or(0),
         cuts_opening: flag(b.get(0x1B5C)),

@@ -855,7 +855,7 @@ impl Release {
     }
 
     /// The u32 between a definition's behavior bits and its kind
-    /// (§7.1, `Behaviour::extra`); absent before release 7 (§14, 6 → 7:
+    /// (§7.1, `Behavior::extra`); absent before release 7 (§14, 6 → 7:
     /// after the timestamp the template figure's definition of
     /// `corpus/6/box.skp` holds `01`, 32 zero bytes, `01` and then the
     /// kind, 4 bytes fewer than release 7's; a group's definition in

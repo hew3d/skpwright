@@ -82,7 +82,7 @@ fn nested_layer_folders() {
     // A hidden folder does not hide its layers.
     assert!(m.layers.iter().all(|l| l.visible));
     assert!(m.features.layer_line_styles.is_empty());
-    assert!(m.features.layer_page_behaviour.is_empty());
+    assert!(m.features.layer_page_behavior.is_empty());
 }
 
 #[test]
@@ -115,10 +115,10 @@ fn layer_line_styles() {
 }
 
 #[test]
-fn layer_page_behaviour() {
+fn layer_page_behavior() {
     let m = model("f-layer-pagebehavior");
     assert_eq!(m.layers[1].name, "PB");
-    assert_eq!(m.features.layer_page_behaviour, [(1, 1)]);
+    assert_eq!(m.features.layer_page_behavior, [(1, 1)]);
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn coordinate_reference_system() {
             vertical_datum: String::new(),
             map_projection: String::new(),
             map_unit: String::new(),
-            map_unit_metres: None,
+            map_unit_meters: None,
             tgl_id: String::new(),
             calibration_file_name: String::new(),
             unknown: vec![],
@@ -345,7 +345,7 @@ fn an_authored_model() {
         },
     ];
     m.features.layer_line_styles = vec![(0, 0), (4, 11), (5, 2)];
-    m.features.layer_page_behaviour = vec![(2, 1), (5, 7)];
+    m.features.layer_page_behavior = vec![(2, 1), (5, 7)];
     m.features.crs = Some(Crs {
         eastings: 1.5,
         northings: -2.25,
@@ -359,7 +359,7 @@ fn an_authored_model() {
         vertical_datum: String::new(),
         map_projection: "UTM".into(),
         map_unit: "foot".into(),
-        map_unit_metres: Some(0.3048),
+        map_unit_meters: Some(0.3048),
         tgl_id: String::new(),
         calibration_file_name: "cal.txt".into(),
         unknown: vec![(0x7EA1, vec![1, 2, 3])],
@@ -419,7 +419,7 @@ fn a_reference_that_names_nothing_is_refused() {
     m.features.layer_line_styles.push((7, 0));
     assert!(write(&m).is_err());
     let mut m = model("f-layer-pagebehavior");
-    m.features.layer_page_behaviour.push((8, 1));
+    m.features.layer_page_behavior.push((8, 1));
     assert!(write(&m).is_err());
     let mut m = model("g-crs");
     m.features
@@ -439,7 +439,7 @@ fn the_json_names_the_new_features() {
     let j = model("k-layer-ls-all").to_json();
     assert!(j.contains("\"layer_line_styles\""));
     let j = model("f-layer-pagebehavior").to_json();
-    assert!(j.contains("\"layer_page_behaviour\":[{\"layer\":1,\"value\":1}]"));
+    assert!(j.contains("\"layer_page_behavior\":[{\"layer\":1,\"value\":1}]"));
     let j = model("g-crs").to_json();
     assert!(j.contains("\"crs\"") && j.contains("\"TestCRS\""));
     assert!(j.contains("\"ambient_occlusion_distance\""));

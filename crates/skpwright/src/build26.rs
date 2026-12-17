@@ -3456,7 +3456,7 @@ fn build_document(
             container_id,
         );
         let guid = guid_bytes(&d.guid).unwrap_or_else(|| random_guid(&mut seed));
-        let b = &d.behaviour;
+        let b = &d.behavior;
         def_records.push(Record::kids(
             0x157C,
             vec![
@@ -3499,7 +3499,7 @@ fn build_document(
                     },
                 ),
                 Record::u32(0x1581, d.timestamp),
-                behaviour_record(b),
+                behavior_record(b),
                 Record::kids(0x1585, vec![Record::kids(0x251C, thumbnail_kids)]),
             ])
             .collect(),
@@ -4422,7 +4422,7 @@ fn build_document(
                     })
                     .collect(),
             ),
-            Record::kids(0x020E, vec![behaviour_record(&Default::default())]),
+            Record::kids(0x020E, vec![behavior_record(&Default::default())]),
             Record::u32(0x020F, 0),
         ],
     );
@@ -4656,7 +4656,7 @@ fn prune(r: &mut Record, row: &Row) {
     }
 }
 
-fn behaviour_record(b: &crate::Behaviour) -> Record {
+fn behavior_record(b: &crate::Behavior) -> Record {
     Record::kids(
         0x1B58,
         vec![

@@ -870,14 +870,14 @@ fn vertices_keep_their_stored_inches() {
 /// container's flag byte survives a 2026 write, and a 2017 write, which
 /// has no place for it, reads back without one.
 #[test]
-fn behaviour_extra_and_container_flags() {
+fn behavior_extra_and_container_flags() {
     let mut m = Model::read(corpus("2026/feature-pack.skp")).unwrap();
     let k = m
         .definitions
         .iter()
         .position(|d| d.map_index.is_some())
         .unwrap();
-    m.definitions[k].behaviour.extra = 0x7a;
+    m.definitions[k].behavior.extra = 0x7a;
     let map = m.definitions[k].map_index;
     let r = m.geometry.iter().position(|r| r.def_index == map).unwrap();
     m.geometry[r].container_flags = Some(5);
@@ -898,7 +898,7 @@ fn behaviour_extra_and_container_flags() {
             .container_flags
     };
     let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
-    assert_eq!(def(&b).behaviour.extra, 0x7a, "2026");
+    assert_eq!(def(&b).behavior.extra, 0x7a, "2026");
     assert_eq!(run(&b), Some(5), "2026");
     let b = Model::parse(
         &StreamDocument::from_model(&m, skpwright::Release::R2017)
@@ -906,7 +906,7 @@ fn behaviour_extra_and_container_flags() {
             .write(),
     )
     .unwrap();
-    assert_eq!(def(&b).behaviour.extra, 0x7a, "2017");
+    assert_eq!(def(&b).behavior.extra, 0x7a, "2017");
     assert_eq!(run(&b), None, "2017");
 }
 

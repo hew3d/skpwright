@@ -64,6 +64,7 @@ SketchUp changed its file layout in 2021. Below, an *older file* is one of relea
 - `Release::has_pids` and the other layout questions about older files panic for a 2021+ release. (6370976)
 - `Model::write`, which picks the release from the model's content, picks 2026 unless the model uses a feature only SketchUp 2027 saves. It picked 2027 for layer folders, layer line styles and physically based materials, and `Feature::since` now reports revision 17 for those. (6370976)
 - `Model::geo_located` is set when a dictionary at any depth holds `UsesGeoReferencing` set. It was read from the flat attribute list. (0cbcc2d)
+- Six public names take American spelling: `Behavior` (was `Behaviour`), `Definition::behavior`, `Features::layer_page_behavior`, `Feature::LayerPageBehavior`, `StyleValue::Color` and the coordinate reference system's `map_unit_meters`.
 
 #### CLI
 
@@ -79,6 +80,7 @@ SketchUp changed its file layout in 2021. Below, an *older file* is one of relea
 - A time, bytes, vector or direction value from a 2021+ file is `["time", …]`, `["bytes", …]`, `["vector", …]` or `["direction", …]`, where it was `["nil"]`. (0433deb)
 - A number that is infinite or not a number is `null`. It was printed as `inf` or `NaN`, which no JSON parser accepts. (0433deb)
 - `features.material_pbr` no longer lists a material that has only an attribute dictionary. (6370976)
+- The keys `behaviour` and `layer_page_behaviour` are now `behavior` and `layer_page_behavior`.
 
 #### Written files
 

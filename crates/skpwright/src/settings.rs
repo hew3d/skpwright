@@ -719,7 +719,7 @@ pub enum StyleValue {
     Bool(bool),
     Int(i32),
     Double(f64),
-    Colour([u8; 4]),
+    Color([u8; 4]),
     /// A 2026 variant type with no known 2017 counterpart (type 6 on
     /// items 8102, 8103 and 8107), with its text.
     Other {
@@ -1076,7 +1076,7 @@ impl Default for Dimension {
 
 /// A component definition's behavior (§7.1, §16.5).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Behaviour {
+pub struct Behavior {
     pub glues_to_surface: bool,
     /// 0 any, 1 horizontal, 2 vertical, 3 sloped.
     pub glue_plane: u32,

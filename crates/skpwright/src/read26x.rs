@@ -60,7 +60,7 @@ const LAYER_LIST: u16 = 0x3A99;
 const LAYER_FOLDERS: u16 = 0x3A9B;
 const LAYER: u16 = 0x3C8C;
 /// A layer's page behavior and line style (child of `0x3c8c`).
-const LAYER_PAGE_BEHAVIOUR: u16 = 0x3C90;
+const LAYER_PAGE_BEHAVIOR: u16 = 0x3C90;
 const LAYER_LINE_STYLE: u16 = 0x3C91;
 const FOLDER: u16 = 0x3E80;
 const FOLDER_NAME: u16 = 0x3E81;
@@ -450,8 +450,8 @@ fn layer_features(
             let Some(index) = entity_id(&l).ok().and_then(|id| layer_index(layers, id)) else {
                 continue;
             };
-            if let Some(b) = uint(l.get(LAYER_PAGE_BEHAVIOUR)).filter(|b| *b != 0) {
-                f.layer_page_behaviour.push((index, b));
+            if let Some(b) = uint(l.get(LAYER_PAGE_BEHAVIOR)).filter(|b| *b != 0) {
+                f.layer_page_behavior.push((index, b));
             }
             if let Some(sr) = l.get(LAYER_LINE_STYLE) {
                 match uint(Some(sr)).and_then(|id| line_styles.get(&id)) {
@@ -613,7 +613,7 @@ fn crs(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<Crs> {
         vertical_datum: text(n.get(0x7E9A)),
         map_projection: text(n.get(0x7E9B)),
         map_unit: text(n.get(0x7E9D)),
-        map_unit_metres: n
+        map_unit_meters: n
             .get(0x7E9E)
             .and_then(|r| r.data.get(..8))
             .map(|b| f64::from_le_bytes(b.try_into().unwrap())),

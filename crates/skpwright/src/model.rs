@@ -759,7 +759,7 @@ impl Model {
                 return None;
             };
             let (name, guid) = (&meta.name, &meta.guid);
-            let (behaviour, timestamp) = (&meta.behaviour, &meta.timestamp);
+            let (behavior, timestamp) = (&meta.behavior, &meta.timestamp);
             if let Ok(slot) = u32::try_from(ds.slot) {
                 definition_links.push((slot, definitions.len()));
             }
@@ -773,7 +773,7 @@ impl Model {
                 kind: crate::DefinitionKind::Component, // groups marked below
                 description: meta.desc.clone(),
                 source_path: meta.source.clone(),
-                behaviour: behaviour.clone(),
+                behavior: behavior.clone(),
                 timestamp: *timestamp,
                 map_index: Some(ds.slot),
                 thumbnail,
@@ -1889,8 +1889,8 @@ impl Model {
             j.m_str("name", &def.name);
             j.m_str("guid", &def.guid);
             j.m_usize("timestamp", def.timestamp as usize);
-            j.key("behaviour");
-            behaviour_json(j, &def.behaviour);
+            j.key("behavior");
+            behavior_json(j, &def.behavior);
             j.key("thumbnail");
             match &def.thumbnail {
                 Some(b) => j.raw_usize(b.len()),
@@ -3418,8 +3418,8 @@ fn features_json(j: &mut Json, f: &crate::Features, runs: &[crate::GeometryRun])
     };
     j.key("layer_line_styles");
     pairs_named(j, &f.layer_line_styles, "line_style");
-    j.key("layer_page_behaviour");
-    j.arr(&f.layer_page_behaviour, |j, p| {
+    j.key("layer_page_behavior");
+    j.arr(&f.layer_page_behavior, |j, p| {
         j.begin_obj();
         j.m_usize("layer", p.0);
         j.m_usize("value", p.1 as usize);
@@ -3647,7 +3647,7 @@ fn layer_folders_json(j: &mut Json, folders: &[crate::LayerFolder]) {
     });
 }
 
-fn behaviour_json(j: &mut Json, b: &crate::settings::Behaviour) {
+fn behavior_json(j: &mut Json, b: &crate::settings::Behavior) {
     j.begin_obj();
     j.m_bool("glues_to_surface", b.glues_to_surface);
     j.m_usize("glue_plane", b.glue_plane as usize);

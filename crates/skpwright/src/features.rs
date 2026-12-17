@@ -43,7 +43,7 @@ pub struct Features {
     /// SketchUp's authoring offers; the meaning of 1 is a candidate
     /// (non-default behavior when pages are added). Other values are
     /// kept as read.
-    pub layer_page_behaviour: Vec<(usize, u32)>,
+    pub layer_page_behavior: Vec<(usize, u32)>,
     /// The model's coordinate reference system (`0x0218 > 0x7e90`); `None`
     /// while the record is empty.
     pub crs: Option<Crs>,
@@ -105,8 +105,8 @@ impl Features {
         );
         add(Feature::LayerLineStyles, !self.layer_line_styles.is_empty());
         add(
-            Feature::LayerPageBehaviour,
-            !self.layer_page_behaviour.is_empty(),
+            Feature::LayerPageBehavior,
+            !self.layer_page_behavior.is_empty(),
         );
         add(Feature::Crs, self.crs.is_some());
         add(
@@ -188,8 +188,8 @@ pub enum Feature {
     ModifiedStyle,
     /// `Features::layer_line_styles` (§16.18).
     LayerLineStyles,
-    /// `Features::layer_page_behaviour` (§16.18).
-    LayerPageBehaviour,
+    /// `Features::layer_page_behavior` (§16.18).
+    LayerPageBehavior,
     /// `Features::crs` (§16.23).
     Crs,
     /// `Features::material_pbr` (§16.20).
@@ -250,7 +250,7 @@ impl Feature {
             Feature::CurrentStyle => "current style records",
             Feature::ModifiedStyle => "the modified flag of the current style",
             Feature::LayerLineStyles => "layer line styles",
-            Feature::LayerPageBehaviour => "layer page behaviors",
+            Feature::LayerPageBehavior => "layer page behaviors",
             Feature::Crs => "the coordinate reference system",
             Feature::PbrMaterials => "physically based materials",
             Feature::OcclusionMaps => "occlusion maps",
@@ -714,7 +714,7 @@ pub struct Crs {
     /// What the map unit is in meters (`0x7e9e`, an f64: 1 for `METRE`,
     /// 0.3048 for `foot`, 0.3048006096 for `US survey foot`); `None` when
     /// the file has no record.
-    pub map_unit_metres: Option<f64>,
+    pub map_unit_meters: Option<f64>,
     /// The `tgl_id` (`0x7e9f`).
     pub tgl_id: String,
     /// The calibration file name (`0x7ea0`).

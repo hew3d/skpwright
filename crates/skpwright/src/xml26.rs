@@ -493,7 +493,7 @@ pub(crate) fn value_item(v: &crate::StyleValue) -> (u32, String) {
     match v {
         crate::StyleValue::Bool(b) => (1, (*b as u8).to_string()),
         crate::StyleValue::Int(i) => (4, i.to_string()),
-        crate::StyleValue::Colour(c) => (4, (u32::from_le_bytes(*c) as i32).to_string()),
+        crate::StyleValue::Color(c) => (4, (u32::from_le_bytes(*c) as i32).to_string()),
         crate::StyleValue::Double(f) => (7, g17(*f)),
         crate::StyleValue::Other { kind, text } => (*kind, esc(text)),
     }
