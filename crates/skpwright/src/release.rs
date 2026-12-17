@@ -1078,6 +1078,22 @@ impl Release {
     /// An arc curve holds them too, before its head: `v8run/3/arc.skp`
     /// (pinned external evidence, `years-run.sha256`) the arc at 0xccc7 holds `f2 09`, a reference to an edge read
     /// before, and `0c 80`, a new edge written in the curve, at 0xccd6.
+    ///
+    /// A longer curve names the edges at the two ends of its chain, not
+    /// its first and last stored edge. An open chain: from its first
+    /// stored member, the end reached through that member's start vertex,
+    /// then the end reached through its end vertex, whichever way the
+    /// other edges run. A closed chain: its first stored member, then
+    /// the other member at that member's start vertex. An arc: the edges
+    /// at its start and end angle, which on these files is the same pair.
+    /// Every curve of the checkpoint set holds exactly the pair
+    /// `file17::curve_ends` chooses: in `corpus/3/render-aa-off.skp` the
+    /// curve at 0x7874 is read in the last edge of its chain and holds
+    /// `0c 80`, the chain's first edge written new, then that last edge;
+    /// the closed curve at 0x1ad7 holds `a8 00`, the edge it is read in,
+    /// first; the curves at 0x16fd and 0x5b75 have edges running both
+    /// ways; `corpus/3/annotation-order.skp` holds an arc at 0x4842e and
+    /// a full circle at 0x385d9.
     pub fn curve_has_ends(self) -> bool {
         (self < Release::R4).mutated(Rule::CurveHasEnds, self)
     }

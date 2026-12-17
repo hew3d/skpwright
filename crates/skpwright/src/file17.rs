@@ -2796,29 +2796,159 @@ pub(crate) fn write_flat_keeping(
 }
 
 /// The curves of a flattened file given the two edges a release before
-/// 4 names in each (§14, [`Release::curve_has_ends`]): the first and the
-/// last of the edges on the curve, in the order of their ids, which is
-/// the stream's in a file that was read.
+/// 4 names in each (§14, [`Release::curve_has_ends`]), as
+/// [`curve_ends`] chooses them.
 pub(crate) fn link_curve_ends(table: &mut std::collections::HashMap<u32, Body>) {
-    let mut edges: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
-    for (id, b) in table.iter() {
-        if let Body::Edge(e) = b {
-            if let Some(c) = e.curve.id() {
-                edges.entry(c).or_default().push(*id);
-            }
-        }
-    }
+    let ends = curve_ends(table);
     for (id, b) in table.iter_mut() {
-        let ends = match b {
+        let slot = match b {
             Body::Curve(c) => &mut c.ends,
             Body::ArcCurve(c) => &mut c.ends,
             _ => continue,
         };
-        if let Some(on) = edges.get_mut(id) {
-            on.sort_unstable();
-            *ends = [Ptr::Ref(on[0]), Ptr::Ref(on[on.len() - 1])];
+        if let Some(&(first, last)) = ends.get(id) {
+            *slot = [Ptr::Ref(first), Ptr::Ref(last)];
         }
     }
+}
+
+/// The two edges each curve of a flattened file names before release 4
+/// (§14, [`Release::curve_has_ends`]), by curve id, as SketchUp's own
+/// release 3 saves name them; every curve of the checkpoint set holds
+/// exactly this pair, in this order. Ids are the stream's order, so the
+/// lowest-id member is the edge the curve is first stored with.
+///
+/// - A plain open curve: from its lowest-id member, the edge at the end of
+///   the chain reached through that member's start vertex, then the edge
+///   at the end reached through its end vertex. Where the edges all run
+///   one way this is the edge whose start vertex is a chain end, then
+///   the one whose end vertex is.
+/// - A plain closed curve: the chain cut at the lowest-id member's start
+///   vertex, so that member, then the other member at that vertex.
+/// - An arc: the edges at its start and end angle ([`arc_end_edges`]),
+///   as the 2021+ writer names them (§16.4). On SketchUp's release 3
+///   arcs, whose edges all run along the sweep, the two rules agree.
+pub(crate) fn curve_ends(
+    table: &std::collections::HashMap<u32, Body>,
+) -> std::collections::HashMap<u32, (u32, u32)> {
+    use std::collections::HashMap;
+    let mut on: HashMap<u32, Vec<(u32, [u32; 2])>> = HashMap::new();
+    for (id, b) in table.iter() {
+        if let Body::Edge(e) = b {
+            if let (Some(c), Some(v0), Some(v1)) = (e.curve.id(), e.v0.id(), e.v1.id()) {
+                on.entry(c).or_default().push((*id, [v0, v1]));
+            }
+        }
+    }
+    let points: HashMap<u32, [f64; 3]> = table
+        .iter()
+        .filter_map(|(id, b)| match b {
+            Body::Vertex(v) => Some((*id, v.p)),
+            _ => None,
+        })
+        .collect();
+    let mut out = HashMap::new();
+    for (id, b) in table.iter() {
+        let arc = match b {
+            Body::Curve(_) => None,
+            Body::ArcCurve(c) => Some(c.params),
+            _ => continue,
+        };
+        let Some(members) = on.get_mut(id) else {
+            continue;
+        };
+        members.sort_unstable();
+        let ends = arc
+            .and_then(|p| arc_end_edges(members, &p, &points))
+            .unwrap_or_else(|| chain_ends(members));
+        out.insert(*id, ends);
+    }
+    out
+}
+
+/// The ends of a plain curve's chain ([`curve_ends`]), `members` in id
+/// order, in time linear in their number. Members that do not connect
+/// to the lowest-id one are not reached, and at a vertex where the
+/// chain branches the walk takes the lowest-id member. No committed
+/// file holds either: SketchUp's release 3 saves say nothing of them
+/// (`every_corpus_model_written_as_release_3_names_its_curve_ends`).
+fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
+    let mut at_vertex: std::collections::HashMap<u32, Vec<usize>> = Default::default();
+    for (i, (_, v)) in members.iter().enumerate() {
+        at_vertex.entry(v[0]).or_default().push(i);
+        if v[1] != v[0] {
+            at_vertex.entry(v[1]).or_default().push(i);
+        }
+    }
+    let first = members[0];
+    let closed = at_vertex.values().all(|on| on.len() != 1);
+    if closed {
+        let next = at_vertex[&first.1[0]].iter().find(|&&i| i != 0);
+        return (first.0, next.map_or(first.0, |&i| members[i].0));
+    }
+    // One record of the members walked serves both walks. On an open
+    // chain the two sides of the first member share no member, so it
+    // changes nothing; when they meet at one vertex (a first member of
+    // zero length) it keeps the second walk from naming the first
+    // walk's end again, so that a curve of two or more members names
+    // two edges, as every such curve of SketchUp's saves does.
+    let mut used = vec![false; members.len()];
+    let mut walk = |side: usize| {
+        let (mut cur, mut at) = (0, first.1[side]);
+        used[0] = true;
+        while let Some(&i) = at_vertex[&at].iter().find(|&&i| !used[i]) {
+            used[i] = true;
+            let v = members[i].1;
+            at = if v[0] == at { v[1] } else { v[0] };
+            cur = i;
+        }
+        members[cur].0
+    };
+    let a = walk(0);
+    let z = walk(1);
+    (a, z)
+}
+
+/// The edges at an arc's start and end angle (as `build26`'s
+/// `arc_end_edges` finds them), from the 14 f64 of a `CArcCurve` (§6.4:
+/// centre, normal, x axis, start and end angle, y axis): each edge is
+/// placed by the angle of its middle, counted from the middle of the
+/// sweep, so a full circle's seam still finds the nearest edge. An edge
+/// spanning more than half a turn is placed by its chord's middle, on
+/// the far side. `None`, and the chain rule instead, when a member's
+/// vertex is missing or every member sits at one angle.
+fn arc_end_edges(
+    members: &[(u32, [u32; 2])],
+    p: &[f64; 14],
+    points: &std::collections::HashMap<u32, [f64; 3]>,
+) -> Option<(u32, u32)> {
+    use std::f64::consts::{PI, TAU};
+    let mut sweep = (p[10] - p[9]).rem_euclid(TAU);
+    // A full circle's `(start + TAU) - start` is often a rounding step off
+    // one turn, which leaves a sweep of nearly 0.
+    const ROUNDING: f64 = 1e-9;
+    if !(ROUNDING..=TAU - ROUNDING).contains(&sweep) {
+        sweep = TAU;
+    }
+    let half = p[9] + sweep / 2.0;
+    let (x, y) = ([p[6], p[7], p[8]], [p[11], p[12], p[13]]);
+    let place = |v: &[u32; 2]| -> Option<f64> {
+        let (a, b) = (points.get(&v[0])?, points.get(&v[1])?);
+        let d: [f64; 3] = std::array::from_fn(|k| (a[k] + b[k]) / 2.0 - p[k]);
+        let dot = |u: [f64; 3]| d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+        Some((dot(y).atan2(dot(x)) - half + PI).rem_euclid(TAU) - PI)
+    };
+    let places = members
+        .iter()
+        .map(|(id, v)| Some((place(v)?, *id)))
+        .collect::<Option<Vec<_>>>()?;
+    let first = places.iter().min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let last = places.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    // One edge has no direction, and members at one angle none to read.
+    if members.len() > 1 && first.0 == last.0 {
+        return None;
+    }
+    Some((first.1, last.1))
 }
 
 /// A camera as a release before 4 holds it (§14,
@@ -2953,6 +3083,507 @@ mod tests {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// A curve's members as the writer takes them: edges naming the curve
+    /// and both their vertices, `(id, [v0, v1])` in id order, by curve id.
+    fn curve_members(
+        table: &std::collections::HashMap<u32, Body>,
+    ) -> std::collections::HashMap<u32, Vec<(u32, [u32; 2])>> {
+        let mut on: std::collections::HashMap<u32, Vec<(u32, [u32; 2])>> = Default::default();
+        for (id, b) in table {
+            if let Body::Edge(e) = b {
+                if let (Some(c), Some(v0), Some(v1)) = (e.curve.id(), e.v0.id(), e.v1.id()) {
+                    on.entry(c).or_default().push((*id, [v0, v1]));
+                }
+            }
+        }
+        for m in on.values_mut() {
+            m.sort_unstable();
+        }
+        on
+    }
+
+    /// The shape of a curve's members: `"one"` edge, an `"open"` or a
+    /// `"closed"` chain, or `"other"` (a branch, a vertex shared by more
+    /// than two members, or members that do not connect); and whether
+    /// its edges all run one way along it.
+    fn chain_shape(m: &[(u32, [u32; 2])]) -> (&'static str, bool) {
+        use std::collections::HashMap;
+        if m.len() == 1 {
+            return ("one", true);
+        }
+        let (mut degree, mut starts, mut stops) = (
+            HashMap::<u32, usize>::new(),
+            HashMap::<u32, usize>::new(),
+            HashMap::<u32, usize>::new(),
+        );
+        for (_, [a, z]) in m {
+            *degree.entry(*a).or_default() += 1;
+            *degree.entry(*z).or_default() += 1;
+            *starts.entry(*a).or_default() += 1;
+            *stops.entry(*z).or_default() += 1;
+        }
+        let one_way = starts.values().chain(stops.values()).all(|&n| n == 1);
+        let ends = degree.values().filter(|&&d| d == 1).count();
+        // A chain is connected: as many vertices as members, or one more.
+        let simple =
+            degree.values().all(|&d| d <= 2) && degree.len() == m.len() + usize::from(ends == 2);
+        match (simple, ends) {
+            (true, 2) => ("open", one_way),
+            (true, 0) => ("closed", one_way),
+            _ => ("other", one_way),
+        }
+    }
+
+    /// The two pointers of every curve of SketchUp's own release 3 saves
+    /// (the checkpoint set, and any release 3 file among the pairs) are
+    /// exactly the pair the writer chooses from the same members, in
+    /// order, in every class: one-edge curves, open chains running one
+    /// way or both ways, closed chains, open arcs and full circles.
+    #[test]
+    fn release_3_saves_store_the_curve_ends_the_writer_chooses() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(root.join("3"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let mut pairs = vec![root.join("pairs")];
+        while let Some(d) = pairs.pop() {
+            for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
+                if p.is_dir() {
+                    pairs.push(p);
+                } else if grammar_release(&p) == Some(Release::R3) {
+                    paths.push(p);
+                }
+            }
+        }
+        paths.retain(|p| p.extension().and_then(|e| e.to_str()) == Some("skp"));
+        paths.sort();
+        let mut classes: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut wrong = Vec::new();
+        for p in &paths {
+            let mut f = File17::read(&std::fs::read(p).unwrap()).unwrap();
+            let table = flatten(&mut f);
+            let members = curve_members(&table);
+            let chosen = curve_ends(&table);
+            for (cid, b) in &table {
+                let (ends, kind) = match b {
+                    Body::Curve(c) => (&c.ends, "plain"),
+                    Body::ArcCurve(c) => (&c.ends, "arc"),
+                    _ => continue,
+                };
+                let (shape, one_way) = chain_shape(&members[cid]);
+                let way = if one_way { "one way" } else { "both ways" };
+                *classes.entry(format!("{kind} {shape} {way}")).or_default() += 1;
+                let stored = (ends[0].id().unwrap(), ends[1].id().unwrap());
+                if chosen.get(cid) != Some(&stored) {
+                    wrong.push(format!(
+                        "{} curve {cid} ({kind} {shape} {way}): stored {stored:?}, chosen {:?}",
+                        p.display(),
+                        chosen.get(cid)
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let counts: Vec<(&str, usize)> = classes.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert_eq!(
+            counts,
+            [
+                ("arc closed one way", 21),
+                ("arc open one way", 54),
+                ("plain closed both ways", 10),
+                ("plain one one way", 1014),
+                ("plain open both ways", 80),
+                ("plain open one way", 772),
+            ],
+            "{} files",
+            paths.len()
+        );
+    }
+
+    /// The curves of a release 3 table whose two end pointers break the
+    /// rule SketchUp's release 3 saves keep (§14,
+    /// [`Release::curve_has_ends`]), checked otherwise than
+    /// [`curve_ends`] finds them: an open chain is walked from its first
+    /// pointer to its second, and must enter its lowest-id member
+    /// through that member's start vertex; a closed chain names its
+    /// lowest-id member and a neighbour at its start vertex; an open
+    /// arc's pointers hold the vertices nearest its start and end angle,
+    /// a full circle's the edges on either side of the vertex at its
+    /// start angle. A curve whose members are not one chain is a fault.
+    fn curve_end_faults(table: &std::collections::HashMap<u32, Body>) -> Vec<String> {
+        use std::f64::consts::{PI, TAU};
+        let point = |id: u32| match table.get(&id) {
+            Some(Body::Vertex(v)) => v.p,
+            _ => [f64::NAN; 3],
+        };
+        let members = curve_members(table);
+        let mut faults = Vec::new();
+        for (cid, b) in table {
+            let (ends, arc) = match b {
+                Body::Curve(c) => (&c.ends, None),
+                Body::ArcCurve(c) => (&c.ends, Some(&c.params)),
+                _ => continue,
+            };
+            let Some(m) = members.get(cid) else { continue };
+            let (Some(a), Some(z)) = (ends[0].id(), ends[1].id()) else {
+                faults.push(format!("curve {cid}: an end pointer is null"));
+                continue;
+            };
+            let fault =
+                |why: &str| format!("curve {cid} ({} edges): ends {a}, {z}: {why}", m.len());
+            let of = |e: u32| m.iter().find(|(id, _)| *id == e).map(|(_, v)| *v);
+            let (Some(va), Some(vz)) = (of(a), of(z)) else {
+                faults.push(fault("an end is not a member"));
+                continue;
+            };
+            let (shape, _) = chain_shape(m);
+            if shape == "other" {
+                faults.push(fault("the members are not one chain"));
+                continue;
+            }
+            if shape == "one" {
+                if a != m[0].0 || z != m[0].0 {
+                    faults.push(fault("not its one edge"));
+                }
+                continue;
+            }
+            if let Some(p) = arc {
+                // Each vertex's angle, from the middle of the sweep.
+                let (c, x, y) = (
+                    [p[0], p[1], p[2]],
+                    [p[6], p[7], p[8]],
+                    [p[11], p[12], p[13]],
+                );
+                let mut sweep = (p[10] - p[9]).rem_euclid(TAU);
+                if !(1e-9..=TAU - 1e-9).contains(&sweep) {
+                    sweep = TAU;
+                }
+                let half = p[9] + sweep / 2.0;
+                let angle = |v: u32| {
+                    let q = point(v);
+                    let d: [f64; 3] = std::array::from_fn(|k| q[k] - c[k]);
+                    let dot = |u: [f64; 3]| d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+                    (dot(y).atan2(dot(x)) - half + PI).rem_euclid(TAU) - PI
+                };
+                let vs: Vec<u32> = m.iter().flat_map(|(_, v)| *v).collect();
+                let lo = vs
+                    .iter()
+                    .copied()
+                    .min_by(|p, q| angle(*p).total_cmp(&angle(*q)))
+                    .unwrap();
+                let hi = vs
+                    .iter()
+                    .copied()
+                    .max_by(|p, q| angle(*p).total_cmp(&angle(*q)))
+                    .unwrap();
+                if shape == "open" && (!va.contains(&lo) || !vz.contains(&hi)) {
+                    faults.push(fault("not the edges at the arc's start and end angle"));
+                }
+                // A full circle: both ends hold the vertex at the start
+                // angle, the first leaving it along the sweep, the second
+                // arriving at it.
+                if shape == "closed" {
+                    let from_start = |v: u32| (angle(v) + PI).rem_euclid(TAU);
+                    let seam = vs
+                        .iter()
+                        .copied()
+                        .min_by(|p, q| {
+                            let off = |v: u32| from_start(v).min(TAU - from_start(v));
+                            off(*p).total_cmp(&off(*q))
+                        })
+                        .unwrap();
+                    let other = |e: [u32; 2]| if e[0] == seam { e[1] } else { e[0] };
+                    if a == z
+                        || !va.contains(&seam)
+                        || !vz.contains(&seam)
+                        || from_start(other(va)) >= PI
+                        || from_start(other(vz)) <= PI
+                    {
+                        faults.push(fault("not the edges on either side of the circle's seam"));
+                    }
+                }
+                continue;
+            }
+            let low = m[0];
+            if shape == "closed" {
+                if a != low.0 || z == a || !vz.contains(&low.1[0]) {
+                    faults.push(fault(
+                        "not the lowest-id member and its neighbour at its start",
+                    ));
+                }
+                continue;
+            }
+            // The two pointers hold the chain's two free vertices, one
+            // each.
+            let free: Vec<u32> = m
+                .iter()
+                .flat_map(|(_, v)| *v)
+                .filter(|x| m.iter().filter(|(_, w)| w.contains(x)).count() == 1)
+                .collect();
+            let Some(&start) = free.iter().find(|x| va.contains(x)) else {
+                faults.push(fault("the first is not an edge at an end of the chain"));
+                continue;
+            };
+            if a == z || !free.iter().any(|x| *x != start && vz.contains(x)) {
+                faults.push(fault("the second is not the edge at the chain's other end"));
+                continue;
+            }
+            // Walk from the first pointer along the chain to the lowest-id
+            // member, noting the vertex it is entered through.
+            let mut at = start;
+            let (mut cur, mut used) = (a, vec![a]);
+            let mut entered = at;
+            loop {
+                let v = of(cur).unwrap();
+                if cur == low.0 {
+                    break;
+                }
+                at = if v[0] == at { v[1] } else { v[0] };
+                entered = at;
+                match m
+                    .iter()
+                    .find(|(id, w)| !used.contains(id) && w.contains(&at))
+                {
+                    Some((id, _)) => {
+                        cur = *id;
+                        used.push(cur);
+                    }
+                    None => break,
+                }
+            }
+            if cur != low.0 || entered != low.1[0] {
+                faults.push(fault(
+                    "the lowest-id member is not entered through its start vertex",
+                ));
+            }
+        }
+        faults.sort();
+        faults
+    }
+
+    /// A table of one curve: vertices `(id, point)`, member edges `(id,
+    /// v0, v1)`, and the curve (id 100) with its two pointers.
+    fn one_curve(
+        vertices: &[(u32, [f64; 3])],
+        edges: &[(u32, u32, u32)],
+        curve: Body,
+    ) -> std::collections::HashMap<u32, Body> {
+        let mut t: std::collections::HashMap<u32, Body> = Default::default();
+        for &(id, p) in vertices {
+            t.insert(
+                id,
+                Body::Vertex(Vertex17 {
+                    pre: Default::default(),
+                    p,
+                }),
+            );
+        }
+        for &(id, v0, v1) in edges {
+            t.insert(
+                id,
+                Body::Edge(Box::new(Edge17 {
+                    v0: Ptr::Ref(v0),
+                    v1: Ptr::Ref(v1),
+                    curve: Ptr::Ref(100),
+                    ..Default::default()
+                })),
+            );
+        }
+        t.insert(100, curve);
+        t
+    }
+
+    fn plain(a: u32, z: u32) -> Body {
+        Body::Curve(Curve17 {
+            ends: [Ptr::Ref(a), Ptr::Ref(z)],
+            members: 0,
+            ..Default::default()
+        })
+    }
+
+    /// A first member of zero length at vertex 10 beside one from 10 to
+    /// 11: the walk through its start vertex reaches the second member,
+    /// at the free vertex 11; the walk through its end vertex, the same
+    /// vertex, finds nothing left and ends at the first member itself.
+    /// Two members, two edges named.
+    #[test]
+    fn a_zero_length_first_member_names_itself_second() {
+        assert_eq!(chain_ends(&[(1, [10, 10]), (2, [10, 11])]), (2, 1));
+    }
+
+    /// An open chain 1-2-3-4-5 whose lowest-id member (10) is the third
+    /// edge, running 3 → 4, and whose second edge runs against it: the
+    /// end reached through vertex 3 is the edge at vertex 1, the end
+    /// reached through vertex 4 the edge at vertex 5. A first pointer
+    /// that is not at an end is a fault.
+    #[test]
+    fn an_open_chain_names_its_end_edges_from_the_lowest_id_member() {
+        let v: Vec<(u32, [f64; 3])> = (1..=5).map(|i| (i, [f64::from(i), 0.0, 0.0])).collect();
+        let edges = [(11, 1, 2), (12, 3, 2), (10, 3, 4), (13, 4, 5)];
+        let right = one_curve(&v, &edges, plain(11, 13));
+        assert_eq!(curve_ends(&right)[&100], (11, 13));
+        assert!(curve_end_faults(&right).is_empty());
+        for (a, z) in [(12, 13), (13, 11), (11, 10), (11, 11)] {
+            let wrong = one_curve(&v, &edges, plain(a, z));
+            assert!(!curve_end_faults(&wrong).is_empty(), "{a}, {z}");
+        }
+    }
+
+    /// A full circle of four edges, start angle 0, the edges running
+    /// along the sweep: the pair is the edge leaving the vertex at angle
+    /// 0, then the edge arriving there. Any other two neighbours, or the
+    /// right two in the other order, are a fault.
+    #[test]
+    fn a_full_circle_names_the_edges_at_its_seam() {
+        let v = [
+            (1, [1.0, 0.0, 0.0]),
+            (2, [0.0, 1.0, 0.0]),
+            (3, [-1.0, 0.0, 0.0]),
+            (4, [0.0, -1.0, 0.0]),
+        ];
+        let edges = [(12, 2, 3), (11, 1, 2), (13, 3, 4), (14, 4, 1)];
+        let circle = |a: u32, z: u32| {
+            let mut params = [0.0; 14];
+            params[5] = 1.0; // normal z
+            params[6] = 1.0; // x axis
+            params[10] = std::f64::consts::TAU;
+            params[12] = 1.0; // y axis
+            one_curve(
+                &v,
+                &edges,
+                Body::ArcCurve(Box::new(ArcCurve17 {
+                    ends: [Ptr::Ref(a), Ptr::Ref(z)],
+                    params,
+                    ..Default::default()
+                })),
+            )
+        };
+        assert_eq!(curve_ends(&circle(11, 14))[&100], (11, 14));
+        assert!(curve_end_faults(&circle(11, 14)).is_empty());
+        for (a, z) in [(12, 11), (11, 12), (14, 11), (13, 14)] {
+            assert!(!curve_end_faults(&circle(a, z)).is_empty(), "{a}, {z}");
+        }
+    }
+
+    /// The independent check agrees with SketchUp's saves.
+    #[test]
+    fn release_3_saves_meet_the_curve_end_check() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/3");
+        let mut curves = 0;
+        for p in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()) {
+            if p.extension().and_then(|e| e.to_str()) != Some("skp") {
+                continue;
+            }
+            let mut f = File17::read(&std::fs::read(&p).unwrap()).unwrap();
+            let table = flatten(&mut f);
+            curves += curve_members(&table).len();
+            let faults = curve_end_faults(&table);
+            assert!(faults.is_empty(), "{}:\n{}", p.display(), faults.join("\n"));
+        }
+        assert_eq!(curves, 1951);
+    }
+
+    /// A release 3 file written from a model names the ends of each curve
+    /// as SketchUp's saves do, though the edges of a curve are stored in
+    /// another order than along its chain. The number of curves written.
+    fn assert_release_3_curve_ends(p: &std::path::Path) -> usize {
+        let m = crate::Model::read(p).unwrap();
+        let built = crate::build17::from_model_for(&m, Release::R3).unwrap();
+        let mut f = File17::read(&built.file.write().unwrap()).unwrap();
+        let table = flatten(&mut f);
+        let faults = curve_end_faults(&table);
+        assert!(
+            faults.is_empty(),
+            "{} written as release 3: {} curves\n{}",
+            p.display(),
+            faults.len(),
+            faults.join("\n")
+        );
+        curve_members(&table).len()
+    }
+
+    #[test]
+    fn a_release_3_file_names_the_chain_ends_of_its_curves() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        for name in [
+            "2027/attr-nested.skp",
+            "2017/attr-nested.skp",
+            "2027/g-env.skp",
+        ] {
+            assert!(assert_release_3_curve_ends(&root.join(name)) > 10, "{name}");
+        }
+        // A curve of SketchUp's own release 3 save whose edges run both
+        // ways, written again: the pair it stores, in its order.
+        let p = root.join("3/render-aa-off.skp");
+        let m = crate::Model::read(&p).unwrap();
+        let built = crate::build17::from_model_for(&m, Release::R3).unwrap();
+        let written = File17::read(&built.file.write().unwrap()).unwrap();
+        let native = File17::read(&std::fs::read(&p).unwrap()).unwrap();
+        let pairs = |mut f: File17| {
+            let t = flatten(&mut f);
+            let mut out: Vec<String> = t
+                .values()
+                .filter_map(|b| match b {
+                    Body::Curve(c) => Some((c.ends[0].id()?, c.ends[1].id()?)),
+                    _ => None,
+                })
+                .map(|(a, z)| {
+                    let pt = |e: u32| match &t[&e] {
+                        Body::Edge(e) => [e.v0.id(), e.v1.id()].map(|v| match v.map(|v| &t[&v]) {
+                            Some(Body::Vertex(v)) => v.p.map(|x| (x * 1e6).round() as i64),
+                            _ => [0; 3],
+                        }),
+                        _ => [[0; 3]; 2],
+                    };
+                    format!("{:?} {:?}", pt(a), pt(z))
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(pairs(written), pairs(native));
+    }
+
+    /// Every committed model of either container written as release 3:
+    /// the stream releases and the 2026 container, the third-party
+    /// benchmark among them.
+    #[test]
+    fn every_corpus_model_written_as_release_3_names_its_curve_ends() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|d| d.is_dir() && !["model", "pairs"].iter().any(|n| d.ends_with(n)))
+            .collect();
+        dirs.sort();
+        let (mut files, mut curves) = (0, 0);
+        for d in &dirs {
+            let mut ps: Vec<PathBuf> = std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            ps.sort();
+            for p in ps {
+                if p.extension().and_then(|e| e.to_str()) != Some("skp") {
+                    continue;
+                }
+                curves += assert_release_3_curve_ends(&p);
+                files += 1;
+            }
+        }
+        eprintln!(
+            "{files} files of {} directories, {curves} curves written as release 3",
+            dirs.len()
+        );
+        assert_eq!(dirs.len(), 22);
+        // Every file is written; none is skipped.
+        assert_eq!((files, curves), (490, 64_335));
     }
 
     /// The directory a release's files are kept in: `2016` for 2016, `8`

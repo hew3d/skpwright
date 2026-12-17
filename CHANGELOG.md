@@ -299,11 +299,16 @@ releases, which changes three answers and one enum (see **Changed**).
 
 ### Fixed
 
+- **Writer:** A curve of a file written as release 3 named its lowest
+  and highest edge as its two ends. SketchUp drops a curve whose
+  pointers are not the ends of its chain, so some curves of such a file
+  were lost on opening it. The writer now stores the pair every curve
+  of the release 3 corpus files stores (spec §14.4).
 - A style item with no form in a stream release was noted twice, once
   for the saved style and once for the current settings. The note is
   listed once.
-- Writing a file of 2021 to 2025 by content (`Model::write`) gave `{27.0.267}` at revision 18 for many of them;
-  it gives `{26.2.0}`.
+- Writing a file of 2021 to 2025 by content (`Model::write`) gave
+  `{27.0.267}` at revision 18 for many of them; it gives `{26.2.0}`.
 - A material with an attribute dictionary was reported as physically
   based.
 - A scene of a file before 2025 could read as saving an environment, and

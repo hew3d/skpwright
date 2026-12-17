@@ -2120,15 +2120,26 @@ bumps `CComponentBehavior` 3 → 4, `CConstructionLine` 0 → 1, `CCurve`
   u32 at the end (`corpus/3/box.skp`: `Layer0` at 0xe84; the layer ends
   17 bytes after its empty string, 21 in release 4).
 - **`curve_has_ends` (`CCurve` 3).** Two edge pointers head a curve,
-  before its byte and member count: the edge the curve is read in and the
-  last edge, written inline where new (`corpus/3/box.skp`: curve
-  declared at 0xfa2, `0d 00 0d 00` at 0xfae, slot 13 being the edge
-  declared at 0xf4f; `arc.skp`†, `years-run.sha256`: arc declared at
-  0xccc7, `f2 09 0c 80` at 0xccd6, the first edge a back-reference and
-  the last new). Both
-  pointers are confirmed only on single-edge curves and on `arc.skp`;
-  for a longer curve the second is taken as the last edge in stream
-  order (**candidate**).
+  before its byte and member count, each written inline where new. A
+  curve of one edge names it twice (`corpus/3/box.skp`: curve declared
+  at 0xfa2, `0d 00 0d 00` at 0xfae, slot 13 being the edge declared at
+  0xf4f). A longer curve names the two ends of its chain, in an order
+  set by its first stored edge, the member with the lowest slot: the
+  first pointer is the end reached from that edge through its start
+  vertex, the second the end reached through its end vertex
+  (`corpus/3/render-aa-off.skp`: 0x7874, twelve edges that run one way,
+  the first pointer written new and the second a back-reference to the
+  edge the curve is read in; 0x16fd and 0x5b75, edges that run both
+  ways). A closed curve names its first stored edge, then the other
+  member at that edge's start vertex (0x1ad7). An arc names the edges at
+  its start and end angle, which is the same pair
+  (`corpus/3/annotation-order.skp`: 0x4842e, an open arc; 0x385d9, a
+  full circle; `arc.skp`†, `years-run.sha256`: `f2 09 0c 80` at 0xccd6).
+  All 1,951 curves of the release 3 set store that pair, 937 of them
+  with two or more edges. No file holds a closed curve that is not an arc
+  and whose edges all run one way, or an arc whose edges run against its sweep; for those
+  the rule is a **candidate**. SketchUp drops a curve whose pointers
+  are not its ends (a written file re-saved by SketchUp Make 2017).
 - **The scene list's preamble (§4, `has_attributes`).** The document's
   shadow record holds 13 bytes after the north vector in every release, a
   scene's 14; the scene list's entity preamble follows the document's,
@@ -2196,9 +2207,9 @@ drops in a note and writes the rest.
 these, and the corpus cannot tell it from another: the place of the 4
 bytes of `photo_tail_len`, the split of the zero run around the option
 sets (`option_sets_after_axes`), the
-scene byte of `scene_has_photo`, the zero bytes of `space_run_len`, of
-`rendering_parts` (release 4's first gap) and of `has_view_watermarks`,
-and the second end pointer of a multi-edge `curve_has_ends`.
+scene byte of `scene_has_photo`, and the zero bytes of `space_run_len`,
+of `rendering_parts` (release 4's first gap) and of
+`has_view_watermarks`.
 
 **Byte probes of the checkpoint set.** The 273-character description of
 `long-name.skp` is present byte for byte in every release, behind the

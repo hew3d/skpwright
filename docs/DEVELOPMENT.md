@@ -737,9 +737,8 @@ Roughly in order of likely value:
   (`corpus/2027/README.md`).
 - **Releases 3 to 8: candidates.** The layouts are decoded and every
   file of the sets reproduces; the places `SKP_FORMAT.md` §14.4 marks as
-  candidates (zero-run splits, the shadow record's absent byte, a
-  multi-edge curve's end pointers) need authored files that vary one
-  field.
+  candidates (zero-run splits, the shadow record's absent byte) need
+  authored files that vary one field.
 - **Remaining record fields.** The unknowns of `SKP_FORMAT.md` §15 —
   camera intrinsics, dimension tail semantics, layer tail fields —
   plus corpus files for what no file holds yet (a finite guide
