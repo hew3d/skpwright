@@ -59,6 +59,8 @@ ksy/                 skp.ksy — Kaitai grammar (header + record catalogue)
 crates/              skpwright (core), skpwright-cli, skpwright-capi
 tools/               Python instruments; frozen reference parser (differential oracle); saves_facts.py and build_table.py measure the build table from a collection of saves
 scripts/verify.sh    Kaitai + reference-parser verification
+scripts/ci.sh        the whole CI pipeline, the file GitHub's workflow runs
+scripts/ci-local.sh  runs ci.sh on a clean copy of a commit: an Ubuntu container here, a Mac over ssh
 ```
 
 ## Format facts to keep straight (details in docs/SKP_FORMAT.md)
@@ -241,8 +243,9 @@ or macOS. What works, and what to watch:
 
 ## Commands
 
+- The check to run when a change merges: `./scripts/ci-local.sh [--linux-only|--mac-only] [commit]`. It runs everything GitHub runs (`scripts/ci.sh`: format check, clippy twice, tests, mutation tests, `verify.sh` on Linux) on a clean copy of the commit, so commit first. The Mac run needs `SKPWRIGHT_CI_MAC` set to an ssh destination; exit 3 means nothing ran.
 - Build/test: `cargo test --workspace --release`
-- Lint: `cargo clippy --workspace --all-targets -- -D warnings` (kept clean on current stable); also with `--features skpwright/mutation`
+- Lint: `cargo clippy --workspace --all-targets -- -D warnings` (kept clean on the toolchain pinned in `rust-toolchain.toml`; a newer Rust is an edit to that file); also with `--features skpwright/mutation`
 - Mutation matrix (release rules vs the checkpoint sets): `cargo test --release -p skpwright --features mutation --test mutation`
 - Mutation matrix (build-table rules vs the saves of 2021 to 2025): `cargo test --release -p skpwright --features mutation --test mutation_builds`
 - Verify grammar + reference parser: `./scripts/verify.sh`

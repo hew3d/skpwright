@@ -114,10 +114,22 @@ faces' UVs do).
 ```sh
 cargo test --workspace --release     # the acceptance suite
 ./scripts/verify.sh                  # Kaitai grammar + reference-parser checks
+./scripts/ci.sh                      # everything CI runs, in CI's order
+./scripts/ci-local.sh                # the same, on a clean copy of the last commit
 ```
 
-`verify.sh` needs a Python venv with `kaitaistruct` and an
-`npm install kaitai-struct-compiler js-yaml`.
+`scripts/ci.sh` is the pipeline GitHub runs: the format check, clippy,
+the tests, the mutation tests and, on Linux, `verify.sh`. Its inputs are
+pinned: the Rust toolchain in `rust-toolchain.toml`, the Node tools in
+`package-lock.json` and the Python tools in `tools/requirements.txt`.
+
+`scripts/ci-local.sh` runs that pipeline on a clean copy of a commit, so
+uncommitted changes are not tested. It runs in an Ubuntu container
+(podman or docker), and on a Mac over ssh when `SKPWRIGHT_CI_MAC` names
+one. `--linux-only` and `--mac-only` pick one.
+
+To run `verify.sh` alone, run `npm ci` once and create the venv:
+`python3 -m venv .venv && .venv/bin/python -m pip install -r tools/requirements.txt`.
 
 ## Support matrix
 
@@ -303,7 +315,8 @@ corpus/     the evidence base: authored 2017 minimal pairs and their 2026
             full-scale third-party benchmark in both containers (see
             corpus/README.md)
 tools/      Python analysis instruments and the frozen reference parser
-scripts/    verify.sh
+scripts/    ci.sh (the CI pipeline), ci-local.sh (runs it on a clean copy),
+            verify.sh
 ```
 
 ## License

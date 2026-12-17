@@ -16,23 +16,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      # The toolchain is pinned in rust-toolchain.toml; scripts/ci.sh is the
+      # single definition of the pipeline (the same file scripts/ci-local.sh runs).
+      - run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy --workspace --all-targets --features skpwright/mutation -- -D warnings
-      - run: cargo test --workspace --release
-      - run: cargo test --release -p skpwright --features mutation --test mutation --test mutation_builds
-      # scripts/verify.sh needs node (npm install for the Kaitai compiler) and
-      # the Python tooling; it runs on the Linux job only.
-      - if: matrix.os == 'ubuntu-latest'
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - if: matrix.os == 'ubuntu-latest'
-        run: |
-          npm install
-          python3 -m pip install kaitaistruct
-          ./scripts/verify.sh
+      - run: ./scripts/ci.sh

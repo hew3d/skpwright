@@ -1,0 +1,22 @@
+# The Linux environment for scripts/ci-local.sh: what GitHub's ubuntu runner
+# gives the pipeline, with Node 20 and rustup. The Rust toolchain itself is
+# installed on first run from rust-toolchain.toml into a named volume.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl git pkg-config python3 python3-pip python3-venv xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+# Node 20 (latest 20.x release).
+RUN set -eu; \
+    case "$(uname -m)" in x86_64) a=x64;; aarch64) a=arm64;; *) echo unsupported; exit 1;; esac; \
+    v=$(curl -fsSL https://nodejs.org/dist/latest-v20.x/SHASUMS256.txt | sed -n "s/.*node-\(v[0-9.]*\)-linux-$a\.tar\.xz/\1/p" | head -n 1); \
+    mkdir -p /opt/node; \
+    curl -fsSL "https://nodejs.org/dist/latest-v20.x/node-$v-linux-$a.tar.xz" | tar -xJ -C /opt/node --strip-components=1
+RUN curl -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs \
+ && sh /tmp/rustup-init.sh -y --default-toolchain none --profile minimal \
+ && rm /tmp/rustup-init.sh
+WORKDIR /work

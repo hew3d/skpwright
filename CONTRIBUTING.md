@@ -41,7 +41,9 @@ Practical consequences:
   candidates, never stated as fact.
 - **The corpus is the oracle.** No parser change merges unless
   `cargo test --workspace --release` and `scripts/verify.sh` pass on the
-  whole corpus.
+  whole corpus. `scripts/ci.sh` runs both, with the format check and
+  clippy, as CI does; `scripts/ci-local.sh` runs it on a clean copy of
+  your commit.
 - **New corpus files** should be minimal pairs: drawn from the origin,
   along axes, with typed exact dimensions, and accompanied by a COLLADA
   export of the same basename. Note what the file isolates relative to an
