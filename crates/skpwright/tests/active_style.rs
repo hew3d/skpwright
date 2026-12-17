@@ -84,7 +84,7 @@ fn equal_settings_write_the_same_bytes() {
 }
 
 /// SketchUp's own save of an edited, not updated style holds the two
-/// documents apart (edge colour mode, item 1002). Written anew, each
+/// documents apart (edge color mode, item 1002). Written anew, each
 /// document keeps its values.
 #[test]
 fn an_edited_style_stays_apart_from_the_current_settings() {
@@ -100,9 +100,9 @@ fn an_edited_style_stays_apart_from_the_current_settings() {
     }
 }
 
-/// A file whose current section fill colour (item 7016) is not the one
+/// A file whose current section fill color (item 7016) is not the one
 /// its active style stores: the style keeps all of its stored settings,
-/// and the current colour goes to the current settings only.
+/// and the current color goes to the current settings only.
 #[test]
 fn the_active_style_keeps_its_stored_settings() {
     let data = corpus("2025/genuine_scenes_2025.skp");

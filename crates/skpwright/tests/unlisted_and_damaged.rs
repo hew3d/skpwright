@@ -1,6 +1,6 @@
 //! Files the grammar refuses or cannot finish (SKP_FORMAT §14): a file
 //! of a release it does not hold is named by its release, a file of a
-//! release it holds that is truncated, relabelled or damaged is
+//! release it holds that is truncated, relabeled or damaged is
 //! refused or read with a diagnostic, and a release it does not hold is
 //! never written. None panics.
 

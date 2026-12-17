@@ -136,7 +136,7 @@ fn the_active_section_plane_is_read_from_both_containers() {
 }
 
 /// Curves, guide points and definition kinds read the same on both
-/// containers: every arc's frame (centre, normal, axes, radius, angles),
+/// containers: every arc's frame (center, normal, axes, radius, angles),
 /// every plain curve's member count, which edges belong to which curve,
 /// every guide point, and every definition's kind.
 #[test]
@@ -146,7 +146,7 @@ fn curves_guide_points_and_kinds_read_equivalent() {
     }
 }
 
-/// A style of older origin holds its colours as variant type 5 (§16.14).
+/// A style of older origin holds its colors as variant type 5 (§16.14).
 #[test]
 fn type_5_colours_of_a_style_are_read() {
     let m = skpwright::Model::read(concat!(

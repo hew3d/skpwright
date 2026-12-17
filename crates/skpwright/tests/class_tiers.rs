@@ -1,6 +1,6 @@
-//! Phase 2.1 bookkeeping: the class catalogue in docs/SKP_FORMAT.md must
+//! Phase 2.1 bookkeeping: the class catalog in docs/SKP_FORMAT.md must
 //! cover EXACTLY the classes the format itself declares (the CVersionMap
-//! inventory) — the catalogue cannot silently drift from the 58-class
+//! inventory) — the catalog cannot silently drift from the 58-class
 //! reality.
 
 use std::collections::BTreeSet;

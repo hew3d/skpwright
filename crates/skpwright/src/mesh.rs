@@ -1,5 +1,5 @@
 //! Concrete mesh materialization (Phase 3.1): turn a walked run's object
-//! pool into vertices (metres), faces as ordered vertex rings (outer +
+//! pool into vertices (meters), faces as ordered vertex rings (outer +
 //! holes), and edges with their flags — everything a mesh importer consumes.
 //!
 //! Winding: each loop's ring is recovered by chaining its edge-uses through
@@ -12,7 +12,7 @@ use crate::entity::Entity;
 
 const METERS_PER_INCH: f64 = 0.0254;
 
-/// One materialized geometry run: coordinates in METRES.
+/// One materialized geometry run: coordinates in METERS.
 #[derive(Debug, Clone, Default)]
 pub struct Mesh {
     pub vertices: Vec<[f64; 3]>,
@@ -22,17 +22,17 @@ pub struct Mesh {
     pub faces: Vec<MeshFace>,
     pub edges: Vec<MeshEdge>,
     /// Each vertex's coordinates as the file stores them, inches,
-    /// parallel to `vertices`; empty for a mesh built in memory. Metres
-    /// cannot tell every pair of neighbouring inch values apart (about a
-    /// fifth of real coordinates share a metre value with a neighbour),
+    /// parallel to `vertices`; empty for a mesh built in memory. Meters
+    /// cannot tell every pair of neighboring inch values apart (about a
+    /// fifth of real coordinates share a meter value with a neighbor),
     /// so a writer stores these while they still give the vertex's
-    /// metres exactly: an unedited vertex keeps its bits (§4c).
+    /// meters exactly: an unedited vertex keeps its bits (§4c).
     pub vertices_in: Vec<[f64; 3]>,
 }
 
 impl Mesh {
     /// The inches to store for vertex `i`: the file's own while they
-    /// still give its metres, else `convert` of the metres.
+    /// still give its meters, else `convert` of the meters.
     pub(crate) fn inches_of(&self, i: usize, convert: impl Fn(f64) -> f64) -> [f64; 3] {
         let m = self.vertices[i];
         match self.vertices_in.get(i) {
@@ -117,7 +117,7 @@ pub enum Side {
 }
 
 /// A resolved §4v UV transform for one face side: apply to mesh vertices
-/// (metres) to get the exported UV pair.
+/// (meters) to get the exported UV pair.
 #[derive(Debug, Clone)]
 pub struct UvXform {
     /// Face-local frame axes (unit, world space).
@@ -132,7 +132,7 @@ pub struct UvXform {
 }
 
 impl UvXform {
-    /// UV of a world-space point in METRES (§4v formula).
+    /// UV of a world-space point in METERS (§4v formula).
     pub fn apply(&self, p_m: [f64; 3]) -> [f64; 2] {
         let p = [
             p_m[0] / METERS_PER_INCH,

@@ -46,7 +46,7 @@ pub(crate) const RECORDS_27: u32 = 1 << 14;
 /// A material may hold a preview: record `0x32ce` and the member
 /// `thumbnail.jpg` it names (§16.6).
 pub(crate) const MATERIAL_THUMBNAIL: u32 = 1 << 15;
-/// A layer's colour material may hold a preview too, at a row that also has
+/// A layer's color material may hold a preview too, at a row that also has
 /// [`MATERIAL_THUMBNAIL`]: the rows of which a save holds one.
 pub(crate) const LAYER_PREVIEW: u32 = 1 << 16;
 

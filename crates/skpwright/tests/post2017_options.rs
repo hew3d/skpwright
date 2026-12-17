@@ -135,7 +135,7 @@ fn the_stream_releases_keep_page_times_layer_behaviour_and_camera_width() {
     let m = read("2027/f-layer-pagebehavior.skp");
     let (bytes, notes) = m.to_release(Release::R2017).unwrap();
     assert!(
-        notes.iter().all(|n| !n.contains("page behaviours")),
+        notes.iter().all(|n| !n.contains("page behaviors")),
         "{notes:?}"
     );
     assert_eq!(

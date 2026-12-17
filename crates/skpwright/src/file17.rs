@@ -260,7 +260,7 @@ pub(crate) struct Material17 {
     pub texture: Option<Texture17>,
     /// The byte a solid material holds in place of the texture.
     pub solid_b: u8,
-    /// A solid material's colour; a textured material's average colour.
+    /// A solid material's color; a textured material's average color.
     pub rgba: [u8; 4],
     pub empty: S16,
     pub kind: u32,
@@ -329,7 +329,7 @@ pub(crate) struct Def17 {
     pub description: S16,
     pub source: S16,
     pub timestamp: u32,
-    /// §7.1: a flag byte and 27 undecoded bytes, the behaviour (glue u8,
+    /// §7.1: a flag byte and 27 undecoded bytes, the behavior (glue u8,
     /// cut u8, plane u32, bits u8), a u32, and the definition kind u32.
     pub mid: [u8; 43],
     pub thumbnail: Ptr,
@@ -532,7 +532,7 @@ pub(crate) struct RadialDimension17 {
     /// 1 for a diameter, 0 for a radius.
     pub diameter: u8,
     /// The measured arc when no edge is named (§10.12): the 14 f64 of a
-    /// `CArcCurve` (centre, normal, x axis, start and end angle, y axis).
+    /// `CArcCurve` (center, normal, x axis, start and end angle, y axis).
     pub arc: Option<[f64; 14]>,
 }
 
@@ -2911,7 +2911,7 @@ fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
 
 /// The edges at an arc's start and end angle (as `build26`'s
 /// `arc_end_edges` finds them), from the 14 f64 of a `CArcCurve` (§6.4:
-/// centre, normal, x axis, start and end angle, y axis): each edge is
+/// center, normal, x axis, start and end angle, y axis): each edge is
 /// placed by the angle of its middle, counted from the middle of the
 /// sweep, so a full circle's seam still finds the nearest edge. An edge
 /// spanning more than half a turn is placed by its chord's middle, on
@@ -3210,7 +3210,7 @@ mod tests {
     /// [`curve_ends`] finds them: an open chain is walked from its first
     /// pointer to its second, and must enter its lowest-id member
     /// through that member's start vertex; a closed chain names its
-    /// lowest-id member and a neighbour at its start vertex; an open
+    /// lowest-id member and a neighbor at its start vertex; an open
     /// arc's pointers hold the vertices nearest its start and end angle,
     /// a full circle's the edges on either side of the vertex at its
     /// start angle. A curve whose members are not one chain is a fault.
@@ -3312,7 +3312,7 @@ mod tests {
             if shape == "closed" {
                 if a != low.0 || z == a || !vz.contains(&low.1[0]) {
                     faults.push(fault(
-                        "not the lowest-id member and its neighbour at its start",
+                        "not the lowest-id member and its neighbor at its start",
                     ));
                 }
                 continue;
@@ -3435,7 +3435,7 @@ mod tests {
 
     /// A full circle of four edges, start angle 0, the edges running
     /// along the sweep: the pair is the edge leaving the vertex at angle
-    /// 0, then the edge arriving there. Any other two neighbours, or the
+    /// 0, then the edge arriving there. Any other two neighbors, or the
     /// right two in the other order, are a fault.
     #[test]
     fn a_full_circle_names_the_edges_at_its_seam() {

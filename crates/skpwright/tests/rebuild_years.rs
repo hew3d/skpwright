@@ -327,10 +327,10 @@ fn default_section_fill_style_is_noted_once_and_only_when_on() {
     }
 }
 
-/// The horizon colour (style setting 4007) is held by the current view's
+/// The horizon color (style setting 4007) is held by the current view's
 /// `0x733c` record from 2021, so a row of 2021 and 2022 that drops it from
 /// the style document does not drop the view's value and notes nothing for
-/// the view. A style's own horizon colour is still noted.
+/// the view. A style's own horizon color is still noted.
 #[test]
 fn horizon_colour_of_the_view_is_not_noted_where_its_record_holds_it() {
     let full = common::model("2027/j-horizon.skp");
@@ -723,7 +723,7 @@ fn a_png_model_preview_is_written_unchanged_at_every_row() {
 }
 
 /// Decision: a JPEG preview is written unchanged at every row of 25, the
-/// desktop build that holds one; it is recognised by its leading bytes.
+/// desktop build that holds one; it is recognized by its leading bytes.
 #[test]
 fn a_jpeg_model_preview_is_written_unchanged_at_the_rows_of_25() {
     let m = with_thumbnail(JPEG);

@@ -7,9 +7,9 @@
 //! Unset, the tests pass without running.
 //!
 //! The witnesses (candidates: one file each):
-//! - `no-layer-group`: a build labelled 2020 whose map has no
+//! - `no-layer-group`: a build labeled 2020 whose map has no
 //!   `CLayerGroup`, and so no group block after the active layer;
-//! - `stream-21`: a stream-container file labelled 21 whose map is 2020's
+//! - `stream-21`: a stream-container file labeled 21 whose map is 2020's
 //!   with `CLayerGroup` 3 and `CViewPage` 14, and whose group blocks end
 //!   in six zero bytes;
 //! - `early-7`: an early build of release 7 whose map has
@@ -125,7 +125,7 @@ fn class_version(d: &[u8], class: &str) -> Option<u32> {
 /// empty string, an empty list and five zero bytes.
 const GROUP_BLOCK: [u8; 16] = [0, 0, 0, 0xff, 0xfe, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-/// An intermediate build labelled 2020: no `CLayerGroup` in its map, no
+/// An intermediate build labeled 2020: no `CLayerGroup` in its map, no
 /// group block anywhere, and the one definition it holds is read.
 #[test]
 fn the_build_labelled_2020_without_a_layer_group_reads_whole() {
@@ -139,7 +139,7 @@ fn the_build_labelled_2020_without_a_layer_group_reads_whole() {
     assert_eq!(m.definitions.len(), 1);
 }
 
-/// A stream file labelled 21: 2020's map with `CLayerGroup` 3 and
+/// A stream file labeled 21: 2020's map with `CLayerGroup` 3 and
 /// `CViewPage` 14; the model and each of its definitions hold a group
 /// block that ends in a sixth zero byte (11 of them, measured on the file).
 #[test]

@@ -1,5 +1,5 @@
 //! The preview of a material (`0x32c8 > 0x32ce` and
-//! `materials/<folder>/thumbnail.jpg`, §16.6) and of a layer's colour
+//! `materials/<folder>/thumbnail.jpg`, §16.6) and of a layer's color
 //! material is written again while the material or layer at its index is as
 //! read: a material's at releases from 2024 on, a layer's only at rows whose
 //! own saves hold layer previews, the web rows. No confirmed save of a
@@ -715,7 +715,7 @@ fn the_synthetic_fixture_keeps_its_previews_at_2024_and_2027() {
 
 // ------------------------------------------------- layer previews by row
 
-/// `file` without the previews of its layers' colour materials.
+/// `file` without the previews of its layers' color materials.
 fn without_layer_previews(file: &[u8]) -> Vec<u8> {
     fn strip(r: &mut skpwright::Record, under: u16) -> usize {
         let tag = r.tag;

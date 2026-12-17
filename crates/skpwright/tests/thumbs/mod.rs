@@ -1,5 +1,5 @@
 //! Material previews of a 2026-container file, read from its bytes: record
-//! `0x32c8 > 0x32ce > 0x2134` of a listed material or of a layer's colour
+//! `0x32c8 > 0x32ce > 0x2134` of a listed material or of a layer's color
 //! material, and the member it names. Also the fixture that adds previews to
 //! a file that holds none.
 #![allow(dead_code)]
@@ -17,7 +17,7 @@ const PREVIEW_SOURCE: (&str, &str) = (
     "materials/[Aluminum]/thumbnail.jpg",
 );
 
-/// The preview of each material in list order, and of each layer's colour
+/// The preview of each material in list order, and of each layer's color
 /// material in layer order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Previews {
@@ -151,7 +151,7 @@ fn preview_jpeg(n: usize) -> Vec<u8> {
 }
 
 /// `file` with a preview, record and member, on every listed material and
-/// every layer's colour material. The file must hold none.
+/// every layer's color material. The file must hold none.
 pub fn with_previews(file: &[u8]) -> Vec<u8> {
     let mut doc = Document::open(file).expect("opens");
     assert!(preview_members(file).is_empty(), "already has previews");

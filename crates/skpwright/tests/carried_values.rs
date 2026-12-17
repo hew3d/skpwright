@@ -1,7 +1,7 @@
 //! What a 2026-container file holds beyond the model's public content is
 //! written back while the thing that owns it is as read: the camera byte
 //! `0x34ce` (§16.9), the paint-tool flag `0x7382` (§16.10), the meta
-//! strings `0x6a`, `0x6b`, `0x6c` and `0x6e` (§16.1), the line-style colour
+//! strings `0x6a`, `0x6b`, `0x6c` and `0x6e` (§16.1), the line-style color
 //! `0x407b` (§16.14) and the number of a save-history entry (§16.27).
 //! Everything here is read from written bytes.
 //!
@@ -10,7 +10,7 @@
 //! `2022/Camera_holder_Magician.skp` and `2023/test_axes.skp` hold
 //! `0x7382` = 1 on the view, `2026/two-scenes.skp` on its scenes;
 //! `2024/startup_seed.skp` holds `0x6a` and `0x6b`;
-//! `2021/SpacerConnector.skp` holds a line-style colour of `00000000` and
+//! `2021/SpacerConnector.skp` holds a line-style color of `00000000` and
 //! `2021/tool_holder_4.skp` one of `000000ff`. What no committed file holds
 //! is added to one through `Document`.
 
@@ -126,7 +126,7 @@ fn scene_paints(bytes: &[u8]) -> Vec<Option<u8>> {
         .collect()
 }
 
-/// The colour `0x407b` of each line style.
+/// The color `0x407b` of each line style.
 fn line_colours(bytes: &[u8]) -> Vec<Vec<u8>> {
     all_below(&root(bytes), 0x4076)
         .into_iter()
@@ -285,7 +285,7 @@ fn meta_fixture() -> Vec<u8> {
 
 const COLOUR: [u8; 4] = [0x11, 0x22, 0x33, 0x44];
 
-/// `box.skp` with a line-style colour no writer's default is.
+/// `box.skp` with a line-style color no writer's default is.
 fn colour_fixture() -> Vec<u8> {
     let file = with_tree(&corpus_bytes(BOX), |root| {
         each(root, 0x4076, &mut |s| set_leaf(s, 0x407B, &COLOUR));

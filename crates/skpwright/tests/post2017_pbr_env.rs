@@ -74,13 +74,13 @@ fn material_name(m: &Model, i: usize) -> &str {
     }
 }
 
-/// The colour type byte of a PNG (0 gray, 2 RGB, 6 RGBA).
+/// The color type byte of a PNG (0 gray, 2 RGB, 6 RGBA).
 fn colour_type(png: &[u8]) -> u8 {
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     png[25]
 }
 
-/// What a material made in SketchUp 2027 holds besides its colour.
+/// What a material made in SketchUp 2027 holds besides its color.
 fn made() -> PbrMaterial {
     PbrMaterial {
         promo_state: 2,

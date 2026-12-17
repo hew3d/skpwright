@@ -132,7 +132,7 @@ pub fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
     Some((h.version, guid))
 }
 
-/// 1 metre in inches; `.skp` stores coordinates as f64 inches.
+/// 1 meter in inches; `.skp` stores coordinates as f64 inches.
 pub const INCH: f64 = 39.37007874015748;
 
 /// What a definition is (§16.5 `0x1583`): a component, a group's
@@ -154,7 +154,7 @@ pub struct Definition {
     pub description: String,
     /// The library path the definition was loaded from (empty when none).
     pub source_path: String,
-    /// Component behaviour (§7.1, §16.5).
+    /// Component behavior (§7.1, §16.5).
     pub behaviour: Behaviour,
     /// UNIX time of the definition's last edit; 0 when the reader could
     /// not see it.
@@ -170,7 +170,7 @@ pub struct Definition {
     pub thumbnail: Option<Vec<u8>>,
     /// The camera the preview was rendered with.
     pub thumbnail_camera: Option<Camera>,
-    /// A point a stream-container file stores with a definition (§7.1), metres:
+    /// A point a stream-container file stores with a definition (§7.1), meters:
     /// zero in most files, and not the component's axes origin (Change
     /// Axes leaves it); its meaning is not decoded. A 2026 file has no
     /// place for it.
@@ -217,7 +217,7 @@ pub struct Instance {
     /// File offset of the instance's transform block — used to tell
     /// top-level instances (scene roots) from in-definition children.
     pub offset: usize,
-    /// Translation in metres (row 9..11 of the transform, ÷ INCH).
+    /// Translation in meters (row 9..11 of the transform, ÷ INCH).
     pub translation_m: [f64; 3],
     /// Full 13-f64 transform: 3×3 row-major rotation/scale + translation + w.
     pub transform: [f64; 13],
@@ -273,19 +273,19 @@ pub enum Material {
         /// The material's embedded image, byte-for-byte (Phase 3.5): the
         /// inline CDib payload (PNG or JPEG).
         image_bytes: Option<Vec<u8>>,
-        /// The material's colour (§8.1: the RGBA right after the texture
+        /// The material's color (§8.1: the RGBA right after the texture
         /// filename) — what `.dae` exports emit as the material's diffuse:
-        /// the image's average colour, or the tint of a colourised
+        /// the image's average color, or the tint of a colorized
         /// texture. API-level only, like `image_bytes` (the frozen-oracle
         /// JSON predates it).
         avg_rgba: Option<[u8; 4]>,
-        /// The texture is colourised (material type 2, §8.1): it is drawn
+        /// The texture is colorized (material type 2, §8.1): it is drawn
         /// tinted with `avg_rgba`, which then differs from the image's
         /// own average.
         colorized: bool,
-        /// The average colour of the image itself, as the file stores it.
+        /// The average color of the image itself, as the file stores it.
         /// A release-2017 file has no place for it beside a tint: a
-        /// colourised texture holds the tint in both of its colours (§8.1)
+        /// colorized texture holds the tint in both of its colors (§8.1)
         /// and reads back with the tint here.
         texture_avg_rgba: Option<[u8; 4]>,
         /// The colorize type (§8.1, `colorizeType`).
@@ -298,7 +298,7 @@ pub enum Material {
     },
 }
 
-/// A model layer: name, visibility, and display colour.
+/// A model layer: name, visibility, and display color.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
     pub name: String,
@@ -367,7 +367,7 @@ pub struct Curve {
     pub arc: Option<Arc>,
 }
 
-/// An arc's geometry, in metres and radians: centre, unit normal, the
+/// An arc's geometry, in meters and radians: center, unit normal, the
 /// radius-scaled x and y axes of its plane (`y = normal × x`), the radius,
 /// and the start and end angles from the x axis.
 #[derive(Debug, Clone, PartialEq)]
@@ -382,7 +382,7 @@ pub struct Arc {
 }
 
 /// A tape-measure guide point (`CConstructionPoint`, §10.3; §16.4
-/// `0x1392`): the point and the anchor it was measured from, metres, in
+/// `0x1392`): the point and the anchor it was measured from, meters, in
 /// the owning run's local frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuidePoint {
@@ -423,7 +423,7 @@ impl Default for GuidePoint {
 }
 
 /// A 3D polyline (`CPolyline3d`, §10.13; §16.4 `0x1395`): a chain of
-/// points, metres, in the owning run's local frame. Neither SketchUp nor
+/// points, meters, in the owning run's local frame. Neither SketchUp nor
 /// its web app draws one with a standard tool; the Freehand tool with
 /// Shift held does in SketchUp Make 2017.
 #[derive(Debug, Clone, PartialEq)]
@@ -474,7 +474,7 @@ pub struct ImagePlacement {
     pub receives_shadows: bool,
 }
 
-/// A construction line (guide): a point + unit direction, point in metres.
+/// A construction line (guide): a point + unit direction, point in meters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Guide {
     /// The owning definition's `Definition::map_index`; `None` for a guide
@@ -906,7 +906,7 @@ pub struct GeometryRun {
     pub topology: Topology,
     /// (satisfied, total) back-reference constraints.
     pub resolved: (usize, usize),
-    /// The materialized mesh (Phase 3.1): vertices in metres, faces as
+    /// The materialized mesh (Phase 3.1): vertices in meters, faces as
     /// oriented rings, edges with flags.
     pub mesh: Mesh,
     /// In-list child instances (Phase 3.3): the run's definition places

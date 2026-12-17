@@ -29,7 +29,7 @@ impl WorkingStyle {
     }
 }
 
-/// A camera (§10.6, §16.9). Positions are in metres, as mesh vertices are.
+/// A camera (§10.6, §16.9). Positions are in meters, as mesh vertices are.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camera {
     pub eye_m: [f64; 3],
@@ -39,7 +39,7 @@ pub struct Camera {
     pub perspective: bool,
     /// Vertical field of view in degrees (perspective cameras).
     pub fov_deg: f64,
-    /// View height in metres (parallel-projection cameras).
+    /// View height in meters (parallel-projection cameras).
     pub parallel_height_m: f64,
     pub two_point_perspective: bool,
     pub description: String,
@@ -139,7 +139,7 @@ impl RoValue {
         })
     }
     /// Decode a style document item's text (`<t:variant>`): integers for
-    /// bools, u32s and colours (signed, as the XML writes them), decimals
+    /// bools, u32s and colors (signed, as the XML writes them), decimals
     /// for f64s.
     pub(crate) fn parse_item(kind: RoKind, text: &str) -> Option<RoValue> {
         let t = text.trim();
@@ -288,7 +288,7 @@ rendering_options! {
     display_dimensions: Option<bool> = Bool, 0x7345, Some(119), None;
     /// 2026 and later only: draw profiles only (`0x7355`).
     profiles_only: Option<bool> = Bool, 0x7355, None, None;
-    /// 0 by material, 1 all the same colour, 2 by axis.
+    /// 0 by material, 1 all the same color, 2 by axis.
     edge_color_mode: u32 = U32, 0x7348, Some(31), Some(1002);
     edge_color: [u8; 4] = Rgba, 0x7358, Some(15), Some(1014);
     profiles: bool = Bool, 0x734f, Some(40), Some(1006);
@@ -342,11 +342,11 @@ rendering_options! {
     section_fill: Option<bool> = Bool, 0x7376, None, Some(7015);
     /// 2026 only.
     section_fill_color: Option<[u8; 4]> = Rgba, 0x7373, None, Some(7016);
-    /// 2026 and later only; the style's horizon colour (transparent black
+    /// 2026 and later only; the style's horizon color (transparent black
     /// while unset).
     horizon_color: Option<[u8; 4]> = Rgba, 0x7366, Some(125), Some(4007);
     /// Default section fill style enabled (candidate name: the fill takes
-    /// the style's own colour and pattern instead of the section plane's);
+    /// the style's own color and pattern instead of the section plane's);
     /// 2027 and later only.
     default_section_fill_style: Option<bool> = Bool, 0x738c, None, Some(7020);
     /// Ambient occlusion on; 2026 and later only.
@@ -356,9 +356,9 @@ rendering_options! {
     ambient_occlusion_distance: Option<f32> = F32, 0x7385, None, Some(8102);
     /// Ambient occlusion intensity (default 0); 2026 and later only.
     ambient_occlusion_intensity: Option<f32> = F32, 0x7386, None, Some(8103);
-    /// Ambient occlusion colour in use; 2026 and later only.
+    /// Ambient occlusion color in use; 2026 and later only.
     ambient_occlusion_color_enabled: Option<bool> = Bool, 0x738b, None, Some(8105);
-    /// Ambient occlusion colour (default opaque black); 2026 and later
+    /// Ambient occlusion color (default opaque black); 2026 and later
     /// only.
     ambient_occlusion_color: Option<[u8; 4]> = Rgba, 0x738a, None, Some(8106);
     /// Ambient occlusion multiplier (default 1); 2026 and later only.
@@ -366,9 +366,9 @@ rendering_options! {
     fog: bool = Bool, 0x735f, Some(87), None;
     fog_color: [u8; 4] = Rgba, 0x7360, Some(88), None;
     fog_uses_background: bool = Bool, 0x7361, Some(92), None;
-    /// Metres; −1 when unset.
+    /// Meters; −1 when unset.
     fog_start_m: f64 = F64, 0x7362, Some(93), None;
-    /// Metres; −1 when unset.
+    /// Meters; −1 when unset.
     fog_end_m: f64 = F64, 0x7363, Some(101), None;
     /// Component editing: hide the rest of the model.
     hide_rest_of_model: bool = Bool, 0x736e, Some(85), None;
@@ -534,7 +534,7 @@ impl Default for ShadowInfo {
 pub struct Units {
     /// 0 decimal, 1 architectural, 2 engineering, 3 fractional.
     pub length_format: u32,
-    /// 0 inches, 1 feet, 2 millimetres, 3 centimetres, 4 metres.
+    /// 0 inches, 1 feet, 2 millimeters, 3 centimeters, 4 meters.
     pub length_unit: u32,
     /// Decimal places, or the power of two for fractions.
     pub length_precision: u32,
@@ -551,7 +551,7 @@ pub struct Units {
     /// it; a 2017 file only when a later SketchUp saved it (SketchUp
     /// 2017 ignores it and drops it on save).
     pub area_unit: Option<u32>,
-    /// 0 in³ … 5 yd³, 6 litres, 7 US gallons; present as `area_unit` is.
+    /// 0 in³ … 5 yd³, 6 liters, 7 US gallons; present as `area_unit` is.
     pub volume_unit: Option<u32>,
     pub area_precision: Option<u32>,
     pub volume_precision: Option<u32>,
@@ -630,7 +630,7 @@ pub struct Watermark {
     pub tiled: bool,
     pub stretched: bool,
     pub keep_aspect_ratio: bool,
-    /// Grid cell 0–8, row-major from the top left (4 = centre), for
+    /// Grid cell 0–8, row-major from the top left (4 = center), for
     /// positioned watermarks.
     pub position: u32,
     /// Use the image brightness as a mask.
@@ -713,7 +713,7 @@ pub struct StyleItem {
 }
 
 /// A style item's value: the 2017 value types and the 2026 variant types
-/// (1 bool, 4 integer, 7 double; a 2017 colour is 2026 type 4).
+/// (1 bool, 4 integer, 7 double; a 2017 color is 2026 type 4).
 #[derive(Debug, Clone, PartialEq)]
 pub enum StyleValue {
     Bool(bool),
@@ -728,7 +728,7 @@ pub enum StyleValue {
     },
 }
 
-/// The model axes: origin in metres and three unit directions.
+/// The model axes: origin in meters and three unit directions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Axes {
     pub origin_m: [f64; 3],
@@ -834,7 +834,7 @@ pub struct Font {
     /// Sized in model units (the font dialog's Height) rather than in
     /// points.
     pub model_height: bool,
-    /// The model-units height, metres: 10 inches until one is set.
+    /// The model-units height, meters: 10 inches until one is set.
     pub height_m: f64,
 }
 
@@ -851,7 +851,7 @@ pub struct Anchor {
     /// the face), 9 where two edges meet (`entity` and `second`), 10 an
     /// arc's center (§10.1).
     pub kind: u32,
-    /// Metres; for kind 5 the first component is the edge parameter.
+    /// Meters; for kind 5 the first component is the edge parameter.
     pub point_m: [f64; 3],
     /// Persistent id of the anchored entity, when one is stored.
     pub entity: Option<u32>,
@@ -950,9 +950,9 @@ pub struct Dimension {
     pub end: Anchor,
     pub normal: [f64; 3],
     pub x_axis: [f64; 3],
-    /// Offset of the dimension line from the measured points, metres.
+    /// Offset of the dimension line from the measured points, meters.
     pub offset_m: f64,
-    /// 0 above, 1 centred, 3 outside the dimension line.
+    /// 0 above, 1 centered, 3 outside the dimension line.
     pub text_position: u32,
     /// Text aligned to the dimension line (else to the screen).
     pub aligned: bool,
@@ -1000,7 +1000,7 @@ pub struct RadialDimension {
     pub diameter: bool,
     /// The leader: its angle on the curve, radians, in the frame of the
     /// edge's arc, and its end's offset from the curve, inches, negative
-    /// outward. The end lies at `radius − leader[1]` from the centre on
+    /// outward. The end lies at `radius − leader[1]` from the center on
     /// that angle (§10.12).
     pub leader: [f64; 2],
     /// Empty for the automatic measurement text.
@@ -1074,7 +1074,7 @@ impl Default for Dimension {
     }
 }
 
-/// A component definition's behaviour (§7.1, §16.5).
+/// A component definition's behavior (§7.1, §16.5).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Behaviour {
     pub glues_to_surface: bool,
@@ -1083,7 +1083,7 @@ pub struct Behaviour {
     pub cuts_opening: bool,
     pub always_faces_camera: bool,
     pub shadows_face_sun: bool,
-    /// The u32 after the behaviour bits (§7.1; §16.5 `0x1b5a`): 0, but
+    /// The u32 after the behavior bits (§7.1; §16.5 `0x1b5a`): 0, but
     /// 0x7a and 0x7f on two dynamic components; meaning undecoded.
     pub extra: u32,
 }
@@ -1143,12 +1143,12 @@ pub struct DimensionDefaults {
     pub aligned: bool,
     /// 0 none, 1 slash, 2 dot, 3 closed, 4 open.
     pub arrow: u32,
-    /// 0 above, 1 centred, 3 outside the dimension line.
+    /// 0 above, 1 centered, 3 outside the dimension line.
     pub text_position: u32,
     pub color: [u8; 4],
     /// Expert Dimension Settings ▸ Highlight non-associated dimensions:
     /// SketchUp prefixes the text of a dimension not anchored to vertices
-    /// with `~` (and highlights it in the colour that follows this flag in
+    /// with `~` (and highlights it in the color that follows this flag in
     /// the record, `0x5fbe`). Off in a new document.
     pub highlight_non_associated: bool,
     /// Expert Dimension Settings ▸ Show radius/diam prefix: on in a new

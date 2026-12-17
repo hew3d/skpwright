@@ -16,7 +16,7 @@ use written::*;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 
-/// The text of a colour item (variant type 4).
+/// The text of a color item (variant type 4).
 fn colour(c: [u8; 4]) -> (u32, String) {
     (4, i32::from_le_bytes(c).to_string())
 }
@@ -148,7 +148,7 @@ fn every_2027_document_holds_7019_and_7020_between_7018_and_8000() {
     assert_eq!(Model::parse(&bytes).unwrap().diagnostics, vec![]);
 }
 
-/// The view's section fill colour is not the colour of item 7019: without
+/// The view's section fill color is not the color of item 7019: without
 /// hatch settings the item is the black default block, as
 /// `corpus/2027/j-sec-fillcolor.skp` holds it under a fill of its own.
 #[test]

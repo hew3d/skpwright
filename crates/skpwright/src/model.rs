@@ -228,7 +228,7 @@ pub struct Node {
     pub run: Option<usize>,
     /// The instance's raw 13-f64 transform (inches translation).
     pub local: [f64; 13],
-    /// Composed row-major 4×4 world transform; translation in METRES.
+    /// Composed row-major 4×4 world transform; translation in METERS.
     /// Apply to mesh vertices as `p' = M · [p, 1]`.
     pub world: [f64; 16],
     /// EFFECTIVE inherited material slot (§4q instance matref, composed
@@ -257,7 +257,7 @@ const IDENTITY: [f64; 16] = [
 /// The 13-f64 transform as a row-major 4×4 (SKP_FORMAT §4e): t[0..9] is the
 /// 3×3 with t[0..3] as its FIRST ROW (column-vector convention `p' = M·p`
 /// — component-rotate.skp's .dae discriminates this from the transposed
-/// reading), t[9..12] the translation in inches (metres here), t[12] a
+/// reading), t[9..12] the translation in inches (meters here), t[12] a
 /// weight.
 fn mat_of(t: &[f64; 13]) -> [f64; 16] {
     const M_PER_IN: f64 = 0.0254;
@@ -306,7 +306,7 @@ fn slots_of<'a>(
     })
 }
 
-/// An arc from the 14 f64 of a `CArcCurve` (§6.4), inches: centre,
+/// An arc from the 14 f64 of a `CArcCurve` (§6.4), inches: center,
 /// normal, x axis, start and end angle, y axis.
 pub(crate) fn arc_of(p: &[f64; 14]) -> crate::Arc {
     let m = |v: [f64; 3]| v.map(|x| x / INCH);
@@ -323,7 +323,7 @@ pub(crate) fn arc_of(p: &[f64; 14]) -> crate::Arc {
 }
 
 /// The curves of the map slots of `ranges`, serialization order, each arc's
-/// 14-f64 body (§6.4: centre, normal, x axis, start, end, y axis) turned
+/// 14-f64 body (§6.4: center, normal, x axis, start, end, y axis) turned
 /// into an [`Arc`]. An arc's member count is the number of edges naming it.
 fn curves_of(
     map: &[crate::carchive::Slot],
@@ -1435,7 +1435,7 @@ impl Model {
     /// instance (instances whose transform block lies OUTSIDE every
     /// definition run — in-definition children are reachable through
     /// `GeometryRun::placed` and appear as node children instead). World
-    /// transforms compose `parent × local` with translations in metres.
+    /// transforms compose `parent × local` with translations in meters.
     pub fn scene(&self) -> Vec<Node> {
         let top_level = self.instances.iter().filter(|i| {
             !self
@@ -2495,7 +2495,7 @@ impl Model {
     }
 
     /// The concrete mesh as JSON (Phase 6.3, the C-ABI mesh surface):
-    /// per-run vertices (METRES) / edges / faces (ordered rings, §4v
+    /// per-run vertices (METERS) / edges / faces (ordered rings, §4v
     /// texture data), plus the composed `scene` leaves — `(run, 16-f64
     /// row-major world matrix, inherited material slot)` — from which a
     /// consumer assembles the world-space model exactly like the

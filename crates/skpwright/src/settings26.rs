@@ -332,7 +332,7 @@ struct StyleSettings {
     strokes: Option<Strokes>,
     /// What each watermark's image says beyond the model.
     images: Vec<WatermarkImage>,
-    /// The ids of the items that hold a colour as variant type 5.
+    /// The ids of the items that hold a color as variant type 5.
     old_colours: BTreeSet<u32>,
 }
 
@@ -910,7 +910,7 @@ pub(crate) fn radial_dimensions(
     Ok(out)
 }
 
-/// A definition's `0x1b58` behaviour (§16.5).
+/// A definition's `0x1b58` behavior (§16.5).
 pub(crate) fn behaviour(def: &Node<'_>) -> Result<Behaviour, Error> {
     let Some(b) = def.node(0x1B58)? else {
         return Ok(Behaviour::default());

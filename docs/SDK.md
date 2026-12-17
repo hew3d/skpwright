@@ -77,14 +77,14 @@ println!("{} ({} definitions, {} materials)",
 
 ### Geometry
 
-Coordinates are exposed in **metres** (the file stores f64 inches;
+Coordinates are exposed in **meters** (the file stores f64 inches;
 `skpwright::INCH` is the conversion constant). A `Mesh` holds vertices,
 edges with soft/smooth flags, and faces as ordered vertex rings (outer
 ring plus hole rings, wound to agree with the decoded plane normal).
 `Mesh::vertices_in` keeps each vertex's inches as the file stores them:
-about a fifth of real coordinates share a metre value with a
-neighbouring inch value, so a writer stores the file's own inches while
-they still give the vertex's metres, and an unedited vertex keeps its
+about a fifth of real coordinates share a meter value with a
+neighboring inch value, so a writer stores the file's own inches while
+they still give the vertex's meters, and an unedited vertex keeps its
 bits. A program that moves a vertex changes `vertices` only.
 
 ```rust
@@ -134,7 +134,7 @@ structs, shared by both readers: `Camera`, `RenderingOptions`,
 `ShadowInfo`, `Units`, `Style`, `Watermark`, `Axes`, `TextDefaults`,
 `DimensionDefaults`, `Animation`, `SceneProperties`, `Scene`, `Font`,
 `Anchor`, `Leader`, `Text`, `Dimension`, `RadialDimension`, `Strokes`,
-`MatchPhoto`, and `Behaviour` (a definition's component behaviour). Positions are in metres and angles in degrees,
+`MatchPhoto`, and `Behaviour` (a definition's component behavior). Positions are in meters and angles in degrees,
 matching the rest of the API; the one value kept in the document's
 display unit is `Units::length_snap_length`.
 
@@ -160,9 +160,9 @@ bits. A `Style` pairs a `RenderingOptions` with its own `Watermark`s.
 2026 records: `docs/SKP_FORMAT.md` §16.10; stream-container layout: §10.7.
 The options added after 2017 are `Option` fields, `None` for a
 stream-container file and for a file of a release that has no record
-for one (ambient occlusion before 2024, its colour and multiplier
+for one (ambient occlusion before 2024, its color and multiplier
 before 2026), and `Some` in every 2026 or 2027 file: the horizon
-colour (`horizon_color`), the default section fill style
+color (`horizon_color`), the default section fill style
 (`default_section_fill_style`) and ambient occlusion
 (`ambient_occlusion`, `_distance`, `_intensity`, `_multiplier`,
 `_color_enabled`, `_color`; the three real values are `f32`, as stored).
@@ -178,7 +178,7 @@ defaults applied to newly created texts and dimensions: a `font` index
 into `Model::fonts` (`None` when unset), an `arrow` style (0 none, 1
 slash, 2 dot, 3 closed, 4 open), and RGBA colors — dimensions also
 carry `aligned` (text aligned to the dimension line vs. the screen) and
-`text_position` (0 above, 1 centred, 3 below). All three are `None`
+`text_position` (0 above, 1 centered, 3 below). All three are `None`
 only when the record could not be located; in a stream-container file they sit in
 the document tail after the shadow record (`docs/SKP_FORMAT.md`
 §10.11), in a 2026 file under `0x01fc` / `0x01fe` / `0x01ff` (§16.3,
@@ -217,7 +217,7 @@ every record in the place the format gives it, nothing searched for. A
 file the grammar refuses — one holding a structure that is not decoded,
 named in `Diagnostic::WholeFileRefused` — is served by the continuous
 walk. Two cases stand apart (spec §2, §14.6). A stream file
-labelled 21 whose class map is that of the one such build seen is read
+labeled 21 whose class map is that of the one such build seen is read
 whole by release 2020's layouts; `Model::version` is its label and
 `Model::release()` is `None`. A file whose strings are 8-bit is read by
 the grammar or not at all: the walk and the byte scans read the UTF-16
@@ -253,7 +253,7 @@ model whose index is out of range (`docs/WRITING.md`).
 let model = skpwright::Model::read("model-2027.skp")?;
 let f = &model.features;
 for h in &f.hatch_patterns {
-    println!("{}: colour {:?}, {} line(s)", h.name, h.color, h.lines.len());
+    println!("{}: color {:?}, {} line(s)", h.name, h.color, h.lines.len());
 }
 for &(layer, style) in &f.layer_line_styles {
     println!("{} draws with line style {style}", model.layers[layer].name);
@@ -417,10 +417,10 @@ positions in the archive's `model.dat`, and `images` lists every PNG/JPEG
 entry in the archive.
 
 Every release of the stream container from 3 to 2020 (`{3.0.1}` … `{8.0.1}`,
-`{13.0.1}` … `{20.0.1}`) is read by the same grammar, parameterised by
+`{13.0.1}` … `{20.0.1}`) is read by the same grammar, parameterized by
 release, and gives the same `Model`; what a release cannot hold reads as the default document's value
 (`docs/SKP_FORMAT.md` §14.4, "Model-level defaults"), and the content
-differences that are SketchUp's behaviour, not layout, stay (no
+differences that are SketchUp's behavior, not layout, stay (no
 `dynamic_attributes` dictionary written by releases up to 6, camera aspect
 ratio 0 up to release 5, no scene hidden layers in release 3). A
 stream-container file whose version string is no release of that
@@ -436,7 +436,7 @@ Three levels, all in `docs/WRITING.md`:
 // 1. Lossless document: the same bytes back, and surgical edits.
 let mut doc = skpwright::Document::read("model.skp")?;   // 2026-container files only
 doc.set_material_color("Wall", [200, 30, 30], 1.0)?;     // one document attribute
-doc.set_vertex(pid, [1.0, 2.0, 0.5])?;                   // one record (metres)
+doc.set_vertex(pid, [1.0, 2.0, 0.5])?;                   // one record (meters)
 doc.set_transform(instance_pid, transform)?;             // one record
 doc.set_hidden(pid, true)?;
 doc.set_layer_visible("Furniture", false)?;
@@ -481,7 +481,7 @@ the same entities when the file is read again.
 
 A stream-container file takes in-place edits through `StreamDocument`, which keeps the
 file byte for byte and offers the same setters for vertex coordinates,
-instance transforms, the hidden flag and a solid material's colour and
+instance transforms, the hidden flag and a solid material's color and
 opacity (each changes only the bytes of that field). An id the file
 reuses across definitions is refused, since the setter could not tell
 which entity is meant.
@@ -587,7 +587,7 @@ A write adds a note when it cannot keep something the model held:
 - characters XML 1.0 cannot carry, in any text that goes into one of the
   file's XML documents, counted in a note;
 - `PrintOptions` pairs at a release whose files hold four option sets;
-- a section hatch colour that differs from `section_fill_color`, which
+- a section hatch color that differs from `section_fill_color`, which
   is the value written;
 - a scene's own default section fill style, which no file holds;
 - dictionaries nested more than 16 levels deep;
@@ -657,7 +657,7 @@ starts with a dash.
 |---|---|
 | `skpwright convert [--to <release>] [--force] <in> [<out>]` | the file as another release: a 2026-container file as release 2017 (which SketchUp 2017 and later open), any other by content as 2026; `--to` names a release by year (`2013` … `2027`) or, for the stream container, by number (`3` … `8`, `13` … `20`; anything else is refused). A year from 2021 to 2027 writes the file one build of that year saves; `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr |
 | `skpwright model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
-| `skpwright id <file>` | version and model GUID; for a 2026-container or unrecognised file the container; the release and whether it is read and written |
+| `skpwright id <file>` | version and model GUID; for a 2026-container or unrecognized file the container; the release and whether it is read and written |
 | `skpwright json <file>` | the full model as JSON on stdout |
 | `skpwright mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
 | `skpwright verify [--records] <file>` | hold a file of either container to everything known of its format; `--records` prints every record |
@@ -684,7 +684,7 @@ The commands are the `skpwright_cli` library's (`skpwright_cli::run`),
 which the binary calls with its arguments.
 
 The tool has no command for the in-place edits the library offers
-(`StreamDocument` and `Document`: move a vertex, hide an edge, recolour a
+(`StreamDocument` and `Document`: move a vertex, hide an edge, recolor a
 material, set the camera); a program uses the library for those.
 
 ## The C ABI
@@ -732,7 +732,7 @@ the document layers' in-place edits, or the notes a write produces.
 ### The JSON surfaces
 
 `skpwright_model_json` / `Model::to_json` emit the document: version,
-GUID, definitions (name, guid, timestamp, behaviour), instances
+GUID, definitions (name, guid, timestamp, behavior), instances
 (persistent id, definition, translation, group flag), geometry-run
 topology, materials (with texture metadata), layers, scenes (name,
 description, saved-property bits, camera, rendering, style name,
@@ -774,7 +774,7 @@ scanned for entries, and its list holds dictionary entries as well,
 numbers of magnitude 1e6 or more left out.
 
 `skpwright_mesh_json` / `Model::mesh_json` emit render-ready data: per-run
-vertices (metres), edges, faces as index rings with per-side material
+vertices (meters), edges, faces as index rings with per-side material
 slots and UV transforms, plus a `scene` array of leaves — run index,
 row-major 4×4 world matrix, and the inherited material slot — for
 world-space assembly in any language.

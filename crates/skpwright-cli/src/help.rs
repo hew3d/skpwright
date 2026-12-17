@@ -23,7 +23,7 @@ USAGE
 
 COMMANDS
     convert    Write a file as another release: 2026 as 2017, any other as 2026, or as a release 2013 to 2027
-    model      Summarise what a file holds
+    model      Summarize what a file holds
     id         Identify a file from its header alone
     json       Print the whole model as JSON
     mesh       Print the meshes and the composed scene as JSON
@@ -105,7 +105,7 @@ OPTIONS
     -h, --help          Print this page
 "#;
 
-pub(crate) const MODEL: &str = r#"skpwright model — summarise what a file holds.
+pub(crate) const MODEL: &str = r#"skpwright model — summarize what a file holds.
 
 USAGE
     skpwright model <file.skp>
@@ -162,7 +162,7 @@ pub(crate) const MESH: &str = r#"skpwright mesh — print the meshes and the com
 USAGE
     skpwright mesh <file.skp>
 
-One JSON object on stdout: per entity list the vertices in metres, the
+One JSON object on stdout: per entity list the vertices in meters, the
 edges and the faces as ordered rings, then the scene's leaves, each with
 the list it places, its world matrix and the material it inherits.
 

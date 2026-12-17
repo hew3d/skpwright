@@ -1,6 +1,6 @@
 //! Values a row of the build table gives a file whose model says nothing of
 //! them: the header label of a 2026 or 2027 write, meta `0x70` at 2025, the
-//! option sets and the colour of the line styles.
+//! option sets and the color of the line styles.
 
 mod common;
 mod written;

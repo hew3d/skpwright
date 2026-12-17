@@ -87,6 +87,7 @@ SketchUp changed its file layout in 2021. Below, an *older file* is one of relea
 - An unedited 2021+ document is written as the bytes it was opened from. `copy` and `Document::write` used to rewrite the ZIP headers of a file another ZIP tool had laid out. (0433deb)
 - A file written as an older release from a 2021+ model holds its style descriptions and material dictionaries. (4fe5c30)
 - A `Value::Transform` is left out, with a note, of a 2021+ file, a material's `material.xml` and an older file before release 8. (f3da96e)
+- Write notes, CLI help and error messages use American spelling, such as "color" and "behavior". Code that matches the text of a note must follow.
 - The note for radial dimensions left out of a 2021+ file says they name no edge. It said they hold their arc, which is wrong for some. (672f45b)
 - A model whose `dictionaries` were emptied and whose `geo_located` is set is written with a `GeoReference` dictionary that holds `UsesGeoReferencing` alone. The writers used to add latitude, longitude and translations from the attribute list. (0cbcc2d)
 

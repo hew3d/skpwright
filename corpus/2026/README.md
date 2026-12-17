@@ -24,11 +24,11 @@ here.
 | `scene-properties.skp` | [`../2017/scene-properties.skp`](../2017/scene-properties.skp) | A scene with a description and a cleared Hidden Geometry property: the scene record fields beyond the defaults (§16.15). |
 | `scene-no-camera.skp` | [`../2017/scene-no-camera.skp`](../2017/scene-no-camera.skp) | A scene saved without its camera: a scene record without `0x714a` (§16.15). |
 | `units-engineering.skp` | [`../2017/units-engineering.skp`](../2017/units-engineering.skp) | 2017 Engineering length format, which the conversion rewrites to decimal feet (§16.12). |
-| `dimension-defaults.skp` | [`../2017/dimension-defaults.skp`](../2017/dimension-defaults.skp) | Dimension defaults aligned to the line and centred: `0x5fb6`, `0x5fc6` (§16.13). |
-| `dimension-color.skp` | [`../2017/dimension-color.skp`](../2017/dimension-color.skp) | A dimension default colour: `0x5fc4` (§16.13). |
+| `dimension-defaults.skp` | [`../2017/dimension-defaults.skp`](../2017/dimension-defaults.skp) | Dimension defaults aligned to the line and centered: `0x5fb6`, `0x5fc6` (§16.13). |
+| `dimension-color.skp` | [`../2017/dimension-color.skp`](../2017/dimension-color.skp) | A dimension default color: `0x5fc4` (§16.13). |
 | `dimension-arrow-none.skp` | [`../2017/dimension-arrow-none.skp`](../2017/dimension-arrow-none.skp) | Dimension default endpoint None: `0x5fbb` 0 (§16.13). |
-| `text-defaults.skp` | [`../2017/text-defaults.skp`](../2017/text-defaults.skp) | A leader-text default colour: `0x57ec` (§16.13). |
-| `text-screen-color.skp` | [`../2017/text-screen-color.skp`](../2017/text-screen-color.skp) | A screen-text default colour: `0x57ed` (§16.13). |
+| `text-defaults.skp` | [`../2017/text-defaults.skp`](../2017/text-defaults.skp) | A leader-text default color: `0x57ec` (§16.13). |
+| `text-screen-color.skp` | [`../2017/text-screen-color.skp`](../2017/text-screen-color.skp) | A screen-text default color: `0x57ed` (§16.13). |
 | `text-arrow-none.skp` | [`../2017/text-arrow-none.skp`](../2017/text-arrow-none.skp) | Text default endpoint None: `0x57e7` 0 (§16.13). |
 | `render-aa-off.skp` | [`../2017/render-aa-off.skp`](../2017/render-aa-off.skp) | Anti-aliased textures off: `0x020c` 0 (§16.3). |
 | `component-fade.skp` | [`../2017/component-fade.skp`](../2017/component-fade.skp) | "Fade rest of model" at 60 %: `0x736c` 0.6 (§16.10). |

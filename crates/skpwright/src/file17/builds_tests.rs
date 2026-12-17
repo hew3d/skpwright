@@ -130,7 +130,7 @@ fn refused(bytes: &[u8], why: &str) {
     assert!(File17::read(bytes).is_err(), "{why}");
 }
 
-/// An intermediate build labelled 2020: a file whose map
+/// An intermediate build labeled 2020: a file whose map
 /// names no `CLayerGroup` holds no group block, at the model or at any
 /// definition, whatever its label says.
 #[test]
@@ -197,7 +197,7 @@ fn labelled_21(bytes: &mut [u8]) {
     bytes[at[0] + 4] = b'1';
 }
 
-/// A stream-container file labelled 21 whose map is release
+/// A stream-container file labeled 21 whose map is release
 /// 2020's with `CLayerGroup` 3 and `CViewPage` 14 reads whole by the 2020
 /// layouts and writes back; its label is kept and it has no release.
 #[test]
@@ -225,9 +225,9 @@ fn a_stream_file_labelled_21_with_the_stream_21_map_reads_whole() {
         .unwrap();
 }
 
-/// Only that map. The same body labelled 21 with 2020's own
+/// Only that map. The same body labeled 21 with 2020's own
 /// map (`CLayerGroup` 2), or with `CViewPage` 13, is refused, as every
-/// other stream body labelled 21 or later.
+/// other stream body labeled 21 or later.
 #[test]
 fn a_stream_file_labelled_21_with_another_map_is_refused() {
     for (layer_group, view_page) in [(2, 14), (3, 13), (2, 13)] {

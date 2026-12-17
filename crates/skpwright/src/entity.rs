@@ -335,7 +335,7 @@ pub struct DefMeta {
     pub source: String,
     pub guid: String,
     pub timestamp: u32,
-    /// Component behaviour (§7.1), decoded from the bytes after the
+    /// Component behavior (§7.1), decoded from the bytes after the
     /// timestamp.
     pub behaviour: crate::settings::Behaviour,
     /// The first byte after the timestamp (§7.1).

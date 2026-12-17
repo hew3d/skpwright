@@ -170,7 +170,7 @@ pub unsafe extern "C" fn skpwright_model_json(m: *mut SkpwrightModel) -> *const 
 }
 
 /// The concrete mesh as NUL-terminated UTF-8 JSON, owned by `m` (valid until
-/// `skpwright_free`): per-run vertices (metres) / edges / faces, plus the
+/// `skpwright_free`): per-run vertices (meters) / edges / faces, plus the
 /// composed `scene` leaves (run + row-major 4×4 world matrix + inherited
 /// material slot) — everything needed to assemble the world-space model.
 /// Returns NULL if `m` is NULL.

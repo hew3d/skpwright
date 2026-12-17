@@ -448,7 +448,7 @@ impl Answer for (usize, usize) {
     }
 }
 
-/// The display-settings parts of a neighbouring release: release 5's
+/// The display-settings parts of a neighboring release: release 5's
 /// from release 6 on, release 6's before.
 #[cfg(feature = "mutation")]
 impl Answer for &'static [(usize, usize)] {
@@ -726,20 +726,20 @@ impl Release {
     ///   (+87 to +108), no axes and guides switches (+109 to +120) and
     ///   no watermark switch (+178) (`corpus/5/box.skp`: the block from
     ///   0xe98, the fade of similar components `00 00 00 00 00 00 e0 3f`
-    ///   at +77 followed by the two hide bytes and the sky colour `c6 cd
-    ///   d0 ff` at 0xeef, the locked colour `ff 00 00 ff` ending it at
+    ///   at +77 followed by the two hide bytes and the sky color `c6 cd
+    ///   d0 ff` at 0xeef, the locked color `ff 00 00 ff` ending it at
     ///   0xf27).
     /// - Release 4 holds +0 to +44, +56 to +86 and +121 to +173: no
-    ///   depth cue or endpoints (+45 to +55) and no locked colour (+174
+    ///   depth cue or endpoints (+45 to +55) and no locked color (+174
     ///   to +177) either (§14, 4 → 5: `corpus/5/box.skp` holds `00 04 00
     ///   00 00 00 07 00 00 00 00` at 0xec5, the depth-cue and endpoint
     ///   switches and widths, and `ff 00 00 ff` at 0xf24 that
     ///   `corpus/4/box.skp` lacks; **candidate** for the first span's
     ///   place by a byte either way, its edges being zero).
     /// - Release 3 holds +0 to +44, +56 to +86, +121 to +124 and +129
-    ///   to +173: the 4 bytes between the sky and ground colours are
+    ///   to +173: the 4 bytes between the sky and ground colors are
     ///   absent too (§14, 3 → 4: `corpus/3/box.skp` block from 0xda4, the
-    ///   sky colour `c6 cd d0 ff` followed by the ground colour `d2 d0 b9
+    ///   sky color `c6 cd d0 ff` followed by the ground color `d2 d0 b9
     ///   ff`; release 4 holds `00 00 00 00` between them).
     pub fn rendering_parts(self) -> &'static [(usize, usize)] {
         rendering_parts_of(self.0).mutated(Rule::RenderingParts, self)
@@ -854,7 +854,7 @@ impl Release {
         (self >= Release::R7).mutated(Rule::AttributeHasTail, self)
     }
 
-    /// The u32 between a definition's behaviour bits and its kind
+    /// The u32 between a definition's behavior bits and its kind
     /// (§7.1, `Behaviour::extra`); absent before release 7 (§14, 6 → 7:
     /// after the timestamp the template figure's definition of
     /// `corpus/6/box.skp` holds `01`, 32 zero bytes, `01` and then the
@@ -911,7 +911,7 @@ impl Release {
         (if self >= Release::R6 { 15 } else { 6 }).mutated(Rule::FontTailLen, self)
     }
 
-    /// The screen-text settings (§10.11): the screen text colour that
+    /// The screen-text settings (§10.11): the screen text color that
     /// ends the text defaults (+18 to +21) and the screen font after
     /// them; absent before release 6, whose text defaults are 18 bytes
     /// followed by the font list (§14, 5 → 6: `corpus/5/box.skp` text
@@ -928,7 +928,7 @@ impl Release {
     /// with the font reference `47 0a`; no `CSkpStyle` is in the map). A scene's
     /// display settings are not followed by a style pointer either
     /// (`corpus/5/annotation-order.skp`: the first scene's block ends
-    /// with the locked colour at 0xc24a3 and the shadow settings follow,
+    /// with the locked color at 0xc24a3 and the shadow settings follow,
     /// the city name at 0xc24ae; `corpus/6/annotation-order.skp` ends
     /// the block at 0xc345e and declares `CSkpStyle` at 0xc345f).
     pub fn has_styles(self) -> bool {
@@ -1098,7 +1098,7 @@ impl Release {
         (self < Release::R4).mutated(Rule::CurveHasEnds, self)
     }
 
-    /// The behaviour byte of a definition (§7.1: always faces the
+    /// The behavior byte of a definition (§7.1: always faces the
     /// camera, shadows face the sun), before its kind; absent before
     /// release 4 (`CComponentBehavior` 3) (§14, 3 → 4: the template
     /// figure's definition of `corpus/3/box.skp`, which faces the camera
@@ -1260,7 +1260,7 @@ impl Release {
     /// by the file's own inventory (§14): when it names `CLayerGroup`.
     /// Asked at the release the file's layouts are those of. Every file
     /// of the corpus and 7,947 stream files outside it agree with
-    /// [`Release::space_has_groups`] but one, an intermediate build labelled
+    /// [`Release::space_has_groups`] but one, an intermediate build labeled
     /// 2020 that names no `CLayerGroup`.
     pub(crate) fn space_has_groups_in(self, classes: ClassVersions) -> bool {
         classes
@@ -1325,11 +1325,11 @@ impl Release {
         self.view_has_aa_byte() && !self.early_build_in(classes)
     }
 
-    /// The stream release whose layouts a file labelled `label` is read
+    /// The stream release whose layouts a file labeled `label` is read
     /// by: its own when the grammar holds it, and release 2020's for a
-    /// stream-container body labelled 21 ([`Release::stream_21_map`]);
+    /// stream-container body labeled 21 ([`Release::stream_21_map`]);
     /// the body is then checked against that map, which no other file
-    /// labelled 21 or later holds. `None` for any other label.
+    /// labeled 21 or later holds. `None` for any other label.
     pub(crate) fn of_stream_label(label: &str) -> Option<Release> {
         match Release::of_version(label) {
             Some(r) if r.grammar() => Some(r),
@@ -1338,7 +1338,7 @@ impl Release {
         }
     }
 
-    /// The inventory of the stream build labelled 21 (§14): release
+    /// The inventory of the stream build labeled 21 (§14): release
     /// 2020's with `CLayerGroup` 3 and `CViewPage` 14.
     pub(crate) fn stream_21_map() -> Vec<(&'static str, u32)> {
         Release::R2020

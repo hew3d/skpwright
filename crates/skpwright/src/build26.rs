@@ -122,7 +122,7 @@ fn drawn(
 }
 
 /// Inches of a point the reader divides by [`INCH`]: each the stored
-/// value the reader turns back into the very metres (§4c).
+/// value the reader turns back into the very meters (§4c).
 fn v3_in(m: [f64; 3]) -> Vec<f64> {
     m.map(inch).to_vec()
 }
@@ -581,7 +581,7 @@ fn default_camera() -> Camera {
 /// these settings belong to draws its edges with strokes, which sets
 /// `0x7342` (§16.10, `style-sketchy`). `hatch` and `fill_style` are the
 /// view's: a scene passes `None` and `false`. The hatch block takes the
-/// record's own section fill colour, with a hatch or without (§16.22;
+/// record's own section fill color, with a hatch or without (§16.22;
 /// `corpus/2027/g-page-folders.skp` holds scenes with the plain block; that
 /// a scene's follows its own `0x7373` is a candidate). `paint` is the carried
 /// paint-tool flag `0x7382`.
@@ -719,7 +719,7 @@ fn rendering_record(
     record
 }
 
-/// The section fill colour (`0x7373`) among the fields of a rendering
+/// The section fill color (`0x7373`) among the fields of a rendering
 /// record.
 fn section_fill_color(fields: &[(u16, Vec<u8>)]) -> [u8; 4] {
     fields
@@ -1944,7 +1944,7 @@ fn live_runs(model: &Model) -> HashSet<usize> {
 /// A run's bounds with its placed children (§16.4 `0x13a0`): its own
 /// (`bounds_in`) and, for each placed instance, group or image, the
 /// eight corners of the placed definition's bounds under the placement
-/// transform. Memoised by run; a cycle or a depth past 64 counts nothing.
+/// transform. Memoized by run; a cycle or a depth past 64 counts nothing.
 fn run_bounds(
     model: &Model,
     ri: usize,
@@ -3592,7 +3592,7 @@ fn build_document(
     let hatch = model.features.render_hatch.as_ref();
     if hatch.is_some_and(|h| h.color != fill) {
         doc.notes.push(
-            "the section hatch of the display settings names a colour other than the section fill colour; the fill colour is written".to_string(),
+            "the section hatch of the display settings names a color other than the section fill color; the fill color is written".to_string(),
         );
     }
     let view_hatch = hatch.map_or_else(RenderHatch::default, |h| RenderHatch {

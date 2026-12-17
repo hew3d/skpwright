@@ -3,7 +3,7 @@
 //! in-place edits on the fields whose layout the grammar or the
 //! continuous walk pins exactly — vertex coordinates, instance
 //! transforms, the hidden flag of a drawing element, and a solid
-//! material's colour and opacity. Every other byte of the file stays;
+//! material's color and opacity. Every other byte of the file stays;
 //! the store map, class tags and back-references are untouched because
 //! no record changes size.
 //!
@@ -263,7 +263,7 @@ impl StreamDocument {
         Ok(())
     }
 
-    /// Move a vertex to `point_m` (metres).
+    /// Move a vertex to `point_m` (meters).
     pub fn set_vertex(&mut self, pid: u32, point_m: [f64; 3]) -> Result<(), Error> {
         let Site::Vertex(at) = self.site(pid)? else {
             return Err(Error(format!("entity {pid} is not a vertex")));
@@ -294,7 +294,7 @@ impl StreamDocument {
         self.put(at + 2, &[hidden as u8])
     }
 
-    /// Set a solid material's colour and opacity (0–1) by name (§8.1):
+    /// Set a solid material's color and opacity (0–1) by name (§8.1):
     /// the RGBA bytes, the stored transparency and its use flag.
     pub fn set_material_color(
         &mut self,

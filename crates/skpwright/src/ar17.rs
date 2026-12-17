@@ -125,7 +125,7 @@ pub(crate) struct Ar<'a> {
     /// The class versions the file's own inventory states, once read
     /// (§14); before, those of the release's.
     classes: ClassVersions,
-    /// The inventory read or written is the one the stream build labelled
+    /// The inventory read or written is the one the stream build labeled
     /// 21 states ([`Release::stream_21_map`]).
     stream_21: bool,
     /// The strings are in the 8-bit form (§2): a length byte and that
@@ -191,7 +191,7 @@ impl<'a> Ar<'a> {
     }
 
     /// The inventory has been read or is being written: the class
-    /// versions it states, and whether it is the stream build labelled
+    /// versions it states, and whether it is the stream build labeled
     /// 21's.
     pub fn set_inventory(&mut self, classes: ClassVersions, stream_21: bool) {
         self.classes = classes;
@@ -218,7 +218,7 @@ impl<'a> Ar<'a> {
         self.high_first
     }
 
-    /// The inventory is the stream build labelled 21's.
+    /// The inventory is the stream build labeled 21's.
     pub fn stream_21(&self) -> bool {
         self.stream_21
     }

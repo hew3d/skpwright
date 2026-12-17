@@ -103,10 +103,10 @@ content as ordinary model content).
 | `scene-no-camera.skp` | `box.skp` plus one scene that saves every property except the camera (flags `0x7E`); the record holds no CCamera (§10.10). |
 | `units-engineering.skp` | `box.skp` with Model Info ▸ Units ▸ Format set to Engineering (`LengthFormat` 2, a format the 2026 conversion rewrites; §16.12). |
 | `dimension-defaults.skp` | `box.skp` with Model Info ▸ Dimensions ▸ text "Align to dimension line" and its position Centered (the position control is enabled only once aligned, so the two change together) — the dimension defaults in the document tail (§10.11); no dimension entity. |
-| `dimension-color.skp` | `box.skp` with Model Info ▸ Dimensions ▸ colour set to (18, 52, 86) (§10.11). |
+| `dimension-color.skp` | `box.skp` with Model Info ▸ Dimensions ▸ color set to (18, 52, 86) (§10.11). |
 | `dimension-arrow-none.skp` | `box.skp` with Model Info ▸ Dimensions ▸ Endpoints set to None (arrow 0; the default is Closed, 3) (§10.11). |
-| `text-defaults.skp` | `box.skp` with Model Info ▸ Text ▸ Leader Text colour set to (101, 67, 32) — the text defaults in the document tail (§10.11); no text entity. |
-| `text-screen-color.skp` | `box.skp` with Model Info ▸ Text ▸ Screen Text colour set to (18, 52, 86) (§10.11). |
+| `text-defaults.skp` | `box.skp` with Model Info ▸ Text ▸ Leader Text color set to (101, 67, 32) — the text defaults in the document tail (§10.11); no text entity. |
+| `text-screen-color.skp` | `box.skp` with Model Info ▸ Text ▸ Screen Text color set to (18, 52, 86) (§10.11). |
 | `text-arrow-none.skp` | `box.skp` with Model Info ▸ Text ▸ Leader Text endpoint set to None (arrow 0; the default is Closed Arrow, 3) (§10.11). |
 | `render-aa-off.skp` | `box.skp` with Model Info ▸ Rendering ▸ "Use anti-aliased textures" cleared (§10.11). |
 | `component-fade.skp` | `box.skp` with Model Info ▸ Components ▸ "Fade rest of model" at 60 % (rendering options +69, §10.7). |

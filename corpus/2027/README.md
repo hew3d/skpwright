@@ -6,17 +6,17 @@ Authored one-change files saved by SketchUp 2027 (27.0.267), header version `{27
 
 | file | purpose |
 |---|---|
-| `f-hatch-pattern.skp` | one pattern from a one-line `.pat`: fill colour (200,30,30), uv scale 2 and 3, rotation 0.5 |
-| `i-hatch-attrs.skp` | one pattern: fill colour (200,10,30), uv scale 2 and 3, rotation 30 |
+| `f-hatch-pattern.skp` | one pattern from a one-line `.pat`: fill color (200,30,30), uv scale 2 and 3, rotation 0.5 |
+| `i-hatch-attrs.skp` | one pattern: fill color (200,10,30), uv scale 2 and 3, rotation 30 |
 | `i-hatch-two.skp` | two patterns, the second from a three-line `.pat` with dash lists |
 | `i-hatch-texture.skp` | one pattern with a texture image besides its lines |
 | `f-material-hatch.skp` | a material that uses a pattern |
 | `f-section-hatch.skp` | a section plane that uses a pattern |
 | `g-group-hatch.skp`, `i-group-hatch2.skp` | a group that uses a pattern (two names) |
 | `g-render-hatch.skp` | the rendering options' section hatch set to a pattern |
-| `i-render-hatch.skp` | the same with a three-line pattern, fill colour (1,2,3), uv scale 1.5 and 2.5, rotation 15 |
+| `i-render-hatch.skp` | the same with a three-line pattern, fill color (1,2,3), uv scale 1.5 and 2.5, rotation 15 |
 
-## Layer folders, layer line styles and page behaviour
+## Layer folders, layer line styles and page behavior
 
 | file | purpose |
 |---|---|
@@ -25,17 +25,17 @@ Authored one-change files saved by SketchUp 2027 (27.0.267), header version `{27
 | `k-folder-newpages.skp` | one empty folder "F", not visible on new pages; nothing else changed |
 | `f-layer-linestyle.skp` | layer "Dashed" with line style "Dash" and layer "Dots" with "Dot" |
 | `k-layer-ls-all.skp` | twelve layers "L0" to "L11", each with the stock line style of the same index |
-| `f-layer-pagebehavior.skp` | layer "PB" with page behaviour 1 (0 is the default) |
+| `f-layer-pagebehavior.skp` | layer "PB" with page behavior 1 (0 is the default) |
 
 ## Rendering options
 
 | file | purpose |
 |---|---|
-| `g-render-ao.skp` | ambient occlusion on, distance 2.5, intensity 0.8, multiplier 1.5, colour in use, colour (10,20,30) |
+| `g-render-ao.skp` | ambient occlusion on, distance 2.5, intensity 0.8, multiplier 1.5, color in use, color (10,20,30) |
 | `j-ao-vals.skp` | ambient occlusion distance 7.5, intensity 0.25, multiplier 2.0, set without turning it on |
-| `j-sec-fillcolor.skp` | section fill colour (11,22,33), section cut colour (44,55,66) |
+| `j-sec-fillcolor.skp` | section fill color (11,22,33), section cut color (44,55,66) |
 | `j-sec-defaultfill.skp` | default section fill style enabled; nothing else changed |
-| `j-horizon.skp` | horizon colour (90,80,70) |
+| `j-horizon.skp` | horizon color (90,80,70) |
 | `g-render-hidden.skp` | hidden geometry and hidden objects shown |
 
 ## Coordinate reference system
@@ -46,7 +46,7 @@ Authored one-change files saved by SketchUp 2027 (27.0.267), header version `{27
 
 ## Physically based materials
 
-Every file below adds a material `P` (colour (100,150,200)) to the base model unless noted; SketchUp 2027 gives it `pbrPromoState="2"` and an unused `trans="0.5"`.
+Every file below adds a material `P` (color (100,150,200)) to the base model unless noted; SketchUp 2027 gives it `pbrPromoState="2"` and an unused `trans="0.5"`.
 
 | file | purpose |
 |---|---|
@@ -56,7 +56,7 @@ Every file below adds a material `P` (colour (100,150,200)) to the base model un
 | `m-tex-metallic.skp` | metallic texture `tex.png` (4x4 RGBA source): stored as a gray PNG, workflow becomes 1, metalness enabled |
 | `m-tex-normal.skp` | normal texture from the same source: stored as an RGB PNG, workflow becomes 1, normal map enabled |
 | `m-alpha.skp` | opacity 0.4 (`trans` 0.6, `useTrans` 1); no physically based property set |
-| `f-material-pbr.skp` | material `Pbr`, colour (180,180,40), metallic factor 0.7, roughness factor 0.3 (workflow stays 0) |
+| `f-material-pbr.skp` | material `Pbr`, color (180,180,40), metallic factor 0.7, roughness factor 0.3 (workflow stays 0) |
 | `m-rough.skp` | roughness factor 0.75 |
 | `m-nscale.skp` | normal scale 2.5 |
 | `m-aostr.skp` | occlusion strength 0.9 |
@@ -116,8 +116,8 @@ The `h-` files and `g-def-thumbcam`, `g-page-*` and `g-sections-two` use the sam
 | `j-attr-hatch.skp` | a dictionary on a hatch pattern (`0x0211 > 0x7d00 > 0x7d01 > 0x7d0a`) |
 | `j-attr-page.skp` | a dictionary on page `S1` itself (`0x0207 > 0x6d60 > 0x6d61 > 0x7148 > 0x6f54`), the value `x` |
 | `j-crs-datum.skp`, `j-crs-vert.skp`, `j-crs-proj.skp`, `j-crs-tgl.skp`, `j-crs-cal.skp` | a coordinate reference system `C` (eastings 1, northings 2, height 3, scale 1) with one more field set: the geodetic datum `NAD83` (`0x7e99`), the vertical datum `NAVD88` (`0x7e9a`), the projection `UTM` (`0x7e9b`), the `tgl_id` `tgl-1` (`0x7e9f`), the calibration file name `cal.txt` (`0x7ea0`) |
-| `j-crs-unit-feet.skp`, `j-crs-unit-us_survey_feet.skp` | the same system with its map unit set: the strings `foot` and `US survey foot` at `0x7e9d` (metres store `METRE`) |
-| `j-snap-skew.skp`, `j-snap-tilt.skp`, `j-snap-two.skp` | snaps with a skew x axis (0.6, 0.8, 0) on the normal (0, 0, 1) at (4, 5, 6) inches; x axis (0, 0, 1) on the normal (1, 1, 0) normalised at (1, 2, 3); two snaps (the `0x7533` vector is the x axis crossed with the normal in all of them) |
+| `j-crs-unit-feet.skp`, `j-crs-unit-us_survey_feet.skp` | the same system with its map unit set: the strings `foot` and `US survey foot` at `0x7e9d` (meters store `METRE`) |
+| `j-snap-skew.skp`, `j-snap-tilt.skp`, `j-snap-two.skp` | snaps with a skew x axis (0.6, 0.8, 0) on the normal (0, 0, 1) at (4, 5, 6) inches; x axis (0, 0, 1) on the normal (1, 1, 0) normalized at (1, 2, 3); two snaps (the `0x7533` vector is the x axis crossed with the normal in all of them) |
 | `proc-copyalong-entire.skp`, `proc-copyalong-corners.skp`, `proc-copyalong-segment.skp` | a group copied along a two-segment path by Procedures ▸ Copy Along (Entire Path, On Corners, Each Segment): `placement_mode` `entire_curve`, `corners`, `segments`; the stored parameters are the tool's defaults (count 8, gap 12, distribution `gap`, orientation `stairlike`) and the results 9, 2 and 9 placements |
 | `proc-followme.skp` | a square profile extruded along a two-segment path by Procedures ▸ Follow Me with the profile and the path selected beforehand: the procedure `SU.Extrude` with an empty parameter string and one result group `Extrusion` |
 | `proc-solid-union.skp`, `proc-solid-subtract.skp` | the two cubes combined by Solid Tools, union and subtract |
@@ -131,7 +131,7 @@ The `h-` files and `g-def-thumbcam`, `g-page-*` and `g-sections-two` use the sam
 | `n-text-leader-viewbased.skp` | Model Info ▸ Text ▸ Leader: View Based (`0x57ea` 1) |
 | `n-dim-no-prefix.skp`, `n-dim-hide-foreshortened.skp`, `n-dim-hide-small.skp`, `n-dim-highlight.skp` | Expert Dimension Settings, one switch each: Show radius/diam prefix off (`0x5fbf`), Hide when foreshortened on (`0x5fc0`), Hide when too small on (`0x5fc2`), Highlight non-associated dimensions on (`0x5fbd`) |
 | `n-ro-dashes-off.skp` | Styles ▸ Edit ▸ Edge Settings ▸ Dashes off (`0x734c`, style item 1016; the style's modified flag `0x697c` set) |
-| `n-style-edge-colour.skp` | the edge colour mode set to 2 (by axis) without updating the style: `0x697c` 1 |
+| `n-style-edge-colour.skp` | the edge color mode set to 2 (by axis) without updating the style: `0x697c` 1 |
 | `n-style-edge-colour-restored.skp` | the same mode set and set back before saving: `0x697c` 0 |
 | `n-style-edge-colour-updated.skp` | the same mode set and the style updated: `0x697c` 0 |
 | `n-ro-fog.skp` | fog on, a setting no style item holds: `0x697c` 0 |

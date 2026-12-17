@@ -7,7 +7,7 @@ use skpwright::{
     Mesh, MeshEdge, MeshFace, Model, PlacedInstance, StreamDocument,
 };
 
-/// A box of `size` metres with its corner at the origin: 8 vertices, 12
+/// A box of `size` meters with its corner at the origin: 8 vertices, 12
 /// edges, 6 faces wound counter-clockwise seen from outside.
 fn cube(size: f64, material: Option<u16>) -> Mesh {
     let s = size;
@@ -275,8 +275,8 @@ fn an_empty_model_writes_to_both_containers() {
     assert_eq!(Model::parse(&bytes).unwrap().diagnostics, Vec::new());
 }
 
-/// A colourised texture keeps its tint: the 2017 record holds it in both
-/// of its colours, where SketchUp looks for the material's.
+/// A colorized texture keeps its tint: the 2017 record holds it in both
+/// of its colors, where SketchUp looks for the material's.
 #[test]
 fn a_tinted_texture_keeps_its_tint() {
     let source = Model::read(

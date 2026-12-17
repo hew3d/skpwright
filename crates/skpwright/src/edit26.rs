@@ -81,7 +81,7 @@ impl Document {
         })
     }
 
-    /// Move a vertex to `point_m` (metres).
+    /// Move a vertex to `point_m` (meters).
     pub fn set_vertex(&mut self, pid: u32, point_m: [f64; 3]) -> Result<(), Error> {
         self.edit_entity(pid, |r| {
             if r.tag != 0x09C4 {
@@ -154,7 +154,7 @@ impl Document {
     /// Set the current view's camera. Only the fields whose value differs
     /// from what the reader sees in the file are rewritten, so a camera
     /// read from the document and set back leaves every record as it was
-    /// (the metre ↔ inch conversion is not exact in binary).
+    /// (the meter ↔ inch conversion is not exact in binary).
     pub fn set_camera(&mut self, camera: &crate::Camera) -> Result<(), Error> {
         self.edit_tree(|root| {
             let c = root
@@ -203,7 +203,7 @@ impl Document {
         })
     }
 
-    /// Set a solid material's colour and opacity (0–1) by material name.
+    /// Set a solid material's color and opacity (0–1) by material name.
     /// The record tree is untouched: the values live in the material's
     /// document (§16.6).
     pub fn set_material_color(

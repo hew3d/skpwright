@@ -1,12 +1,12 @@
 //! Three values of a 2026-container file's styles that are written back
 //! while their owner is as read (§16.14): the `file_name` of a watermark's
-//! image, the variant type 5 of a colour item, and the text of a style
+//! image, the variant type 5 of a color item, and the text of a style
 //! record's `0x6b6e`. Everything here is read from written bytes.
 //!
 //! Witnesses: `2026/box.skp` holds the web app's watermark, whose image is
 //! the entry `watermarks/SketchUp.png` with another `file_name`;
 //! `2021/Clip2040_v1.skp`, `2024/startup_seed.skp`, `2025/SU_File.skp` and
-//! `pairs/webapp/box-sty-airbrush.skp` hold colour items of type 5. No
+//! `pairs/webapp/box-sty-airbrush.skp` hold color items of type 5. No
 //! committed file holds a `0x6b6e` text, so it is added through `Document`,
 //! as are a second watermark and a `file_name` of the current-settings
 //! document's own.
@@ -441,7 +441,7 @@ fn colours(xml: &str) -> Colours {
         .collect()
 }
 
-/// `(id, type, text)` of colour items.
+/// `(id, type, text)` of color items.
 type Colours = Vec<(u32, u32, String)>;
 
 fn all_colours(bytes: &[u8]) -> Vec<(String, Colours)> {

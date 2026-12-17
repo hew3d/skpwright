@@ -1,4 +1,4 @@
-//! Layer folders, layer line styles and page behaviour, the newer rendering
+//! Layer folders, layer line styles and page behavior, the newer rendering
 //! options and the coordinate reference system of the 2027 corpus
 //! (`corpus/2027`): the authored values, the lossless document round trip
 //! and the model-to-file-to-model round trip.

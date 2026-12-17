@@ -40,7 +40,7 @@ skpwright_model *skpwright_parse(const unsigned char *data, size_t len);
 const char *skpwright_model_json(skpwright_model *m);
 
 /* Concrete mesh as NUL-terminated UTF-8 JSON, owned by m (valid until
- * skpwright_free): per-run vertices (metres) / edges / faces (ordered rings),
+ * skpwright_free): per-run vertices (meters) / edges / faces (ordered rings),
  * plus the composed "scene" leaves (run index + row-major 4x4 world matrix
  * + inherited material slot) for world-space assembly. NULL if m is NULL. */
 const char *skpwright_mesh_json(skpwright_model *m);

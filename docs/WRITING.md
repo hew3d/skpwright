@@ -22,7 +22,7 @@ and the contract its tests enforce.
    content. The same `Model` writes as any release 2021 to 2027: the
    file one build of that year saves, with that build's label, revision
    and record set (spec §16.27).
-3. **Surgical edits.** A file can be changed in one place (a colour, a
+3. **Surgical edits.** A file can be changed in one place (a color, a
    transform, a name, a coordinate) with every other byte untouched.
 4. **The stream container, releases 3 to 2020.** The same three goals for the
    stream container, as a peer of the 2026 container: a lossless round
@@ -36,7 +36,7 @@ and the contract its tests enforce.
 A `.skp` written by Skpwright must be indistinguishable, to SketchUp, from
 one SketchUp saved. The clean-room rule holds for writing exactly as for
 reading: every byte the writer emits is justified by observed files or by
-public zlib/ZIP/PNG behaviour, never by the Trimble SDK.
+public zlib/ZIP/PNG behavior, never by the Trimble SDK.
 
 ## Two layers
 
@@ -277,9 +277,9 @@ reference, and instance paths resolve through instances only.
 | line styles `0x0208` | the twelve stock patterns of every file |
 | hatch patterns `0x0211`, environments `0x0210`, procedure registry `0x0215`, coordinate reference system `0x0218` | `Model::features`. A row of 2027 writes `0x0211`, `0x0215` and `0x0218` for every model, empty without the feature; no other row writes them |
 | materials `0x01f7` | one `0x32c8` per material plus its `materials/<folder>/material.xml` and image entry; folder names as SketchUp derives them (`*N` → `_N`), shared images referenced by archive path |
-| layers `0x01f8` | one `0x3c8c` per layer with its embedded `Layer_<name>` colour material and XML |
+| layers `0x01f8` | one `0x3c8c` per layer with its embedded `Layer_<name>` color material and XML |
 | fonts, text and dimension defaults | `Model::fonts`, `text_defaults`, `dimension_defaults` |
-| definitions `0x01f9` | one `0x157c` per definition: its entity container, GUID, name, kind, timestamp, behaviour; no thumbnail (`0x1585` omitted) |
+| definitions `0x01f9` | one `0x157c` per definition: its entity container, GUID, name, kind, timestamp, behavior; no thumbnail (`0x1585` omitted) |
 | the model's entities `0x01f6` | the root run |
 | styles `0x0206`, watermarks `0x0203` | `Model::styles` and their `styles/<name>/style.xml`, written from the rendering-option item table (§16.10); watermark images as entries, one for each distinct image, which a second record names by its path alone (`0x232d`). The description is the document's `desc` and the record's `0x6b6e` is empty, as in saves |
 | scenes `0x0207` | `Model::scenes` with their saved parts; the selected scene `0x6d62` only when `Model::selected_scene` names one |
@@ -303,12 +303,12 @@ them, and a row with none takes the desktop five (a candidate).
 
 **Style documents.** At 2026 and 2027 every style document holds items
 7015 and 7016: the style's own values, or the display settings' section
-fill and fill colour for a document that has none (a candidate for a
+fill and fill color for a document that has none (a candidate for a
 style that is not the active one). At 2027 the current-settings document
 also takes item 7020 from the display settings' default section fill
 style and item 7019 from their section hatch, and every named style's
 document holds 7020 = 0. Without a hatch, item 7019 is the default
-block in black in every document, whatever the fill colour. The rows of
+block in black in every document, whatever the fill color. The rows of
 2026 write neither 7019 nor 7020. A style without a watermark holds
 `<n0:wmlist count="0"/>` at every row; at a web row that is a candidate,
 since the web app adds its own watermark to every save. A carried item
@@ -319,10 +319,10 @@ one leaves it out with a note naming the style.
 **Display settings.** At 2027 every display-settings record, the
 model's and each scene's, holds the section hatch `0x7388` and the
 default fill style `0x738c`. Without a hatch `0x7388` holds default
-values with the record's own fill colour. With one, the hatch's colour
-field is the section fill colour: the two are one setting in every
+values with the record's own fill color. With one, the hatch's color
+field is the section fill color: the two are one setting in every
 save, so `section_fill_color` wins and a hatch that named another
-colour adds a note.
+color adds a note.
 
 **Entry order.** `matched_photos/` follows `materials/` and
 `environments/` follows `styles/`, as saves place them (§16.1). Inside
@@ -489,12 +489,12 @@ code carries nothing, and one read from a stream file only the planes.
 | the paint-tool flag `0x7382` | the display settings, of the view or a scene | 0 |
 | the meta strings `0x006a`, `0x006b`, `0x006c`, `0x006e` | the model | empty |
 | option-set names, order, f32 and text pairs | `attributes`, `units` and `animation` | the row's sets |
-| the line-style colour `0x407b` | the model | `00000000` at 2021 to 2025, `000000ff` at 2026 and 2027 (candidates by majority) |
+| the line-style color `0x407b` | the model | `00000000` at 2021 to 2025, `000000ff` at 2026 and 2027 (candidates by majority) |
 | a material's preview and a layer's | every field of the material, its physically based properties and the content of its hatch pattern | none |
 | a material's `AttributeDictionaries` block, as text | all of the material's dictionaries | generated from the model |
 | a material's unused `trans` and its image's entry name | the material | 1; the texture name |
 | a watermark image's `file_name` and `id` | the watermark and its image | the entry's name; a free place number in the list (a candidate) |
-| the type of a style colour item (4 or 5) | the style document | 4 |
+| the type of a style color item (4 or 5) | the style document | 4 |
 | a style's and the current settings' `0x6b6e` text | the description | empty |
 | the stored current-settings document | the display settings and the section hatch | generated |
 | the stored bytes of a dictionary's nested block `0x36b0` | the owner, that dictionary and its children | generated from `Dictionary::children` |
@@ -649,7 +649,7 @@ format, not only the model section the reader walks.
 `SKP_FORMAT.md` §4 lists the file from the header to its last byte as
 records, as release 2017 writes it; §14 derives every other release from
 that layout as delta rules. The implementation holds the grammar once,
-parameterised by release:
+parameterized by release:
 
 - **The codec** (`ar17.rs`) reads and writes with the same calls. A
   field method takes `&mut` to a value and fills it from the stream or
@@ -684,7 +684,7 @@ SketchUp's own files.
 `StreamDocument::open` keeps the bytes and the continuous walk's field
 offsets; `write()` returns the bytes unchanged. Same-length edits are
 typed setters on fields whose layout is exact: vertex coordinates,
-instance transforms, the hidden flag, and a solid material's colour and
+instance transforms, the hidden flag, and a solid material's color and
 opacity. Entities are addressed by persistent id; a stream-container file can reuse
 an id inside definitions (§10.10), and such an id is refused rather
 than resolved to one of its entities. Each setter is verified by writing
@@ -723,7 +723,7 @@ Conventions the builder follows, each measured on SketchUp's files:
 - Persistent ids are kept where the model has them and they are free;
   the root header holds the next id after the highest.
 - A length is written as the very inches the reader turns into the
-  model's metres: the quotient, or the neighbouring value when the
+  model's meters: the quotient, or the neighboring value when the
   quotient misses by the last bit.
 
 Every field the model does not carry takes the value SketchUp writes in
@@ -740,15 +740,15 @@ smooth and hidden flags and layers, faces with holes, front and back
 materials, layers and texture placement (both projective matrices, the
 pins and flags), welded curves and arcs with their frames. Structure:
 component, group and image definitions with name, description, source
-path, GUID, timestamp, behaviour and kind; instances with transform,
+path, GUID, timestamp, behavior and kind; instances with transform,
 name, painted material, layer and hidden flag; placed images. Helpers:
 guide lines, guide points, section planes and each list's active one;
 3D polylines. Annotations: leader and screen texts (a hidden leader
 too), linear dimensions, with anchors to vertices, edges and faces and
 the instance paths leading to them; radial dimensions on an edge of
 their arc or circle; fonts, sized in points or in model units. Appearance: solid and textured materials with image, applied
-size, colour, opacity and JPEG quality; shared images stored once;
-layers with colour and visibility. Document: camera (with the 2D pan and zoom of two-point perspective
+size, color, opacity and JPEG quality; shared images stored once;
+layers with color and visibility. Document: camera (with the 2D pan and zoom of two-point perspective
 and the aspect ratio Match Photo holds it to), display settings
 (every field of `RenderingOptions`), shadow settings, units, animation,
 geo-location, axes, annotation defaults, anti-aliased textures; styles
@@ -780,11 +780,11 @@ is why a `Model` does not carry them:
 
 | what | written as |
 |---|---|
-| a transparency the flag does not apply; a solid's colour alpha | the effective transparency; the opacity × 255, truncated |
+| a transparency the flag does not apply; a solid's color alpha | the effective transparency; the opacity × 255, truncated |
 | an image's GUID | fresh |
 | the stored plane offset of a built or edited face | the offset midway between the face's vertices |
 | the loop flag SketchUp clears on some loops of curves | whether the ring is convex |
-| a definition's own copy of the default layer: its colour and transparency field | the model's default layer's |
+| a definition's own copy of the default layer: its color and transparency field | the model's default layer's |
 | the persistent id counter | one past the highest id written |
 | a full circle's end angle, 0 in some files | 2π |
 | the template a document was started from (`doc_name`) | empty |
@@ -795,12 +795,12 @@ is why a `Model` does not carry them:
 | the order of a list's top-level entities: SketchUp interleaves edges, faces and back-references in the order they were made (`0x138e` in 2026) | edges, then faces, then instances, images, guides, polylines, sections and annotations |
 
 Every length is written as the inch value its reader turns back into
-the very metres, and a vertex as the inches the file stored while they
-still give its metres (`Mesh::vertices_in`), so vertices keep their
+the very meters, and a vertex as the inches the file stored while they
+still give its meters (`Mesh::vertices_in`), so vertices keep their
 bits. Two precision limits remain from a model read from a file: a
 camera, arc, guide, anchor or offset length can come back as the
-neighbouring f64 of the one stored, where two stored values share a
-metre value, and a solid material's colour alpha is derived from its
+neighboring f64 of the one stored, where two stored values share a
+meter value, and a solid material's color alpha is derived from its
 opacity. SketchUp reads both the same way.
 
 **Releases 2018 to 2020.** The grammar writes the layouts of
@@ -823,7 +823,7 @@ open in SketchUp 2027 and re-save with matching content.
 a 2026 model is written as release 2017: the split of hidden geometry from hidden
 objects (one setting in 2017), scene property bits past 64, `Model::features`
 (with a note per kind), and the records `SKP_FORMAT.md` §16.16 lists as
-undecoded. Area and volume units, section fill and its colour, and the
+undecoded. Area and volume units, section fill and its color, and the
 style items a later SketchUp adds are written: a 2017 file holds them
 when a later SketchUp saved it, and SketchUp 2017 ignores what it does
 not know (§10.8, §16.12). A style item whose 2026 value type has no
@@ -910,7 +910,7 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `tests/carried_values.rs`, `carried_option_sets.rs`, `carried_style_values.rs`, `carried_memory.rs`, `material_thumbnails.rs`, `nested_dictionaries.rs`, `face_planes.rs` | each carried value is written back while its owner is as read, and the row default after an edit, a rename, a reorder or a removal; a row drops what it does not hold; a face's plane is written bit for bit to both containers |
 | `tests/typed_values.rs`, `other_zips.rs`, `xml_characters.rs` | time, eight-byte, vector and direction values read from the 2026 container and written to both; an archive another writer laid out is written back byte for byte, and as a valid archive after an edit; a character XML cannot carry is counted in a note |
 | `tests/material_dictionaries.rs`, `style_description.rs`, `modified_flag.rs` | material dictionaries are read from and written to `material.xml`, once; a description is read from `desc` and written there; the modified flag follows an edit of the active style |
-| `tests/records_27.rs`, `style_items_27.rs`, `row_values.rs`, `archive_members.rs`, `archive_layout.rs` | what a row writes for a model that carries nothing: the five records of 2027, the style items of 2026 and 2027, option sets, line-style colour and meta values per row, the entry order and the entry names |
+| `tests/records_27.rs`, `style_items_27.rs`, `row_values.rs`, `archive_members.rs`, `archive_layout.rs` | what a row writes for a model that carries nothing: the five records of 2027, the style items of 2026 and 2027, option sets, line-style color and meta values per row, the entry order and the entry names |
 | `tests/history_numbers.rs`, `integrity_word.rs` | the history numbers of web and desktop rows; the integrity word of every archive file of the corpus and of an edited file with one thumbnail |
 | `tests/conformance_self.rs` | the conformance check itself: every committed save of 2021 to 2027 conforms to its own row of the build table |
 | `tests/rebuild_years.rs` | each committed save of 2021 to 2025 rebuilt from its model at its own row, and at every row with identical rules: the file conforms, reads back to the content it was written from and keeps its rule values; a file written for each release 2021 to 2027 from the 2017 corpus models conforms; a row drops what it does not hold, with its note |

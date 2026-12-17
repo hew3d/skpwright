@@ -23,7 +23,7 @@ releases:
   model as a file of any release 3 to 8 or 2013 to 2027, or edits a file
   in place.
 - **A CLI and a C ABI** — `skpwright`, which converts a file between the
-  supported releases, summarises it and prints it as JSON
+  supported releases, summarizes it and prints it as JSON
   (`skpwright --help`), and `libskpwright` with a plain-C header for
   every other language.
 - **An evidence corpus** — [`corpus/`](corpus/), the authored minimal
@@ -199,7 +199,7 @@ saving build. In the stream container the build changes the layout of
 no committed file (spec §2); in the 2026 container it decides which
 records a file holds, and the model revision is the gate. Five more
 kinds of real stream file read whole and copy byte for byte: a stream
-body labelled 21, a build labelled 2020 without the layer-folder block,
+body labeled 21, a build labeled 2020 without the layer-folder block,
 an early build of release 7, a release 3 file with 8-bit strings and a
 release 8 file with a 13-number attribute value. One file of each was
 seen; none is committed, their hashes are in
@@ -230,7 +230,7 @@ their rules as candidates (§2, §10.5, §14.6).
   `Model::write_as` or `skpwright convert --to <year>` as a file of any
   release 2021 to 2027. Writing to a release drops what its build does
   not hold and reports each drop as a note. A `Document` takes surgical
-  edits (a colour, a transform, a coordinate) that change one record and
+  edits (a color, a transform, a coordinate) that change one record and
   nothing else ([`docs/WRITING.md`](docs/WRITING.md)).
 - **Writing stream-container files.** Every byte of a stream-container
   file is read as records and written back identical through a store map
@@ -293,7 +293,7 @@ behind each release is not equal.
 
 ```
 docs/       SKP_FORMAT.md (the spec) · SDK.md (using the SDK) · DEVELOPMENT.md
-ksy/        skp.ksy — Kaitai Struct grammar (header + record catalogue)
+ksy/        skp.ksy — Kaitai Struct grammar (header + record catalog)
 crates/     skpwright (core library) · skpwright-cli · skpwright-capi (C ABI)
 corpus/     the evidence base: authored 2017 minimal pairs and their 2026
             twins, a checkpoint set for each other stream release (3 to

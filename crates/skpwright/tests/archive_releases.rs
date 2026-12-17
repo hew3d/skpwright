@@ -118,7 +118,7 @@ fn an_archive_model_reports_the_release_of_its_label() {
     }
 }
 
-/// A stream-container file labelled 21 or later has no release and is
+/// A stream-container file labeled 21 or later has no release and is
 /// refused by the grammar as before.
 #[test]
 fn a_stream_file_labelled_21_or_later_has_no_release() {

@@ -2,7 +2,7 @@
 //!
 //! 6.1 (house.skp vs house.dae): the whole model, compared in WORLD space —
 //! vertex positions, face rings (canonical, orientation-free), materials
-//! (every exported diffuse colour is an extracted material), per-corner UVs
+//! (every exported diffuse color is an extracted material), per-corner UVs
 //! on every textured face (the §4v formula under composed instance
 //! transforms, D≠0 planes and arbitrary wall normals), and the scene
 //! hierarchy's named roots.

@@ -48,7 +48,7 @@ writing the file back as its release changes.
 | `long-name.skp` | a string past 255 characters |
 | `render-aa-off.skp` | the only model whose anti-aliased-textures setting is not the default, so the only file whose model shows whether a release before 7 is read with that setting absent (the mutation test's write-back checks detect the same wrong rule from every file) |
 | `section-plane.skp` | releases 2018 to 2020 only: a section plane with the name and symbol those releases hold, and the tail count of a model with one plane (2) |
-| `layer-pagebehavior.skp`, `page-times.skp`, `camera-width.skp` | releases 2018 to 2020 only: a layer whose page behaviour is 1 (the layer's last u32), a page with its own transition 1.25 s and delay 3.5 s (the page's two f64 before the matched photo, −1 when unset), a camera with an image width of 50 inches (the first f64 of the camera tail) |
+| `layer-pagebehavior.skp`, `page-times.skp`, `camera-width.skp` | releases 2018 to 2020 only: a layer whose page behavior is 1 (the layer's last u32), a page with its own transition 1.25 s and delay 3.5 s (the page's two f64 before the matched photo, −1 when unset), a camera with an image width of 50 inches (the first f64 of the camera tail) |
 | `guide-stipple.skp` | releases 2018 to 2020 only: four guide lines with dash patterns (`-`, `.`, `_`, `-.-`) in the first two bytes of the guide's tail |
 | `layer-linestyle.skp` | releases 2019 and 2020 only: two layers with a dash pattern (`Dash`, `Dot`), the first holding the pattern object the list of twelve refers back to |
 | `settings-dictionaries.skp` | releases 2019 and 2020 only, from the box model: a dictionary `d` whose entry `k` names its owner on the material, layer, scene, style and line-style lists, a style of the list, the current settings, the axes, the shadow settings, a line style, page `S1` and its display, shadow and axes settings, the display settings, and (2020) a layer folder `F`: the entity preambles of §4 and §16.8 |
@@ -126,8 +126,8 @@ and a tag for what the file witnesses; the list holds no file name.
 
 | tag | label | witnesses |
 |---|---|---|
-| `stream-21` | `{21.0.0}` | a stream-container body labelled 21: release 2020's layout with a group block one byte longer |
-| `no-layer-group` | `{20.0.0}` | a build labelled 2020 whose class map lists no `CLayerGroup`, with no group block |
+| `stream-21` | `{21.0.0}` | a stream-container body labeled 21: release 2020's layout with a group block one byte longer |
+| `no-layer-group` | `{20.0.0}` | a build labeled 2020 whose class map lists no `CLayerGroup`, with no group block |
 | `early-7` | `{7.0.4591}` | an early build of release 7 with release 6's display settings and no final byte |
 | `ansi-3` | `{3.1.33}` | 8-bit strings throughout, and no active-layer pointer after an empty layer list |
 | `attribute-transform` | `{8.0.11752}` | an attribute value of type `0x14`, 13 doubles |

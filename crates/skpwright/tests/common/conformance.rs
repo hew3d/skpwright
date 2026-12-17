@@ -159,7 +159,7 @@ fn rule_on(r: &Rules, name: &str) -> bool {
 struct Tree {
     pairs: BTreeSet<(u16, u16)>,
     instances: BTreeMap<u16, Vec<BTreeSet<u16>>>,
-    /// For each layer's colour material, whether it holds a preview.
+    /// For each layer's color material, whether it holds a preview.
     layer_materials: Vec<bool>,
     /// For each page (`0x7148`), its saved properties and child tags.
     pages: Vec<(u64, BTreeSet<u16>)>,

@@ -649,7 +649,7 @@ fn current_text_print(
     Some(Print::of(&(index, &style.guid, description)))
 }
 
-/// What the preview of a layer's colour material shows.
+/// What the preview of a layer's color material shows.
 fn layer_preview_print(layer: &Layer) -> Print {
     Print::of(&(&layer.name, layer.rgba))
 }
@@ -695,7 +695,7 @@ pub struct Carried {
     /// The option sets `0x61aa` (§16.12) in file order, each beside its
     /// name; the fingerprint is of the model's options.
     option_sets: Option<Kept<Vec<(String, Record)>>>,
-    /// The colour `0x407b` of each line style, in list order (§16.14).
+    /// The color `0x407b` of each line style, in list order (§16.14).
     line_colours: Vec<[u8; 4]>,
     /// The save-history entries read without a number `0xcd` (§16.27),
     /// which [`SaveEntry::build`] cannot tell from 0.
@@ -704,7 +704,7 @@ pub struct Carried {
     material_blocks: BTreeMap<usize, Kept<MaterialBlock>>,
     /// The preview (`0x32ce`, §16.6) of each material that has one.
     material_previews: BTreeMap<usize, Kept<Vec<u8>>>,
-    /// The preview of each layer's colour material that has one.
+    /// The preview of each layer's color material that has one.
     layer_previews: BTreeMap<usize, Kept<Vec<u8>>>,
     /// The active style's own settings as read, for the modified flag
     /// (§16.14), by its index; the fingerprint is its guid.
@@ -712,7 +712,7 @@ pub struct Carried {
     /// The `file_name` and `id` of each watermark image of a style document
     /// (§16.14), by document and place in its list.
     watermark_images: BTreeMap<(Document, usize), Kept<WatermarkImage>>,
-    /// The items of each style document that hold a colour as variant type
+    /// The items of each style document that hold a color as variant type
     /// 5 (§16.14); the fingerprint is the style's guid.
     old_colours: BTreeMap<Document, Kept<BTreeSet<u32>>>,
     /// The text `0x6b6e` of each saved style record that has one.
@@ -1220,7 +1220,7 @@ impl Carried {
             .map(|k| &k.value)
     }
 
-    /// The colour items of `document` held as variant type 5.
+    /// The color items of `document` held as variant type 5.
     pub(crate) fn old_colours(&self, document: Document) -> Option<&BTreeSet<u32>> {
         self.old_colours.get(&document).map(|k| &k.value)
     }

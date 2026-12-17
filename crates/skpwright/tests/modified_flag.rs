@@ -44,14 +44,14 @@ fn active(m: &mut Model) -> &mut RenderingOptions {
 
 type Edit = (&'static str, fn(&mut RenderingOptions));
 
-/// One setting of each kind a style holds: a switch, a number, a colour.
+/// One setting of each kind a style holds: a switch, a number, a color.
 const EDITS: [Edit; 4] = [
     ("edges", |r| r.edges = !r.edges),
     ("edge colour mode", |r| {
         r.edge_color_mode = u32::from(r.edge_color_mode == 0)
     }),
     ("ground colour", |r| r.ground_color = [1, 2, 3, 255]),
-    ("section fill colour", |r| {
+    ("section fill color", |r| {
         r.section_fill_color = Some([4, 5, 6, 255])
     }),
 ];

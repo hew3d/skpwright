@@ -866,7 +866,7 @@ fn vertices_keep_their_stored_inches() {
     }
 }
 
-/// A definition's behaviour u32 survives both writers; a 2026
+/// A definition's behavior u32 survives both writers; a 2026
 /// container's flag byte survives a 2026 write, and a 2017 write, which
 /// has no place for it, reads back without one.
 #[test]

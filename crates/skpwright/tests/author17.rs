@@ -71,7 +71,7 @@ fn shape(m: &Model) -> (BTreeMap<String, usize>, Vec<usize>) {
 }
 
 /// The written file reads on the continuous walk, with nothing lost and
-/// nothing resynchronised.
+/// nothing resynchronized.
 fn clean(m: &Model, name: &str) {
     assert_eq!(m.container, Container::Stream, "{name}");
     assert!(

@@ -60,7 +60,7 @@ const TEXT_DEFAULTS: [u8; 22] = [
 ];
 
 /// The items of a style (§10.8) with the values of the default style, in
-/// the order every style lists them. Colours are u32 values.
+/// the order every style lists them. Colors are u32 values.
 const STYLE_ITEMS: &[(u32, StyleDefault)] = &[
     (1000, StyleDefault::U32(1)),
     (1001, StyleDefault::U32(0)),
@@ -253,8 +253,8 @@ struct Builder<'m> {
     dicts: HashMap<crate::Owner, Vec<crate::Dictionary>>,
 }
 
-/// The stored value `x` (inches) the reader turns into `m` (metres) by
-/// `read`: the quotient, or a neighbour of it when the quotient misses
+/// The stored value `x` (inches) the reader turns into `m` (meters) by
+/// `read`: the quotient, or a neighbor of it when the quotient misses
 /// by the last bit. A value that came from a file is written back as the
 /// very bits the file held.
 pub(crate) fn unread(m: f64, guess: f64, read: impl Fn(f64) -> f64) -> f64 {
@@ -288,7 +288,7 @@ fn inches(m: [f64; 3]) -> [f64; 3] {
     m.map(inch)
 }
 
-/// An arc as the 14 f64 of a `CArcCurve` (§6.4), inches: centre,
+/// An arc as the 14 f64 of a `CArcCurve` (§6.4), inches: center,
 /// normal, x axis, start and end angle, y axis.
 fn arc_params(a: &crate::Arc) -> [f64; 14] {
     let mut p = [0.0f64; 14];
@@ -389,7 +389,7 @@ fn ro_bytes(kind: RoKind, v: RoValue) -> Vec<u8> {
     }
 }
 
-/// A distance of the model (metres, negative for unset) as the file
+/// A distance of the model (meters, negative for unset) as the file
 /// stores it (inches).
 fn stored(name: &str, v: RoValue) -> RoValue {
     match v {
@@ -1202,7 +1202,7 @@ impl<'m> Builder<'m> {
                             m.kind = if *colorized { 2 } else { 1 };
                         }
                         None => self.notes.push(format!(
-                            "material {name:?} has no image and is written as its average colour"
+                            "material {name:?} has no image and is written as its average color"
                         )),
                     }
                     // A colourised texture holds its tint in both colours
@@ -2632,7 +2632,7 @@ impl<'m> Builder<'m> {
                 },
             ),
             (
-                "layer page behaviours",
+                "layer page behaviors",
                 if release.layer_has_words() {
                     0
                 } else {
@@ -2770,7 +2770,7 @@ impl<'m> Builder<'m> {
             && model.definitions.iter().any(|d| d.behaviour.extra != 0)
         {
             self.notes.push(format!(
-                "the behaviour word after a definition's bits is not stored by release {}",
+                "the behavior word after a definition's bits is not stored by release {}",
                 release.number()
             ));
         }
@@ -2781,7 +2781,7 @@ impl<'m> Builder<'m> {
                 .any(|d| d.behaviour.always_faces_camera || d.behaviour.shadows_face_sun)
         {
             self.notes.push(format!(
-                "the behaviour bits of definitions (always faces the camera, shadows face the sun) are not stored by release {}",
+                "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release {}",
                 release.number()
             ));
         }
@@ -2882,7 +2882,7 @@ impl<'m> Builder<'m> {
         });
         if screen_text && !release.has_screen_text() {
             self.notes.push(format!(
-                "the screen-text font and colour are not stored by release {}",
+                "the screen-text font and color are not stored by release {}",
                 release.number()
             ));
         }
@@ -3555,7 +3555,7 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
     b.build()
 }
 
-/// A solid colour's alpha byte for an opacity (§8.1): the opacity times
+/// A solid color's alpha byte for an opacity (§8.1): the opacity times
 /// 255, truncated.
 pub(crate) fn alpha_byte(opacity: f64) -> u8 {
     (opacity.clamp(0.0, 1.0) * 255.0) as u8

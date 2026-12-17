@@ -56,14 +56,14 @@ doc: |
   difference (R1 to R8). The constant-run deltas (R2), the texture byte
   (R3), the root words (R4) and the classification-schema list (R7: from
   2014 the last object of the file, after the anti-aliased-textures
-  byte, absent in 2013) are not modelled here: the structures that hold
+  byte, absent in 2013) are not modeled here: the structures that hold
   them (the document archive, entity containers, definitions, textured
   materials, the file tail) are not in this grammar, which stops at the
   header and the version map; the Rust grammar (`file17.rs`) covers
   them. The rules that give a release 3 to 8 file its own shape
-  (SKP_FORMAT §14.4) are modelled only where they change a record this
+  (SKP_FORMAT §14.4) are modeled only where they change a record this
   grammar holds (`>= 4`, `>= 5`, `>= 6` below; the layer's u16 of
-  releases 2019 and 2020, `>= 19`, SKP_FORMAT §14.5). Not modelled: the
+  releases 2019 and 2020, `>= 19`, SKP_FORMAT §14.5). Not modeled: the
   object-less camera of release 3, the texture's in-place image before
   release 6, the curve end pointers of release 3, the display-settings
   block lengths, the zero-run lengths and the option sets' place before
@@ -206,7 +206,7 @@ types:
       - id: z
         type: f8
   rgba:
-    doc: material colour, one byte each, direct order (NOT BGRA)
+    doc: material color, one byte each, direct order (NOT BGRA)
     seq:
       - id: r
         type: u1
@@ -399,7 +399,7 @@ types:
     doc: |
       CLayer schema 2 (SKP_FORMAT §8.3): after the preamble — display name,
       hidden flag, internal "Layer_<name>" string, then the solid-material
-      body of the layer colour (§8.1) and a trailing u4.
+      body of the layer color (§8.1) and a trailing u4.
     seq:
       - id: name
         type: str_rec
@@ -438,7 +438,7 @@ types:
         type: u4
       - id: opacity
         type: f8
-        doc: colour transparency, one minus the opacity (0.5 or 0.0 observed)
+        doc: color transparency, one minus the opacity (0.5 or 0.0 observed)
       - id: use_opacity
         type: u1
       - id: tail
@@ -562,12 +562,12 @@ types:
         type: str_rec
       - id: color
         type: rgba
-        doc: the material colour (the .dae diffuse)
+        doc: the material color (the .dae diffuse)
       - id: sep
         type: u1
       - id: texture_avg_color
         type: rgba
-        doc: the texture's average colour
+        doc: the texture's average color
       - id: s2
         type: str_rec
         doc: empty in every observed file

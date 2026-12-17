@@ -34,7 +34,7 @@ document's `camera`, `rendering` options, `shadows` and `units`, its
 `styles` and `watermarks`, `fonts`/`texts`/`dimensions`, and
 `diagnostics` (an empty desync set is the clean-parse signal). `scene()`
 composes the instance tree into `Node`s carrying world transforms,
-inherited materials, and visibility. Coordinates are exposed in metres
+inherited materials, and visibility. Coordinates are exposed in meters
 (`skpwright::INCH` converts from the file's f64 inches). `header_info`
 identifies any `.skp` from its header alone.
 

@@ -47,7 +47,7 @@ fn walk(r: &Record, parent: u16, out: &mut BTreeMap<String, Tag>) {
     }
 }
 
-/// Whether each layer's colour material (`0x3c8f > 0x32c8`) holds a preview
+/// Whether each layer's color material (`0x3c8f > 0x32c8`) holds a preview
 /// (`0x32ce`); the (parent, tag) pairs do not tell it from a listed
 /// material's.
 fn layer_materials(r: &Record, under: u16, out: &mut Vec<bool>) {

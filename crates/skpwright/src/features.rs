@@ -39,9 +39,9 @@ pub struct Features {
     /// "Solid Basic"). A layer that is absent here names none.
     pub layer_line_styles: Vec<(usize, usize)>,
     /// `(index into Model::layers, value)`: the layers whose page
-    /// behaviour (`0x3c90`, a `u32`) is not 0. Only 0 and 1 are values
+    /// behavior (`0x3c90`, a `u32`) is not 0. Only 0 and 1 are values
     /// SketchUp's authoring offers; the meaning of 1 is a candidate
-    /// (non-default behaviour when pages are added). Other values are
+    /// (non-default behavior when pages are added). Other values are
     /// kept as read.
     pub layer_page_behaviour: Vec<(usize, u32)>,
     /// The model's coordinate reference system (`0x0218 > 0x7e90`); `None`
@@ -250,7 +250,7 @@ impl Feature {
             Feature::CurrentStyle => "current style records",
             Feature::ModifiedStyle => "the modified flag of the current style",
             Feature::LayerLineStyles => "layer line styles",
-            Feature::LayerPageBehaviour => "layer page behaviours",
+            Feature::LayerPageBehaviour => "layer page behaviors",
             Feature::Crs => "the coordinate reference system",
             Feature::PbrMaterials => "physically based materials",
             Feature::OcclusionMaps => "occlusion maps",
@@ -281,7 +281,7 @@ pub struct CurrentStyle {
 
 /// The physically based properties of a material: the `mat:pbrMR` block
 /// of `materials/<folder>/material.xml` and the `mat:material` attributes
-/// that are not part of the colour or the texture. The defaults are the
+/// that are not part of the color or the texture. The defaults are the
 /// values of a plain material of a converted file.
 ///
 /// Authoring evidence (`corpus/2027/README.md`): setting any metallic,
@@ -320,10 +320,10 @@ pub struct PbrMaterial {
     /// `occlusionStrength`.
     pub occlusion_strength: f32,
     /// `baseColorFactor`, an unsigned integer; 0xFFFFFFFF in every file
-    /// seen, whatever the material colour.
+    /// seen, whatever the material color.
     pub base_color_factor: u32,
     /// `xScale` and `yScale` of `mat:pbrMR` when they are not the
-    /// material's own: 1 and 1 for a solid colour, the applied size of
+    /// material's own: 1 and 1 for a solid color, the applied size of
     /// the texture otherwise. Never varied in an authored file.
     pub scale: Option<[f64; 2]>,
     /// The four texture slots, each an empty element when unset.
@@ -681,7 +681,7 @@ pub struct LayerFolder {
 
 /// The coordinate reference system record (`0x0218 > 0x7e90`). Positions
 /// and the scale are stored as given; the units of `eastings`, `northings`
-/// and `height` are a candidate (metres: round authored values are stored
+/// and `height` are a candidate (meters: round authored values are stored
 /// without a conversion).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Crs {
@@ -711,7 +711,7 @@ pub struct Crs {
     /// The map unit (`0x7e9d`), by the name SketchUp stores: `METRE`,
     /// `foot` or `US survey foot` for the three it offers.
     pub map_unit: String,
-    /// What the map unit is in metres (`0x7e9e`, an f64: 1 for `METRE`,
+    /// What the map unit is in meters (`0x7e9e`, an f64: 1 for `METRE`,
     /// 0.3048 for `foot`, 0.3048006096 for `US survey foot`); `None` when
     /// the file has no record.
     pub map_unit_metres: Option<f64>,
@@ -731,7 +731,7 @@ pub struct Crs {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HatchPattern {
     pub name: String,
-    /// The fill colour (`colorRed`, `colorGreen`, `colorBlue`).
+    /// The fill color (`colorRed`, `colorGreen`, `colorBlue`).
     pub color: [u8; 3],
     /// `xScale` and `yScale`.
     pub x_scale: f64,
@@ -800,13 +800,13 @@ pub struct HatchTexture {
 
 /// The hatch settings of the rendering options (`0x7388 > 0x7d0a`), the
 /// binary form of the style document's `hatch_pattern_settings` item.
-/// Its colour is the section fill colour, written twice: `color` reports the
+/// Its color is the section fill color, written twice: `color` reports the
 /// copy read here, and a writer takes
 /// [`RenderingOptions::section_fill_color`](crate::RenderingOptions) for
 /// both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderHatch {
-    /// The fill colour (`0x7d0c`), RGBA.
+    /// The fill color (`0x7d0c`), RGBA.
     pub color: [u8; 4],
     /// `0x7d0e` and `0x7d0f`.
     pub x_scale: f32,

@@ -1,5 +1,5 @@
 //! Dump a 2017 file's per-entity appearance data as JSON for
-//! `tools/skp26_check.py`: every face's ring (metres), front/back material
+//! `tools/skp26_check.py`: every face's ring (meters), front/back material
 //! NAMES, layer name, hidden flag and texture placement; every edge's layer;
 //! every placed instance's name, material, layer and hidden flag; and the
 //! material and layer tables. The 2026 reader is validated against this.

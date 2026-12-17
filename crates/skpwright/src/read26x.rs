@@ -49,7 +49,7 @@ const RO_Y_SCALE: u16 = 0x7D0F;
 const RO_ROTATION: u16 = 0x7D14;
 const RO_PATTERN: u16 = 0x7D11;
 const RO_PAT_NAME: u16 = 0x7D13;
-/// The section fill colour of the rendering options.
+/// The section fill color of the rendering options.
 const RO_SECTION_FILL: u16 = 0x7373;
 
 /// The layer section (`0x01f8 > 0x3a98`): the layer list, and the folder
@@ -59,7 +59,7 @@ const LAYER_LIST_WRAPPER: u16 = 0x3A98;
 const LAYER_LIST: u16 = 0x3A99;
 const LAYER_FOLDERS: u16 = 0x3A9B;
 const LAYER: u16 = 0x3C8C;
-/// A layer's page behaviour and line style (child of `0x3c8c`).
+/// A layer's page behavior and line style (child of `0x3c8c`).
 const LAYER_PAGE_BEHAVIOUR: u16 = 0x3C90;
 const LAYER_LINE_STYLE: u16 = 0x3C91;
 const FOLDER: u16 = 0x3E80;
@@ -417,7 +417,7 @@ fn layer_index(layers: &HashMap<u32, u16>, id: u32) -> Option<usize> {
     layers.get(&id).map(|slot| *slot as usize - 1)
 }
 
-/// The layers' line styles and page behaviour, and the layer folders.
+/// The layers' line styles and page behavior, and the layer folders.
 /// `layers` maps a layer id to its slot (index + 1).
 fn layer_features(
     top: &Node<'_>,
@@ -653,7 +653,7 @@ fn f32_of(r: Option<Rec<'_>>) -> Option<f32> {
 }
 
 /// The rendering options' hatch settings; `None` while they are the
-/// defaults (the fill colour then being the section fill colour).
+/// defaults (the fill color then being the section fill color).
 fn render_hatch(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<RenderHatch> {
     let ro = top.node(0x01FB).ok()??.node(0x733C).ok()??;
     let r = ro.get(RENDER_HATCH)?;

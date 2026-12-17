@@ -71,7 +71,7 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     }
     for &(l, _) in &f.layer_page_behaviour {
         if l >= layers {
-            return Err(Error(format!("a layer page behaviour names layer {l}")));
+            return Err(Error(format!("a layer page behavior names layer {l}")));
         }
     }
     fn folders_ok(list: &[LayerFolder], layers: usize, depth: usize) -> Result<(), Error> {
@@ -927,7 +927,7 @@ pub(crate) fn procedure_registry(kinds: &[crate::ProcedureKind]) -> Record {
 }
 
 /// The `hatchpattern.xml` of `h`: the one element with its attributes in
-/// the order SketchUp writes them (`name`, the colour, `hasTexture`, the
+/// the order SketchUp writes them (`name`, the color, `hasTexture`, the
 /// scales, `rotationAngle`, `hasPat`, then `patName` and `patData` with
 /// a pattern), and a `textureName` child with a texture.
 pub(crate) fn pattern_xml(h: &HatchPattern) -> String {
@@ -1030,7 +1030,7 @@ pub(crate) fn insert_hatch_list(top: &mut Record, list: Record) {
 }
 
 /// The `0x7388` record of the rendering options for `h`, placed after the
-/// section fill colour (`0x7373`) in `options` (`0x733c`).
+/// section fill color (`0x7373`) in `options` (`0x733c`).
 pub(crate) fn insert_render_hatch(options: &mut Record, h: &RenderHatch) {
     let mut fields = vec![
         Record::leaf(0x7D0C, h.color.to_vec()),
@@ -1055,7 +1055,7 @@ pub(crate) fn insert_render_hatch(options: &mut Record, h: &RenderHatch) {
 }
 
 /// The layer features, applied to the assembled `model.dat`: the line
-/// style and page behaviour of the layer records, and the layer folders.
+/// style and page behavior of the layer records, and the layer folders.
 /// `layer_ids` holds the id of each written layer and `fresh` allocates a
 /// new id. The line style records must already be in `top`. A line style
 /// past the stock ones the file holds (a custom style, read past the

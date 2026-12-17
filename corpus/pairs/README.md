@@ -25,7 +25,7 @@ were not converted.
 | files | dialog, change | spec |
 |---|---|---|
 | `edges-off`, `back-edges`, `profiles-off`, `profiles-width`, `depth-cue`, `depth-cue-width`, `extension`, `extension-length`, `endpoints`, `endpoints-length`, `jitter` | Styles ▸ Edit ▸ Edge: each checkbox and its value | §10.7, §16.10 |
-| `edge-color`, `color-by-axis`, `color-by-layer`, `color-by-material` | Styles ▸ Edit ▸ Edge colour | §10.7, §16.10 |
+| `edge-color`, `color-by-axis`, `color-by-layer`, `color-by-material` | Styles ▸ Edit ▸ Edge color | §10.7, §16.10 |
 | `face-style-1`, `-2`, `-3`, `-5`, `front-color`, `back-color`, `xray`, `transparency-off`, `transparency-nicer` | Styles ▸ Edit ▸ Face | §10.7, §16.10 |
 | `background-color`, `sky-off`, `sky-color`, `ground-on`, `ground-on-color`, `ground-on-transparency`, `ground-on-below-off` | Styles ▸ Edit ▸ Background | §10.7, §16.10 |
 | `selected-color`, `locked-color`, `guides-color`, `guides-off`, `active-section-color`, `inactive-section-color`, `section-cut-color`, `section-cut-width`, `section-cuts-off`, `section-planes-on`, `hidden-geometry`, `axes-off`, `hide-rest`, `hide-similar`, `bg-photo-off`, `bg-photo-opacity`, `fg-photo-off`, `fg-photo-opacity` | Styles ▸ Edit ▸ Modeling, and the View menu | §10.7, §16.10 |
@@ -80,12 +80,12 @@ watermark time `0x2ee3`, the next-id counter).
 |---|---|---|
 | `shadows-*`, `shadow-tz` | Shadows panel | §16.11 |
 | `fog-*` | Fog | §16.10 |
-| `disp-*` | Display panel: hidden objects and geometry, colour by tag, section planes, cuts, fill and colours, axes, guides, true north, hide the rest of the model and similar components | §16.10, §16.11 |
+| `disp-*` | Display panel: hidden objects and geometry, color by tag, section planes, cuts, fill and colors, axes, guides, true north, hide the rest of the model and similar components | §16.10, §16.11 |
 | `cam-parallel`, `cam-twopoint`, `cam-fov` | Camera | §16.9 |
 | `scene1`, `scene-*` | Scenes: add, describe, exclude from animation, untick each property | §16.15 |
-| `tag-add`, `tag-red` | Tags: add one, change its colour | §16.6 |
-| `comp-create`, `comp-glue-*`, `comp-cut`, `comp-facecam`, `comp-shadowsun`, `inst-nocast`, `inst-norecv`, `inst-locked` | Components: create, behaviour; an instance's shadow and lock flags | §16.4, §16.5 |
-| `mat-alu`, `tool-paint` | Paint an aluminium material; save with the paint tool active | §16.6, §16.10 |
+| `tag-add`, `tag-red` | Tags: add one, change its color | §16.6 |
+| `comp-create`, `comp-glue-*`, `comp-cut`, `comp-facecam`, `comp-shadowsun`, `inst-nocast`, `inst-norecv`, `inst-locked` | Components: create, behavior; an instance's shadow and lock flags | §16.4, §16.5 |
+| `mat-alu`, `tool-paint` | Paint an aluminum material; save with the paint tool active | §16.6, §16.10 |
 | `unit-*`, `area-yd`, `vol-gal` | Model Info ▸ Units | §16.12 |
 | `text-new`, `text-end2`, `text-end2-applied`, `stext-*`, `ltext-*` | Screen text and leader text: create, font, size, style, endpoints, leader kinds | §16.13 |
 | `dim-new`, `dim-closed-screen`, `dim-align0`, `dim-align1`, `dim-align2` | Dimension: create, endpoints, alignment | §16.13 |

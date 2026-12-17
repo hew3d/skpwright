@@ -35,7 +35,7 @@ console is the instrument that makes the change, as the menus would; a
 script says only which value was typed, and no name or constant of the
 API is cited as evidence for a layout. The file is saved, its record tree
 (`tools/skp26.py tree`) and archive entries are diffed against the base,
-and the typed value (a name, a colour, a number chosen to be unique) is
+and the typed value (a name, a color, a number chosen to be unique) is
 located in the changed bytes. A field that was authored once, with one
 value, is marked **candidate**; a field is settled by a second file that
 varies it alone (the `j-` and `k-` files of `corpus/2027`). Several
@@ -105,7 +105,7 @@ continue-past-unknown parsing has to be architected, not patched in.
     (members, meta records, history, style items, watermark lists,
     material dictionaries), for diffing one file against another.
 - **`ksy/skp.ksy`** — the Kaitai Struct grammar: the deterministic header
-  and the formal record-type catalogue. The entity stream itself is a
+  and the formal record-type catalog. The entity stream itself is a
   stateful object graph (running map indexes, lazily defined classes)
   outside Kaitai's declarative model, so the grammar documents types
   while the hand-written walker does the decode.
@@ -196,9 +196,9 @@ The current test suite is the acceptance record
 - The third-party benchmark: 41,725 world vertices and 26,918 face rings
   match the model's COLLADA export exactly in both directions, with all
   7,649 textured faces' UVs reproduced.
-- The class catalogue in the spec is machine-checked against the
+- The class catalog in the spec is machine-checked against the
   format's own `CVersionMap` inventory.
-- Every remaining unknown byte range is catalogued in `SKP_FORMAT.md`
+- Every remaining unknown byte range is cataloged in `SKP_FORMAT.md`
   §15.
 - Every corpus file of every release reproduces byte for byte through
   the whole-file grammar, the checkpoint sets of 2018, 2019 and 2020
@@ -231,7 +231,7 @@ The current test suite is the acceptance record
   lists by name (`tests/mutation_builds.rs`, below).
 - Five real stream files outside the corpus, pinned by hash, read whole
   by the grammar and repack byte for byte when `SKPWRIGHT_BUILDS_DIR`
-  is set: a stream build labelled 21, a build labelled 2020 without the
+  is set: a stream build labeled 21, a build labeled 2020 without the
   group block, an early build of release 7, a release 3 file with 8-bit
   strings and a release 8 file with attribute value type `0x14`. No
   committed file holds their structures; synthetic files hold the rules
@@ -481,8 +481,8 @@ strings, and a release 8 file with attribute value type `0x14`
 
 | tag | witnesses |
 |---|---|
-| `stream-21` | a stream body labelled 21, its group blocks ending in six zero bytes |
-| `no-layer-group` | a build labelled 2020 with no `CLayerGroup` in its map and no group block |
+| `stream-21` | a stream body labeled 21, its group blocks ending in six zero bytes |
+| `no-layer-group` | a build labeled 2020 with no `CLayerGroup` in its map and no group block |
 | `early-7` | the early build of release 7: 179 bytes of display settings, no final byte |
 | `ansi-3` | the 8-bit string form, and release 3's missing active-layer pointer |
 | `attribute-transform` | attribute value type `0x14` |

@@ -3,7 +3,7 @@
 //!
 //! Each layout rule of [`Release`] (`Rule`) is made wrong at one release
 //! at a time: a presence negated, a length one byte longer, the display
-//! settings of a neighbouring release. A cell (rule, release) is killed
+//! settings of a neighboring release. A cell (rule, release) is killed
 //! when some committed file of that release (`corpus/<release>/*.skp`)
 //! fails the checks the reader is held to, each kill tagged with the
 //! criterion that fired: `grammar` (the grammar refuses the file or does

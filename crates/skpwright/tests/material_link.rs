@@ -114,7 +114,7 @@ fn opacity_applies_only_with_the_use_opacity_flag() {
 /// Textured records carry the same transparency tail as solids (§8.1):
 /// house.skp's "[Translucent Glass Tinted]" stores 0.52 with the
 /// use-transparency flag set — house.dae exports the same 0.52 as an
-/// `RGB_ZERO` transparent colour, where 0 is opaque, so the glass shows at
+/// `RGB_ZERO` transparent color, where 0 is opaque, so the glass shows at
 /// 0.48 opacity — while every flag-off textured material, the
 /// shared-texture "[Wood Floor Light]1" included, reads opaque.
 #[test]

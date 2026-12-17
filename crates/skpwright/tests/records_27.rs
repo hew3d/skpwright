@@ -284,7 +284,7 @@ fn a_scenes_default_fill_style_is_noted_before_27() {
 
 const HATCHED: &str = "2027/g-render-hatch.skp";
 
-/// The colour (`0x7d0c`) of a `0x7388` record, whose one child is `0x7d0a`.
+/// The color (`0x7d0c`) of a `0x7388` record, whose one child is `0x7d0a`.
 fn hatch_fill(block: &Record) -> [u8; 4] {
     let bytes = block.to_bytes();
     // Past the headers of `0x7388` and `0x7d0a`: tag u16, length u32.
@@ -300,7 +300,7 @@ fn hatch_fill(block: &Record) -> [u8; 4] {
     panic!("no 0x7d0c");
 }
 
-/// The colour the three places of the view's section fill hold: `0x7373`,
+/// The color the three places of the view's section fill hold: `0x7373`,
 /// `0x7d0c` of its `0x7388`, and item 7019 of the current document.
 fn assert_fill_colour(bytes: &[u8], c: [u8; 4], what: &str) {
     let w = root(bytes);
@@ -317,11 +317,11 @@ fn assert_fill_colour(bytes: &[u8], c: [u8; 4], what: &str) {
     assert!(i.contains("hasPat=\"1\""), "{what} 7019: {i}");
 }
 
-/// Notes that say the hatch gave way to the section fill colour.
+/// Notes that say the hatch gave way to the section fill color.
 fn hatch_colour_notes(notes: &[String]) -> usize {
     notes
         .iter()
-        .filter(|n| n.contains("hatch") && n.contains("fill colour"))
+        .filter(|n| n.contains("hatch") && n.contains("fill color"))
         .count()
 }
 

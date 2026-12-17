@@ -360,7 +360,7 @@ fn trans_attrs_for(opacity: f64, pbr: Option<&PbrMaterial>, unused: Option<f64>)
     }
 }
 
-/// A layer colour's material document: opaque, written `trans="0"
+/// A layer color's material document: opaque, written `trans="0"
 /// useTrans="0"`.
 pub(crate) fn layer_material_xml(row: &Row, name: &str, rgb: [u8; 3]) -> String {
     solid_xml(row, name, rgb, "0", 0, 0, None)
@@ -390,7 +390,7 @@ fn solid_xml(
 /// loaded from), `file_name` the archive file name; `image_path` is the archive path of
 /// the image, written folder-relative (`./<file>`) when it lives in this
 /// material's folder and archive-rooted otherwise (a shared image).
-/// `avg_rgba` is the texture's average colour; the material colour
+/// `avg_rgba` is the texture's average color; the material color
 /// attributes carry its RGB.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn textured_material_xml(
@@ -443,7 +443,7 @@ pub(crate) fn textured_material_xml(
 /// The items a 2026 style document holds beyond the rendering-option
 /// table, at the values every observed file gives them: (id, variant
 /// type, text). Items 4007 and 8100 to 8107 are rendering-option fields
-/// too (horizon colour, ambient occlusion); the entries here are the
+/// too (horizon color, ambient occlusion); the entries here are the
 /// values a style written without those settings takes.
 pub(crate) const STYLE_CONSTANTS: [(u32, u32, &str); 8] = [
     (1016, 1, "1"),
@@ -516,7 +516,7 @@ pub(crate) struct ViewSettings<'a> {
 /// ascending id, the watermark list as item 5001, and the items the 2026
 /// document adds beyond the rendering-option table at their constant
 /// values. With `view` `None` the document holds the style's own settings
-/// alone, as the modified flag compares them. The colour items named in
+/// alone, as the modified flag compares them. The color items named in
 /// `old_colours` take variant type 5.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn style_xml(
@@ -792,7 +792,7 @@ pub(crate) fn now_secs() -> u32 {
 
 // ---------------------------------------------------------------- PNG
 
-/// A small opaque PNG (`w`×`h`, one flat RGB colour): a CRC-32 and a
+/// A small opaque PNG (`w`×`h`, one flat RGB color): a CRC-32 and a
 /// zlib-wrapped DEFLATE stream, both already here. Stands in for the
 /// thumbnails SketchUp renders.
 pub(crate) fn flat_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {

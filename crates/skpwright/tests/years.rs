@@ -791,14 +791,14 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
         v.push("dictionary flags are not stored");
     }
     if !release.definition_has_extra() && m.definitions.iter().any(|d| d.behaviour.extra != 0) {
-        v.push("the behaviour word after a definition's bits is not stored");
+        v.push("the behavior word after a definition's bits is not stored");
     }
     if !release.definition_has_bits()
         && m.definitions
             .iter()
             .any(|d| d.behaviour.always_faces_camera || d.behaviour.shadows_face_sun)
     {
-        v.push("the behaviour bits of definitions");
+        v.push("the behavior bits of definitions");
     }
     if !release.guide_has_tail() && m.guides.iter().any(|g| g.bounds != [-1e30, 1e30]) {
         v.push("guide-line bounds are not stored");
@@ -876,7 +876,7 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
         t.screen_font.is_some() || ![[0; 4], [63, 63, 63, 255]].contains(&t.screen_text_color)
     });
     if screen_text && !release.has_screen_text() {
-        v.push("the screen-text font and colour are not stored");
+        v.push("the screen-text font and color are not stored");
     }
     if release.font_tail_len() < 15
         && m.fonts.iter().any(|f| {
@@ -1193,7 +1193,7 @@ fn every_2017_model_writes_as_each_older_release() {
     );
     for what in [
         "instance identifiers are not stored",
-        "the behaviour bits of definitions",
+        "the behavior bits of definitions",
         "the distance from a camera to its target is not stored",
         "the selected scene is not stored",
         "display settings are not stored",

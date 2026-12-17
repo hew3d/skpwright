@@ -275,9 +275,9 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
     (out, shared_refs)
 }
 
-/// Whether a textured record is colourised (type 2) and the average
-/// colour of its image (§8.1), `ce` = the end of the texture-filename
-/// record: the material's colour, a byte, the image's average colour,
+/// Whether a textured record is colorized (type 2) and the average
+/// color of its image (§8.1), `ce` = the end of the texture-filename
+/// record: the material's color, a byte, the image's average color,
 /// the empty string, then the type.
 fn textured_kind(d: &[u8], ce: usize) -> (bool, Option<[u8; 4]>) {
     if d.get(ce + 9..ce + 13) != Some(b"\xff\xfe\xff\x00") {
@@ -293,7 +293,7 @@ fn textured_kind(d: &[u8], ce: usize) -> (bool, Option<[u8; 4]>) {
 /// use-transparency flag byte follows it. Same semantics as solids — the
 /// stored value applies ONLY when the flag is set (house.skp's
 /// "[Translucent Glass Tinted]" stores 0.52 flag-on, the transparency
-/// its .dae export carries as an `RGB_ZERO` transparent colour, so it
+/// its .dae export carries as an `RGB_ZERO` transparent color, so it
 /// shows at 0.48 opacity; every flag-off textured material across the
 /// corpus and the theater benchmark reads opaque).
 fn textured_opacity(d: &[u8], ce: usize) -> f64 {

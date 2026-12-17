@@ -477,7 +477,7 @@ pub(crate) fn unescape(s: &str) -> String {
 /// The record's name is the archive folder; the XML keeps the original
 /// name (2017's unnamed `*N` materials live in folder `_N`).
 ///
-/// A missing XML (the material then reads as unnamed-colour black) or a
+/// A missing XML (the material then reads as unnamed-color black) or a
 /// missing texture image is recorded in `diags`, never silent.
 /// The owner of each slot path given as a whole entry name: the name of
 /// the material in whose folder, as the file names it, it lies.
@@ -2029,7 +2029,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                     Ok(b) => b,
                     Err(_) => {
                         diagnostics.push(Diagnostic::Skipped {
-                            class: "definition behaviour".into(),
+                            class: "definition behavior".into(),
                             at: drec.off - 6,
                             bytes: drec.data.len() + 6,
                         });
