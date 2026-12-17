@@ -114,11 +114,7 @@ fn the_stream_releases_keep_page_times_layer_behavior_and_camera_width() {
         assert_eq!(extra.len(), 1, "{y}");
         assert_eq!(extra[0].1.transition_s, Some(1.25), "{y}");
         assert_eq!(extra[0].1.delay_s, Some(3.5), "{y}");
-        assert_eq!(
-            read(behavior).features.layer_page_behavior,
-            [(1, 1)],
-            "{y}"
-        );
+        assert_eq!(read(behavior).features.layer_page_behavior, [(1, 1)], "{y}");
         assert_eq!(read(width).camera.unwrap().image_width, 50.0, "{y}");
     }
     // A page's times and a layer's behavior write to the stream and back.
