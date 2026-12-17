@@ -4,7 +4,7 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
-## [Unreleased]
+## [0.7.0] (2026-12-17)
 
 Skpwright now writes every SketchUp release from 3 to 2027, so a file of any release converts to any other. This version adds releases 2021 to 2025, keeps nested attribute dictionaries, and reads several kinds of real file that 0.6.1 refused. The Rust API has breaking changes, listed first under **Changed**.
 
@@ -361,7 +361,8 @@ The first release: a clean-room specification and reader for the SketchUp 2017 `
 - **Tools:** The Python instruments the format was decoded with, standard library only, including the frozen reference parser that serves as the differential oracle.
 - **Docs:** The SDK guide and the development retrospective and roadmap.
 
-[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/hew3d/skpwright/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/hew3d/skpwright/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/hew3d/skpwright/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hew3d/skpwright/compare/v0.4.1...v0.5.0
