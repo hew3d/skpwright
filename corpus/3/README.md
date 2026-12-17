@@ -19,3 +19,13 @@ end pointers, a 13-byte shadow record, and so on). The ground truth in
 [`../model/`](../model/) describes the 2017 original; the content this
 release does not hold reads as the default document's (spec §14.4), no
 scene keeps a hidden layer, and the camera's aspect ratio is 0.
+
+`attr-nested.skp` is an eleventh file, outside the checkpoint set:
+[`../2017/attr-nested.skp`](../2017/attr-nested.skp) written by
+SketchUp Make 2017 (17.3.116) with the same save-copy option, in a later
+session. It is here for its 88 curves, eight of them open curves whose
+edges run both ways (spec §14.4, `curve_has_ends`). Release 3 stores no
+attributes, so the file holds none of the original's dictionaries. It
+reads whole, writes back byte for byte and reads to the content of its
+2017 original under the allowances the ten files get. No other release
+directory holds a save of this model.

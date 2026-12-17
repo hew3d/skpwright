@@ -2135,11 +2135,22 @@ bumps `CComponentBehavior` 3 → 4, `CConstructionLine` 0 → 1, `CCurve`
   its start and end angle, which is the same pair
   (`corpus/3/annotation-order.skp`: 0x4842e, an open arc; 0x385d9, a
   full circle; `arc.skp`†, `years-run.sha256`: `f2 09 0c 80` at 0xccd6).
-  All 1,951 curves of the release 3 set store that pair, 937 of them
-  with two or more edges. No file holds a closed curve that is not an arc
-  and whose edges all run one way, or an arc whose edges run against its sweep; for those
-  the rule is a **candidate**. SketchUp drops a curve whose pointers
-  are not its ends (a written file re-saved by SketchUp Make 2017).
+  All 2,039 curves of the release 3 set store that pair, 1,018 of them
+  with two or more edges. No file holds a closed curve that is not an
+  arc and whose edges all run one way, or an arc whose edges run against
+  its sweep; for those the rule is a **candidate**. SketchUp drops a
+  curve whose pointers are not its ends (a written file re-saved by
+  SketchUp Make 2017). It also drops some curves whose pointers are
+  their ends, from a file it saved itself: `corpus/3/attr-nested.skp`,
+  opened in SketchUp Make 2017 and saved as release 2017, keeps 86 of
+  its 88 curves. The two it loses are open curves whose edges run both
+  ways, and each free vertex of their chains is the end vertex of its
+  edge (first pointers at 0x171a and 0x5889); their edges are in the
+  saved file, in no curve. The file's six other open curves whose edges
+  run both ways are kept: five have a start vertex at both free ends
+  (0xffd, 0x12e3, 0x3e83, 0x424a, 0x5392) and one has one of each
+  (0x5b92). Its closed curve is kept too (0x1af4). That SketchUp drops
+  exactly this shape is a **candidate**: two curves show it.
 - **The scene list's preamble (§4, `has_attributes`).** The document's
   shadow record holds 13 bytes after the north vector in every release, a
   scene's 14; the scene list's entity preamble follows the document's,

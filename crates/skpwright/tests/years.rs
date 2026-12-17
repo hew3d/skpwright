@@ -56,10 +56,18 @@ fn older() -> Vec<Release> {
         .collect()
 }
 
+/// The files a release's directory holds beyond the checkpoint set:
+/// one native release 3 save of a model whose curves run both ways. Like
+/// the checkpoint files it is read against its `corpus/2017` original;
+/// no 2013 save of the model exists, and none is needed here.
+const EXTRA_SAVES: [(Release, &str); 1] = [(Release::R3, "attr-nested.skp")];
+
 /// The names a release's checkpoint set holds: the common set, with the
-/// models of the features a release adds (`corpus/README.md`).
+/// models of the features a release adds (`corpus/README.md`), and the
+/// extra saves of the release ([`EXTRA_SAVES`]).
 fn checkpoint_set(r: Release) -> Vec<&'static str> {
     let mut v = CHECKPOINT_SET.to_vec();
+    v.extend(EXTRA_SAVES.iter().filter(|(e, _)| *e == r).map(|(_, n)| *n));
     if r >= Release::R2018 {
         v.extend([
             "section-plane.skp",

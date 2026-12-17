@@ -880,6 +880,15 @@ feature-pack, house, house-plus and the theater benchmark converted
 from its 2026 file — open, and SketchUp's save of each reads equivalent
 to the written file.
 
+A file written as release 3 is the exception. SketchUp Make 2017 opens
+it, and its save keeps every edge but not every curve. The curves lost
+in the files tried are open curves whose edges run both ways, with the
+end vertex of an edge at both free ends of the chain; their edges come
+back in no curve. SketchUp does the same to a release 3 file it saved
+itself (`corpus/3/attr-nested.skp` keeps 86 of its 88 curves; spec
+§14.4), and the writer stores the end pointers that file stores, so no
+choice of the writer's would keep them.
+
 ## Verification
 
 Every claim above is a test; the corpus is the oracle throughout.

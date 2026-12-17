@@ -3194,10 +3194,10 @@ mod tests {
             [
                 ("arc closed one way", 21),
                 ("arc open one way", 54),
-                ("plain closed both ways", 10),
-                ("plain one one way", 1014),
-                ("plain open both ways", 80),
-                ("plain open one way", 772),
+                ("plain closed both ways", 11),
+                ("plain one one way", 1021),
+                ("plain open both ways", 88),
+                ("plain open one way", 844),
             ],
             "{} files",
             paths.len()
@@ -3484,7 +3484,7 @@ mod tests {
             let faults = curve_end_faults(&table);
             assert!(faults.is_empty(), "{}:\n{}", p.display(), faults.join("\n"));
         }
-        assert_eq!(curves, 1951);
+        assert_eq!(curves, 2039);
     }
 
     /// A release 3 file written from a model names the ends of each curve
@@ -3583,7 +3583,7 @@ mod tests {
         );
         assert_eq!(dirs.len(), 22);
         // Every file is written; none is skipped.
-        assert_eq!((files, curves), (490, 64_335));
+        assert_eq!((files, curves), (491, 64_423));
     }
 
     /// The directory a release's files are kept in: `2016` for 2016, `8`

@@ -268,7 +268,8 @@ fn header_guid_is_per_model() {
 /// Every release 3 to 8 and 2013 to 2016 save goes through the public read entry; an error is
 /// an acceptable answer, a panic is not. All panics are collected first so
 /// one run names every file that fails. Each release directory holds
-/// exactly the checkpoint set (`corpus/README.md`).
+/// exactly the checkpoint set (`corpus/README.md`), release 3 with one
+/// extra native save.
 #[test]
 fn every_older_file_reads_without_panicking() {
     const CHECKPOINT_SET: [&str; 10] = [
@@ -294,7 +295,14 @@ fn every_older_file_reads_without_panicking() {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, CHECKPOINT_SET, "corpus/{year} is the checkpoint set");
+        // Release 3 also holds one native save of a model whose curves
+        // run both ways; every other release holds the set alone.
+        let mut want = CHECKPOINT_SET.to_vec();
+        if year == "3" {
+            want.push("attr-nested.skp");
+            want.sort_unstable();
+        }
+        assert_eq!(names, want, "corpus/{year} is the checkpoint set");
         files.extend(names.iter().map(|n| corpus.join(year).join(n)));
     }
     let mut panics = Vec::new();

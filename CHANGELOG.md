@@ -56,6 +56,10 @@ releases, which changes three answers and one enum (see **Changed**).
   on the model, a face and a material, and
   `corpus/2027/attr-nested.skp` is the SketchUp web app's conversion of
   it, which keeps every level.
+- **Corpus:** `corpus/3/attr-nested.skp` is SketchUp Make 2017's
+  release 3 save of `corpus/2017/attr-nested.skp`, an eleventh file
+  beside the checkpoint set. Eight of its 88 curves are open curves
+  whose edges run both ways.
 - **Reader and writer:** Attribute values of the time, eight-byte,
   vector and direction types are read from and written to the 2026
   container (`0x38ac`, `0x38af`, `0x38b4`, `0x38b5`; spec §16.8). They
@@ -314,7 +318,9 @@ releases, which changes three answers and one enum (see **Changed**).
   and highest edge as its two ends. SketchUp drops a curve whose
   pointers are not the ends of its chain, so some curves of such a file
   were lost on opening it. The writer now stores the pair every curve
-  of the release 3 corpus files stores (spec §14.4).
+  of the release 3 corpus files stores (spec §14.4). SketchUp Make 2017
+  still drops one kind of curve from a release 3 file, its own saves
+  included (`docs/WRITING.md`).
 - A style item with no form in a stream release was noted twice, once
   for the saved style and once for the current settings. The note is
   listed once.
