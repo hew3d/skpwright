@@ -1111,13 +1111,16 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             );
         }
     }
-    for (x, y) in a.styles.iter().zip(order.iter().map(|&i| &b.styles[i])) {
-        check_eq!(
-            x.strokes,
-            y.strokes,
-            "{what}: strokes of style {:?}",
-            x.name
-        );
+    // A file of a release without styles (before 6) holds none.
+    if !b.styles.is_empty() {
+        for (x, y) in a.styles.iter().zip(order.iter().map(|&i| &b.styles[i])) {
+            check_eq!(
+                x.strokes,
+                y.strokes,
+                "{what}: strokes of style {:?}",
+                x.name
+            );
+        }
     }
     check_eq!(
         own_watermarks(&a.watermarks),
