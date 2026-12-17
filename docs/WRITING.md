@@ -312,7 +312,9 @@ block in black in every document, whatever the fill colour. The rows of
 2026 write neither 7019 nor 7020. A style without a watermark holds
 `<n0:wmlist count="0"/>` at every row; at a web row that is a candidate,
 since the web app adds its own watermark to every save. A carried item
-8101 or 8104 is written at every row of 2024 and later.
+8101 or 8104 is written at every row of 2024 and later. A stream
+release has no form for the value type of item 8104, and a write to
+one leaves it out with a note naming the style.
 
 **Display settings.** At 2027 every display-settings record, the
 model's and each scene's, holds the section hatch `0x7388` and the
@@ -454,7 +456,8 @@ reads them back to an equal `Features`, for every file of `corpus/2027`
   leaves the feature out with a note per kind. At 2025 a physically
   based material is written without `roughness_texture_invert`, its
   occlusion texture and the attributes the reader does not type, with a
-  note counting the materials. A material whose block is at the defaults
+  note counting the materials. At 2026 it is written without its
+  occlusion texture alone, with a note of its own. A material whose block is at the defaults
   apart from `pbrPromoState` takes no note.
 - **The stream container.** `StreamDocument::from_model` writes none of
   `features`: the stream container has no place for them. Each kind that
@@ -625,8 +628,10 @@ from a `Model` does not.
 - At 2021 to 2025, `matched_photos/` follows the materials, the order
   of the 2026 and 2027 saves; no save of those releases with the folder
   has been seen.
-- At 2026, a physically based material keeps its occlusion texture.
-  Whether a `{26.2.0}` save can hold one has not been measured.
+- At 2026, a physically based material is written without its
+  occlusion texture, with a note counting the materials. No save of
+  2021 to 2026 in the corpus holds one, and a model with one is written
+  by content as `{27.0.267}`.
 
 ## The stream container
 

@@ -2245,11 +2245,14 @@ impl<'m> Builder<'m> {
                     let constant = crate::xml26::STYLE_CONSTANTS
                         .iter()
                         .any(|(i, k, t)| *i == id && *k == 6 && *t == text);
-                    if !constant {
-                        self.notes.push(format!(
-                            "style {:?} item {id} is left out: its value type has no 2017 form",
-                            s.name
-                        ));
+                    // The saved style and the current-settings style can
+                    // leave out the same item: its note is listed once.
+                    let note = format!(
+                        "style {:?} item {id} is left out: its value type has no 2017 form",
+                        s.name
+                    );
+                    if !constant && !self.notes.contains(&note) {
+                        self.notes.push(note);
                     }
                     continue;
                 }
@@ -2275,11 +2278,13 @@ impl<'m> Builder<'m> {
                     let constant = crate::xml26::STYLE_CONSTANTS
                         .iter()
                         .any(|(id, k, t)| *id == x.id && k == kind && t == text);
-                    if !constant {
-                        self.notes.push(format!(
-                            "style {:?} item {} is left out: its value type has no 2017 form",
-                            s.name, x.id
-                        ));
+                    // Listed once per style and item, as above.
+                    let note = format!(
+                        "style {:?} item {} is left out: its value type has no 2017 form",
+                        s.name, x.id
+                    );
+                    if !constant && !self.notes.contains(&note) {
+                        self.notes.push(note);
                     }
                     continue;
                 }

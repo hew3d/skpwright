@@ -67,14 +67,14 @@ const NOT_A_TARGET: &str = "convert: --to takes a year from 2013 to 2027, \
                             or a release number (3 to 8, 13 to 20), not";
 
 /// The years of the archive container that `--to` writes by the release's
-/// row, with the label and revision of each. 2026 is not here: `--to 2026`
-/// writes by content.
-const ROWS: [(&str, &str, u16); 6] = [
+/// row, with the label and revision of each.
+const ROWS: [(&str, &str, u16); 7] = [
     ("2021", "{21.1.332}", 11),
     ("2022", "{22.0.354}", 13),
     ("2023", "{23.1.315}", 13),
     ("2024", "{24.0.594}", 14),
     ("2025", "{25.0.634}", 17),
+    ("2026", "{26.2.0}", 17),
     ("2027", "{27.0.267}", 18),
 ];
 
@@ -818,35 +818,175 @@ fn convert_to_a_year_notes_what_its_row_does_not_hold() {
     }
 }
 
-/// `--to 2026` writes by content: `{27.0.267}` only for what was first
-/// held there, so no file of 2021 to 2025 is promoted to it.
+/// `--to 2026` writes the 2026 row, whatever the model holds; what the
+/// row does not hold is left out and noted.
 #[test]
-fn convert_to_2026_still_writes_by_content() {
-    let dir = scratch("by-content");
+fn convert_to_2026_writes_the_2026_row() {
+    let dir = scratch("to-2026-row");
     let mut cases = vec![
-        ("2017/box.skp".to_string(), "{26.2.0}"),
-        ("2027/f-hatch-pattern.skp".to_string(), "{27.0.267}"),
+        ("2017/box.skp".to_string(), None),
+        (
+            "2027/f-hatch-pattern.skp".to_string(),
+            Some("hatch pattern"),
+        ),
+        ("2027/g-env.skp".to_string(), Some("environments")),
+        ("2027/f-material-pbr.skp".to_string(), None),
+        ("2027/g-pbr-full.skp".to_string(), Some("occlusion maps")),
     ];
     for year in 2021..=2025 {
         for entry in std::fs::read_dir(corpus(&year.to_string())).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             if name.ends_with(".skp") {
-                cases.push((format!("{year}/{name}"), "{26.2.0}"));
+                cases.push((format!("{year}/{name}"), None));
             }
         }
     }
     let input = dir.join("src.skp");
+    let out = dir.join("src-2026.skp");
     let mut wrong = Vec::new();
-    for (file, label) in cases {
+    for (file, noted) in cases {
         std::fs::copy(corpus(&file), &input).unwrap();
         let r = skpwright(&["convert", "--force", "--to", "2026", &path(&input)]);
         assert_eq!(r.code, OK, "{file}: {}", r.err);
-        let m = skpwright::Model::read(dir.join("src-2026.skp")).unwrap();
-        if m.version != label {
-            wrong.push(format!("{file}: {} for {label}", m.version));
+        let m = skpwright::Model::read(&out).unwrap();
+        if m.version != "{26.2.0}" || m.revision() != Some(skpwright::Revision(17)) {
+            wrong.push(format!("{file}: {} {:?}", m.version, m.revision()));
+        }
+        if let Some(about) = noted {
+            let said = r
+                .err
+                .lines()
+                .any(|l| l.starts_with("skpwright: note: ") && l.contains(about));
+            if !said {
+                wrong.push(format!("{file}: no note about {about}: {}", r.err));
+            }
+        } else if r.err.lines().any(|l| l.starts_with("skpwright: note: ")) {
+            wrong.push(format!(
+                "{file}: a note where nothing is left out: {}",
+                r.err
+            ));
+        }
+        if skpwright(&["verify", &path(&out)]).code != OK {
+            wrong.push(format!("{file}: does not verify"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // The features first held in 2027 are absent from the 2026 file.
+    let hatch = dir.join("hatch.skp");
+    let r = skpwright(&[
+        "convert",
+        "--to",
+        "2026",
+        &corpus("2027/f-hatch-pattern.skp"),
+        &path(&hatch),
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let m = skpwright::Model::read(&hatch).unwrap();
+    assert!(m.features.hatch_patterns.is_empty());
+    let env = dir.join("env.skp");
+    let r = skpwright(&[
+        "convert",
+        "--to",
+        "2026",
+        &corpus("2027/g-env.skp"),
+        &path(&env),
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let m = skpwright::Model::read(&env).unwrap();
+    assert!(m.features.environments.is_empty());
+}
+
+/// A file already written for 2027 converts to 2026 as the 2026 row.
+#[test]
+fn convert_to_2026_moves_a_2027_write_to_the_2026_row() {
+    let dir = scratch("to-2026-from-2027");
+    let w = path(dir.join("w.skp"));
+    let r = skpwright(&[
+        "convert",
+        "--to",
+        "2027",
+        &corpus("2027/f-material-pbr.skp"),
+        &w,
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let out = path(dir.join("o.skp"));
+    let r = skpwright(&["convert", "--to", "2026", &w, &out]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let m = skpwright::Model::read(&out).unwrap();
+    assert_eq!(m.version, "{26.2.0}");
+    assert_eq!(m.revision(), Some(skpwright::Revision(17)));
+}
+
+/// With no `--to`, a stream file is written by content.
+#[test]
+fn convert_without_to_writes_a_stream_file_by_content() {
+    let dir = scratch("by-content-default");
+    let out = path(dir.join("o.skp"));
+    let r = skpwright(&["convert", &corpus("2017/box.skp"), &out]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert_eq!(skpwright::Model::read(&out).unwrap().version, "{26.2.0}");
+}
+
+/// The 21 targets write 21 different labels from one 2027 source.
+#[test]
+fn convert_to_each_release_writes_its_own_label() {
+    let dir = scratch("labels");
+    let mut seen = std::collections::BTreeMap::new();
+    let expected = [
+        ("3", "{3.0.1}"),
+        ("4", "{4.0.1}"),
+        ("5", "{5.0.1}"),
+        ("6", "{6.0.1}"),
+        ("7", "{7.0.1}"),
+        ("8", "{8.0.1}"),
+        ("2013", "{13.0.1}"),
+        ("2014", "{14.0.1}"),
+        ("2015", "{15.0.1}"),
+        ("2016", "{16.0.1}"),
+        ("2017", "{17.3.116}"),
+        ("2018", "{18.0.1}"),
+        ("2019", "{19.0.1}"),
+        ("2020", "{20.0.1}"),
+        ("2021", "{21.1.332}"),
+        ("2022", "{22.0.354}"),
+        ("2023", "{23.1.315}"),
+        ("2024", "{24.0.594}"),
+        ("2025", "{25.0.634}"),
+        ("2026", "{26.2.0}"),
+        ("2027", "{27.0.267}"),
+    ];
+    for (to, want) in expected {
+        let out = dir.join(format!("{to}.skp"));
+        let r = skpwright(&[
+            "convert",
+            "--to",
+            to,
+            &corpus("2027/g-env.skp"),
+            &path(&out),
+        ]);
+        assert_eq!(r.code, OK, "{to}: {}", r.err);
+        let label = skpwright::Model::read(&out).unwrap().version;
+        assert_eq!(label, want, "--to {to}");
+        if let Some(other) = seen.insert(label.clone(), to) {
+            panic!("{to} and {other} both write {label}");
+        }
+    }
+    assert_eq!(seen.len(), 21);
+}
+
+/// An omission both the saved style and the current-settings style hold
+/// is noted once.
+#[test]
+fn convert_to_2017_notes_one_omission_once() {
+    let dir = scratch("note-once");
+    let out = path(dir.join("o.skp"));
+    let r = skpwright(&["convert", "--to", "2017", &corpus("2025/SU_File.skp"), &out]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let notes: Vec<&str> = r.err.lines().filter(|l| l.contains("note: ")).collect();
+    assert!(notes.iter().any(|l| l.contains("item 8104")), "{}", r.err);
+    let mut seen = std::collections::HashSet::new();
+    assert!(notes.iter().all(|l| seen.insert(*l)), "{}", r.err);
 }
 
 #[test]

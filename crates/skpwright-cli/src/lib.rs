@@ -505,8 +505,8 @@ fn mesh(p: &Parsed, io: &mut Io) -> i32 {
     OK
 }
 
-/// The target of `convert --to`: the 2026 container by content, or one
-/// release of either container. A release is named by its year (`2013`
+/// The target of `convert`: the 2026 container by content (no `--to`), or
+/// one release of either container. A release is named by its year (`2013`
 /// to `2027`) or, for a stream release, the number its version string
 /// goes by (`3` to `8`, `13` to `20`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -523,9 +523,6 @@ fn target(name: &str) -> Result<Target, String> {
         )
     };
     let number = name.parse::<u32>().ok().ok_or_else(not_a_target)?;
-    if number == 2026 {
-        return Ok(Target::ByContent);
-    }
     let release = skpwright::Release::of_name(number).ok_or_else(not_a_target)?;
     if release.container() == skpwright::Container::Zip || release.grammar() {
         return Ok(Target::Release(release));

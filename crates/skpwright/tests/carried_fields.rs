@@ -774,6 +774,46 @@ fn a_2026_only_style_value_is_noted_in_2017() {
         .is_empty());
 }
 
+/// The saved style and the current-settings style leave out the same item;
+/// its note is listed once, and no note is listed twice.
+#[test]
+fn a_note_for_one_omission_is_listed_once() {
+    let m = Model::read(corpus("2025/SU_File.skp")).unwrap();
+    let doc = StreamDocument::from_model(&m, skpwright::Release::R2017).unwrap();
+    let notes = doc.notes();
+    let item = "style \"[Construction Documentation Style]\" item 8104 is left out: its value type has no 2017 form";
+    assert_eq!(notes.iter().filter(|n| *n == item).count(), 1, "{notes:?}");
+    let mut seen = std::collections::HashSet::new();
+    assert!(notes.iter().all(|n| seen.insert(n)), "{notes:?}");
+}
+
+/// Two texts with one content, each left out for the same reason, are
+/// two omissions: both are listed.
+#[test]
+fn two_omissions_with_one_text_are_both_listed() {
+    let mut m = Model::read(corpus("2025/SU_File.skp")).unwrap();
+    let text = || skpwright::Text {
+        content: "same words".into(),
+        anchor: skpwright::Anchor {
+            kind: 2,
+            entity: Some(u32::MAX - 7),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    m.texts.push(text());
+    m.texts.push(text());
+    let doc = StreamDocument::from_model(&m, skpwright::Release::R2017).unwrap();
+    let note =
+        "text \"same words\" is anchored to an entity the file does not hold and is left out";
+    assert_eq!(
+        doc.notes().iter().filter(|n| *n == note).count(),
+        2,
+        "{:?}",
+        doc.notes()
+    );
+}
+
 /// Every vertex keeps the inches the file stores through a write to
 /// either container, and a vertex a program moves is written where it
 /// now is.

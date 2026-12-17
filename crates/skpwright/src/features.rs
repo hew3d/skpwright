@@ -116,6 +116,10 @@ impl Features {
                 .any(|(_, p)| p.is_physically_based()),
         );
         add(
+            Feature::OcclusionMaps,
+            self.material_pbr.iter().any(|(_, p)| p.occlusion.is_some()),
+        );
+        add(
             Feature::Environments,
             !self.environments.is_empty() || self.current_environment.is_some(),
         );
@@ -190,6 +194,9 @@ pub enum Feature {
     Crs,
     /// `Features::material_pbr` (§16.20).
     PbrMaterials,
+    /// The occlusion map of a physically based material (§16.20): in
+    /// the 2027 files alone.
+    OcclusionMaps,
     /// `Features::environments` and `current_environment` (§16.21).
     Environments,
     /// `Features::scene_environment` (§16.24).
@@ -246,6 +253,7 @@ impl Feature {
             Feature::LayerPageBehaviour => "layer page behaviours",
             Feature::Crs => "the coordinate reference system",
             Feature::PbrMaterials => "physically based materials",
+            Feature::OcclusionMaps => "occlusion maps",
             Feature::Environments => "environments",
             Feature::PageEnvironments => "page environments",
             Feature::PageExtras => "page extras",

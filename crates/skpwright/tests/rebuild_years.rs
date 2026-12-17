@@ -607,6 +607,84 @@ fn an_unknown_material_attribute_is_not_physically_based() {
     assert!(m.features_used().contains(&Feature::PbrMaterials));
 }
 
+/// The entry names of `bytes` and whether any material definition of it
+/// names an occlusion map.
+fn occlusion_in(bytes: &[u8], image: &str) -> (bool, bool) {
+    let doc = skpwright::Document::open(bytes).unwrap();
+    let names = doc.entry_names();
+    let xml = names.iter().any(|n| {
+        n.ends_with("material.xml") && {
+            let t = String::from_utf8_lossy(doc.entry(n).unwrap());
+            t.contains("occlusion_texture") || t.contains("<mat:enable_occlusion>1<")
+        }
+    });
+    let entry = names.iter().any(|n| n.ends_with(image));
+    (xml, entry)
+}
+
+/// An occlusion map is in the 2027 files alone: the 2026 row leaves it and
+/// its image out with a note, 2027 keeps it, and a write by content of a
+/// model read at revision 17 chooses revision 18 for it.
+#[test]
+fn an_occlusion_map_is_held_from_2027_alone() {
+    let m = common::model("2027/g-pbr-full.skp");
+    let p = &m.features.material_pbr[0].1;
+    assert!(p.enable_occlusion && p.occlusion.is_some());
+    let image = p
+        .occlusion
+        .as_ref()
+        .unwrap()
+        .path
+        .trim_start_matches("./")
+        .to_string();
+    assert!(m.features_used().contains(&Feature::OcclusionMaps));
+    assert_eq!(m.min_revision(), Revision::R18);
+
+    let target = |t| m.to_archive_with(t, env()).unwrap();
+    let (bytes, notes) = target(ArchiveTarget::Release(Release::R2027));
+    assert_eq!(occlusion_in(&bytes, &image), (true, true));
+    assert!(
+        !notes.iter().any(|n| n.contains("occlusion map")),
+        "{notes:?}"
+    );
+
+    for release in [Release::R2025, Release::R2026] {
+        let (bytes, notes) = target(ArchiveTarget::Release(release));
+        let (xml, entry) = occlusion_in(&bytes, &image);
+        assert!(!xml && !entry, "{release:?}");
+        let note = if release == Release::R2026 {
+            "release 2026 does not hold occlusion maps; 1 left out"
+        } else {
+            "release 2025 does not hold some physically based material attributes; 1 materials written without them"
+        };
+        assert_eq!(notes.iter().filter(|n| **n == note).count(), 1, "{notes:?}");
+        if release == Release::R2025 {
+            assert!(
+                !notes.iter().any(|n| n.contains("occlusion maps")),
+                "{notes:?}"
+            );
+        }
+        let back = Model::parse(&bytes).unwrap();
+        assert!(back.features.material_pbr[0].1.occlusion.is_none());
+        assert!(!back.features.material_pbr[0].1.enable_occlusion);
+    }
+
+    // By content, a model read at revision 17 is written at 18 for it.
+    let mut old = m.clone();
+    old.revision = Some(Revision::R17);
+    let (bytes, notes) = target_of(&old, ArchiveTarget::ByContent);
+    assert_eq!(
+        Model::parse(&bytes).unwrap().revision(),
+        Some(Revision::R18)
+    );
+    assert_eq!(occlusion_in(&bytes, &image), (true, true));
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
+fn target_of(m: &Model, t: ArchiveTarget) -> (Vec<u8>, Vec<String>) {
+    m.to_archive_with(t, env()).unwrap()
+}
+
 /// A JPEG model preview: the leading bytes are what the writer looks at.
 const JPEG: &[u8] = &[
     0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,

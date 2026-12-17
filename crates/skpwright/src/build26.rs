@@ -2830,13 +2830,19 @@ pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<
     let model = &*crate::build26x::follow_slot_paths(model, &carried);
     validate(model)?;
     crate::build26x::validate_slot_previews(model, &carried)?;
+    let by_revision = matches!(
+        target,
+        crate::ArchiveTarget::ByContent | crate::ArchiveTarget::Revision(_)
+    );
     let target = target_row(model, target)?;
     #[cfg(not(feature = "mutation"))]
     let row = target.row();
     // The mutation test's wrong value, if it has one for this row.
     #[cfg(feature = "mutation")]
     let row = &crate::builds::mutation::row(target);
-    let doc = if let Some((kept, notes)) = crate::build26x::strip_to_row(model, row, &mut carried) {
+    let doc = if let Some((kept, notes)) =
+        crate::build26x::strip_to_row(model, row, by_revision, &mut carried)
+    {
         carried.drop_changed_previews(model, &kept);
         let mut doc = build(&kept, row, &carried, &cut)?;
         doc.notes.splice(0..0, notes);

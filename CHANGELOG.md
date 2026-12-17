@@ -66,8 +66,8 @@ releases, which changes three answers and one enum (see **Changed**).
 - **Reader and writer:** `Release::R2021` to `R2027`, `Release::ARCHIVE`
   (those seven) and `Release::container()`. `Release::ALL` still lists
   the fourteen stream-container releases only.
-- **CLI:** `convert --to` takes the years 2021 to 2025 and 2027.
-  `--to 2026` still writes by content. `id` prints the `release` line
+- **CLI:** `convert --to` takes the years 2021 to 2027 and writes that
+  year's build for each. `id` prints the `release` line
   for a 2026-container file, and `convert` names the source's year.
 - **C ABI:** `skpwright_write_release` writes 2021 to 2027.
 - **Reader:** A file that holds two whole 2026-container files back to
@@ -142,6 +142,17 @@ releases, which changes three answers and one enum (see **Changed**).
 
 ### Changed
 
+- **CLI:** `convert --to 2026` writes the `{26.2.0}` build, as
+  `Release::R2026` does. It wrote by content, which gave a `{27.0.267}`
+  file for a model that holds a feature first saved by 2027. A
+  stream-container file converted without `--to` is still written by
+  content.
+- **Writer:** `Release::R2026` leaves out a material's occlusion map,
+  with the note "release 2026 does not hold occlusion maps; 1 left
+  out". No save of 2021 to 2026 in the corpus holds one. The new
+  `Feature::OcclusionMaps` is first held at revision 18, so a write by
+  content gives `{27.0.267}` for a model with one. A `match` over
+  `Feature` needs an arm for it.
 - **Corpus:** `corpus/saves-2021-2025.sha256` holds one SHA-256 per
   line and no path. The opt-in test finds each save by its hash in
   `MANIFEST.tsv` at the root of the collection `SKPWRIGHT_SAVES21_DIR`
@@ -288,8 +299,10 @@ releases, which changes three answers and one enum (see **Changed**).
 
 ### Fixed
 
-- Writing a file of 2021 to 2025 by content (`convert --to 2026`,
-  `Model::write`) gave `{27.0.267}` at revision 18 for many of them;
+- A style item with no form in a stream release was noted twice, once
+  for the saved style and once for the current settings. The note is
+  listed once.
+- Writing a file of 2021 to 2025 by content (`Model::write`) gave `{27.0.267}` at revision 18 for many of them;
   it gives `{26.2.0}`.
 - A material with an attribute dictionary was reported as physically
   based.

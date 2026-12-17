@@ -35,7 +35,7 @@ EXAMPLES
     # Writes chair-2017.skp next to it.
     skpwright convert chair.skp
 
-    # A model in the container SketchUp 2026 and 2027 save, by content.
+    # A model as SketchUp 2026 saves it.
     skpwright convert --to 2026 house.skp house-2026.skp
 
     # A model as SketchUp 2023 saves it.
@@ -70,17 +70,14 @@ USAGE
 
 A file of the 2026 container is written as a release 2017 file, which
 SketchUp 2017 and every later release open. Any other file is written by
-content as a 2026 file. --to names the format instead: 2026, a year from
+content as a 2026 file. --to names the format instead: a year from
 2013 to 2027, or a release of the stream container by number (3 to 8,
 13 to 20).
 
 A year from 2021 to 2027 writes that year's row of the 2026 container, the
-file SketchUp of that year saves. What the row does not hold is left out,
-and listed on stderr. The exception is 2026: --to 2026 is written by
-content, as a 2026 file is without --to. It takes the lowest revision that
-holds the model, never lower than the one the model was read with. What it
-still leaves out, such as a custom layer line style, is listed on stderr.
-A release this tool does not write is refused, naming those it does.
+file SketchUp of that year saves, 2026 included. What the row does not
+hold is left out, and listed on stderr. A release this tool does not write
+is refused, naming those it does.
 
 Without <out.skp> the result goes next to the input, as <name>-2017.skp,
 <name>-2016.skp, <name>-5.skp, <name>-2023.skp or <name>-2026.skp. The
@@ -101,7 +98,7 @@ EXAMPLES
     skpwright --quiet convert --force house.skp house-2026.skp
 
 OPTIONS
-    --to <release>      The format to write: 2026, a year 2013 to 2027,
+    --to <release>      The format to write: a year 2013 to 2027,
                         or a release number 3 to 8 or 13 to 20.
                         Default: 2017 for a 2026 file, else 2026.
     -f, --force         Replace <out.skp> if it exists.

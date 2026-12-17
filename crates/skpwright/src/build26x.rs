@@ -1323,10 +1323,13 @@ fn unheld_items(model: &Model, row: &crate::builds::Row) -> std::collections::BT
 /// for each kind of thing left out; `None` when it holds everything. A
 /// feature is held from the release of [`Feature::first`](crate::Feature);
 /// the dictionaries of hatch patterns, layer folders and environments go
-/// with them.
+/// with them. The notes name the release of the row, or the revision when
+/// the caller asked for a revision, or for none, and the row is the web
+/// app's `{26.2.0}` (`by_revision`).
 pub(crate) fn strip_to_row(
     model: &Model,
     row: &crate::builds::Row,
+    by_revision: bool,
     carried: &mut Carried,
 ) -> Option<(Model, Vec<String>)> {
     use crate::{Feature, Owner};
@@ -1336,6 +1339,9 @@ pub(crate) fn strip_to_row(
         .features_used()
         .into_iter()
         .filter(|&f| !holds(f))
+        // Rows of 25 and before leave it out with the attributes of
+        // `newer_than_25`, under its note.
+        .filter(|&f| f != Feature::OcclusionMaps || row.major_minor().0 >= 26)
         .collect();
     let renderings = || {
         model
@@ -1440,6 +1446,11 @@ pub(crate) fn strip_to_row(
                 .iter()
                 .filter(|(_, p)| p.is_physically_based())
                 .count(),
+            Feature::OcclusionMaps => f
+                .material_pbr
+                .iter()
+                .filter(|(_, p)| p.occlusion.is_some())
+                .count(),
             Feature::Environments => f.environments.len().max(1),
             Feature::PageEnvironments => f
                 .scene_environment
@@ -1464,7 +1475,7 @@ pub(crate) fn strip_to_row(
             | Feature::CurrentStyle => 1,
         }
     };
-    let target = if row.revision == 17 && row.web {
+    let target = if by_revision && row.revision == 17 && row.web {
         "revision 17".to_string()
     } else {
         format!("release 20{}", row.major_minor().0)
@@ -1554,6 +1565,14 @@ pub(crate) fn strip_to_row(
             Feature::PbrMaterials => f
                 .material_pbr
                 .retain(|(_, p)| !p.is_physically_based() && p.has_content()),
+            // No map is left in use without its texture.
+            Feature::OcclusionMaps => {
+                for (_, p) in &mut f.material_pbr {
+                    if p.occlusion.take().is_some() {
+                        p.enable_occlusion = false;
+                    }
+                }
+            }
             Feature::Environments => {
                 f.environments.clear();
                 f.current_environment = None;
