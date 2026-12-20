@@ -212,6 +212,8 @@ const LINE_STYLES: [(&str, &str); 12] = [
 
 struct Builder<'m> {
     model: &'m Model,
+    /// The first run of each definition (`runs_by_def`).
+    run_of_def: HashMap<usize, usize>,
     /// The release the file is written as.
     release: Release,
     next_id: u32,
@@ -695,9 +697,10 @@ pub(crate) fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
             .ok()
             .map(|i| model.definition_links[i].1)
     };
+    let runs = runs_by_def(model);
     let mut needs: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, d) in model.definitions.iter().enumerate() {
-        let Some(run) = run_of(model, d.map_index) else {
+        let Some(run) = run_of(model, &runs, d.map_index) else {
             continue;
         };
         for defref in run
@@ -758,11 +761,12 @@ pub(crate) fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
 /// The materials of placed images, by index: an image's own material,
 /// marked in both containers (§8.1, §16.6).
 pub(crate) fn image_materials(model: &Model) -> HashSet<usize> {
+    let runs = runs_by_def(model);
     model
         .definitions
         .iter()
         .filter(|d| d.kind == DefinitionKind::Image)
-        .filter_map(|d| run_of(model, d.map_index))
+        .filter_map(|d| run_of(model, &runs, d.map_index))
         .flat_map(|r| r.mesh.faces.iter())
         .filter_map(|f| f.front_material)
         .filter_map(|slot| {
@@ -775,9 +779,24 @@ pub(crate) fn image_materials(model: &Model) -> HashSet<usize> {
         .collect()
 }
 
-fn run_of(model: &Model, map_index: Option<usize>) -> Option<&GeometryRun> {
-    map_index?;
-    model.geometry.iter().find(|r| r.def_index == map_index)
+/// The first run of each definition, by map index.
+fn runs_by_def(model: &Model) -> HashMap<usize, usize> {
+    let mut runs = HashMap::new();
+    for (i, r) in model.geometry.iter().enumerate() {
+        if let Some(d) = r.def_index {
+            runs.entry(d).or_insert(i);
+        }
+    }
+    runs
+}
+
+/// The first run of the definition with `map_index`, from `runs_by_def`.
+fn run_of<'m>(
+    model: &'m Model,
+    runs: &HashMap<usize, usize>,
+    map_index: Option<usize>,
+) -> Option<&'m GeometryRun> {
+    runs.get(&map_index?).map(|&i| &model.geometry[i])
 }
 
 /// The Newell normal of a ring of vertices.
@@ -2093,7 +2112,7 @@ impl<'m> Builder<'m> {
         let layer_id = self.id();
         let layer = self.layer(model.layers.first().unwrap_or(&default_layer()));
         let empty = empty_run(d.map_index);
-        let run = run_of(model, d.map_index).unwrap_or(&empty);
+        let run = run_of(model, &self.run_of_def, d.map_index).unwrap_or(&empty);
         let (entities, active_section) = self.entities(run, false);
         let relationships = self.relationships(run);
         let mut mid = [0u8; 43];
@@ -3503,6 +3522,7 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
     }
     let mut b = Builder {
         model,
+        run_of_def: runs_by_def(model),
         release,
         next_id: 0,
         pids: Pids {

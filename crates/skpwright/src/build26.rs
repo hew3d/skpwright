@@ -1019,6 +1019,11 @@ struct Tables {
     cut: HashMap<crate::Owner, crate::Cut>,
     /// Relationships left out: an entity they name is not in their list.
     lost_relationships: usize,
+    /// The first run of each definition, by the definition's map index
+    /// (`run_index`).
+    run_of_map: HashMap<usize, usize>,
+    /// The first definition of each map index.
+    def_of_map: HashMap<usize, usize>,
     /// The runs placed from the root (`live_runs`).
     live: HashSet<usize>,
     /// Each run's bounds with its placed children, once computed.
@@ -1081,6 +1086,7 @@ impl Tables {
 #[allow(clippy::too_many_arguments)]
 fn container(
     run: &GeometryRun,
+    ri: Option<usize>,
     model: &Model,
     t: &mut Tables,
     ids: &mut Ids,
@@ -1090,9 +1096,8 @@ fn container(
     container_id: u64,
 ) -> Record {
     let m = &run.mesh;
-    // The run's place in the model, which its dictionaries are keyed by;
-    // a definition without a run has none.
-    let ri = model.geometry.iter().position(|r| std::ptr::eq(r, run));
+    // `ri` is the run's place in the model, which its dictionaries are
+    // keyed by; a definition without a run has none.
     let mut kids = Vec::new();
     if is_root {
         // The model's own container has no id of its own (§16.4).
@@ -1689,10 +1694,7 @@ fn container(
     // Snaps (§16.19), of the container that holds them.
     let mut snap_ids = Vec::new();
     {
-        let here = model
-            .definitions
-            .iter()
-            .position(|d| run.def_index.is_some() && d.map_index == run.def_index);
+        let here = run.def_index.and_then(|d| t.def_of_map.get(&d).copied());
         let snaps: Vec<Record> = model
             .features
             .snaps
@@ -1795,7 +1797,7 @@ fn container(
         (run.container_flags.unwrap_or(0) & !1) | live as u8,
     ));
     let bounds = match ri {
-        Some(r) if live => run_bounds(model, r, &mut t.bounds, 0),
+        Some(r) if live => run_bounds(model, r, &t.run_of_map, &mut t.bounds, 0),
         _ => None,
     };
     if let Some([lo, hi]) = bounds {
@@ -1856,7 +1858,9 @@ fn container(
             vec![Record::kids(0x639F, vec![Record::empty(0x63A0)])],
         ));
         inner.push(Record::u8(0x139F, 1));
-        if let Some([lo, hi]) = add_placements(model, None, &placements, &mut t.bounds, 0) {
+        if let Some([lo, hi]) =
+            add_placements(model, None, &placements, &t.run_of_map, &mut t.bounds, 0)
+        {
             inner.push(Record::f64s_of(
                 0x13A0,
                 &[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]],
@@ -1886,22 +1890,37 @@ fn defref_of(model: &Model, index: usize) -> Option<u32> {
         })
 }
 
+/// The first run and the first definition of each map index. Both
+/// skip a run without a definition and a definition without a map index.
+fn map_indexes(model: &Model) -> (HashMap<usize, usize>, HashMap<usize, usize>) {
+    let mut runs = HashMap::new();
+    for (i, r) in model.geometry.iter().enumerate() {
+        if let Some(d) = r.def_index {
+            runs.entry(d).or_insert(i);
+        }
+    }
+    let mut defs = HashMap::new();
+    for (i, d) in model.definitions.iter().enumerate() {
+        if let Some(m) = d.map_index {
+            defs.entry(m).or_insert(i);
+        }
+    }
+    (runs, defs)
+}
+
 /// The run a placement's definition ref names.
-fn run_of_ref(model: &Model, defref: u32) -> Option<usize> {
+fn run_of_ref(model: &Model, run_of_map: &HashMap<usize, usize>, defref: u32) -> Option<usize> {
     let i = model
         .definition_links
         .binary_search_by_key(&defref, |l| l.0)
         .ok()?;
     let map_index = model.definitions[model.definition_links[i].1].map_index?;
-    model
-        .geometry
-        .iter()
-        .position(|r| r.def_index == Some(map_index))
+    run_of_map.get(&map_index).copied()
 }
 
 /// The runs of the definitions placed from the root, directly or
 /// through other placements (§16.4 `0x139f` bit 0).
-fn live_runs(model: &Model) -> HashSet<usize> {
+fn live_runs(model: &Model, run_of_map: &HashMap<usize, usize>) -> HashSet<usize> {
     let mut live = HashSet::new();
     let mut stack: Vec<usize> = model
         .geometry
@@ -1932,7 +1951,7 @@ fn live_runs(model: &Model) -> HashSet<usize> {
             .map(|p| p.defref)
             .chain(run.images.iter().map(|i| i.defref))
             .chain(results);
-        for r in refs.filter_map(|d| run_of_ref(model, d)) {
+        for r in refs.filter_map(|d| run_of_ref(model, run_of_map, d)) {
             if live.insert(r) {
                 stack.push(r);
             }
@@ -1948,6 +1967,7 @@ fn live_runs(model: &Model) -> HashSet<usize> {
 fn run_bounds(
     model: &Model,
     ri: usize,
+    run_of_map: &HashMap<usize, usize>,
     cache: &mut HashMap<usize, Option<[[f64; 3]; 2]>>,
     depth: usize,
 ) -> Option<[[f64; 3]; 2]> {
@@ -1966,7 +1986,7 @@ fn run_bounds(
         .map(|p| (p.defref, p.transform))
         .chain(run.images.iter().map(|i| (i.defref, i.transform)))
         .collect();
-    let b = add_placements(model, b, &placements, cache, depth);
+    let b = add_placements(model, b, &placements, run_of_map, cache, depth);
     cache.insert(ri, b);
     b
 }
@@ -1977,12 +1997,13 @@ fn add_placements(
     model: &Model,
     mut b: Option<[[f64; 3]; 2]>,
     placements: &[(u32, [f64; 13])],
+    run_of_map: &HashMap<usize, usize>,
     cache: &mut HashMap<usize, Option<[[f64; 3]; 2]>>,
     depth: usize,
 ) -> Option<[[f64; 3]; 2]> {
     for &(defref, t) in placements {
-        let Some(child) =
-            run_of_ref(model, defref).and_then(|c| run_bounds(model, c, cache, depth + 1))
+        let Some(child) = run_of_ref(model, run_of_map, defref)
+            .and_then(|c| run_bounds(model, c, run_of_map, cache, depth + 1))
         else {
             continue;
         };
@@ -2923,6 +2944,7 @@ fn build_document(
         next: max_pid as u64 + 1,
         used: HashSet::new(),
     };
+    let (run_of_map, def_of_map) = map_indexes(model);
     let mut tables = Tables {
         planes: carried.planes().clone(),
         material_of_slot: HashMap::new(),
@@ -2957,7 +2979,9 @@ fn build_document(
         lost: Lost::default(),
         cut: cut.clone(),
         lost_relationships: 0,
-        live: live_runs(model),
+        live: live_runs(model, &run_of_map),
+        run_of_map,
+        def_of_map,
         bounds: HashMap::new(),
         lost_radial_dimensions: 0,
         lost_edgeless_radials: 0,
@@ -3389,10 +3413,10 @@ fn build_document(
     // after it.
     for i in crate::build17::definition_order(model)? {
         let d = &model.definitions[i];
-        let run = model
-            .geometry
-            .iter()
-            .find(|r| r.def_index.is_some() && r.def_index == d.map_index);
+        let run = d
+            .map_index
+            .and_then(|m| tables.run_of_map.get(&m))
+            .map(|&r| &model.geometry[r]);
         let empty = GeometryRun {
             start: 0,
             end: 0,
@@ -3447,6 +3471,7 @@ fn build_document(
         }
         let cont = container(
             run,
+            d.map_index.and_then(|m| tables.run_of_map.get(&m).copied()),
             model,
             &mut tables,
             &mut ids,
@@ -3529,6 +3554,11 @@ fn build_document(
     let root_id = ids.fresh();
     let root = container(
         root_run.unwrap_or(&empty_root),
+        model
+            .geometry
+            .iter()
+            .position(|r| r.def_index.is_none())
+            .filter(|_| root_run.is_some()),
         model,
         &mut tables,
         &mut ids,
