@@ -33,7 +33,7 @@ COMMANDS
 EXAMPLES
     # A model from the 3D Warehouse, for SketchUp Make 2017.
     # Writes chair-2017.skp next to it.
-    skpwright convert chair.skp
+    skpwright convert --to 2017 chair.skp
 
     # A model as SketchUp 2026 saves it.
     skpwright convert --to 2026 house.skp house-2026.skp
@@ -63,10 +63,11 @@ LEARN MORE
     docs/SKP_FORMAT.md          the format itself
 "#;
 
-pub(crate) const CONVERT: &str = r#"skpwright convert — write a file in another format.
+pub(crate) const CONVERT: &str = r#"skpwright convert — write a file for another release.
 
 USAGE
-    skpwright convert [--to <release>] [--force] <in.skp> [<out.skp>]
+    skpwright convert [--to <release>] [--force] [--dry-run] <in.skp> [<out.skp>]
+    skpwright convert --to <release> [--force] [--dry-run] <dir> [<outdir>]
 
 A file of the 2026 container is written as a release 2017 file, which
 SketchUp 2017 and every later release open. Any other file is written by
@@ -89,19 +90,43 @@ store, a feature that the chosen release does not hold, an annotation
 anchored to something the model does not hold, a watermark without its
 image.
 
+With --dry-run the file is converted in memory: the line that names the
+output is printed first, then the notes, and nothing is written. A dry
+run does not look for an existing output and does not test whether the
+output can be written.
+
+A directory in place of <in.skp> converts every file under it, at any
+depth, whose name ends in .skp in any letter case. It needs --to. Each
+output keeps its name and relative path under <outdir>; without
+<outdir> that is <dir>-<release> beside <dir>. <outdir> must lie outside
+<dir> and, if it exists, be a directory. A directory reached through a
+link is not entered; a link to a file is converted.
+
+A file that fails is reported and the rest are still converted. A file
+fails when its output would land inside <dir> or on another input, or
+when its path differs from an earlier file's only in letter case. A .skp
+link that leads nowhere and a subdirectory that cannot be listed each
+count as a failed file. The last line counts the files converted and
+failed, and the exit status is 1 if any failed.
+
 EXAMPLES
     skpwright convert chair.skp
     skpwright convert --to 2017 chair.skp chair-for-make.skp
     skpwright convert --to 2016 chair.skp chair-2016.skp
     skpwright convert --to 2023 chair.skp chair-2023.skp
     skpwright convert --to 5 chair.skp chair-5.skp
+    skpwright convert --to 8 --dry-run house.skp
     skpwright --quiet convert --force house.skp house-2026.skp
+    skpwright convert --to 2017 models            # writes models-2017/
+    skpwright convert --to 2017 models converted  # writes converted/
 
 OPTIONS
     --to <release>      The format to write: a year 2013 to 2027,
                         or a release number 3 to 8 or 13 to 20.
                         Default: 2017 for a 2026 file, else 2026.
     -f, --force         Replace <out.skp> if it exists.
+    -n, --dry-run       Convert in memory and print the name of the
+                        output, then the notes; write nothing.
     -h, --help          Print this page
 "#;
 

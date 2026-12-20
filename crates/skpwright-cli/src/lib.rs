@@ -14,6 +14,7 @@
 mod help;
 mod report;
 
+use std::collections::{hash_map::Entry, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -71,9 +72,13 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "convert",
         page: help::CONVERT,
-        options: &[("to", None, true), ("force", Some('f'), false)],
+        options: &[
+            ("to", None, true),
+            ("force", Some('f'), false),
+            ("dry-run", Some('n'), false),
+        ],
         files: (1, 2),
-        expects: "<in.skp> [<out.skp>]",
+        expects: "<in.skp|dir> [<out>]",
         run: convert,
     },
     Command {
@@ -515,6 +520,16 @@ enum Target {
     Release(skpwright::Release),
 }
 
+impl Target {
+    /// The name `convert` puts in an output's name and in what it reports.
+    fn name(self) -> String {
+        match self {
+            Target::ByContent => "2026".to_string(),
+            Target::Release(r) => release_name(r),
+        }
+    }
+}
+
 fn target(name: &str) -> Result<Target, String> {
     let not_a_target = || {
         format!(
@@ -549,12 +564,382 @@ pub(crate) fn release_name(r: skpwright::Release) -> String {
 }
 
 fn convert(p: &Parsed, io: &mut Io) -> i32 {
-    let input = p.files[0].as_path();
-    let to = match p.value("to").map(target) {
-        None => None,
-        Some(Ok(t)) => Some(t),
-        Some(Err(e)) => return io.usage(&format!("convert: {e}"), help::CONVERT),
+    let to = match p.value("to").map(target).transpose() {
+        Ok(to) => to,
+        Err(e) => return io.usage(&format!("convert: {e}"), help::CONVERT),
     };
+    let input = p.files[0].as_path();
+    let output = p.files.get(1).map(PathBuf::as_path);
+    let (force, dry_run) = (p.has("force"), p.has("dry-run"));
+    if std::fs::metadata(input).is_ok_and(|m| m.is_dir()) {
+        let Some(to) = to else {
+            return io.usage(
+                "convert: a directory needs --to <release>, so that every file gets the same one",
+                help::CONVERT,
+            );
+        };
+        return convert_dir(input, to, output, force, dry_run, io);
+    }
+    convert_file(input, to, output, force, dry_run, false, io)
+}
+
+/// Where `path` leads: made absolute, with every part that exists
+/// resolved (links followed) and the rest appended. A `..` takes away the
+/// part before it, so that the result never goes through a directory
+/// that is not there. A part that cannot be resolved — a link to
+/// nothing, a file used as a directory — is an error.
+fn resolve(path: &Path) -> std::io::Result<PathBuf> {
+    use std::path::Component;
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(_) => resolved = std::fs::canonicalize(&resolved)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => resolved.push(part),
+        }
+    }
+    Ok(resolved)
+}
+
+/// Whether the resolved `path` is the resolved directory `dir` or lies
+/// inside it: by name, and by identity, so that another spelling of the
+/// directory is still the directory.
+fn within(path: &Path, dir: &Path) -> bool {
+    path.starts_with(dir) || path.ancestors().any(|a| same_file(a, dir))
+}
+
+/// The inputs of a directory conversion, to keep every output off them.
+struct Inputs {
+    /// The input directory, resolved.
+    dir: PathBuf,
+    /// Each input as `(resolved, as shown)`, by its resolved path with
+    /// ASCII case ignored.
+    files: HashMap<Vec<u8>, Vec<(PathBuf, PathBuf)>>,
+}
+
+/// A resolved path as a key that ignores ASCII case.
+fn folded(path: &Path) -> Vec<u8> {
+    path.as_os_str().as_encoded_bytes().to_ascii_lowercase()
+}
+
+impl Inputs {
+    /// What was found under `input`, which resolves to `dir`.
+    fn new(dir: PathBuf, input: &Path, found: &[Found]) -> Inputs {
+        let mut files: HashMap<_, Vec<_>> = HashMap::new();
+        for item in found {
+            let Found::File(rel) = item else { continue };
+            let shown = input.join(rel);
+            // One that does not resolve fails when it is read.
+            if let Ok(resolved) = std::fs::canonicalize(&shown) {
+                files
+                    .entry(folded(&resolved))
+                    .or_default()
+                    .push((resolved, shown));
+            }
+        }
+        Inputs { dir, files }
+    }
+
+    /// The input, as shown, that the resolved `path` is. Paths that
+    /// differ in case are one where the file system says so.
+    fn at(&self, path: &Path) -> Option<&Path> {
+        self.files
+            .get(&folded(path))?
+            .iter()
+            .find(|(r, _)| r == path || same_file(r, path))
+            .map(|(_, shown)| shown.as_path())
+    }
+
+    /// Check that writing `output` puts nothing in the input directory
+    /// and replaces no input. Two places count: the name that is
+    /// written, in its resolved directory, and what that name leads to
+    /// if it is a link. The error is the message to print; `input` is
+    /// the input directory as shown.
+    fn check(&self, output: &Path, input: &Path) -> Result<(), String> {
+        let unusable = |e: std::io::Error| format!("cannot write {}: {e}", output.display());
+        let (Some(parent), Some(name)) = (output.parent(), output.file_name()) else {
+            return Err(format!(
+                "cannot write {}: it names no file",
+                output.display()
+            ));
+        };
+        let place = resolve(parent).map_err(unusable)?.join(name);
+        let leads_to = match resolve(output) {
+            Ok(to) => Some(to),
+            // A link to nothing: it is replaced, never written through,
+            // so its own place is all that counts.
+            Err(_) if std::fs::symlink_metadata(output).is_ok_and(|m| m.is_symlink()) => None,
+            Err(e) => return Err(unusable(e)),
+        };
+        let places = || std::iter::once(&place).chain(&leads_to);
+        if places().any(|p| within(p, &self.dir)) {
+            return Err(format!(
+                "{} is inside the input directory {}",
+                output.display(),
+                input.display()
+            ));
+        }
+        if let Some(other) = places().find_map(|p| self.at(p)) {
+            return Err(format!(
+                "{} is the input {}",
+                output.display(),
+                other.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The output directory of a directory conversion, checked: `outdir`, or
+/// `<name-of-input>-<target>` beside the input. It must lie outside the
+/// input, which resolves to `source`, and be a directory if it exists.
+/// The path returned is the one to write under and to show. The error is
+/// the message to print.
+fn output_dir(
+    input: &Path,
+    source: &Path,
+    target: Target,
+    outdir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let wanted = match outdir {
+        Some(o) => o.to_path_buf(),
+        None => {
+            let Some(base) = source.file_name() else {
+                return Err(format!(
+                    "{} has no name to make an output directory's from; name <outdir>",
+                    input.display()
+                ));
+            };
+            let mut name = base.to_os_string();
+            name.push(format!("-{}", target.name()));
+            // Beside the input as it was typed, when that is the same
+            // place: its last part is the directory's own name, no link.
+            let typed: PathBuf = input.components().collect();
+            let is_itself = typed.file_name() == Some(base)
+                && std::fs::symlink_metadata(&typed).is_ok_and(|m| m.is_dir());
+            if is_itself {
+                typed.with_file_name(name)
+            } else {
+                source.with_file_name(name)
+            }
+        }
+    };
+    let refused = |why: &str| Err(format!("output directory {} {why}", wanted.display()));
+    let resolved = match resolve(&wanted) {
+        Ok(r) => r,
+        Err(e) => return refused(&format!("cannot be used: {e}")),
+    };
+    if within(&resolved, source) {
+        return refused(&format!(
+            "is {} or lies inside it; name a directory outside it",
+            input.display()
+        ));
+    }
+    if std::fs::metadata(&resolved).is_ok_and(|m| !m.is_dir()) {
+        return refused("exists and is not a directory");
+    }
+    // A `..` after a name may step back out of a directory that is not
+    // there, which creating the path as typed would make.
+    let steps_back = wanted
+        .components()
+        .skip_while(|c| !matches!(c, Component::Normal(_)))
+        .any(|c| c == Component::ParentDir);
+    Ok(if steps_back { resolved } else { wanted })
+}
+
+/// What a walk of the input directory found, by path relative to it.
+enum Found {
+    /// A `.skp` file to convert.
+    File(PathBuf),
+    /// Something that could not be looked at, in these words.
+    Failed(String),
+}
+
+/// Walk the directory `root.join(rel)`, adding to `found` every file
+/// whose extension is `skp`, in byte order of the names in each
+/// directory. A link to a file is a file; a link to a directory is not
+/// descended into. Fails when this directory cannot be listed; a failure
+/// below it is an entry of `found`.
+fn walk(root: &Path, rel: &Path, found: &mut Vec<Found>) -> std::io::Result<()> {
+    // Joining an empty path would add a separator to the name.
+    let here = if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let mut entries = std::fs::read_dir(&here)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by(|a, b| {
+        a.file_name()
+            .as_encoded_bytes()
+            .cmp(b.file_name().as_encoded_bytes())
+    });
+    for entry in entries {
+        let below = rel.join(entry.file_name());
+        let path = root.join(&below);
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(e) => {
+                found.push(Found::Failed(format!(
+                    "cannot read {}: {e}",
+                    path.display()
+                )));
+                continue;
+            }
+        };
+        if kind.is_dir() {
+            if let Err(e) = walk(root, &below, found) {
+                found.push(Found::Failed(format!(
+                    "cannot read directory {}: {e}",
+                    path.display()
+                )));
+            }
+            continue;
+        }
+        let is_skp = below
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("skp"));
+        if !is_skp {
+            continue;
+        }
+        if !kind.is_symlink() {
+            if kind.is_file() {
+                found.push(Found::File(below));
+            }
+            continue;
+        }
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_file() => found.push(Found::File(below)),
+            Ok(_) => {}
+            Err(e) => found.push(Found::Failed(format!(
+                "cannot read {}: {e}",
+                path.display()
+            ))),
+        }
+    }
+    Ok(())
+}
+
+/// Convert every `.skp` file under the directory `input` to `target`,
+/// each to the same relative path under the output directory. No output
+/// goes into the input directory or onto an input. A failure is reported
+/// and the run goes on; a line of counts ends it. Returns
+/// `OK` when nothing failed, else `FAILED`.
+fn convert_dir(
+    input: &Path,
+    target: Target,
+    outdir: Option<&Path>,
+    force: bool,
+    dry_run: bool,
+    io: &mut Io,
+) -> i32 {
+    let source = match std::fs::canonicalize(input) {
+        Ok(s) => s,
+        Err(e) => {
+            io.error(&format!("cannot read {}: {e}", input.display()));
+            return FAILED;
+        }
+    };
+    let outdir = match output_dir(input, &source, target, outdir) {
+        Ok(o) => o,
+        Err(message) => {
+            io.error(&message);
+            return FAILED;
+        }
+    };
+    // The whole walk comes first: nothing written is ever walked.
+    let mut found = Vec::new();
+    if let Err(e) = walk(input, Path::new(""), &mut found) {
+        io.error(&format!("cannot read directory {}: {e}", input.display()));
+        return FAILED;
+    }
+    if found.is_empty() {
+        io.error(&format!("no .skp files under {}", input.display()));
+        return FAILED;
+    }
+    let inputs = Inputs::new(source, input, &found);
+    // The first file of each relative path, ASCII case ignored.
+    let mut taken = HashMap::new();
+    let (mut converted, mut failed) = (0usize, 0usize);
+    for item in found {
+        let ok = match item {
+            Found::Failed(message) => {
+                io.error(&message);
+                false
+            }
+            Found::File(rel) => {
+                let file = input.join(&rel);
+                match taken.entry(rel.as_os_str().as_encoded_bytes().to_ascii_lowercase()) {
+                    Entry::Occupied(first) => {
+                        io.error(&format!(
+                            "{} is not converted: its output would be that of {}, where letter case is ignored in file names",
+                            file.display(),
+                            input.join(first.get()).display()
+                        ));
+                        false
+                    }
+                    Entry::Vacant(free) => {
+                        let output = outdir.join(&rel);
+                        free.insert(rel);
+                        match inputs.check(&output, input) {
+                            Ok(()) => {
+                                let (to, out) = (Some(target), Some(output.as_path()));
+                                convert_file(&file, to, out, force, dry_run, true, io) == OK
+                            }
+                            Err(message) => {
+                                io.error(&message);
+                                false
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        if ok {
+            converted += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    let done = if dry_run {
+        "would be converted"
+    } else {
+        "converted"
+    };
+    io.note(&format!("{converted} {done}, {failed} failed"));
+    if failed == 0 {
+        OK
+    } else {
+        FAILED
+    }
+}
+
+/// Convert one file: read it, decide where its output goes and check
+/// that, then convert and write, or with `dry_run` convert in memory and
+/// report what would be written. `to` is the target (`None`: the default
+/// of the model) and `output` the file (`None`: `<stem>-<target>.skp`
+/// beside the input). With `make_dirs` the directories the output needs
+/// are created. A dry run creates nothing and skips the check for an
+/// existing output; every other check applies. Returns `OK` or `FAILED`.
+fn convert_file(
+    input: &Path,
+    to: Option<Target>,
+    output: Option<&Path>,
+    force: bool,
+    dry_run: bool,
+    make_dirs: bool,
+    io: &mut Io,
+) -> i32 {
     let Some((_, model)) = read_model(input, io) else {
         return FAILED;
     };
@@ -565,22 +950,18 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
     };
     // The default is the other container: a 2026 file as 2017, any
     // other by content.
-    let to = to.unwrap_or(match model.container {
+    let target = to.unwrap_or(match model.container {
         skpwright::Container::Zip => Target::Release(skpwright::Release::R2017),
         _ => Target::ByContent,
     });
-    let target = match to {
-        Target::ByContent => "2026".to_string(),
-        Target::Release(r) => release_name(r),
-    };
-    let output = match p.files.get(1) {
-        Some(o) => o.clone(),
+    let output = match output {
+        Some(o) => o.to_path_buf(),
         None => {
             let mut name = input
                 .file_stem()
                 .unwrap_or(OsStr::new("model"))
                 .to_os_string();
-            name.push(format!("-{target}.skp"));
+            name.push(format!("-{}.skp", target.name()));
             input.with_file_name(name)
         }
     };
@@ -591,34 +972,89 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
         ));
         return FAILED;
     }
-    if !may_write(&output, p.has("force"), io) {
+    if !dry_run && !may_write(&output, force, io) {
         return FAILED;
     }
-    let bytes = match to {
-        Target::Release(release) => model.to_release(release).map(|(bytes, notes)| {
-            for n in &notes {
-                io.note(&format!("note: {n}"));
-            }
-            bytes
-        }),
-        Target::ByContent => skpwright::Document::from_model(&model)
-            .and_then(|doc| {
-                for n in doc.notes() {
-                    io.note(&format!("note: {n}"));
+    // A dry run creates nothing, so it checks here what a write would find
+    // of the output's directory; a write fails on it when it is written.
+    // An empty parent is the current directory.
+    if dry_run && !make_dirs {
+        // A name ending in a separator names no file, so no write can succeed.
+        if output
+            .as_os_str()
+            .to_string_lossy()
+            .ends_with(std::path::is_separator)
+        {
+            io.error(&format!(
+                "cannot write {}: the output names no file",
+                output.display()
+            ));
+            return FAILED;
+        }
+        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+            match std::fs::metadata(parent) {
+                Ok(m) if m.is_dir() => {}
+                Ok(_) => {
+                    io.error(&format!(
+                        "cannot write {}: {} is not a directory",
+                        output.display(),
+                        parent.display()
+                    ));
+                    return FAILED;
                 }
-                doc.write()
-            })
+                Err(e) => {
+                    io.error(&format!("cannot write {}: {e}", output.display()));
+                    return FAILED;
+                }
+            }
+        }
+    }
+    let converted = match target {
+        Target::Release(release) => model.to_release(release),
+        Target::ByContent => skpwright::Document::from_model(&model)
+            .and_then(|doc| Ok((doc.write()?, doc.notes().to_vec())))
             .map_err(|e| skpwright::Error(e.to_string())),
     };
-    let written = bytes
-        .map_err(|e| e.to_string())
-        .and_then(|b| write_file(&output, &b).map_err(|e| e.to_string()));
-    match written {
+    let (bytes, notes) = match converted {
+        Ok(done) => done,
+        Err(e) => {
+            io.error(&format!("cannot write {}: {e}", output.display()));
+            return FAILED;
+        }
+    };
+    if dry_run {
+        // The status line first, then the notes it reports.
+        io.note(&format!(
+            "{} ({from}) would be written as {} ({})",
+            input.display(),
+            output.display(),
+            target.name()
+        ));
+        for n in &notes {
+            io.note(&format!("note: {n}"));
+        }
+        return OK;
+    }
+    for n in &notes {
+        io.note(&format!("note: {n}"));
+    }
+    if let Some(parent) = output.parent().filter(|_| make_dirs) {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            io.error(&format!(
+                "cannot write {}: cannot create {}: {e}",
+                output.display(),
+                parent.display()
+            ));
+            return FAILED;
+        }
+    }
+    match write_file(&output, &bytes) {
         Ok(()) => {
             io.note(&format!(
-                "{} ({from}) written as {} ({target})",
+                "{} ({from}) written as {} ({})",
                 input.display(),
-                output.display()
+                output.display(),
+                target.name()
             ));
             OK
         }

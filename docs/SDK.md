@@ -655,7 +655,8 @@ starts with a dash.
 
 | command | output |
 |---|---|
-| `skpwright convert [--to <release>] [--force] <in> [<out>]` | the file as another release: a 2026-container file as release 2017 (which SketchUp 2017 and later open), any other by content as 2026; `--to` names a release by year (`2013` … `2027`) or, for the stream container, by number (`3` … `8`, `13` … `20`; anything else is refused). A year from 2021 to 2027 writes the file one build of that year saves; `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr |
+| `skpwright convert [--to <release>] [--force] [--dry-run] <in> [<out>]` | the file as another release: a 2026-container file as release 2017 (which SketchUp 2017 and later open), any other by content as 2026; `--to` names a release by year (`2013` … `2027`) or, for the stream container, by number (`3` … `8`, `13` … `20`; anything else is refused). A year from 2021 to 2027 writes the file one build of that year saves; `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr; `--dry-run` (`-n`) converts in memory, prints the output's name and then the notes, and writes nothing |
+| `skpwright convert --to <release> [--force] [--dry-run] <dir> [<outdir>]` | every `.skp` file under `<dir>`, each at the same relative path under `<outdir>`, which defaults to `<dir>-<release>` beside `<dir>`; the rules follow the tables |
 | `skpwright model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
 | `skpwright id <file>` | version and model GUID; for a 2026-container or unrecognized file the container; the release and whether it is read and written |
 | `skpwright json <file>` | the full model as JSON on stdout |
@@ -673,6 +674,23 @@ Results go to stdout, notes and errors to stderr. A help page that was
 asked for is output and exits 0; a command line that was not understood
 prints what was wrong and the page to stderr. `convert` and `copy`
 refuse to replace a file unless `--force` is given.
+
+Given a directory, `convert` needs `--to` and converts every file under
+it, at any depth, whose extension is `skp` in any letter case. It does
+not enter a directory reached through a link; a link to a file is
+converted. `<outdir>` must lie outside `<dir>` and, if it exists, be a
+directory; otherwise the run exits 1 before any file is read. A file
+that fails is reported and the run continues. A file fails when its
+output would land inside `<dir>` or on an input of the run, when its
+relative path equals an earlier file's with letter case ignored, or
+when its output exists and `--force` is not given. A `.skp` link that
+leads nowhere and a subdirectory that cannot be listed each count as
+one failed file. The last line is `<n> converted, <m> failed`, or
+`<n> would be converted, <m> failed` under `--dry-run`. The exit
+status is 1 when a file failed or when `<dir>` holds no `.skp` file.
+
+A dry run applies every check but two: it does not look for an existing
+output, and it does not test whether the output can be written.
 
 | exit status | |
 |---|---|

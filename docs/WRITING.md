@@ -966,7 +966,8 @@ caller without a system clock (WebAssembly in a browser, where the
 standard library's clock panics) passes its own. Without one, such a
 target writes time 0 and a counter-derived seed.
 
-The CLI has `skpwright convert <in> [<out>]` (a stream-container file
+The CLI has `skpwright convert <in> [<out>]` (a file, or every file
+under a directory, with a stream-container file
 written by content as 2026, a 2026-container file as release 2017, or
 either as the release `--to` names: 3 to 8 or a year from 2013 to 2027),
 `skpwright copy <in>

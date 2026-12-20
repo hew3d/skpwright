@@ -2,7 +2,7 @@
 //! options, command options and files, exit statuses, and each command
 //! on corpus files.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[path = "../../skpwright/tests/common/other_zip.rs"]
 #[allow(dead_code)] // shared with the library's tests, which use the rest
@@ -1129,4 +1129,1129 @@ fn copy_keeps_the_archive_layout_of_another_writer() {
         }
     }
     assert!(changed.is_empty(), "{changed:#?}");
+}
+
+// ---- convert, single files: the rows of section 5 and D8, D10, D11
+
+/// Copy the corpus file `rel` to `to`, making the directories it needs.
+fn copy_as(rel: &str, to: &Path) -> PathBuf {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::copy(corpus(rel), to).unwrap();
+    to.to_path_buf()
+}
+
+/// Copy the corpus file `rel` into `dir` under its own name.
+fn copy_into(dir: &Path, rel: &str) -> PathBuf {
+    let name = Path::new(rel).file_name().unwrap();
+    copy_as(rel, &dir.join(name))
+}
+
+/// Every path under `dir`, relative to it, directories included. Links are
+/// listed, not followed.
+fn tree(dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            out.push(p.strip_prefix(base).unwrap().to_path_buf());
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&p, base, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+fn model_at(file: &Path) -> skpwright::Model {
+    skpwright::Model::read(file).unwrap()
+}
+
+#[test]
+fn convert_dry_run_writes_nothing() {
+    let dir = scratch("dry-run");
+    let input = copy_into(&dir.0, "2017/box.skp");
+    let explicit = dir.join("explicit.skp");
+    for flag in ["--dry-run", "-n"] {
+        let before = tree(&dir.0);
+        let r = skpwright(&[
+            "convert",
+            flag,
+            "--to",
+            "2026",
+            &path(&input),
+            &path(&explicit),
+        ]);
+        assert_eq!(r.code, OK, "{flag}: {}", r.err);
+        assert!(r.err.contains("would be written"), "{flag}: {}", r.err);
+        assert_eq!(tree(&dir.0), before, "{flag}: a file was written");
+        let r = skpwright(&["convert", flag, "--to", "2026", &path(&input)]);
+        assert_eq!(r.code, OK, "{flag}: {}", r.err);
+        assert_eq!(tree(&dir.0), before, "{flag}: a default name was written");
+    }
+}
+
+#[test]
+fn convert_dry_run_ignores_an_existing_output_and_keeps_same_file() {
+    let dir = scratch("dry-run-existing");
+    let input = copy_into(&dir.0, "2017/box.skp");
+    let out = dir.join("out.skp");
+    std::fs::write(&out, b"mine").unwrap();
+    let (input_s, out_s) = (path(&input), path(&out));
+    for flags in [&["-n"][..], &["-n", "-f"][..]] {
+        let mut args = vec!["convert"];
+        args.extend_from_slice(flags);
+        args.extend(["--to", "2026", input_s.as_str(), out_s.as_str()]);
+        let r = skpwright(&args);
+        assert_eq!(r.code, OK, "{flags:?}: {}", r.err);
+        assert_eq!(std::fs::read(&out).unwrap(), b"mine", "{flags:?}");
+    }
+    // The input is the input, dry or not.
+    let r = skpwright(&[
+        "convert",
+        "-n",
+        "--to",
+        "2026",
+        &path(&input),
+        &path(&input),
+    ]);
+    assert_eq!(r.code, FAILED);
+    assert!(r.err.contains("is the input"), "{}", r.err);
+}
+
+#[test]
+fn convert_dry_run_prints_the_notes_of_the_target() {
+    let dir = scratch("dry-run-notes");
+    let input = copy_into(&dir.0, "2027/f-hatch-pattern.skp");
+    let before = tree(&dir.0);
+    let r = skpwright(&["convert", "--dry-run", "--to", "2026", &path(&input)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("would be written"), "{}", r.err);
+    assert!(
+        r.err.contains("note:") && r.err.contains("hatch"),
+        "{}",
+        r.err
+    );
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[test]
+fn convert_quiet_dry_run_prints_nothing() {
+    let dir = scratch("dry-run-quiet");
+    let input = copy_into(&dir.0, "2027/f-hatch-pattern.skp");
+    let before = tree(&dir.0);
+    let r = skpwright(&["--quiet", "convert", "-n", "--to", "2026", &path(&input)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.out.is_empty() && r.err.is_empty(), "{}{}", r.out, r.err);
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[test]
+fn convert_help_lists_dry_run_and_its_short_form() {
+    let r = skpwright(&["convert", "--help"]);
+    assert_eq!(r.code, OK);
+    assert!(r.out.contains("--dry-run"), "{}", r.out);
+    assert!(
+        r.out.lines().any(|l| l.trim_start().starts_with("-n")),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn convert_dry_run_prints_the_status_line_before_its_notes() {
+    let dir = scratch("dry-run-order");
+    let input = copy_into(&dir.0, "2027/f-hatch-pattern.skp");
+    let r = skpwright(&["convert", "--dry-run", "--to", "2026", &path(&input)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let status = r.err.find("would be written as");
+    let note = r.err.find("note: ");
+    assert!(status.is_some() && note.is_some(), "{}", r.err);
+    assert!(status < note, "the status line comes first: {}", r.err);
+}
+
+#[test]
+fn convert_dry_run_checks_the_output_directory_as_a_write_would() {
+    let dir = scratch("dry-run-parent");
+    let input = copy_into(&dir.0, "2017/box.skp");
+    std::fs::write(dir.join("a-file"), b"not a directory").unwrap();
+    std::fs::create_dir(dir.join("existing-dir")).unwrap();
+    let before = tree(&dir.0);
+    for out in [
+        path(dir.join("missing").join("x.skp")),
+        path(dir.join("a-file").join("x.skp")),
+        // A name ending in a separator names no file, whether or not the
+        // directory it names exists.
+        format!("{}/", path(dir.join("out"))),
+        format!("{}/", path(dir.join("existing-dir"))),
+        format!("{}/", path(dir.join("missing"))),
+    ] {
+        let r = skpwright(&["convert", "-n", "--to", "2026", &path(&input), &out]);
+        assert_eq!(r.code, FAILED, "{out}: {}", r.out);
+        assert!(r.err.contains("cannot write"), "{out}: {}", r.err);
+        assert_eq!(tree(&dir.0), before, "a dry run created something: {out}");
+    }
+    // A bare name has the current directory for its parent, which exists.
+    let r = skpwright(&[
+        "convert",
+        "-n",
+        "--to",
+        "2026",
+        &path(&input),
+        "bare-dry-run-out.skp",
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("would be written"), "{}", r.err);
+    assert!(!Path::new("bare-dry-run-out.skp").exists());
+}
+
+#[test]
+fn a_lone_dash_is_an_ordinary_file_name() {
+    // Read as a file: the name is not standard input, and nothing is written
+    // to standard output.
+    let r = skpwright(&["model", "-"]);
+    assert_eq!(r.code, FAILED);
+    assert!(r.err.contains("cannot read -"), "{}", r.err);
+    assert!(r.out.is_empty());
+    let dir = scratch("dash");
+    let out = path(dir.join("out.skp"));
+    let r = skpwright(&["convert", "--to", "2026", "-", &out]);
+    assert_eq!(r.code, FAILED);
+    assert!(
+        r.err.contains("cannot read -") && !r.err.contains("USAGE"),
+        "{}",
+        r.err
+    );
+    assert!(!dir.join("out.skp").exists());
+}
+
+// ---- convert, directories: D9 to D12 and section 5
+
+#[test]
+fn dir_without_to_is_a_usage_error_naming_to() {
+    let dir = scratch("dir-no-to");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    let before = tree(&dir.0);
+    let r = skpwright(&["convert", &path(&src)]);
+    assert_eq!(r.code, USAGE);
+    assert!(r.err.contains("--to"), "{}", r.err);
+    assert!(r.out.is_empty());
+    let r = skpwright(&["convert", &path(&src), &path(dir.join("out"))]);
+    assert_eq!(r.code, USAGE);
+    assert!(r.err.contains("--to"), "{}", r.err);
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[test]
+fn dir_an_unknown_to_is_a_usage_error_before_the_directory_rules() {
+    let dir = scratch("dir-unknown-to");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::fs::write(dir.join("a-file"), b"mine").unwrap();
+    let before = tree(&dir.0);
+    let cases = [
+        vec![path(&src)],
+        vec![path(&src), path(dir.join("a-file"))],
+        vec![path(&src), path(&src)],
+        vec![path(dir.join("absent"))],
+    ];
+    for files in cases {
+        let mut args = vec!["convert".to_string(), "--to".into(), "2028".into()];
+        args.extend(files.iter().cloned());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let r = skpwright(&args);
+        assert_eq!(r.code, USAGE, "{files:?}");
+        assert!(
+            r.err.contains(&format!("{NOT_A_TARGET} \"2028\"")),
+            "{files:?}: {}",
+            r.err
+        );
+    }
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[test]
+fn dir_default_outdir_is_beside_the_dir_named_for_the_target() {
+    let dir = scratch("dir-default");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    for (to, name, zip) in [
+        ("2017", "2017", false),
+        ("2026", "2026", true),
+        ("2027", "2027", true),
+    ] {
+        let r = skpwright(&["convert", "--to", to, &path(&src)]);
+        assert_eq!(r.code, OK, "{to}: {}", r.err);
+        assert!(r.err.contains("1 converted, 0 failed"), "{to}: {}", r.err);
+        let out = dir.join(format!("src-{name}/box.skp"));
+        let m = model_at(&out);
+        let want = if zip {
+            skpwright::Container::Zip
+        } else {
+            skpwright::Container::Stream
+        };
+        assert_eq!(m.container, want, "{to}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_default_outdir_name_comes_from_the_resolved_path() {
+    let dir = scratch("dir-resolved");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    let base = path(&src);
+    for spelled in [
+        format!("{base}/"),
+        format!("{base}/."),
+        format!("{base}/sub/.."),
+    ] {
+        let r = skpwright(&["convert", "--to", "2017", &spelled]);
+        assert_eq!(r.code, OK, "{spelled}: {}", r.err);
+        assert!(dir.join("src-2017/box.skp").exists(), "{spelled}");
+        std::fs::remove_dir_all(dir.join("src-2017")).unwrap();
+    }
+}
+
+#[test]
+fn dir_an_outdir_equal_to_inside_or_a_file_is_refused_and_nothing_is_created() {
+    let dir = scratch("dir-refused");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::fs::write(dir.join("a-file"), b"mine").unwrap();
+    let before = tree(&dir.0);
+    for outdir in [
+        path(&src),
+        format!("{}/", path(&src)),
+        format!("{}/.", path(&src)),
+        path(src.join("out")),
+        path(dir.join("a-file")),
+    ] {
+        let r = skpwright(&["convert", "--to", "2017", &path(&src), &outdir]);
+        assert_eq!(r.code, FAILED, "{outdir}: {}", r.err);
+        assert_eq!(tree(&dir.0), before, "{outdir}");
+        assert_eq!(
+            std::fs::read(src.join("box.skp")).unwrap(),
+            std::fs::read(corpus("2017/box.skp")).unwrap(),
+            "{outdir}"
+        );
+    }
+}
+
+#[test]
+fn dir_walk_keeps_relative_paths_and_creates_directories() {
+    let dir = scratch("dir-walk");
+    let src = dir.join("src");
+    copy_into(&src.join("a/b"), "2017/box.skp");
+    copy_into(&src.join("a"), "2017/house.skp");
+    copy_into(&src, "2017/box.skp");
+    let out = dir.join("out");
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&out)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("3 converted, 0 failed"), "{}", r.err);
+    for rel in ["a/b/box.skp", "a/house.skp", "box.skp"] {
+        assert!(out.join(rel).exists(), "{rel}");
+    }
+    assert_eq!(tree(&out).len(), 5, "{:?}", tree(&out));
+}
+
+#[test]
+fn dir_extension_match_ignores_ascii_case() {
+    let dir = scratch("dir-case");
+    let src = dir.join("src");
+    std::fs::create_dir(&src).unwrap();
+    for name in ["UPPER.SKP", "Mixed.Skp", "lower.skp"] {
+        copy_as("2017/box.skp", &src.join(name));
+    }
+    let out = dir.join("out");
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&out)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("3 converted, 0 failed"), "{}", r.err);
+    for name in ["UPPER.SKP", "Mixed.Skp", "lower.skp"] {
+        assert!(out.join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn dir_files_that_are_not_skp_are_ignored() {
+    let dir = scratch("dir-other");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    for name in ["readme.txt", "notes.sk", "model.skp.bak", "skp"] {
+        std::fs::write(src.join(name), b"text").unwrap();
+    }
+    let out = dir.join("out");
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&out)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("1 converted, 0 failed"), "{}", r.err);
+    assert_eq!(tree(&out), vec![PathBuf::from("box.skp")]);
+}
+
+#[test]
+fn dir_dot_directories_and_backup_names_are_converted() {
+    let dir = scratch("dir-dot");
+    let src = dir.join("src");
+    copy_into(&src.join(".hidden"), "2017/box.skp");
+    copy_as("2017/box.skp", &src.join("box~.skp"));
+    let out = dir.join("out");
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&out)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("2 converted, 0 failed"), "{}", r.err);
+    assert!(out.join(".hidden/box.skp").exists());
+    assert!(out.join("box~.skp").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_a_link_to_a_directory_is_not_descended_into() {
+    let dir = scratch("dir-linked-dir");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    copy_into(&dir.join("elsewhere"), "2017/house.skp");
+    std::os::unix::fs::symlink(dir.join("elsewhere"), src.join("linked")).unwrap();
+    let out = dir.join("out");
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&out)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("1 converted, 0 failed"), "{}", r.err);
+    assert!(!out.join("linked/house.skp").exists());
+    assert!(out.join("box.skp").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_a_link_to_a_file_is_converted() {
+    let dir = scratch("dir-linked-file");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::os::unix::fs::symlink(corpus("2017/house.skp"), src.join("alias.skp")).unwrap();
+    let out = dir.join("out");
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&out)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("2 converted, 0 failed"), "{}", r.err);
+    assert!(model_at(&out.join("alias.skp")).container == skpwright::Container::Stream);
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_a_link_to_a_directory_as_the_input_is_a_directory() {
+    let dir = scratch("dir-link-input");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::os::unix::fs::symlink(&src, dir.join("link")).unwrap();
+    let out = dir.join("out");
+    let r = skpwright(&[
+        "convert",
+        "--to",
+        "2017",
+        &path(dir.join("link")),
+        &path(&out),
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("1 converted, 0 failed"), "{}", r.err);
+    assert!(out.join("box.skp").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dir_names_that_differ_only_in_ascii_case_collide() {
+    for flags in [&[][..], &["--force"][..]] {
+        let dir = scratch(&format!("dir-collide-{}", flags.len()));
+        let src = dir.join("src");
+        std::fs::create_dir(&src).unwrap();
+        copy_as("2017/box.skp", &src.join("A.skp"));
+        copy_as("2017/house.skp", &src.join("a.skp"));
+        let out = dir.join("out");
+        let (src_s, out_s) = (path(&src), path(&out));
+        let mut args = vec!["convert", "--to", "2017"];
+        args.extend_from_slice(flags);
+        args.extend([src_s.as_str(), out_s.as_str()]);
+        let r = skpwright(&args);
+        assert_eq!(r.code, FAILED, "{flags:?}: {}", r.err);
+        // The second, a.skp, fails and names the first.
+        assert!(
+            r.err
+                .lines()
+                .any(|l| l.contains("a.skp") && l.contains("A.skp")),
+            "{flags:?}: {}",
+            r.err
+        );
+        assert!(
+            r.err.contains("1 converted, 1 failed"),
+            "{flags:?}: {}",
+            r.err
+        );
+        // The first is the one written: the eight-vertex box.
+        // The root run is the scene's own geometry; the others are
+        // definitions.
+        let m = model_at(&out.join("A.skp"));
+        let root = m.geometry.iter().find(|r| r.def_index.is_none()).unwrap();
+        assert_eq!(root.mesh.vertices.len(), 8, "{flags:?}");
+        assert!(!out.join("a.skp").exists(), "{flags:?}");
+    }
+}
+
+#[test]
+fn dir_an_existing_output_fails_that_file_and_the_run_goes_on() {
+    let dir = scratch("dir-existing");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    copy_as("2017/box.skp", &src.join("z.skp"));
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("box.skp"), b"mine").unwrap();
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&out)]);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(r.err.contains("box.skp"), "{}", r.err);
+    assert!(r.err.contains("1 converted, 1 failed"), "{}", r.err);
+    assert_eq!(std::fs::read(out.join("box.skp")).unwrap(), b"mine");
+    assert!(out.join("z.skp").exists());
+}
+
+#[test]
+fn dir_force_replaces_existing_outputs() {
+    let dir = scratch("dir-force");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    copy_as("2017/box.skp", &src.join("z.skp"));
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("box.skp"), b"mine").unwrap();
+    let r = skpwright(&[
+        "convert",
+        "--force",
+        "--to",
+        "2017",
+        &path(&src),
+        &path(&out),
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.contains("2 converted, 0 failed"), "{}", r.err);
+    assert!(!model_at(&out.join("box.skp")).geometry.is_empty());
+}
+
+#[test]
+fn dir_a_bad_file_is_reported_and_the_others_convert() {
+    let dir = scratch("dir-bad");
+    let src = dir.join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("bad.skp"), b"not a model").unwrap();
+    copy_into(&src, "2017/box.skp");
+    let out = dir.join("out");
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&out)]);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(r.err.contains("bad.skp"), "{}", r.err);
+    assert!(r.err.contains("1 converted, 1 failed"), "{}", r.err);
+    assert!(out.join("box.skp").exists());
+    assert!(!out.join("bad.skp").exists());
+}
+
+#[test]
+fn dir_with_no_skp_files_is_an_error_without_a_count() {
+    let dir = scratch("dir-empty");
+    let src = dir.join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("readme.txt"), b"text").unwrap();
+    let r = skpwright(&[
+        "convert",
+        "--to",
+        "2017",
+        &path(&src),
+        &path(dir.join("out")),
+    ]);
+    assert_eq!(r.code, FAILED);
+    assert!(r.err.contains("no .skp files under"), "{}", r.err);
+    assert!(!r.err.contains("converted"), "{}", r.err);
+}
+
+#[test]
+fn dir_dry_run_counts_would_be_converted_and_writes_nothing() {
+    let dir = scratch("dir-dry");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::fs::write(src.join("bad.skp"), b"not a model").unwrap();
+    let out = dir.join("out");
+    let before = tree(&dir.0);
+    for flag in ["--dry-run", "-n"] {
+        let r = skpwright(&["convert", flag, "--to", "2017", &path(&src), &path(&out)]);
+        assert_eq!(r.code, FAILED, "{flag}: {}", r.err);
+        assert!(
+            r.err.contains("1 would be converted, 1 failed"),
+            "{flag}: {}",
+            r.err
+        );
+        assert_eq!(tree(&dir.0), before, "{flag}: something was created");
+    }
+}
+
+#[test]
+fn dir_dry_run_skips_the_existing_output_check() {
+    let dir = scratch("dir-dry-existing");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    copy_as("2017/box.skp", &src.join("z.skp"));
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("box.skp"), b"mine").unwrap();
+    let before = tree(&dir.0);
+    for flag in ["--dry-run", "-n"] {
+        let r = skpwright(&["convert", flag, "--to", "2017", &path(&src), &path(&out)]);
+        assert_eq!(r.code, OK, "{flag}: {}", r.err);
+        assert!(
+            r.err.contains("2 would be converted, 0 failed"),
+            "{flag}: {}",
+            r.err
+        );
+        assert_eq!(
+            std::fs::read(out.join("box.skp")).unwrap(),
+            b"mine",
+            "{flag}"
+        );
+        assert_eq!(tree(&dir.0), before, "{flag}");
+    }
+}
+
+#[test]
+fn dir_quiet_silences_status_and_count_but_not_errors() {
+    let dir = scratch("dir-quiet");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::fs::write(src.join("bad.skp"), b"not a model").unwrap();
+    let r = skpwright(&[
+        "--quiet",
+        "convert",
+        "--to",
+        "2017",
+        &path(&src),
+        &path(dir.join("out")),
+    ]);
+    assert_eq!(r.code, FAILED);
+    assert!(r.err.contains("bad.skp"), "{}", r.err);
+    assert!(!r.err.contains("converted,"), "{}", r.err);
+    assert!(!r.err.contains("written as"), "{}", r.err);
+
+    let good = dir.join("good");
+    copy_into(&good, "2017/box.skp");
+    let r = skpwright(&[
+        "--quiet",
+        "convert",
+        "--to",
+        "2017",
+        &path(&good),
+        &path(dir.join("good-out")),
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.is_empty() && r.out.is_empty(), "{}{}", r.out, r.err);
+
+    let before = tree(&dir.0);
+    let r = skpwright(&[
+        "--quiet",
+        "convert",
+        "-n",
+        "--to",
+        "2017",
+        &path(&good),
+        &path(dir.join("dry-out")),
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(r.err.is_empty() && r.out.is_empty(), "{}{}", r.out, r.err);
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[test]
+fn dir_the_other_commands_read_a_directory_as_they_do_today() {
+    let dir = scratch("dir-other-commands");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    for c in ["id", "model", "json", "mesh", "verify"] {
+        let r = skpwright(&[c, &path(&src)]);
+        assert_eq!(r.code, FAILED, "{c}");
+        assert!(r.err.contains("cannot read"), "{c}: {}", r.err);
+        assert!(!r.err.contains("USAGE"), "{c}");
+        assert!(r.out.is_empty(), "{c}");
+    }
+    let out = dir.join("copy.skp");
+    let r = skpwright(&["copy", &path(&src), &path(&out)]);
+    assert_eq!(r.code, FAILED);
+    assert!(r.err.contains("cannot read"), "{}", r.err);
+    assert!(!out.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_no_default_outdir_for_a_root_asks_for_one() {
+    let r = skpwright(&["convert", "--to", "2017", "/"]);
+    assert_eq!(r.code, FAILED);
+    assert!(r.err.contains("outdir"), "{}", r.err);
+}
+
+// ---- convert, directories: cases beyond the rows above
+
+/// The vertices of the loose geometry at the top of a model.
+fn root_vertices(file: &Path) -> usize {
+    let m = model_at(file);
+    let root = m.geometry.iter().find(|r| r.def_index.is_none()).unwrap();
+    root.mesh.vertices.len()
+}
+
+/// `convert` of the directory `src` to 2017 under `out`.
+fn convert_tree(src: &Path, out: &Path) -> Ran {
+    skpwright(&["convert", "--to", "2017", &path(src), &path(out)])
+}
+
+/// `.` and `..` have no name as typed. The tool is run as a process, so
+/// that its working directory is this test's alone.
+#[test]
+fn dir_dot_and_dot_dot_are_named_by_what_they_resolve_to() {
+    let dir = scratch("dir-dots");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::fs::create_dir(src.join("sub")).unwrap();
+    for (cwd, spelled) in [
+        (src.clone(), "."),
+        (src.clone(), "./"),
+        (src.join("sub"), ".."),
+    ] {
+        let done = std::process::Command::new(env!("CARGO_BIN_EXE_skpwright"))
+            .args(["convert", "--to", "2017", spelled])
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{spelled}: {err}");
+        assert!(dir.join("src-2017/box.skp").exists(), "{spelled}: {err}");
+        std::fs::remove_dir_all(dir.join("src-2017")).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_default_outdir_of_a_linked_input_is_beside_what_it_leads_to() {
+    let dir = scratch("dir-default-link");
+    let src = dir.join("real/src");
+    copy_into(&src, "2017/box.skp");
+    std::os::unix::fs::symlink(&src, dir.join("link")).unwrap();
+    for spelled in [
+        path(dir.join("link")),
+        format!("{}/", path(dir.join("link"))),
+    ] {
+        let r = skpwright(&["convert", "--to", "2017", &spelled]);
+        assert_eq!(r.code, OK, "{spelled}: {}", r.err);
+        assert!(dir.join("real/src-2017/box.skp").exists(), "{spelled}");
+        assert!(!dir.join("link-2017").exists(), "{spelled}");
+        std::fs::remove_dir_all(dir.join("real/src-2017")).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_a_default_outdir_that_links_into_the_input_is_refused() {
+    let dir = scratch("dir-default-into");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    std::os::unix::fs::symlink(&src, dir.join("src-2017")).unwrap();
+    let before = tree(&dir.0);
+    let r = skpwright(&["convert", "--force", "--to", "2017", &path(&src)]);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(r.err.contains("lies inside"), "{}", r.err);
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_an_outdir_reaching_the_input_by_links_or_dots_is_refused() {
+    use std::os::unix::fs::symlink;
+    let dir = scratch("dir-sly");
+    let src = dir.join("src");
+    copy_into(&src.join("sub"), "2017/box.skp");
+    symlink(&src, dir.join("same")).unwrap();
+    symlink(src.join("sub"), dir.join("into")).unwrap();
+    symlink(src.join("absent"), dir.join("dangling")).unwrap();
+    std::fs::write(dir.join("a-file"), b"mine").unwrap();
+    let before = tree(&dir.0);
+    let base = path(&dir.0);
+    for outdir in [
+        "same",
+        "same/new/deeper",
+        "into",
+        "into/new",
+        "into/..",
+        "new/../src",
+        "new/../same/out",
+        "src/new/..",
+        "dangling",
+        "dangling/out",
+        "a-file/out",
+    ] {
+        for flag in ["--force", "--dry-run"] {
+            let outdir = format!("{base}/{outdir}");
+            let r = skpwright(&["convert", flag, "--to", "2017", &path(&src), &outdir]);
+            assert_eq!(r.code, FAILED, "{outdir}: {}", r.err);
+            assert!(r.err.contains("output directory"), "{outdir}: {}", r.err);
+            assert!(!r.err.contains("converted"), "{outdir}: {}", r.err);
+            assert_eq!(tree(&dir.0), before, "{outdir}");
+        }
+    }
+}
+
+/// An outdir that leaves the input by `..` is allowed, and nothing is
+/// made on the way to it.
+#[test]
+fn dir_an_outdir_stepping_back_creates_nothing_on_the_way() {
+    let dir = scratch("dir-step-back");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    let outdir = format!("{}/new/../../out", path(&src));
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &outdir]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(dir.join("out/box.skp").exists());
+    assert_eq!(tree(&src), vec![PathBuf::from("box.skp")]);
+}
+
+#[test]
+fn dir_the_walk_is_in_byte_order_of_names_in_each_directory() {
+    let dir = scratch("dir-order");
+    let src = dir.join("src");
+    for rel in ["c.skp", "a/z.skp", "a.skp", "a/A.skp", "B.skp", "_.skp"] {
+        copy_as("2017/box.skp", &src.join(rel));
+    }
+    let r = skpwright(&[
+        "convert",
+        "-n",
+        "--to",
+        "2017",
+        &path(&src),
+        &path(dir.join("o")),
+    ]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let at: Vec<usize> = ["B.skp", "_.skp", "a/A.skp", "a/z.skp", "a.skp", "c.skp"]
+        .iter()
+        .map(|rel| {
+            let line = format!("{} (2017) would be", path(src.join(rel)));
+            r.err
+                .find(&line)
+                .unwrap_or_else(|| panic!("{rel}: {}", r.err))
+        })
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}: {}", r.err);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dir_paths_that_differ_in_the_case_of_a_directory_collide() {
+    let dir = scratch("dir-collide-dirs");
+    let src = dir.join("src");
+    copy_as("2017/box.skp", &src.join("A/x.skp"));
+    copy_as("2017/house.skp", &src.join("a/X.SKP"));
+    copy_as("2017/house.skp", &src.join("a/x.skp"));
+    copy_as("2017/box.skp", &src.join("a/y.skp"));
+    let out = dir.join("out");
+    for (flag, count) in [
+        ("--dry-run", "2 would be converted, 2 failed"),
+        ("--force", "2 converted, 2 failed"),
+    ] {
+        let r = skpwright(&["convert", flag, "--to", "2017", &path(&src), &path(&out)]);
+        assert_eq!(r.code, FAILED, "{flag}: {}", r.err);
+        assert!(r.err.contains(count), "{flag}: {}", r.err);
+        let first = path(src.join("A/x.skp"));
+        for second in ["a/X.SKP", "a/x.skp"] {
+            let second = path(src.join(second));
+            assert!(
+                r.err
+                    .lines()
+                    .any(|l| l.contains(&second) && l.contains(&first)),
+                "{flag}: {}",
+                r.err
+            );
+        }
+    }
+    assert_eq!(root_vertices(&out.join("A/x.skp")), 8);
+    assert!(out.join("a/y.skp").exists());
+    assert!(!out.join("a/x.skp").exists() && !out.join("a/X.SKP").exists());
+}
+
+/// Of two names that collide the first in byte order is the one written.
+#[cfg(target_os = "linux")]
+#[test]
+fn dir_the_first_of_two_colliding_names_is_the_one_written() {
+    let dir = scratch("dir-collide-first");
+    let src = dir.join("src");
+    copy_as("2017/box.skp", &src.join("A.skp"));
+    copy_as("2017/house.skp", &src.join("a.skp"));
+    let out = dir.join("out");
+    let r = convert_tree(&src, &out);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert_eq!(root_vertices(&out.join("A.skp")), 8);
+    assert!(!out.join("a.skp").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_a_link_to_nothing_fails_if_it_is_named_as_a_model() {
+    use std::os::unix::fs::symlink;
+    let dir = scratch("dir-dangling");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    symlink(dir.join("absent"), src.join("gone.skp")).unwrap();
+    symlink(dir.join("absent"), src.join("gone.txt")).unwrap();
+    // Neither is a file: a directory so named is walked, a socket is
+    // passed over.
+    copy_as("2017/box.skp", &src.join("folder.skp/in.skp"));
+    let _socket = std::os::unix::net::UnixListener::bind(src.join("s.skp")).unwrap();
+    let r = convert_tree(&src, &dir.join("out"));
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(r.err.contains("gone.skp"), "{}", r.err);
+    assert!(!r.err.contains("gone.txt"), "{}", r.err);
+    assert!(r.err.contains("2 converted, 1 failed"), "{}", r.err);
+    assert!(dir.join("out/folder.skp/in.skp").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_a_directory_that_cannot_be_listed_counts_as_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("dir-unreadable");
+    let src = dir.join("src");
+    copy_into(&src, "2017/box.skp");
+    let closed = src.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    let mode = |m| {
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0);
+    // A user who may list anything cannot meet this case.
+    if std::fs::read_dir(&closed).is_ok() {
+        mode(0o755);
+        return;
+    }
+    let with_a_file = convert_tree(&src, &dir.join("out"));
+    std::fs::remove_file(src.join("box.skp")).unwrap();
+    let alone = convert_tree(&src, &dir.join("out2"));
+    // The input itself.
+    let root = convert_tree(&closed, &dir.join("out3"));
+    mode(0o755);
+    for (r, count) in [
+        (&with_a_file, "1 converted, 1 failed"),
+        (&alone, "0 converted, 1 failed"),
+    ] {
+        assert_eq!(r.code, FAILED, "{}", r.err);
+        assert!(r.err.contains("cannot read directory"), "{}", r.err);
+        assert!(r.err.contains(count), "{}", r.err);
+        assert!(!r.err.contains("no .skp files"), "{}", r.err);
+    }
+    assert_eq!(root.code, FAILED, "{}", root.err);
+    assert!(root.err.contains("cannot read directory"), "{}", root.err);
+    assert!(!root.err.contains("converted"), "{}", root.err);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dir_names_that_are_not_text_are_converted_and_kept() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = |b: &'static [u8]| std::ffi::OsStr::from_bytes(b);
+    let dir = scratch("dir-bytes");
+    let src = dir.join("src");
+    let rel = Path::new(name(b"d\xff")).join(name(b"caf\xe9.SKP"));
+    copy_as("2017/box.skp", &src.join(&rel));
+    // Other bytes, though the two print alike: no collision.
+    let other = Path::new(name(b"d\xff")).join(name(b"caf\xe8.SKP"));
+    copy_as("2017/box.skp", &src.join(&other));
+    let out = dir.join("out");
+    let r = convert_tree(&src, &out);
+    assert_eq!(r.code, OK, "{}", r.err);
+    assert!(out.join(&rel).exists() && out.join(&other).exists());
+}
+
+#[test]
+fn dir_a_directory_that_cannot_be_made_fails_its_files_only() {
+    let dir = scratch("dir-no-make");
+    let src = dir.join("src");
+    copy_as("2017/box.skp", &src.join("sub/in.skp"));
+    copy_into(&src, "2017/box.skp");
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("sub"), b"mine").unwrap();
+    for flags in [&[][..], &["--force"][..]] {
+        let _ = std::fs::remove_file(out.join("box.skp"));
+        let (src_s, out_s) = (path(&src), path(&out));
+        let mut args = vec!["convert", "--to", "2017"];
+        args.extend_from_slice(flags);
+        args.extend([src_s.as_str(), out_s.as_str()]);
+        let r = skpwright(&args);
+        assert_eq!(r.code, FAILED, "{}", r.err);
+        assert!(r.err.contains("in.skp"), "{}", r.err);
+        assert!(r.err.contains("1 converted, 1 failed"), "{}", r.err);
+        assert_eq!(std::fs::read(out.join("sub")).unwrap(), b"mine");
+    }
+}
+
+#[test]
+fn dir_a_file_that_does_not_convert_leaves_no_directory_behind() {
+    let dir = scratch("dir-no-empty");
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("sub/bad.skp"), b"not a model").unwrap();
+    let out = dir.join("out");
+    let r = convert_tree(&src, &out);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(r.err.contains("0 converted, 1 failed"), "{}", r.err);
+    assert!(!out.exists());
+}
+
+/// Making directories belongs to directory mode: a single file still
+/// needs its output's directory to be there.
+#[test]
+fn convert_of_one_file_makes_no_directory() {
+    let dir = scratch("file-no-dirs");
+    let input = copy_into(&dir.0, "2017/box.skp");
+    let out = dir.join("new/out.skp");
+    let r = skpwright(&["convert", "--to", "2017", &path(&input), &path(&out)]);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(!dir.join("new").exists());
+}
+
+// ---- convert, directories: an output that lands in an input (D9, the rule of
+// ---- the resolved output path)
+
+/// The layout of the first two cases: `proj/src/x.skp` (box) is an input
+/// whose output is `proj/x.skp`, and `proj/src/src/x.skp` (house) is an input
+/// whose output is `proj/src/x.skp`, the first input itself.
+fn inside_layout(name: &str) -> (Scratch, PathBuf, PathBuf) {
+    let dir = scratch(name);
+    let proj = dir.join("proj");
+    let src = proj.join("src");
+    copy_as("2017/box.skp", &src.join("x.skp"));
+    copy_as("2017/house.skp", &src.join("src/x.skp"));
+    (dir, proj, src)
+}
+
+#[test]
+fn dir_an_output_inside_the_input_dir_fails_that_file_only() {
+    let (dir, proj, src) = inside_layout("dir-into-input");
+    let before_tree = tree(&proj);
+    let before_x = std::fs::read(src.join("x.skp")).unwrap();
+    let r = skpwright(&[
+        "convert",
+        "--force",
+        "--to",
+        "2017",
+        &path(&src),
+        &path(&proj),
+    ]);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(
+        r.err.contains("is inside the input directory") || r.err.contains("is the input"),
+        "{}",
+        r.err
+    );
+    assert!(r.err.contains("1 converted, 1 failed"), "{}", r.err);
+    assert!(proj.join("x.skp").exists());
+    assert_eq!(std::fs::read(src.join("x.skp")).unwrap(), before_x);
+    let mut expected = before_tree;
+    expected.push(PathBuf::from("x.skp"));
+    expected.sort();
+    assert_eq!(tree(&proj), expected);
+    drop(dir);
+}
+
+#[test]
+fn dir_an_output_inside_the_input_dir_fails_without_force_too() {
+    let (dir, proj, src) = inside_layout("dir-into-input-plain");
+    let before_tree = tree(&proj);
+    let before_x = std::fs::read(src.join("x.skp")).unwrap();
+    let r = skpwright(&["convert", "--to", "2017", &path(&src), &path(&proj)]);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    // The rule, not the existing-output check, is what refuses the file.
+    assert!(
+        r.err.contains("is inside the input directory") || r.err.contains("is the input"),
+        "{}",
+        r.err
+    );
+    assert!(r.err.contains("1 converted, 1 failed"), "{}", r.err);
+    assert!(proj.join("x.skp").exists());
+    assert_eq!(std::fs::read(src.join("x.skp")).unwrap(), before_x);
+    let mut expected = before_tree;
+    expected.push(PathBuf::from("x.skp"));
+    expected.sort();
+    assert_eq!(tree(&proj), expected);
+    drop(dir);
+}
+
+#[test]
+fn dir_an_output_inside_the_input_dir_fails_in_a_dry_run_too() {
+    let (dir, proj, src) = inside_layout("dir-into-input-dry");
+    let before_tree = tree(&proj);
+    for flag in ["--dry-run", "-n"] {
+        let r = skpwright(&["convert", flag, "--to", "2017", &path(&src), &path(&proj)]);
+        assert_eq!(r.code, FAILED, "{flag}: {}", r.err);
+        assert!(
+            r.err.contains("1 would be converted, 1 failed"),
+            "{flag}: {}",
+            r.err
+        );
+        assert!(
+            r.err.contains("is inside the input directory") || r.err.contains("is the input"),
+            "{flag}: {}",
+            r.err
+        );
+        assert_eq!(tree(&proj), before_tree, "{flag}: something was created");
+    }
+    drop(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_an_output_routed_through_a_link_into_the_input_dir_fails() {
+    let dir = scratch("dir-link-into-input");
+    let inp = dir.join("dir");
+    copy_into(&inp.join("sub"), "2017/house.skp");
+    copy_into(&inp, "2017/box.skp");
+    std::fs::create_dir(inp.join("inner")).unwrap();
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    // out/sub is a link into the input: the output of dir/sub/house.skp
+    // would land in dir/inner.
+    std::os::unix::fs::symlink(inp.join("inner"), out.join("sub")).unwrap();
+    let before = tree(&inp);
+    let r = skpwright(&["convert", "--to", "2017", &path(&inp), &path(&out)]);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(r.err.contains("is inside the input directory"), "{}", r.err);
+    assert!(r.err.contains("1 converted, 1 failed"), "{}", r.err);
+    assert!(out.join("box.skp").exists());
+    assert_eq!(tree(&inp), before, "something was created under the input");
+    drop(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_an_output_that_is_another_inputs_link_target_fails_and_is_kept() {
+    let dir = scratch("dir-link-target");
+    let inp = dir.join("dir");
+    copy_as("2017/house.skp", &inp.join("a.skp"));
+    let out = dir.join("out");
+    copy_as("2017/box.skp", &out.join("a.skp"));
+    // dir/b.skp is a link to out/a.skp, which is also the output of a.skp.
+    std::os::unix::fs::symlink(out.join("a.skp"), inp.join("b.skp")).unwrap();
+    let before = std::fs::read(out.join("a.skp")).unwrap();
+    let r = skpwright(&[
+        "convert",
+        "--force",
+        "--to",
+        "2017",
+        &path(&inp),
+        &path(&out),
+    ]);
+    assert_eq!(r.code, FAILED, "{}", r.err);
+    assert!(r.err.contains("is the input"), "{}", r.err);
+    assert!(r.err.contains("1 converted, 1 failed"), "{}", r.err);
+    assert_eq!(std::fs::read(out.join("a.skp")).unwrap(), before);
+    assert!(out.join("b.skp").exists());
+    drop(dir);
 }

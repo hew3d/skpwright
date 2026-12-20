@@ -22,9 +22,9 @@ releases:
   styles, watermarks, and text/dimension annotations), and writes a
   model as a file of any release 3 to 8 or 2013 to 2027, or edits a file
   in place.
-- **A CLI and a C ABI** — `skpwright`, which converts a file between the
-  supported releases, summarizes it and prints it as JSON
-  (`skpwright --help`), and `libskpwright` with a plain-C header for
+- **A CLI and a C ABI** — `skpwright`, which converts a file, or every
+  file under a directory, between the supported releases, summarizes it
+  and prints it as JSON (`skpwright --help`), and `libskpwright` with a plain-C header for
   every other language.
 - **An evidence corpus** — [`corpus/`](corpus/), the authored minimal
   pairs, per-release checkpoint sets, third-party saves of releases 2021
@@ -76,6 +76,7 @@ cargo run -p skpwright-cli --release -- model corpus/2017/house.skp  # stream co
 cargo run -p skpwright-cli --release -- model corpus/8/box.skp       # stream container, release 8
 cargo run -p skpwright-cli --release -- convert --to 2013 corpus/2026/box.skp out.skp
 cargo run -p skpwright-cli --release -- convert --to 2023 corpus/2017/box.skp out.skp
+cargo run -p skpwright-cli --release -- convert --to 2021 --dry-run corpus/2017/house.skp  # names the output, writes nothing
 ```
 
 As a library:

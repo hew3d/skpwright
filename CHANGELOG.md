@@ -4,6 +4,13 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
+## [Unreleased]
+
+### Added
+
+- CLI: `convert` takes a directory and converts every `.skp` file under it to the release `--to` names, each at the same relative path under an output directory (default `<dir>-<release>` beside the input). A file that fails is reported and the run continues; the last line counts the files converted and failed. No output is written inside the input directory or onto an input.
+- CLI: `convert --dry-run` (`-n`) converts in memory, prints the name of the output and then the notes, and writes nothing.
+
 ## [0.7.1] (2026-12-19)
 
 ### Fixed
