@@ -3533,7 +3533,9 @@ Its `material.xml` holds the rest, on one `<mat:material>` element:
   `corpus/2017/house-plus.skp` 127 at 0xc561, both at an opacity of 0.5,
   and their conversions hold the same attributes but for the name and
   the color. A textured material keeps the alpha of its first color in
-  `avgColor`, and none for its second;
+  `avgColor`, and none for its second. A layer's color alpha does not
+  survive conversion to this container either: the layer is written
+  opaque (`layer_alpha.rs`);
 - `hasTexture="1"` with `<mat:texture textureFilename xScale yScale
   avgColor>`: the applied size in inches is (`xScale`, `yScale`);
   `avgColor` packs the average color as `0xAABBGGRR`. For a colorized

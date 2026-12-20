@@ -26,7 +26,8 @@
 //!   content.
 //!
 //! Between a file of the stream container and one of the 2026 container the
-//! post-2017 content is not compared: the stream container holds none. The
+//! post-2017 content is not compared: the stream container holds none, nor
+//! a layer's color alpha, which only the stream container stores. The
 //! flat attributes, the entries of the option sets, are compared by content
 //! less what SketchUp's conversion changes: the area and volume keys it
 //! adds, and the engineering length format it turns into another.

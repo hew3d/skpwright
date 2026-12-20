@@ -669,7 +669,15 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     // 5. Material and layer tables.
     let mats = |m: &Model| multiset(m.materials.iter().map(material_content));
     check_eq!(mats(a), mats(b), "{what}: materials");
-    let layers = |m: &Model| multiset(m.layers.iter().map(layer_content));
+    // A layer's alpha is stored by the stream container only (§16.6).
+    let alpha =
+        a.container == skpwright::Container::Stream && b.container == skpwright::Container::Stream;
+    let layers = |m: &Model| {
+        multiset(m.layers.iter().map(|l| {
+            let n = if alpha { 4 } else { 3 };
+            format!("{} {} {:?}", l.name, l.visible, &l.rgba[..n])
+        }))
+    };
     check_eq!(layers(a), layers(b), "{what}: layers");
     // The active layer, as a user of it is compared; a reader that does not know it
     // stands for the default layer.
@@ -790,7 +798,10 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             v
         };
         check_eq!(previews(a), previews(b), "{what}: definition previews");
-        check_eq!(a.thumbnail, b.thumbnail, "{what}: model thumbnail");
+        // A writer makes its own where the source holds none.
+        if a.thumbnail.is_some() {
+            check_eq!(a.thumbnail, b.thumbnail, "{what}: model thumbnail");
+        }
         check_eq!(a.preview, b.preview, "{what}: model preview");
         let scene_previews = |m: &Model| -> Vec<Option<usize>> {
             m.scenes
