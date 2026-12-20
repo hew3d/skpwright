@@ -4,6 +4,12 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
+## [0.7.1] (2026-12-19)
+
+### Fixed
+
+- Writing a 2021+ file slowed down sharply on a model with many groups: above a few thousand groups, each doubling of the count doubled the time spent per group, so 16,000 groups took about 10.6 times as long as 4,000. The time now grows with the group count, about 4.5 times for those four times as many groups, and the written bytes are unchanged. (7b0feb3)
+
 ## [0.7.0] (2026-12-17)
 
 Skpwright now writes every SketchUp release from 3 to 2027, so a file of any release converts to any other. This version adds releases 2021 to 2025, keeps nested attribute dictionaries, and reads several kinds of real file that 0.6.1 refused. The Rust API has breaking changes, listed first under **Changed**.
@@ -361,7 +367,8 @@ The first release: a clean-room specification and reader for the SketchUp 2017 `
 - **Tools:** The Python instruments the format was decoded with, standard library only, including the frozen reference parser that serves as the differential oracle.
 - **Docs:** The SDK guide and the development retrospective and roadmap.
 
-[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/hew3d/skpwright/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/hew3d/skpwright/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/hew3d/skpwright/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/hew3d/skpwright/compare/v0.5.0...v0.6.0
