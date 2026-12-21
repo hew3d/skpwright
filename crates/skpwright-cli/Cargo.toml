@@ -74,4 +74,4 @@ pkg-url = "{ repo }/releases/download/v{ version }/skpwright-{ target }-v{ versi
 pkg-fmt = "zip"
 
 [dependencies]
-skpwright = { path = "../skpwright", version = "0.7.1" }
+skpwright = { path = "../skpwright", version = "0.8.0" }

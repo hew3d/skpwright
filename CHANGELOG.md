@@ -4,7 +4,7 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
-## [Unreleased]
+## [0.8.0] (2026-12-21)
 
 ### Added
 
@@ -387,7 +387,8 @@ The first release: a clean-room specification and reader for the SketchUp 2017 `
 - **Tools:** The Python instruments the format was decoded with, standard library only, including the frozen reference parser that serves as the differential oracle.
 - **Docs:** The SDK guide and the development retrospective and roadmap.
 
-[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/hew3d/skpwright/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/hew3d/skpwright/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/hew3d/skpwright/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/hew3d/skpwright/compare/v0.6.0...v0.6.1
