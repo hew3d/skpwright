@@ -39,6 +39,40 @@ export const strings = {
   thumbnailAlt: 'Thumbnail of the model',
   thumbnailCaption: 'Thumbnail saved in the file',
 
+  /** Used in place of readyLine when the 3D preview is on. */
+  readyLineWithViewer:
+    'Ready. The converter now works without a network connection. The 3D view loads its own files, from this site, when you open a file.',
+
+  viewerCaption: '3D view of the file you opened',
+  viewerLoading: 'Loading the 3D view…',
+  viewerShow: 'Show in 3D',
+  viewerLarge: 'This file is large, so the 3D view loads only when you ask for it.',
+  viewerFailed: 'The 3D view could not show this file.',
+  viewerEmpty: 'The 3D view found nothing to show in this file.',
+  viewerUnavailable: 'The 3D view could not be loaded.',
+  viewerLabel: 'Interactive 3D view of the file',
+
+  hewOriginal: 'Open this file in Hew',
+  hewResult: 'Open the converted file in Hew',
+  hewNote:
+    'This loads app.hew3d.com in a new tab and passes the file to it from this page. Nothing is uploaded to Skpwright or to any server; the Hew page receives the file in your browser.',
+  hewStatus: {
+    blocked: 'The browser did not open the Hew tab.',
+    waiting: 'Waiting for app.hew3d.com to load…',
+    sending: 'Sending the file to Hew…',
+    received: 'Hew has the file and is asking you to confirm.',
+    opened: 'Hew opened the file.',
+    declined: 'You chose not to open the file in Hew.',
+    failed: 'Hew could not take the file.',
+    unsupported: 'Hew could not read this file.',
+    timeout: 'Hew did not answer in time.',
+    closed: 'The Hew tab was closed before it took the file.',
+    readFailure: 'The browser could not read this file.',
+  },
+  hewFallback: 'You can download the file and drop it onto Hew yourself.',
+  hewFallbackDownload: 'Download the file',
+  hewFallbackLink: 'Go to app.hew3d.com',
+
   targetLabel: 'Save for SketchUp',
   targetOption: (release: string, thisFile: boolean) =>
     thisFile ? `${release} (this file)` : release,

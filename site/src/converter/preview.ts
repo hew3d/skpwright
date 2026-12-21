@@ -1,11 +1,13 @@
 // The preview pane (design D40), a slot with two fillings. Until the Hew
 // viewer can show a `.skp`, the slot holds the thumbnail the file saved, as an
 // image with its caption, when the bytes begin with a PNG or JPEG signature;
-// otherwise the slot stays empty. The converter calls showPreview when a file
+// otherwise the slot stays empty. With the viewer on (viewer.ts), the slot
+// also holds the 3D view. The converter calls showPreview when a file
 // has opened and clearPreview when the file is replaced, let go or lost. The
 // object URL made for the image is revoked by clearPreview.
 
 import { strings } from './strings';
+import { detachViewer } from './viewer';
 
 /** The Blob URL each slot holds for its image. */
 const urls = new WeakMap<HTMLElement, string>();
@@ -52,6 +54,7 @@ export function showPreview(slot: HTMLElement, thumbnail: Uint8Array | undefined
 
 /** Empties the slot and revokes the object URL it made. */
 export function clearPreview(slot: HTMLElement): void {
+  detachViewer(slot);
   const url = urls.get(slot);
   if (url !== undefined) {
     URL.revokeObjectURL(url);

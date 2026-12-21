@@ -6,14 +6,13 @@
 // redirects to the one with it, a missing path gets 404.html with status 404,
 // and _headers itself is not served.
 //
-//   node scripts/serve.mjs [--port 4321]
+//   node scripts/serve.mjs [--port 4321] [--root dist]
 
 import { readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('../dist', import.meta.url));
 
 const TYPES = {
   '.css': 'text/css; charset=utf-8',
@@ -75,11 +74,18 @@ function resolveRequest(pathname) {
   return { status: 404 };
 }
 
+const options = new Map();
 const args = process.argv.slice(2);
-if (args.length !== 0 && !(args.length === 2 && args[0] === '--port')) {
-  fail('usage: serve.mjs [--port <port>]');
+for (let i = 0; i < args.length; i += 2) {
+  if (!['--port', '--root'].includes(args[i]) || args[i + 1] === undefined) {
+    fail('usage: serve.mjs [--port <port>] [--root <directory of the build>]');
+  }
+  options.set(args[i], args[i + 1]);
 }
-const port = Number(args[1] ?? 4321);
+const port = Number(options.get('--port') ?? 4321);
+// The directory is named from the site's folder; it is `dist` unless a test
+// build of the Hew integration (scripts/build-hew-test.mjs) is served.
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)), options.get('--root') ?? 'dist');
 
 if (!stat(join(root, 'index.html'))) fail('dist/ holds no site; run `pnpm build` first');
 const rules = parseHeaders(readFileSync(join(root, '_headers'), 'utf8'));

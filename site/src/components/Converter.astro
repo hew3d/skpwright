@@ -3,10 +3,22 @@
 // script shows the ones that belong to the state, so each starts hidden.
 // Without the script only the <noscript> sentence is shown.
 import '../converter/converter.css';
+import { config } from '../config';
+import { hewUrl } from '../converter/handoff';
 import { strings } from '../converter/strings';
+
+// Off until the Hew bundle is in place (README.md): then none of the Hew
+// markup is built, and the page is what it was without it.
+const preview = config.hewViewer.live;
+const handoff = config.hewHandoff.live;
 ---
 
-<div class="converter" id="converter">
+<div
+  class="converter"
+  id="converter"
+  data-hew-preview={preview ? String(config.hewViewer.autoLoadLimit) : undefined}
+  data-hew-handoff={handoff ? '' : undefined}
+>
   <p class="visually-hidden" role="status" aria-live="polite" data-part="announcer"></p>
 
   <noscript>
@@ -22,7 +34,7 @@ import { strings } from '../converter/strings';
     <p class="converter-muted" data-part="drop-hint" hidden>{strings.dropHint}</p>
     <p class="converter-muted" data-part="privacy" hidden>{strings.privacyLine}</p>
     <p class="converter-ready" data-part="ready-line" data-testid="ready-line" hidden>
-      {strings.readyLine}
+      {preview ? strings.readyLineWithViewer : strings.readyLine}
     </p>
     <input type="file" data-part="picker" tabindex="-1" aria-hidden="true" hidden />
   </div>
@@ -36,6 +48,20 @@ import { strings } from '../converter/strings';
     <p data-part="ignored" hidden></p>
     {/* The preview pane's slot (D40): see converter/preview.ts. */}
     <div class="converter-preview" data-part="preview" hidden></div>
+    {
+      handoff && (
+        <div class="converter-hew" data-part="hew-original" hidden>
+          <button type="button" class="button" data-part="hew-button" data-testid="open-in-hew-original"></button>
+          <p class="converter-muted">{strings.hewNote}</p>
+          <p role="status" data-part="hew-status" data-testid="hew-status-original"></p>
+          <p data-part="hew-fallback" data-testid="hew-fallback-original" hidden>
+            {strings.hewFallback}
+            <a data-part="hew-download" data-testid="hew-download-original">{strings.hewFallbackDownload}</a>
+            <a href={hewUrl} target="_blank" rel="noopener" data-testid="hew-link-original">{strings.hewFallbackLink}</a>
+          </p>
+        </div>
+      )
+    }
     <div class="converter-targets" data-part="targets" hidden>
       <label for="converter-target">{strings.targetLabel}</label>
       <select id="converter-target" data-part="target" data-testid="target" autocomplete="off">
@@ -67,6 +93,20 @@ import { strings } from '../converter/strings';
     <a class="button button-primary" data-part="download" data-testid="download">
       {strings.download}
     </a>
+    {
+      handoff && (
+        <div class="converter-hew" data-part="hew-result" hidden>
+          <button type="button" class="button" data-part="hew-button" data-testid="open-in-hew-result"></button>
+          <p class="converter-muted">{strings.hewNote}</p>
+          <p role="status" data-part="hew-status" data-testid="hew-status-result"></p>
+          <p data-part="hew-fallback" data-testid="hew-fallback-result" hidden>
+            {strings.hewFallback}
+            <a data-part="hew-download" data-testid="hew-download-result">{strings.hewFallbackDownload}</a>
+            <a href={hewUrl} target="_blank" rel="noopener" data-testid="hew-link-result">{strings.hewFallbackLink}</a>
+          </p>
+        </div>
+      )
+    }
   </div>
 
   <div class="converter-panel" data-part="failure" hidden>

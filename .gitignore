@@ -23,6 +23,7 @@ docs/design/
 
 # Site
 site/dist
+site/dist-hew
 site/.astro
 site/src/wasm/pkg
 site/test-results

@@ -433,6 +433,11 @@ skpwright model house.skp                  # what the file holds`,
         text: 'The site is hosted by Cloudflare. Like any web host, Cloudflare receives the ordinary data of each page request: your network address, the address of the page, and your browser’s identifying string. The site’s owner does not use that data.',
       },
     ],
+    /** Shown only when the "Open in Hew" button is on (config.hewHandoff). */
+    hew: {
+      heading: 'Open in Hew',
+      text: 'The Open in Hew button opens app.hew3d.com in a new tab and passes the file to that page from this one, in your browser. Nothing is uploaded to Skpwright or to any server. Once you press the button, you are using the Hew page, which has its own terms.',
+    },
     check: {
       heading: 'Check it yourself',
       intro: 'You do not have to take this on trust.',

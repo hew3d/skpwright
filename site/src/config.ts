@@ -3,7 +3,8 @@
 // styles/tokens.css; the logo and social image are in public/brand/.
 //
 // This module imports nothing, so that astro.config.ts and the tests can
-// import it.
+// import it. It runs at build time only; the page script gets what it needs
+// from data attributes (components/Converter.astro).
 
 export type Os = 'linux' | 'macos' | 'windows';
 
@@ -86,6 +87,15 @@ const channels: readonly Channel[] = [
 
 const repoUrl = 'https://github.com/hew3d/skpwright';
 
+// The Hew integration is built in but off until the Hew 1.6.0 bundle is in
+// public/hew-viewer/ (see README.md). A build turns a flag on with the
+// environment variable named beside it, set to 1; the tests build that way.
+const flag = (name: string): boolean => process.env[name] === '1';
+const number = (name: string, fallback: number): number => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+
 export const config = {
   name: 'Skpwright',
   /** Placeholder until the site has an address. */
@@ -97,4 +107,17 @@ export const config = {
   hewUrl: 'https://hew3d.com',
   license: 'GPL-3.0-only',
   channels,
+  /** The 3D preview of the opened file, in the embedded Hew viewer. */
+  hewViewer: {
+    /** SKPWRIGHT_HEW_PREVIEW=1 */
+    live: flag('SKPWRIGHT_HEW_PREVIEW'),
+    /** From this many bytes the page shows the thumbnail and a "Show in 3D"
+     * button, and loads the viewer only on a click. SKPWRIGHT_HEW_AUTO_LIMIT */
+    autoLoadLimit: number('SKPWRIGHT_HEW_AUTO_LIMIT', 50_000_000),
+  },
+  /** The "Open in Hew" button, which hands the file to app.hew3d.com. */
+  hewHandoff: {
+    /** SKPWRIGHT_HEW_HANDOFF=1 */
+    live: flag('SKPWRIGHT_HEW_HANDOFF'),
+  },
 };

@@ -1,5 +1,6 @@
 ---
 import ProseLayout from '../layouts/ProseLayout.astro';
+import { config } from '../config';
 import { pages } from '../content/site';
 
 const text = pages.privacy;
@@ -13,6 +14,15 @@ const text = pages.privacy;
         <p>{statement.text}</p>
       </section>
     ))
+  }
+
+  {
+    config.hewHandoff.live && (
+      <section>
+        <h2>{text.hew.heading}</h2>
+        <p>{text.hew.text}</p>
+      </section>
+    )
   }
 
   <section>

@@ -5,9 +5,11 @@
 
 import { classify } from './failure';
 import { holdIcon } from './favicon';
+import { bindHewGroup, type HewGroup } from './hew';
 import { clearPreview, showPreview } from './preview';
 import type { FailureKind, FileInfo, Request, Response } from './protocol';
 import { strings } from './strings';
+import { attachViewer } from './viewer';
 
 type State =
   | 'starting'
@@ -77,6 +79,11 @@ const ui = {
   startOver: part<HTMLButtonElement>('start-over'),
 };
 
+// The Hew integration (README.md): the markup carries these only when the
+// build turned the flags on.
+const viewerLimit = root.dataset.hewPreview === undefined ? null : Number(root.dataset.hewPreview);
+const handoffOn = root.dataset.hewHandoff !== undefined;
+
 let state: State = 'starting';
 let worker: Worker | null = null;
 let targets: string[] = [];
@@ -85,11 +92,39 @@ let chosen: Chosen | null = null;
 let info: FileInfo | null = null;
 let failure: Failure | null = null;
 let resultUrl: string | null = null;
+let resultBlob: Blob | null = null;
+let resultName = '';
+/** The object URL of the opened file, made when the fallback needs it. */
+let originalUrl: string | null = null;
 /** True once the page has loaded, so that nothing more is fetched. */
 const pageLoaded = new Promise<void>((resolve) => {
   if (document.readyState === 'complete') resolve();
   else window.addEventListener('load', () => resolve(), { once: true });
 });
+
+/** The "Open in Hew" groups: the file as opened, and the converted file. */
+let hewOriginal: HewGroup | null = null;
+let hewResult: HewGroup | null = null;
+if (handoffOn) {
+  hewOriginal = bindHewGroup(
+    root.querySelector<HTMLElement>('[data-part="hew-original"]')!,
+    strings.hewOriginal,
+    () =>
+      chosen && {
+        name: chosen.file.name,
+        blob: chosen.file,
+        href: () => (originalUrl ??= URL.createObjectURL(chosen!.file)),
+      },
+  );
+  hewResult = bindHewGroup(
+    root.querySelector<HTMLElement>('[data-part="hew-result"]')!,
+    strings.hewResult,
+    () =>
+      resultBlob && resultUrl
+        ? { name: resultName, blob: resultBlob, href: () => resultUrl! }
+        : null,
+  );
+}
 
 const isLarge = () => (chosen?.file.size ?? 0) >= LARGE_FILE;
 
@@ -136,6 +171,14 @@ function render(): void {
   ui.ignored.textContent = ignored ? strings.ignoredFiles(chosen!.file.name) : '';
   show(ui.preview, open);
   show(ui.targets, open);
+  if (handoffOn) {
+    const originalGroup = root.querySelector<HTMLElement>('[data-part="hew-original"]')!;
+    const resultGroup = root.querySelector<HTMLElement>('[data-part="hew-result"]')!;
+    show(originalGroup, open);
+    show(resultGroup, state === 'done');
+    hewOriginal?.setEnabled(state !== 'converting');
+    hewResult?.setEnabled(state === 'done');
+  }
   ui.target.disabled = state === 'converting';
   ui.convert.disabled = state === 'converting';
 
@@ -201,8 +244,10 @@ function enter(next: State): void {
 }
 
 function dropResult(): void {
+  hewResult?.reset();
   if (resultUrl) URL.revokeObjectURL(resultUrl);
   resultUrl = null;
+  resultBlob = null;
   ui.download.removeAttribute('href');
   ui.download.removeAttribute('download');
   ui.notesList.replaceChildren();
@@ -211,6 +256,9 @@ function dropResult(): void {
 /** Lets go of everything that belongs to the open file, on this side. */
 function dropFile(): void {
   dropResult();
+  hewOriginal?.reset();
+  if (originalUrl) URL.revokeObjectURL(originalUrl);
+  originalUrl = null;
   clearPreview(ui.preview);
   info = null;
 }
@@ -285,6 +333,7 @@ function receive(response: Response): void {
       info = response.info;
       fillTargets(response.info.target, response.defaultTarget);
       showPreview(ui.preview, response.thumbnail);
+      if (viewerLimit !== null && chosen) attachViewer(ui.preview, chosen.file, viewerLimit);
       enter('ready');
       break;
     case 'converted': {
@@ -326,7 +375,9 @@ function stem(name: string): string {
 function showResult(bytes: Uint8Array<ArrayBuffer>, notes: string[], target: string): void {
   dropResult();
   const name = `${stem(chosen!.file.name)}-${target}.skp`;
-  resultUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  resultBlob = new Blob([bytes], { type: 'application/octet-stream' });
+  resultUrl = URL.createObjectURL(resultBlob);
+  resultName = name;
   ui.download.href = resultUrl;
   ui.download.download = name;
   ui.resultName.textContent = name;

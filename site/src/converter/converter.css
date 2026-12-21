@@ -169,3 +169,29 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
 }
+
+/* The 3D view and the "Open in Hew" parts (viewer.ts, hew.ts). */
+.converter-preview hew-viewer {
+  display: block;
+  width: 100%;
+  max-width: 40rem;
+  height: auto;
+  aspect-ratio: 4 / 3;
+}
+
+.converter-hew {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2xs);
+}
+
+.converter-hew p {
+  margin: 0;
+}
+
+.converter-hew [data-part='hew-fallback'] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs) var(--space-sm);
+}
