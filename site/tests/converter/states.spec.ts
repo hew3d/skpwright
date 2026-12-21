@@ -158,8 +158,8 @@ test.describe('states and the controls they show (D38)', () => {
     await expectControls(page, [
       'drop-zone', 'file-input', 'source', 'thumbnail', 'target', 'convert', 'start-over', 'download',
     ]);
-    await expect(converterRoot(page)).toContainText('house-2026.skp');
-    await expect(tid(page, 'download')).toHaveAttribute('download', 'house-2026.skp');
+    await expect(converterRoot(page)).toContainText('house-2027.skp');
+    await expect(tid(page, 'download')).toHaveAttribute('download', 'house-2027.skp');
   });
 
   test('failed (file): the message, start-over, the file button and the zone', async ({ page, baseURL }) => {

@@ -101,11 +101,10 @@ const char *skpwright_model_json(skpwright_model *m);
  * + inherited material slot) for world-space assembly. NULL if m is NULL. */
 const char *skpwright_mesh_json(skpwright_model *m);
 
-/* Write the model as a SketchUp 2026 .skp file, the format current SketchUp
- * saves, by content: the lowest revision that holds the model, and never
- * lower than the revision the model was read with (a model read from any
- * other release is converted). skpwright_write_release writes a given
- * release instead.
+/* Write the model as a SketchUp 2027 .skp file, the latest release and the
+ * default target, whatever release the model was read from. It is the same
+ * as skpwright_write_target with "2027". skpwright_write_release and
+ * skpwright_write_target write a given release instead.
  *
  * Returns 0 on success, 1 for a NULL argument or a path that is not UTF-8,
  * 2 for an I/O error or a model that cannot be written. The notes of a
@@ -115,9 +114,9 @@ int skpwright_write(const skpwright_model *m, const char *path);
 /* Write the model as a .skp file of a SketchUp release: `release` is a year,
  * 2013 to 2020 for the stream container or 2021 to 2027 for the 2026
  * container (that year's row, with what the row does not hold left out); a
- * stream release may also be its version-string number (3 to 8, 13 to 20).
- * 2017 gives the file SketchUp 2017 and every later release open. Any other
- * value is refused, the numbers 21 to 27 included.
+ * stream release may also be given as 3 to 8. 2017 gives the file SketchUp
+ * 2017 and every later release open. Any other value is refused, the numbers
+ * 9 to 27 included.
  *
  * Returns 0 on success, 1 for a NULL argument or a path that is not UTF-8,
  * 2 for an I/O error or a model that cannot be written, 3 for a release
@@ -128,10 +127,9 @@ int skpwright_write_release(const skpwright_model *m, const char *path,
                             unsigned int release);
 
 /* Write the model as a .skp file of the release target names at path.
- * `target` is "3" to "8", or "2013" to "2027" (or "13" to "20" for 2013 to
- * 2020). "3" to "2020" write the stream container. "2021" to "2027" write
- * the 2026 container as that year's row. skpwright_write chooses the
- * revision by content itself.
+ * `target` is "3" to "8" or "2013" to "2027", and nothing else. "3" to
+ * "2020" write the stream container. "2021" to "2027" write the 2026
+ * container as that year's row. skpwright_write is the same with "2027".
  *
  * Returns 0 on success, 1 for a NULL argument or a path that is not UTF-8,
  * 2 for an I/O error or a model that cannot be written, 3 for a target name

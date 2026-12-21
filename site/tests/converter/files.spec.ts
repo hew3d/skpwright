@@ -65,7 +65,7 @@ test.describe('failures and file rules', () => {
     await dropFiles(page, [{ name: 'house.txt', type: 'text/plain', bytes: payloadOf(corpusPath('2017/house.skp')).bytes }]);
     await expectState(page, 'ready');
     await expect(tid(page, 'source')).toHaveText('SketchUp 2017');
-    expect(await selectedTarget(page)).toBe('2026');
+    expect(await selectedTarget(page)).toBe('2027');
   });
 
   test('a file of 300 MB or more: reading is recorded, the failure gives the tool pointer', async ({ page, baseURL }) => {

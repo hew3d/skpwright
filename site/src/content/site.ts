@@ -252,7 +252,7 @@ export const pages = {
       intro:
         'skpwright converts a file, or every .skp file under a folder, to any release, and prints what a file holds.',
       usage: `skpwright convert --to 2017 chair.skp      # writes chair-2017.skp
-skpwright convert --to 2017 models         # every file under models/, into models-2017/
+skpwright convert models                   # every file under models/, into models-2027/
 skpwright convert --to 8 --dry-run house.skp   # what release 8 cannot hold; writes nothing
 skpwright model house.skp                  # what the file holds`,
       os: {

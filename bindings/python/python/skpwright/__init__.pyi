@@ -45,7 +45,8 @@ class Model:
 
     @property
     def info(self) -> FileInfo: ...
-    def default_target(self) -> str: ...
+    def default_target(self) -> str:
+        """The target a model is written for by default: "2027", whatever the file."""
     def thumbnail(self) -> bytes | None:
         """The stored thumbnail, else the stored preview image."""
 

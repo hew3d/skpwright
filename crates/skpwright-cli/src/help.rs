@@ -22,7 +22,7 @@ USAGE
     after it, and the files last.
 
 COMMANDS
-    convert    Write a file as another release: 2026 as 2017, any other as 2026, or as a release 2013 to 2027
+    convert    Write a file as a release: the latest (2027) unless --to names another
     model      Summarize what a file holds
     id         Identify a file from its header alone
     json       Print the whole model as JSON
@@ -67,21 +67,19 @@ pub(crate) const CONVERT: &str = r#"skpwright convert — write a file for anoth
 
 USAGE
     skpwright convert [--to <release>] [--force] [--dry-run] <in.skp> [<out.skp>]
-    skpwright convert --to <release> [--force] [--dry-run] <dir> [<outdir>]
+    skpwright convert [--to <release>] [--force] [--dry-run] <dir> [<outdir>]
 
-A file of the 2026 container is written as a release 2017 file, which
-SketchUp 2017 and every later release open. Any other file is written by
-content as a 2026 file. --to names the format instead: a year from
-2013 to 2027, or a release of the stream container by number (3 to 8,
-13 to 20).
+Every file is written as release 2027, the latest, unless --to names
+another release: 3, 4, 5, 6, 7, 8, or a year from 2013 to 2027. No other
+name is accepted. For a file that SketchUp 2017 must open, name 2017.
 
 A year from 2021 to 2027 writes that year's row of the 2026 container, the
 file SketchUp of that year saves, 2026 included. What the row does not
 hold is left out, and listed on stderr. A release this tool does not write
 is refused, naming those it does.
 
-Without <out.skp> the result goes next to the input, as <name>-2017.skp,
-<name>-2016.skp, <name>-5.skp, <name>-2023.skp or <name>-2026.skp. The
+Without <out.skp> the result goes next to the input, as <name>-2027.skp,
+<name>-2017.skp, <name>-5.skp or <name>-2023.skp. The
 input is never changed.
 
 What the written file could not take from the model is listed on stderr,
@@ -96,7 +94,7 @@ run does not look for an existing output and does not test whether the
 output can be written.
 
 A directory in place of <in.skp> converts every file under it, at any
-depth, whose name ends in .skp in any letter case. It needs --to. Each
+depth, whose name ends in .skp in any letter case. Every file gets the same release. Each
 output keeps its name and relative path under <outdir>; without
 <outdir> that is <dir>-<release> beside <dir>. <outdir> must lie outside
 <dir> and, if it exists, be a directory. A directory reached through a
@@ -117,13 +115,12 @@ EXAMPLES
     skpwright convert --to 5 chair.skp chair-5.skp
     skpwright convert --to 8 --dry-run house.skp
     skpwright --quiet convert --force house.skp house-2026.skp
-    skpwright convert --to 2017 models            # writes models-2017/
+    skpwright convert models                      # writes models-2027/
     skpwright convert --to 2017 models converted  # writes converted/
 
 OPTIONS
-    --to <release>      The format to write: a year 2013 to 2027,
-                        or a release number 3 to 8 or 13 to 20.
-                        Default: 2017 for a 2026 file, else 2026.
+    --to <release>      The release to write: 3 to 8 or a year 2013
+                        to 2027. Default: 2027.
     -f, --force         Replace <out.skp> if it exists.
     -n, --dry-run       Convert in memory and print the name of the
                         output, then the notes; write nothing.

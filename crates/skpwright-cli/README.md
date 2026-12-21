@@ -8,10 +8,10 @@ SDK anywhere in its lineage. It reads and writes every SketchUp `.skp` release: 
 ```
 cargo install skpwright-cli
 
-skpwright convert chair.skp        # 2026 in, chair-2017.skp out (and the reverse)
+skpwright convert chair.skp        # chair-2027.skp, the latest release
 skpwright convert --to 8 chair.skp # chair-8.skp, for SketchUp 8
 skpwright convert --to 2023 chair.skp # chair-2023.skp, for SketchUp 2023
-skpwright convert --to 2017 models # every .skp under models/, into models-2017/
+skpwright convert models           # every .skp under models/, into models-2027/
 skpwright convert -n --to 8 chair.skp # what release 8 cannot hold; writes nothing
 skpwright model   house.skp        # what the file holds
 skpwright id      house.skp        # version and model identifier, from the header
@@ -32,7 +32,7 @@ what each takes and shows it in use. The exit status is 0 when the
 command ran, 1 when a file could not be read or written, and 2 when the
 command line was not understood.
 
-`convert` also takes a directory (with `--to`) and converts every `.skp`
+`convert` also takes a directory and converts every `.skp`
 file under it into an output directory with the same layout, and
 `--dry-run` (`-n`) converts in memory and writes nothing. What a release
 cannot hold is listed as notes on stderr.

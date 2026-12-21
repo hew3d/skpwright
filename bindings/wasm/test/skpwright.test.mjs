@@ -302,12 +302,15 @@ describe('open and Model', () => {
     m.free();
   });
 
-  it('defaultTarget() is one of the targets', () => {
-    const m = sk.open(boxBytes);
-    const t = m.defaultTarget();
-    assert.equal(typeof t, 'string');
-    assert.ok(EXPECTED_TARGETS.includes(t), `defaultTarget() gave ${t}`);
-    m.free();
+  it('defaultTarget() is 2027, the latest target, whatever the file', () => {
+    for (const bytes of [boxBytes, box26Bytes]) {
+      const m = sk.open(bytes);
+      const t = m.defaultTarget();
+      assert.equal(typeof t, 'string');
+      assert.ok(EXPECTED_TARGETS.includes(t), `defaultTarget() gave ${t}`);
+      assert.equal(t, '2027');
+      m.free();
+    }
   });
 
   it('thumbnail() is undefined or a Uint8Array', () => {
@@ -412,6 +415,20 @@ describe('env', () => {
 });
 
 describe('errors', () => {
+  it('the short names 13 to 20 and 21 to 27 are unknown targets', () => {
+    const m = sk.open(boxBytes);
+    try {
+      for (let n = 13; n <= 27; n++) {
+        assert.throws(
+          () => m.convert(String(n), { unixTime: UNIX_TIME, seed: SEED }),
+          (err) => err.message === `unknown target "${n}"`,
+        );
+      }
+    } finally {
+      m.free();
+    }
+  });
+
   it('an unknown target name throws unknown target "<name>"', () => {
     const m = sk.open(boxBytes);
     try {

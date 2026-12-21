@@ -510,37 +510,42 @@ fn mesh(p: &Parsed, io: &mut Io) -> i32 {
     OK
 }
 
-/// The target of `convert`: the 2026 container by content (no `--to`), or
-/// one release of either container. A release is named by its year (`2013`
-/// to `2027`) or, for a stream release, the number its version string
-/// goes by (`3` to `8`, `13` to `20`).
+/// The names `--to` takes: the 21 releases, by their names alone.
+const TARGET_NAMES: [&str; 21] = [
+    "3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016", "2017", "2018", "2019", "2020",
+    "2021", "2022", "2023", "2024", "2025", "2026", "2027",
+];
+
+/// The target of `convert`: the latest release (2027) when `--to` is not
+/// given, else one release of either container, named by its year
+/// (`2013` to `2027`) or, for a stream release, by `3` to `8`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target {
-    ByContent,
-    Release(skpwright::Release),
-}
+struct Target(skpwright::Release);
 
 impl Target {
+    /// The target when `--to` is not given: the latest release.
+    const DEFAULT: Target = Target(skpwright::Release::R2027);
+
     /// The name `convert` puts in an output's name and in what it reports.
     fn name(self) -> String {
-        match self {
-            Target::ByContent => "2026".to_string(),
-            Target::Release(r) => release_name(r),
-        }
+        release_name(self.0)
     }
 }
 
 fn target(name: &str) -> Result<Target, String> {
     let not_a_target = || {
         format!(
-            "--to takes a year from 2013 to 2027, or a release number \
-             (3 to 8, 13 to 20), not \"{name}\""
+            "--to takes one of {}, not \"{name}\"",
+            TARGET_NAMES.join(", ")
         )
     };
+    if !TARGET_NAMES.contains(&name) {
+        return Err(not_a_target());
+    }
     let number = name.parse::<u32>().ok().ok_or_else(not_a_target)?;
     let release = skpwright::Release::of_name(number).ok_or_else(not_a_target)?;
     if release.container() == skpwright::Container::Zip || release.grammar() {
-        return Ok(Target::Release(release));
+        return Ok(Target(release));
     }
     let covered: Vec<String> = skpwright::Release::ALL
         .into_iter()
@@ -549,7 +554,7 @@ fn target(name: &str) -> Result<Target, String> {
         .map(release_name)
         .collect();
     Err(format!(
-        "release {} is not written; --to takes 2026 or one of {}",
+        "release {} is not written; --to takes one of {}",
         release_name(release),
         covered.join(", ")
     ))
@@ -565,19 +570,13 @@ pub(crate) fn release_name(r: skpwright::Release) -> String {
 
 fn convert(p: &Parsed, io: &mut Io) -> i32 {
     let to = match p.value("to").map(target).transpose() {
-        Ok(to) => to,
+        Ok(to) => to.unwrap_or(Target::DEFAULT),
         Err(e) => return io.usage(&format!("convert: {e}"), help::CONVERT),
     };
     let input = p.files[0].as_path();
     let output = p.files.get(1).map(PathBuf::as_path);
     let (force, dry_run) = (p.has("force"), p.has("dry-run"));
     if std::fs::metadata(input).is_ok_and(|m| m.is_dir()) {
-        let Some(to) = to else {
-            return io.usage(
-                "convert: a directory needs --to <release>, so that every file gets the same one",
-                help::CONVERT,
-            );
-        };
         return convert_dir(input, to, output, force, dry_run, io);
     }
     convert_file(input, to, output, force, dry_run, false, io)
@@ -899,8 +898,8 @@ fn convert_dir(
                         free.insert(rel);
                         match inputs.check(&output, input) {
                             Ok(()) => {
-                                let (to, out) = (Some(target), Some(output.as_path()));
-                                convert_file(&file, to, out, force, dry_run, true, io) == OK
+                                let out = Some(output.as_path());
+                                convert_file(&file, target, out, force, dry_run, true, io) == OK
                             }
                             Err(message) => {
                                 io.error(&message);
@@ -932,14 +931,13 @@ fn convert_dir(
 
 /// Convert one file: read it, decide where its output goes and check
 /// that, then convert and write, or with `dry_run` convert in memory and
-/// report what would be written. `to` is the target (`None`: the default
-/// of the model) and `output` the file (`None`: `<stem>-<target>.skp`
-/// beside the input). With `make_dirs` the directories the output needs
-/// are created. A dry run creates nothing and skips the check for an
+/// report what would be written. `target` is the release to write and
+/// `output` the file (`None`: `<stem>-<target>.skp` beside the input).
+/// With `make_dirs` the directories the output needs are created. A dry run creates nothing and skips the check for an
 /// existing output; every other check applies. Returns `OK` or `FAILED`.
 fn convert_file(
     input: &Path,
-    to: Option<Target>,
+    target: Target,
     output: Option<&Path>,
     force: bool,
     dry_run: bool,
@@ -954,12 +952,6 @@ fn convert_file(
         (_, Some(r)) => release_name(r),
         (_, None) => format!("version {}", model.version),
     };
-    // The default is the other container: a 2026 file as 2017, any
-    // other by content.
-    let target = to.unwrap_or(match model.container {
-        skpwright::Container::Zip => Target::Release(skpwright::Release::R2017),
-        _ => Target::ByContent,
-    });
     let output = match output {
         Some(o) => o.to_path_buf(),
         None => {
@@ -1015,12 +1007,7 @@ fn convert_file(
             }
         }
     }
-    let converted = match target {
-        Target::Release(release) => model.to_release(release),
-        Target::ByContent => skpwright::Document::from_model(&model)
-            .and_then(|doc| Ok((doc.write()?, doc.notes().to_vec())))
-            .map_err(|e| skpwright::Error(e.to_string())),
-    };
+    let converted = model.to_release(target.0);
     let (bytes, notes) = match converted {
         Ok(done) => done,
         Err(e) => {

@@ -656,8 +656,8 @@ starts with a dash.
 
 | command | output |
 |---|---|
-| `skpwright convert [--to <release>] [--force] [--dry-run] <in> [<out>]` | the file as another release: a 2026-container file as release 2017 (which SketchUp 2017 and later open), any other by content as 2026; `--to` names a release by year (`2013` … `2027`) or, for the stream container, by number (`3` … `8`, `13` … `20`; anything else is refused). A year from 2021 to 2027 writes the file one build of that year saves; `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr; `--dry-run` (`-n`) converts in memory, prints the output's name and then the notes, and writes nothing |
-| `skpwright convert --to <release> [--force] [--dry-run] <dir> [<outdir>]` | every `.skp` file under `<dir>`, each at the same relative path under `<outdir>`, which defaults to `<dir>-<release>` beside `<dir>`; the rules follow the tables |
+| `skpwright convert [--to <release>] [--force] [--dry-run] <in> [<out>]` | the file as release 2027, the latest, unless `--to` names another: `3` … `8` or a year `2013` … `2027`; no other name is accepted. For a file that SketchUp 2017 opens, name `2017`. A year from 2021 to 2027 writes the file one build of that year saves; `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr; `--dry-run` (`-n`) converts in memory, prints the output's name and then the notes, and writes nothing |
+| `skpwright convert [--to <release>] [--force] [--dry-run] <dir> [<outdir>]` | every `.skp` file under `<dir>`, each at the same relative path under `<outdir>`, which defaults to `<dir>-<release>` beside `<dir>`; the rules follow the tables |
 | `skpwright model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
 | `skpwright id <file>` | version and model GUID; for a 2026-container or unrecognized file the container; the release and whether it is read and written |
 | `skpwright json <file>` | the full model as JSON on stdout |
@@ -676,8 +676,8 @@ asked for is output and exits 0; a command line that was not understood
 prints what was wrong and the page to stderr. `convert` and `copy`
 refuse to replace a file unless `--force` is given.
 
-Given a directory, `convert` needs `--to` and converts every file under
-it, at any depth, whose extension is `skp` in any letter case. It does
+Given a directory, `convert` writes every file under
+it as the same release (2027 without `--to`), at any depth, whose extension is `skp` in any letter case. It does
 not enter a directory reached through a link; a link to a file is
 converted. `<outdir>` must lie outside `<dir>` and, if it exists, be a
 directory; otherwise the run exits 1 before any file is read. A file
@@ -727,7 +727,7 @@ const char *mesh = skpwright_mesh_json(m);            /* meshes + composed scene
 
 skpwright_write_target(m, "copy-2021.skp", "2021");   /* any release, by name; 0 on success */
 skpwright_write_release(m, "copy-2016.skp", 2016);    /* any release, by number */
-skpwright_write(m, "copy.skp");                       /* 2026 container, by content */
+skpwright_write(m, "copy.skp");                       /* release 2027, the default */
 const char *notes = skpwright_last_notes(m);          /* what the last write left out */
 
 unsigned char *buf;
@@ -744,10 +744,10 @@ skpwright_free(m);
 | `skpwright_open(path)`, `skpwright_parse(data, len)` | a handle to the parsed model, or `NULL` |
 | `skpwright_source(m)` | the release the file names itself as, `"3"` … `"8"` or `"2013"` … `"2027"`; `NULL` when it names none |
 | `skpwright_model_json(m)`, `skpwright_mesh_json(m)` | the JSON surfaces below |
-| `skpwright_write_target(m, path, target)` | a file for the release `target` names: `"3"` … `"8"`, `"2013"` … `"2027"`, or `"13"` … `"20"` for 2013 to 2020 |
-| `skpwright_write_release(m, path, release)` | the same, with the release as a number: `3` … `8`, `13` … `20` or `2013` … `2027` |
+| `skpwright_write_target(m, path, target)` | a file for the release `target` names: `"3"` … `"8"`, `"2013"` … `"2027"`, and no other name |
+| `skpwright_write_release(m, path, release)` | the same, with the release as a number: `3` … `8` or `2013` … `2027` |
 | `skpwright_write_buffer(m, target, &out, &len)` | the same bytes in memory; free them with `skpwright_buffer_free(out, len)` |
-| `skpwright_write(m, path)` | a 2026-container file by content: the lowest revision that holds the model, and never lower than the revision it was read with |
+| `skpwright_write(m, path)` | a release 2027 file, the default target, the same as `skpwright_write_target(m, path, "2027")` |
 | `skpwright_last_notes(m)` | the notes of the last successful write through `m`, one per line |
 | `skpwright_last_error()` | the message of the calling thread's most recent failed call |
 | `skpwright_version()` | the library's version |
@@ -756,8 +756,7 @@ skpwright_free(m);
 
 Targets `"3"` to `"2020"` write the stream container, and `"2021"` to
 `"2027"` the 2026 container as one build of that year, with what the
-build does not hold left out and noted; `skpwright_write` chooses the
-revision by content.
+build does not hold left out and noted; `skpwright_write` writes 2027.
 
 The write functions return 0 when the file or buffer is written, 1 for
 a `NULL` argument or a path that is not UTF-8, 2 for an I/O error or a
@@ -901,7 +900,7 @@ model.free();
 | `inspect(bytes)` | a `FileInfo`, without building a model |
 | `open(bytes)` | a `Model` |
 | `model.info` | the `FileInfo` of the file it was read from |
-| `model.defaultTarget()` | `"2017"` for a 2026-container file, otherwise `"2026"` |
+| `model.defaultTarget()` | `"2027"`, the default target, whatever the file |
 | `model.convert(target, env?)` | `{ bytes, notes, target }`: the file for that release, what it could not hold, and the target's name |
 | `model.toJson()`, `model.meshJson()` | the JSON surfaces of the C ABI section, as strings |
 | `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `undefined` when it has neither |
@@ -973,7 +972,7 @@ model.save("chair-8.skp", "8", force=True)   # the notes
 | `skpwright.open(source)` | a `Model` |
 | `skpwright.convert(source, dest, to, *, force=False)` | read `source`, write it to `dest` for the release `to`, return the notes |
 | `model.info` | the `FileInfo` of the file it was read from |
-| `model.default_target()` | `"2017"` for a 2026-container file, otherwise `"2026"` |
+| `model.default_target()` | `"2027"`, the default target, whatever the file |
 | `model.convert(to)` | `(bytes, notes)` |
 | `model.save(path, to, *, force=False)` | write the file, return the notes |
 | `model.to_json()`, `model.mesh_json()` | the JSON surfaces of the C ABI section, as strings |
@@ -1073,7 +1072,8 @@ file's container. `Release::container()` tells the two families apart:
 `Release::ARCHIVE` the seven of the 2026 container, `R2021` to `R2027`.
 `Release::of_name` takes a year from 2013 to 2027, or the number in the
 version string for the stream container alone (`3` … `8`, `13` … `20`):
-21 to 27 name nothing. The layout questions a `Release` answers about
+21 to 27 name nothing. The command-line tool and the bindings take
+the 21 names alone (`3` … `8`, `2013` … `2027`) and refuse `13` … `20`. The layout questions a `Release` answers about
 the stream container (`has_pids` and the rest) panic for a release of
 the 2026 container.
 
@@ -1092,10 +1092,9 @@ left out`). `Release::R2026` is the `{26.2.0}` build exactly;
 `Model::write` chooses between `{26.2.0}` and `{27.0.267}` by content.
 
 `skpwright_write_release(model, path, release)` takes the release as its
-year (`2013` … `2027`) or, for the stream container, as the number in
-its version string (`3` … `8`, `13` … `20`), and returns 0 (written), 1
+year (`2013` … `2027`) or, for the stream container, as `3` … `8`, and returns 0 (written), 1
 (NULL argument or a path that is not UTF-8), 2 (I/O or model error) or 3
-(no such release: `21` to `27` as bare numbers, or any number no release
+(no such release: `9` to `27` as bare numbers, or any number no release
 used); `skpwright_last_notes` returns the notes. A release 3 file, the
 oldest, takes the most notes (no attribute dictionaries, texture
 placements, styles, preview image and so on; `docs/SKP_FORMAT.md`

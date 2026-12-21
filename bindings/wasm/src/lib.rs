@@ -116,7 +116,7 @@ impl Model {
     /// The target the model is written for by default.
     #[wasm_bindgen(js_name = defaultTarget)]
     pub fn default_target(&self) -> String {
-        api::default_target(&self.model).to_string()
+        api::DEFAULT_TARGET.to_string()
     }
 
     /// The file's thumbnail, or its preview image when it has none, as the

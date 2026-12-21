@@ -11,7 +11,7 @@ use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null;
 
-use skpwright::{Container, Document, Release};
+use skpwright::{Container, Release};
 
 /// Run `f`, mapping a panic to `on_panic` so no unwind crosses the FFI
 /// boundary. The panic itself is the Rust panic hook's output on stderr,
@@ -139,8 +139,8 @@ unsafe fn model_arg<'a>(m: *const SkpwrightModel) -> Option<&'a SkpwrightModel> 
     handle
 }
 
-/// The release a C string names: its year (2013 to 2027) or, for a stream
-/// release, the number its version string goes by (3 to 8, 13 to 20).
+/// The release a C string names: one of `RELEASE_NAMES` ("3" to "8",
+/// "2013" to "2027") and nothing else.
 /// Code 1 for NULL, 3 for a string that is not UTF-8 or names no release.
 ///
 /// # Safety
@@ -154,6 +154,13 @@ unsafe fn target_arg(p: *const c_char) -> Result<Release, i32> {
         set_error("the target name is not UTF-8");
         return Err(3);
     };
+    if !RELEASE_NAMES
+        .iter()
+        .any(|n| n.to_bytes() == name.as_bytes())
+    {
+        set_error(&format!("unknown target \"{name}\""));
+        return Err(3);
+    }
     name.parse::<u32>()
         .ok()
         .and_then(Release::of_name)
@@ -236,13 +243,11 @@ pub unsafe extern "C" fn skpwright_parse(data: *const u8, len: usize) -> *mut Sk
     })
 }
 
-/// Write the model as a SketchUp 2026 `.skp` file at `path`
-/// (NUL-terminated UTF-8), the format current SketchUp saves, by content:
-/// the lowest revision that holds the model, and never lower than the
-/// revision the model was read with. A model read from a file of any
-/// other release is converted. `skpwright_write_target` with "2026"
-/// writes that release's row instead, and drops what only a newer
-/// revision holds, with notes. The notes of a successful write are kept
+/// Write the model as a SketchUp 2027 `.skp` file at `path`
+/// (NUL-terminated UTF-8), the latest release and the default target, for
+/// a model read from a file of any release. It is the same as
+/// `skpwright_write_target` with "2027": it writes that release's row, and
+/// drops what only a newer revision holds, with notes. The notes of a successful write are kept
 /// on the handle for `skpwright_last_notes`.
 /// Returns 0 on success, 1 for a NULL argument or a path that is not
 /// UTF-8, 2 for any other error (unwritable file, a model that cannot be
@@ -258,20 +263,7 @@ pub unsafe extern "C" fn skpwright_write(m: *const SkpwrightModel, path: *const 
         let Some(path) = c_str_arg(path, "path") else {
             return 1;
         };
-        let written = Document::from_model(&h.model).and_then(|doc| {
-            doc.write_to(path)?;
-            Ok(doc.notes().to_vec())
-        });
-        match written {
-            Ok(notes) => {
-                record_notes(h, &notes);
-                0
-            }
-            Err(e) => {
-                set_error(&e.to_string());
-                2
-            }
-        }
+        write_release_to(h, path, Release::R2027)
     })
 }
 
@@ -280,10 +272,9 @@ pub unsafe extern "C" fn skpwright_write(m: *const SkpwrightModel, path: *const 
 /// the stream container, or 2021 to 2027 for a file of the 2026 container,
 /// which writes that year's row (the label and revision SketchUp of that
 /// year saves, with what the row does not hold left out). A stream release
-/// may also be given by the number its version string goes by (3 to 8, 13
-/// to 20). 2017 gives the file SketchUp 2017 and every later release open.
-/// Any other value, 2012, 2028 and the numbers 21 to 27 included, is
-/// refused. Returns 0 on success, 1 for a NULL argument or a path that is
+/// may also be given as 3 to 8. 2017 gives the file SketchUp 2017 and
+/// every later release open. Any other value, 2012, 2028 and the numbers
+/// 9 to 27 included, is refused. Returns 0 on success, 1 for a NULL argument or a path that is
 /// not UTF-8, 3 for a release that is not written, 2 for any other error
 /// (unwritable file, a model that cannot be written). The notes of a
 /// successful write are kept on the handle for `skpwright_last_notes`.
@@ -302,7 +293,8 @@ pub unsafe extern "C" fn skpwright_write_release(
         let Some(path) = c_str_arg(path, "path") else {
             return 1;
         };
-        match skpwright::Release::of_name(release).filter(written) {
+        let named = matches!(release, 3..=8 | 2013..=2027);
+        match skpwright::Release::of_name(release).filter(|r| named && written(r)) {
             Some(release) => write_release_to(h, path, release),
             None => {
                 set_error(&format!("release {release} is not one this library writes"));
@@ -313,11 +305,11 @@ pub unsafe extern "C" fn skpwright_write_release(
 }
 
 /// Write the model as a `.skp` file of the release `target` names at `path`
-/// (NUL-terminated UTF-8). `target` is a name: "3" to "8", "2013" to
-/// "2027", or "13" to "20" for 2013 to 2020. Targets 3 to 2020 write the
+/// (NUL-terminated UTF-8). `target` is a name: "3" to "8" or "2013" to
+/// "2027", and nothing else. Targets 3 to 2020 write the
 /// stream container; 2021 to 2027 write the 2026 container as that
 /// year's row (its label and revision, with what the row does not hold
-/// left out and noted). `skpwright_write` instead writes by content.
+/// left out and noted). `skpwright_write` is the same with "2027".
 ///
 /// Returns 0 on success, 1 for a NULL argument or a path that is not
 /// UTF-8, 3 for a target name that is not one (a name that is not UTF-8
@@ -724,19 +716,18 @@ mod tests {
         assert_eq!(back.release(), Some(release), "{name}");
     }
 
-    /// Every name of a target: the 21 canonical ones and the short forms of
-    /// 2013 to 2020.
+    /// Every name of a target: the 21 canonical ones.
     fn all_target_names() -> Vec<String> {
-        let mut names: Vec<String> = RELEASE_NAMES
+        RELEASE_NAMES
             .iter()
             .map(|n| n.to_str().unwrap().to_owned())
-            .collect();
-        names.extend((13..=20).map(|n| n.to_string()));
-        names
+            .collect()
     }
 
-    const NOT_TARGETS: [&str; 14] = [
-        "", "0", "2", "9", "12", "21", "27", "28", "99", "2008", "2012", "2028", "abc", " 2017",
+    /// Names that are no target, the short forms 13 to 20 included.
+    const NOT_TARGETS: [&str; 22] = [
+        "", "0", "2", "9", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "27", "28",
+        "99", "2008", "2012", "2028", "abc", " 2017",
     ];
 
     #[test]
@@ -784,9 +775,9 @@ mod tests {
             assert!(s.contains("\"vertices_m\"") && s.contains("\"scene\""));
             // Writing as a release: each name writes a file of that release
             // (2021 to 2027 an archive of that year's row), and a number
-            // that names none is refused.
+            // that names none, the short forms 13 to 20 included, is refused.
             let dir = TempDir::new("roundtrip");
-            for release in (3..=8).chain(13..=20).chain(2013..=2027) {
+            for release in (3..=8).chain(2013..=2027) {
                 let out = dir.join(&format!("box-{release}.skp"));
                 let c = cpath(&out);
                 assert_eq!(
@@ -803,6 +794,9 @@ mod tests {
                 2,
                 9,
                 12,
+                13,
+                17,
+                20,
                 21,
                 27,
                 28,
@@ -1461,24 +1455,30 @@ mod tests {
     }
 
     #[test]
-    fn write_keeps_the_lowest_revision_and_target_2026_is_revision_17() {
+    fn write_is_target_2027_and_target_2026_is_revision_17() {
         use skpwright::{Model, Revision};
         let dir = TempDir::new("write-unchanged");
-        let (by_content, as_2026) = (dir.join("write.skp"), dir.join("2026.skp"));
-        let (a, b) = (cpath(&by_content), cpath(&as_2026));
-        let target = cstring("2026");
-        for (rel, lowest) in [
-            ("2017/box.skp", Revision::R17),
-            ("2027/f-hatch-pattern.skp", Revision::R18),
-        ] {
+        let (default, as_2027, as_2026) = (
+            dir.join("write.skp"),
+            dir.join("2027.skp"),
+            dir.join("2026.skp"),
+        );
+        let (a, b, c) = (cpath(&default), cpath(&as_2027), cpath(&as_2026));
+        let (t2027, t2026) = (cstring("2027"), cstring("2026"));
+        for rel in ["2017/box.skp", "2027/f-hatch-pattern.skp"] {
             let m = handle(rel);
             unsafe {
                 assert_eq!(skpwright_write(m, a.as_ptr()), 0, "{rel}");
-                assert_eq!(skpwright_write_target(m, b.as_ptr(), target.as_ptr()), 0);
+                assert_eq!(skpwright_write_target(m, b.as_ptr(), t2027.as_ptr()), 0);
+                assert_eq!(skpwright_write_target(m, c.as_ptr(), t2026.as_ptr()), 0);
                 skpwright_free(m);
             }
-            let written = Model::read(&by_content).unwrap();
-            assert_eq!(written.revision(), Some(lowest), "{rel}");
+            let written = Model::read(&default).unwrap();
+            assert_eq!(written.release(), Some(skpwright::Release::R2027), "{rel}");
+            assert_eq!(written.revision(), Some(Revision::R18), "{rel}");
+            let target = Model::read(&as_2027).unwrap();
+            assert_eq!(written.version, target.version, "{rel}: write is 2027");
+            assert_eq!(written.revision(), target.revision(), "{rel}");
             let written = Model::read(&as_2026).unwrap();
             assert_eq!(written.revision(), Some(Revision::R17), "{rel}");
         }

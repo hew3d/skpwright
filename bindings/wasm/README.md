@@ -35,7 +35,7 @@ model.free();
 | `inspect(bytes)` | a `FileInfo`, without building a model |
 | `open(bytes)` | a `Model` |
 | `model.info` | the `FileInfo` of the file it was read from |
-| `model.defaultTarget()` | `"2017"` for a file of 2021 or later; otherwise `"2026"` |
+| `model.defaultTarget()` | `"2027"`, the default target, whatever the file |
 | `model.convert(target, env?)` | `{ bytes, notes, target }` |
 | `model.toJson()` | the whole model as JSON text |
 | `model.meshJson()` | meshes and the composed scene as JSON text |
@@ -59,8 +59,7 @@ through `postMessage`.
 ## Convert
 
 `model.convert(target)` returns the file's bytes, the notes, and the
-target's name. A target name is one of `targets()`; `"13"` to `"20"`
-also name 2013 to 2020. Releases 3 to 8 and 2013 to 2020 are written as
+target's name. A target name is one of `targets()` and nothing else. Releases 3 to 8 and 2013 to 2020 are written as
 the stream container, and 2021 to 2027 as the archive container, each as
 one build of its year.
 

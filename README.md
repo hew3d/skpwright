@@ -24,7 +24,8 @@ releases:
   in place.
 - **A CLI and a C ABI** — `skpwright`, which converts a file, or every
   file under a directory, between the supported releases, summarizes it
-  and prints it as JSON (`skpwright --help`), and `libskpwright` with a plain-C header for
+  and prints it as JSON (`skpwright --help`; a file converts to release 2027
+  unless `--to` names another), and `libskpwright` with a plain-C header for
   every other language.
 - **An evidence corpus** — [`corpus/`](corpus/), the authored minimal
   pairs, per-release checkpoint sets, third-party saves of releases 2021

@@ -40,7 +40,7 @@ async function download(page: Page) {
 }
 
 test.describe('the conversion flow', () => {
-  test('playtest 14: house.skp opens as SketchUp 2017, converts to 2026 and the download verifies', async ({ page, baseURL }) => {
+  test('playtest 14: house.skp opens as SketchUp 2017, converts to the default 2027 and the download verifies', async ({ page, baseURL }) => {
     const session = await openConverter(page, baseURL!);
     await expectState(page, 'idle');
     await chooseFile(page, corpusPath('2017/house.skp'));
@@ -48,26 +48,27 @@ test.describe('the conversion flow', () => {
     await expect(tid(page, 'source')).toHaveText('SketchUp 2017');
     await expect(tid(page, 'thumbnail')).toBeVisible();
     await expect(converterRoot(page)).toContainText('Thumbnail saved in the file');
-    expect(await selectedTarget(page)).toBe('2026');
+    expect(await selectedTarget(page)).toBe('2027');
 
     await tid(page, 'convert').click();
     await expectState(page, 'done');
     const file = await download(page);
-    expect(file.suggestedFilename()).toBe('house-2026.skp');
+    expect(file.suggestedFilename()).toBe('house-2027.skp');
     const path = await file.path();
     expect(path).toBeTruthy();
     verifyWithCli(path!);
     expect(session.pageErrors).toEqual([]);
   });
 
-  test('playtest 15: a 2027 file dropped offline opens as SketchUp 2027, converts to 2017 with its notes', async ({ page, baseURL }) => {
+  test('playtest 15: a 2027 file dropped offline opens as SketchUp 2027, converts to 2017 once chosen, with its notes', async ({ page, baseURL }) => {
     await openConverter(page, baseURL!);
     await expectState(page, 'idle');
     await page.context().setOffline(true);
     await dropFiles(page, [payloadOf(corpusPath('2027/f-hatch-pattern.skp'))]);
     await expectState(page, 'ready');
     await expect(tid(page, 'source')).toHaveText('SketchUp 2027');
-    expect(await selectedTarget(page)).toBe('2017');
+    expect(await selectedTarget(page)).toBe('2027');
+    await selectTarget(page, '2017');
 
     await tid(page, 'convert').click();
     await expectState(page, 'done');
@@ -137,7 +138,7 @@ test.describe('the conversion flow', () => {
     expect(options.every((o) => !o.disabled)).toBe(true);
     const marked = options.filter((o) => /this file/i.test(o.text));
     expect(marked.map((o) => o.value)).toEqual(['2017']);
-    expect(await selectedTarget(page)).toBe('2026');
+    expect(await selectedTarget(page)).toBe('2027');
   });
 
   test('a file chosen in ready replaces the held one', async ({ page, baseURL }) => {
@@ -148,7 +149,7 @@ test.describe('the conversion flow', () => {
     await chooseFile(page, corpusPath('2027/f-hatch-pattern.skp'));
     await expectState(page, 'ready');
     await expect(tid(page, 'source')).toHaveText('SketchUp 2027');
-    expect(await selectedTarget(page)).toBe('2017');
+    expect(await selectedTarget(page)).toBe('2027');
   });
 
   test('a file dropped in done replaces the held one and its result', async ({ page, baseURL }) => {
@@ -171,7 +172,7 @@ test.describe('the conversion flow', () => {
     await tid(page, 'convert').click();
     await expectState(page, 'done');
     await expectShown(page, ['drop-zone', 'file-input', 'source', 'thumbnail', 'target', 'convert', 'start-over', 'download']);
-    await expect(tid(page, 'download')).toHaveAttribute('download', 'house-2026.skp');
+    await expect(tid(page, 'download')).toHaveAttribute('download', 'house-2027.skp');
   });
 
   test('playtest 20: keyboard only, from the file button to the download', async ({ page, baseURL }) => {

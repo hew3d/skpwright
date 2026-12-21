@@ -63,8 +63,9 @@ fn path(p: impl AsRef<std::path::Path>) -> String {
 }
 
 /// What `convert` says of a `--to` that names no release, up to the name.
-const NOT_A_TARGET: &str = "convert: --to takes a year from 2013 to 2027, \
-                            or a release number (3 to 8, 13 to 20), not";
+const NOT_A_TARGET: &str = "convert: --to takes one of 3, 4, 5, 6, 7, 8, 2013, 2014, \
+                            2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, \
+                            2026, 2027, not";
 
 /// The years of the archive container that `--to` writes by the release's
 /// row, with the label and revision of each.
@@ -165,7 +166,7 @@ fn a_file_name_need_not_be_text() {
         String::from_utf8_lossy(&err)
     );
     assert!(dir
-        .join(std::ffi::OsStr::from_bytes(b"caf\xe9-2017.skp"))
+        .join(std::ffi::OsStr::from_bytes(b"caf\xe9-2027.skp"))
         .exists());
 }
 
@@ -330,18 +331,21 @@ fn global_options_come_before_the_command() {
 }
 
 #[test]
-fn convert_writes_the_other_container_next_to_the_input() {
+fn convert_without_to_writes_2027_next_to_the_input() {
     let dir = scratch("convert");
     for (source, target, container) in [
-        ("2026/box.skp", "2017", skpwright::Container::Stream),
-        ("2017/box.skp", "2026", skpwright::Container::Zip),
+        ("2026/box.skp", "2027", skpwright::Container::Zip),
+        ("2017/box.skp", "2027", skpwright::Container::Zip),
     ] {
-        let input = dir.join(format!("from-{target}.skp"));
+        let input = dir.join(format!("from-{}", source.replace('/', "-")));
         std::fs::copy(corpus(source), &input).unwrap();
         let before = std::fs::read(&input).unwrap();
         let r = skpwright(&["convert", &path(&input)]);
         assert_eq!(r.code, OK, "{}", r.err);
-        let written = dir.join(format!("from-{target}-{target}.skp"));
+        let written = dir.join(format!(
+            "from-{}-{target}.skp",
+            source.trim_end_matches(".skp").replace('/', "-")
+        ));
         let m = skpwright::Model::read(&written).unwrap();
         assert_eq!(m.container, container, "{source}");
         assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{source}");
@@ -381,7 +385,7 @@ fn convert_prints_the_writer_note_for_an_edgeless_radial() {
         "{}",
         r.err
     );
-    let written = dir.join("edgeless-2026.skp");
+    let written = dir.join("edgeless-2027.skp");
     let m = skpwright::Model::read(&written).unwrap();
     assert_eq!(m.container, skpwright::Container::Zip);
 }
@@ -610,7 +614,7 @@ fn convert_to_a_release_writes_that_release() {
     for (to, release) in [
         ("2017", skpwright::Release::R2017),
         ("2016", skpwright::Release::R2016),
-        ("15", skpwright::Release::R2015),
+        ("2015", skpwright::Release::R2015),
     ] {
         let out = path(dir.join(format!("box-{to}.skp")));
         let r = skpwright(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
@@ -646,10 +650,12 @@ fn convert_refuses_a_release_it_does_not_write() {
     let dir = scratch("refused");
     let out = path(dir.join("out.skp"));
     // No release 9 to 12, no year before 2013 or after 2027, none by
-    // another name, and no release of 2021 or later by its number.
+    // another name, and none by a short form: 13 to 20 and 21 to 27 are
+    // refused as bare numbers.
     for to in [
-        "0", "2", "9", "12", "21", "22", "23", "24", "25", "26", "27", "2003", "2008", "2012",
-        "2028", "nine", "-3", "",
+        "0", "2", "9", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23",
+        "24", "25", "26", "27", "2003", "2008", "2012", "2028", "nine", "-3", "", " 2017", "2017 ",
+        "+2017", "02017",
     ] {
         let r = skpwright(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
         assert_eq!(r.code, USAGE, "{to}");
@@ -663,17 +669,9 @@ fn convert_refuses_a_release_it_does_not_write() {
 }
 
 #[test]
-fn convert_takes_a_release_by_year_or_number() {
+fn convert_takes_a_release_by_year_or_the_numbers_3_to_8() {
     let dir = scratch("by-name");
-    for (to, release) in [
-        ("3", 3),
-        ("8", 8),
-        ("13", 13),
-        ("17", 17),
-        ("2013", 13),
-        ("2016", 16),
-        ("2017", 17),
-    ] {
+    for (to, release) in [("3", 3), ("8", 8), ("2013", 13), ("2016", 16), ("2017", 17)] {
         let out = path(dir.join(format!("out-{to}.skp")));
         let r = skpwright(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
         assert_eq!(r.code, OK, "{to}: {}", r.err);
@@ -918,14 +916,14 @@ fn convert_to_2026_moves_a_2027_write_to_the_2026_row() {
     assert_eq!(m.revision(), Some(skpwright::Revision(17)));
 }
 
-/// With no `--to`, a stream file is written by content.
+/// With no `--to`, a stream file is written as 2027.
 #[test]
-fn convert_without_to_writes_a_stream_file_by_content() {
-    let dir = scratch("by-content-default");
+fn convert_without_to_writes_a_stream_file_as_2027() {
+    let dir = scratch("latest-default");
     let out = path(dir.join("o.skp"));
     let r = skpwright(&["convert", &corpus("2017/box.skp"), &out]);
     assert_eq!(r.code, OK, "{}", r.err);
-    assert_eq!(skpwright::Model::read(&out).unwrap().version, "{26.2.0}");
+    assert_eq!(skpwright::Model::read(&out).unwrap().version, "{27.0.267}");
 }
 
 /// The 21 targets write 21 different labels from one 2027 source.
@@ -990,7 +988,7 @@ fn convert_to_2017_notes_one_omission_once() {
 }
 
 #[test]
-fn convert_without_to_writes_an_archive_file_as_2017_and_names_its_year() {
+fn convert_without_to_writes_an_archive_file_as_2027_and_names_its_year() {
     let dir = scratch("archive-default");
     for (file, year) in [
         ("2021/battery_door.skp", "2021"),
@@ -1010,9 +1008,9 @@ fn convert_without_to_writes_an_archive_file_as_2017_and_names_its_year() {
             "{file}: {}",
             r.err
         );
-        let written = dir.join(format!("in{year}-2017.skp"));
+        let written = dir.join(format!("in{year}-2027.skp"));
         let m = skpwright::Model::read(&written).unwrap();
-        assert_eq!(m.release(), Some(skpwright::Release::R2017), "{file}");
+        assert_eq!(m.release(), Some(skpwright::Release::R2027), "{file}");
         assert_eq!(skpwright(&["verify", &path(&written)]).code, OK, "{file}");
     }
 }
@@ -1334,19 +1332,20 @@ fn a_lone_dash_is_an_ordinary_file_name() {
 // ---- convert, directories: D9 to D12 and section 5
 
 #[test]
-fn dir_without_to_is_a_usage_error_naming_to() {
+fn dir_without_to_writes_2027() {
     let dir = scratch("dir-no-to");
     let src = dir.join("src");
     copy_into(&src, "2017/box.skp");
-    let before = tree(&dir.0);
     let r = skpwright(&["convert", &path(&src)]);
-    assert_eq!(r.code, USAGE);
-    assert!(r.err.contains("--to"), "{}", r.err);
-    assert!(r.out.is_empty());
-    let r = skpwright(&["convert", &path(&src), &path(dir.join("out"))]);
-    assert_eq!(r.code, USAGE);
-    assert!(r.err.contains("--to"), "{}", r.err);
-    assert_eq!(tree(&dir.0), before);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let written = dir.join("src-2027/box.skp");
+    let m = skpwright::Model::read(&written).unwrap();
+    assert_eq!(m.release(), Some(skpwright::Release::R2027));
+    let out = dir.join("out");
+    let r = skpwright(&["convert", &path(&src), &path(&out)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let m = skpwright::Model::read(out.join("box.skp")).unwrap();
+    assert_eq!(m.release(), Some(skpwright::Release::R2027));
 }
 
 #[test]

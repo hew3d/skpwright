@@ -967,15 +967,14 @@ standard library's clock panics) passes its own. Without one, such a
 target writes time 0 and a counter-derived seed.
 
 The CLI has `skpwright convert <in> [<out>]` (a file, or every file
-under a directory, with a stream-container file
-written by content as 2026, a 2026-container file as release 2017, or
-either as the release `--to` names: 3 to 8 or a year from 2013 to 2027),
+under a directory, written as release 2027 or as the
+release `--to` names: 3 to 8 or a year from 2013 to 2027),
 `skpwright copy <in>
 <out>` (the lossless round trip for either container, re-encoding every
 entry or record under `--repack`) and `skpwright verify <file>`
 (either container held to everything known of its format, and with
 `--records` the file's records as text). The C ABI has
-`skpwright_write(model, path)` (2026, by content), `skpwright_write_target(model,
+`skpwright_write(model, path)` (2027, the default), `skpwright_write_target(model,
 path, name)` and `skpwright_write_release(model, path, release)` (any
 release 3 to 8 or 2013 to 2027, by name or by number) and
 `skpwright_write_buffer` (the same bytes in memory).

@@ -11,7 +11,7 @@ export function open(bytes: Uint8Array): Model;
 export class Model {
   private constructor();
   readonly info: FileInfo;
-  /** The target the model is written for by default. */
+  /** The target a model is written for by default: "2027", the latest, for every file. */
   defaultTarget(): string;
   /** The file's thumbnail, or its preview image, as the file holds it. */
   thumbnail(): Uint8Array | undefined;

@@ -221,6 +221,9 @@ impl Model {
     }
 }
 
+/// The release written when none is named.
+const DEFAULT_TARGET: &str = "2027";
+
 /// The names of the releases a file can be written for, oldest first: 3 to
 /// 8, then 2013 to 2027.
 const TARGETS: [&str; 21] = [
@@ -237,9 +240,11 @@ fn release_name(release: Release) -> &'static str {
         .map_or("", |i| TARGETS[i])
 }
 
-/// The release a name picks out: `"3"` to `"8"`, `"2013"` to `"2027"`, or
-/// `"13"` to `"20"` for 2013 to 2020.
+/// The release a name picks out: one of [`TARGETS`], and nothing else.
 fn target(name: &str) -> PyResult<Release> {
+    if !TARGETS.contains(&name) {
+        return Err(PyValueError::new_err(format!("unknown target \"{name}\"")));
+    }
     name.parse::<u32>()
         .ok()
         .and_then(Release::of_name)
@@ -280,11 +285,7 @@ impl Model {
 
     /// The name of the release the model is written for by default.
     fn default_target(&self) -> &'static str {
-        if self.model.container == Container::Zip {
-            "2017"
-        } else {
-            "2026"
-        }
+        DEFAULT_TARGET
     }
 
     /// The stored thumbnail, else the stored preview image.

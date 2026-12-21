@@ -100,24 +100,20 @@ fn of_file(container: Container, version: &str) -> Option<&'static str> {
         .map(name)
 }
 
-/// The name of the release a model is written for when none is named: 2017
-/// for a file of the 2026 container, else 2026.
-pub fn default_target(model: &Model) -> &'static str {
-    if model.container == Container::Zip {
-        "2017"
-    } else {
-        "2026"
-    }
-}
+/// The name of the release a model is written for when none is named:
+/// the latest, whatever the model.
+pub const DEFAULT_TARGET: &str = "2027";
 
 /// The names of every release, oldest first.
 pub fn targets() -> Vec<String> {
     NAMES.iter().map(|n| n.to_string()).collect()
 }
 
-/// The release a name picks out: `"3"` to `"8"`, `"2013"` to `"2027"`, or
-/// `"13"` to `"20"` for 2013 to 2020.
+/// The release a name picks out: one of [`NAMES`], and nothing else.
 pub fn target(name: &str) -> Result<Release, String> {
+    if !NAMES.contains(&name) {
+        return Err(unknown_target(name));
+    }
     name.parse::<u32>()
         .ok()
         .and_then(Release::of_name)
@@ -280,6 +276,25 @@ mod tests {
     fn an_unknown_target_is_named_in_the_message() {
         assert_eq!(target("2099").unwrap_err(), "unknown target \"2099\"");
         assert_eq!(target("").unwrap_err(), "unknown target \"\"");
+    }
+
+    #[test]
+    fn only_the_21_names_are_targets() {
+        for short in (13..=20).chain(21..=27).map(|n| n.to_string()) {
+            assert_eq!(
+                target(&short).unwrap_err(),
+                format!("unknown target \"{short}\"")
+            );
+        }
+        for odd in ["02017", " 2017", "+2017", "2017 "] {
+            assert!(target(odd).is_err(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn the_default_target_is_the_latest_release() {
+        assert_eq!(DEFAULT_TARGET, "2027");
+        assert_eq!(target(DEFAULT_TARGET).ok(), Some(Release::R2027));
     }
 
     #[test]

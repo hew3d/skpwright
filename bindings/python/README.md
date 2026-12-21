@@ -35,7 +35,7 @@ model.save("chair-8.skp", "8", force=True)
 | `skpwright.open(source)` | a `Model` |
 | `skpwright.convert(source, dest, to, *, force=False)` | read `source`, write it to `dest` for the release `to`, return the notes |
 | `model.info` | the `FileInfo` of the file it was read from |
-| `model.default_target()` | `"2017"` for a file of 2021 or later; otherwise `"2026"` |
+| `model.default_target()` | `"2027"`, the default target, whatever the file |
 | `model.convert(to)` | `(bytes, notes)` |
 | `model.save(path, to, *, force=False)` | write the file, return the notes |
 | `model.to_json()` | the whole model as JSON text |
@@ -57,8 +57,7 @@ A `FileInfo` has four attributes:
 
 ## Convert
 
-`to` is one of `skpwright.TARGETS`; `"13"` to `"20"` also name 2013 to
-2020. Releases 3 to 8 and 2013 to 2020 are written as the stream
+`to` is one of `skpwright.TARGETS` and nothing else. Releases 3 to 8 and 2013 to 2020 are written as the stream
 container, and 2021 to 2027 as the archive container, each as one build
 of its year.
 

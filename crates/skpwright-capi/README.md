@@ -17,7 +17,7 @@ files through it.
   the release as a number, and `skpwright_write_buffer` writes to
   memory. Releases up to 2020 are written as the stream container, and
   2021 to 2027 as the 2026 container, each as one build of its year.
-  `skpwright_write` writes the 2026 container and chooses the revision.
+  `skpwright_write` writes release 2027, the default target.
 - **Notes and errors:** `skpwright_last_notes` lists what the last
   write could not hold, and `skpwright_last_error` gives the message of
   the calling thread's last failed call.

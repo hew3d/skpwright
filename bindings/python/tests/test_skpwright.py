@@ -164,13 +164,16 @@ def test_archive_source_reports_archive_container():
 # --- the D16 interface: Model -----------------------------------------------
 
 
-def test_model_default_target_pins_the_d6_values():
-    # D6: an archive model defaults to 2017 (convert to the other container);
-    # a stream model defaults to 2026 unless its minimum revision is 18.
-    box = skpwright.open(BOX)
-    assert box.default_target() == "2026"
-    hatch = skpwright.open(HATCH)
-    assert hatch.default_target() == "2017"
+def test_model_default_target_is_the_latest_release_for_every_file():
+    assert skpwright.open(BOX).default_target() == "2027"
+    assert skpwright.open(HATCH).default_target() == "2027"
+    assert skpwright.TARGETS[-1] == "2027"
+
+
+@pytest.mark.parametrize("name", [str(n) for n in range(9, 28)] + ["02017", " 2017"])
+def test_short_forms_and_other_names_are_unknown_targets(name, tmp_path):
+    with pytest.raises(ValueError, match="unknown target"):
+        skpwright.open(BOX).convert(name)
 
 
 def test_model_thumbnail_is_bytes_or_none():
