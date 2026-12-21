@@ -864,7 +864,7 @@ skipped; the others still run.
 | `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_CONTENT` | notarization; without them the binaries are not notarized |
 | `APPLE_TEAM_ID` | part of the shared set; not read |
 | `PACKAGES_TOKEN` | writing `Formula/skpwright.rb` to `hew3d/homebrew-tap` and `bucket/skpwright.json` to `hew3d/scoop-bucket` |
-| `WINGET_TOKEN` | submitting to winget, through a fork of `microsoft/winget-pkgs` under the token's account; the workflow takes the fork's owner from the token's login |
+| `WINGET_TOKEN` | submitting to winget, through a fork of `microsoft/winget-pkgs` under the organization that owns the repository; the token's account must be able to push to that fork |
 
 Windows binaries are not signed.
 

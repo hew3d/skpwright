@@ -445,29 +445,12 @@ check pass "crates job: both checks come before the publish" test "$steps" = \
 job_text winget >"$STAGE/winget.yml"
 check pass "winget: the action's current owner" \
     grep -q 'uses: vedantmgoyal9/winget-releaser@v2$' "$STAGE/winget.yml"
-check pass "winget: fork-user is the token's account" \
-    grep -qF 'fork-user: ${{ steps.account.outputs.login }}' "$STAGE/winget.yml"
-check pass "winget: both token-dependent steps are skipped without it" \
-    test "$(grep -c "if: env.WINGET_TOKEN != ''" "$STAGE/winget.yml")" -eq 2
-
-# The step's own script, run as the runner would run it.
-awk '/id: account$/ { found = 1 }
-    found && /run: \|$/ { body = 1; next }
-    body && /^      [-#]/ { exit }
-    body { sub(/^          /, ""); print }' "$STAGE/winget.yml" >"$STAGE/account.sh"
-fake gh '[ "$*" = "api user --jq .login" ] && [ "$GH_TOKEN" = secret-value ] || exit 1
-[ -z "${FAKE_GH_FAIL:-}" ] || exit 1
-echo "${FAKE_LOGIN-someone}"'
-account() {
-    rm -f "$STAGE/output"
-    run_with_fakes env GH_TOKEN=secret-value GITHUB_OUTPUT="$STAGE/output" "$@" \
-        "$BASH" -eo pipefail "$STAGE/account.sh"
-}
-check pass "winget: the step reads the login" account
-check pass "winget: and passes it on" grep -qx 'login=someone' "$STAGE/output"
-check pass "winget: the token is not printed" sh -c '! grep -q secret-value "$1" "$2"' _ "$STAGE/log" "$STAGE/output"
-check fail "winget: a refused token fails the step" account FAKE_GH_FAIL=1
-check fail "winget: an empty login fails the step" account FAKE_LOGIN=
+check pass "winget: fork-user is the repository's owner" \
+    grep -qF 'fork-user: ${{ github.repository_owner }}' "$STAGE/winget.yml"
+check pass "winget: one token-dependent step is skipped without it" \
+    test "$(grep -c "if: env.WINGET_TOKEN != ''" "$STAGE/winget.yml")" -eq 1
+check fail "winget: no step reads the token's account" \
+    grep -q 'steps.account' "$STAGE/winget.yml"
 
 # ---- result -------------------------------------------------------------------
 

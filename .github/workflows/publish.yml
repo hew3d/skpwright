@@ -174,17 +174,6 @@ jobs:
       - name: Note the missing token
         if: env.WINGET_TOKEN == ''
         run: echo "::notice::WINGET_TOKEN is not set; winget was not updated"
-      # The fork of microsoft/winget-pkgs is under the account that owns the
-      # token. The action would otherwise look under this repository's owner.
-      - name: Find the account of the token
-        if: env.WINGET_TOKEN != ''
-        id: account
-        env:
-          GH_TOKEN: ${{ env.WINGET_TOKEN }}
-        run: |
-          login="$(gh api user --jq .login)"
-          [[ "$login" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::could not read the login of WINGET_TOKEN's account"; exit 1; }
-          echo "login=$login" >>"$GITHUB_OUTPUT"
       - name: Submit the version to winget
         if: env.WINGET_TOKEN != ''
         uses: vedantmgoyal9/winget-releaser@v2
@@ -192,5 +181,8 @@ jobs:
           identifier: Hew3D.Skpwright
           installers-regex: '^skpwright-(x86_64|aarch64)-pc-windows-msvc-v[^/]*\.zip$'
           token: ${{ env.WINGET_TOKEN }}
-          fork-user: ${{ steps.account.outputs.login }}
+          # The fork of microsoft/winget-pkgs is under the owner of this
+          # repository; WINGET_TOKEN must belong to an account that can push
+          # to it.
+          fork-user: ${{ github.repository_owner }}
           release-tag: ${{ github.event.release.tag_name }}
