@@ -1,14 +1,28 @@
 # skpwright-capi
 
 C ABI for [skpwright](https://crates.io/crates/skpwright), the clean-room reader
-and writer for SketchUp `.skp` files: releases 3 to 8 and 2013 to 2020 (the
-stream container) and 2021 to 2027 (the 2026 container). Builds `libskpwright` as a static and shared
-library with a plain-C header
-([`include/skpwright.h`](https://github.com/hew3d/skpwright/blob/main/crates/skpwright-capi/include/skpwright.h)),
-exposing model parsing, JSON output of the model and its meshes, and writing a
-model as a file: `skpwright_write` (the 2026 container, by content) and
-`skpwright_write_release` (any release 3 to 8 or 2013 to 2027). Any language with a C
-FFI and a JSON parser can read and write `.skp` files through it.
+and writer for SketchUp `.skp` files of every release: 3 to 8 and 2013
+to 2027. Builds `libskpwright` as a static and a shared library with a
+plain-C header
+([`include/skpwright.h`](https://github.com/hew3d/skpwright/blob/main/crates/skpwright-capi/include/skpwright.h)).
+Any language with a C FFI and a JSON parser can read and write `.skp`
+files through it.
+
+- **Read:** `skpwright_open` and `skpwright_parse` give a model handle;
+  `skpwright_model_json` and `skpwright_mesh_json` give the model and
+  its meshes as JSON; `skpwright_source` names the release the file
+  came from.
+- **Write:** `skpwright_write_target` writes a file for a release named
+  as text (`"8"`, `"2017"`, `"2024"`), `skpwright_write_release` takes
+  the release as a number, and `skpwright_write_buffer` writes to
+  memory. Releases up to 2020 are written as the stream container, and
+  2021 to 2027 as the 2026 container, each as one build of its year.
+  `skpwright_write` writes the 2026 container and chooses the revision.
+- **Notes and errors:** `skpwright_last_notes` lists what the last
+  write could not hold, and `skpwright_last_error` gives the message of
+  the calling thread's last failed call.
+
+The header documents return codes, pointer lifetimes and threading.
 
 ```sh
 cargo build -p skpwright-capi --release
@@ -16,12 +30,29 @@ cc crates/skpwright-capi/examples/smoke.c \
    -I crates/skpwright-capi/include \
    -L target/release -lskpwright \
    -o skpwright_smoke
-./skpwright_smoke corpus/2017/box.skp
+LD_LIBRARY_PATH=target/release \
+   ./skpwright_smoke corpus/2017/box.skp smoke-out.skp
 ```
 
+The smoke test prints what the library reads from the first file,
+converts it in memory to a 2026 file and saves that at the second path.
+
 With both libraries in `target/release`, `-lskpwright` links the shared
-one, whose install name is its build path; link `libskpwright.a` directly
-for a binary that runs anywhere.
+one. On Linux it is found at run time through `LD_LIBRARY_PATH`; on
+macOS its install name is its build path. Link `libskpwright.a`
+directly for a binary that runs anywhere.
+
+A release archive carries `skpwright.pc` at its top level, beside
+`include/` and `lib/`, so an unpacked archive works with pkg-config:
+
+```sh
+export PKG_CONFIG_PATH=<unpacked directory>
+cc app.c $(pkg-config --cflags --libs skpwright) -o app
+```
+
+That links the shared library when both are present. For a static
+link, name `lib/libskpwright.a` itself and add the system libraries
+that `pkg-config --static --libs skpwright` lists after `-lskpwright`.
 
 No Trimble SDK anywhere in its lineage; the format specification and
 evidence corpus live in the

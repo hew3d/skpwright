@@ -975,9 +975,10 @@ either as the release `--to` names: 3 to 8 or a year from 2013 to 2027),
 entry or record under `--repack`) and `skpwright verify <file>`
 (either container held to everything known of its format, and with
 `--records` the file's records as text). The C ABI has
-`skpwright_write(model, path)` (2026, by content) and
-`skpwright_write_release(model, path, release)` (any release 3 to 8 or
-2013 to 2027).
+`skpwright_write(model, path)` (2026, by content), `skpwright_write_target(model,
+path, name)` and `skpwright_write_release(model, path, release)` (any
+release 3 to 8 or 2013 to 2027, by name or by number) and
+`skpwright_write_buffer` (the same bytes in memory).
 
 A model built by another program starts from `Model::default()`; ids
 may be left 0 and are assigned. `validate` refuses a model whose

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "skpwright"
+version = "0.7.1"
+description = "Clean-room reader and writer for SketchUp .skp files"
+requires-python = ">=3.10"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+readme = "README.md"
+authors = [{ name = "Kurt Granroth", email = "kurt.git@granroth.com" }]
+keywords = ["sketchup", "skp", "cad", "parser", "3d"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/hew3d/skpwright"
+
+[tool.maturin]
+python-source = "python"
+module-name = "skpwright._native"
+# The tests read the repository's corpus, which the sdist does not hold.
+exclude = [{ path = "tests/**/*", format = "sdist" }]

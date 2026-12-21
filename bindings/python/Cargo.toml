@@ -1,0 +1,29 @@
+[package]
+name = "skpwright-python"
+description = "Python bindings for the skpwright SketchUp .skp reader and writer"
+version = "0.7.1"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/hew3d/skpwright"
+authors = ["Kurt Granroth <kurt.git@granroth.com>"]
+publish = false
+
+# Outside the workspace (the root manifest excludes `bindings`); built by
+# maturin, which sets what an extension module needs at link time.
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+# No Rust tests (the pytest suite is the test), and a test executable would
+# need libpython to link.
+test = false
+doctest = false
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+skpwright = { path = "../../crates/skpwright", version = "0.7.1" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

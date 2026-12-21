@@ -1,0 +1,21 @@
+# pkg-config file for the C library. The release archive ships it at its top
+# level, beside include/ and lib/, as skpwright.pc. The packaging script fills
+# @VERSION@ and writes the result under that name. prefix is the directory
+# holding this file, so an unpacked archive works with
+# PKG_CONFIG_PATH=<unpacked directory>.
+#
+# Libs.private is the Linux (glibc) list, which `cargo rustc --release -p
+# skpwright-capi --crate-type staticlib -- --print native-static-libs` prints
+# on Linux. A macOS or Windows archive needs that platform's list instead.
+
+prefix=${pcfiledir}
+includedir=${prefix}/include
+libdir=${prefix}/lib
+
+Name: skpwright
+Description: C ABI for reading and writing SketchUp .skp files
+URL: https://github.com/hew3d/skpwright
+Version: @VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -lskpwright
+Libs.private: -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc

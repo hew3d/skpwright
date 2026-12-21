@@ -1,0 +1,25 @@
+[package]
+name = "skpwright-wasm"
+description = "The wasm-bindgen crate behind the npm package skpwright"
+version = "0.7.1"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/hew3d/skpwright"
+authors = ["Kurt Granroth <kurt.git@granroth.com>"]
+publish = false
+
+[lib]
+# cdylib for wasm-pack; rlib for the native tests and the example.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+js-sys = "0.3"
+skpwright = { path = "../../crates/skpwright", version = "0.7.1" }
+wasm-bindgen = "0.2"
+
+# The values of the workspace's `dist` profile, as this crate's release
+# profile: it is outside the workspace and inherits nothing from it.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

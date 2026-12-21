@@ -10,6 +10,13 @@ A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON ou
 
 - CLI: `convert` takes a directory and converts every `.skp` file under it to the release `--to` names, each at the same relative path under an output directory (default `<dir>-<release>` beside the input). A file that fails is reported and the run continues; the last line counts the files converted and failed. No output is written inside the input directory or onto an input.
 - CLI: `convert --dry-run` (`-n`) converts in memory, prints the name of the output and then the notes, and writes nothing.
+- C ABI: `skpwright_write_target(m, path, target)` writes a file for a release named as text, and `skpwright_write_buffer(m, target, &out, &len)` writes the same bytes to memory, freed with `skpwright_buffer_free`. `skpwright_last_notes(m)` returns the notes of the last successful write through a handle, which were not available over the C ABI before. `skpwright_last_error()` returns the message of the calling thread's last failed call, `skpwright_source(m)` the release a file names itself as, and `skpwright_version()` the library's version. `skpwright.pc.in` is the template of a pkg-config file.
+- JavaScript: The npm package `skpwright` (`bindings/wasm`), the library compiled to WebAssembly for Node 22 or later, bundlers and browsers: `inspect`, `open`, `targets`, and a `Model` with `convert`, `toJson`, `meshJson`, `thumbnail` and `defaultTarget`.
+- Python: The package `skpwright` (`bindings/python`), a native module for Python 3.10 and later: `inspect`, `open`, `convert`, `TARGETS`, and a `Model` with `convert`, `save`, `to_json`, `mesh_json`, `thumbnail` and `default_target`.
+
+### Changed
+
+- C ABI: `examples/smoke.c` takes the output path as a second argument and writes the converted file there.
 
 ## [0.7.1] (2026-12-19)
 

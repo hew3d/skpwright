@@ -20,3 +20,20 @@ corpus/**/*.png
 
 # Design docs live in a private repository cloned here
 docs/design/
+
+# Site
+site/dist
+site/.astro
+site/src/wasm/pkg
+site/test-results
+site/playwright-report
+.wrangler/
+.dev.vars
+
+# Bindings
+bindings/*/target
+bindings/wasm/pkg
+bindings/python/python/skpwright/*.so
+bindings/python/python/skpwright/*.pyd
+.pytest_cache
+*.egg-info

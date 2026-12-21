@@ -6,8 +6,9 @@ releases 3 to 8 and 2013 to 2020 (the stream container) and releases
 and every file comes out as the same `Model`. The stream container is
 `{3.x}` to `{20.x}`; the 2026 container is `{21.0.339}` to `{27.0.267}`
 in the observed files. The core is a pure-Rust library whose only
-dependency is a DEFLATE decoder; a CLI and a C ABI are built on top of
-it, and any language that can parse JSON can consume the C ABI's output.
+dependency is a DEFLATE decoder; a CLI, a C ABI and packages for
+JavaScript and Python are built on top of it, and any language that can
+parse JSON can consume the C ABI's output.
 
 | release | container | read | written |
 |---|---|---|---|
@@ -712,21 +713,77 @@ library with the header
 [`crates/skpwright-capi/include/skpwright.h`](../crates/skpwright-capi/include/skpwright.h):
 
 ```c
+#include <stdio.h>
 #include "skpwright.h"
 
 skpwright_model *m = skpwright_open("model.skp");     /* or skpwright_parse(buf, len) */
-if (m) {
-    const char *json = skpwright_model_json(m);     /* owned by m */
-    const char *mesh = skpwright_mesh_json(m);      /* meshes + composed scene */
-    skpwright_write(m, "copy-2026.skp");             /* 2026; 0 on success */
-    skpwright_write_release(m, "copy-2017.skp", 2017); /* any release 3 to 8 or 2013 to 2027; 0 on success */
-    skpwright_write_release(m, "copy-2023.skp", 2023); /* 0; 3 = no such release */
-    /* ... */
-    skpwright_free(m);
+if (!m) {
+    fprintf(stderr, "%s\n", skpwright_last_error());
+    return 1;
 }
+const char *from = skpwright_source(m);               /* "2017"; NULL if it names no release */
+const char *json = skpwright_model_json(m);           /* owned by m */
+const char *mesh = skpwright_mesh_json(m);            /* meshes + composed scene */
+
+skpwright_write_target(m, "copy-2021.skp", "2021");   /* any release, by name; 0 on success */
+skpwright_write_release(m, "copy-2016.skp", 2016);    /* any release, by number */
+skpwright_write(m, "copy.skp");                       /* 2026 container, by content */
+const char *notes = skpwright_last_notes(m);          /* what the last write left out */
+
+unsigned char *buf;
+size_t len;
+if (skpwright_write_buffer(m, "2017", &buf, &len) == 0) {
+    /* len bytes at buf */
+    skpwright_buffer_free(buf, len);
+}
+skpwright_free(m);
 ```
 
-Build and run the bundled smoke test:
+| function | |
+|---|---|
+| `skpwright_open(path)`, `skpwright_parse(data, len)` | a handle to the parsed model, or `NULL` |
+| `skpwright_source(m)` | the release the file names itself as, `"3"` … `"8"` or `"2013"` … `"2027"`; `NULL` when it names none |
+| `skpwright_model_json(m)`, `skpwright_mesh_json(m)` | the JSON surfaces below |
+| `skpwright_write_target(m, path, target)` | a file for the release `target` names: `"3"` … `"8"`, `"2013"` … `"2027"`, or `"13"` … `"20"` for 2013 to 2020 |
+| `skpwright_write_release(m, path, release)` | the same, with the release as a number: `3` … `8`, `13` … `20` or `2013` … `2027` |
+| `skpwright_write_buffer(m, target, &out, &len)` | the same bytes in memory; free them with `skpwright_buffer_free(out, len)` |
+| `skpwright_write(m, path)` | a 2026-container file by content: the lowest revision that holds the model, and never lower than the revision it was read with |
+| `skpwright_last_notes(m)` | the notes of the last successful write through `m`, one per line |
+| `skpwright_last_error()` | the message of the calling thread's most recent failed call |
+| `skpwright_version()` | the library's version |
+| `skpwright_definition_count(m)`, `skpwright_geometry_run_count(m)` | counts |
+| `skpwright_free(m)` | release the handle |
+
+Targets `"3"` to `"2020"` write the stream container, and `"2021"` to
+`"2027"` the 2026 container as one build of that year, with what the
+build does not hold left out and noted; `skpwright_write` chooses the
+revision by content.
+
+The write functions return 0 when the file or buffer is written, 1 for
+a `NULL` argument or a path that is not UTF-8, 2 for an I/O error or a
+model that cannot be written, and 3 for a target or release that names
+none. On any failure `skpwright_write_buffer` sets `*out` to `NULL` and
+`*len` to 0.
+
+Every failing call sets the calling thread's error message, a `NULL`
+handle passed to an accessor included. A successful call does not clear
+it, so read `skpwright_last_error` only after a failure. A `NULL` that
+is an answer (`skpwright_source` for a file that names no release,
+`skpwright_last_notes` before any write) is not a failure and leaves
+the message alone.
+
+The JSON strings are owned by the handle and valid until
+`skpwright_free`. The notes are valid until the next successful write
+through the handle. The error message is valid until the thread's next
+call into the library. `skpwright_source` and `skpwright_version`
+return static strings. A buffer from `skpwright_write_buffer` belongs
+to the caller and outlives the handle.
+
+A handle is used by one thread at a time; different threads may use
+their own handles at once.
+
+Build and run the bundled smoke test, which prints what it reads from
+the first file and writes it as a 2026 file at the second path:
 
 ```sh
 cargo build -p skpwright-capi --release
@@ -734,18 +791,25 @@ cc crates/skpwright-capi/examples/smoke.c \
    -I crates/skpwright-capi/include \
    -L target/release -lskpwright \
    -o /tmp/skpwright_smoke
-/tmp/skpwright_smoke corpus/2017/box.skp
+LD_LIBRARY_PATH=target/release \
+   /tmp/skpwright_smoke corpus/2017/box.skp /tmp/smoke-out.skp
 ```
 
-All decoding lives in the Rust core; the C layer is a binding only.
-Returned strings are owned by the handle and valid until `skpwright_free`.
-The JSON accessors are the portable surface — typed accessors are added
-as consumers need them.
+`skpwright.pc.in` is the template of the pkg-config file a release
+archive carries at its top level as `skpwright.pc`, beside `include/`
+and `lib/`. Its prefix is the directory that holds it, so an unpacked
+archive works with `PKG_CONFIG_PATH=<unpacked directory>` and
+`pkg-config --cflags --libs skpwright`. Where both libraries are
+present `-lskpwright` links the shared one. For a static link, name
+`libskpwright.a` itself and add the system libraries that
+`pkg-config --static --libs skpwright` lists after `-lskpwright`.
 
-The C ABI covers reading, the JSON surfaces and writing a model by
-content or as any release 3 to 8 or 2013 to 2027. It does not yet expose what the Rust crate adds
-beyond that: `verify`, `records` and `repack`, a byte-for-byte copy,
-the document layers' in-place edits, or the notes a write produces.
+All decoding and encoding lives in the Rust core; the C layer is a
+binding only. The JSON accessors are the portable surface for reading;
+typed accessors are added as consumers need them. The C ABI does not
+expose `verify`, `records` and `repack`, a byte-for-byte copy, the
+document layers' in-place edits, file identification without parsing,
+or the thumbnail.
 
 ### The JSON surfaces
 
@@ -796,6 +860,128 @@ vertices (meters), edges, faces as index rings with per-side material
 slots and UV transforms, plus a `scene` array of leaves — run index,
 row-major 4×4 world matrix, and the inherited material slot — for
 world-space assembly in any language.
+
+## JavaScript
+
+The npm package `skpwright` is the library compiled to WebAssembly. It
+needs Node 22 or later, or a browser, and has no dependencies. It is a
+library and does not install the command-line tool.
+
+```js
+import { readFileSync, writeFileSync } from "node:fs";
+import { inspect, open, targets } from "skpwright";
+
+const bytes = readFileSync("chair.skp");
+inspect(bytes);        // { container: "archive", target: "2026", version: "{26.2.0}", revision: 17 }
+targets();             // ["3", …, "8", "2013", …, "2027"]
+
+const model = open(bytes);
+const { bytes: out, notes, target } = model.convert("2017");
+writeFileSync(`chair-${target}.skp`, out);
+model.free();
+```
+
+| | |
+|---|---|
+| `version()` | the package version |
+| `targets()` | the name of every release a file can be written for, oldest first |
+| `inspect(bytes)` | a `FileInfo`, without building a model |
+| `open(bytes)` | a `Model` |
+| `model.info` | the `FileInfo` of the file it was read from |
+| `model.defaultTarget()` | `"2017"` for a 2026-container file, otherwise `"2026"` |
+| `model.convert(target, env?)` | `{ bytes, notes, target }`: the file for that release, what it could not hold, and the target's name |
+| `model.toJson()`, `model.meshJson()` | the JSON surfaces of the C ABI section, as strings |
+| `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `undefined` when it has neither |
+| `model.free()` | release the model's memory now; without it the memory is released when the garbage collector finalizes the object, at a time it chooses |
+
+A `FileInfo` is `{ container, target, version, revision }`. `container`
+is `"stream"` or `"archive"` (the JSON surface calls the second
+`"zip"`). `target` is the release the file names itself as, or `null`.
+`revision` is the model revision of a 2026-container file and `null`
+for a stream file. `FileInfo` and the result of `convert` are plain
+objects and pass through `postMessage`.
+
+A target name is one of `targets()`; `"13"` to `"27"` also name 2013 to
+2027. `convert` takes an optional `{ unixTime, seed }`: the save time
+in whole seconds, which must fit an unsigned 32-bit integer, and a
+`bigint` seed. With both given, the same model and target write the
+same bytes. Without them the save time is the current time and the
+seed comes from `crypto.getRandomValues`.
+
+Every failure throws an `Error`. An unknown target name gives
+`unknown target "<name>"`; bytes that are not a SketchUp file give
+`not a SketchUp file`; any other message is the library's.
+
+The package has three builds with one interface:
+
+- `skpwright` in Node resolves to the Node build, by `import` or
+  `require`.
+- `skpwright` anywhere else resolves to the bundler build, which
+  imports its `.wasm` file as a module and needs a bundler that
+  supports that. It has not been run in a bundler.
+- `skpwright/web` runs in a browser without a bundler. Its default
+  export is an async initializer that must resolve before any other
+  call:
+
+  ```js
+  import init, { open } from "skpwright/web";
+  await init();          // fetches the .wasm beside the module
+  ```
+
+The package declares its entry points through `exports` only, so
+TypeScript needs `moduleResolution` set to `node16`, `nodenext` or
+`bundler`.
+
+## Python
+
+The Python package `skpwright` is the library as a native module, for
+Python 3.10 and later. One wheel per platform serves every supported
+Python version. It is a library and does not install the command-line
+tool.
+
+```python
+import skpwright
+
+skpwright.inspect("chair.skp")
+# FileInfo(container='archive', target='2026', version='{26.2.0}', revision=17)
+
+notes = skpwright.convert("chair.skp", "chair-2017.skp", "2017")
+
+model = skpwright.open("chair.skp")
+data, notes = model.convert("2024")          # bytes, list[str]
+model.save("chair-8.skp", "8", force=True)   # the notes
+```
+
+| | |
+|---|---|
+| `skpwright.__version__` | the package version |
+| `skpwright.TARGETS` | the name of every release a file can be written for, oldest first |
+| `skpwright.inspect(source)` | a `FileInfo`, without building a model |
+| `skpwright.open(source)` | a `Model` |
+| `skpwright.convert(source, dest, to, *, force=False)` | read `source`, write it to `dest` for the release `to`, return the notes |
+| `model.info` | the `FileInfo` of the file it was read from |
+| `model.default_target()` | `"2017"` for a 2026-container file, otherwise `"2026"` |
+| `model.convert(to)` | `(bytes, notes)` |
+| `model.save(path, to, *, force=False)` | write the file, return the notes |
+| `model.to_json()`, `model.mesh_json()` | the JSON surfaces of the C ABI section, as strings |
+| `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `None` when it has neither |
+
+`source` is a path (`str` or `os.PathLike`) or the file's content as
+`bytes`. Only `bytes` is taken as content: a `bytearray` or a
+`memoryview` raises `TypeError`. A `FileInfo` has the attributes
+`container` (`"stream"` or `"archive"`), `target`, `version` and
+`revision`, with the meanings of the JavaScript section.
+
+| exception | raised when |
+|---|---|
+| `ValueError` | `to` names no release; checked before anything is read or written |
+| `FileExistsError` | `dest` or `path` exists and `force` is not set |
+| `OSError` and its subclasses | a file cannot be read or written |
+| `skpwright.Error` | the bytes are not a SketchUp file, or the library fails |
+
+A `Model` does not change after it is read and can be used from
+several threads. Reading, converting and saving release the global
+interpreter lock.
 
 ## Guarantees and limits
 
@@ -897,7 +1083,7 @@ year (`2013` … `2027`) or, for the stream container, as the number in
 its version string (`3` … `8`, `13` … `20`), and returns 0 (written), 1
 (NULL argument or a path that is not UTF-8), 2 (I/O or model error) or 3
 (no such release: `21` to `27` as bare numbers, or any number no release
-used); the notes are not returned over the C ABI. A release 3 file, the
+used); `skpwright_last_notes` returns the notes. A release 3 file, the
 oldest, takes the most notes (no attribute dictionaries, texture
 placements, styles, preview image and so on; `docs/SKP_FORMAT.md`
 §14.4).
