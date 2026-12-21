@@ -64,7 +64,28 @@ fn a_year_names_an_archive_release_and_a_bare_number_does_not() {
         assert_eq!(Release::of_name(other), None, "{other}");
     }
     assert_eq!(Release::of_name(2020), Some(Release::R2020));
-    assert_eq!(Release::of_name(20), Some(Release::R2020));
+}
+
+#[test]
+fn of_name_takes_exactly_the_21_names() {
+    let names: Vec<u32> = (3..=8).chain(2013..=2027).collect();
+    assert_eq!(names.len(), 21);
+    for n in &names {
+        let r = Release::of_name(*n).unwrap_or_else(|| panic!("{n}"));
+        let want = if *n < 100 { *n } else { n - 2000 };
+        assert_eq!(u32::from(r.number()), want, "{n}");
+    }
+    for n in 0..=2100u32 {
+        if !names.contains(&n) {
+            assert_eq!(Release::of_name(n), None, "{n}");
+        }
+    }
+    for n in (13..=20).chain(21..=27) {
+        assert_eq!(Release::of_name(n), None, "{n}");
+    }
+    for n in [9, 12, 28, 99, 2012, 2028, u32::MAX] {
+        assert_eq!(Release::of_name(n), None, "{n}");
+    }
 }
 
 #[test]

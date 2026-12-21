@@ -1070,10 +1070,9 @@ model built in code and for a version string that is no release of the
 file's container. `Release::container()` tells the two families apart:
 `Release::ALL` lists the fourteen stream-container releases and
 `Release::ARCHIVE` the seven of the 2026 container, `R2021` to `R2027`.
-`Release::of_name` takes a year from 2013 to 2027, or the number in the
-version string for the stream container alone (`3` … `8`, `13` … `20`):
-21 to 27 name nothing. The command-line tool and the bindings take
-the 21 names alone (`3` … `8`, `2013` … `2027`) and refuse `13` … `20`. The layout questions a `Release` answers about
+`Release::of_name` takes exactly the 21 names the command-line tool and
+the bindings take (`3` … `8`, `2013` … `2027`) and refuses anything
+else, `13` … `27` included. The layout questions a `Release` answers about
 the stream container (`has_pids` and the rest) panic for a release of
 the 2026 container.
 

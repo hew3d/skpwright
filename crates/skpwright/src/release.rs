@@ -578,16 +578,18 @@ impl Release {
             .find(|r| r.0 == major)
     }
 
-    /// The release a name picks out: its year (2013 to 2027) or, up to
-    /// 2020, the number its version string goes by (3 to 8, 13 to 20);
-    /// `None` for any other, including years SketchUp has no release for.
+    /// The release a name picks out. The names are exactly 3 to 8 and
+    /// 2013 to 2027, the same 21 the command-line tool and the bindings
+    /// take; `None` for any other, including the short forms 13 to 27
+    /// and years SketchUp has no release for.
     pub fn of_name(n: u32) -> Option<Release> {
         match n {
+            3..=8 => Release::ALL.into_iter().find(|r| u32::from(r.0) == n),
             2013..=2027 => Release::ALL
                 .into_iter()
                 .chain(Release::ARCHIVE)
                 .find(|r| u32::from(r.0) == n - 2000),
-            n => Release::ALL.into_iter().find(|r| u32::from(r.0) == n),
+            _ => None,
         }
     }
 

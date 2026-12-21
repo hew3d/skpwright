@@ -101,10 +101,15 @@ fn release_dir(r: Release) -> String {
     }
 }
 
-/// The release of a version number: `Release::of_name` takes 3 to 8 and
-/// 13 to 20 as they are written in a version string.
+/// The release of a version number: 3 to 8 as they are, 13 to 20 by the
+/// year `Release::of_name` takes.
 fn release_of(n: u8) -> Release {
-    Release::of_name(u32::from(n)).unwrap_or_else(|| panic!("no release {n}"))
+    let name = if n >= 13 {
+        u32::from(n) + 2000
+    } else {
+        u32::from(n)
+    };
+    Release::of_name(name).unwrap_or_else(|| panic!("no release {n}"))
 }
 
 /// The releases other than 2017 that the grammar holds: 3 to 8, 2013 to

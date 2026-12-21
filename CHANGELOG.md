@@ -21,7 +21,7 @@ A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON ou
 ### Changed
 
 - **Breaking:** The default target is the latest release, 2027, for every input. `skpwright convert` without `--to` writes 2027 (it wrote 2017 for a 2026-container file and by content as 2026 for any other), and `skpwright_write` writes 2027 as `skpwright_write_target` does with `"2027"` (it chose the revision by content). `Model.defaultTarget()` (JavaScript) and `Model.default_target()` (Python) return `"2027"` for every file. A directory given to `convert` also defaults to 2027 and no longer needs `--to`.
-- **Breaking:** The CLI, the C ABI, the JavaScript package and the Python package take exactly the 21 release names: `3` to `8` and `2013` to `2027`. The short forms `13` to `20` are refused (the C ABI's `skpwright_write_release` takes `3` to `8` and `2013` to `2027` as numbers). `Release::of_name` in the library is unchanged.
+- **Breaking:** The CLI, the C ABI, the JavaScript package and the Python package take exactly the 21 release names: `3` to `8` and `2013` to `2027`. The short forms `13` to `20` are refused (the C ABI's `skpwright_write_release` takes `3` to `8` and `2013` to `2027` as numbers). `Release::of_name` in the library takes the same 21 names and returns `None` for `13` to `27` and any other number; it took `13` to `20` before.
 - C ABI: `examples/smoke.c` takes the output path as a second argument and writes the converted file there.
 
 ## [0.7.1] (2026-12-19)

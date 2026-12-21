@@ -293,8 +293,7 @@ pub unsafe extern "C" fn skpwright_write_release(
         let Some(path) = c_str_arg(path, "path") else {
             return 1;
         };
-        let named = matches!(release, 3..=8 | 2013..=2027);
-        match skpwright::Release::of_name(release).filter(|r| named && written(r)) {
+        match skpwright::Release::of_name(release).filter(written) {
             Some(release) => write_release_to(h, path, release),
             None => {
                 set_error(&format!("release {release} is not one this library writes"));
