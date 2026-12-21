@@ -6,11 +6,9 @@ releases 2021 to 2027 (the 2026 container), read and written through one
 library. The evidence behind each release is in the
 [support matrix](#support-matrix).**
 
-SketchUp's native format has no public specification and, until now, no
-open-source reader; the only way to read a `.skp` has been Trimble's
-proprietary SDK. Skpwright documents the two containers, reads any file
-into one model, and writes that model back out as a file of any of those
-releases:
+SketchUp's native format has no public specification. Skpwright documents
+the two containers, reads any file into one model, and writes that model
+back out as a file of any of those releases:
 
 - **A format specification** — [`docs/SKP_FORMAT.md`](docs/SKP_FORMAT.md)
   plus the Kaitai Struct grammar [`ksy/skp.ksy`](ksy/skp.ksy), detailed
