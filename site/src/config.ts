@@ -100,8 +100,8 @@ export const config = {
   name: 'Skpwright',
   /** Placeholder until the site has an address. */
   siteUrl: 'https://skpwright.example',
-  /** The contact for commercial licensing; null until there is one. */
-  licensingContact: null as string | null,
+  /** The contact for commercial licensing; null hides the address. */
+  licensingContact: 'licensing@skpwright.com' as string | null,
   repoUrl,
   releasesUrl: `${repoUrl}/releases`,
   hewUrl: 'https://hew3d.com',
