@@ -5,7 +5,8 @@
 
 use std::path::PathBuf;
 
-use skpwright::{Body, Diagnostic, Document, Model, Record};
+use skpwright::unstable::{ArchiveDocument as Document, Body, Record};
+use skpwright::{Diagnostic, Model};
 
 fn corpus(name: &str) -> Vec<u8> {
     std::fs::read(

@@ -4,7 +4,7 @@ The evidence base for the 2026 container (`docs/SKP_FORMAT.md` §16), the
 format every current SketchUp release saves, the free web app included.
 Every model of the 2017 corpus is here as saved by SketchUp 2026
 (`{26.2.0}`), so its fully decoded 2017 original pins every value.
-`crates/skpwright/tests/read26.rs` checks every file here equivalent to
+`crates/skpwright/tests/archive_read.rs` checks every file here equivalent to
 its 2017 original — geometry, scene, materials, layers, UVs, scenes,
 guides and document settings — and the COLLADA-oracle tests run on these
 files as well as on the originals; `tools/skp26_check.py` does the

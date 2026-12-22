@@ -7,7 +7,8 @@
 mod common;
 mod written;
 
-use skpwright::{Container, Document, Model, Release, Watermark};
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{Container, Model, Release, Watermark};
 use std::collections::BTreeSet;
 use written::*;
 
@@ -36,7 +37,7 @@ fn one_watermark_reads_alike_in_every_release_and_in_the_2026_container() {
 
     let mut others = vec![(
         "pairs/make2017-web/d17-wm-pos-9.skp".to_string(),
-        Container::Zip,
+        Container::Archive,
     )];
     for r in RELEASES {
         others.push((
@@ -57,7 +58,7 @@ fn one_watermark_reads_alike_in_every_release_and_in_the_2026_container() {
             .watermarks
             .iter()
             .any(|w| settings(w) == settings(&expected[0]));
-        assert_eq!(in_style, container == Container::Zip, "{name}: style");
+        assert_eq!(in_style, container == Container::Archive, "{name}: style");
     }
 }
 
@@ -75,7 +76,7 @@ fn the_2026_writer_keeps_the_watermark_of_every_release() {
             .write()
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(b.container, Container::Zip, "{name}");
+        assert_eq!(b.container, Container::Archive, "{name}");
         let got = own(&b);
         assert_eq!(got.len(), 1, "{name}");
         assert_eq!(settings(&got[0]), settings(&expected[0]), "{name}");
@@ -252,7 +253,10 @@ fn a_stream_write_keeps_two_images_that_share_a_crc() {
     };
     m.watermarks = vec![with(&one), with(&two)];
     for release in [Release::R2013, Release::R2017] {
-        let (bytes, _) = m.to_release_with(release, env()).unwrap();
+        let bytes = m
+            .to_bytes(&skpwright::WriteOptions::new().release(release).env(env()))
+            .unwrap()
+            .bytes;
         let back = Model::parse(&bytes).unwrap();
         let got: Vec<_> = own(&back)
             .into_iter()

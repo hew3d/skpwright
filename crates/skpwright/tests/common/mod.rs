@@ -385,7 +385,7 @@ pub static SAME_GUID_ALLOWED: std::sync::atomic::AtomicBool =
 pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: bool) {
     // Every geometry check applies to both containers.
     let _ = a_is_2017;
-    if b.container == skpwright::Container::Zip {
+    if b.container == skpwright::Container::Archive {
         check!(is_archive_label(&b.version), "{what}: {}", b.version);
         // The conversion writes a fresh model GUID into meta/meta.dat.
         let guid = b.model_guid.as_deref().expect("2026 model GUID");
@@ -802,7 +802,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
             let mut out = Vec::new();
             if !kind.is_empty() {
                 let flags = !(kind == "material"
-                    && [a.container, b.container].contains(&skpwright::Container::Zip));
+                    && [a.container, b.container].contains(&skpwright::Container::Archive));
                 for d in &x.dictionaries {
                     let path = format!("{:?}", d.name);
                     dictionary_lines(kind, &path, d, same_container, flags, &mut out);
@@ -982,7 +982,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     if a_is_2017 {
         // Only a 2026 conversion turns the format; a 2017 file
         // written from the model keeps it.
-        if ua.length_format == 2 && b.container == skpwright::Container::Zip {
+        if ua.length_format == 2 && b.container == skpwright::Container::Archive {
             ua.length_format = 0;
             ua.length_unit = 1;
         }
@@ -1088,7 +1088,9 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         }
     };
     if b.styles.is_empty() {
-    } else if a.container != skpwright::Container::Zip && b.container == skpwright::Container::Zip {
+    } else if a.container != skpwright::Container::Archive
+        && b.container == skpwright::Container::Archive
+    {
         same_rendering(
             &a.rendering.as_ref().unwrap().style_view(),
             &b.styles[active].settings.style_view(),
@@ -1195,7 +1197,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     // of their places in the file, which no other file shares. The ZIP
     // container always stores them, and no stream layout is asked of it.
     let stored = |m: &Model| {
-        m.container == skpwright::Container::Zip
+        m.container == skpwright::Container::Archive
             || skpwright::Release::of_version(&m.version).is_none_or(|r| r.has_pids())
     };
     let same_ids = instance_pids(a) == instance_pids(b) && stored(a) && stored(b);

@@ -35,7 +35,7 @@ enum Failure {
 
 impl From<skpwright::Error> for Failure {
     fn from(e: skpwright::Error) -> Failure {
-        Failure::Library(e.0)
+        Failure::Library(e.to_string())
     }
 }
 
@@ -151,17 +151,20 @@ fn repr<'py>(py: Python<'py>, value: impl IntoPyObject<'py>) -> PyResult<String>
 }
 
 impl FileInfo {
-    fn new(container: Container, version: String, revision: Option<u16>) -> Result<Self, Failure> {
+    fn new(
+        container: Container,
+        release: Option<Release>,
+        version: String,
+        revision: Option<u16>,
+    ) -> Result<Self, Failure> {
         let name = match container {
             Container::Stream => "stream",
-            Container::Zip => "archive",
-            Container::Unknown => return Err(Failure::Library(NOT_SKETCHUP.into())),
+            Container::Archive => "archive",
+            _ => return Err(Failure::Library(NOT_SKETCHUP.into())),
         };
         Ok(FileInfo {
             container: name,
-            target: Release::of_version(&version)
-                .filter(|r| r.container() == container)
-                .map(release_name),
+            target: release.map(Release::name),
             version,
             revision,
         })
@@ -169,21 +172,17 @@ impl FileInfo {
 
     /// The identification of a file's bytes, without building a model.
     fn of_bytes(bytes: &[u8]) -> Result<Self, Failure> {
-        match skpwright::detect_container(bytes) {
-            Container::Stream => {
-                let (version, _) = skpwright::header_info(bytes)
-                    .ok_or_else(|| Failure::Library(NOT_SKETCHUP.into()))?;
-                FileInfo::new(Container::Stream, version, None)
+        match skpwright::inspect(bytes) {
+            Ok(found) => FileInfo::new(
+                found.container,
+                found.release,
+                found.version,
+                found.revision,
+            ),
+            Err(e) if e.kind() == skpwright::ErrorKind::NotSketchUp => {
+                Err(Failure::Library(NOT_SKETCHUP.into()))
             }
-            Container::Zip => {
-                let document = skpwright::Document::open(bytes)?;
-                FileInfo::new(
-                    Container::Zip,
-                    document.version().to_string(),
-                    document.revision().map(|r| r.number()),
-                )
-            }
-            Container::Unknown => Err(Failure::Library(NOT_SKETCHUP.into())),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -197,8 +196,9 @@ impl FileInfo {
         });
         FileInfo::new(
             model.container,
+            model.release(),
             model.version.clone(),
-            newer.or_else(|| model.revision.map(|r| r.number())),
+            newer.or(model.revision),
         )
     }
 }
@@ -221,34 +221,11 @@ impl Model {
     }
 }
 
-/// The release written when none is named.
-const DEFAULT_TARGET: &str = "2027";
-
-/// The names of the releases a file can be written for, oldest first: 3 to
-/// 8, then 2013 to 2027.
-const TARGETS: [&str; 21] = [
-    "3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016", "2017", "2018", "2019", "2020",
-    "2021", "2022", "2023", "2024", "2025", "2026", "2027",
-];
-
-/// The name of a release: `"3"` to `"8"`, or `"2013"` to `"2027"`.
-fn release_name(release: Release) -> &'static str {
-    Release::ALL
-        .into_iter()
-        .chain(Release::ARCHIVE)
-        .position(|r| r == release)
-        .map_or("", |i| TARGETS[i])
-}
-
-/// The release a name picks out: one of [`TARGETS`], and nothing else.
+/// The release a name picks out: one of the names of `Release::ALL`, and
+/// nothing else.
 fn target(name: &str) -> PyResult<Release> {
-    if !TARGETS.contains(&name) {
-        return Err(PyValueError::new_err(format!("unknown target \"{name}\"")));
-    }
-    name.parse::<u32>()
-        .ok()
-        .and_then(Release::of_name)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown target \"{name}\"")))
+    name.parse::<Release>()
+        .map_err(|_| PyValueError::new_err(format!("unknown target \"{name}\"")))
 }
 
 /// Refuse an existing `dest` before any work is done. [`write`] checks
@@ -285,7 +262,7 @@ impl Model {
 
     /// The name of the release the model is written for by default.
     fn default_target(&self) -> &'static str {
-        DEFAULT_TARGET
+        Release::LATEST.name()
     }
 
     /// The stored thumbnail, else the stored preview image.
@@ -310,8 +287,8 @@ impl Model {
         to: &str,
     ) -> PyResult<(Bound<'py, PyBytes>, Vec<String>)> {
         let target = target(to)?;
-        let (bytes, notes) = detached(py, || Ok(self.model.to_release(target)?))?;
-        Ok((PyBytes::new(py, &bytes), notes))
+        let written = detached(py, || Ok(self.model.to_bytes(&write_options(target))?))?;
+        Ok((PyBytes::new(py, &written.bytes), note_texts(&written.notes)))
     }
 
     /// Write the model to `path` for the release `to`; the notes.
@@ -320,11 +297,19 @@ impl Model {
         let target = target(to)?;
         check_dest(&path, force)?;
         detached(py, || {
-            let (bytes, notes) = self.model.to_release(target)?;
-            write(&path, &bytes, force)?;
-            Ok(notes)
+            let written = self.model.to_bytes(&write_options(target))?;
+            write(&path, &written.bytes, force)?;
+            Ok(note_texts(&written.notes))
         })
     }
+}
+
+fn write_options(target: skpwright::Release) -> skpwright::WriteOptions {
+    skpwright::WriteOptions::new().release(target)
+}
+
+fn note_texts(notes: &[skpwright::Note]) -> Vec<String> {
+    notes.iter().map(|n| n.to_string()).collect()
 }
 
 /// Parse a file, given as a path or as its bytes.
@@ -353,9 +338,9 @@ fn convert(
     check_dest(&dest, force)?;
     detached(py, || {
         let model = source.with_bytes(Model::parse)?;
-        let (bytes, notes) = model.model.to_release(target)?;
-        write(&dest, &bytes, force)?;
-        Ok(notes)
+        let written = model.model.to_bytes(&write_options(target))?;
+        write(&dest, &written.bytes, force)?;
+        Ok(note_texts(&written.notes))
     })
 }
 
@@ -363,7 +348,10 @@ fn convert(
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add("TARGETS", PyTuple::new(py, TARGETS)?)?;
+    m.add(
+        "TARGETS",
+        PyTuple::new(py, Release::ALL.iter().map(|r| r.name()))?,
+    )?;
     m.add("Error", py.get_type::<Error>())?;
     m.add_class::<FileInfo>()?;
     m.add_class::<Model>()?;

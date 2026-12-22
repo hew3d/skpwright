@@ -47,13 +47,20 @@ from `Model` alone, and the writer is built in two layers:
 
 | layer | type | what it holds | guarantee |
 |---|---|---|---|
-| document | `Document` (2026), `StreamDocument` (releases 3 to 2020) | the whole file, losslessly: header bytes, every archive entry (raw stream and decoded content), the full `model.dat` record tree; for the stream container every object of the stream | `Document::open(b).write() == b` |
-| model | `Model` | the decoded meaning | `Model::parse(Document::from_model(m).write()) ≡ m`, and the same through `StreamDocument::from_model(m, release)` |
+| document | `ArchiveDocument` (releases 2021 to 2027), `StreamDocument` (releases 3 to 2020) | the whole file, losslessly: header bytes, every archive entry (raw stream and decoded content), the full `model.dat` record tree; for the stream container every object of the stream | `Document::parse(b)?.to_bytes()? == b` |
+| model | `Model` | the decoded meaning | `Model::parse(m.to_bytes(options)?.bytes) ≡ m`, for a release of either container |
 
 The document layer is the substrate. Reading stays as it is: `Model::parse`
 is unchanged, and `Document::model()` produces the same `Model` from the
-tree. Authoring builds a `Document` from a `Model` and then uses the same
+tree. Authoring builds a document from a `Model` and then uses the same
 serializer as the round trip, so there is one writer, not two.
+
+The stable API has one type for the document layer, `Document`, which
+holds an `ArchiveDocument` or a `StreamDocument` and offers what both
+can do (`docs/SDK.md`, "Writing"). The two inner types are in
+`skpwright::unstable`, behind the `unstable` feature, and this document
+describes the layer by their names. `Document::as_archive` and
+`Document::as_stream`, with the same feature, return the inner document.
 
 ## The 2026 container
 
@@ -151,7 +158,7 @@ descends into). A record the reader does not know stays a leaf and is
 written back verbatim — a newer release's additions survive an edit.
 
 The reader's `Rec`/`Node` borrow the bytes; the document's tree owns
-them. `read26.rs` gains no second code path: it reads through an entry
+them. `archive_read.rs` gains no second code path: it reads through an entry
 source that both the file's archive and the in-memory document
 implement, so `Document::model()` and `Model::parse` are one function.
 
@@ -225,10 +232,25 @@ the version label said (§16.27). It refused a hand-edited file of 19 or
 above (the web app accepted it); no real file above 18 exists. Skpwright
 reads any revision (one above 18 as 18, with a diagnostic).
 
-A write names its target in one of three ways (`ArchiveTarget`):
+The stable API names a target by release: `WriteOptions::release`,
+2027 when none is named. `Model::write`, `Model::to_bytes` and
+`Document::from_model` take the options, and for a release from 2021 to
+2027 they write the row of that release in the build table (§16.27),
+with the row's label, revision, meta fields, history entry, gated
+records, and `material.xml` and `style.xml` names. The rows are
+`{21.1.332}` (revision 11), `{22.0.354}` (13), `{23.1.315}` (13),
+`{24.0.594}` (14), `{25.0.634}` (17), `{26.2.0}` (17) and `{27.0.267}`
+(18).
 
-- **By content** (`ByContent`, what `Document::from_model` and
-  `Model::write` do): `{26.2.0}` at revision 17 with the web app's meta
+Inside the crate, and for a caller with the `unstable` feature, an
+archive write names its target in one of three ways
+(`unstable::ArchiveTarget`, taken by `Model::to_archive` and
+`ArchiveDocument::from_model_for`):
+
+- **By release** (`Release(r)`): the row of that release, as above.
+  This is the form the stable API uses.
+- **By content** (`ByContent`, what `ArchiveDocument::from_model`
+  does): `{26.2.0}` at revision 17 with the web app's meta
   fields, or `{27.0.267}` at revision 18 with SketchUp 2027's when the
   model holds a feature first seen in SketchUp 2027
   (`Model::min_revision`, `Feature::since`) or was read from a file of
@@ -236,17 +258,11 @@ A write names its target in one of three ways (`ArchiveTarget`):
   such a feature: the setting is the display settings', and a scene's is
   written off with a note. The header label is the row's, also for a
   model read from a `{26.x}` desktop save. The choice of 18 for those features is a convention:
-  SketchUp 2027 opens a revision-17 file with a hatch pattern.
+  SketchUp 2027 opens a revision-17 file with a hatch pattern. No stable
+  call writes by content.
 - **By revision** (`Revision(r)`): 17 or 18 exactly. 17 leaves out what
   only 18 holds, with a note per kind of thing left out. Any other
   revision is an error.
-- **By release** (`Release(r)`, what `Model::write_as` and
-  `Model::to_release` do for 2021 to 2027): the row of that release in
-  the build table (§16.27), with the row's label, revision, meta fields,
-  history entry, gated records, and `material.xml` and `style.xml` names.
-  The rows are `{21.1.332}` (revision 11), `{22.0.354}` (13),
-  `{23.1.315}` (13), `{24.0.594}` (14), `{25.0.634}` (17), `{26.2.0}`
-  (17) and `{27.0.267}` (18).
 
 A row drops what its build does not hold. A feature, a style setting or
 a material property that carried content adds a note for its kind
@@ -258,7 +274,7 @@ revision and build: none of its setters adds a record its file lacks.
 
 ### Authoring from a `Model`
 
-`Document::from_model` emits every top-level section of §16.3 in the
+`ArchiveDocument::from_model` emits every top-level section of §16.3 in the
 observed order, filling decoded fields from the `Model` and every
 undecoded field with the constant the corpus shows. An entity keeps its
 persistent id (so scene references written from the model still name
@@ -355,7 +371,7 @@ acceptance, not assumed.
 ### What `Model` must carry for the round trip
 
 The model-level guarantee is checked with the equivalence harness of
-`tests/read26.rs` (geometry by content, scene, appearance, UVs,
+`tests/read_archive.rs` (geometry by content, scene, appearance, UVs,
 materials, layers, scenes, guides, definitions, instances, settings).
 Everything that harness compares must survive `Model → Document → Model`,
 which closes these gaps in `Model` (API additions; 0.5.0):
@@ -390,7 +406,7 @@ the model-level path, and that is documented as such.
 holds: hatch patterns, layer folders and line styles, physically
 based materials, environments, the coordinate reference system, snaps,
 procedures and the newer page settings (`SKP_FORMAT.md` §16.17 to
-§16.26). `Document::from_model` writes them, and `Document::model()`
+§16.26). `ArchiveDocument::from_model` writes them, and `Document::model()`
 reads them back to an equal `Features`, for every file of `corpus/2027`
 (`tests/post2017_*.rs`).
 
@@ -651,14 +667,14 @@ records, as release 2017 writes it; §14 derives every other release from
 that layout as delta rules. The implementation holds the grammar once,
 parameterized by release:
 
-- **The codec** (`ar17.rs`) reads and writes with the same calls. A
+- **The codec** (`stream_ar.rs`) reads and writes with the same calls. A
   field method takes `&mut` to a value and fills it from the stream or
   emits it, so a record layout is one function and the two directions
   cannot disagree. The codec owns what records share: the slot counter,
   class declaration at first use, back-references, the big-tag escape
   past slot 0x7FFF, string length escalation, the presence-masked
   persistent id.
-- **The typed document** (`file17.rs`) is every class that occurs as an
+- **The typed document** (`stream_file.rs`) is every class that occurs as an
   object, and the document-level fields between objects, as structs.
   Decoded fields are typed; fields that are not understood are kept as
   the bytes they hold. A pointer is null, a new object, or a reference
@@ -689,12 +705,12 @@ opacity. Entities are addressed by persistent id; a stream-container file can re
 an id inside definitions (§10.10), and such an id is refused rather
 than resolved to one of its entities. Each setter is verified by writing
 the file and reading it back on the continuous walk with zero desync
-(`tests/write17.rs`), and SketchUp Make 2017 opens an edited file.
+(`tests/write_stream.rs`), and SketchUp Make 2017 opens an edited file.
 
 ### Tier 2: authoring from a `Model`
 
 `StreamDocument::from_model(&model, release)` builds the typed document
-from a `Model` (`build17.rs`) and writes it, as release 2017 or any
+from a `Model` (`stream_build.rs`) and writes it, as release 2017 or any
 other release the grammar holds. The document is built in stream order,
 because an object is written where it is first mentioned:
 
@@ -848,14 +864,14 @@ does, and that is therefore neither read nor written:
 
 Established by opening files in SketchUp Make 2017, saving each again
 from SketchUp and comparing the save with the file that was written,
-under the reader's equivalence harness (`tests/resave17.rs`, opt-in
+under the reader's equivalence harness (`tests/resave_stream.rs`, opt-in
 through `SKPWRIGHT_RESAVE17_PAIRS`). SketchUp's save of one of its own
 files reads equivalent to that file (feature-pack, theater-2017), so
 the comparison is a sound oracle: a difference is the writer's.
 
 Each choice the writer makes that no SketchUp save does was tried
 alone, in a file SketchUp saved with that one choice applied
-(`SKPWRIGHT_VARIANTS_DIR=<dir> cargo test -p skpwright --release --lib
+(`SKPWRIGHT_VARIANTS_DIR=<dir> cargo test -p skpwright --release --features unstable --lib
 variants` writes them, with a control). SketchUp opens every one
 without a dialog:
 
@@ -896,15 +912,15 @@ Every claim above is a test; the corpus is the oracle throughout.
 | test | what it proves |
 |---|---|
 | `deflate.rs` unit tests | each of the 1,224 corpus streams re-encodes to its original bytes (level 1, level 9 and stored; the 2027 corpus included); every stream inflates back with `miniz_oxide` |
-| `doc26.rs` unit tests | `Document::open(b).write() == b` for every 2026 file, twice: with the original streams, and after invalidating every entry so it re-encodes from decoded content; the tree serializes back to `model.dat` after being fully parsed; a stored (method 0) entry is re-encoded rather than copied |
-| `tests/write26.rs` | `Model::parse(Document::from_model(&Model::parse(f)).write())` is equivalent to `Model::parse(f)` under the `read26.rs` harness, for every 2017 and 2026 corpus file and theater; written files read with zero diagnostics; a model with dangling indices or an unclosed face ring is refused with a message |
-| `tests/edit26.rs` | one-field edits change only the intended record; the rest of `model.dat` and every other entry are byte-identical |
-| `tests/write17.rs` | stream container, tier 1: copies are identical; each setter round-trips on the continuous walk with zero desync and converts to 2026 with the edit; an id the file reuses across definitions is refused |
-| `file17.rs` unit tests | the whole-file grammar: every release-2017 corpus file reads to its last byte and writes back identical through a store map assigned anew; with `SKPWRIGHT_WRITE_MODELS`, every local release-2017 file too, a file with an undecoded structure counted and named |
-| `tests/author17.rs` | stream container, tier 2: `StreamDocument::from_model` (release 2017) of every 2017 and 2026 corpus model and both theater files reads on the continuous walk with zero desync and no fallback, equivalent to its source under the reader's harness; opt-in, every local model writes, passes the grammar and reads back with the same shape |
+| `archive_doc.rs` unit tests | `ArchiveDocument::open(b).write() == b` for every 2026 file, twice: with the original streams, and after invalidating every entry so it re-encodes from decoded content; the tree serializes back to `model.dat` after being fully parsed; a stored (method 0) entry is re-encoded rather than copied |
+| `tests/write_archive.rs` | `Model::parse(ArchiveDocument::from_model(&Model::parse(f)).write())` is equivalent to `Model::parse(f)` under the `read_archive.rs` harness, for every 2017 and 2026 corpus file and theater; written files read with zero diagnostics; a model with dangling indices or an unclosed face ring is refused with a message |
+| `tests/edit_archive.rs` | one-field edits change only the intended record; the rest of `model.dat` and every other entry are byte-identical |
+| `tests/write_stream.rs` | stream container, tier 1: copies are identical; each setter round-trips on the continuous walk with zero desync and converts to 2026 with the edit; an id the file reuses across definitions is refused |
+| `stream_file.rs` unit tests | the whole-file grammar: every release-2017 corpus file reads to its last byte and writes back identical through a store map assigned anew; with `SKPWRIGHT_WRITE_MODELS`, every local release-2017 file too, a file with an undecoded structure counted and named |
+| `tests/author_stream.rs` | stream container, tier 2: `StreamDocument::from_model` (release 2017) of every 2017 and 2026 corpus model and both theater files reads on the continuous walk with zero desync and no fallback, equivalent to its source under the reader's harness; opt-in, every local model writes, passes the grammar and reads back with the same shape |
 | `tests/author_built.rs` | a model built in code, with no ids and no file behind it, writes to both containers and reads back; so does an empty model |
-| `tests/post2017_hatch.rs`, `post2017_layers_render.rs`, `post2017_pbr_env.rs`, `post2017_pages_misc.rs` | the files of `corpus/2027`: the authored values read as typed; `Document::open(b).write() == b`; model to file to model gives an equal `Features`; the side files written equal SketchUp's; a model without features writes none of the records below 2027, and at 2027 only the five every save holds; a reference that names nothing is refused; the JSON names the features. A few single-option files that are not in the corpus run when the authoring folder exists |
-| `tests/revision26.rs` | the model revision (§16.27): 17 for every file of `corpus/2026`, 18 for every SketchUp 2027 file; the `rev-` files read at their stamped revision, a revision above 18 (the corpus file and a synthetic one with an unknown record) as 18 with its diagnostic; `ByContent` picks 17 or 18 by content and keeps a file's own revision; `Revision(R17)` leaves each kind of revision-18 feature out with a note; only 17 and 18 are written; the save history read, carried and recorded |
+| `tests/post2017_hatch.rs`, `post2017_layers_render.rs`, `post2017_pbr_env.rs`, `post2017_pages_misc.rs` | the files of `corpus/2027`: the authored values read as typed; `ArchiveDocument::open(b).write() == b`; model to file to model gives an equal `Features`; the side files written equal SketchUp's; a model without features writes none of the records below 2027, and at 2027 only the five every save holds; a reference that names nothing is refused; the JSON names the features. A few single-option files that are not in the corpus run when the authoring folder exists |
+| `tests/revision_archive.rs` | the model revision (§16.27): 17 for every file of `corpus/2026`, 18 for every SketchUp 2027 file; the `rev-` files read at their stamped revision, a revision above 18 (the corpus file and a synthetic one with an unknown record) as 18 with its diagnostic; `ArchiveTarget::ByContent` picks 17 or 18 by content and keeps a file's own revision; `ArchiveTarget::Revision(R17)` leaves each kind of revision-18 feature out with a note; only 17 and 18 are written; the save history read, carried and recorded |
 | `tests/saves_committed.rs` | every committed save of 2021 to 2025: its hash, label, revision and line are the ones its README states; it verifies, repacks and rewrites through the record tree to itself, reads with no unknown record, and converts to a stream release |
 | `tests/saves21.rs` (opt-in, `SKPWRIGHT_SAVES21_DIR`) | the 267 saves of `corpus/saves-2021-2025.sha256`: each is present with its hash, reads whole and repacks byte for byte with no unknown record; a rebuild keeps its previews, option sets, meta strings and nested dictionaries. `tests/integrity_word.rs` and `tests/nested_dictionaries.rs` have a part under the same variable |
 | `tests/carried_values.rs`, `carried_option_sets.rs`, `carried_style_values.rs`, `carried_memory.rs`, `material_thumbnails.rs`, `nested_dictionaries.rs`, `face_planes.rs` | each carried value is written back while its owner is as read, and the row default after an edit, a rename, a reorder or a removal; a row drops what it does not hold; a face's plane is written bit for bit to both containers |
@@ -917,8 +933,8 @@ Every claim above is a test; the corpus is the oracle throughout.
 | `tests/archive_releases.rs` | `Release` for 2021 to 2027: a year names one and a bare number does not, a label of major 21 to 27 names one, `Model::release()` for files of both containers, and no stream layout answers for one |
 | `tests/defects_years.rs` | cases the saves of 2021 to 2025 raised: only a material with a set `pbrMR` block is physically based, a by-content write of an old save stays at revision 17, each unit is spelled as saves spell it |
 | `tests/mutation_builds.rs` (`--features mutation`) | the mutation matrix over the build table (`DEVELOPMENT.md`): each value of each row made wrong fails the rebuild check of a committed save, or is listed by name with its reason |
-| `tests/resave26.rs` (opt-in) | SketchUp's re-save of a written file reads equivalent to it, through the same harness |
-| `tests/resave17.rs` (opt-in) | SketchUp Make 2017's save of a written release-2017 file reads equivalent to it and passes the whole-file grammar |
+| `tests/resave_archive.rs` (opt-in) | SketchUp's re-save of a written file reads equivalent to it, through the same harness |
+| `tests/resave_stream.rs` (opt-in) | SketchUp Make 2017's save of a written release-2017 file reads equivalent to it and passes the whole-file grammar |
 | acceptance (SketchUp) | release 2017: SketchUp Make 2017 driven locally through the accessibility API, for in-place edits and for written files. 2026: files opened in the SketchUp web app and re-saved; the re-save is compared to the file Skpwright wrote. Releases 2018 to 2020 and the post-2017 features: files written by Skpwright opened and re-saved in SketchUp 2027, whose content matched the written files apart from the thumbnails it regenerates. Releases 2021 to 2025: the committed saves, files written for each release and rebuilds of committed saves at their own row opened in the SketchUp web app with no error; each download matched its upload in content apart from what the app changes on any re-save (§16.28). The current output went through the web app as well: `box.skp` and `house.skp` written for 2026 and 2027, one committed save of each release 2021 to 2025 and `theater-2026.skp` rebuilt at their own rows, files with material and layer previews, an edited file with one thumbnail and one with none, and files with nested dictionaries and watermarks. All opened with no error or integrity warning, and each download matched its control in content. A written 2017 model's download differs from the download of the 2017 file itself in one thing, an empty `SU_DefinitionSet` dictionary the app adds to each definition when it converts a stream file. Three files with nested dictionaries written from `corpus/2017/attr-nested.skp` opened the same way: the model written for 2027, that file written back as 2017, and `corpus/2027/attr-nested.skp` with `a` of each `outer` changed from 1 to 7. Each download holds every level on the model, the face and the material, and the third holds 7 in all three. A written environment is kept in the download; the app showed no environment panel to check it on screen |
 
 Fuzz-shaped hardening carries over from the reader: the document layer
@@ -927,36 +943,54 @@ implausible sizes) and never panics on hostile input.
 
 ## API surface
 
-```rust
-// Lossless document (2026 container, a file of any release 2021 to 2027)
-let mut doc = skpwright::Document::open(&bytes)?;      // or Document::read(path)
-let model = doc.model()?;                              // the same Model as Model::parse
-doc.set_material_color("Wall", [200, 30, 30], 1.0)?; // a surgical edit
-let out = doc.write()?;                              // Vec<u8>
+The stable API, which `docs/SDK.md` documents in full:
 
-// Authoring
-let doc = skpwright::Document::from_model(&model)?;
-std::fs::write("out.skp", doc.write()?)?;
-model.write("out.skp")?;                             // the same, in one call
+```rust
+use skpwright::{Document, Model, Release, WriteEnv, WriteOptions};
+
+// Lossless document, a file of either container
+let mut doc = Document::parse(&bytes)?;              // or Document::read(path)
+let model = doc.model()?;                            // the same Model as Model::parse
+doc.set_material_color("Wall", [200, 30, 30], 1.0)?; // a surgical edit
+doc.set_vertex(pid, [x, y, z])?;                     // meters
+doc.verify(&bytes)?;                                 // fails after an edit: the bytes differ
+let out = doc.to_bytes()?;                           // Vec<u8>
+
+// Authoring: release 2027 unless the options name another
+model.write("out.skp", &WriteOptions::default())?;
+let options = WriteOptions::new().release(Release::R2017);
+let notes = model.write("out-2017.skp", &options)?;  // what the file could not take
+let written = model.to_bytes(&WriteOptions::new().release(Release::R2023))?;
+let doc = Document::from_model(&model, &options)?;   // the document before its bytes are taken
+for note in doc.notes() { /* the same notes */ }
+
+// The save time and seed from the caller instead of the system
+let env = WriteEnv::new(unix_time, seed);
+let written = model.to_bytes(&WriteOptions::new().release(Release::R2017).env(env))?;
+```
+
+With the `unstable` feature, the inner documents and the other two
+target forms:
+
+```rust
+use skpwright::unstable::{ArchiveDocument, ArchiveTarget, Revision, StreamDocument};
+
+// Archive container, a file of any release 2021 to 2027
+let mut ad = ArchiveDocument::open(&bytes)?;
+let mut root = ad.tree()?;                           // the record tree of model.dat
+ad.set_tree(&root);
+let out = ad.write()?;
+let ad = ArchiveDocument::from_model(&model)?;       // by content
+let ad = ArchiveDocument::from_model_for(&model, ArchiveTarget::Revision(Revision::R17))?;
+let (bytes, notes) = model.to_archive(ArchiveTarget::ByContent)?;
 
 // Stream container, a file of any release 3 to 2020
-let mut sd = skpwright::StreamDocument::open(&bytes)?;
+let mut sd = StreamDocument::open(&bytes)?;
 sd.set_vertex(pid, [x, y, z])?;                      // same-length edit
 sd.verify()?;                                        // the whole-file grammar
 let out = sd.write();
-
-let sd = skpwright::StreamDocument::from_model(&model, skpwright::Release::R2017)?;
+let sd = StreamDocument::from_model_with(&model, Release::R2017, env)?;
 for note in sd.notes() { /* what the file could not take */ }
-let notes = model.write_as("out.skp", skpwright::Release::R2017)?;  // the same, in one call
-
-// 2026 container, as one release 2021 to 2027
-let notes = model.write_as("out.skp", skpwright::Release::R2023)?;
-let (bytes, notes) = model.to_archive(skpwright::ArchiveTarget::Release(skpwright::Release::R2023))?;
-
-// The save time and seed from the caller instead of the system
-let env = skpwright::WriteEnv { unix_time, seed };
-let doc = skpwright::Document::from_model_with(&model, env)?;
-let sd = skpwright::StreamDocument::from_model_with(&model, skpwright::Release::R2017, env)?;
 ```
 
 Authoring reads the system clock for the save time and draws entropy
@@ -988,7 +1022,7 @@ indices do not fit together before either writer runs.
 Established by opening files in the SketchUp web app: single-change
 variants of `box.skp`, then whole files Skpwright wrote, each re-saved by
 SketchUp and the re-save compared to the written file with the same
-equivalence harness the reader tests use (`tests/resave26.rs`, opt-in
+equivalence harness the reader tests use (`tests/resave_archive.rs`, opt-in
 through `SKPWRIGHT_RESAVE_PAIRS`). SketchUp's re-save of an unmodified
 corpus file reads equivalent to that file, so the comparison is a sound
 oracle.
@@ -1033,7 +1067,7 @@ scene's saved-property flags, and a few settings of single files
 1. **zlib-exact DEFLATE and the ZIP writer** — corpus re-pack identity. Done.
 2. **Lossless `Document`** — tree, entries, `open`/`write`/`model`, the
    round-trip tests, `skpwright copy`. Done.
-3. **Authoring** — `Document::from_model`, XML and PNG writers, the
+3. **Authoring** — `ArchiveDocument::from_model`, XML and PNG writers, the
    `Model` additions, `skpwright convert`, the equivalence tests over the
    whole corpus, SketchUp acceptance of a set of written files. Done.
 4. **Surgical edits** — typed setters over the tree with the
@@ -1043,16 +1077,18 @@ scene's saved-property flags, and a few settings of single files
    round trip, authoring from a `Model`, `skpwright convert`, acceptance
    by SketchUp Make 2017. Done.
 7. **Every release** — the per-release rules of `SKP_FORMAT.md` §14 in
-   one grammar, `Model::write_as` for releases 3 to 2017, the checkpoint
+   one grammar, `Model::write` for releases 3 to 2017, the checkpoint
    sets and the mutation test over them. Done.
 8. **Releases 2018 to 2020 and the post-2017 features** — the rules of
    `SKP_FORMAT.md` §14.5 in the same grammar, `Model::features` and its
    reader and writer for the 2026 container (§16.17 to §16.26), the
    `corpus/2027` files and their tests. Done.
 9. **Releases 2021 to 2025** — the build table of `SKP_FORMAT.md`
-   §16.27 and the writer that follows it, `Model::write_as` for 2021 to
+   §16.27 and the writer that follows it, `Model::write` for 2021 to
    2027, the saves of `corpus/2021` to `corpus/2025`, the conformance and
    rebuild checks and the mutation matrix over the table. Done.
 
-Each phase ends with the full gate (`cargo test --workspace --release`,
-`scripts/verify.sh`) and an adversarial review before the next begins.
+Each phase ends with the full gate (`cargo test --workspace --release
+--exclude skpwright-api-tests`, `cargo test --release -p
+skpwright-api-tests`, `scripts/verify.sh`) and an adversarial review
+before the next begins.

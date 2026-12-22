@@ -7,7 +7,8 @@
 
 use std::path::PathBuf;
 
-use skpwright::{Document, Model, Owner, Release, StreamDocument, Value, WriteEnv};
+use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
+use skpwright::{Model, Owner, Release, Value, WriteEnv};
 
 const CASES: [(&str, Owner, &str); 19] = [
     ("j-attr-style", Owner::CurrentStyle, "v"),
@@ -105,16 +106,10 @@ fn each_owner_holds_its_dictionary() {
 fn written_and_read_back_they_stay() {
     for (name, owner, value) in CASES {
         let m = model(name);
-        let bytes = Document::from_model_with(
-            &m,
-            WriteEnv {
-                unix_time: 1_700_000_000,
-                seed: 7,
-            },
-        )
-        .unwrap()
-        .write()
-        .unwrap();
+        let bytes = Document::from_model_with(&m, WriteEnv::new(1_700_000_000, 7))
+            .unwrap()
+            .write()
+            .unwrap();
         let back = Model::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(
             holds(&back, owner, value),

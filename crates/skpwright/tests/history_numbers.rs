@@ -14,7 +14,8 @@ mod history;
 mod written;
 
 use common::{corpus_bytes, model};
-use skpwright::{ArchiveTarget, Build, Document, Model, Release};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build};
+use skpwright::{Model, Release};
 use written::*;
 
 /// The desktop rows that write numbers.

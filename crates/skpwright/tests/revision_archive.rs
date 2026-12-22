@@ -7,15 +7,11 @@
 mod common;
 
 use common::{corpus_bytes, model};
-use skpwright::{
-    ArchiveTarget, Diagnostic, Document, Feature, Model, Revision, SaveEntry, WriteEnv,
-};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Revision};
+use skpwright::{Diagnostic, Feature, Model, SaveEntry, WriteEnv};
 
 fn env() -> WriteEnv {
-    WriteEnv {
-        unix_time: 1_800_000_000,
-        seed: 11,
-    }
+    WriteEnv::new(1_800_000_000, 11)
 }
 
 fn newer(m: &Model) -> Option<(u16, u16, usize)> {
@@ -65,7 +61,7 @@ fn every_2026_file_is_revision_17_and_every_2027_file_18() {
             }
             let rel = format!("{dir}/{name}");
             let m = model(&rel);
-            assert_eq!(m.revision(), Some(rev), "{rel}");
+            assert_eq!(m.revision(), Some(rev.number()), "{rel}");
             assert_eq!(mismatch(&m), None, "{rel}");
             let doc = Document::open(&corpus_bytes(&rel)).unwrap();
             assert_eq!(doc.revision(), Some(rev), "{rel}");
@@ -74,7 +70,7 @@ fn every_2026_file_is_revision_17_and_every_2027_file_18() {
         assert!(n > 50, "{dir}: {n} files");
     }
     let t = model("third-party/theater-2026.skp");
-    assert_eq!(t.revision(), Some(Revision::R17));
+    assert_eq!(t.revision(), Some(17));
     // A stream-container model has none.
     assert_eq!(model("2017/box.skp").revision(), None);
     assert!(model("2017/box.skp").save_history().is_empty());
@@ -84,22 +80,22 @@ fn every_2026_file_is_revision_17_and_every_2027_file_18() {
 fn the_stamped_revision_files_read_with_their_revision() {
     // Revision 0 opens in SketchUp 2027 and reads as itself.
     let m = model("2027/rev-r74-0-box.skp");
-    assert_eq!(m.revision(), Some(Revision(0)));
+    assert_eq!(m.revision(), Some(0));
     assert_eq!(mismatch(&m), Some((0, 0x11)));
     // Revision 17 with a hatch pattern: read as 17, the hatch kept.
     let m = model("2027/rev-r74-17-hatch.skp");
-    assert_eq!(m.revision(), Some(Revision::R17));
+    assert_eq!(m.revision(), Some(17));
     assert_eq!(mismatch(&m), None);
     assert_eq!(m.features.hatch_patterns.len(), 1);
     // A header byte of 99 beside a meta revision of 18: the meta wins.
     let m = model("2027/rev-hdr-99.skp");
-    assert_eq!(m.revision(), Some(Revision::R18));
+    assert_eq!(m.revision(), Some(18));
     assert_eq!(mismatch(&m), Some((18, 99)));
     assert_eq!(newer(&m), None);
     // The version label, 0x76 and 0x77 do not change the revision.
     for f in ["rev-ver-25", "rev-r76-99", "rev-r77-9"] {
         let m = model(&format!("2027/{f}.skp"));
-        assert_eq!(m.revision(), Some(Revision::R18), "{f}");
+        assert_eq!(m.revision(), Some(18), "{f}");
         assert_eq!(m.features.hatch_patterns.len(), 1, "{f}");
     }
     assert_eq!(model("2027/rev-ver-25.skp").version, "{25.0.000}");
@@ -109,7 +105,7 @@ fn the_stamped_revision_files_read_with_their_revision() {
 fn a_newer_revision_reads_as_the_newest_with_a_note() {
     // SketchUp 2027 refuses this file; the reader reads it as 18.
     let m = model("2027/rev-r74-19-refused.skp");
-    assert_eq!(m.revision(), Some(Revision::R18));
+    assert_eq!(m.revision(), Some(18));
     assert_eq!(newer(&m), Some((19, 18, 0)));
     assert_eq!(m.features.hatch_patterns.len(), 1);
     let doc = Document::open(&corpus_bytes("2027/rev-r74-19-refused.skp")).unwrap();
@@ -120,12 +116,12 @@ fn a_newer_revision_reads_as_the_newest_with_a_note() {
     let file = stamp_meta_revision(&corpus_bytes("2026/box.skp"), 19);
     let mut doc = Document::open(&file).unwrap();
     let mut root = doc.tree().unwrap();
-    if let skpwright::Body::Kids(kids) = &mut root.body {
-        kids.push(skpwright::Record::u32(0x0299, 5));
+    if let skpwright::unstable::Body::Kids(kids) = &mut root.body {
+        kids.push(skpwright::unstable::Record::u32(0x0299, 5));
     }
     doc.set_tree(&root);
     let m = Model::parse(&doc.write().unwrap()).unwrap();
-    assert_eq!(m.revision(), Some(Revision::R18));
+    assert_eq!(m.revision(), Some(18));
     assert_eq!(newer(&m), Some((19, 18, 1)));
     assert_eq!(mismatch(&m), Some((19, 0x11)));
     let base = model("2026/box.skp");
@@ -141,7 +137,7 @@ fn by_content_picks_the_lowest_revision_that_holds_the_model() {
     let check = |m: &Model, rev: Revision, label: &str| {
         let (bytes, _) = m.to_archive_with(ArchiveTarget::ByContent, env()).unwrap();
         let back = Model::parse(&bytes).unwrap();
-        assert_eq!(back.revision(), Some(rev));
+        assert_eq!(back.revision(), Some(rev.number()));
         assert_eq!(back.version, label);
         assert_eq!(mismatch(&back), None);
         let doc = Document::open(&bytes).unwrap();
@@ -150,13 +146,13 @@ fn by_content_picks_the_lowest_revision_that_holds_the_model() {
     };
     // A model of the stream container without post-2017 features.
     let m = model("2017/box.skp");
-    assert_eq!(m.min_revision(), Revision::R17);
+    assert_eq!(m.min_revision(), 17);
     check(&m, Revision::R17, "{26.2.0}");
     // The corpus box of each revision keeps its revision.
     check(&model("2026/box.skp"), Revision::R17, "{26.2.0}");
     let h = model("2027/f-hatch-pattern.skp");
     assert_eq!(h.features_used(), vec![Feature::HatchPatterns]);
-    assert_eq!(h.min_revision(), Revision::R18);
+    assert_eq!(h.min_revision(), 18);
     check(&h, Revision::R18, "{27.0.267}");
     // A revision-17 file with a hatch is written at 18.
     check(
@@ -181,7 +177,7 @@ fn by_content_picks_the_lowest_revision_that_holds_the_model() {
     // A model of SketchUp 2027 without any post-2017 feature stays at 18.
     let mut m = model("2027/f-hatch-pattern.skp");
     m.features = Default::default();
-    assert_eq!(m.min_revision(), Revision::R17);
+    assert_eq!(m.min_revision(), 17);
     check(&m, Revision::R18, "{27.0.267}");
 }
 
@@ -193,7 +189,7 @@ fn revision_17_leaves_out_what_only_18_holds() {
         .to_archive_with(ArchiveTarget::Revision(Revision::R17), env())
         .unwrap();
     let back = Model::parse(&bytes).unwrap();
-    assert_eq!(back.revision(), Some(Revision::R17));
+    assert_eq!(back.revision(), Some(17));
     assert_eq!(back.version, "{26.2.0}");
     assert!(back.features.is_empty(), "{:?}", back.features.used());
     assert_eq!(back.materials.len(), h.materials.len());
@@ -237,8 +233,8 @@ fn revision_17_leaves_out_what_only_18_holds() {
             "{f}: {notes:?}"
         );
         let back = Model::parse(&bytes).unwrap_or_else(|e| panic!("{f}: {e}"));
-        assert_eq!(back.revision(), Some(Revision::R17), "{f}");
-        assert_eq!(back.min_revision(), Revision::R17, "{f}");
+        assert_eq!(back.revision(), Some(17), "{f}");
+        assert_eq!(back.min_revision(), 17, "{f}");
         assert!(
             back.rendering
                 .as_ref()
@@ -253,7 +249,7 @@ fn revision_17_leaves_out_what_only_18_holds() {
         .unwrap();
     assert!(notes.iter().all(|n| !n.contains("revision")), "{notes:?}");
     let back = Model::parse(&bytes).unwrap();
-    assert_eq!(back.revision(), Some(Revision::R18));
+    assert_eq!(back.revision(), Some(18));
     assert_eq!(back.features.hatch_patterns, h.features.hatch_patterns);
     assert_eq!(back.features.material_hatch, h.features.material_hatch);
 
@@ -271,7 +267,7 @@ fn only_revisions_17_and_18_are_written() {
         let e = m
             .to_archive_with(ArchiveTarget::Revision(Revision(r)), env())
             .unwrap_err();
-        assert!(e.0.contains("revision 17 or 18"), "{r}: {}", e.0);
+        assert!(e.to_string().contains("revision 17 or 18"), "{r}: {}", e);
         assert!(Document::from_model_for(&m, ArchiveTarget::Revision(Revision(r))).is_err());
     }
     // The 2027 box at 17: written as a 2026 file.
@@ -324,7 +320,7 @@ fn the_save_history_is_read_and_carried() {
             "SketchUp Client (MacQt) 27.0.267"
         ]
     );
-    assert_eq!(resaved.revision(), Some(Revision::R18));
+    assert_eq!(resaved.revision(), Some(18));
     assert_eq!(resaved.save_history()[1].time, web.save_history()[1].time);
     let resaved = model("2027/rev-resave-hatch.skp");
     assert_eq!(resaved.save_history().len(), 2);
@@ -473,9 +469,9 @@ fn a_damaged_meta_dat_reads_with_a_diagnostic_and_never_panics() {
             "{name}"
         );
         if name.starts_with("0x78") {
-            assert_eq!(m.revision(), Some(Revision::R18), "{name}");
+            assert_eq!(m.revision(), Some(18), "{name}");
         } else {
-            assert_eq!(m.revision(), Some(Revision::R17), "{name}");
+            assert_eq!(m.revision(), Some(17), "{name}");
         }
         // Informational: not a desync, and visible in the JSON.
         assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{name}");

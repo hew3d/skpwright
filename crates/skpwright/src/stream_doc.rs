@@ -37,7 +37,7 @@ enum Site {
 /// release the grammar does not hold is refused by its release
 /// ([`crate::Release::grammar`]).
 pub(crate) fn repacked(d: &[u8]) -> Result<Vec<u8>, Error> {
-    crate::file17::File17::read(d)?.write()
+    crate::stream_file::File17::read(d)?.write()
 }
 
 /// [`StreamDocument::verify`] of a file's bytes.
@@ -51,20 +51,20 @@ pub(crate) fn verify(d: &[u8]) -> Result<(), Error> {
         .zip(d)
         .position(|(a, b)| a != b)
         .unwrap_or(written.len().min(d.len()));
-    Err(Error(format!(
+    Err(Error::damaged(format!(
         "the file does not reproduce from its records: first difference at {at:#x}"
     )))
 }
 
 /// [`StreamDocument::records`] of a file's bytes.
 pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
-    crate::file17::File17::read(d).map(|f| crate::file17::describe(&f))
+    crate::stream_file::File17::read(d).map(|f| crate::stream_file::describe(&f))
 }
 
 /// A file of the stream container — any SketchUp release from 3 to 8
 /// and 2013 to 2020 (`SKP_FORMAT.md` §2–§14) — byte for byte, with
-/// in-place setters. The 2026 container's counterpart is
-/// [`Document`](crate::Document).
+/// in-place setters. The archive container's counterpart is
+/// `ArchiveDocument`.
 #[derive(Debug, Clone)]
 pub struct StreamDocument {
     bytes: Vec<u8>,
@@ -86,11 +86,13 @@ impl StreamDocument {
     /// refused, since no field offset would be trustworthy.
     pub fn open(d: &[u8]) -> Result<StreamDocument, Error> {
         if crate::detect_container(d) != crate::Container::Stream {
-            return Err(Error("not a .skp file of the stream container".into()));
+            return Err(Error::not_sketchup(
+                "not a .skp file of the stream container".into(),
+            ));
         }
         // The entities and where each lies: by the grammar, which reads
         // a file of any release it holds whole, else by the walk.
-        let map = match crate::read17::read(d) {
+        let map = match crate::stream_read::read(d) {
             Ok(r) => r.walk.map,
             Err(refused) => crate::walk2::walk(d)
                 .map_err(|f| {
@@ -99,10 +101,17 @@ impl StreamDocument {
                     } else {
                         ""
                     };
-                    Error(format!(
+                    let message = format!(
                         "the file cannot be read for editing: {}{form}; the walk stops in {} at {:#x} ({})",
-                        refused.0, f.stage, f.at, f.detail
-                    ))
+                        refused.message(), f.stage, f.at, f.detail
+                    );
+                    if crate::header::is_8bit(d) {
+                        // The same kind as `Model::parse` and `verify`.
+                        return Error::unsupported_release(message);
+                    }
+                    // The grammar's refusal says what kind of failure it
+                    // was; the longer message keeps that kind.
+                    refused.with_message(message)
                 })?
                 .map,
         };
@@ -172,10 +181,11 @@ impl StreamDocument {
         release: crate::Release,
         env: crate::WriteEnv,
     ) -> Result<StreamDocument, Error> {
-        let built = crate::env::with_env(env, || crate::build17::from_model_for(model, release))?;
+        let built =
+            crate::env::with_env(env, || crate::stream_build::from_model_for(model, release))?;
         let bytes = built.file.write()?;
         let mut doc = StreamDocument::open(&bytes)
-            .map_err(|e| Error(format!("the written file does not read back: {e}")))?;
+            .map_err(|e| Error::internal(format!("the written file does not read back: {e}")))?;
         doc.notes = built.notes;
         doc.notes.extend(model.dictionary_cut_note());
         doc.notes.extend(model.earlier_copy_note());
@@ -200,8 +210,9 @@ impl StreamDocument {
         let written = repacked(&self.bytes)?;
         if written != self.bytes {
             // The document changes only once the new one stands.
-            let mut doc = StreamDocument::open(&written)
-                .map_err(|e| Error(format!("the written file does not read back: {e}")))?;
+            let mut doc = StreamDocument::open(&written).map_err(|e| {
+                Error::internal(format!("the written file does not read back: {e}"))
+            })?;
             doc.notes = std::mem::take(&mut self.notes);
             *self = doc;
         }
@@ -224,7 +235,7 @@ impl StreamDocument {
 
     /// [`open`](Self::open) from a path.
     pub fn read(path: impl AsRef<std::path::Path>) -> Result<StreamDocument, Error> {
-        let d = std::fs::read(path).map_err(|e| Error(e.to_string()))?;
+        let d = std::fs::read(path).map_err(|e| Error::io(&e))?;
         StreamDocument::open(&d)
     }
 
@@ -244,21 +255,20 @@ impl StreamDocument {
 
     fn site(&self, pid: u32) -> Result<Site, Error> {
         if self.ambiguous.contains(&pid) {
-            return Err(Error(format!(
+            return Err(Error::invalid_input(format!(
                 "id {pid} names more than one entity in this file and cannot be edited"
             )));
         }
-        self.sites
-            .get(&pid)
-            .copied()
-            .ok_or_else(|| Error(format!("no entity with id {pid} in the document")))
+        self.sites.get(&pid).copied().ok_or_else(|| {
+            Error::no_such_entity(format!("no entity with id {pid} in the document"))
+        })
     }
 
     fn put(&mut self, at: usize, bytes: &[u8]) -> Result<(), Error> {
         let slot = self
             .bytes
             .get_mut(at..at + bytes.len())
-            .ok_or_else(|| Error(format!("field at {at:#x} lies outside the file")))?;
+            .ok_or_else(|| Error::truncated(format!("field at {at:#x} lies outside the file")))?;
         slot.copy_from_slice(bytes);
         Ok(())
     }
@@ -266,7 +276,9 @@ impl StreamDocument {
     /// Move a vertex to `point_m` (meters).
     pub fn set_vertex(&mut self, pid: u32, point_m: [f64; 3]) -> Result<(), Error> {
         let Site::Vertex(at) = self.site(pid)? else {
-            return Err(Error(format!("entity {pid} is not a vertex")));
+            return Err(Error::invalid_input(format!(
+                "entity {pid} is not a vertex"
+            )));
         };
         let bytes: Vec<u8> = point_m
             .iter()
@@ -279,7 +291,9 @@ impl StreamDocument {
     /// inches, as `Instance::transform` carries it).
     pub fn set_transform(&mut self, pid: u32, transform: [f64; 13]) -> Result<(), Error> {
         let Site::Instance { transform: at, .. } = self.site(pid)? else {
-            return Err(Error(format!("entity {pid} is not an instance")));
+            return Err(Error::invalid_input(format!(
+                "entity {pid} is not an instance"
+            )));
         };
         let bytes: Vec<u8> = transform.iter().flat_map(|x| x.to_le_bytes()).collect();
         self.put(at, &bytes)
@@ -289,7 +303,9 @@ impl StreamDocument {
     pub fn set_hidden(&mut self, pid: u32, hidden: bool) -> Result<(), Error> {
         let at = match self.site(pid)? {
             Site::Drawing(at) | Site::Instance { drawbase: at, .. } => at,
-            Site::Vertex(_) => return Err(Error(format!("entity {pid} is a vertex"))),
+            Site::Vertex(_) => {
+                return Err(Error::invalid_input(format!("entity {pid} is a vertex")))
+            }
         };
         self.put(at + 2, &[hidden as u8])
     }
@@ -303,13 +319,14 @@ impl StreamDocument {
         opacity: f64,
     ) -> Result<(), Error> {
         if !opacity.is_finite() {
-            return Err(Error(format!("opacity {opacity} is not a number")));
+            return Err(Error::invalid_input(format!(
+                "opacity {opacity} is not a number"
+            )));
         }
-        let at = *self
-            .materials
-            .get(name)
-            .ok_or_else(|| Error(format!("no solid material {name:?} in the document")))?;
-        let alpha = crate::build17::alpha_byte(opacity);
+        let at = *self.materials.get(name).ok_or_else(|| {
+            Error::no_such_entity(format!("no solid material {name:?} in the document"))
+        })?;
+        let alpha = crate::stream_build::alpha_byte(opacity);
         self.put(at, &[rgb[0], rgb[1], rgb[2], alpha])?;
         self.put(at + 16, &(1.0 - opacity.clamp(0.0, 1.0)).to_le_bytes())?;
         self.put(at + 24, &[(opacity < 1.0) as u8])

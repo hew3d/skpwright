@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use skpwright::{Body, Document, Record};
+use skpwright::unstable::{ArchiveDocument as Document, Body, Record};
 
 /// Text every preview of [`with_previews`] holds, in a JPEG comment.
 pub const MARKER: &str = "skpwright fixture";

@@ -1,4 +1,4 @@
-//! `Model::write_as` / `to_release` / `release`: a model written as a
+//! `Model::write` / `to_bytes` / `release`: a model written as a
 //! release before 2017 names it, reports what the release cannot hold,
 //! and reads back; 2017 -> 2016 -> 2015 -> 2017 describes one model.
 
@@ -15,7 +15,10 @@ fn corpus(rel: &str) -> PathBuf {
 }
 
 fn round(m: &Model, r: Release, what: &str) -> Model {
-    let (bytes, _) = m.to_release(r).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let bytes = m
+        .to_bytes(&skpwright::WriteOptions::new().release(r))
+        .unwrap_or_else(|e| panic!("{what}: {e}"))
+        .bytes;
     let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
     assert_eq!(b.release(), Some(r), "{what}");
     b
@@ -51,25 +54,48 @@ fn a_model_steps_down_and_back_up() {
 #[test]
 fn the_notes_say_what_a_release_cannot_hold() {
     let m = Model::read(corpus("2017/box.skp")).unwrap();
-    let (_, notes) = m.to_release(Release::R2016).unwrap();
+    let notes = m
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R2016))
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
     assert!(
         notes.iter().any(|n| n.contains("persistent ids")),
         "{notes:?}"
     );
     // Its own ids are slots, not ids anyone saved: nothing to report.
     let m16 = Model::read(corpus("2016/box.skp")).unwrap();
-    let (_, notes) = m16.to_release(Release::R2015).unwrap();
+    let notes = m16
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R2015))
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
     assert!(notes.is_empty(), "{notes:?}");
     // A release with ids loses none.
-    let (_, notes) = m.to_release(Release::R2017).unwrap();
+    let notes = m
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R2017))
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
     assert!(notes.is_empty(), "{notes:?}");
 }
 
 #[test]
-fn write_as_writes_the_file_and_returns_the_notes() {
+fn write_writes_the_file_and_returns_the_notes() {
     let m = Model::read(corpus("2017/box.skp")).unwrap();
     let path = std::env::temp_dir().join(format!("skpwright-write-as-{}.skp", std::process::id()));
-    let notes = m.write_as(&path, Release::R2015).unwrap();
+    let notes = m
+        .write(
+            &path,
+            &skpwright::WriteOptions::new().release(Release::R2015),
+        )
+        .unwrap();
     let b = Model::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(b.release(), Some(Release::R2015));

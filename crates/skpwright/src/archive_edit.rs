@@ -1,13 +1,13 @@
-//! Surgical edits on a 2026 [`Document`] (`docs/WRITING.md`): each
+//! Surgical edits on a 2026 [`ArchiveDocument`] (`docs/WRITING.md`): each
 //! setter changes the one record or document attribute that holds the
 //! value and leaves every other byte of the file as it was. Entities are
 //! addressed by persistent id (the `pid` the `Model` reports), materials
 //! and layers by name.
 
-use crate::doc26::Document;
+use crate::archive_doc::ArchiveDocument;
+use crate::archive_tree::{Body, Record};
+use crate::archive_xml::esc;
 use crate::model::Error;
-use crate::tree26::{Body, Record};
-use crate::xml26::esc;
 
 const M_PER_INCH: f64 = 0.0254;
 
@@ -39,7 +39,7 @@ fn find_entity_mut(r: &mut Record, id: u64, depth: u32) -> Option<&mut Record> {
 }
 
 fn missing(what: &str) -> Error {
-    Error(format!("no {what} in the document"))
+    Error::no_such_entity(format!("no {what} in the document"))
 }
 
 /// `r.set(rec)`, or an error when `r` is a leaf and cannot hold it.
@@ -48,21 +48,26 @@ fn put(r: &mut Record, rec: Record) -> Result<(), Error> {
     if r.set(rec) {
         Ok(())
     } else {
-        Err(Error(format!(
+        Err(Error::damaged(format!(
             "record {:#06x} is a leaf and cannot hold {tag:#06x}",
             r.tag
         )))
     }
 }
 
-impl Document {
+impl ArchiveDocument {
     /// Apply `edit` to the record tree and store the result. The edit
     /// receives the root record; it reports what it could not find.
     fn edit_tree(
         &mut self,
         edit: impl FnOnce(&mut Record) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let mut root = self.tree()?;
+        // `tree()` replaces the notes with the parse notes of `model.dat`;
+        // an edit keeps the notes the document already reports.
+        let notes = self.notes.clone();
+        let parsed = self.tree();
+        self.notes = notes;
+        let mut root = parsed?;
         edit(&mut root)?;
         self.set_tree(&root);
         Ok(())
@@ -85,7 +90,9 @@ impl Document {
     pub fn set_vertex(&mut self, pid: u32, point_m: [f64; 3]) -> Result<(), Error> {
         self.edit_entity(pid, |r| {
             if r.tag != 0x09C4 {
-                return Err(Error(format!("entity {pid} is not a vertex")));
+                return Err(Error::invalid_input(format!(
+                    "entity {pid} is not a vertex"
+                )));
             }
             put(r, Record::f64s_of(0x09C5, &point_m.map(|x| x / M_PER_INCH)))
         })
@@ -96,7 +103,9 @@ impl Document {
     pub fn set_transform(&mut self, pid: u32, transform: [f64; 13]) -> Result<(), Error> {
         self.edit_entity(pid, |r| {
             if r.tag != 0x1964 {
-                return Err(Error(format!("entity {pid} is not an instance")));
+                return Err(Error::invalid_input(format!(
+                    "entity {pid} is not an instance"
+                )));
             }
             put(r, Record::f64s_of(0x1966, &transform))
         })
@@ -106,9 +115,9 @@ impl Document {
     /// section plane, text or dimension).
     pub fn set_hidden(&mut self, pid: u32, hidden: bool) -> Result<(), Error> {
         self.edit_entity(pid, |r| {
-            let h = r
-                .get_mut(0x07D0)
-                .ok_or_else(|| Error(format!("entity {pid} is not a drawing element")))?;
+            let h = r.get_mut(0x07D0).ok_or_else(|| {
+                Error::invalid_input(format!("entity {pid} is not a drawing element"))
+            })?;
             let flags = h.get(0x07D3).and_then(|f| f.uint()).unwrap_or(0) as u8;
             let flags = if hidden { flags | 0x01 } else { flags & !0x01 };
             put(h, Record::u8(0x07D3, flags))
@@ -179,7 +188,7 @@ impl Document {
             if !same3(c, 0x34BE, camera.target_m, true) {
                 put(c, Record::f64s_of(0x34BE, &v3(camera.target_m)))?;
             }
-            let up = crate::build26::upright(camera);
+            let up = crate::archive_build::upright(camera);
             if !same3(c, 0x34BF, up, false) {
                 put(c, Record::f64s_of(0x34BF, &up))?;
             }
@@ -213,7 +222,9 @@ impl Document {
         opacity: f64,
     ) -> Result<(), Error> {
         if !opacity.is_finite() {
-            return Err(Error(format!("opacity {opacity} is not a number")));
+            return Err(Error::invalid_input(format!(
+                "opacity {opacity} is not a number"
+            )));
         }
         let entry = self
             .entry_names()
@@ -229,7 +240,7 @@ impl Document {
             .ok_or_else(|| missing(&format!("material {name:?}")))?;
         let xml = String::from_utf8_lossy(self.entry(&entry).unwrap()).into_owned();
         let mut out = xml.clone();
-        let (trans, use_trans) = crate::xml26::trans_attrs(opacity);
+        let (trans, use_trans) = crate::archive_xml::trans_attrs(opacity);
         for (attr, value) in [
             ("colorRed", rgb[0].to_string()),
             ("colorGreen", rgb[1].to_string()),
@@ -238,7 +249,7 @@ impl Document {
             ("useTrans", use_trans.to_string()),
         ] {
             out = replace_attr(&out, attr, &value)
-                .ok_or_else(|| Error(format!("{entry}: no {attr} attribute")))?;
+                .ok_or_else(|| Error::damaged(format!("{entry}: no {attr} attribute")))?;
         }
         self.set_entry(&entry, out.into_bytes());
         Ok(())

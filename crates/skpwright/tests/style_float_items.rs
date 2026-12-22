@@ -30,6 +30,6 @@ fn a_style_with_float_items_is_read_whole() {
 #[test]
 fn a_style_with_float_items_writes_back_byte_for_byte() {
     let d = bytes();
-    let doc = skpwright::StreamDocument::open(&d).unwrap();
+    let doc = skpwright::unstable::StreamDocument::open(&d).unwrap();
     assert_eq!(doc.write(), d);
 }

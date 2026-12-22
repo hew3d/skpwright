@@ -10,14 +10,19 @@ use std::cell::Cell;
 /// The save time and seed one authoring call uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteEnv {
-    /// Seconds since the UNIX epoch, recorded as the save time.
-    pub unix_time: u32,
-    /// Seeds the GUIDs and per-file header bytes; two files written with
-    /// the same seed and time from the same model are identical.
-    pub seed: u64,
+    unix_time: u32,
+    seed: u64,
 }
 
 impl WriteEnv {
+    /// An environment with the save time `unix_time` (seconds since the
+    /// UNIX epoch) and a `seed` for the GUIDs and per-file header bytes.
+    /// Two files written with the same seed and time from the same model
+    /// are identical.
+    pub const fn new(unix_time: u32, seed: u64) -> WriteEnv {
+        WriteEnv { unix_time, seed }
+    }
+
     /// The system clock and a fresh seed. On a target without a clock
     /// (`wasm32-unknown-unknown`) the time is 0 and the seed a counter.
     pub fn system() -> WriteEnv {
@@ -119,10 +124,7 @@ mod tests {
 
     #[test]
     fn an_environment_makes_the_entropy_reproducible() {
-        let env = WriteEnv {
-            unix_time: 1_700_000_000,
-            seed: 42,
-        };
+        let env = WriteEnv::new(1_700_000_000, 42);
         let a = with_env(env, || (random_bytes(), random_bytes(), now_secs()));
         let b = with_env(env, || (random_bytes(), random_bytes(), now_secs()));
         assert_eq!(a, b);
@@ -132,22 +134,10 @@ mod tests {
 
     #[test]
     fn the_environment_ends_with_the_call() {
-        with_env(
-            WriteEnv {
-                unix_time: 7,
-                seed: 1,
-            },
-            || {
-                with_env(
-                    WriteEnv {
-                        unix_time: 9,
-                        seed: 2,
-                    },
-                    || assert_eq!(now_secs(), 9),
-                );
-                assert_eq!(now_secs(), 7);
-            },
-        );
+        with_env(WriteEnv::new(7, 1), || {
+            with_env(WriteEnv::new(9, 2), || assert_eq!(now_secs(), 9));
+            assert_eq!(now_secs(), 7);
+        });
         assert!(CURRENT.with(|c| c.get()).is_none());
     }
 }

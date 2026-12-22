@@ -3,7 +3,8 @@
 
 use std::path::PathBuf;
 
-use skpwright::{Document, Model, Release};
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{Model, Release};
 
 fn write(m: &Model) -> Vec<u8> {
     Document::from_model(m).unwrap().write().unwrap()
@@ -79,13 +80,29 @@ fn a_guide_keeps_its_dash_pattern() {
     // Across containers and releases.
     let m = read("2027/j-guide-stipple.skp");
     for r in [Release::R2018, Release::R2019, Release::R2020] {
-        let (bytes, notes) = m.to_release(r).unwrap();
+        let (bytes, notes) = {
+            let w = m
+                .to_bytes(&skpwright::WriteOptions::new().release(r))
+                .unwrap();
+            (
+                w.bytes,
+                w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            )
+        };
         assert!(notes.iter().all(|n| !n.contains("dash")), "{notes:?}");
         assert_eq!(masks(&Model::parse(&bytes).unwrap()), MASKS);
     }
     assert_eq!(masks(&Model::parse(&write(&m)).unwrap()), MASKS);
     // A release before 2018 stores none, and says so.
-    let (bytes, notes) = m.to_release(Release::R2017).unwrap();
+    let (bytes, notes) = {
+        let w = m
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R2017))
+            .unwrap();
+        (
+            w.bytes,
+            w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+    };
     assert!(
         notes.iter().any(|n| n.contains("guide dash patterns")),
         "{notes:?}"
@@ -119,7 +136,15 @@ fn the_stream_releases_keep_page_times_layer_behavior_and_camera_width() {
     }
     // A page's times and a layer's behavior write to the stream and back.
     let m = read("2027/k-page-times.skp");
-    let (bytes, notes) = m.to_release(Release::R2019).unwrap();
+    let (bytes, notes) = {
+        let w = m
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R2019))
+            .unwrap();
+        (
+            w.bytes,
+            w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+    };
     assert!(
         notes.iter().all(|n| !n.contains("page extras")),
         "{notes:?}"
@@ -129,7 +154,15 @@ fn the_stream_releases_keep_page_times_layer_behavior_and_camera_width() {
         m.features.scene_pages
     );
     let m = read("2027/f-layer-pagebehavior.skp");
-    let (bytes, notes) = m.to_release(Release::R2017).unwrap();
+    let (bytes, notes) = {
+        let w = m
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R2017))
+            .unwrap();
+        (
+            w.bytes,
+            w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+    };
     assert!(
         notes.iter().all(|n| !n.contains("page behaviors")),
         "{notes:?}"
@@ -151,19 +184,39 @@ fn a_release_3_scene_has_no_invented_times() {
 fn what_a_release_cannot_hold_is_noted() {
     // Page times in release 3, hidden objects before 2020.
     let mut m = read("2027/k-page-times.skp");
-    let (_, notes) = m.to_release(Release::R3).unwrap();
+    let notes = m
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R3))
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
     assert!(notes.iter().any(|n| n.contains("page extras")), "{notes:?}");
     m = read("2027/g-render-hidden.skp");
     let ro = m.rendering.as_mut().unwrap();
     (ro.hidden_geometry, ro.hidden_objects) = (false, true);
     for r in [Release::R2017, Release::R2019] {
-        let (_, notes) = m.to_release(r).unwrap();
+        let notes = m
+            .to_bytes(&skpwright::WriteOptions::new().release(r))
+            .unwrap()
+            .notes
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>();
         assert!(
             notes.iter().any(|n| n.contains("hidden_objects")),
             "{notes:?}"
         );
     }
-    let (bytes, notes) = m.to_release(Release::R2020).unwrap();
+    let (bytes, notes) = {
+        let w = m
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R2020))
+            .unwrap();
+        (
+            w.bytes,
+            w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+    };
     assert!(
         notes.iter().all(|n| !n.contains("hidden_objects")),
         "{notes:?}"
@@ -177,7 +230,13 @@ fn what_a_release_cannot_hold_is_noted() {
     );
     // A modified current style has no stream byte.
     let m = read("2027/j-ro-edge-type-1.skp");
-    let (_, notes) = m.to_release(Release::R2020).unwrap();
+    let notes = m
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R2020))
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
     assert!(
         notes.iter().any(|n| n.contains("current style")),
         "{notes:?}"
@@ -188,7 +247,10 @@ fn what_a_release_cannot_hold_is_noted() {
 fn a_camera_image_width_survives_every_stream_release_that_holds_it() {
     let m = read("2027/j-camera-width.skp");
     for r in [Release::R2017, Release::R2019, Release::R2020] {
-        let (bytes, _) = m.to_release(r).unwrap();
+        let bytes = m
+            .to_bytes(&skpwright::WriteOptions::new().release(r))
+            .unwrap()
+            .bytes;
         assert_eq!(
             Model::parse(&bytes).unwrap().camera.unwrap().image_width,
             50.0
@@ -230,7 +292,13 @@ fn copy_along_and_follow_me_procedures_read_and_survive_a_write() {
         }
         let back = Model::parse(&write(&m)).unwrap();
         assert_eq!(back.features.procedures, m.features.procedures, "{file}");
-        let (_, notes) = m.to_release(Release::R2020).unwrap();
+        let notes = m
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R2020))
+            .unwrap()
+            .notes
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>();
         assert!(
             notes.iter().any(|n| n.contains("procedures")),
             "{file}: {notes:?}"
@@ -335,7 +403,7 @@ fn annotation_defaults_read_and_write_in_both_containers() {
         assert_eq!(back.text_defaults.unwrap().leader, 1, "{y} as 2026");
         assert_eq!(back.dimension_defaults, m.dimension_defaults, "{y} as 2026");
         for r in [Release::R6, Release::R2017] {
-            let doc = skpwright::StreamDocument::from_model(&m, r).unwrap();
+            let doc = skpwright::unstable::StreamDocument::from_model(&m, r).unwrap();
             let back = Model::parse(&doc.write()).unwrap();
             assert_eq!(
                 back.text_defaults.unwrap().leader,
@@ -393,7 +461,7 @@ fn the_dashes_switch_reads_and_writes() {
             (Release::R2019, true),
             (Release::R2020, true),
         ] {
-            let doc = skpwright::StreamDocument::from_model(&m, r).unwrap();
+            let doc = skpwright::unstable::StreamDocument::from_model(&m, r).unwrap();
             let noted = doc.notes().iter().any(|n| n.contains("dashes"));
             assert_eq!(noted, !kept, "{y} as {}: {:?}", r.number(), doc.notes());
             let back = Model::parse(&doc.write()).unwrap();

@@ -46,7 +46,7 @@ const CASES: &[(&str, &[Run])] = &[
 #[test]
 fn pid_stress_counts_by_construction() {
     let d = corpus("pid-stress.skp");
-    let runs = skpwright::geometry_runs(&d);
+    let runs = skpwright::unstable::geometry_runs(&d);
     assert_eq!(runs.len(), 1, "one contiguous entity list");
     let t = &runs[0].topology;
     assert_eq!(
@@ -60,7 +60,7 @@ fn pid_stress_counts_by_construction() {
 }
 
 /// box.skp is the only file in this table with a corpus/2026 twin. The
-/// `skpwright::geometry_runs` free function above walks 2017 CArchive bytes
+/// `skpwright::unstable::geometry_runs` free function above walks 2017 CArchive bytes
 /// directly and is not container-agnostic (it can't read a ZIP container at
 /// all), and its run set/`resolved` back-reference accounting isn't even
 /// the same computation `Model::parse`'s continuous-walk path uses for the
@@ -98,7 +98,7 @@ fn box_topology_matches_between_containers() {
 fn topology_matches_ground_truth() {
     for (file, runs) in CASES {
         let d = corpus(file);
-        let got = skpwright::geometry_runs(&d);
+        let got = skpwright::unstable::geometry_runs(&d);
         assert_eq!(got.len(), runs.len(), "{file}: run count");
         for (r, &(v, e, f, l, eu, arc, sat, con)) in got.iter().zip(runs.iter()) {
             let t = &r.topology;

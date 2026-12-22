@@ -8,7 +8,8 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use skpwright::{ArchiveTarget, Build, Document, Model, Release, WriteEnv};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build};
+use skpwright::{Model, Release, WriteEnv};
 
 fn corpus(name: &str) -> Vec<u8> {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -22,10 +23,7 @@ fn row(release: Release) -> ArchiveTarget {
 }
 
 fn write(m: &Model, target: ArchiveTarget) -> Vec<u8> {
-    let env = WriteEnv {
-        unix_time: 1_700_000_000,
-        seed: 7,
-    };
+    let env = WriteEnv::new(1_700_000_000, 7);
     m.to_archive_with(target, env).unwrap().0
 }
 

@@ -1,7 +1,7 @@
 //! The package's logic as plain functions, with no JavaScript types, so it
 //! also compiles and is tested natively.
 
-use skpwright::{Container, Document, Model, Release, WriteEnv};
+use skpwright::{Container, ErrorKind, Model, Release, WriteEnv};
 
 /// The message for bytes that are neither container.
 pub const NOT_SKETCHUP: &str = "not a SketchUp file";
@@ -19,35 +19,35 @@ pub struct Info {
     pub revision: Option<u16>,
 }
 
-fn info(container: Container, version: String, revision: Option<u16>) -> Info {
+fn info(
+    container: Container,
+    release: Option<Release>,
+    version: String,
+    revision: Option<u16>,
+) -> Info {
     Info {
         container: match container {
-            Container::Zip => "archive",
+            Container::Archive => "archive",
             _ => "stream",
         },
-        target: of_file(container, &version),
+        target: release.map(Release::name),
         version,
         revision,
     }
 }
 
 /// Identify a file. No model is built: a stream file is read by its header
-/// alone, an archive is opened as a [`Document`].
+/// alone, an archive is opened as a [`skpwright::Document`] is.
 pub fn inspect(bytes: &[u8]) -> Result<Info, String> {
-    match skpwright::detect_container(bytes) {
-        Container::Stream => {
-            let (version, _) = skpwright::header_info(bytes).ok_or(NOT_SKETCHUP)?;
-            Ok(info(Container::Stream, version, None))
-        }
-        Container::Zip => {
-            let doc = Document::open(bytes).map_err(|e| e.to_string())?;
-            Ok(info(
-                Container::Zip,
-                doc.version().to_string(),
-                doc.revision().map(|r| r.number()),
-            ))
-        }
-        Container::Unknown => Err(NOT_SKETCHUP.into()),
+    match skpwright::inspect(bytes) {
+        Ok(found) => Ok(info(
+            found.container,
+            found.release,
+            found.version,
+            found.revision,
+        )),
+        Err(e) if e.kind() == ErrorKind::NotSketchUp => Err(NOT_SKETCHUP.into()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -67,57 +67,22 @@ pub fn open(bytes: &[u8]) -> Result<(Info, Model), String> {
     });
     let info = info(
         model.container,
+        model.release(),
         model.version.clone(),
-        newer.or_else(|| model.revision.map(|r| r.number())),
+        newer.or(model.revision),
     );
     Ok((info, model))
 }
 
-/// The names of the releases a file can be written for, oldest first: 3 to
-/// 8, then 2013 to 2027.
-const NAMES: [&str; 21] = [
-    "3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016", "2017", "2018", "2019", "2020",
-    "2021", "2022", "2023", "2024", "2025", "2026", "2027",
-];
-
-/// The releases of [`NAMES`], in its order.
-fn releases() -> impl Iterator<Item = Release> {
-    Release::ALL.into_iter().chain(Release::ARCHIVE)
-}
-
-/// The name of a release: `"3"` to `"8"`, or `"2013"` to `"2027"`.
-pub fn name(release: Release) -> &'static str {
-    releases()
-        .position(|r| r == release)
-        .map_or("", |i| NAMES[i])
-}
-
-/// The name of the release a file's version string names, when it is a
-/// release of the file's container.
-fn of_file(container: Container, version: &str) -> Option<&'static str> {
-    Release::of_version(version)
-        .filter(|r| r.container() == container)
-        .map(name)
-}
-
-/// The name of the release a model is written for when none is named:
-/// the latest, whatever the model.
-pub const DEFAULT_TARGET: &str = "2027";
-
 /// The names of every release, oldest first.
 pub fn targets() -> Vec<String> {
-    NAMES.iter().map(|n| n.to_string()).collect()
+    Release::ALL.iter().map(|r| r.name().to_string()).collect()
 }
 
-/// The release a name picks out: one of [`NAMES`], and nothing else.
+/// The release a name picks out: one of the names of `Release::ALL`, and
+/// nothing else.
 pub fn target(name: &str) -> Result<Release, String> {
-    if !NAMES.contains(&name) {
-        return Err(unknown_target(name));
-    }
-    name.parse::<u32>()
-        .ok()
-        .and_then(Release::of_name)
-        .ok_or_else(|| unknown_target(name))
+    name.parse::<Release>().map_err(|_| unknown_target(name))
 }
 
 /// The message for a name that is no target.
@@ -148,9 +113,11 @@ pub fn convert(
     release: Release,
     env: WriteEnv,
 ) -> Result<(Vec<u8>, Vec<String>), String> {
-    model
-        .to_release_with(release, env)
-        .map_err(|e| e.to_string())
+    let written = model
+        .to_bytes(&skpwright::WriteOptions::new().release(release).env(env))
+        .map_err(|e| e.to_string())?;
+    let notes = written.notes.iter().map(|n| n.to_string()).collect();
+    Ok((written.bytes, notes))
 }
 
 #[cfg(test)]
@@ -205,7 +172,7 @@ mod tests {
     fn open_reads_an_archive_with_a_damaged_thumbnail_as_model_parse_does() {
         let intact = corpus("2026/box.skp");
         let damaged = damage_entry(intact.clone(), "meta/model_thumbnail.png");
-        assert!(Document::open(&damaged).is_err());
+        assert!(skpwright::Document::parse(&damaged).is_err());
         assert!(inspect(&damaged).is_err());
         let parsed = Model::parse(&damaged).unwrap();
         let (info, model) = open(&damaged).unwrap();
@@ -253,10 +220,10 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_archive_gives_the_error_of_document_open() {
+    fn a_damaged_archive_gives_the_error_of_document_parse() {
         let bytes = corpus("2026/box.skp");
         let half = &bytes[..bytes.len() / 2];
-        let expected = Document::open(half).err().unwrap().to_string();
+        let expected = skpwright::Document::parse(half).err().unwrap().to_string();
         assert_eq!(inspect(half).unwrap_err(), expected);
         assert_eq!(open(half).err().unwrap(), expected);
     }
@@ -268,7 +235,7 @@ mod tests {
         assert_eq!(names.first().map(String::as_str), Some("3"));
         assert_eq!(names.last().map(String::as_str), Some("2027"));
         for name in &names {
-            assert_eq!(super::name(target(name).unwrap()), name);
+            assert_eq!(target(name).unwrap().name(), name);
         }
     }
 
@@ -293,8 +260,8 @@ mod tests {
 
     #[test]
     fn the_default_target_is_the_latest_release() {
-        assert_eq!(DEFAULT_TARGET, "2027");
-        assert_eq!(target(DEFAULT_TARGET).ok(), Some(Release::R2027));
+        assert_eq!(Release::LATEST.name(), "2027");
+        assert_eq!(target(Release::LATEST.name()).ok(), Some(Release::R2027));
     }
 
     #[test]
@@ -321,10 +288,7 @@ mod tests {
     #[test]
     fn a_conversion_is_reproducible_and_reads_as_its_target() {
         let (_, model) = open(&corpus("2017/box.skp")).unwrap();
-        let env = WriteEnv {
-            unix_time: 1_700_000_000,
-            seed: u64::MAX,
-        };
+        let env = WriteEnv::new(1_700_000_000, u64::MAX);
         let t = target("2027").unwrap();
         let (bytes, _) = convert(&model, t, env).unwrap();
         assert_eq!(convert(&model, t, env).unwrap().0, bytes);

@@ -1,8 +1,9 @@
 [package]
 name = "skpwright-python"
 description = "Python bindings for the skpwright SketchUp .skp reader and writer"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
+rust-version = "1.100"
 license = "GPL-3.0-only"
 repository = "https://github.com/hew3d/skpwright"
 authors = ["Kurt Granroth <kurt.git@granroth.com>"]
@@ -20,7 +21,7 @@ doctest = false
 
 [dependencies]
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
-skpwright = { path = "../../crates/skpwright", version = "0.8.0" }
+skpwright = { path = "../../crates/skpwright", version = "0.9.0" }
 
 [profile.release]
 opt-level = 3

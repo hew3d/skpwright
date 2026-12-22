@@ -5,7 +5,8 @@
 
 use std::path::PathBuf;
 
-use skpwright::{Crs, Document, Features, LayerFolder, Model, RenderingOptions, WriteEnv};
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{Crs, Features, LayerFolder, Model, RenderingOptions, WriteEnv};
 
 const FILES: [&str; 13] = [
     "f-layer-folder",
@@ -37,10 +38,7 @@ fn model(name: &str) -> Model {
 }
 
 fn env() -> WriteEnv {
-    WriteEnv {
-        unix_time: 1_700_000_000,
-        seed: 7,
-    }
+    WriteEnv::new(1_700_000_000, 7)
 }
 
 fn options(m: &Model) -> &RenderingOptions {

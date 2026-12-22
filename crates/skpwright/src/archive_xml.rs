@@ -9,10 +9,10 @@ use crate::builds::Row;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
+use crate::archive_tree::Record;
 use crate::carried::Carried;
 use crate::features::{base64, pattern_bytes, PbrMaterial, RenderHatch};
 use crate::settings::{RenderingOptions, RoKind, RoValue, Watermark, RO_FIELDS};
-use crate::tree26::Record;
 
 /// Whether XML 1.0 can carry `c` at all (its `Char` production): the three
 /// whitespace controls, everything from U+0020 up except the surrogates
@@ -601,7 +601,7 @@ pub(crate) fn style_xml(
         .filter(|_| row.style_item(7019) != Held::No)
         .map(|v| v.hatch);
     for (id, ty, text) in &items {
-        if *id > crate::file17::ITEM_STROKES && !wrote_strokes {
+        if *id > crate::stream_file::ITEM_STROKES && !wrote_strokes {
             out.push_str(&strokes_item(row, strokes.unwrap()));
             wrote_strokes = true;
         }

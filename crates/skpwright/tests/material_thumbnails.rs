@@ -25,9 +25,12 @@ mod thumbs;
 mod written;
 
 use common::{corpus_bytes, model};
+use skpwright::unstable::{
+    ArchiveDocument as Document, ArchiveTarget, Build, Revision, StreamDocument,
+};
 use skpwright::{
-    ArchiveTarget, Attributes, Build, Dictionary, Document, HatchPattern, HatchTexture, Material,
-    Model, Owner, PbrMaterial, Release, Revision, StreamDocument, Value,
+    Attributes, Dictionary, HatchPattern, HatchTexture, Material, Model, Owner, PbrMaterial,
+    Release, Value,
 };
 use thumbs::*;
 use written::{all_below, env, kids, root, written_at_24_web};
@@ -560,7 +563,7 @@ fn the_conformance_check_sees_a_broken_preview() {
 }
 
 /// Take the first `0x32ce` out of the tree.
-fn strip_first_preview(r: &mut skpwright::Record) -> bool {
+fn strip_first_preview(r: &mut skpwright::unstable::Record) -> bool {
     let Some(children) = r.children_mut() else {
         return false;
     };
@@ -717,7 +720,7 @@ fn the_synthetic_fixture_keeps_its_previews_at_2024_and_2027() {
 
 /// `file` without the previews of its layers' color materials.
 fn without_layer_previews(file: &[u8]) -> Vec<u8> {
-    fn strip(r: &mut skpwright::Record, under: u16) -> usize {
+    fn strip(r: &mut skpwright::unstable::Record, under: u16) -> usize {
         let tag = r.tag;
         let Some(children) = r.children_mut() else {
             return 0;
@@ -1132,16 +1135,19 @@ fn assert_slot_keeps_its_place(named: fn(&str) -> String) {
 }
 
 /// Name `member` in the preview item of the material in `folder`.
-fn repoint_preview(r: &mut skpwright::Record, wanted: &str, member: &str) -> bool {
+fn repoint_preview(r: &mut skpwright::unstable::Record, wanted: &str, member: &str) -> bool {
     let is_it = r.tag == 0x32C8 && folder(r) == wanted;
     let Some(children) = r.children_mut() else {
         return false;
     };
     for k in children {
         if is_it && k.tag == 0x32CE {
-            *k = skpwright::Record::kids(
+            *k = skpwright::unstable::Record::kids(
                 0x32CE,
-                vec![skpwright::Record::leaf(0x2134, member.as_bytes().to_vec())],
+                vec![skpwright::unstable::Record::leaf(
+                    0x2134,
+                    member.as_bytes().to_vec(),
+                )],
             );
             return true;
         }

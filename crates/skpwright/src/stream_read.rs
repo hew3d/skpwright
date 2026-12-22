@@ -1,12 +1,12 @@
 //! The model of a stream-container file, read by the whole-file grammar
-//! ([`crate::file17`], `docs/SKP_FORMAT.md` §2–§10): the file is read
+//! ([`crate::stream_file`], `docs/SKP_FORMAT.md` §2–§10): the file is read
 //! once from its header to its last byte, every object in the place the
 //! grammar gives it, and the model is built from what was read. Nothing
 //! is searched for and nothing is calibrated: a material is a `CMaterial`
 //! object, a scene is an element of the scene list, the root entities
 //! are the model's entity list.
 //!
-//! The objects are collected as they are read ([`crate::ar17::Collected`]):
+//! The objects are collected as they are read ([`crate::stream_ar::Collected`]):
 //! each as the [`Entity`] the mesh and the scene are built from, in the
 //! store map slot the file gives it, and the records the settings are
 //! read from — materials, layers, scenes, styles — as the grammar's own
@@ -14,16 +14,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ar17::{Collected, Frame, S16};
 use crate::carchive::{Child, Slot};
 use crate::entity::{DefMeta, DimensionBody, Entity, Ftc, RadialDimensionBody, TextBody};
-use crate::file17::{
+use crate::model::Error;
+use crate::settings::*;
+use crate::stream_ar::{Collected, Frame, S16};
+use crate::stream_file::{
     AttrVal, Axes17, Body, Camera17, Entry, File17, InstanceClass, Pre, Ptr, Rendering17, Shadow17,
     Style17, StyleVal, Watermark17, ITEM_WATERMARKS,
 };
-use crate::model::Error;
-use crate::settings::*;
-use crate::settings17::Settings17;
+use crate::stream_settings::Settings17;
 use crate::walk2::{Continuous, DefSpan};
 use crate::{AttrValue, Attribute, Image, Material, INCH, MAX_NESTING};
 
@@ -41,7 +41,7 @@ fn slot16(p: &Ptr) -> u16 {
 }
 
 /// A drawing base's flags in the 2026 layout (§16.4).
-fn flags(d: &crate::file17::Drawbase) -> u8 {
+fn flags(d: &crate::stream_file::Drawbase) -> u8 {
     (d.hidden != 0) as u8
         | ((d.casts_shadows != 0) as u8) << 1
         | ((d.receives_shadows != 0) as u8) << 2
@@ -49,7 +49,7 @@ fn flags(d: &crate::file17::Drawbase) -> u8 {
         | ((d.smooth != 0) as u8) << 4
 }
 
-fn drawn(d: &crate::file17::Drawbase) -> crate::entity::Drawn {
+fn drawn(d: &crate::stream_file::Drawbase) -> crate::entity::Drawn {
     crate::entity::Drawn {
         material: slot16(&d.material),
         layer: slot16(&d.layer),
@@ -117,7 +117,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
         Body::VersionMap(v) => Entity::VersionMap {
             entries: v
                 .iter()
-                .filter(|(n, _)| n.text() != crate::file17::END_OF_VERSION_MAP)
+                .filter(|(n, _)| n.text() != crate::stream_file::END_OF_VERSION_MAP)
                 .map(|(n, s)| (n.text(), *s))
                 .collect(),
         },
@@ -632,7 +632,7 @@ fn value(v: &AttrVal) -> crate::Value {
 /// in order; a face's texture placement in the same container is not
 /// one.
 /// The dictionaries of the document's settings and lists, by owner, in
-/// the order of `owners26::read` (§16.8): each such record's preamble
+/// the order of `archive_owners::read` (§16.8): each such record's preamble
 /// (§5.1) points at them.
 fn settings_dictionaries(
     f: &File17,
@@ -897,7 +897,7 @@ fn images(ids: &[u32], records: &HashMap<u32, Body>) -> Vec<Image> {
     ids.iter()
         .filter_map(|id| match records.get(id)? {
             Body::Dib(d) if d.data.0.len() >= 8 => Some(Image {
-                kind: crate::xml26::image_ext(&d.data.0).to_string(),
+                kind: crate::archive_xml::image_ext(&d.data.0).to_string(),
                 bytes: d.data.0.len(),
             }),
             _ => None,
@@ -932,7 +932,7 @@ fn camera_of(p: &Ptr, records: &HashMap<u32, Body>, release: crate::Release) -> 
 /// block has no byte for (§14, [`crate::Release::rendering_parts`])
 /// read as the default document's.
 fn rendering(r: &Rendering17, release: crate::Release) -> Option<(RenderingOptions, bool)> {
-    let block = release.rendering_in(&r.fields.0, &crate::build17::RENDERING);
+    let block = release.rendering_in(&r.fields.0, &crate::stream_build::RENDERING);
     let shown = block.get(27).is_some_and(|&b| b != 0);
     let mut ro = RenderingOptions::from_2017(&block, 0)?;
     // What releases after 2017 add to the block (§14.5): from 2018 the
@@ -1270,7 +1270,7 @@ fn settings(
         .and_then(|id| f.scenes.iter().position(|p| p.id() == Some(id)));
 
     // Fonts, texts and dimensions are entities of the map.
-    crate::settings17::annotations(&walk.map, &mut s);
+    crate::stream_settings::annotations(&walk.map, &mut s);
     let font = |p: &Ptr| -> Option<usize> { s.font_index.get(&(p.id()? as usize)).copied() };
     let u32at = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let rgba = |b: &[u8], o: usize| [b[o], b[o + 1], b[o + 2], b[o + 3]];
@@ -1408,7 +1408,7 @@ mod tests {
     use crate::{header, Diagnostic, Model};
     use std::path::PathBuf;
 
-    /// The 2017 files to compare the readers on: the corpus, and the
+    /// The stream-container files to compare the readers on: the corpus, and the
     /// local directories `SKPWRIGHT_WRITE_MODELS` names (searched two
     /// levels deep).
     fn files() -> Vec<PathBuf> {
@@ -1613,14 +1613,14 @@ mod tests {
     }
 
     /// Survey: what a file loses when it is read into a model and the
-    /// model is written as a 2017 file. Both files are held as records
+    /// model is written as a stream-container file. Both files are held as records
     /// and every field is counted by the record it belongs to and its
     /// value; what the source holds more of than the written file is
     /// listed by field, with an example value.
     #[test]
     #[ignore]
     fn survey_what_a_round_trip_loses() {
-        use crate::file17::{describe, File17};
+        use crate::stream_file::{describe, File17};
         fn fields(text: &str) -> std::collections::HashMap<String, i64> {
             let mut out: std::collections::HashMap<String, i64> = Default::default();
             // The records a line lies in, by their indentation.
@@ -1672,7 +1672,8 @@ mod tests {
             let (Ok(source), Ok(model)) = (File17::read(&d), Model::parse(&d)) else {
                 continue;
             };
-            let Ok(built) = crate::build17::from_model_for(&model, crate::Release::R2017) else {
+            let Ok(built) = crate::stream_build::from_model_for(&model, crate::Release::R2017)
+            else {
                 continue;
             };
             read += 1;
@@ -1729,7 +1730,7 @@ mod tests {
 
     // ------------------------------------------------ nested dictionaries
 
-    use crate::file17::{AttrContainer, AttrNamed, Body, File17, Pre, Ptr};
+    use crate::stream_file::{AttrContainer, AttrNamed, Body, File17, Pre, Ptr};
     use crate::Owner;
     use std::collections::HashMap;
 
@@ -2031,7 +2032,7 @@ mod tests {
             owner,
             dictionaries: vec![dictionary],
         });
-        let built = crate::build17::from_model_for(&m, crate::Release::R2017).unwrap();
+        let built = crate::stream_build::from_model_for(&m, crate::Release::R2017).unwrap();
         let (_, c) = File17::collect(&built.file.write().unwrap()).unwrap();
         let material = c
             .records
@@ -2111,7 +2112,7 @@ mod tests {
         let want = holders(&source);
         assert_eq!(want.len(), 4, "{want:#?}");
         let model = Model::parse(&source).unwrap();
-        let built = crate::build17::from_model_for(&model, crate::Release::R2017).unwrap();
+        let built = crate::stream_build::from_model_for(&model, crate::Release::R2017).unwrap();
         assert_eq!(holders(&built.file.write().unwrap()), want);
     }
 
@@ -2135,7 +2136,7 @@ mod tests {
     }
 
     impl NestedSurvey {
-        fn file(&mut self, c: &crate::ar17::Collected) {
+        fn file(&mut self, c: &crate::stream_ar::Collected) {
             let records = &c.records;
             let inner: std::collections::HashSet<u32> = records
                 .values()
@@ -2287,7 +2288,7 @@ mod tests {
     #[test]
     #[ignore]
     fn survey_the_attributes() {
-        use crate::file17::AttrVal;
+        use crate::stream_file::AttrVal;
         let mut owners: std::collections::BTreeMap<String, usize> = Default::default();
         let mut names: std::collections::BTreeMap<String, usize> = Default::default();
         let mut types: std::collections::BTreeMap<String, usize> = Default::default();
@@ -2380,7 +2381,7 @@ mod tests {
     #[test]
     #[ignore]
     fn survey_the_images() {
-        use crate::file17::{Body, File17};
+        use crate::stream_file::{Body, File17};
         let mut seen: std::collections::BTreeMap<(u32, String), (usize, String)> =
             Default::default();
         for path in files() {
@@ -2459,7 +2460,10 @@ mod tests {
                 }
                 (None, Some(_)) => {
                     walk_only += 1;
-                    eprintln!("WALK ONLY {name}: {:?}", super::read(&d).err().map(|e| e.0));
+                    eprintln!(
+                        "WALK ONLY {name}: {:?}",
+                        super::read(&d).err().map(|e| e.message().to_string())
+                    );
                     continue;
                 }
                 (None, None) => {

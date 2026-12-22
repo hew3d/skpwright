@@ -88,7 +88,7 @@ Beside them, the `rev-` files are one of those files or
 model revision, the header's revision byte or label, a `meta/meta.dat`
 field), each with what SketchUp 2027 did on opening it, and SketchUp
 2027's re-saves of the two sources; they pin the model revision of spec
-§16.27 and are asserted by `crates/skpwright/tests/revision26.rs`.
+§16.27 and are asserted by `crates/skpwright/tests/revision_archive.rs`.
 
 ## Saves of 2021 to 2025
 

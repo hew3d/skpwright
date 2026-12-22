@@ -11,7 +11,8 @@ mod written;
 use std::path::PathBuf;
 
 use common::{corpus_bytes, model};
-use skpwright::{ArchiveTarget, Feature, Model, Record, Release, Revision, Scene};
+use skpwright::unstable::{ArchiveTarget, Record};
+use skpwright::{Feature, Model, Release, Scene};
 use written::*;
 
 const TOP: [u16; 3] = [0x0211, 0x0215, 0x0218];
@@ -65,7 +66,7 @@ fn a_box_written_for_2027_holds_the_five_records_and_no_feature() {
     let back = Model::parse(&bytes).expect("parses");
     assert_eq!(back.features_used(), vec![]);
     assert_eq!(back.min_revision(), box17.min_revision());
-    assert_eq!(back.min_revision(), Revision::R17);
+    assert_eq!(back.min_revision(), 17);
     assert_eq!(back.diagnostics, vec![]);
 }
 
@@ -230,7 +231,7 @@ fn a_scenes_default_fill_style_does_not_count_as_a_feature() {
     let (bytes, notes) = m.to_archive_with(ArchiveTarget::ByContent, env()).unwrap();
     let back = Model::parse(&bytes).unwrap();
     assert_eq!(back.version, "{26.2.0}");
-    assert_eq!(back.revision(), Some(Revision::R17));
+    assert_eq!(back.revision(), Some(17));
     assert_one_left_out(&notes, "by content");
 
     // The view's own still counts.

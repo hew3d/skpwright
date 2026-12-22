@@ -11,6 +11,8 @@
 //! cannot be read or written exits 1. `--help` is help where an option
 //! may stand; after a file it is an option out of place.
 
+#![doc(hidden)]
+
 mod help;
 mod report;
 
@@ -510,12 +512,6 @@ fn mesh(p: &Parsed, io: &mut Io) -> i32 {
     OK
 }
 
-/// The names `--to` takes: the 21 releases, by their names alone.
-const TARGET_NAMES: [&str; 21] = [
-    "3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016", "2017", "2018", "2019", "2020",
-    "2021", "2022", "2023", "2024", "2025", "2026", "2027",
-];
-
 /// The target of `convert`: the latest release (2027) when `--to` is not
 /// given, else one release of either container, named by its year
 /// (`2013` to `2027`) or, for a stream release, by `3` to `8`.
@@ -523,54 +519,22 @@ const TARGET_NAMES: [&str; 21] = [
 struct Target(skpwright::Release);
 
 impl Target {
-    /// The target when `--to` is not given: the latest release.
-    const DEFAULT: Target = Target(skpwright::Release::R2027);
-
     /// The name `convert` puts in an output's name and in what it reports.
     fn name(self) -> String {
-        release_name(self.0)
+        self.0.name().to_string()
     }
 }
 
 fn target(name: &str) -> Result<Target, String> {
-    let not_a_target = || {
-        format!(
-            "--to takes one of {}, not \"{name}\"",
-            TARGET_NAMES.join(", ")
-        )
-    };
-    if !TARGET_NAMES.contains(&name) {
-        return Err(not_a_target());
-    }
-    let number = name.parse::<u32>().ok().ok_or_else(not_a_target)?;
-    let release = skpwright::Release::of_name(number).ok_or_else(not_a_target)?;
-    if release.container() == skpwright::Container::Zip || release.grammar() {
-        return Ok(Target(release));
-    }
-    let covered: Vec<String> = skpwright::Release::ALL
-        .into_iter()
-        .filter(|r| r.grammar())
-        .chain(skpwright::Release::ARCHIVE)
-        .map(release_name)
-        .collect();
-    Err(format!(
-        "release {} is not written; --to takes one of {}",
-        release_name(release),
-        covered.join(", ")
-    ))
-}
-
-/// A release as SketchUp names it: `2016`, `8`, `2025`.
-pub(crate) fn release_name(r: skpwright::Release) -> String {
-    match r.number() {
-        n if n >= 13 => format!("20{n}"),
-        n => n.to_string(),
-    }
+    name.parse::<skpwright::Release>().map(Target).map_err(|_| {
+        let names: Vec<&str> = skpwright::Release::ALL.iter().map(|r| r.name()).collect();
+        format!("--to takes one of {}, not \"{name}\"", names.join(", "))
+    })
 }
 
 fn convert(p: &Parsed, io: &mut Io) -> i32 {
     let to = match p.value("to").map(target).transpose() {
-        Ok(to) => to.unwrap_or(Target::DEFAULT),
+        Ok(to) => to.unwrap_or(Target(skpwright::Release::LATEST)),
         Err(e) => return io.usage(&format!("convert: {e}"), help::CONVERT),
     };
     let input = p.files[0].as_path();
@@ -949,7 +913,7 @@ fn convert_file(
     };
     let from = match (model.container, model.release()) {
         (skpwright::Container::Unknown, _) => "unknown".to_string(),
-        (_, Some(r)) => release_name(r),
+        (_, Some(r)) => r.name().to_string(),
         (_, None) => format!("version {}", model.version),
     };
     let output = match output {
@@ -1007,9 +971,9 @@ fn convert_file(
             }
         }
     }
-    let converted = model.to_release(target.0);
+    let converted = model.to_bytes(&skpwright::WriteOptions::new().release(target.0));
     let (bytes, notes) = match converted {
-        Ok(done) => done,
+        Ok(done) => (done.bytes, done.notes),
         Err(e) => {
             io.error(&format!("cannot write {}: {e}", output.display()));
             return FAILED;
@@ -1064,7 +1028,7 @@ fn verify(p: &Parsed, io: &mut Io) -> i32 {
         return FAILED;
     };
     if p.has("records") {
-        match skpwright::records(&data) {
+        match skpwright::unstable::records(&data) {
             Ok(text) => {
                 let _ = write!(io.out, "{text}");
             }
@@ -1078,8 +1042,8 @@ fn verify(p: &Parsed, io: &mut Io) -> i32 {
         io.error(&format!("{}: {e}", input.display()));
         return FAILED;
     }
-    if skpwright::detect_container(&data) == skpwright::Container::Zip {
-        if let Ok(doc) = skpwright::Document::open(&data) {
+    if skpwright::detect_container(&data) == skpwright::Container::Archive {
+        if let Ok(doc) = skpwright::unstable::ArchiveDocument::open(&data) {
             for n in doc.notes() {
                 io.note(&format!("note: {n}"));
             }
@@ -1107,8 +1071,8 @@ fn copied(data: &[u8], repack: bool) -> Result<(Vec<u8>, Vec<String>), String> {
     let failed = |e: skpwright::Error| e.to_string();
     if repack {
         let notes = match skpwright::detect_container(data) {
-            skpwright::Container::Zip => {
-                let doc = skpwright::Document::open(data).map_err(failed)?;
+            skpwright::Container::Archive => {
+                let doc = skpwright::unstable::ArchiveDocument::open(data).map_err(failed)?;
                 doc.notes().to_vec()
             }
             _ => Vec::new(),
@@ -1116,14 +1080,14 @@ fn copied(data: &[u8], repack: bool) -> Result<(Vec<u8>, Vec<String>), String> {
         return Ok((skpwright::repack(data).map_err(failed)?, notes));
     }
     match skpwright::detect_container(data) {
-        skpwright::Container::Zip => {
-            let doc = skpwright::Document::open(data).map_err(failed)?;
+        skpwright::Container::Archive => {
+            let doc = skpwright::unstable::ArchiveDocument::open(data).map_err(failed)?;
             Ok((doc.write().map_err(failed)?, doc.notes().to_vec()))
         }
         // A stream-container file is one stream: the document of it is its
         // bytes.
         skpwright::Container::Stream => Ok((data.to_vec(), Vec::new())),
-        skpwright::Container::Unknown => Err("not a SketchUp .skp file".into()),
+        _ => Err("not a SketchUp .skp file".into()),
     }
 }
 

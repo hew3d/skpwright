@@ -9,13 +9,13 @@ fuzz_target!(|data: &[u8]| {
         let _ = m.mesh_json();
     }
     let _ = skpwright::verify(data);
-    let _ = skpwright::header_info(data);
-    let _ = skpwright::records(data);
-    if let Ok(doc) = skpwright::StreamDocument::open(data) {
+    let _ = skpwright::unstable::header_info(data);
+    let _ = skpwright::unstable::records(data);
+    if let Ok(doc) = skpwright::unstable::StreamDocument::open(data) {
         let _ = doc.verify();
         let _ = doc.model();
     }
-    if let Ok(mut doc) = skpwright::Document::open(data) {
+    if let Ok(mut doc) = skpwright::unstable::ArchiveDocument::open(data) {
         let _ = doc.verify(data);
         let _ = doc.model();
         let _ = doc.tree();

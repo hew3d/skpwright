@@ -14,7 +14,8 @@ mod thumbs;
 use std::path::{Path, PathBuf};
 
 use common::{locate, read_manifest};
-use skpwright::{ArchiveTarget, Body, Build, Diagnostic, Document, Model, Record};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Body, Build, Record};
+use skpwright::{Diagnostic, Model};
 
 /// The first thing wrong with a listed file.
 fn check(path: &Path, hash: &str) -> Result<(), String> {

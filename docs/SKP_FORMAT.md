@@ -1627,7 +1627,7 @@ The base is the 2017 layout of §3–§13. A release from 2013 to 2016 is
 that layout minus or plus the delta rules of §14.2, a release from 3
 to 8 is the 2013 layout minus or plus those of §14.4, and a release from
 2018 to 2020 is that layout plus those of §14.5; the whole-file
-grammar (`crates/skpwright/src/file17.rs`, with the predicates and version
+grammar (`crates/skpwright/src/stream_file.rs`, with the predicates and version
 maps in `release.rs`) takes each rule as one release-dependent field. A
 release's version map (Appendix C) fixes which classes the file lists;
 it is the first thing read and identifies the release's schemas. Three
@@ -1668,7 +1668,7 @@ open document (every hunk accounted for by the rules in all 92; the
 committed pair also differs by float jitter in the camera, around
 0x2146, which is session noise). 2013 to 2015 follow the same rules
 (all 92 files of each release reproduce byte for byte from the grammar,
-the check being the round-trip test in `file17.rs`). Offsets below are in the
+the check being the round-trip test in `stream_file.rs`). Offsets below are in the
 committed 2016 file, then the 2017 file, of the file named.
 
 - **R1, persistent ids.** Every entity preamble of §5.1 is
@@ -1838,7 +1838,7 @@ followed by a ZIP archive is read as §16 whatever its version string.
 For 2013 to 2016 and for releases 3 to 8 the grammar reproduces every
 committed file, and every file of the same-session sets (92 per
 release), byte for byte; that is asserted by the round-trip test in
-`file17.rs`, which also holds the ten files of each of 2018, 2019 and
+`stream_file.rs`, which also holds the ten files of each of 2018, 2019 and
 2020. A release 3 to 8 file also reads to the same content as its
 2013 save but for the content differences of §14.4 (release 3's vertex
 and edge order is compared by content, not record by record). For 2013 to 2016 the model-level test is
@@ -1852,7 +1852,7 @@ for the persistent ids (R1) and the x-ray opacity default.
 
 Releases 3 to 8 are the 2013 layout (§14.2) minus or plus the rules
 below, one release-dependent field each; the grammar
-(`crates/skpwright/src/file17.rs`, predicates in `release.rs`) reads and
+(`crates/skpwright/src/stream_file.rs`, predicates in `release.rs`) reads and
 writes every one of them. R1 to R5 and R8 of §14.2 hold in all six (no
 persistent ids, constant runs one byte shorter, no texture byte,
 header and version map by release), R6 and R7 do not (no instance GUID,
@@ -2252,7 +2252,7 @@ unobserved.
 
 Releases 2018, 2019 and 2020 are the 2017 layout of §2–§13 plus the
 rules below, one release-dependent field each; the grammar
-(`crates/skpwright/src/file17.rs`, predicates in `release.rs`) reads and
+(`crates/skpwright/src/stream_file.rs`, predicates in `release.rs`) reads and
 writes every committed file of the three releases byte for byte. A rule
 holds from the release that introduces it through 2020 unless the table
 says otherwise. The header has the shape of 2013–2016's (§2) and each
@@ -2693,7 +2693,7 @@ reproducing them byte for byte and by the rebuild of §16.27.
 Persistent ids survive the web app's conversion of a 2017 file (renumbered only where
 the 2017 file held duplicates), so every field below is pinned to the
 value the 2017 decode gives for the same entity. `tools/skp26.py` is the
-instrument; `crates/skpwright/tests/read26.rs` checks every corpus pair
+instrument; `crates/skpwright/tests/read_archive.rs` checks every corpus pair
 equivalent, and the COLLADA-oracle tests run on the 2026 files as well as
 on their originals.
 

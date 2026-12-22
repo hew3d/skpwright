@@ -63,6 +63,8 @@ if [ "$want_linux" = 1 ]; then
             -v skpwright-ci-registry:/opt/cargo/registry \
             -v skpwright-ci-git:/opt/cargo/git \
             -v skpwright-ci-target:/cache/target \
+            -v skpwright-ci-tools:/cache/tools \
+            -e SKPWRIGHT_CI_TOOLS=/cache/tools \
             -e CARGO_TARGET_DIR=/cache/target \
             -e CARGO_TERM_COLOR=always \
             skpwright-ci sh scripts/ci.sh

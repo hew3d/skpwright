@@ -8,9 +8,10 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::ArchiveDocument as Document;
 use skpwright::{
-    Document, Features, Model, PageExtras, Procedure, ProcedureKind, ProcedureResult,
-    SceneProperties, Snap, WriteEnv,
+    Features, Model, PageExtras, Procedure, ProcedureKind, ProcedureResult, SceneProperties, Snap,
+    WriteEnv,
 };
 
 const FILES: [&str; 16] = [
@@ -47,10 +48,7 @@ fn model(name: &str) -> Model {
 }
 
 fn env() -> WriteEnv {
-    WriteEnv {
-        unix_time: 1_700_000_000,
-        seed: 7,
-    }
+    WriteEnv::new(1_700_000_000, 7)
 }
 
 fn assert_no_diagnostics(name: &str, m: &Model) {

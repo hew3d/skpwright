@@ -17,6 +17,7 @@ use crate::zip::Archive;
 use crate::{header, inventory};
 
 /// The outer container of a `.skp` file.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Container {
     /// The stream container, SketchUp releases 3 to 8 and 2013 to 2020
@@ -24,10 +25,11 @@ pub enum Container {
     /// uncompressed MFC `CArchive` object stream opening with the
     /// `CVersionMap` new-class record (SKP_FORMAT §2–§14).
     Stream,
-    /// The 2026 container (observed: SketchUp 2026, `{26.x}`): the same
-    /// two leading string records, then a ZIP archive holding `model.dat`
-    /// (a tagged record tree), material XML, and images (SKP_FORMAT §16).
-    Zip,
+    /// The archive container (SketchUp 2021 to 2027, `{21.x}` to `{27.x}`):
+    /// the same two leading string records, then a ZIP archive holding
+    /// `model.dat` (a tagged record tree), material XML, and images
+    /// (SKP_FORMAT §16).
+    Archive,
     /// Anything else.
     Unknown,
 }
@@ -45,14 +47,14 @@ pub fn detect_container(d: &[u8]) -> Container {
         _ => {}
     }
     match zip_start(d) {
-        Some(_) => Container::Zip,
+        Some(_) => Container::Archive,
         None => Container::Unknown,
     }
 }
 
-/// Where the 2026 container's ZIP archive starts: the first ZIP local
+/// Where the archive container's ZIP archive starts: the first ZIP local
 /// file header within a few bytes after the string records (13 in every
-/// corpus/2026 file).
+/// corpus/archive-container file).
 pub(crate) fn zip_start(d: &[u8]) -> Option<usize> {
     let end = header::strings_end(d)?;
     d.get(end..d.len().min(end + 64))?
@@ -73,7 +75,7 @@ pub(crate) fn last_copy(d: &[u8]) -> usize {
     /// An end-of-central-directory record without a comment.
     const EOCD_LEN: usize = 22;
     let whole = |d: &[u8]| zip_start(d).is_some_and(|s| Archive::open(d, s).is_ok());
-    if whole(d) || detect_container(d) != Container::Zip {
+    if whole(d) || detect_container(d) != Container::Archive {
         return 0;
     }
     (EOCD_LEN..d.len())
@@ -146,7 +148,10 @@ mod tests {
 
     #[test]
     fn post_2017_container_is_zip() {
-        assert_eq!(detect_container(&corpus("../2026/box.skp")), Container::Zip);
+        assert_eq!(
+            detect_container(&corpus("../2026/box.skp")),
+            Container::Archive
+        );
     }
 
     #[test]

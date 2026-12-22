@@ -86,17 +86,17 @@ fn exercise(d: &[u8], with_records: bool) -> Result<(), String> {
     // Rendering the record dump takes ~0.1 s per stream file, so it runs
     // on a subset of the mutations.
     if with_records {
-        run("records", || skpwright::records(d))?;
+        run("records", || skpwright::unstable::records(d))?;
     }
-    run("header_info", || skpwright::header_info(d))?;
+    run("header_info", || skpwright::unstable::header_info(d))?;
     run("StreamDocument::open", || {
-        if let Ok(doc) = skpwright::StreamDocument::open(d) {
+        if let Ok(doc) = skpwright::unstable::StreamDocument::open(d) {
             let _ = doc.verify();
             let _ = doc.model();
         }
     })?;
     run("Document::open", || {
-        if let Ok(mut doc) = skpwright::Document::open(d) {
+        if let Ok(mut doc) = skpwright::unstable::ArchiveDocument::open(d) {
             let _ = doc.verify(d);
             let _ = doc.model();
             let _ = doc.tree();

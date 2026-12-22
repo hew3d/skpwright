@@ -6,6 +6,7 @@ keywords = ["sketchup", "skp", "cli", "converter", "3d"]
 categories = ["command-line-utilities"]
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -74,4 +75,4 @@ pkg-url = "{ repo }/releases/download/v{ version }/skpwright-{ target }-v{ versi
 pkg-fmt = "zip"
 
 [dependencies]
-skpwright = { path = "../skpwright", version = "0.8.0" }
+skpwright = { path = "../skpwright", version = "0.9.0", features = ["unstable"] }

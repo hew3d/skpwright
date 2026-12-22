@@ -2,20 +2,26 @@
 
 Skpwright reads and writes SketchUp `.skp` files without the Trimble SDK:
 releases 3 to 8 and 2013 to 2020 (the stream container) and releases
-2021 to 2027 (the 2026 container). One library and one API serve both,
-and every file comes out as the same `Model`. The stream container is
-`{3.x}` to `{20.x}`; the 2026 container is `{21.0.339}` to `{27.0.267}`
-in the observed files. The core is a pure-Rust library whose only
-dependency is a DEFLATE decoder; a CLI, a C ABI and packages for
-JavaScript and Python are built on top of it, and any language that can
-parse JSON can consume the C ABI's output.
+2021 to 2027 (the archive container, which the format specification
+calls the 2026 container). One library and one API serve both, and
+every file comes out as the same `Model`. The stream container is
+`{3.x}` to `{20.x}`; the archive container is `{21.0.339}` to
+`{27.0.267}` in the observed files. The core is a pure-Rust library
+whose only dependency is a DEFLATE decoder; a CLI, a C ABI and packages
+for JavaScript and Python are built on top of it, and any language that
+can parse JSON can consume the C ABI's output.
 
 | release | container | read | written |
 |---|---|---|---|
-| 3, 4, 5, 6, 7, 8 | stream | yes | yes (`Model::write_as`, `skpwright_write_release`) |
-| 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020 | stream | yes | yes (`Model::write_as`, `skpwright_write_release`) |
-| 2021, 2022, 2023, 2024, 2025 | 2026, revisions 8 to 17 | yes | yes (`Model::write_as`, `skpwright_write_release`), each as one build of its year |
-| 2026 and 2027 (`{26.2.0}`, `{27.0.267}`) | 2026, revisions 17 and 18 | yes | yes (`Model::write`, `Model::to_archive`, `skpwright_write`; `Model::write_as`, `skpwright_write_release`) |
+| 3, 4, 5, 6, 7, 8 | stream | yes | yes |
+| 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020 | stream | yes | yes |
+| 2021, 2022, 2023, 2024, 2025 | archive, revisions 8 to 17 | yes | yes, each as one build of its year |
+| 2026 and 2027 (`{26.2.0}`, `{27.0.267}`) | archive, revisions 17 and 18 | yes | yes |
+
+Every release is written by `Model::write` and `Model::to_bytes` with
+the release named in `WriteOptions`, and over the C ABI by
+`skpwright_write_target` and `skpwright_write_release`. With no release
+named, every entry point writes 2027.
 
 SketchUp numbered its releases 3 to 8 and then by year from 2013, so
 there are no releases 9 to 12. See the
@@ -28,46 +34,110 @@ including embedded images and per-corner UVs), layers, per-entity
 visibility, scenes, guides, attribute dictionaries, annotations, and the
 document's settings, on both containers; the test suite checks every
 2026 corpus file against its release-2017 original and against the
-COLLADA export both share. Writing is supported for both containers: a
-lossless `Document` (any release 2021 to 2027) or `StreamDocument` (any
-release 3 to 2020) that round-trips a file byte for byte and takes
-surgical edits, and `Model::write`, which authors a 2026 file, and
-`Model::write_as`, which authors a file of any release 3 to 8 or 2013 to
-2027, both from any model, including one read from another release (see
-"Writing" below and `docs/WRITING.md`).
+COLLADA export both share. Writing has two forms. `Model::write` authors
+a file of any release from any model, including one read from another
+release. `Document` keeps a file of either container byte for byte and
+takes edits that change one field (see "Writing" below and
+`docs/WRITING.md`).
 
 ## The Rust crate
 
 ```toml
 [dependencies]
-skpwright = "0.7"
+skpwright = "0.9"
 ```
 
 The core crate's only runtime dependency is a pure-Rust DEFLATE decoder.
+It contains no `unsafe` code, and its minimum supported Rust version is
+1.100.
+
+Every Rust example in this guide is a complete program that uses the
+stable API only. The examples are compiled by the test suite and not
+run.
+
+### Stability
+
+The stable API is what the crate exports with its default features:
+everything this guide shows outside the section "The `unstable`
+feature". Until 1.0, a minor release (0.x.0) may change it, and the
+changelog lists each change with its replacement. From 1.0 on, a 1.x
+release removes or changes nothing in the stable API, and the minimum
+supported Rust version rises only in a minor release, never in a patch
+release.
+
+`ErrorKind`, `Container`, `Diagnostic`, `FileInfo` and `Written` are
+`#[non_exhaustive]`: a later release can add a variant or a field, so a
+`match` on one of the enums needs a wildcard arm. `Model`'s data
+structs are not marked, and their public fields are the part of the API
+most likely to change before 1.0.
 
 ### Reading a model
 
-```rust
-let model = skpwright::Model::read("model.skp")?;          // from a path
-let model = skpwright::Model::parse(&bytes)?;              // from memory
+```rust,no_run
+use skpwright::Model;
 
-println!("{} ({} definitions, {} materials)",
-         model.version, model.definitions.len(), model.materials.len());
+fn main() -> Result<(), skpwright::Error> {
+    let model = Model::read("model.skp")?;          // from a path
+
+    let bytes = std::fs::read("model.skp").expect("the file is read");
+    let same = Model::parse(&bytes)?;               // from memory
+    assert_eq!(model.version, same.version);
+
+    println!(
+        "{} ({} definitions, {} materials)",
+        model.version,
+        model.definitions.len(),
+        model.materials.len()
+    );
+    Ok(())
+}
 ```
+
+To identify a file without building its model, call `inspect`:
+
+```rust,no_run
+use skpwright::{inspect, Container};
+
+fn main() -> Result<(), skpwright::Error> {
+    let bytes = std::fs::read("model.skp").expect("the file is read");
+    let info = inspect(&bytes)?;
+    match info.container {
+        Container::Stream => println!("stream file, GUID {:?}", info.guid),
+        Container::Archive => println!("archive file, revision {:?}", info.revision),
+        _ => {}
+    }
+    match info.release {
+        Some(release) => println!("{} is release {release}", info.version),
+        None => println!("{} names no release", info.version),
+    }
+    Ok(())
+}
+```
+
+`FileInfo` holds the container (never `Unknown`), the header's version
+string, the release that string names (`None` when it names no release
+of the file's container), the model revision of an archive file and the
+model GUID of a stream file. A stream file is identified from its
+header alone. An archive file is opened as a `Document` opens it, and
+`inspect` returns that error when the open fails. Bytes of neither
+container give `ErrorKind::NotSketchUp`. `detect_container(bytes)`
+answers the container question alone and never fails: it returns
+`Container::Unknown` for anything else.
 
 `Model` exposes the document as plain data:
 
 | field / method | contents |
 |---|---|
-| `version`, `model_guid` | header identification (`model_guid` is `Some` for every file read, from the stream container's header or a 2026 file's `meta/meta.dat`, and `None` only for a model built in code) |
-| `container` | which file layout the model was read from: `Container::Stream` or `Container::Zip` |
+| `version`, `model_guid` | header identification (`model_guid` is `Some` for every file read, from the stream container's header or an archive-container file's `meta/meta.dat`, and `None` only for a model built in code) |
+| `container` | which file layout the model was read from: `Container::Stream` or `Container::Archive`; `Container::Unknown` for a model built in code |
+| `revision`, `revision()` | the model revision of an archive-container file as a number, `Option<u16>`; `None` for any other model |
 | `definitions` | component/group definitions (`name`, `guid`, map slot, `behavior`, `timestamp`) |
 | `instances` | placements: persistent id (`pid`), definition ref, 13-value transform, name, global store-map `slot` |
 | `geometry` | per-definition/root `GeometryRun`s: resolved `Topology` counts, a materialized `Mesh`, child `PlacedInstance`s, placed `SectionPlane`s, `GuidePoint`s and 3D `Polyline`s |
 | `materials`, `layers`, `guides`, `images` | appearance and document data |
 | `attributes` | the entries of the option sets (units, animation and similar settings) whose value is an integer, a double or a boolean, in stored order: `Attribute { key, value: AttrValue }`. The entries of attribute dictionaries are in `dictionaries` |
 | `scenes` | the document's named views, as typed `Scene`s (see below) |
-| `features` | what only the 2026 container holds: hatch patterns, layer folders, environments, physically based materials, the coordinate reference system, snaps, procedures and the newer page settings (see "Post-2017 features") |
+| `features` | what only the archive container holds: hatch patterns, layer folders, environments, physically based materials, the coordinate reference system, snaps, procedures and the newer page settings (see "Post-2017 features") |
 | `camera`, `rendering`, `shadows`, `units` | the current view and document settings: `Camera`, `RenderingOptions`, `ShadowInfo`, `Units` |
 | `styles`, `active_style`, `watermarks` | saved `Style`s, the index into `styles` of the active one, and the current view's `Watermark`s |
 | `fonts`, `texts`, `dimensions`, `radial_dimensions` | annotation entities: `Font`s, and `Text`/`Dimension`/`RadialDimension` entities that index into `fonts` |
@@ -88,24 +158,28 @@ neighboring inch value, so a writer stores the file's own inches while
 they still give the vertex's meters, and an unedited vertex keeps its
 bits. A program that moves a vertex changes `vertices` only.
 
-```rust
-for run in &model.geometry {
-    let t = &run.topology;                 // a 1 m box: 8 / 12 / 6
-    println!("v={} e={} f={}", t.vertices, t.edges, t.faces);
+```rust,no_run
+fn main() -> Result<(), skpwright::Error> {
+    let model = skpwright::Model::read("box.skp")?;
+    for run in &model.geometry {
+        let t = &run.topology;                 // a 1 m box: 8 / 12 / 6
+        println!("v={} e={} f={}", t.vertices, t.edges, t.faces);
+    }
+    Ok(())
 }
 ```
 
 Each `Instance`/`PlacedInstance` carries the placing object's persistent
 id (`pid`) — the join key into `Scene::hidden_entities` — and, on a
 stream-container file read exactly, its global store-map `slot`; `slot` is `None` on
-the byte-scan fallback and on 2026 files, and `pid` is `0` on
+the byte-scan fallback and on archive-container files, and `pid` is `0` on
 the byte-scan fallback. `GeometryRun` also carries `sections: Vec<SectionPlane>`
 — the section planes placed directly in that run, in the run's LOCAL
 frame (unit normal `plane[0..3]`, offset `plane[3]`, inches), read on
 both containers; `Scene::active_section_planes` names them by `pid`, and
 `GeometryRun::active_section` is the `pid` of the plane currently cutting
 that run's entity list (the model's own active cut, outside any scene).
-The 2026 container records it for every container (`0x1394`); a
+The archive container records it for every container (`0x1394`); a
 stream-container file records the root list's in the root tail (§4l), so
 there it is read for the root run only and is `None` for definitions.
 
@@ -116,10 +190,17 @@ faces, `MeshFace::uv_xform(side, applied_size)` returns the projection
 that maps face positions to UVs — matching SketchUp's own COLLADA export
 per corner:
 
-```rust
-for node in model.scene() {
-    // node.world: row-major 4x4; node.material: inherited material slot
-    // node.hidden / node.layer: visibility inputs
+```rust,no_run
+fn main() -> Result<(), skpwright::Error> {
+    let model = skpwright::Model::read("house.skp")?;
+    for node in model.scene() {
+        // node.world: row-major 4x4, translation in meters
+        // node.material: the inherited material slot, 0 for none
+        // node.hidden, node.layer: visibility inputs
+        let name = node.definition.as_deref().unwrap_or("?");
+        println!("{name}: {} child node(s)", node.children.len());
+    }
+    Ok(())
 }
 ```
 
@@ -139,13 +220,17 @@ structs, shared by both readers: `Camera`, `RenderingOptions`,
 matching the rest of the API; the one value kept in the document's
 display unit is `Units::length_snap_length`.
 
-```rust
-if let Some(cam) = &model.camera {
-    println!("eye {:?}, fov {} deg", cam.eye_m, cam.fov_deg);
-}
-println!("length unit {}", model.units.length_unit);
-for style in &model.styles {
-    println!("{}: {} watermark(s)", style.name, style.watermarks.len());
+```rust,no_run
+fn main() -> Result<(), skpwright::Error> {
+    let model = skpwright::Model::read("model.skp")?;
+    if let Some(cam) = &model.camera {
+        println!("eye {:?}, fov {} deg", cam.eye_m, cam.fov_deg);
+    }
+    println!("length unit {}", model.units.length_unit);
+    for style in &model.styles {
+        println!("{}: {} watermark(s)", style.name, style.watermarks.len());
+    }
+    Ok(())
 }
 ```
 
@@ -158,7 +243,7 @@ editing) and `fade_rest_of_model` / `fade_similar_components`
 style records — component editing isn't one of them — and
 `section_planes()` / `section_cuts()` decode the packed section-display
 bits. A `Style` pairs a `RenderingOptions` with its own `Watermark`s.
-2026 records: `docs/SKP_FORMAT.md` §16.10; stream-container layout: §10.7.
+Archive-container records: `docs/SKP_FORMAT.md` §16.10; stream-container layout: §10.7.
 The options added after 2017 are `Option` fields, `None` for a
 stream-container file and for a file of a release that has no record
 for one (ambient occlusion before 2024, its color and multiplier
@@ -182,10 +267,11 @@ carry `aligned` (text aligned to the dimension line vs. the screen) and
 `text_position` (0 above, 1 centered, 3 below). All three are `None`
 only when the record could not be located; in a stream-container file they sit in
 the document tail after the shadow record (`docs/SKP_FORMAT.md`
-§10.11), in a 2026 file under `0x01fc` / `0x01fe` / `0x01ff` (§16.3,
+§10.11), in an archive-container file under `0x01fc` / `0x01fe` / `0x01ff` (§16.3,
 §16.13). `Model::anti_aliased_textures` (Model Info ▸ Rendering) is
 `Option<bool>` for the same reason, read from the style manager's tail
-in the stream container (§10.11) and from `0x020c` in 2026 (§16.3).
+in the stream container (§10.11) and from `0x020c` in the archive
+container (§16.3).
 
 `Model::animation` (`Animation`: `transitions`, `transition_s`,
 `delay_s` — seconds each scene is shown — and `loop_slideshow`) and
@@ -203,7 +289,7 @@ themselves (`camera`, `rendering`, `style`, `shadows`, `axes`,
 `hidden_entities`, `active_section_planes`, `hidden_layers`,
 `in_animation`) — present exactly when `saved` reports that property.
 `hidden_layers` holds indices into `Model::layers` (stream-container layout:
-`docs/SKP_FORMAT.md` §10.10; 2026: §16.15). Code that only read
+`docs/SKP_FORMAT.md` §10.10; archive container: §16.15). Code that only read
 scene names now reads `scene.name` on each `Scene`.
 
 `Text` and `Dimension` are annotation entities (persistent id, an
@@ -222,9 +308,8 @@ labeled 21 whose class map is that of the one such build seen is read
 whole by release 2020's layouts; `Model::version` is its label and
 `Model::release()` is `None`. A file whose strings are 8-bit is read by
 the grammar or not at all: the walk and the byte scans read the UTF-16
-form only, so `Model::parse` and `StreamDocument::open` return an error
-that names the form, and `geometry_runs_with_diagnostics` returns no
-runs and one `WholeFileRefused`. The **byte-scan fallback** — used only when both fail, for a
+form only, so `Model::parse` and `Document::parse` return an error of
+kind `UnsupportedRelease` that names the form. The **byte-scan fallback** — used only when both fail, for a
 stream-container file the grammar refuses and the continuous walk
 cannot read (a damaged file, or one of a version the grammar does not
 hold), and recorded as a diagnostic when it triggers — cannot resolve these as fully: it leaves `texts`, `dimensions`,
@@ -241,37 +326,42 @@ map, which the fallback doesn't have).
 
 ### Post-2017 features
 
-`Model::features` (`Features`) holds what only the 2026 container
+`Model::features` (`Features`) holds what only the archive container
 holds (`docs/SKP_FORMAT.md` §16.17 to §16.26). It is empty for every
-stream-container file and for a 2026-container file that uses none of it
+stream-container file and for an archive-container file that uses none of it
 (`Features::is_empty`), and the JSON of such a model has no `features`
 key. Every reference inside it is an index: into `Features` itself (a
 hatch pattern, an environment), or into `Model::layers`,
 `materials`, `scenes`, `definitions` or `instances`. The writer refuses a
 model whose index is out of range (`docs/WRITING.md`).
 
-```rust
-let model = skpwright::Model::read("model-2027.skp")?;
-let f = &model.features;
-for h in &f.hatch_patterns {
-    println!("{}: color {:?}, {} line(s)", h.name, h.color, h.lines.len());
-}
-for &(layer, style) in &f.layer_line_styles {
-    println!("{} draws with line style {style}", model.layers[layer].name);
-}
-if let Some(crs) = &f.crs {
-    println!("{}: {} E, {} N", crs.name, crs.eastings, crs.northings);
-}
+```rust,no_run
+use skpwright::{HatchPattern, Model, WriteOptions};
 
-// Authoring: a hatch pattern. A material, a section plane, an instance or
-// the display settings name it by its index in `hatch_patterns`.
-let mut m = skpwright::Model::default();
-m.features.hatch_patterns.push(skpwright::HatchPattern {
-    name: "Diagonal".into(),
-    color: [200, 30, 30],
-    ..Default::default()
-});
-m.write("hatched.skp")?;
+fn main() -> Result<(), skpwright::Error> {
+    let model = Model::read("model-2027.skp")?;
+    let f = &model.features;
+    for h in &f.hatch_patterns {
+        println!("{}: color {:?}, {} line(s)", h.name, h.color, h.lines.len());
+    }
+    for &(layer, style) in &f.layer_line_styles {
+        println!("{} draws with line style {style}", model.layers[layer].name);
+    }
+    if let Some(crs) = &f.crs {
+        println!("{}: {} E, {} N", crs.name, crs.eastings, crs.northings);
+    }
+
+    // Authoring: a hatch pattern. A material, a section plane, an instance
+    // or the display settings name it by its index in `hatch_patterns`.
+    let mut m = Model::default();
+    m.features.hatch_patterns.push(HatchPattern {
+        name: "Diagonal".into(),
+        color: [200, 30, 30],
+        ..Default::default()
+    });
+    m.write("hatched.skp", &WriteOptions::default())?;   // release 2027
+    Ok(())
+}
 ```
 
 | `Features` field | contents |
@@ -284,7 +374,7 @@ m.write("hatched.skp")?;
 | `layer_line_styles` | `(layer index, line style index)`; the twelve stock styles are indices 0 to 11, 0 being `Solid Basic`. A file can hold more styles than those, and a writer leaves out a layer's index past 11 with a note naming the layer |
 | `layer_page_behavior` | `(layer index, value)` for the layers whose value is not 0 |
 | `crs` | `Option<Crs>`: `eastings`, `northings`, `height`, `x_axis` (2D), `scale`, `name`, `description`, `map_zone`, `unknown` (records not understood, kept as `(tag, bytes)`) |
-| `material_pbr` | `(material index, PbrMaterial)`: `workflow`, `promo_state`, `enable_*` flags, `metallic_factor`, `roughness_factor`, `normal_map_style` (0 OpenGL, 1 DirectX), `normal_scale`, `occlusion_strength`, `base_color_factor`, `scale`, four `Option<PbrTexture>` slots (`metallic`, `roughness`, `normal`, `occlusion`; each with `id`, `path`, `file_name`, `png`), and the attributes and elements the reader does not type. A plain material is not listed. A material whose block is at the defaults apart from `promo_state` is listed, but is not counted by `features_used()` and takes no note when a write leaves the block out. A material with an occlusion slot also counts as `Feature::OcclusionMaps`, which a write at 2026 leaves out with a note |
+| `material_pbr` | `(material index, PbrMaterial)`: `workflow`, `promo_state`, `enable_*` flags, `metallic_factor`, `roughness_factor`, `normal_map_style` (0 OpenGL, 1 DirectX), `normal_scale`, `occlusion_strength`, `base_color_factor`, `scale`, four `Option<PbrTexture>` slots (`metallic`, `roughness`, `normal`, `occlusion`; each with `id`, `path`, `file_name`, `png`), and the attributes and elements the reader does not type. A plain material is not listed. A material whose block is at the defaults apart from `promo_state` is listed, but is not counted by `features_used()` and takes no note when a write leaves the block out. A material with an occlusion slot also counts as `Feature::OcclusionMaps`, which a write for release 2026 leaves out with a note |
 | `environments`, `current_environment` | `Environment`s (`name`, `description`, `rotation_angle`, `skybox_gain`, `reflection_gain`, `ibl_enabled`, `skybox_enabled`, `shadow_light_enabled`, `shadow_light_position`, `ibl_filename`, `image`, `hdr` bytes, `thumbnail` JPEG) and the index of the current one |
 | `scene_environment` | `(scene index, PageEnvironment)`: `saved`, `environment`, `flag_a`, `flag_b`. A page that saves no environment choice is not listed |
 | `scene_pages` | `(scene index, PageExtras)`: `hidden_layer_folders` (indices in pre-order), `display_name`, `transition_s`, `delay_s` (`None` = the model's). A page at the defaults is not listed |
@@ -299,7 +389,7 @@ writes them as given, and a missing one is left out of the file.
 
 ### Revisions
 
-A 2026-container file declares a model revision (`docs/SKP_FORMAT.md`
+An archive-container file declares a model revision (`docs/SKP_FORMAT.md`
 §16.27). The observed files hold 8 to 18: 8 and 11 in saves of 2021, 12
 and 13 in 2022, 13 in 2023, 14 in 2024, 17 in 2025 and in the web app's
 `{26.2.0}` files, 18 in SketchUp 2027's (`{27.0.267}`). Every one reads.
@@ -321,34 +411,40 @@ takes the label, revision and record set of one build of its year:
 | `R2026` | `{26.2.0}` | 17 |
 | `R2027` | `{27.0.267}` | 18 |
 
-`Feature::since` is the first of the two revisions written by content
-that holds a feature. It is 17 for the current-settings style record
+`Model::revision()` is the revision of the file a model was read from,
+as a number. `Feature::since` is the lower of revisions 17 and 18 that
+holds a feature. It is 17 for the current-settings style record
 (`CurrentStyle`), its modified flag (`ModifiedStyle`), layer line styles,
 layer folders, page extras and physically based materials, which saves
 before 2026 hold (the first three from 2021, the next two from 2022,
-the last from 2025), and 18 for every other feature. A file written for
-a release before a feature's first leaves the feature out with a note.
+the last from 2025), and 18 for every other feature.
+`Model::min_revision()` is the highest `since` among the features a
+model uses, and 17 for a model that uses none. A file written for a
+release before a feature's first leaves the feature out with a note.
 
-```rust
-use skpwright::{ArchiveTarget, Release, Revision};
-let model = skpwright::Model::read("model-2026.skp")?;
-assert_eq!(model.revision(), Some(Revision::R17));  // None for a stream-container model
-for e in model.save_history() {                     // &[SaveEntry]: app, time, build
-    println!("{} at {}", e.app, e.time);
+```rust,no_run
+use skpwright::{inspect, Model, Release, WriteOptions};
+
+fn main() -> Result<(), skpwright::Error> {
+    let model = Model::read("model-2026.skp")?;
+    assert_eq!(model.revision(), Some(17));      // None for a stream-container model
+    for e in model.save_history() {              // &[SaveEntry]: app, time, build
+        println!("{} at {}", e.app, e.time);
+    }
+    println!("{:?} need revision {}", model.features_used(), model.min_revision());
+
+    // A write names a release and takes that row of the table.
+    let written = model.to_bytes(&WriteOptions::new().release(Release::R2023))?;
+    let info = inspect(&written.bytes)?;
+    assert_eq!(info.version, "{23.1.315}");
+    assert_eq!(info.revision, Some(13));
+    Ok(())
 }
-println!("{:?} need {}", model.features_used(), model.min_revision());
-// By content: `{26.2.0}` at revision 17, or `{27.0.267}` at 18 when the
-// model holds a feature first seen in SketchUp 2027 or was read at 18
-// (what Model::write writes). Or exactly revision 17 (dropping what only
-// 18 holds, with notes) or 18; any other revision is an error.
-let (bytes, notes) = model.to_archive(ArchiveTarget::ByContent)?;
-let (bytes, notes) = model.to_archive(ArchiveTarget::Revision(Revision::R17))?;
-// Or as a release, 2021 to 2027: what Model::to_release does for one of
-// them. A stream-container release is an error here.
-let (bytes, notes) = model.to_archive(ArchiveTarget::Release(Release::R2023))?;
-let doc = skpwright::Document::from_model_for(&model, ArchiveTarget::Revision(Revision::R18))?;
-assert_eq!(doc.revision(), Some(Revision::R18));    // the file's own value, newer ones included
 ```
+
+The stable API writes a release and nothing finer: it cannot ask for a
+revision by number, and it does not pick a build by the model's
+content. Both remain under the `unstable` feature.
 
 A file of a revision above 18 (SketchUp 2027 desktop refuses a hand-edited
 one; no real file exists) reads as 18 with
@@ -361,7 +457,7 @@ informational (not `is_desync`), and are listed in the JSON `diagnostics`
 them. So is `Diagnostic::SlackAfterLastRecord { at, len }` (JSON kind
 `slack_after_last_record`) of a stream-container file that holds bytes after
 its last record (spec §2). `Diagnostic::EarlierCopy { len }` (JSON kind
-`earlier_copy`), also informational, marks a 2026-container file that is two
+`earlier_copy`), also informational, marks an archive-container file that is two
 whole files back to back: the last is read, and a write or a copy of it holds
 that one alone, so it does not reproduce the input byte for byte.
 `Diagnostic::UnknownCodePage { at, bytes }` (JSON kind
@@ -379,22 +475,67 @@ one per owner, and it counts as a desync, as `Skipped` does.
 `Features::min_revision` covers the `Features` fields only; use
 `Model::min_revision` for section-plane hatch and the default section fill style.
 
-### Error handling and diagnostics
+### Errors
+
+Every fallible call returns `skpwright::Error`. Its `Display` text is
+the message, `kind()` is an `ErrorKind` a program can test, and
+`io_kind()` is the `std::io::ErrorKind` of a failed read or write of a
+file.
+
+```rust,no_run
+use skpwright::{ErrorKind, Model};
+
+fn main() -> Result<(), skpwright::Error> {
+    match Model::read("model.skp") {
+        Ok(model) => println!("{} definitions", model.definitions.len()),
+        Err(e) => match e.kind() {
+            ErrorKind::NotSketchUp => eprintln!("not a SketchUp file"),
+            ErrorKind::Io if e.io_kind() == Some(std::io::ErrorKind::NotFound) => {
+                eprintln!("no such file")
+            }
+            ErrorKind::Truncated | ErrorKind::Damaged => eprintln!("cannot be read: {e}"),
+            _ => return Err(e),
+        },
+    }
+    Ok(())
+}
+```
+
+| `ErrorKind` | the call failed because |
+|---|---|
+| `NotSketchUp` | the bytes are not a `.skp` file of either container |
+| `UnsupportedRelease` | the file or the target is of a release or form the library does not handle: a stream file of the 8-bit string form that the grammar refuses, a file `verify` or `repack` refuses by its release, a string given to `str::parse::<Release>` that is not one of the 21 names |
+| `Truncated` | the data ends before a field or structure is complete, or a stored count or string length reaches past the end of the file. A file cut short and a file with a damaged count both give this kind |
+| `Damaged` | the data is there and cannot be read: a malformed header, an archive without `model.dat`, a ZIP, CRC-32 or DEFLATE failure. `Document::verify` returns it for a document that reads and does not reproduce the given bytes |
+| `Limit` | a length or count exceeds what the format can store |
+| `InvalidModel` | the model cannot be written: an index out of range, a face ring that names two vertices with no edge between them, a character the release's string form cannot hold |
+| `NoSuchEntity` | a `Document` setter was given an id or a material name the document does not hold |
+| `InvalidInput` | an argument is not usable: an id that is not a vertex given to `set_vertex`, an id that names more than one entity in a stream document, an opacity that is not a number |
+| `Io` | a file could not be read or written; `io_kind()` is `Some` for this kind and `None` for every other |
+| `Internal` | a check the library runs on its own output failed. Report it as a bug |
+
+`ErrorKind` is `#[non_exhaustive]`, so a `match` on it needs a wildcard
+arm. Test the kind and not the message text. `Error` has no public
+constructor and no public field; code that read the message through
+`.0` calls `to_string()`.
 
 `Model::parse` fails only when the container is unrecognized or
-unusable: a 2026 archive with no end-of-central-directory record, no
-`model.dat`, an empty or unreadable `model.dat` (its single top record
-cannot be framed) or an entry that fails its CRC-32; or a stream-container file whose
-header is not a `.skp`. Out of memory is an `Error`, not an abort, on both paths:
-the stream container's store map and the 2026 reader's entry buffers are
-reserved fallibly, so a host with a fixed memory budget (wasm) gets a
-message such as `"out of memory while reading the model section at 0x…
-(N bytes in): the model is larger than this process can hold"`. The stream
-store map is released before texture extraction, to keep the peak below
-the model's final resident size.
+unusable: an archive-container file with no end-of-central-directory
+record, no `model.dat`, an empty or unreadable `model.dat` (its single
+top record cannot be framed) or an entry that fails its CRC-32; or a
+stream-container file whose header is not a `.skp`. Out of memory is an
+`Error`, not an abort, on both paths: the stream container's store map
+and the archive reader's entry buffers are reserved fallibly, so a host
+with a fixed memory budget (wasm) gets a message such as `"out of memory
+while reading the model section at 0x… (N bytes in): the model is larger
+than this process can hold"`. The stream store map is released before
+texture extraction, to keep the peak below the model's final resident
+size.
 
-Everything else parses, and anomalies are never silent: they land in
-`model.diagnostics`. On a 2026 file a damaged entity container, material
+### Diagnostics
+
+A file that `Model::parse` accepts is read to the end, and anomalies
+are never silent: they land in `model.diagnostics`. On an archive-container file a damaged entity container, material
 or settings section is skipped and recorded as `Diagnostic::Skipped`
 (geometry before the damage survives), and a record tag the reader does
 not know at the top level of `model.dat` or among an entity container's
@@ -408,14 +549,10 @@ file. On a
 stream-container file the diagnostics are resyncs, skipped records, filtered runs and
 fallback decisions.
 
-`skpwright::header_info` identifies any SketchUp file's version (and, for
-the stream container, releases 3 to 2020, its model GUID) from the header alone, even ones the
-reader then refuses. `detect_container` tells the 2026 container
-(`Container::Zip`) from the stream container (`Container::Stream`); both
-read to the same `Model`. A 2026 file's `model_guid` comes from
-`meta/meta.dat` and is new on every save, its geometry-run offsets are
-positions in the archive's `model.dat`, and `images` lists every PNG/JPEG
-entry in the archive.
+An archive-container file's `model_guid` comes from `meta/meta.dat` and
+is new on every save, its geometry-run offsets are positions in the
+archive's `model.dat`, and `images` lists every PNG/JPEG entry in the
+archive.
 
 Every release of the stream container from 3 to 2020 (`{3.0.1}` … `{8.0.1}`,
 `{13.0.1}` … `{20.0.1}`) is read by the same grammar, parameterized by
@@ -426,94 +563,224 @@ differences that are SketchUp's behavior, not layout, stay (no
 ratio 0 up to release 5, no scene hidden layers in release 3). A
 stream-container file whose version string is no release of that
 container (9 to 12, or 21 and later) still reads, through the continuous
-walk, with `Model::release()` `None`; only `verify`, `records`, `repack`
-and writing refuse it by its release.
+walk, with `Model::release()` `None`; only `verify`, `repack` and
+writing refuse it by its release.
 
 ## Writing
 
-Three levels, all in `docs/WRITING.md`:
+A `Model` is written whole, as any release. A `Document` keeps a file's
+bytes and changes one field at a time. `docs/WRITING.md` covers both.
 
-```rust
-// 1. Lossless document: the same bytes back, and surgical edits.
-let mut doc = skpwright::Document::read("model.skp")?;   // 2026-container files only
-doc.set_material_color("Wall", [200, 30, 30], 1.0)?;     // one document attribute
-doc.set_vertex(pid, [1.0, 2.0, 0.5])?;                   // one record (meters)
-doc.set_transform(instance_pid, transform)?;             // one record
-doc.set_hidden(pid, true)?;
-doc.set_layer_visible("Furniture", false)?;
-doc.rename_definition("Chair", "Stool")?;
-doc.set_camera(&camera)?;
-doc.write_to("edited.skp")?;                             // every other byte unchanged
+### Write a model
 
-// 2. Authoring from a Model, as any release: a file converts, a
-//    Model built in code (from Model::default()) writes.
-let model = skpwright::Model::read("model-2017.skp")?;
-model.write("new-2026.skp")?;                          // == Document::from_model(&model)?.write_to(..)
-let model = skpwright::Model::read("warehouse-2026.skp")?;
-model.write_as("for-make-2017.skp", skpwright::Release::R2017)?;  // == StreamDocument::from_model(&model, Release::R2017)?.write_to(..)
+```rust,no_run
+use skpwright::{Model, Release, WriteEnv, WriteOptions};
 
-// Any release: a stream-container file for 3 to 8 and 2013 to 2020
-// (`Release::ALL`), a 2026-container file for 2021 to 2027
-// (`Release::ARCHIVE`). The notes list what the release cannot hold.
-let notes = model.write_as("for-2016.skp", skpwright::Release::R2016)?;   // Vec<String>
-let notes = model.write_as("for-2023.skp", skpwright::Release::R2023)?;   // `{23.1.315}`, revision 13
-let (bytes, notes) = model.to_release(skpwright::Release::R2015)?;        // the same, in memory
-// With the save time and seed given, the same model and release write the same
-// bytes (otherwise each call draws a new seed for the GUIDs it makes):
-let env = skpwright::WriteEnv { unix_time: 1_700_000_000, seed: 42 };
-let (bytes, notes) = model.to_release_with(skpwright::Release::R2015, env)?;  // also write_as_with
-let sd = skpwright::StreamDocument::from_model(&model, skpwright::Release::R2016)?;
-assert_eq!(model.release(), Some(skpwright::Release::R2026));   // read from a `{26.2.0}` file; None for a model built in code
+fn main() -> Result<(), skpwright::Error> {
+    // A file converts: read it, then write it as another release. A model
+    // built in code, from Model::default(), is written the same way.
+    let model = Model::read("model-2017.skp")?;
+    model.write("model-2027.skp", &WriteOptions::default())?;   // release 2027
 
-// 3. The record tree, for anything the setters do not cover.
-let mut root = doc.tree()?;                            // skpwright::Record
-root.path_mut(&[0x01fa, 0x34bc])...;
-doc.set_tree(&root);
+    // The notes list what the release cannot hold.
+    let for_2016 = WriteOptions::new().release(Release::R2016);
+    for note in model.write("for-2016.skp", &for_2016)? {
+        eprintln!("{note}");
+    }
+
+    // The same in memory: the build `{23.1.315}`, revision 13.
+    let written = model.to_bytes(&WriteOptions::new().release(Release::R2023))?;
+    println!("{} bytes, {} note(s)", written.bytes.len(), written.notes.len());
+
+    // With the save time and seed given, the same model and release
+    // write the same bytes.
+    let options = WriteOptions::new()
+        .release(Release::R2015)
+        .env(WriteEnv::new(1_700_000_000, 42));
+    assert_eq!(model.to_bytes(&options)?.bytes, model.to_bytes(&options)?.bytes);
+    Ok(())
+}
 ```
 
-`Document::model()` decodes the same `Model` as `Model::parse`. An unedited
-`Document` writes the bytes it was opened from. An edited one
-keeps every entry's original DEFLATE stream while the entry is untouched
-and re-encodes a changed one with the same zlib settings SketchUp uses, so
-`Document::repack()` followed by `write()` still reproduces a SketchUp
-file byte for byte. Persistent ids survive authoring: an entity keeps its
-`pid`, so a scene's `hidden_entities` written from one model still name
-the same entities when the file is read again.
+`WriteOptions::new()`, which is also its `Default`, names
+`Release::LATEST` (2027) and no env. `release(r)` names another: a
+release in `Release::STREAM` writes a stream-container file, one in
+`Release::ARCHIVE` an archive-container file of the build its row of
+the table under "Revisions" names. `env(e)` fixes the save time (UNIX
+seconds) and the seed for the GUIDs a write makes. Without an env each
+write takes the system clock and a new seed when it runs, so one
+`WriteOptions` value used for many files does not stamp them all with
+one time. On `wasm32-unknown-unknown` the system env has time 0 and a
+counter for the seed; pass an env there.
 
-A stream-container file takes in-place edits through `StreamDocument`, which keeps the
-file byte for byte and offers the same setters for vertex coordinates,
-instance transforms, the hidden flag and a solid material's color and
-opacity (each changes only the bytes of that field). An id the file
-reuses across definitions is refused, since the setter could not tell
-which entity is meant.
+`Model::write(path, &options)` returns the notes as `Vec<Note>`.
+`Model::to_bytes(&options)` returns a `Written` with the fields `bytes`
+and `notes`. A `Note` is one sentence: `message()` borrows it and
+`Display` prints it.
 
-`StreamDocument::from_model(&model, release)` authors a stream-container
-file of the release named: every object of the stream written through
-one store map, by the layouts that reproduce SketchUp's own files byte
-for byte. `StreamDocument::notes()` lists
-what the model held that the file could not take (an annotation
-anchored to an entity the model does not hold, a watermark without its
-image). `StreamDocument::verify()` holds any stream-container file to the whole
-grammar, `StreamDocument::records()` prints its records, and
-`StreamDocument::repack()` writes the file anew from them.
-`Document::verify(file)` and `Document::records()` do the same for a
-2026 file, held to its archive and to the record tree of `model.dat`;
-`skpwright::verify(bytes)` and `skpwright::records(bytes)` take a file of
-either container. What a
-stream-container file written from a model carries and leaves behind is listed in
-`docs/WRITING.md`, with what SketchUp Make 2017 was found to accept.
+No stable call writes "by content". Before 0.9.0 `Model::write(path)`
+chose between the builds `{26.2.0}` and `{27.0.267}` by what the model
+held; `Model::write(path, &WriteOptions::default())` writes
+`{27.0.267}` for every model.
+
+### Edit a file in place
+
+```rust,no_run
+use skpwright::Document;
+
+fn main() -> Result<(), skpwright::Error> {
+    let bytes = std::fs::read("model.skp").expect("the file is read");
+    let mut doc = Document::parse(&bytes)?;     // either container
+    doc.verify(&bytes)?;                        // it reproduces the file
+    assert_eq!(doc.to_bytes()?, bytes);
+
+    // Ids come from the model the document decodes.
+    let model = doc.model()?;
+    if let Some(&pid) = model.geometry.iter().flat_map(|run| &run.mesh.vertex_pids).next() {
+        doc.set_vertex(pid, [1.0, 2.0, 0.5])?;                 // meters
+    }
+    if let Some(instance) = model.instances.first() {
+        let mut transform = instance.transform;
+        transform[9] += 12.0;                                  // translation x, inches
+        doc.set_transform(instance.pid, transform)?;
+        doc.set_hidden(instance.pid, true)?;
+    }
+    doc.set_material_color("Wall", [200, 30, 30], 1.0)?;       // a solid material, by name
+
+    doc.write("edited.skp")?;                   // every other byte unchanged
+    Ok(())
+}
+```
+
+`Document::parse(bytes)` and `Document::read(path)` open a file of
+either container. `Document::from_model(&model, &options)` makes the
+document of the file `Model::to_bytes` would write for the same
+options; `Model::to_bytes` is that call followed by `to_bytes()` and
+`notes()`.
+
+| method | |
+|---|---|
+| `container()` | `Container::Stream` or `Container::Archive` |
+| `version()` | the version string of the header |
+| `release()` | the release the version names, `None` when it names no release of the document's container |
+| `revision()` | the model revision of an archive document as a number; `None` for a stream document |
+| `notes()` | for a document made by `from_model`, what the release left out; for a parsed one, what the parse worked around, which is nothing for a file SketchUp saved |
+| `model()` | the same `Model` that `Model::parse` decodes |
+| `verify(original)` | `Ok` when the whole format reads and writes back as `original`, the bytes the document was parsed from. A document that reads and does not reproduce `original` gives kind `Damaged`, naming the first difference; one that does not read gives the reader's kind, such as `Truncated`, `UnsupportedRelease` or `Limit` |
+| `repack()` | rebuild the file from its records. For a file SketchUp saved no byte changes |
+| `to_bytes()`, `write(path)` | the file |
+| `set_vertex(pid, point_m)` | move a vertex, in meters |
+| `set_transform(pid, transform)` | replace an instance's 13-value transform, as `Instance::transform` holds it |
+| `set_hidden(pid, hidden)` | hide or show an element |
+| `set_material_color(name, rgb, opacity)` | a solid material's color and its opacity, 0 to 1 |
+
+An unedited `Document` writes the bytes it was opened from. Each setter
+changes the bytes of its field and nothing else, so a document changed
+by a setter fails `verify` against the bytes it was opened from. An
+edited archive document keeps every entry's original DEFLATE stream
+while the entry is untouched and re-encodes a changed one with the zlib
+settings SketchUp uses, so `repack()` followed by `to_bytes()` still
+reproduces a SketchUp file byte for byte. Persistent ids survive
+authoring: an entity keeps its `pid`, so a scene's `hidden_entities`
+written from one model still name the same entities when the file is
+read again.
+
+The setters differ by container in three ways:
+
+- A stream document refuses an id the file reuses across definitions,
+  with kind `InvalidInput`, since it cannot tell which entity is meant.
+  An archive document edits the first match.
+- On a stream document `set_hidden` accepts an edge, a face or an
+  instance and refuses a vertex. On an archive document it accepts any
+  drawing element.
+- `Document::parse` needs every entity site of a stream file for its
+  setters, so it refuses some stream files that the free function
+  `verify` accepts.
+
+`Document::parse` on a file that is two archive-container files back to
+back opens the last one, as `Model::parse` reads it, and writes that
+one alone.
+
+`skpwright::verify(bytes)` holds a file of either container to
+everything known of its format without opening a document, and
+`skpwright::repack(bytes)` returns the file rebuilt from its records.
+What a stream-container file written from a model carries and leaves
+behind is listed in `docs/WRITING.md`, with what SketchUp Make 2017 was
+found to accept.
+
+Renaming a definition, showing or hiding a layer and setting the camera
+work on archive documents only and are not in the stable `Document`.
+They, the record tree and the archive's entries are under the
+`unstable` feature.
+
+### The `unstable` feature
+
+The crate has one optional feature, `unstable`, off by default. With it
+the module `skpwright::unstable` exists, and a few more methods on
+`Release`, `Model` and `Document` become public. Nothing behind the
+feature is covered by the stability statement: any release, a patch
+release included, can change or remove it. The command-line tool and
+the project's own tests use it; the C ABI, the npm package and the
+Python package are built without it.
+
+```toml
+[dependencies]
+skpwright = { version = "0.9", features = ["unstable"] }
+```
+
+A program that depends on it should pin the exact version
+(`version = "=0.9.0"`).
+
+```text
+skpwright::unstable
+    ArchiveDocument, StreamDocument    the two documents inside Document, with every method
+    ArchiveTarget, Revision, Build     write by content, at revision 17 or 18, or as one build
+    Record, Body                       the record tree of an archive's model.dat
+    header_info(bytes)                 version and GUID from the header alone
+    records(bytes)                     every record of a file, as text
+    inventory(bytes), is_8bit_form(bytes), mfc_strlen, Stall, Ctx
+    geometry_runs(bytes), geometry_runs_with_diagnostics(bytes)
+
+Document::as_stream(), as_stream_mut(), as_archive(), as_archive_mut()
+Model::to_archive(target), Model::to_archive_with(target, env)
+Release::number(), version_string(), of_version(), grammar(), and the layout questions
+```
+
+```text
+use skpwright::unstable::{ArchiveTarget, Revision};
+
+// {26.2.0} at revision 17, or {27.0.267} at 18 when the model holds a
+// feature first seen in SketchUp 2027 or was read at 18.
+let (bytes, notes) = model.to_archive(ArchiveTarget::ByContent)?;
+// Exactly revision 17, dropping what only 18 holds, with notes.
+let (bytes, notes) = model.to_archive(ArchiveTarget::Revision(Revision::R17))?;
+
+// The edits that archive documents alone take, and the record tree.
+let mut doc = skpwright::Document::read("model-2027.skp")?;
+let archive = doc.as_archive_mut().expect("an archive document");
+archive.set_layer_visible("Furniture", false)?;
+archive.rename_definition("Chair", "Stool")?;
+archive.set_camera(&camera)?;
+let mut root = archive.tree()?;            // skpwright::unstable::Record
+archive.set_tree(&root);
+```
+
+`ArchiveDocument::tree` replaces the document's notes with those of the
+parse it runs.
+
+### What a write keeps
 
 What `Model::write` does not carry: the undecoded records of
 `docs/SKP_FORMAT.md` §16.16, which are written at the constant values
-every corpus file shares, and, in a 2026 file, a stream-container definition's
-point (`Definition::point_m`), for which the 2026 container has no record.
+every corpus file shares, and, in an archive-container file, a stream-container definition's
+point (`Definition::point_m`), for which the archive container has no record.
 A `Document` edit keeps all of them.
 
-A model read from a 2026-container file also carries values the public
+A model read from an archive-container file also carries values the public
 model has no field for: previews of materials and layers, option-set
 order, a few bytes of the cameras and display settings, and the stored
 bytes of each dictionary's nested dictionaries. They sit in a hidden field that is in no JSON
-and no C structure. `Model::write` writes each one back while the object
+and no C structure. A write to the archive container puts each one back while the object
 it belongs to keeps its name, its place in its list and its content, and
 writes the release's default once that object is edited, renamed, moved
 or removed. A stream-container write uses none of them. A face's plane
@@ -541,13 +808,13 @@ apply:
 - A file the stream grammar refuses is read on the continuous path,
   which yields no dictionaries, as before.
 
-A 2026-container write puts back the stored bytes of a nested block
+An archive-container write puts back the stored bytes of a nested block
 while the dictionary, its children and its owner are as read, and
 generates the block from `children` otherwise. A block can hold records
 the model does not read; they survive only in the stored bytes, and a
 write that generates the block, or writes a stream file, adds a note
-counting the dictionaries that lost them. `Document` and
-`StreamDocument` keep every byte.
+counting the dictionaries that lost them. A `Document` keeps every
+byte.
 
 `Dictionary::new(name)` makes an empty dictionary. `Dictionary` is not
 `#[non_exhaustive]`: a struct literal names `children` or ends with
@@ -555,23 +822,23 @@ counting the dictionaries that lost them. `Document` and
 
 Attribute values of the types the stream container holds are read from
 both containers, with two exceptions: `Value::Time`, `Bytes8`, `Vector`
-and `Direction` are the 2026 records `0x38ac`, `0x38af`, `0x38b4` and
+and `Direction` are the archive records `0x38ac`, `0x38af`, `0x38b4` and
 `0x38b5` (`docs/SKP_FORMAT.md` §16.8), and `Value::Float` and
-`Value::Transform` have no known 2026 record.
+`Value::Transform` have no known archive record.
 
 `Value::Transform([f64; 13])` is the stream type `0x14`: nine row-major
 matrix values, three of translation and one scalar, in stored order
 (candidate, seen in one file; `docs/SKP_FORMAT.md` §10.5). It is read
-at every stream release and written from release 8. A write to the 2026
+at every stream release and written from release 8. A write to the archive
 container or to a stream release below 8 leaves it out where it stands:
 a transform in an array goes and the rest of the array stays.
 
-The 2026 reader gives `Nil` for an attribute value it does not take,
+The archive reader gives `Nil` for an attribute value it does not take,
 with `Diagnostic::UnreadValue { at, bytes }` (JSON kind `unread_value`).
 That covers a value record of a type the reader does not know, a known
 type whose payload has the wrong size, and an array that holds either.
 It is informational: the rest of the file is read in place, and a
-2026-container write rebuilt from the model holds nil there.
+archive-container write rebuilt from the model holds nil there.
 
 `Model::selected_scene` is written as it stands: `None` selects
 no scene in either container.
@@ -580,7 +847,7 @@ A write adds a note when it cannot keep something the model held:
 
 - entries of a material's dictionaries whose type the reader does not
   map, once those dictionaries are edited;
-- a `Value::Float` or `Value::Transform` written to the 2026 container,
+- a `Value::Float` or `Value::Transform` written to the archive container,
   which has no known record for one, and a `Value::Transform` written
   to a stream release below 8;
 - a `Nil`, time, eight-byte, vector, direction, transform or float value
@@ -619,7 +886,7 @@ each object: `Model::dictionaries` holds the attribute dictionaries of
 the model and its objects (`Attributes { owner: Owner, dictionaries }`,
 each `Dictionary` a name, typed `Value` entries and its nested
 dictionaries in `children`; a material's live in its `material.xml` in
-the 2026 container, children as nested elements, which has no form for
+the archive container, children as nested elements, which has no form for
 `Dictionary::flag` and does not hold it); every drawing
 element — text, dimension, guide, guide point, section plane, edge —
 has its `layer`, `material` and `hidden`; every one, faces, edges and
@@ -645,7 +912,7 @@ literal that names every field.
 cargo run -p skpwright-cli --release -- <command> [options] <file>...
 ```
 
-```
+```text
 skpwright [global options] <command> [options] <file>...
 ```
 
@@ -659,7 +926,7 @@ starts with a dash.
 | `skpwright convert [--to <release>] [--force] [--dry-run] <in> [<out>]` | the file as release 2027, the latest, unless `--to` names another: `3` … `8` or a year `2013` … `2027`; no other name is accepted. For a file that SketchUp 2017 opens, name `2017`. A year from 2021 to 2027 writes the file one build of that year saves; `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr; `--dry-run` (`-n`) converts in memory, prints the output's name and then the notes, and writes nothing |
 | `skpwright convert [--to <release>] [--force] [--dry-run] <dir> [<outdir>]` | every `.skp` file under `<dir>`, each at the same relative path under `<outdir>`, which defaults to `<dir>-<release>` beside `<dir>`; the rules follow the tables |
 | `skpwright model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
-| `skpwright id <file>` | version and model GUID; for a 2026-container or unrecognized file the container; the release and whether it is read and written |
+| `skpwright id <file>` | version and model GUID; for an archive-container or unrecognized file the container; the release and whether it is read and written |
 | `skpwright json <file>` | the full model as JSON on stdout |
 | `skpwright mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
 | `skpwright verify [--records] <file>` | hold a file of either container to everything known of its format; `--records` prints every record |
@@ -700,11 +967,12 @@ output, and it does not test whether the output can be written.
 | 2 | the command line was not understood |
 
 The commands are the `skpwright_cli` library's (`skpwright_cli::run`),
-which the binary calls with its arguments.
+which the binary calls with its arguments. That library exists for the
+binary and its tests and is not a supported API.
 
-The tool has no command for the in-place edits the library offers
-(`StreamDocument` and `Document`: move a vertex, hide an edge, recolor a
-material, set the camera); a program uses the library for those.
+The tool has no command for the in-place edits `Document` offers (move
+a vertex, hide an edge, recolor a material); a program uses the library
+for those.
 
 ## The C ABI
 
@@ -755,7 +1023,7 @@ skpwright_free(m);
 | `skpwright_free(m)` | release the handle |
 
 Targets `"3"` to `"2020"` write the stream container, and `"2021"` to
-`"2027"` the 2026 container as one build of that year, with what the
+`"2027"` the archive container as one build of that year, with what the
 build does not hold left out and noted; `skpwright_write` writes 2027.
 
 The write functions return 0 when the file or buffer is written, 1 for
@@ -782,7 +1050,7 @@ A handle is used by one thread at a time; different threads may use
 their own handles at once.
 
 Build and run the bundled smoke test, which prints what it reads from
-the first file and writes it as a 2026 file at the second path:
+the first file and writes it as a release 2026 file at the second path:
 
 ```sh
 cargo build -p skpwright-capi --release
@@ -819,9 +1087,8 @@ to it, or on `PATH`.
 All decoding and encoding lives in the Rust core; the C layer is a
 binding only. The JSON accessors are the portable surface for reading;
 typed accessors are added as consumers need them. The C ABI does not
-expose `verify`, `records` and `repack`, a byte-for-byte copy, the
-document layers' in-place edits, file identification without parsing,
-or the thumbnail.
+expose `verify` and `repack`, a byte-for-byte copy, `Document`'s
+in-place edits, file identification without parsing, or the thumbnail.
 
 ### The JSON surfaces
 
@@ -836,13 +1103,13 @@ document's `camera`, `rendering`, `shadows`, `units`, `axes`,
 `text_defaults`, `dimension_defaults`, `anti_aliased_textures`,
 `animation`, and `geo_located`, `styles` (with their `active_style`
 index) and their watermarks, `watermarks` (the current view's), `fonts`,
-`texts`, `dimensions`, `revision` (the 2026 container's model revision,
+`texts`, `dimensions`, `revision` (the archive container's model revision,
 `null` for any other model), and any desync diagnostics. `container` is
 `"stream"`, `"zip"` or `"unknown"`. A `features` object (every list of
 `Model::features`, with image and archive entries reduced to their byte
 counts) is present only while the model uses a post-2017 feature, so the
 JSON of every earlier file is unchanged. A material's dictionaries read
-from a 2026-container file appear in `dictionaries` under the owner
+from an archive-container file appear in `dictionaries` under the owner
 `["material", i]`, and `styles[].description` is the description the
 style's document holds. A dictionary object has a `children` array,
 each element of the same shape, only when the dictionary holds nested
@@ -858,7 +1125,7 @@ per integer, double or boolean entry of the option sets, the type `int`,
 are under `dictionaries`. `corpus/2017/box.skp` lists 14 entries.
 
 Both readers build the list by one rule, with no limit on a number's
-size. A stream file and its 2026-container twin list the same entries
+size. A stream file and its archive-container twin list the same entries
 with three differences. The order is each container's own. SketchUp's
 conversion adds `AreaUnit`, `VolumeUnit`, `AreaPrecision` and
 `VolumePrecision`. It also stores the engineering length format
@@ -909,7 +1176,7 @@ model.free();
 A `FileInfo` is `{ container, target, version, revision }`. `container`
 is `"stream"` or `"archive"` (the JSON surface calls the second
 `"zip"`). `target` is the release the file names itself as, or `null`.
-`revision` is the model revision of a 2026-container file and `null`
+`revision` is the model revision of an archive-container file and `null`
 for a stream file. `FileInfo` and the result of `convert` are plain
 objects and pass through `postMessage`.
 
@@ -1000,13 +1267,13 @@ interpreter lock.
 - **Validated equivalence.** The test suite proves world-space vertex,
   face-ring, material, and UV equivalence against SketchUp's own COLLADA
   exports, from minimal pairs up to a 10.6 MB production model
-  (`cargo test --workspace --release`).
+  (`cargo test --workspace --release --exclude skpwright-api-tests`).
 - **Supported releases.** Releases 3 to 8 and 2013 to 2027; every
   2026 corpus file reads equivalent to its release-2017 original in geometry, scene, materials, layers, UVs, scenes,
   guides, and document settings (camera, rendering options, shadows,
   units, styles, scenes' saved parts, axes, annotation defaults,
-  anti-aliased textures, animation, and geo-location), and the 2026
-  benchmark meets the same COLLADA oracle. `images` (every archive
+  anti-aliased textures, animation, and geo-location), and the
+  archive-container benchmark meets the same COLLADA oracle. `images` (every archive
   image) legitimately differs between the two, as does the conversion's
   own added watermark (see `docs/SKP_FORMAT.md` §16.14). `attributes`
   holds the same entries in both, apart from the area and volume keys
@@ -1017,7 +1284,7 @@ interpreter lock.
   grammar and writes back byte for byte (`docs/SKP_FORMAT.md` §14), the
   checkpoint sets of 2018, 2019 and 2020 among them. The committed saves
   of 2021 to 2025 read with no diagnostic and repack byte for byte.
-- **Writing.** Releases 3 to 8 and 2013 to 2027. 2026 container: `Document::open(b).write() == b`
+- **Writing.** Releases 3 to 8 and 2013 to 2027. Archive container: `Document::parse(b)?.to_bytes()? == b`
   for every corpus file, with and without re-encoding every entry;
   every corpus model writes and reads back equivalent under the same
   harness that holds the two readers to each other; and SketchUp's
@@ -1039,12 +1306,12 @@ interpreter lock.
   releases rebuilt at its own build, and files written for 2026 and
   2027, with no error or integrity warning; each download matched in
   content (`docs/SKP_FORMAT.md` §16.27).
-- **Known limits of the 2026 style writer.** (1) From a
+- **Known limits of the archive style writer.** (1) From a
   stream-container model or one built in code, or where the active style
   was read without a style document, the active style's saved document is
   written from
   `Model::rendering` (as SketchUp's own conversion does), so its
-  `styles` entry is not kept as given. A model read from the 2026
+  `styles` entry is not kept as given. A model read from the archive
   container otherwise keeps every style's stored settings, and editing
   `Model::rendering` does not change the active style. It also keeps the
   working style's document (`<name>_1`, the current settings as a style)
@@ -1063,32 +1330,59 @@ interpreter lock.
 
 ## Writing other releases
 
+`Release` is the only way to name what a write produces. It has a
+constant for each of the 21 releases, `Release::R3` to `Release::R8`
+and `Release::R2013` to `Release::R2027`.
+
+```rust,no_run
+use skpwright::{Container, ErrorKind, Release};
+
+fn main() -> Result<(), skpwright::Error> {
+    assert_eq!(Release::ALL.len(), 21);                // oldest first
+    assert_eq!(Release::STREAM.len(), 14);             // 3 to 8, 2013 to 2020
+    assert_eq!(Release::ARCHIVE.len(), 7);             // 2021 to 2027
+    assert_eq!(Release::LATEST, Release::R2027);
+
+    let release: Release = "2017".parse()?;
+    assert_eq!(release, Release::R2017);
+    assert_eq!(release.name(), "2017");                // also its Display
+    assert_eq!(release.container(), Container::Stream);
+    assert_eq!(Release::of_name(2017), Some(release));
+
+    let unknown = "17".parse::<Release>().unwrap_err();
+    assert_eq!(unknown.kind(), ErrorKind::UnsupportedRelease);
+    assert_eq!(unknown.to_string(), "unknown release \"17\"");
+    Ok(())
+}
+```
+
+The names are exactly the 21 the command-line tool and the bindings
+take: `3` to `8` and `2013` to `2027`. `str::parse` compares strings,
+so `03`, ` 2017` and `17` are errors; `Release::of_name` takes the same
+names as numbers and returns `None` for any other, `13` to `27`
+included. `Release::ALL` listed the fourteen stream-container releases
+before 0.9.0; that list is now `Release::STREAM`.
+
 `Model::release()` is the release of the file a model was read from, by
 the major number of its version string, in either container: `R2016`
 for a `{16.0.1}` file, `R2023` for a `{23.1.315}` one. It is `None` for a
 model built in code and for a version string that is no release of the
-file's container. `Release::container()` tells the two families apart:
-`Release::ALL` lists the fourteen stream-container releases and
-`Release::ARCHIVE` the seven of the 2026 container, `R2021` to `R2027`.
-`Release::of_name` takes exactly the 21 names the command-line tool and
-the bindings take (`3` … `8`, `2013` … `2027`) and refuses anything
-else, `13` … `27` included. The layout questions a `Release` answers about
-the stream container (`has_pids` and the rest) panic for a release of
-the 2026 container.
+file's container.
 
 Before 2017 a file stores no persistent ids, so `pid` there is the
 store-map slot: unique and stable for that file, not across SketchUp
 saves. Writing such a model as release 2017 keeps the slot ids as pids.
-`Model::write_as` and `Model::to_release` return a note for each loss,
+`Model::write` and `Model::to_bytes` return a note for each loss,
 among them the ids a release before 2017 does not store
-(`persistent ids are not stored by release N; SketchUp assigns new ones`),
+(`persistent ids are not stored by release N; SketchUp assigns new ones`,
+with the release's number, 13 for 2013),
 for a model whose ids were saved by SketchUp; a model read from a
 release before 2017 has no ids to lose. A release from 2021 to 2027 is
 written as the build its row of the table under "Revisions" names, and
 its notes list the features, style settings and material properties
 that build does not hold (`release 2021 does not hold hatch patterns; 1
-left out`). `Release::R2026` is the `{26.2.0}` build exactly;
-`Model::write` chooses between `{26.2.0}` and `{27.0.267}` by content.
+left out`). `Release::R2026` is the `{26.2.0}` build and
+`Release::R2027` the `{27.0.267}` build.
 
 `skpwright_write_release(model, path, release)` takes the release as its
 year (`2013` … `2027`) or, for the stream container, as `3` … `8`, and returns 0 (written), 1

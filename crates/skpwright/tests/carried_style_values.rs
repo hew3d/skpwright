@@ -19,9 +19,10 @@ mod conformance;
 mod written;
 
 use common::{corpus_bytes, model};
-use skpwright::{
-    ArchiveTarget, Build, Document, Model, Record, Release, Revision, StreamDocument, Watermark,
+use skpwright::unstable::{
+    ArchiveDocument as Document, ArchiveTarget, Build, Record, Revision, StreamDocument,
 };
+use skpwright::{Model, Release, Watermark};
 use written::*;
 
 const BOX: &str = "2026/box.skp";

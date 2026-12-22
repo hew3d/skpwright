@@ -11,7 +11,7 @@ use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null;
 
-use skpwright::{Container, Release};
+use skpwright::Release;
 
 /// Run `f`, mapping a panic to `on_panic` so no unwind crosses the FFI
 /// boundary. The panic itself is the Rust panic hook's output on stderr,
@@ -53,35 +53,16 @@ fn set_error(message: &str) {
 /// The C string of the empty message.
 const EMPTY: &CStr = c"";
 
-/// The names `skpwright_source` returns, in the order of `RELEASES`.
+/// The C strings `skpwright_source` returns: the names of `Release::ALL`,
+/// in its order. A test holds the table to those names.
 const RELEASE_NAMES: [&CStr; 21] = [
     c"3", c"4", c"5", c"6", c"7", c"8", c"2013", c"2014", c"2015", c"2016", c"2017", c"2018",
     c"2019", c"2020", c"2021", c"2022", c"2023", c"2024", c"2025", c"2026", c"2027",
 ];
 
-/// Every release the library writes, oldest first: 3 to 8, then 2013 to 2027.
-const RELEASES: [Release; 21] = {
-    let mut all = [Release::R3; 21];
-    let mut i = 0;
-    while i < 14 {
-        all[i] = Release::ALL[i];
-        i += 1;
-    }
-    while i < 21 {
-        all[i] = Release::ARCHIVE[i - 14];
-        i += 1;
-    }
-    all
-};
-
-/// Whether the library writes a file of `release`.
-fn written(release: &Release) -> bool {
-    release.grammar() || release.container() == Container::Zip
-}
-
-/// The name of a release in `RELEASE_NAMES`, if it is one.
+/// The C string of a release, if it is one of `Release::ALL`.
 fn release_cname(release: Release) -> Option<&'static CStr> {
-    RELEASES
+    Release::ALL
         .iter()
         .position(|&r| r == release)
         .map(|i| RELEASE_NAMES[i])
@@ -139,8 +120,8 @@ unsafe fn model_arg<'a>(m: *const SkpwrightModel) -> Option<&'a SkpwrightModel> 
     handle
 }
 
-/// The release a C string names: one of `RELEASE_NAMES` ("3" to "8",
-/// "2013" to "2027") and nothing else.
+/// The release a C string names: one of the names of `Release::ALL` ("3" to
+/// "8", "2013" to "2027") and nothing else.
 /// Code 1 for NULL, 3 for a string that is not UTF-8 or names no release.
 ///
 /// # Safety
@@ -154,21 +135,10 @@ unsafe fn target_arg(p: *const c_char) -> Result<Release, i32> {
         set_error("the target name is not UTF-8");
         return Err(3);
     };
-    if !RELEASE_NAMES
-        .iter()
-        .any(|n| n.to_bytes() == name.as_bytes())
-    {
+    name.parse::<Release>().map_err(|_| {
         set_error(&format!("unknown target \"{name}\""));
-        return Err(3);
-    }
-    name.parse::<u32>()
-        .ok()
-        .and_then(Release::of_name)
-        .filter(written)
-        .ok_or_else(|| {
-            set_error(&format!("unknown target \"{name}\""));
-            3
-        })
+        3
+    })
 }
 
 /// Keep the notes of a successful write, one per line, as the handle's
@@ -177,18 +147,26 @@ fn record_notes(h: &SkpwrightModel, notes: &[String]) {
     *h.notes.borrow_mut() = Some(c_string(&notes.join("\n")));
 }
 
+/// The text of each note.
+fn note_texts(notes: &[skpwright::Note]) -> Vec<String> {
+    notes.iter().map(|n| n.to_string()).collect()
+}
+
 /// Write the model for `release` to `path`: 0 written, 2 a model or I/O error.
 fn write_release_to(h: &SkpwrightModel, path: &str, release: Release) -> i32 {
-    let (bytes, notes) = match h.model.to_release(release) {
+    let written = match h
+        .model
+        .to_bytes(&skpwright::WriteOptions::new().release(release))
+    {
         Ok(written) => written,
         Err(e) => {
             set_error(&e.to_string());
             return 2;
         }
     };
-    match std::fs::write(path, bytes) {
+    match std::fs::write(path, &written.bytes) {
         Ok(()) => {
-            record_notes(h, &notes);
+            record_notes(h, &note_texts(&written.notes));
             0
         }
         Err(e) => {
@@ -263,13 +241,13 @@ pub unsafe extern "C" fn skpwright_write(m: *const SkpwrightModel, path: *const 
         let Some(path) = c_str_arg(path, "path") else {
             return 1;
         };
-        write_release_to(h, path, Release::R2027)
+        write_release_to(h, path, Release::LATEST)
     })
 }
 
 /// Write the model as a `.skp` file of a SketchUp release at `path`
 /// (NUL-terminated UTF-8). `release` is a year: 2013 to 2020 for a file of
-/// the stream container, or 2021 to 2027 for a file of the 2026 container,
+/// the stream container, or 2021 to 2027 for a file of the archive container,
 /// which writes that year's row (the label and revision SketchUp of that
 /// year saves, with what the row does not hold left out). A stream release
 /// may also be given as 3 to 8. 2017 gives the file SketchUp 2017 and
@@ -293,7 +271,7 @@ pub unsafe extern "C" fn skpwright_write_release(
         let Some(path) = c_str_arg(path, "path") else {
             return 1;
         };
-        match skpwright::Release::of_name(release).filter(written) {
+        match skpwright::Release::of_name(release) {
             Some(release) => write_release_to(h, path, release),
             None => {
                 set_error(&format!("release {release} is not one this library writes"));
@@ -306,7 +284,7 @@ pub unsafe extern "C" fn skpwright_write_release(
 /// Write the model as a `.skp` file of the release `target` names at `path`
 /// (NUL-terminated UTF-8). `target` is a name: "3" to "8" or "2013" to
 /// "2027", and nothing else. Targets 3 to 2020 write the
-/// stream container; 2021 to 2027 write the 2026 container as that
+/// stream container; 2021 to 2027 write the archive container as that
 /// year's row (its label and revision, with what the row does not hold
 /// left out and noted). `skpwright_write` is the same with "2027".
 ///
@@ -377,12 +355,15 @@ pub unsafe extern "C" fn skpwright_write_buffer(
             set_error("the out or len argument is NULL");
             return 1;
         }
-        match h.model.to_release(target) {
-            Ok((bytes, notes)) => {
-                let bytes = bytes.into_boxed_slice();
+        match h
+            .model
+            .to_bytes(&skpwright::WriteOptions::new().release(target))
+        {
+            Ok(written) => {
+                let bytes = written.bytes.into_boxed_slice();
                 *len = bytes.len();
                 *out = Box::into_raw(bytes) as *mut u8;
-                record_notes(h, &notes);
+                record_notes(h, &note_texts(&written.notes));
                 0
             }
             Err(e) => {
@@ -670,8 +651,13 @@ mod tests {
     /// The notes the core crate gives for a corpus file and a target.
     fn core_notes(rel: &str, target: &str) -> Vec<String> {
         let model = skpwright::Model::read(corpus_path(rel)).unwrap();
-        let release = target.parse().ok().and_then(skpwright::Release::of_name);
-        model.to_release(release.unwrap()).unwrap().1
+        let release: Release = target.parse().unwrap();
+        note_texts(
+            &model
+                .to_bytes(&skpwright::WriteOptions::new().release(release))
+                .unwrap()
+                .notes,
+        )
     }
 
     /// `skpwright_write_buffer` with both results preset to rubbish, so that
@@ -706,8 +692,8 @@ mod tests {
         let back = skpwright::Model::parse(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         let n: u32 = name.parse().unwrap();
         let release = Release::of_name(n).unwrap();
-        let container = if release.container() == Container::Zip {
-            Container::Zip
+        let container = if release.container() == Container::Archive {
+            Container::Archive
         } else {
             Container::Stream
         };
@@ -721,6 +707,13 @@ mod tests {
             .iter()
             .map(|n| n.to_str().unwrap().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn release_names_are_the_names_of_all_in_order() {
+        let names: Vec<&str> = RELEASE_NAMES.iter().map(|n| n.to_str().unwrap()).collect();
+        let all: Vec<&str> = Release::ALL.iter().map(|r| r.name()).collect();
+        assert_eq!(names, all);
     }
 
     /// Names that are no target, the short forms 13 to 20 included.
@@ -1056,7 +1049,7 @@ mod tests {
         assert!(core_notes(BOX, "2017").is_empty());
         let by_content = skpwright::Model::read(corpus_path(BOX))
             .unwrap()
-            .to_archive(skpwright::ArchiveTarget::ByContent)
+            .to_archive(skpwright::unstable::ArchiveTarget::ByContent)
             .unwrap()
             .1;
         assert!(by_content.is_empty());
@@ -1414,7 +1407,7 @@ mod tests {
                 let m = unwritable_model();
                 let library = (*m)
                     .model
-                    .to_release(skpwright::Release::R2017)
+                    .to_bytes(&skpwright::WriteOptions::new().release(skpwright::Release::R2017))
                     .unwrap_err()
                     .to_string();
                 let target = cstring("2017");
@@ -1455,7 +1448,8 @@ mod tests {
 
     #[test]
     fn write_is_target_2027_and_target_2026_is_revision_17() {
-        use skpwright::{Model, Revision};
+        use skpwright::unstable::Revision;
+        use skpwright::Model;
         let dir = TempDir::new("write-unchanged");
         let (default, as_2027, as_2026) = (
             dir.join("write.skp"),
@@ -1474,12 +1468,12 @@ mod tests {
             }
             let written = Model::read(&default).unwrap();
             assert_eq!(written.release(), Some(skpwright::Release::R2027), "{rel}");
-            assert_eq!(written.revision(), Some(Revision::R18), "{rel}");
+            assert_eq!(written.revision(), Some(Revision::R18.number()), "{rel}");
             let target = Model::read(&as_2027).unwrap();
             assert_eq!(written.version, target.version, "{rel}: write is 2027");
             assert_eq!(written.revision(), target.revision(), "{rel}");
             let written = Model::read(&as_2026).unwrap();
-            assert_eq!(written.revision(), Some(Revision::R17), "{rel}");
+            assert_eq!(written.revision(), Some(Revision::R17.number()), "{rel}");
         }
     }
 }

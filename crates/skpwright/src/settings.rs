@@ -2,7 +2,7 @@
 //! camera, rendering options, shadows, units, styles, watermarks and
 //! scenes (SKP_FORMAT §10.6–§10.10 for the 2017 records, §16.9–§16.15
 //! for the 2026 ones). Both readers fill the same structs, and
-//! `tests/read26.rs` holds every converted corpus file to its original.
+//! `tests/archive_read.rs` holds every converted corpus file to its original.
 
 use crate::features::RenderHatch;
 use crate::INCH;
@@ -412,7 +412,7 @@ impl RenderingOptions {
     /// the model gives none (the derived `Default`, all zero, is a
     /// wireframe without edges).
     pub fn sketchup_default() -> RenderingOptions {
-        RenderingOptions::from_2017(&crate::build17::RENDERING, 0)
+        RenderingOptions::from_2017(&crate::stream_build::RENDERING, 0)
             .expect("the default document's block decodes")
     }
 
@@ -547,8 +547,8 @@ pub struct Units {
     pub snap_angle: f64,
     pub suppress_units_display: bool,
     pub force_inch_display: bool,
-    /// 0 in², 1 ft², 2 mm², 3 cm², 4 m², 5 yd². Every 2026 file holds
-    /// it; a 2017 file only when a later SketchUp saved it (SketchUp
+    /// 0 in², 1 ft², 2 mm², 3 cm², 4 m², 5 yd². Every archive-container file holds
+    /// it; a stream-container file only when a later SketchUp saved it (SketchUp
     /// 2017 ignores it and drops it on save).
     pub area_unit: Option<u32>,
     /// 0 in³ … 5 yd³, 6 liters, 7 US gallons; present as `area_unit` is.
@@ -737,7 +737,7 @@ pub struct Axes {
     pub z: [f64; 3],
 }
 
-/// Which properties a scene saves (§16.15 `0x7149`); the bits a 2017 file
+/// Which properties a scene saves (§16.15 `0x7149`); the bits a stream-container file
 /// carries are 1–64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SceneProperties(pub u32);
@@ -993,7 +993,7 @@ pub struct RadialDimension {
     /// the same entity list.
     pub edge: Option<u32>,
     /// The measured arc itself, in the owning list's frame, when the
-    /// dimension names no edge: a 2017 file then holds the arc's
+    /// dimension names no edge: a stream-container file then holds the arc's
     /// geometry in the dimension (§10.12). `None` when `edge` names one.
     pub arc: Option<crate::Arc>,
     /// A diameter (else a radius).

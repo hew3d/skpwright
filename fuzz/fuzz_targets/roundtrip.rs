@@ -8,8 +8,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let written = match model.release() {
-        Some(release) => model.to_release(release).map(|(bytes, _notes)| bytes),
-        None => skpwright::Document::from_model(&model).and_then(|doc| doc.write()),
+        Some(release) => model
+            .to_bytes(&skpwright::WriteOptions::new().release(release))
+            .map(|written| written.bytes),
+        None => skpwright::unstable::ArchiveDocument::from_model(&model).and_then(|doc| doc.write()),
     };
     if let Ok(bytes) = written {
         let _ = skpwright::Model::parse(&bytes);

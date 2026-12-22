@@ -1,7 +1,8 @@
 //! `verify`, `records` and `repack` over the whole corpus, in both
 //! containers.
 
-use skpwright::{detect_container, Container, Document, Release, StreamDocument};
+use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
+use skpwright::{detect_container, Container, Release};
 
 /// The corpus directory of a release: `2016` for 2016, `8` for 8.
 fn release_dir(r: Release) -> String {
@@ -21,7 +22,7 @@ fn corpus() -> Vec<std::path::PathBuf> {
         .map(String::from)
         .to_vec();
     dirs.extend(
-        Release::ALL
+        Release::STREAM
             .into_iter()
             .filter(|r| r.grammar())
             .map(release_dir),
@@ -44,10 +45,10 @@ fn every_corpus_file_verifies_and_repacks_to_itself() {
         let name = path.display();
         let d = std::fs::read(&path).unwrap();
         skpwright::verify(&d).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let records = skpwright::records(&d).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let records = skpwright::unstable::records(&d).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(records.lines().count() > 20, "{name}");
         let written = match detect_container(&d) {
-            Container::Zip => {
+            Container::Archive => {
                 let mut doc = Document::open(&d).unwrap();
                 assert!(doc.foreign_streams().is_empty(), "{name}");
                 doc.repack();
@@ -82,11 +83,11 @@ fn a_damaged_file_is_refused_or_read_as_it_is() {
             let mut bad = d.clone();
             bad[at] ^= 0x55;
             let _ = skpwright::verify(&bad);
-            let _ = skpwright::records(&bad);
+            let _ = skpwright::unstable::records(&bad);
         }
     }
     assert!(skpwright::verify(b"").is_err());
-    assert!(skpwright::records(b"SketchUp").is_err());
+    assert!(skpwright::unstable::records(b"SketchUp").is_err());
 }
 
 /// A 2026 document is checked against the file it came from.

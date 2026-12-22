@@ -13,9 +13,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use common::{corpus_bytes, model};
+use skpwright::unstable::{Record, StreamDocument};
 use skpwright::{
-    AttrValue, Attribute, Attributes, Container, Diagnostic, Dictionary, Model, Owner, Record,
-    Release, StreamDocument, Value,
+    AttrValue, Attribute, Attributes, Container, Diagnostic, Dictionary, Model, Owner, Release,
+    Value,
 };
 use written::*;
 
@@ -121,7 +122,7 @@ fn an_archive_file_lists_its_option_set_entries_in_stored_order() {
     for f in corpus_files() {
         let data = corpus_bytes(&f);
         let Ok(m) = Model::parse(&data) else { continue };
-        if m.container != Container::Zip {
+        if m.container != Container::Archive {
             continue;
         }
         n += 1;
@@ -702,7 +703,7 @@ const CUT: &str = "nested past 16 levels";
 /// The notes of `m` written to every release of both containers.
 fn every_write(m: &Model) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    for r in Release::ALL.iter().copied().filter(|r| r.grammar()) {
+    for r in Release::STREAM.iter().copied().filter(|r| r.grammar()) {
         let doc = StreamDocument::from_model_with(m, r, env()).unwrap();
         out.push((format!("stream {r:?}"), doc.notes().to_vec()));
     }
@@ -717,7 +718,7 @@ fn every_write(m: &Model) -> Vec<(String, Vec<String>)> {
     ] {
         out.push((format!("archive {r:?}"), write(m, r).1));
     }
-    let doc = skpwright::Document::from_model_with(m, env()).unwrap();
+    let doc = skpwright::unstable::ArchiveDocument::from_model_with(m, env()).unwrap();
     out.push(("archive by content".to_string(), doc.notes().to_vec()));
     out
 }

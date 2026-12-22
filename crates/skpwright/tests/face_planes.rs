@@ -10,7 +10,8 @@ mod written;
 use std::collections::{BTreeMap, HashSet};
 
 use common::{corpus_bytes, model};
-use skpwright::{Model, Record, Release, StreamDocument, INCH};
+use skpwright::unstable::{Record, StreamDocument};
+use skpwright::{Model, Release, INCH};
 use written::*;
 
 type Plane = [u64; 4];

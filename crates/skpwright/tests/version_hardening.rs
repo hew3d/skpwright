@@ -127,13 +127,13 @@ fn post_2017_container_identifies_and_reads() {
     assert!(files.len() >= 4, "2026 corpus glob looks wrong: {files:?}");
     for p in &files {
         let d = std::fs::read(p).unwrap();
-        let (version, guid) = skpwright::header_info(&d)
+        let (version, guid) = skpwright::unstable::header_info(&d)
             .unwrap_or_else(|| panic!("{}: header not identified", p.display()));
         assert_eq!(version, "{26.2.0}", "{}", p.display());
         assert_eq!(guid, None, "{}: no model GUID in this header", p.display());
         assert_eq!(
             skpwright::detect_container(&d),
-            skpwright::Container::Zip,
+            skpwright::Container::Archive,
             "{}",
             p.display()
         );
@@ -191,7 +191,7 @@ fn long_name_escalated_strings_decode() {
     let mut i = 0;
     while i + 6 < d.len() {
         if d[i..i + 4] == [0xFF, 0xFE, 0xFF, 0xFF] {
-            if let Some((n, at)) = skpwright::mfc_strlen(&d, i) {
+            if let Some((n, at)) = skpwright::unstable::mfc_strlen(&d, i) {
                 if (255..0xFFFF).contains(&n) && at + n * 2 <= d.len() {
                     let units: Vec<u16> = d[at..at + n * 2]
                         .as_chunks::<2>()
@@ -230,7 +230,7 @@ fn long_name_escalated_strings_decode() {
 #[test]
 fn header_guid_is_per_model() {
     let guid = |p: std::path::PathBuf| {
-        skpwright::header_info(&std::fs::read(&p).unwrap())
+        skpwright::unstable::header_info(&std::fs::read(&p).unwrap())
             .unwrap()
             .1
             .unwrap_or_else(|| panic!("{}: no model GUID", p.display()))

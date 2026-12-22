@@ -1,18 +1,18 @@
-//! Reading the post-2017 features of a 2026 container (`crate::features`):
+//! Reading the post-2017 features of an archive container (`crate::features`):
 //! the hatch pattern list and the places that name a pattern. Called from
-//! `read26::parse_entries`; every child record this module knows is
-//! listed, and one it does not know is reported, as in `read26`.
+//! `archive_read::parse_entries`; every child record this module knows is
+//! listed, and one it does not know is reported, as in `archive_read`.
 
 use std::collections::{HashMap, HashSet};
 
+use crate::archive_read::{entity_id, pool, report_unknown, section, text, uint, Node, Rec};
+use crate::archive_settings::{ids, ids_checked};
 use crate::carried::Carried;
 use crate::features::{
     pattern_lines, unbase64, Crs, Environment, EnvironmentImage, HatchPattern, HatchTexture,
     LayerFolder, PageEnvironment, PageExtras, PbrMaterial, PbrTexture, Procedure, ProcedureKind,
     ProcedureResult, RenderHatch, Snap,
 };
-use crate::read26::{entity_id, pool, report_unknown, section, text, uint, Node, Rec};
-use crate::settings26::{ids, ids_checked};
 use crate::zip::Entries;
 use crate::{Diagnostic, Features, PlacedInstance};
 
@@ -142,13 +142,13 @@ impl NameIndex {
 
 /// The name a `hatchpattern.xml` carries.
 fn pattern_name_in(xml: &str) -> Option<String> {
-    crate::read26::xml_attrs(xml, "<hp:hatchpattern ")?.remove("name")
+    crate::archive_read::xml_attrs(xml, "<hp:hatchpattern ")?.remove("name")
 }
 
 /// The name an `environment.xml` carries.
 fn environment_name_in(xml: &str) -> Option<String> {
     let i = xml.find("<env:environment ")? + "<env:environment ".len();
-    let a = ordered_attrs(&xml[i..i + crate::read26::tag_end(&xml[i..])?]);
+    let a = ordered_attrs(&xml[i..i + crate::archive_read::tag_end(&xml[i..])?]);
     a.into_iter().find(|(k, _)| k == "name").map(|(_, v)| v)
 }
 
@@ -242,7 +242,7 @@ fn item(
                 .strip_suffix("_1/thumbnail.jpg")
                 .map(str::to_string)
         });
-    let sanitized = crate::build26::folder_name(&name, &mut HashSet::new());
+    let sanitized = crate::archive_build::folder_name(&name, &mut HashSet::new());
     let found = [Some(name.clone()), preview_folder, Some(sanitized)]
         .into_iter()
         .flatten()
@@ -287,7 +287,7 @@ fn definition(
     diags: &mut Vec<Diagnostic>,
     r: Rec<'_>,
 ) {
-    let Some(a) = crate::read26::xml_attrs(xml, "<hp:hatchpattern ") else {
+    let Some(a) = crate::archive_read::xml_attrs(xml, "<hp:hatchpattern ") else {
         skipped(
             diags,
             "hatchpattern.xml without a pattern",
@@ -320,7 +320,7 @@ fn definition(
         }
     }
     if a.get("hasTexture").map(String::as_str) == Some("1") {
-        if let Some(t) = crate::read26::xml_attrs(xml, "<textureName ") {
+        if let Some(t) = crate::archive_read::xml_attrs(xml, "<textureName ") {
             let path = t.get("path").cloned().unwrap_or_default();
             let entry = format!("hatchpatterns/{folder}/{}", path.trim_start_matches("./"));
             let png = zip.read(&entry).ok().flatten();
@@ -395,7 +395,7 @@ pub(crate) fn features(
     f
 }
 
-/// What the entity walk of `read26` hands over for the features.
+/// What the entity walk of `archive_read` hands over for the features.
 pub(crate) struct Scanned<'a> {
     /// `(instance index, hatch id)` as the entity walk met them.
     pub(crate) instance_hatch: &'a [(usize, u32)],
@@ -770,7 +770,7 @@ pub(crate) fn ordered_attrs(tag: &str) -> Vec<(String, String)> {
         let Some(len) = rest[v0..].find('"') else {
             break;
         };
-        out.push((key, crate::read26::unescape(&rest[v0..v0 + len])));
+        out.push((key, crate::archive_read::unescape(&rest[v0..v0 + len])));
         rest = &rest[v0 + len + 1..];
     }
     out
@@ -801,7 +801,7 @@ pub(crate) fn elements(s: &str) -> Vec<Elem> {
             }
             continue;
         }
-        let Some(gt) = crate::read26::tag_end(rest) else {
+        let Some(gt) = crate::archive_read::tag_end(rest) else {
             break;
         };
         if rest.starts_with("<?") || rest.starts_with("</") {
@@ -828,7 +828,7 @@ pub(crate) fn elements(s: &str) -> Vec<Elem> {
         out.push(Elem {
             name: name.to_string(),
             attrs: ordered_attrs(attr_text),
-            text: crate::read26::unescape(rest[gt + 1..end].trim()),
+            text: crate::archive_read::unescape(rest[gt + 1..end].trim()),
             raw: rest[..end + close.len()].to_string(),
         });
         i = start + end + close.len();
@@ -910,7 +910,7 @@ fn pbr_of(
     };
     if let Some(i) = xml.find("<mat:material ") {
         let tag = &xml[i + "<mat:material ".len()..];
-        let tag = &tag[..crate::read26::tag_end(tag).unwrap_or(tag.len())];
+        let tag = &tag[..crate::archive_read::tag_end(tag).unwrap_or(tag.len())];
         let attrs = ordered_attrs(tag);
         let get = |k: &str| attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
         let uint = |k: &str, d: u32, diags: &mut Vec<Diagnostic>| match get(k) {
@@ -941,7 +941,7 @@ fn pbr_of(
     let own_scale = || {
         let t = xml.find("<mat:texture ").map(|i| {
             let t = &xml[i + "<mat:texture ".len()..];
-            ordered_attrs(&t[..crate::read26::tag_end(t).unwrap_or(t.len())])
+            ordered_attrs(&t[..crate::archive_read::tag_end(t).unwrap_or(t.len())])
         });
         let num = |t: &[(String, String)], k: &str| {
             t.iter()
@@ -960,7 +960,7 @@ fn pbr_of(
         return p;
     };
     let after = &xml[open + "<mat:pbrMR".len()..];
-    let Some(gt) = crate::read26::tag_end(after) else {
+    let Some(gt) = crate::archive_read::tag_end(after) else {
         return p;
     };
     let attrs = ordered_attrs(&after[..gt]);
@@ -1029,13 +1029,13 @@ fn pbr_of(
                         .unwrap_or_default()
                 };
                 let path = a("path");
-                let entry = crate::build26x::slot_entry(&path, folder);
+                let entry = crate::archive_build_features::slot_entry(&path, folder);
                 let own = entry.starts_with(&format!("materials/{folder}/"));
                 // Another material's image is shared by its whole name. A
                 // path the writer would refuse is reported and the slot
                 // left out of the model.
-                if !(crate::build26x::inside(&path)
-                    && (own || crate::build26x::shared_slot(&entry, folders)))
+                if !(crate::archive_build_features::inside(&path)
+                    && (own || crate::archive_build_features::shared_slot(&entry, folders)))
                 {
                     skipped(diags, entry, at.0, at.1);
                     continue;
@@ -1204,7 +1204,7 @@ fn environment(
                 .map(str::to_string);
         }
     }
-    let sanitized = crate::build26::folder_name(&name, &mut HashSet::new());
+    let sanitized = crate::archive_build::folder_name(&name, &mut HashSet::new());
     // A folder holds the environment only if its XML names it: two names
     // can give one folder name.
     let names_it = |bytes: &[u8]| {
@@ -1246,7 +1246,7 @@ fn environment(
         return Ok((id, e));
     };
     let tag = &xml[i + "<env:environment ".len()..];
-    let tag = &tag[..crate::read26::tag_end(tag).unwrap_or(tag.len())];
+    let tag = &tag[..crate::archive_read::tag_end(tag).unwrap_or(tag.len())];
     for (k, v) in ordered_attrs(tag) {
         let flag = |diags: &mut Vec<Diagnostic>| match v.as_str() {
             "0" => false,
@@ -1277,7 +1277,7 @@ fn environment(
             _ => e.other_attrs.push((k.clone(), v.clone())),
         }
     }
-    if let Some(a) = crate::read26::xml_attrs(&xml, "<ibl_image ") {
+    if let Some(a) = crate::archive_read::xml_attrs(&xml, "<ibl_image ") {
         e.image = EnvironmentImage {
             id: a.get("id").and_then(|v| v.parse().ok()).unwrap_or(1),
             path: a.get("path").cloned().unwrap_or_default(),
@@ -1290,7 +1290,7 @@ fn environment(
         // refuses it, so it is reported and not read.
         if !e.image.path.is_empty() {
             let entry = environment_image_entry(&e.image.path, &folder);
-            if !(crate::build26x::inside(&e.image.path)
+            if !(crate::archive_build_features::inside(&e.image.path)
                 && entry.starts_with(&format!("environments/{folder}/")))
             {
                 // Not written, so the image is left out of the environment.
@@ -1480,7 +1480,7 @@ fn procedures(
                 let Some(def) = d
                     .get(0x1388)
                     .and_then(|e| Node::of_lenient(e).0.into())
-                    .and_then(|e| crate::read26::container_id(&e))
+                    .and_then(|e| crate::archive_read::container_id(&e))
                     .and_then(index_of)
                 else {
                     continue;
@@ -1642,8 +1642,8 @@ mod tests {
         for c in cases {
             let _ = elements(c);
             let _ = ordered_attrs(c);
-            let _ = crate::read26::xml_attrs(c, "<a");
-            let _ = crate::read26::tag_end(c);
+            let _ = crate::archive_read::xml_attrs(c, "<a");
+            let _ = crate::archive_read::tag_end(c);
         }
         // Every prefix of a document that mixes the hazards.
         let doc = r#"<x a="</x>" b='>'><y c="1>2"/>t</y></x>"#;

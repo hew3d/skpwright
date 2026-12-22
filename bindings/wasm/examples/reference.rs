@@ -13,15 +13,13 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     let bytes = std::fs::read(input).map_err(|e| format!("{input}: {e}"))?;
     let (_, model) = api::open(&bytes)?;
-    let env = WriteEnv {
-        unix_time: unix_time
+    let env = WriteEnv::new(
+        unix_time
             .parse()
             .map_err(|e| format!("unix-time {unix_time}: {e}"))?,
-        seed: seed.parse().map_err(|e| format!("seed {seed}: {e}"))?,
-    };
-    let (out, _) = model
-        .to_release_with(api::target(target)?, env)
-        .map_err(|e| e.to_string())?;
+        seed.parse().map_err(|e| format!("seed {seed}: {e}"))?,
+    );
+    let (out, _) = api::convert(&model, api::target(target)?, env)?;
     std::fs::write(output, out).map_err(|e| format!("{output}: {e}"))
 }
 

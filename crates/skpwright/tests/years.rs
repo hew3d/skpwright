@@ -31,7 +31,8 @@ mod common;
 use common::sha256;
 use std::path::{Path, PathBuf};
 
-use skpwright::{Container, Diagnostic, Model, Release, StreamDocument};
+use skpwright::unstable::StreamDocument;
+use skpwright::{Container, Diagnostic, Model, Release};
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -50,7 +51,7 @@ fn release_dir(r: Release) -> String {
 /// The releases other than 2017 that the grammar holds: those before
 /// 2017 and 2018 to 2020.
 fn older() -> Vec<Release> {
-    Release::ALL
+    Release::STREAM
         .into_iter()
         .filter(|r| r.grammar() && *r != Release::R2017)
         .collect()
@@ -191,7 +192,7 @@ fn baselines(dir: &Path) -> (Release, Vec<PathBuf>) {
     if !b17.is_empty() {
         return (Release::R2017, b17);
     }
-    let r = Release::ALL
+    let r = Release::STREAM
         .into_iter()
         .rev()
         .find(|r| dir.join(release_dir(*r)).is_dir())
@@ -1082,10 +1083,7 @@ fn every_older_file_reads_as_its_2017_save() {
 /// must reproduce its file.
 #[test]
 fn every_older_file_writes_back_as_its_release() {
-    let env = skpwright::WriteEnv {
-        unix_time: 1_500_000_000,
-        seed: 7,
-    };
+    let env = skpwright::WriteEnv::new(1_500_000_000, 7);
     let (mut n, mut reproduced) = (0, 0);
     for (r, p, twin) in twins() {
         let what = name(&p);
@@ -1156,10 +1154,7 @@ fn every_older_file_writes_back_as_its_release() {
 /// to the model.
 #[test]
 fn every_2017_model_writes_as_each_older_release() {
-    let env = skpwright::WriteEnv {
-        unix_time: 1_500_000_000,
-        seed: 11,
-    };
+    let env = skpwright::WriteEnv::new(1_500_000_000, 11);
     let mut files = skp_files(&corpus().join("2017"));
     files.push(corpus().join("third-party/theater-2017.skp"));
     assert!(files.len() >= 90, "{} files", files.len());
@@ -1247,7 +1242,15 @@ fn a_bounded_guide_is_noted_before_release_4() {
     let mut m = Model::read(corpus().join("2017/guide.skp")).unwrap();
     assert!(!m.guides.is_empty());
     m.guides[0].bounds = [0.0, 10.0];
-    let (bytes, notes) = m.to_release(Release::R3).unwrap();
+    let (bytes, notes) = {
+        let w = m
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R3))
+            .unwrap();
+        (
+            w.bytes,
+            w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+    };
     assert!(
         notes
             .iter()
@@ -1256,7 +1259,15 @@ fn a_bounded_guide_is_noted_before_release_4() {
     );
     let b = Model::parse(&bytes).unwrap();
     assert_eq!(b.guides[0].bounds, [-1e30, 1e30]);
-    let (bytes, notes) = m.to_release(Release::R4).unwrap();
+    let (bytes, notes) = {
+        let w = m
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R4))
+            .unwrap();
+        (
+            w.bytes,
+            w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+    };
     assert!(notes.iter().all(|n| !n.contains("guide-line")), "{notes:?}");
     assert_eq!(Model::parse(&bytes).unwrap().guides[0].bounds, [0.0, 10.0]);
 }
@@ -1269,7 +1280,15 @@ fn a_camera_at_its_target_survives_release_3() {
     let c = m.camera.as_mut().unwrap();
     c.target_m = c.eye_m;
     let eye = c.eye_m;
-    let (bytes, notes) = m.to_release(Release::R3).unwrap();
+    let (bytes, notes) = {
+        let w = m
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R3))
+            .unwrap();
+        (
+            w.bytes,
+            w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+    };
     assert!(
         notes.iter().all(|n| !n.contains("distance from a camera")),
         "{notes:?}"
@@ -1286,7 +1305,13 @@ fn a_camera_at_its_target_survives_release_3() {
 fn an_empty_model_is_written_to_every_older_release_without_notes() {
     let none = Model::default();
     for r in older() {
-        let (_, notes) = none.to_release(r).unwrap();
+        let notes = none
+            .to_bytes(&skpwright::WriteOptions::new().release(r))
+            .unwrap()
+            .notes
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>();
         assert!(notes.is_empty(), "{}: {notes:?}", r.number());
     }
 }

@@ -2,13 +2,11 @@
 //! of `model.dat`, style documents, members and `meta/meta.dat`.
 #![allow(dead_code)]
 
-use skpwright::{ArchiveTarget, Body, Build, Document, Model, Record, Release, WriteEnv};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Body, Build, Record};
+use skpwright::{Model, Release, WriteEnv};
 
 pub fn env() -> WriteEnv {
-    WriteEnv {
-        unix_time: 1_800_000_000,
-        seed: 11,
-    }
+    WriteEnv::new(1_800_000_000, 11)
 }
 
 /// The bytes and notes of `m` written as `release`.

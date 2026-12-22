@@ -2,7 +2,7 @@
 //! holds the content of the first, else a panic naming the difference.
 //!
 //! ```text
-//! cargo run --release -p skpwright --example compare -- [--saved] [--list] ORIGINAL OTHER
+//! cargo run --release -p skpwright --features unstable --example compare -- [--saved] [--list] ORIGINAL OTHER
 //! ```
 //!
 //! `--list`: every difference is printed, one to a line, then their number,
@@ -58,7 +58,8 @@ mod common;
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use skpwright::{Attribute, Container, Dictionary, Document, Features, Model, Owner, SaveEntry};
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{Attribute, Container, Dictionary, Features, Model, Owner, SaveEntry};
 
 /// Every dictionary of `ds` and of its children, at any depth.
 fn all_dictionaries<'a>(ds: &'a [Dictionary], out: &mut Vec<&'a Dictionary>) {
@@ -332,7 +333,7 @@ fn everything_else(x: &Model, y: &Model, paths: [&str; 2], what: &str, saved: bo
         common::report(format!("{what}: attributes: only in the second: {a}"));
     }
     list(what, "fonts", &x.fonts, &y.fonts);
-    if x.container == Container::Zip {
+    if x.container == Container::Archive {
         let held = |path: &str| {
             let mut v = images(path);
             v.retain(|(name, _)| !saved || name != "watermarks/SketchUp.png");
@@ -397,9 +398,9 @@ fn main() {
         as_saved(&mut y);
         y.units.length_snap_length = x.units.length_snap_length;
     }
-    let every = x.container == y.container && (x.container == Container::Zip || saved);
+    let every = x.container == y.container && (x.container == Container::Archive || saved);
     common::EVERY_SETTING.store(every, Relaxed);
-    let archives = x.container == Container::Zip && y.container == Container::Zip;
+    let archives = x.container == Container::Archive && y.container == Container::Archive;
     common::NO_PREVIEWS.store(archives, Relaxed);
     if listing {
         common::LISTING.store(true, Relaxed);

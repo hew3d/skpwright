@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-skpwright = { path = "../crates/skpwright" }
+skpwright = { path = "../crates/skpwright", features = ["unstable"] }
 
 # Its own workspace root: the fuzz package is not a member of the main workspace.
 [workspace]

@@ -38,8 +38,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use skpwright::mutation::{self, Rule};
-use skpwright::{Diagnostic, Model, Release, StreamDocument, WriteEnv};
+use skpwright::unstable::mutation::{self, Rule};
+use skpwright::unstable::StreamDocument;
+use skpwright::{Diagnostic, Model, Release, WriteEnv};
 
 /// The cells no committed file can kill, by rule, release and reason.
 /// Each is checked to be asked and to survive (below), so an entry cannot
@@ -64,7 +65,7 @@ const NEVER_ASKED: &[(&str, &str)] = &[
         "stores_dynamic_attributes",
         "a rule of content, not layout: neither reading nor writing a file \
          asks it, only the test that converts a model to an older release \
-         (`file17.rs`, `a_model_writes_alike_as_every_grammar_release`)",
+         (`stream_file.rs`, `a_model_writes_alike_as_every_grammar_release`)",
     ),
     (
         "camera_stores_aspect",
@@ -77,15 +78,12 @@ const NEVER_ASKED: &[(&str, &str)] = &[
          holds one at any release; release 3 is witnessed by the synthetic test \
          `a_release_3_space_with_an_empty_layer_list_stores_no_active_layer_pointer` and every other \
          release by `other_releases_keep_the_active_layer_pointer_after_an_empty_layer_list`, \
-         both in `file17/builds_tests.rs` and the second an assumption (spec §14)",
+         both in `stream_file/builds_tests.rs` and the second an assumption (spec §14)",
     ),
 ];
 
 /// The save time and seed `tests/years.rs` writes a file back with.
-const ENV: WriteEnv = WriteEnv {
-    unix_time: 1_500_000_000,
-    seed: 7,
-};
+const ENV: WriteEnv = WriteEnv::new(1_500_000_000, 7);
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -115,7 +113,7 @@ fn release_of(n: u8) -> Release {
 /// The releases other than 2017 that the grammar holds: 3 to 8, 2013 to
 /// 2016 and 2018 to 2020 (2017 is the base the others are told from).
 fn older() -> Vec<Release> {
-    Release::ALL
+    Release::STREAM
         .into_iter()
         .filter(|r| r.grammar() && *r != Release::R2017)
         .collect()

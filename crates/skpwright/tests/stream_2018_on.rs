@@ -43,7 +43,10 @@ fn the_tail_count_is_one_plus_the_planes() {
             let own = std::fs::read(&path).unwrap();
             assert_eq!(tail(&own), want, "{dir}/{name}");
             let m = Model::read(&path).unwrap();
-            let (b, _) = m.to_release(r).unwrap();
+            let b = m
+                .to_bytes(&skpwright::WriteOptions::new().release(r))
+                .unwrap()
+                .bytes;
             assert_eq!(tail(&b), want, "{dir}/{name} written back");
         }
         // The 2017 originals converted to the release.
@@ -54,7 +57,10 @@ fn the_tail_count_is_one_plus_the_planes() {
             ("section-plane-deactivated.skp", 3),
         ] {
             let m = Model::read(corpus(&format!("2017/{name}"))).unwrap();
-            let (b, _) = m.to_release(r).unwrap();
+            let b = m
+                .to_bytes(&skpwright::WriteOptions::new().release(r))
+                .unwrap()
+                .bytes;
             assert_eq!(tail(&b), want, "2017/{name} as {dir}");
         }
     }
@@ -69,7 +75,10 @@ fn a_section_plane_keeps_its_name_and_symbol() {
             [("Section 1".to_string(), "1".to_string())],
             "{dir}"
         );
-        let (b, _) = m.to_release(r).unwrap();
+        let b = m
+            .to_bytes(&skpwright::WriteOptions::new().release(r))
+            .unwrap()
+            .bytes;
         assert_eq!(planes(&Model::parse(&b).unwrap()), planes(&m), "{dir}");
 
         // Two named planes.
@@ -81,7 +90,10 @@ fn a_section_plane_keeps_its_name_and_symbol() {
             s.symbol = format!("C{n}");
         }
         assert_eq!(n, 2);
-        let (b, _) = m.to_release(r).unwrap();
+        let b = m
+            .to_bytes(&skpwright::WriteOptions::new().release(r))
+            .unwrap()
+            .bytes;
 
         let back = Model::parse(&b).unwrap();
         assert_eq!(planes(&back), planes(&m), "{dir}");
@@ -96,7 +108,10 @@ fn a_release_before_2018_holds_no_plane_names() {
         .iter_mut()
         .flat_map(|r| &mut r.sections)
         .for_each(|s| s.name = "Cut".into());
-    let (b, _) = m.to_release(Release::R2016).unwrap();
+    let b = m
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R2016))
+        .unwrap()
+        .bytes;
     assert_eq!(
         planes(&Model::parse(&b).unwrap()),
         [(String::new(), String::new())]
@@ -115,7 +130,13 @@ fn the_features_a_stream_release_cannot_hold_are_noted() {
     ] {
         let m = Model::read(corpus(&format!("2027/{file}.skp"))).unwrap();
         for (_, r) in YEARS.into_iter().chain([("2017", Release::R2017)]) {
-            let (_, notes) = m.to_release(r).unwrap();
+            let notes = m
+                .to_bytes(&skpwright::WriteOptions::new().release(r))
+                .unwrap()
+                .notes
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>();
             assert!(
                 notes.iter().any(|n| n.contains(what)),
                 "{file} as {}: {notes:?}",
@@ -130,7 +151,13 @@ fn the_features_a_stream_release_cannot_hold_are_noted() {
     ] {
         let m = Model::read(corpus(&format!("2027/{file}.skp"))).unwrap();
         for (_, r) in YEARS.into_iter().chain([("2017", Release::R2017)]) {
-            let (_, notes) = m.to_release(r).unwrap();
+            let notes = m
+                .to_bytes(&skpwright::WriteOptions::new().release(r))
+                .unwrap()
+                .notes
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>();
             assert_eq!(
                 notes.iter().any(|n| n.contains(what)),
                 r < holds,
@@ -141,7 +168,13 @@ fn the_features_a_stream_release_cannot_hold_are_noted() {
     }
     // No features, no such notes.
     let m = Model::read(corpus("2017/box.skp")).unwrap();
-    let (_, notes) = m.to_release(Release::R2019).unwrap();
+    let notes = m
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R2019))
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
     assert!(notes.is_empty(), "{notes:?}");
 }
 
@@ -163,7 +196,15 @@ fn layer_line_styles_and_folders_survive_every_stream_release_that_holds_them() 
                 !m.features.layer_folders.is_empty() || !m.features.layer_line_styles.is_empty(),
                 "{dir}"
             );
-            let (bytes, notes) = m.to_release(r).unwrap();
+            let (bytes, notes) = {
+                let w = m
+                    .to_bytes(&skpwright::WriteOptions::new().release(r))
+                    .unwrap();
+                (
+                    w.bytes,
+                    w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+                )
+            };
             assert!(notes.is_empty(), "{dir}: {notes:?}");
             let again = Model::parse(&bytes).unwrap();
             assert_eq!(again.features, m.features, "{dir}");
@@ -172,7 +213,10 @@ fn layer_line_styles_and_folders_survive_every_stream_release_that_holds_them() 
     }
     // The 2026 container's model gives the same features in the stream.
     let m = Model::read(corpus("2027/k-folder-hidden.skp")).unwrap();
-    let (bytes, _) = m.to_release(Release::R2020).unwrap();
+    let bytes = m
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R2020))
+        .unwrap()
+        .bytes;
     let back = Model::parse(&bytes).unwrap();
     assert_eq!(
         back.features.layer_folders.len(),

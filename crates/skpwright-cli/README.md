@@ -37,6 +37,9 @@ file under it into an output directory with the same layout, and
 `--dry-run` (`-n`) converts in memory and writes nothing. What a release
 cannot hold is listed as notes on stderr.
 
+The crate also has a library target, which exists for the binary and its
+tests. It is not a supported API.
+
 The format specification and evidence corpus live in the
 [repository](https://github.com/hew3d/skpwright).
 

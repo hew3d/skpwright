@@ -437,7 +437,7 @@ fn style_at(d: &[u8], i: usize) -> Option<StyleRec> {
         let key = u32le(d, j)?;
         let count = u32le(d, j + 4)? as usize;
         j += 8;
-        if key == crate::file17::ITEM_STROKES {
+        if key == crate::stream_file::ITEM_STROKES {
             // Two f64 (the count is 2), u32, u8, u32, u32 variants, the
             // counted lengths, the counted images (§10.8).
             if count != 2 {

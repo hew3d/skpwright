@@ -3,7 +3,7 @@
 conformance check holds written files to, from two `tables.json` files of
 `tools/saves_facts.py`: the collection's and `corpus/`'s.
 
-  cargo build --release -p skpwright --example facts
+  cargo build --release -p skpwright --features unstable --example facts
   python3 -I tools/saves_facts.py COLLECTION target/release/examples/facts OUT
   python3 -I tools/saves_facts.py corpus target/release/examples/facts OUTC
   python3 -I tools/build_table.py OUT/tables.json OUTC/tables.json \\

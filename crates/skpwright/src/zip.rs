@@ -1,4 +1,4 @@
-//! Minimal read-only ZIP access for the 2026 container (SKP_FORMAT
+//! Minimal read-only ZIP access for the archive container (SKP_FORMAT
 //! §14): the central directory, stored and DEFLATE entries, and a CRC-32
 //! check on every entry read. Follows the public PKWARE APPNOTE layout; no
 //! ZIP64, encryption, or multi-disk support (none observed in `.skp` files).
@@ -214,7 +214,7 @@ impl<'a> Archive<'a> {
 }
 
 /// A source of named entries: the ZIP archive of a file on disk, or a
-/// [`crate::Document`] being edited in memory. The 2026 reader reads
+/// [`crate::ArchiveDocument`] being edited in memory. The 2026 reader reads
 /// through this so both produce one `Model`.
 pub(crate) trait Entries {
     /// The entry's decoded bytes; `Ok(None)` when absent.

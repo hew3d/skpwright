@@ -24,7 +24,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use skpwright::{Diagnostic, Model, StreamDocument};
+use skpwright::unstable::StreamDocument;
+use skpwright::{Diagnostic, Model};
 
 const LIST: &str = "../../corpus/builds.sha256";
 

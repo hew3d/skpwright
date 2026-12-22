@@ -3,7 +3,7 @@
 //! `tools/saves_facts.py` to aggregate.
 //!
 //! ```text
-//! cargo run --release --example facts -- ROOT LIST > facts.jsonl
+//! cargo run --release -p skpwright --features unstable --example facts -- ROOT LIST > facts.jsonl
 //! ```
 //!
 //! `LIST` holds one path per line, relative to `ROOT`. Each line of output
@@ -12,7 +12,8 @@
 //! writer's build table depends on, and the (parent, tag) pairs of
 //! `model.dat` with their payload lengths and short values.
 use serde_json::{json, Map, Value};
-use skpwright::{Body, Document, Model, Owner, Record};
+use skpwright::unstable::{ArchiveDocument as Document, Body, Record};
+use skpwright::{Model, Owner};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -125,7 +126,7 @@ fn facts(data: &[u8]) -> Result<Value, String> {
             let diags: Vec<String> = m.diagnostics.iter().map(|d| format!("{d:?}")).collect();
             o.insert("diagnostics".into(), json!(diags));
             o.insert("length_unit".into(), json!(m.units.length_unit));
-            o.insert("min_revision".into(), json!(m.min_revision().number()));
+            o.insert("min_revision".into(), json!(m.min_revision()));
             // The first `ModelProperties` at any depth under the model.
             fn find<'a>(
                 ds: &'a [skpwright::Dictionary],

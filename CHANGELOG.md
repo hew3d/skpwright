@@ -4,6 +4,97 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
+## [0.9.0]
+
+The Rust API of the core crate is smaller and typed, ahead of 1.0. Errors carry a kind, `Release` is the one way to name a target, one `Document` serves both kinds of file, and everything no outside caller needs moves behind an `unstable` feature. This release breaks Rust callers and has no deprecated aliases; the table under **Migrating from 0.8.0** gives the replacement for each removed name. The command-line tool, the C ABI, the npm package and the Python package behave as in 0.8.0.
+
+The API now says *stream container* for the files of releases 3 to 2020 and *archive container* for those of releases 2021 to 2027. The format specification and the text of errors and notes still say "2026 container" for the second.
+
+### Added
+
+- Rust: `Error::kind()` returns an `ErrorKind`: `NotSketchUp`, `UnsupportedRelease`, `Truncated`, `Damaged`, `Limit`, `InvalidModel`, `NoSuchEntity`, `InvalidInput`, `Io` or `Internal`. `Error::io_kind()` returns the `std::io::ErrorKind` of a failed read or write. No message text changed.
+- Rust: `Release::LATEST` (2027), `Release::name()`, and `Display` and `FromStr` for `Release`. `"2017".parse::<Release>()` takes exactly the 21 names; any other string is an error of kind `UnsupportedRelease` with the message `unknown release "<input>"`.
+- Rust: `inspect(bytes)` returns a `FileInfo` (container, version string, release, model revision, GUID) without building a model.
+- Rust: `WriteOptions` names the release of a write (2027 by default) and, optionally, a `WriteEnv`. `Model::to_bytes(&options)` returns a `Written` with `bytes` and `notes`. A note is a `Note`, with `message()` and `Display`. `WriteEnv::new(unix_time, seed)` is a `const fn`.
+- Rust: `Document` opens a file of either container. `parse`, `read` and `from_model` make one; `container`, `version`, `release`, `revision`, `notes` and `model` describe it; `verify`, `repack`, `to_bytes` and `write` check and write it; `set_vertex`, `set_transform`, `set_hidden` and `set_material_color` edit it in place.
+- Rust: The feature `unstable`, off by default, adds the module `skpwright::unstable` and a few methods on `Release`, `Model` and `Document`. It holds what left the stable API. Nothing behind it is covered by the stability statement, and any release can change it.
+- Rust: `docs/SDK.md` states what a 1.x release will keep stable, and has sections on errors and on the `unstable` feature. Its Rust examples are complete programs, compiled by the test suite.
+- Rust: The crate declares `rust-version = "1.100"` and forbids `unsafe` code. Its page on docs.rs shows the default features only.
+- Pipeline: `scripts/ci.sh` tests the stable API from a crate built without `unstable` (`crates/skpwright-api-tests`), checks that the C ABI builds without it, builds the documentation with warnings as errors, and runs `cargo semver-checks` against the newest published version. The semver check compares nothing in a release that raises the 0.x minor version, this one included; it catches a break in any release that does not.
+
+### Changed
+
+- **Breaking:** `Model::write` takes the path and a `&WriteOptions` and returns the notes. With default options it writes release 2027 for every model; `Model::write(path)` chose between the builds `{26.2.0}` and `{27.0.267}` by the model's content. A file written for a named release is the same, byte for byte, as 0.8.0 wrote.
+- **Breaking:** `Error` is opaque. It has no public field and no public constructor; read the message with `to_string()`.
+- **Breaking:** `Release::ALL` lists all 21 releases, oldest first. It listed the fourteen stream-container releases, which are now `Release::STREAM`.
+- **Breaking:** `Container::Zip` is `Container::Archive`. `Model::to_json` still writes `"container": "zip"`.
+- **Breaking:** A model revision is a number. `Model::revision` (the field and the method) and `Document::revision()` are `Option<u16>`; `Model::min_revision()`, `Features::min_revision()` and `Feature::since()` return `u16`.
+- **Breaking:** `Document` is the type for both containers. The type of that name in 0.8.0, for files of 2021 to 2027 only, is `unstable::ArchiveDocument`, and `StreamDocument` is `unstable::StreamDocument`.
+- **Breaking:** `Document::from_model` takes a `&WriteOptions` and writes release 2027 by default; it chose the build by content.
+- **Breaking:** `ErrorKind`, `Container`, `Diagnostic`, `FileInfo` and `Written` are `#[non_exhaustive]`. A `match` on `Container` or `Diagnostic` without a wildcard arm needs one.
+- **Breaking:** `WriteEnv`'s fields are private; build one with `WriteEnv::new`.
+- **Breaking:** The module `skpwright::ctx` is private. `Container` and `detect_container` remain at the crate root, and `Ctx` is `unstable::Ctx`.
+- The library target of `skpwright-cli` (`skpwright_cli::run`) is hidden from its documentation. It exists for the binary and its tests and is not a supported API.
+- The source files and tests named after 17 and 26 are named after the stream and archive containers (`file17.rs` is `stream_file.rs`, `read26.rs` is `archive_read.rs`). The documents that cite them follow.
+
+### Removed
+
+- **Breaking:** `Model::write_as`, `Model::write_as_with`, `Model::to_release` and `Model::to_release_with`. `Model::write` and `Model::to_bytes` replace them.
+- **Breaking:** From the stable API, to `skpwright::unstable`: `ArchiveTarget`, `Revision`, `Build`, `Record`, `Body`, `StreamDocument`, `Stall`, `Ctx`, `header_info`, `records`, `inventory`, `is_8bit_form`, `geometry_runs`, `geometry_runs_with_diagnostics`, `mfc_strlen`, and with the feature `mutation` the modules `mutation` and `build_mutation`.
+- **Breaking:** Public only with `unstable`: `Model::to_archive` and `to_archive_with`, and every function of `Release` except `name`, `of_name` and `container` (`number`, `version_string`, `version_map`, `of_version`, `grammar` and the layout questions).
+- **Breaking:** The stable API no longer writes by content, at a revision by number or as a chosen build. `unstable::ArchiveTarget` still does.
+- **Breaking:** The stable `Document` has no `rename_definition`, `set_layer_visible`, `set_camera`, `tree`, `set_tree`, `records`, `entry`, `entry_names`, `set_entry`, `remove_entry`, `foreign_streams` or `carried_streams`. They are on `unstable::ArchiveDocument`, reached through `Document::as_archive` and `as_archive_mut`.
+
+### Migrating from 0.8.0
+
+A name in the right column that starts with `unstable::` needs the feature `unstable`.
+
+| 0.8.0 | 0.9.0 |
+|---|---|
+| `Model::to_release(r)` | `Model::to_bytes(&WriteOptions::new().release(r))` |
+| `Model::to_release_with(r, env)` | `Model::to_bytes(&WriteOptions::new().release(r).env(env))` |
+| `Model::write(path)` | `Model::write(path, &WriteOptions::default())`, which writes 2027 and not by content |
+| `Model::write_as(path, r)` | `Model::write(path, &WriteOptions::new().release(r))` |
+| `Model::write_as_with(path, r, env)` | `Model::write(path, &WriteOptions::new().release(r).env(env))` |
+| `Model::to_archive(target)`, `to_archive_with(target, env)` | for a release, `Model::to_bytes`; else the same calls with `unstable` |
+| `WriteEnv { unix_time, seed }` | `WriteEnv::new(unix_time, seed)` |
+| the result `(bytes, notes)` | `written.bytes`, `written.notes`; a note's text is `note.message()` or `note.to_string()` |
+| notes as `Vec<String>` | `Vec<Note>` |
+| `error.0` | `error.to_string()` |
+| a test on the text of an error | `error.kind()` |
+| `Container::Zip` | `Container::Archive` |
+| `skpwright::ctx::Container`, `skpwright::ctx::detect_container` | `skpwright::Container`, `skpwright::detect_container` |
+| `Release::ALL` (the fourteen stream-container releases) | `Release::STREAM` |
+| `Release::ALL.iter().chain(&Release::ARCHIVE)` | `Release::ALL` |
+| an own table of release names, a default of `Release::R2027` | `Release::ALL`, `name()`, `str::parse`, `Release::LATEST` |
+| `release.grammar() \|\| release.container() == Container::Zip` ("is it written") | remove the test: every release is written |
+| `Release::number()`, `version_string()`, `grammar()`, a layout function | the same with `unstable` |
+| `Release::of_version(v)`, filtered by container | `inspect(bytes)?.release`, or `Model::release()` |
+| `header_info(bytes)` with `detect_container(bytes)` | `inspect(bytes)`, or `unstable::header_info` |
+| `Revision`, `ArchiveTarget`, `Build`, `Record`, `Body` | `unstable::Revision` and so on |
+| `model.revision.map(\|r\| r.number())`, `model.revision().map(\|r\| r.number())` | `model.revision`, `model.revision()` |
+| `Model::min_revision()`, `Features::min_revision()`, `Feature::since()` returning a `Revision` | the same calls; they return `u16`, so drop `.number()` and compare with `17` or `18` in place of `Revision::R17` or `Revision::R18` |
+| `Document::open(bytes)` | `Document::parse(bytes)`, or `unstable::ArchiveDocument::open` |
+| `StreamDocument::open(bytes)` | `Document::parse(bytes)`, or `unstable::StreamDocument::open`. Both need the stream file to read exactly, so they refuse some files that `Model::parse` and `skpwright::verify` accept, as `StreamDocument::open` did |
+| `StreamDocument::set_vertex`, `set_transform`, `set_hidden`, `set_material_color` | the methods of the same names on `Document`, with the same arguments |
+| `StreamDocument::model()` | `Document::model()` |
+| `StreamDocument::notes()` as `&[String]` | `Document::notes()`, an owned `Vec<Note>` |
+| `Document::from_model(&m)` | `Document::from_model(&m, &WriteOptions::default())`, which writes 2027 and not by content |
+| `Document::from_model_with(&m, env)`, `from_model_for(&m, target)` | `Document::from_model(&m, &options)` for a release; else `unstable::ArchiveDocument` |
+| `StreamDocument::from_model(&m, r)`, `from_model_with(&m, r, env)` | `Document::from_model(&m, &WriteOptions::new().release(r))`, with `.env(env)` |
+| `Document::write()` | `Document::to_bytes()` |
+| `StreamDocument::write()`, which returned `Vec<u8>` | `Document::to_bytes()?`: it returns a `Result` for both containers |
+| `Document::write_to(path)`, `StreamDocument::write_to(path)` | `Document::write(path)`; the stream form returned `std::io::Result<()>` and now returns `Result<(), skpwright::Error>` of kind `Io` |
+| `Document::revision().map(\|r\| r.number())` | `Document::revision()` |
+| `Document::notes()` as `&[String]` | `Document::notes()`, an owned `Vec<Note>` |
+| `StreamDocument::verify()` | `Document::verify(original)`, or `skpwright::verify(bytes)` |
+| `StreamDocument::repack()`, `Document::repack()` | `Document::repack()`, which returns a `Result` for both containers |
+| `Document::records()`, `StreamDocument::records()`, `records(bytes)` | `unstable::records(bytes)` |
+| `Document::rename_definition`, `set_layer_visible`, `set_camera`, `tree`, `set_tree`, `entry`, `set_entry` | the same on the `&mut ArchiveDocument` that `doc.as_archive_mut()` returns, with `unstable`. It returns an `Option`, `None` for a stream document |
+| `inventory`, `is_8bit_form`, `geometry_runs`, `geometry_runs_with_diagnostics`, `mfc_strlen`, `Stall`, `Ctx` | `unstable::inventory` and so on |
+| `skpwright::mutation`, `skpwright::build_mutation` | `unstable::mutation`, `unstable::build_mutation` |
+| `cargo test -p skpwright --test <name>`, `cargo run -p skpwright --example <name>` | the same with `--features unstable` |
+
 ## [0.8.0] (2026-12-21)
 
 ### Added

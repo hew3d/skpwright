@@ -4,7 +4,8 @@
 
 use std::path::PathBuf;
 
-use skpwright::{Model, StreamDocument};
+use skpwright::unstable::StreamDocument;
+use skpwright::Model;
 
 fn corpus(rel: &str) -> Vec<u8> {
     std::fs::read(
@@ -184,7 +185,7 @@ fn an_edited_2017_file_converts_to_2026() {
     let pid = root_run(&m).mesh.vertex_pids[0];
     let mut doc = StreamDocument::open(&d).unwrap();
     doc.set_vertex(pid, [9.0, 9.0, 9.0]).unwrap();
-    let converted = skpwright::Document::from_model(&doc.model().unwrap())
+    let converted = skpwright::unstable::ArchiveDocument::from_model(&doc.model().unwrap())
         .unwrap()
         .write()
         .unwrap();

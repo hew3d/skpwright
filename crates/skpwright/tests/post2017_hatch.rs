@@ -5,7 +5,8 @@
 
 use std::path::PathBuf;
 
-use skpwright::{Document, Features, HatchLine, HatchPattern, Model, WriteEnv};
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{Features, HatchLine, HatchPattern, Model, WriteEnv};
 
 const FILES: [&str; 10] = [
     "f-hatch-pattern",
@@ -34,10 +35,7 @@ fn model(name: &str) -> Model {
 }
 
 fn env() -> WriteEnv {
-    WriteEnv {
-        unix_time: 1_700_000_000,
-        seed: 7,
-    }
+    WriteEnv::new(1_700_000_000, 7)
 }
 
 /// The hatch sections of the base model hold no unknown record, and no

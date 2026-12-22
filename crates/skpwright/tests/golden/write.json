@@ -1,0 +1,1699 @@
+{
+  "inputs": {
+    "corpus/2017/attr-nested.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "classification schemas are not stored by release 13; 1 are left out"
+        ],
+        "sha256": "56d51b980fc43fd24c3f1b85f4c171e8505538d70537a0ad67017e05112b395d"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "0b6a296c7c4f4440d6e6519a49b599ae8a87bd3d252403ac8f99c5164cd95dfa"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "66eb1e95d8e4114e629a0327972035b74e01ec12b544dd8013a417d49bcf6d53"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "9df2ad1e2bb09be5b345360a465ee675fcded79a4282f712dc4b0f926ee5f18e"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "fe338a7681122021f59247bd05e14cf8706436bdc9b2ad9808abffd42301ee21"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "82082a9ab3f52e891be3091d5838954696623705f38756859e9460f2e0571b7d"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "1ea40e306bf5be043cfdad9110f8f0ec0b6aec4e547db95369d2bc8ce31bb28f"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "1e553cd4fce993509acf318a05b53466ccd128becaacc34ea358b1c3f6dae795"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "37dbd1097b018094a72f0608e07f25097db11d5ff7a278e80f91c4532616a75c"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "11237736ca304023a0367600d867570e981f01cbc43faa7868baf4e7237c8821"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "3821b02c76976ace69f807deb2968349eacad83f163fb0fe7ec6af9ca91d565a"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "6e831deae1dd30ebe46359d722a3789ad1c3e35b7a8ba7509876624e2e19a5f0"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "73ab3c59a0ba442647706bf5101993798a27029ed31aa73888a1c08438afd48e"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "6969f67f9886b57af302ab4adacf26a2eccbc131b13ad217a7a7dc5eefa3932a"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "9da84cc8e820f0062dce3717b026b008dc24688611f06aa4b126cc5aa002b6b4"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
+          "styles are not stored by release 3; 1 are left out",
+          "the screen-text font and color are not stored by release 3",
+          "classification schemas are not stored by release 3; 1 are left out",
+          "attribute dictionaries are not stored by release 3; 16 are left out",
+          "texture placements are not stored by release 3; 6 faces are written without theirs"
+        ],
+        "sha256": "bc3ce5a44794dc875d49bcfe75abd3a746bbd9718b08041885db8f5d780c3fae"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "styles are not stored by release 4; 1 are left out",
+          "the screen-text font and color are not stored by release 4",
+          "classification schemas are not stored by release 4; 1 are left out"
+        ],
+        "sha256": "3ffddfbcd098b8191e8d59fcd8c6ac03c722bb96a02c0c73f559a0020bf64e9b"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "the screen-text font and color are not stored by release 5",
+          "classification schemas are not stored by release 5; 1 are left out"
+        ],
+        "sha256": "206d34aadb203e2bef0ca4f5bf0c46d5d08fc42e955ed381b95f9960d3c1d9c9"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "classification schemas are not stored by release 6; 1 are left out"
+        ],
+        "sha256": "18206953b1e0ede6d4f82becd9f809714cb0b2930dd57822eb85fd307a3fa3c0"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "classification schemas are not stored by release 7; 1 are left out"
+        ],
+        "sha256": "4811e298ce08910dc0bb93369a2a90d44533510198edb4e60e0a76bb62a27ec6"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "classification schemas are not stored by release 8; 1 are left out"
+        ],
+        "sha256": "b60642190f5a947e0834c2b18590b58283bb06f2670adf73eccbdaa8c5e230ee"
+      }
+    },
+    "corpus/2017/house-plus.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 13; 65 instances are written without theirs",
+          "classification schemas are not stored by release 13; 1 are left out"
+        ],
+        "sha256": "9e36204aef2b380acfa7f8686fc7b0ff71d1a30c80b170aff7f80c8dc2b1e371"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "3008ace3c6fa532c6a747f30193d630c7999b389bf71a755d3d181aa9bff4a01"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "1f36a3ffb34dd3364692a7b026ba7dd64d88766a03d2a0bc729f0c8a515455fb"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "59a5bab83a8b483163e504edd533c450eff9cd11517477996752ff208fe47e30"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "cf4a86eeb2bcce6160e6d94d91353360130c5bf90648bac63138f9bd6850988e"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "a1b74c04338b0ca33a223ac0696194c984b5633240ccfe8cda596dfde39a8273"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "959c9739dcb03f35ab6b1470cee0a67e4fd2a09dbe93eb84f4bc54097344d174"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "4bb79bc70a730acf638e222e8b76b78bdda3265b0bbd13254b557b6ecf8e5031"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "bbb0efab4d17e4735536cba6105b41607404cc510d47522a4d97757282740caf"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "5bce907079045a3bac4a6b4626348091121c9dda2022d6e0dda82bbc74f23b2c"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "3f2a8cbb46592676a577cc879a7f6b1ccddd077d7a0e133e193c7238f51be199"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "62865bb12ffbcd0b53ea4e67b20c87580a1ac83c2ad5d8572f0e547bdff039a2"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "b13f1ce4dc6c9273a7b3a0a6958707f7e22f2b4ebbc0e4938b1b497f3d087fa3"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "c91c04ee7cfa6c8574c7f0fdbd066f13ecdb8a5460d42a09ed853a5de8e61df2"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "2c18c0e5f6e86855c3ee255a25fc5e0e39c6d4f40ffb3b914c62d2a400810e5b"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 3; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 3; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 3 cameras are written with the target one inch from the eye",
+          "the selected scene is not stored by release 3",
+          "instance names are not stored by release 3; 22 are left out",
+          "styles are not stored by release 3; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 3",
+          "the screen-text font and color are not stored by release 3",
+          "JPEG qualities are not stored by release 3",
+          "classification schemas are not stored by release 3; 1 are left out",
+          "attribute dictionaries are not stored by release 3; 5 are left out",
+          "texture placements are not stored by release 3; 36 faces are written without theirs"
+        ],
+        "sha256": "9f02c4bae76ff2d97d23ee02d2b7b6543b471d27fb1aebdebe75523695bb2e69"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 4; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 4; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "instance names are not stored by release 4; 22 are left out",
+          "styles are not stored by release 4; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 4",
+          "the screen-text font and color are not stored by release 4",
+          "JPEG qualities are not stored by release 4",
+          "classification schemas are not stored by release 4; 1 are left out"
+        ],
+        "sha256": "b2d721dfb6401aabbf8f9b070f8fc2b252a28333bcbe3ed4774123aebf7cc56d"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 5; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 5; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 5",
+          "the screen-text font and color are not stored by release 5",
+          "JPEG qualities are not stored by release 5",
+          "classification schemas are not stored by release 5; 1 are left out"
+        ],
+        "sha256": "dc596a4481ef107420ba37e4bdfe18915f6bd33176a37dd7c676b1135c130fcc"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 6; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 6; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "classification schemas are not stored by release 6; 1 are left out"
+        ],
+        "sha256": "76dbd477336ad65fd44b160fea6ef67929a55e4134124267b583fab8a74fc1c1"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 7; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 7; 2 scenes are written without theirs",
+          "classification schemas are not stored by release 7; 1 are left out"
+        ],
+        "sha256": "669673a317154407f415b1d6e272fdc3707fa2b1f1bbc320d8edfed803c00bd0"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 8; 65 instances are written without theirs",
+          "classification schemas are not stored by release 8; 1 are left out"
+        ],
+        "sha256": "99bcf539bc90a37f32116ac752c195cf318a623f781195407651451d75dbfc40"
+      }
+    },
+    "corpus/2017/house.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 13; 65 instances are written without theirs",
+          "classification schemas are not stored by release 13; 1 are left out"
+        ],
+        "sha256": "24e780105173ea49770e75d27c2c3fb576dd40a2fa03cfe64e3505ea9956dfc9"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "d625a48f34f33a64529e7e0559e88e5869e8a2ac1b4e92e699b53338abd06ea5"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "e9f6d5bb53b5b9aef40fd4068c4ada7010ec2f130e0a0d27d03cf477eeed7efc"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "61fa2562593144b4ea3e78d07c2133757b053b1b16274dc95e51c16cf0181e15"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "98820876123240e6d108071e5637fdb2856c651fad18c51ee5fa60c465092e71"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "268f60f9ebc7c2fa19f43cb2c7b83466b894be84ae5d11dfce4e61b7e33f3981"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "c3195116a93601b9a810807e515099d4a8dbbb3a300449c845b1c66784afa942"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "8ad41dd9def28ad53d93acb83d93d7e3a482f62a77c807323f942d9865a35277"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "a5926081ec698deedaca8d6e92966e52e69df094fb213b1cad7d69ba8ebc40ad"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "a587d7bdfdf3c5ac73b622415f7df2d19824fab5030961200abd824b1ec07306"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "a7e1fea8026546184d77370993fa759ad3c727a6222ed862b87a8b766fbf35c7"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "d7c383dacaebdf67504e0b2ab5da81f654f4e40600dbccb238eed95976f3a0ed"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "44d277b633c0193a7af03d78d134b6d0054946ab0f3593522098a91e0e076a0b"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "e4874cec56e5edc10faa55fe6e2551a86b56364c4509b042e90e20a0c3ea5225"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "971aa3c83e0d58aba2e14c888f9d08942d0fbff813699345276f733de5145891"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 3; 65 instances are written without theirs",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
+          "instance names are not stored by release 3; 22 are left out",
+          "styles are not stored by release 3; 1 are left out",
+          "the screen-text font and color are not stored by release 3",
+          "JPEG qualities are not stored by release 3",
+          "classification schemas are not stored by release 3; 1 are left out",
+          "attribute dictionaries are not stored by release 3; 5 are left out",
+          "texture placements are not stored by release 3; 36 faces are written without theirs"
+        ],
+        "sha256": "56ac027741d49356452056d37c20bc13293a7e5a58dd92a1ad65281fa4d58017"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 4; 65 instances are written without theirs",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "instance names are not stored by release 4; 22 are left out",
+          "styles are not stored by release 4; 1 are left out",
+          "the screen-text font and color are not stored by release 4",
+          "JPEG qualities are not stored by release 4",
+          "classification schemas are not stored by release 4; 1 are left out"
+        ],
+        "sha256": "d569cff0adacf349d96c2436cae13cfecc39d2eb8bde470dc10b9ed117a384fc"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 5; 65 instances are written without theirs",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "the screen-text font and color are not stored by release 5",
+          "JPEG qualities are not stored by release 5",
+          "classification schemas are not stored by release 5; 1 are left out"
+        ],
+        "sha256": "6847d536ad8e0d35c15b002b382af9e4814316acf0cb5557f4aa45efd99750cb"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 6; 65 instances are written without theirs",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "classification schemas are not stored by release 6; 1 are left out"
+        ],
+        "sha256": "80a80d6d58ee11373b3e87129e73d6f51a69174be20f8d19be134374d3768998"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 7; 65 instances are written without theirs",
+          "classification schemas are not stored by release 7; 1 are left out"
+        ],
+        "sha256": "785a685cff1e5ac1dcdb61a05cd07ca9f07eb33d60f421a6a11fa1ea14b27233"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 8; 65 instances are written without theirs",
+          "classification schemas are not stored by release 8; 1 are left out"
+        ],
+        "sha256": "f1cefb38777471ff4720d9e05c69d5524bfcb4a214a1a06d04c0146d714efe07"
+      }
+    },
+    "corpus/2020/annotation-order.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 13; 145 instances are written without theirs",
+          "classification schemas are not stored by release 13; 1 are left out"
+        ],
+        "sha256": "93fb77a7dab5c1ad15602444584a3c1d22e469140ed2a17865d9f0db26d3ec2b"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "00efa6f80f01ffd4a850eca7d02c6867506f78e6699ba25e336cd351597970b2"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "c16841daa25f5c16059540e30a2603f3ce2d59dd65333750f1d514498b84b436"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "6d8666acb76d4cc4fd4f40b4d3869ec5b4a813e2dfa66ea0bba75f08d3350468"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "924c30eb6e9dc39bfd1bde01e322d15eddc555617e136167617fd1e472bb1895"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "858ad47c1fcfc4b884e03fc9206cac54e23792118b1a7db70064eaa36abfb53b"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "6046b953d3d7b5f7237eae01354183e753a17e495569167463a64edfc831e352"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "184f281efd717b5f5be84ea03ee7e7a8d7194c1e610909487509def8930c665e"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "e61dbf34567e2d0c38a4cb615200b41f7eb169b84e25d2011db09403e09aa052"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "e7576d847a5263568a964867a8f70714a382dcb32458e99eadf4934c4e68e6d4"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "f89c4c551170319c4fa65f78f2a6e2bc24ca1dcd925820a3e59f1b9b929f606f"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "09e70eb51a6ccb8bebe0e8580624c3277dc3a572e8b29d2da75f5b8c16fdbfd1"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "1d040c0b99f811ff97c51c068b58edf3f00b7ef64c8a9ccdbc7b022410283624"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "aa9935b0db49558ef9dbe3e6e2a161056e2f4ad3ec82896fb72af93ab5466628"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "aad9749b1bfa31da9a82feb3a6644898a0996646c29a0759b3239b7eafb51fd9"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 3; 145 instances are written without theirs",
+          "scene thumbnails are not stored by release 3; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the behavior word after a definition's bits is not stored by release 3",
+          "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 3 cameras are written with the target one inch from the eye",
+          "the selected scene is not stored by release 3",
+          "instance names are not stored by release 3; 137 are left out",
+          "styles are not stored by release 3; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 3",
+          "the screen-text font and color are not stored by release 3",
+          "JPEG qualities are not stored by release 3",
+          "classification schemas are not stored by release 3; 1 are left out",
+          "attribute dictionaries are not stored by release 3; 184 are left out",
+          "texture placements are not stored by release 3; 229 faces are written without theirs"
+        ],
+        "sha256": "c75c99bfb04321cf4e2dbc1a30574239553d0d05dac013ce8f9966c1df3a0e08"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 4; 145 instances are written without theirs",
+          "scene thumbnails are not stored by release 4; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "the behavior word after a definition's bits is not stored by release 4",
+          "instance names are not stored by release 4; 137 are left out",
+          "styles are not stored by release 4; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 4",
+          "the screen-text font and color are not stored by release 4",
+          "JPEG qualities are not stored by release 4",
+          "classification schemas are not stored by release 4; 1 are left out"
+        ],
+        "sha256": "a2963264b79dc8d0eb4ac5858bb7cfe60eeef7c814aca0effa3fb592516c4f84"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 5; 145 instances are written without theirs",
+          "scene thumbnails are not stored by release 5; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "the behavior word after a definition's bits is not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 5",
+          "the screen-text font and color are not stored by release 5",
+          "JPEG qualities are not stored by release 5",
+          "classification schemas are not stored by release 5; 1 are left out"
+        ],
+        "sha256": "94e253fa4a3d3f1b4d3703530dcca8c19dbda731491aef4b64a905c7b88f95a5"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 6; 145 instances are written without theirs",
+          "scene thumbnails are not stored by release 6; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "the behavior word after a definition's bits is not stored by release 6",
+          "classification schemas are not stored by release 6; 1 are left out"
+        ],
+        "sha256": "962e79674d0713f557d026391d2eb503b05baf194d680787eed752dfe90f31af"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 7; 145 instances are written without theirs",
+          "scene thumbnails are not stored by release 7; 2 scenes are written without theirs",
+          "classification schemas are not stored by release 7; 1 are left out"
+        ],
+        "sha256": "6d4144e5d541c56d429c524f5d7b301e4e72e22a8a1c846da6532911c4f5d120"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 8; 145 instances are written without theirs",
+          "classification schemas are not stored by release 8; 1 are left out"
+        ],
+        "sha256": "111ec37cce62495f73d80584248bea1146b029d4137dad1aacee86180c2d3e6a"
+      }
+    },
+    "corpus/2021/Bloc_parebaignoire_TO_STL.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 13; 4 instances are written without theirs",
+          "current style records are not stored by release 13; 1 written without them",
+          "display settings are not stored by release 13: hidden_objects are written as the default document's",
+          "classification schemas are not stored by release 13; 1 are left out"
+        ],
+        "sha256": "22ef51db9259696ec8d3febd89d0c4cb2e954c17af24be03b24cdbbcf3b342e8"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones",
+          "current style records are not stored by release 14; 1 written without them",
+          "display settings are not stored by release 14: hidden_objects are written as the default document's"
+        ],
+        "sha256": "8404713ee9d6488e640da469a4b64c231614263c340b45ee51efc911aa6048c4"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones",
+          "current style records are not stored by release 15; 1 written without them",
+          "display settings are not stored by release 15: hidden_objects are written as the default document's"
+        ],
+        "sha256": "2d28eae81b19e81dca9a9c95d48c0c5ef705ccc20faf1e3a061dd885c7f3f5e5"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones",
+          "current style records are not stored by release 16; 1 written without them",
+          "display settings are not stored by release 16: hidden_objects are written as the default document's"
+        ],
+        "sha256": "f932b9c9c5a559d7fa696a5d97066a05267ef954dcb45a2d9f53f64b27b9c95c"
+      },
+      "2017": {
+        "notes": [
+          "current style records are not stored by release 17; 1 written without them",
+          "display settings are not stored by release 17: hidden_objects are written as the default document's"
+        ],
+        "sha256": "7424175af7d31919a4e282658295e52c6fcb1552c589f5351d8ea39fb6efcb22"
+      },
+      "2018": {
+        "notes": [
+          "current style records are not stored by release 18; 1 written without them",
+          "display settings are not stored by release 18: hidden_objects are written as the default document's"
+        ],
+        "sha256": "20ca37b7c6c192bba12a39a9d6805fafd8bb3c67ef8fdbc02a0bc37be0cb3e6b"
+      },
+      "2019": {
+        "notes": [
+          "current style records are not stored by release 19; 1 written without them",
+          "display settings are not stored by release 19: hidden_objects are written as the default document's"
+        ],
+        "sha256": "7d0642a54116a972a9e42f9945c3ce6615975ee8f69a9277c518666c75eb7688"
+      },
+      "2020": {
+        "notes": [
+          "current style records are not stored by release 20; 1 written without them"
+        ],
+        "sha256": "3647195001e315b5766ea86c9030cc19898bb1d6b22969ed7dc3796a7f77d174"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "bae0daea0af3ef0fd01bf6c9543f99ab7faa762347e0ebcbd931b133c26db47f"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "c7c26d9d7feca7ed2e59a691e244f026299a1453bc0e64e1635becd622025b37"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "cbb9d2c3444d156073b1dbc3ddd3c2089740373e5b9deb3be520fcd76fdabbbb"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "b013fd302fd45385039fb356816359aeaf93097f14953d40c0357431fceb1471"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "fbdca61e3d0bd5f7ac59d2b5299cf487c538c71d485cd33698834077ce564168"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "68f449422f3c4926224b1573a288a349e961df69092fda5679bc32b4ca5f4adc"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "820bc91ec5efcfa597d70c4a6db99ffab1cb2bb997fd3940a4206ce1c10c96a4"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 3; 4 instances are written without theirs",
+          "current style records are not stored by release 3; 1 written without them",
+          "display settings are not stored by release 3: hidden_objects are written as the default document's",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
+          "styles are not stored by release 3; 1 are left out",
+          "the screen-text font and color are not stored by release 3",
+          "JPEG qualities are not stored by release 3",
+          "classification schemas are not stored by release 3; 1 are left out",
+          "attribute dictionaries are not stored by release 3; 6 are left out"
+        ],
+        "sha256": "a2679626282a26271d92dc8843b1137cdb9401ff1fbb34250f9d82b6ce4ef80c"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 4; 4 instances are written without theirs",
+          "current style records are not stored by release 4; 1 written without them",
+          "display settings are not stored by release 4: hidden_objects are written as the default document's",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "styles are not stored by release 4; 1 are left out",
+          "the screen-text font and color are not stored by release 4",
+          "JPEG qualities are not stored by release 4",
+          "classification schemas are not stored by release 4; 1 are left out"
+        ],
+        "sha256": "890aa1cfd9f83b3e8449ea6d56408a72be9bc6b503864502edd60a67e1b91ed7"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 5; 4 instances are written without theirs",
+          "current style records are not stored by release 5; 1 written without them",
+          "display settings are not stored by release 5: hidden_objects are written as the default document's",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "the screen-text font and color are not stored by release 5",
+          "JPEG qualities are not stored by release 5",
+          "classification schemas are not stored by release 5; 1 are left out"
+        ],
+        "sha256": "b612923e76f77bc455f909724497e3ad0b803d56d07dbc270773d87124f2f9b2"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 6; 4 instances are written without theirs",
+          "current style records are not stored by release 6; 1 written without them",
+          "display settings are not stored by release 6: hidden_objects are written as the default document's",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "classification schemas are not stored by release 6; 1 are left out"
+        ],
+        "sha256": "0c994ff41846aa17d6b37c1448edba770179601b929a5891a0c8deac56cecd24"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 7; 4 instances are written without theirs",
+          "current style records are not stored by release 7; 1 written without them",
+          "display settings are not stored by release 7: hidden_objects are written as the default document's",
+          "classification schemas are not stored by release 7; 1 are left out"
+        ],
+        "sha256": "c5a6a06f07e4c60481c6bb232f170df65d1c62a57d6c34932df6f92462ab47a6"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 8; 4 instances are written without theirs",
+          "current style records are not stored by release 8; 1 written without them",
+          "display settings are not stored by release 8: hidden_objects are written as the default document's",
+          "classification schemas are not stored by release 8; 1 are left out"
+        ],
+        "sha256": "2421c53d2c95170da916f979ed43fdf62f85100d6ee052244c03f8e5dd3a41a8"
+      }
+    },
+    "corpus/2023/Mesa.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones"
+        ],
+        "sha256": "f9938468e30756005880eedf65fbabc236890aa9f5639c208a3f7b22174e1c1b"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "25246e173e6dd6785656607011531808a14fdbd57f92c60a9127c668003438a8"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "c61052381dce3b09083ca02d8b7b8366e615324f9f971ced5202d99a7fbb0455"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "31a1e559dd5986800e4431e6b05ff6f285eb220f47e42e57bc5a9023adb5ff2b"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "05dcfa03a86898d2592c75bcd8cf93ab3229ed8ff14a3627054143bec7ae21b9"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "c77bf9a4bf8cfa81152fd5df4286c568c3be06be43ab4db78272422634e0b48a"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "f5f6e94900239912cfa89547fc30c529362762938ea815c9de3e43a508b00874"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "ff411b5ba9d15bfdcb9f4b93a57796f76d8e564e216bc5704efbc9f3f97df64a"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "eb3bbfd43114bdf9667d89ec10da8bae7642dbe130e4d3c016d35ee6bf35580e"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "a348f70bb18b6a65b46b857c10f74fac085d121cb35ee886ae865955fe96b3b9"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "a19bc57ad376a5a3e81b7a9a973cea1acd80403490849b3e6a64c3fcea6d6fd3"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "7fc787aebf8ed442ddd8b735323913c0a1335adaaa892f195df41d9304543abe"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "8e452bca04bbd2941242eb5efa343c90e9d8834b5b65b5458fa3a6a54d83c12a"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "1214feb8cab379377f447f51ecc66197e9df142073a27f137a27adf95d11b425"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "497a48ee5b37b0222ca22e1512b3470713b9cf5b6bb05e32d75d38b54ef47888"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "display settings are not stored by release 3: guides_hidden, model_axes are written as the default document's",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 2 cameras are written with the target one inch from the eye",
+          "the selected scene is not stored by release 3",
+          "styles are not stored by release 3; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 3",
+          "the screen-text font and color are not stored by release 3",
+          "attribute dictionaries are not stored by release 3; 3 are left out"
+        ],
+        "sha256": "5592c6ff3460a4e25da72beae26e0aa03ea85c1b5f991e70aab8896d73176c9a"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "display settings are not stored by release 4: guides_hidden, model_axes are written as the default document's",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "styles are not stored by release 4; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 4",
+          "the screen-text font and color are not stored by release 4"
+        ],
+        "sha256": "1ef4c399c4231dbac1885082628ffa5c1a2727104f02a308be3fa068f95abb1e"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "display settings are not stored by release 5: guides_hidden, model_axes are written as the default document's",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 5",
+          "the screen-text font and color are not stored by release 5"
+        ],
+        "sha256": "920245822f257f413281eb7078c22f8761dcbf95351e18437cd1eaf46662ccc5"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6"
+        ],
+        "sha256": "a38dfdec4cfc036c2f3b583b017d609120750e44a250c2973c4de1893703969f"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones"
+        ],
+        "sha256": "587b9e53c7f83812fc429505fafb344fe3b234ca5c4cb063e05405b401de0dab"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones"
+        ],
+        "sha256": "3966545fe7d799f5d1775fb75d810686092dbb560f5368839b7d0781cf7f0931"
+      }
+    },
+    "corpus/2025/material_folder_names_2025.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones"
+        ],
+        "sha256": "30948991514d7874b8fb6554d51c4d21924f597872e883950981f1c2530c56f2"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "b8a331faad8ed96792f20fd6f855da934f5316a1dbec664561ffa269becbb128"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "91f663c1112f44b65617da6df7eb1d042e63b82a9de97b17f699cac3bb560a70"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "ca36293fc71ccace6ee5307770f629495bf94b0bb0c5a1774a1c0f03373c27ca"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "4ca547ac30782c124d22d7f5cb283efa6c845a90475dede8f8d5f502e64f678b"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "3b757c63155fb79533e754d86c2d4eddbf71521810d9c1a6dbd88790199d8731"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "3c03d77a965f1a8eb6c9ef3a673cf5df05885aae2e2371acb8c0ab456ff08d20"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "62bd962fbddcafafdba1974b79684e01a6aaf1b0129e83daa3d0183da73566a3"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "1e7c9c8de5c4fd9f20f75fbb533cab80ef2a23ce8cf6074acedb9dfaceee2de1"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "ac8a65d3652ea7e9a48e8f527c437b2069465934402ea3362fac746e1ec54f33"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "2fd72530aa20d3c7d3b08a4e39bc5a6fc39382c72c8baae3ec8cce36ddf41c37"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "5240eb8b7b3032f74ff66421b4e158707d2f7de0dbd990b00fce888968d24aed"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "91ae4fe290ae38a5149e9547838762efd685c384faf9f999faa93ee6f914ff0b"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "76e2b876c2316087c072c1e2598eaf4ebbe95d8acd2991f8c05d9ee743684e06"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "dbb3833ef5b96877b89465fff5128f38d15b41d387dabe4da7ce3d4643ddf5aa"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "display settings are not stored by release 3: endpoints_length are written as the default document's",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
+          "styles are not stored by release 3; 1 are left out",
+          "the screen-text font and color are not stored by release 3",
+          "attribute dictionaries are not stored by release 3; 3 are left out"
+        ],
+        "sha256": "995d437a8b203f21e0555df7e57d7b6bdcd687fc2aa2360723a1fb2c65333769"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "display settings are not stored by release 4: endpoints_length are written as the default document's",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "styles are not stored by release 4; 1 are left out",
+          "the screen-text font and color are not stored by release 4"
+        ],
+        "sha256": "aa71d1f4b5c1de014bf0b35175ec1438d52069c98d2541de10ec0e24c73dd9a2"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "the screen-text font and color are not stored by release 5"
+        ],
+        "sha256": "d917c3b38d4d4b3c55e2e163a9e3c9c92915eaf5b6a77f5ddf702f481c50bf12"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6"
+        ],
+        "sha256": "9e38d7c41fe8f4790f7d06916bde9dee98dd7cb99140249a535c006f06975b28"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones"
+        ],
+        "sha256": "316b79b01eb9f71a0c06378e2cadb030f6c782f8ba62743bfb13b4328a29f0dd"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones"
+        ],
+        "sha256": "c8ab9a9d966731b7f4ab870a07504608fcfef6bab46e07567a406fc8ccdf62e7"
+      }
+    },
+    "corpus/2026/house-plus.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 13; 65 instances are written without theirs",
+          "classification schemas are not stored by release 13; 1 are left out"
+        ],
+        "sha256": "a2986a8c22fcf4384a8d9fefcbd22910d91766b9f81de56aa1b8cd761698437f"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "af0382995e92d08d713e59cd0f279df595db0f83e4c4a4c88521fb04aadeb87f"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "0e953c2b4209639fe2b39b1935d7e1b1067022e8fc8c0b7dfb3a4ba7c3fb2a25"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "642ccbb7ad66e6840c652e0b392736767c829205debb74bd2fcf4161c794338d"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "969a79728ce25c8d779a9dc85f797759f07536bb553a4f096fc602b00d894652"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "ef79cf069ab0b0f716fe2c0c3ee17d775bc8ec309fc396a9ebd5ee5ca8a02977"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "236fc9d3d7392712266a25c80af738d5f6fdc775d3e8eafd7495f19c4c64ce15"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "3c5ccc1a86c66a6f47ea6184f557f58696dba15a09b67179b4ed937771eb0a72"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "f430f47a0f769327377665f7455724306b9d6a6e024ec733878a2e36b3926ba4"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "aba3d8d4ae750387e5213f6bcae28a3cff43cf54f3097d270148f1347778f2e6"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "938009617dbab420476c2ef9cd2b3f8c2156c528323478d0ec53958ec77762a5"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "10fe6258ddbca1712ef99079b057d1c135d6da6f51c5c9f3a57d13f927c5cf12"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "4885f01775e65e440ac23403516393d2748a22fbe057d5b3a2f9e790b9087c32"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "a4e5014292b29598c4761e7896ca42d7164763429ff0886fe696bc737522cd56"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "cce40d590bb006f60f6d6c929a2a9ef2d61f409c724f488e8bbeab781dddb0af"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 3; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 3; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 3 cameras are written with the target one inch from the eye",
+          "the selected scene is not stored by release 3",
+          "instance names are not stored by release 3; 22 are left out",
+          "styles are not stored by release 3; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 3",
+          "the screen-text font and color are not stored by release 3",
+          "JPEG qualities are not stored by release 3",
+          "classification schemas are not stored by release 3; 1 are left out",
+          "attribute dictionaries are not stored by release 3; 18 are left out",
+          "texture placements are not stored by release 3; 36 faces are written without theirs"
+        ],
+        "sha256": "519b05d561a2c810b4f62752fda15318e344f650c21c52cd55b7b94bf187632c"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 4; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 4; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "instance names are not stored by release 4; 22 are left out",
+          "styles are not stored by release 4; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 4",
+          "the screen-text font and color are not stored by release 4",
+          "JPEG qualities are not stored by release 4",
+          "classification schemas are not stored by release 4; 1 are left out"
+        ],
+        "sha256": "25b517abd5632541ee062f37abb8b5c07aba7c30d760215c62aececf0df7e670"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 5; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 5; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "dimension fonts, alignment, arrows and text positions are not stored by release 5",
+          "the screen-text font and color are not stored by release 5",
+          "JPEG qualities are not stored by release 5",
+          "classification schemas are not stored by release 5; 1 are left out"
+        ],
+        "sha256": "6f1f4ce2bfed052ff57c5aaa10b0761bf09b15322d5541cc76593f0ee6ef1ecb"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 6; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 6; 2 scenes are written without theirs",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "classification schemas are not stored by release 6; 1 are left out"
+        ],
+        "sha256": "c6400bad6e77d292fe8e1c38d8bdf0071c4f4fe264ef8af49c909229769a81b3"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 7; 65 instances are written without theirs",
+          "scene thumbnails are not stored by release 7; 2 scenes are written without theirs",
+          "classification schemas are not stored by release 7; 1 are left out"
+        ],
+        "sha256": "ef743d2a715ebd08020a7ea1a5e3f4de52f15b38b49d9e29cf09e64e904e3b47"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 8; 65 instances are written without theirs",
+          "classification schemas are not stored by release 8; 1 are left out"
+        ],
+        "sha256": "339b45a7da2f30b8a95886c751ce68e25857dd15e2df2a542597600bd51f1716"
+      }
+    },
+    "corpus/2027/attr-nested.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "classification schemas are not stored by release 13; 1 are left out"
+        ],
+        "sha256": "65b9b4e26879d2a4de23dee96ce995c64f18cd903f91c8ee5523e6252e1a7da6"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "b05374b94ef03efedf7dc20601c0d60f6d542388bb2602187f677d7e2f4b2127"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "e8dcd0be94c42a88c0fc1239c76f027399f391f5e76130adedaf664ef28c4f76"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "af8980d41546572de158ecc69ea686b49dd721ba688a8854b600aeabfcbd1167"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "f70101c6fc1c4b7a256847f8866354e38d871de4c87a2d0791d88719a5de163e"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "9de451a6558790f03d986b4cca0eb5891db660b145c3eabfe086e9a3c400dc09"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "a3abc16cb7dd31bc88c5cc488bf6ef6dc42cd57eb9bc5b33cb149714d4f93fe0"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "8693fc65ce93e6b30d1a66d6aee20d8c9c1e68c3bbeda0a29265afc60c8a568b"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "ed5377a6c58979c474c2b25015ffef44f6c34192ec45e5ca7ae901d22118aa9d"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "1fdfb2ddb31b889579b3deb037d46a0f2d34bf4a23584db0e2a9614319fb7df9"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "21f4b2f5193f8b83f9858bebf8ec3a91b2b116f57b6dd42145b8abf31440b23f"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "f1ece53f3e044e1dcb1fa4794050e398378ee5e995c8413c73790aa9b53cdef7"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "7f68f5e1a3823d83a0605e953332fce1d335cd46b2c3dfd6199e2cff1f9b70c0"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "3499ebc16a67c2e0f1ad19f3ee47d9c1ec93cf182b05cb820210466ab2c60af3"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "aab5863de92a77c2b98e6a141fc9bd2a6e47d880c653cddf0800ee4a0c55d5a2"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
+          "styles are not stored by release 3; 1 are left out",
+          "the screen-text font and color are not stored by release 3",
+          "classification schemas are not stored by release 3; 1 are left out",
+          "attribute dictionaries are not stored by release 3; 17 are left out",
+          "texture placements are not stored by release 3; 6 faces are written without theirs"
+        ],
+        "sha256": "49311beca1d9db5fb68a9182bcf580a3b0ade70db09b84be4594203904440f7c"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "styles are not stored by release 4; 1 are left out",
+          "the screen-text font and color are not stored by release 4",
+          "classification schemas are not stored by release 4; 1 are left out"
+        ],
+        "sha256": "943698c4e82cdc774956db1dfbbb30b4ef65f591ae1b432d0f88ff3e4de1fda2"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "the screen-text font and color are not stored by release 5",
+          "classification schemas are not stored by release 5; 1 are left out"
+        ],
+        "sha256": "5e087b03918c8e001af3c45924a3f64be9f1294c6804183fc18a088a25a90a7e"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "classification schemas are not stored by release 6; 1 are left out"
+        ],
+        "sha256": "6d46af92af9ec8d7350c7654370634dcf883183672beaee39f40c76be54b1227"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "classification schemas are not stored by release 7; 1 are left out"
+        ],
+        "sha256": "85b349c8f06c9c2c44cb875ec3c7167d165334216172ad088a25c8d291ab03f6"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "classification schemas are not stored by release 8; 1 are left out"
+        ],
+        "sha256": "6e3d7b99f67ef64ac03137ec28f8ab5aed265d7e6b31b7075ff60ecdec63139f"
+      }
+    },
+    "corpus/3/annotation-order.skp": {
+      "2013": {
+        "notes": [],
+        "sha256": "2da89edf0b592b414b1b72783e5d129008053321975d8cc546354e8831890b9f"
+      },
+      "2014": {
+        "notes": [],
+        "sha256": "37ad6f8e7cc393f301583432caf189d67a9698da1ab10267c480962c0b414ae5"
+      },
+      "2015": {
+        "notes": [],
+        "sha256": "121a91b8b78cb456398931dd2c29cea4f52e7123ded5feb47fb2d95b0cc66086"
+      },
+      "2016": {
+        "notes": [],
+        "sha256": "2f1cf3e73bf7d2cc7607b8db0932ba7c26b8ac8ba16bc39b8d1cda14d03508fb"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "6efba47ed163ce00fb68b0b0c867c32ded2aefde6c7941727d8f358edb7ce339"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "008215e4e0da3f5a7f9f5f61f0e010341186b19a87ff4b215d687d92444a4f94"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "5393749106489411cc2dee745270e7b70e1c0ef8ec06e2111aca212a593ebd1f"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "39faa3dc1288958c12679c43e9b2794841184e77c409836cbe012dc640f31a59"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "4f880a42418290c16ae734a25ecddde01e93389458a2326a4ba5c21fa21d9cf4"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "f4e142d6d565cbbc6f417b69f2b57c033de7f5a2a3974a775e740678a3ee1789"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "b157569c7ee8c62485c92b730081ba5fb0592abb5a21c8af353b38b0dfcb740a"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "a953cc01edd5da48c99a63f569817dadb2c66865154b43beb9a6e6bbba05c97b"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "ca819d6b8b815b5527c403c9b860cac2d783c304b64456b178f03c34f76d4762"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "800f1e32ad5789f6a4e5cfb4897be87a8f6f9f3ae7a22f563376a9cbe46b02e0"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "06c824a2b14e8e7d59f4fe4500e9f045c78c10c07bca2de1ea265393e28940bc"
+      },
+      "3": {
+        "notes": [],
+        "sha256": "5c5da15621ea51149b687dcd9ccf5828d25191419ddd71567abd0052da1f8d67"
+      },
+      "4": {
+        "notes": [],
+        "sha256": "3fb6d734493118e1884c82611e590d594bb0dcae1e52a3d3f75e827dbd7c5559"
+      },
+      "5": {
+        "notes": [],
+        "sha256": "09efa17dea5038635abd139e81930f02d9ddb93d8055bc1ecaf386fe65c21d7d"
+      },
+      "6": {
+        "notes": [],
+        "sha256": "08b84e03b15057c1a0eb3766c46a5855c921cb45b9534cbe687c3ddd9304a420"
+      },
+      "7": {
+        "notes": [],
+        "sha256": "113eeccf18acf47c2bb0fdb40a51611fe1ae49be9a0996ee14d0bb9a92e31653"
+      },
+      "8": {
+        "notes": [],
+        "sha256": "6fb466838f4abb37f22d0f5e8e645bec3f8535efd97cd66c57f779364dfcd8ca"
+      }
+    },
+    "corpus/third-party/theater-2017.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 13; 1186 instances are written without theirs"
+        ],
+        "sha256": "2d1a2a0ddffae1cfb42590b2711bd0dc78a433f12b4bf3350941f1cb64cdceb0"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "33fb299625221d919e9454be6e4f840689596a3d30a31b3369634e0b3821bf33"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "fee699c7c547d83d499c8162b6391243fb7f42dbb32ce733011108c2a7ace14c"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "2fa71ee4925b9bb6feae21eb03eca0076daab4134f66a68c17981325b02cffa6"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "a7689decc319c34f613577fa359cc1e118e72c221cb5635c0893c0cf5cbd0522"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "debe7cb1de490d65e702ffc09db5189898177b3a14ee81d46b11b0506cc22e2b"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "7478f164f57630c45ce6fe2f833b3a7d7fb0c4374a200fd3e3c551980feeb6f8"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "191bf46c78bd96b4dd4b098676dadfdb6b625d11756253e871aeac0e688b3a86"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "0360275be6d6c18111430c1a3d6fed7d3150cf19f9e3a82bc6736a58de850758"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "438fc08489e547fa5c3ba968a7180ee2db97fc3d07f841175d85574ae7a42cdd"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "7d53cb09d5e2200181a4fce6c18a1d8bd0699681ca6eee7c71160e3275e55ff8"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "eed1e351a95849d41230a99f83bc9269233fdb975369b76b6835242cad8c4c59"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "111d1f8aa940f4a79962e630c859085875953fd7da565c2a5954230df589f80d"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "b8e2ff2e796a8af0f884090fd4d11dce5399866f82c06cd5b6da233d130150fe"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "cc850411d47bb03c533411002231092b01b935106ebe1da5e21afc322307a328"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 3; 1186 instances are written without theirs",
+          "display settings are not stored by release 3: endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the behavior word after a definition's bits is not stored by release 3",
+          "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
+          "instance names are not stored by release 3; 73 are left out",
+          "styles are not stored by release 3; 1 are left out",
+          "the screen-text font and color are not stored by release 3",
+          "JPEG qualities are not stored by release 3",
+          "attribute dictionaries are not stored by release 3; 241 are left out",
+          "texture placements are not stored by release 3; 2961 faces are written without theirs"
+        ],
+        "sha256": "644e9950dacc30a8f023afc7bb891dae8fdcfd91596caba236630eef235ee2e0"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 4; 1186 instances are written without theirs",
+          "display settings are not stored by release 4: endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "the behavior word after a definition's bits is not stored by release 4",
+          "instance names are not stored by release 4; 73 are left out",
+          "styles are not stored by release 4; 1 are left out",
+          "the screen-text font and color are not stored by release 4",
+          "JPEG qualities are not stored by release 4"
+        ],
+        "sha256": "65db02fbcc065e7522f0e2735e7c8fdc82d2f82107ee41faa553934f3e988187"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 5; 1186 instances are written without theirs",
+          "display settings are not stored by release 5: fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "the behavior word after a definition's bits is not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "the screen-text font and color are not stored by release 5",
+          "JPEG qualities are not stored by release 5"
+        ],
+        "sha256": "6bb3515bfe3690507fcb7b5f05b322c5f2c8be6081d2a5762cb093b67bfec2b3"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 6; 1186 instances are written without theirs",
+          "display settings are not stored by release 6: xray_opacity are written as the default document's",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "the behavior word after a definition's bits is not stored by release 6"
+        ],
+        "sha256": "a9234b35e7c27ec131762fab0add4d378b7739585bf637d4d17c334961ba7888"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 7; 1186 instances are written without theirs"
+        ],
+        "sha256": "eb81ddfbdef31d8b13cf9a19cc3ec599fca0dc54556232c7ef9f4d55c87ab36c"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 8; 1186 instances are written without theirs"
+        ],
+        "sha256": "c80cdd955b1b922502691b033a2077dec8ce953d5dd24e6d8b406fdc43c5e419"
+      }
+    },
+    "corpus/third-party/theater-2026.skp": {
+      "2013": {
+        "notes": [
+          "persistent ids are not stored by release 13; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 13; 1186 instances are written without theirs"
+        ],
+        "sha256": "f06df4e870849dd38330af76ae9dda9f67b22b021f8bc2d427ded9b9d7241e8e"
+      },
+      "2014": {
+        "notes": [
+          "persistent ids are not stored by release 14; SketchUp assigns new ones"
+        ],
+        "sha256": "0de42a753e0535bc98313d034f54d94df8b7495b5653eeb6e5cdbd222c014199"
+      },
+      "2015": {
+        "notes": [
+          "persistent ids are not stored by release 15; SketchUp assigns new ones"
+        ],
+        "sha256": "9dae885a74334313b6b875ba8be38738a39c6e5763e8457391697417dc37364f"
+      },
+      "2016": {
+        "notes": [
+          "persistent ids are not stored by release 16; SketchUp assigns new ones"
+        ],
+        "sha256": "5fd863a37794eee1c2b8a700dd7b0afd0dd1f6f48cd36a316b746af77ee211f1"
+      },
+      "2017": {
+        "notes": [],
+        "sha256": "b00005042a96734bb4cc1d028c992a7485289a6f7c6d3d719e805967f6b57baa"
+      },
+      "2018": {
+        "notes": [],
+        "sha256": "229941a88702c480b35492a83cf58e3605b282cfd63678f9bb4ba1d64bdaa972"
+      },
+      "2019": {
+        "notes": [],
+        "sha256": "4bb8b76bf4fe6ae9b30b4dd54ff99b7450e0a85471df4a266042cf0ec2d93c4d"
+      },
+      "2020": {
+        "notes": [],
+        "sha256": "8941e3cb7c52aa9b76295e019a58ec4c00e83d5e3f0b9a9eb742c7a294f1e14c"
+      },
+      "2021": {
+        "notes": [],
+        "sha256": "00eecdfa353c686dda91ea6ee8aa87ae02fd6d055cc6623934308b1c0fd3d899"
+      },
+      "2022": {
+        "notes": [],
+        "sha256": "792c0cba146164a4db077ecfa52cfce703818ec31bd66e80badf40e504fe4eae"
+      },
+      "2023": {
+        "notes": [],
+        "sha256": "c8958cca75ea9830e8dfff2c8884a28c6b0d155e6342c681698f79d0ca21f1dd"
+      },
+      "2024": {
+        "notes": [],
+        "sha256": "04028627fe30ec30b83121e70bcc11c75712a6c6aba4f4914f0d8948fadaece1"
+      },
+      "2025": {
+        "notes": [],
+        "sha256": "2d9bf327d90ac6a0e24c31aa8fb88263deea199dfde76d9e5262d82cdb5c0d81"
+      },
+      "2026": {
+        "notes": [],
+        "sha256": "f2265d2cdc0fd98d7a4431c3727ee841825562278e2e4806315e95526f240647"
+      },
+      "2027": {
+        "notes": [],
+        "sha256": "aeec50ab757588859b6c10e393fb9b777cb809ea06db3ff9b2962b265afc574b"
+      },
+      "3": {
+        "notes": [
+          "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 3; 1186 instances are written without theirs",
+          "display settings are not stored by release 3: endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "the document preview image is not stored by release 3",
+          "the ModelProperties dictionary is not stored by release 3",
+          "the behavior word after a definition's bits is not stored by release 3",
+          "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
+          "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
+          "instance names are not stored by release 3; 73 are left out",
+          "styles are not stored by release 3; 1 are left out",
+          "the screen-text font and color are not stored by release 3",
+          "JPEG qualities are not stored by release 3",
+          "attribute dictionaries are not stored by release 3; 809 are left out",
+          "texture placements are not stored by release 3; 2961 faces are written without theirs"
+        ],
+        "sha256": "5db60a9dde32074a3d7e1da750106e7daa6c2b96998af3aaa8408d035dc6bf8c"
+      },
+      "4": {
+        "notes": [
+          "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 4; 1186 instances are written without theirs",
+          "display settings are not stored by release 4: endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "the document preview image is not stored by release 4",
+          "the ModelProperties dictionary is not stored by release 4",
+          "dictionary flags are not stored by release 4",
+          "the behavior word after a definition's bits is not stored by release 4",
+          "instance names are not stored by release 4; 73 are left out",
+          "styles are not stored by release 4; 1 are left out",
+          "the screen-text font and color are not stored by release 4",
+          "JPEG qualities are not stored by release 4"
+        ],
+        "sha256": "2d8f2bb5ee08c86da929139245bd0042f1ae0efcd90a0c5fbd92e4ae00d12325"
+      },
+      "5": {
+        "notes": [
+          "persistent ids are not stored by release 5; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 5; 1186 instances are written without theirs",
+          "display settings are not stored by release 5: fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "the document preview image is not stored by release 5",
+          "the ModelProperties dictionary is not stored by release 5",
+          "dictionary flags are not stored by release 5",
+          "the behavior word after a definition's bits is not stored by release 5",
+          "styles are not stored by release 5; 1 are left out",
+          "the screen-text font and color are not stored by release 5",
+          "JPEG qualities are not stored by release 5"
+        ],
+        "sha256": "541e9e7c290b62bf7abe4fc0d4c2a3f083141fe77b31fadec74f093f56975f08"
+      },
+      "6": {
+        "notes": [
+          "persistent ids are not stored by release 6; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 6; 1186 instances are written without theirs",
+          "display settings are not stored by release 6: xray_opacity are written as the default document's",
+          "the document preview image is not stored by release 6",
+          "the ModelProperties dictionary is not stored by release 6",
+          "dictionary flags are not stored by release 6",
+          "the behavior word after a definition's bits is not stored by release 6"
+        ],
+        "sha256": "ac48ce8a291d495b71bb7633f30a39a469a0b72647343e21c05132af77641939"
+      },
+      "7": {
+        "notes": [
+          "persistent ids are not stored by release 7; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 7; 1186 instances are written without theirs"
+        ],
+        "sha256": "410b003e7b6cfa44f84f24bd9cea7053daafbec7b187d3a095a4bd22752b4eb6"
+      },
+      "8": {
+        "notes": [
+          "persistent ids are not stored by release 8; SketchUp assigns new ones",
+          "instance identifiers are not stored by release 8; 1186 instances are written without theirs"
+        ],
+        "sha256": "ae3a9d241c09442fc57ee71360fed25a6d320a6d1a786d7aa2a6335231f97822"
+      }
+    }
+  },
+  "seed": 7,
+  "unix_time": 1700000000
+}

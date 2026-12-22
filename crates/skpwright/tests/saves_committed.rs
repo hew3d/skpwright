@@ -7,7 +7,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use skpwright::{Container, Diagnostic, Document, Model, Release, Revision};
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{Container, Diagnostic, Model, Release};
 
 const YEARS: [&str; 5] = ["2021", "2022", "2023", "2024", "2025"];
 
@@ -81,13 +82,14 @@ fn every_committed_save_is_what_its_readme_says() {
         let d = common::corpus_bytes(&row.rel);
         let rel = &row.rel;
         assert_eq!(common::sha256(&d), row.sha256, "{rel}");
-        assert_eq!(skpwright::detect_container(&d), Container::Zip, "{rel}");
-        let (version, guid) = skpwright::header_info(&d).unwrap_or_else(|| panic!("{rel}"));
+        assert_eq!(skpwright::detect_container(&d), Container::Archive, "{rel}");
+        let (version, guid) =
+            skpwright::unstable::header_info(&d).unwrap_or_else(|| panic!("{rel}"));
         assert_eq!(version, row.label, "{rel}");
         assert_eq!(guid, None, "{rel}");
         let m = Model::parse(&d).unwrap_or_else(|e| panic!("{rel}: {e}"));
         assert_eq!(m.version, row.label, "{rel}");
-        assert_eq!(m.revision(), Some(Revision(row.revision)), "{rel}");
+        assert_eq!(m.revision(), Some(row.revision), "{rel}");
         let app = &m
             .save_history()
             .last()
@@ -166,9 +168,17 @@ fn a_committed_save_converts_to_a_stream_release() {
         });
         with_ids += usize::from(ids);
         for (release, loses) in [(Release::R2017, false), (Release::R2016, true)] {
-            let (bytes, notes) = m
-                .to_release(release)
+            let written = m
+                .to_bytes(&skpwright::WriteOptions::new().release(release))
                 .unwrap_or_else(|e| panic!("{rel}: {e}"));
+            let (bytes, notes) = (
+                written.bytes,
+                written
+                    .notes
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>(),
+            );
             if ids || !loses {
                 assert_eq!(
                     notes.iter().any(|n| n.contains("persistent ids")),

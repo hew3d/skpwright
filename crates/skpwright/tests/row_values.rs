@@ -6,10 +6,11 @@ mod common;
 mod written;
 
 use common::model;
-use skpwright::{ArchiveTarget, Build, Model, Record, Release, Revision};
+use skpwright::unstable::{ArchiveTarget, Build, Record, Revision};
+use skpwright::{Model, Release};
 use written::*;
 
-const ALL: [Release; 7] = [
+const ARCHIVE: [Release; 7] = [
     Release::R2021,
     Release::R2022,
     Release::R2023,
@@ -24,7 +25,7 @@ fn a_write_at_revision_17_takes_the_rows_label() {
     // A desktop save at revision 17, so that the web entry has to be
     // appended.
     let mut m = model("2025/genuine_scenes_2025.skp");
-    assert_eq!(m.revision(), Some(Revision::R17));
+    assert_eq!(m.revision(), Some(17));
     let saved = m.save_history().len();
     assert_ne!(m.save_history().last().unwrap().app, "SketchUp Web");
     // The label of a desktop build of 26 that has no row of its own.
@@ -230,7 +231,7 @@ fn line_style_colours(release: Release) -> Vec<Vec<u8>> {
 
 #[test]
 fn line_styles_before_26_have_an_empty_colour() {
-    for release in &ALL[..5] {
+    for release in &ARCHIVE[..5] {
         for c in line_style_colours(*release) {
             assert_eq!(c, [0, 0, 0, 0], "{release:?}");
         }
@@ -240,7 +241,7 @@ fn line_styles_before_26_have_an_empty_colour() {
 /// Passes before the change.
 #[test]
 fn line_styles_of_26_and_27_are_black() {
-    for release in &ALL[5..] {
+    for release in &ARCHIVE[5..] {
         for c in line_style_colours(*release) {
             assert_eq!(c, [0, 0, 0, 255], "{release:?}");
         }

@@ -7,7 +7,8 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use skpwright::{Document, Model};
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::Model;
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -83,7 +84,7 @@ fn every_corpus_model_writes_and_reads_back_with_the_same_shape() {
             Vec::new(),
             "{name}: written file has diagnostics"
         );
-        assert_eq!(b.container, skpwright::Container::Zip, "{name}");
+        assert_eq!(b.container, skpwright::Container::Archive, "{name}");
         let (ra, ta) = shape(&a);
         let (rb, tb) = shape(&b);
         assert_eq!(ra, rb, "{name}: run shapes");
@@ -186,7 +187,7 @@ fn a_definition_without_a_run_takes_no_annotations() {
 /// Containers are matched by definition name, the root by place.
 #[test]
 fn every_container_flag_and_bound_matches_sketchup() {
-    use skpwright::Record;
+    use skpwright::unstable::Record;
     type Containers = BTreeMap<String, Vec<(Vec<u8>, Option<Vec<i64>>)>>;
     fn containers(bytes: &[u8]) -> Containers {
         let t = Document::open(bytes).unwrap().tree().unwrap();

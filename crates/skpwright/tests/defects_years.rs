@@ -11,13 +11,11 @@ mod conformance;
 
 use std::path::PathBuf;
 
-use skpwright::{ArchiveTarget, Document, Feature, Model, Release, Revision, WriteEnv};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget};
+use skpwright::{Feature, Model, Release, WriteEnv};
 
 fn env() -> WriteEnv {
-    WriteEnv {
-        unix_time: 1_800_000_000,
-        seed: 11,
-    }
+    WriteEnv::new(1_800_000_000, 11)
 }
 
 fn saves() -> Vec<String> {
@@ -101,10 +99,7 @@ fn only_a_material_with_a_set_pbr_block_is_physically_based() {
         // nor in the note of a release that lacks the feature.
         let m = common::model(&f);
         let used = m.features_used().contains(&Feature::PbrMaterials);
-        let env = WriteEnv {
-            unix_time: 1_800_000_000,
-            seed: 11,
-        };
+        let env = WriteEnv::new(1_800_000_000, 11);
         let (_, notes) = m
             .to_archive_with(ArchiveTarget::Release(Release::R2024), env)
             .unwrap();
@@ -132,7 +127,7 @@ fn an_old_save_is_not_promoted_to_revision_18() {
         let m = common::model(&f);
         let (bytes, _) = m.to_archive_with(ArchiveTarget::ByContent, env()).unwrap();
         let back = Model::parse(&bytes).unwrap();
-        if m.min_revision() != Revision::R17 || back.version != "{26.2.0}" {
+        if m.min_revision() != 17 || back.version != "{26.2.0}" {
             promoted.push(format!(
                 "{f}: {:?} as {} ({:?})",
                 m.min_revision(),

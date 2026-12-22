@@ -7,7 +7,8 @@ mod common;
 mod written;
 
 use common::model;
-use skpwright::{ArchiveTarget, Build, Model, Owner, Release};
+use skpwright::unstable::{ArchiveTarget, Build};
+use skpwright::{Model, Owner, Release};
 use written::*;
 
 const FILES: [(&str, Owner); 2] = [

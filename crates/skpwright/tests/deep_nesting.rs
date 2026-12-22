@@ -10,7 +10,8 @@ mod common;
 mod written;
 
 use common::model;
-use skpwright::{Attributes, Dictionary, Model, Owner, Release, StreamDocument, Value};
+use skpwright::unstable::StreamDocument;
+use skpwright::{Attributes, Dictionary, Model, Owner, Release, Value};
 use written::*;
 
 /// Cloning or dropping the model needs this much.
@@ -101,7 +102,7 @@ fn writes_with_the_note(m: &Model, count: usize) {
         assert_noted(&format!("stream {r:?}"), doc.notes(), count);
     }
     assert_noted("archive 2027", &write(m, Release::R2027).1, count);
-    let doc = skpwright::Document::from_model_with(m, env()).unwrap();
+    let doc = skpwright::unstable::ArchiveDocument::from_model_with(m, env()).unwrap();
     assert_noted("archive by content", doc.notes(), count);
 }
 

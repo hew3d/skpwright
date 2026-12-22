@@ -1,6 +1,6 @@
 //! Writing the post-2017 features of a model (`crate::features`) into a
-//! 2026 container: the hatch pattern list and its archive entries, and
-//! the records that name a pattern. Called from `build26::from_model`;
+//! archive container: the hatch pattern list and its archive entries, and
+//! the records that name a pattern. Called from `archive_build::from_model`;
 //! a model with empty features goes through none of it.
 
 use crate::builds::Held;
@@ -8,20 +8,20 @@ use crate::carried::Carried;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use crate::build26::{folder_name, FolderNames};
+use crate::archive_build::{folder_name, FolderNames};
+use crate::archive_tree::{Body, Record};
+use crate::archive_xml::esc;
 use crate::features::{base64, pattern_bytes};
 use crate::model::Error;
-use crate::tree26::{Body, Record};
-use crate::xml26::esc;
-use crate::{Crs, Document, HatchPattern, LayerFolder, Model, RenderHatch};
+use crate::{ArchiveDocument, Crs, HatchPattern, LayerFolder, Model, RenderHatch};
 
-/// The check of `build26::validate`: every reference a feature makes
+/// The check of `archive_build::validate`: every reference a feature makes
 /// names something the model holds.
 pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     let f = &model.features;
     let patterns = f.hatch_patterns.len();
     let bad = |what: &str, at: usize| {
-        Err(Error(format!(
+        Err(Error::invalid_model(format!(
             "{what} names hatch pattern {at}, but the model has {patterns}"
         )))
     };
@@ -33,13 +33,13 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
                 || p.contains('\\')
                 || p.split('/').any(|s| s == "..")
             {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "hatch pattern {:?} has the texture path {:?}, which leaves its folder",
                     h.name, t.path
                 )));
             }
             if p.eq_ignore_ascii_case("hatchpattern.xml") {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "hatch pattern {:?} has the texture path {:?}, which is the entry of its definition",
                     h.name, t.path
                 )));
@@ -48,7 +48,9 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     }
     for &(m, h) in &f.material_hatch {
         if m >= model.materials.len() {
-            return Err(Error(format!("material hatch names material {m}")));
+            return Err(Error::invalid_model(format!(
+                "material hatch names material {m}"
+            )));
         }
         if h >= patterns {
             return bad("a material", h);
@@ -57,7 +59,9 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     let placed: usize = model.geometry.iter().map(|r| r.placed.len()).sum();
     for &(i, h) in &f.instance_hatch {
         if i >= placed {
-            return Err(Error(format!("instance hatch names instance {i}")));
+            return Err(Error::invalid_model(format!(
+                "instance hatch names instance {i}"
+            )));
         }
         if h >= patterns {
             return bad("an instance", h);
@@ -66,24 +70,31 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
     let layers = model.layers.len().max(1);
     for &(l, _) in &f.layer_line_styles {
         if l >= layers {
-            return Err(Error(format!("a layer line style names layer {l}")));
+            return Err(Error::invalid_model(format!(
+                "a layer line style names layer {l}"
+            )));
         }
     }
     for &(l, _) in &f.layer_page_behavior {
         if l >= layers {
-            return Err(Error(format!("a layer page behavior names layer {l}")));
+            return Err(Error::invalid_model(format!(
+                "a layer page behavior names layer {l}"
+            )));
         }
     }
     fn folders_ok(list: &[LayerFolder], layers: usize, depth: usize) -> Result<(), Error> {
         if crate::features::folders_too_deep(list, depth) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "layer folders are nested more than {} deep",
                 crate::features::FOLDER_DEPTH
             )));
         }
         for fo in list {
             if let Some(l) = fo.layers.iter().find(|l| **l >= layers) {
-                return Err(Error(format!("layer folder {:?} names layer {l}", fo.name)));
+                return Err(Error::invalid_model(format!(
+                    "layer folder {:?} names layer {l}",
+                    fo.name
+                )));
             }
             folders_ok(&fo.folders, layers, depth + 1)?;
         }
@@ -96,7 +107,7 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
             .iter()
             .find(|(t, _)| (0x7E91..=0x7E98).contains(t) || *t == 0x7E9C)
         {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "the coordinate reference system holds the record {t:#06x} out of its place"
             )));
         }
@@ -123,26 +134,32 @@ fn validate_pages_misc(model: &Model) -> Result<(), Error> {
     let mut seen = HashSet::new();
     for (i, p) in &f.scene_pages {
         let Some(scene) = model.scenes.get(*i) else {
-            return Err(Error(format!("a page's extras name page {i}")));
+            return Err(Error::invalid_model(format!(
+                "a page's extras name page {i}"
+            )));
         };
         if !seen.insert(*i) {
-            return Err(Error(format!("page {i} has more than one set of extras")));
+            return Err(Error::invalid_model(format!(
+                "page {i} has more than one set of extras"
+            )));
         }
         if let Some(k) = p.hidden_layer_folders.iter().find(|k| **k >= folders) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "page {i} hides layer folder {k}, but the model has {folders}"
             )));
         }
         if !p.hidden_layer_folders.is_empty()
             && !scene.saved.has(crate::SceneProperties::VISIBLE_LAYERS)
         {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "page {i} does not save its visible layers, so it lists no hidden layer folders"
             )));
         }
         for v in [p.transition_s, p.delay_s].into_iter().flatten() {
             if !v.is_finite() {
-                return Err(Error(format!("page {i} has a time that is not finite")));
+                return Err(Error::invalid_model(format!(
+                    "page {i} has a time that is not finite"
+                )));
             }
         }
     }
@@ -153,7 +170,7 @@ fn validate_pages_misc(model: &Model) -> Result<(), Error> {
                 .get(d)
                 .is_none_or(|x| x.map_index.is_none())
             {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "a snap names definition {d}, which the model lacks or which has no map index"
                 )));
             }
@@ -162,27 +179,27 @@ fn validate_pages_misc(model: &Model) -> Result<(), Error> {
     let mut seen = HashSet::new();
     for p in &f.procedures {
         if p.definition >= defs {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "a procedure names definition {}",
                 p.definition
             )));
         }
         if !seen.insert(p.definition) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "definition {} has more than one procedure",
                 p.definition
             )));
         }
         for r in &p.results {
             if r.definition >= defs || r.definition == p.definition {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "a result of the procedure of definition {} places definition {}",
                     p.definition, r.definition
                 )));
             }
         }
         if !p.results.is_empty() && model.definitions[p.definition].map_index.is_none() {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "definition {} has no map index to hold the result of its procedure",
                 p.definition
             )));
@@ -249,7 +266,8 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a Model, carried: &Carried) -> Cow<
     if !carried.has_slot_owners() {
         return Cow::Borrowed(model);
     }
-    let folders = crate::build26::material_folders(&model.materials, &mut FolderNames::default());
+    let folders =
+        crate::archive_build::material_folders(&model.materials, &mut FolderNames::default());
     let at_folder: HashMap<&str, usize> = folders
         .iter()
         .enumerate()
@@ -301,7 +319,7 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a Model, carried: &Carried) -> Cow<
             Some(file),
         ) = (
             mat,
-            crate::build26::texture_file_name(&model.carried, i, mat, folder),
+            crate::archive_build::texture_file_name(&model.carried, i, mat, folder),
         ) {
             claims.add(i, format!("materials/{folder}/{file}"), bytes);
         }
@@ -505,7 +523,8 @@ fn material_name(m: &crate::Material) -> &str {
 /// No slot takes the entry of another material's preview, unless it holds
 /// the preview itself. `model` is validated.
 pub(crate) fn validate_slot_previews(model: &Model, carried: &Carried) -> Result<(), Error> {
-    let folders = crate::build26::material_folders(&model.materials, &mut FolderNames::default());
+    let folders =
+        crate::archive_build::material_folders(&model.materials, &mut FolderNames::default());
     let at_folder: HashMap<&str, usize> = folders
         .iter()
         .enumerate()
@@ -525,7 +544,7 @@ pub(crate) fn validate_slot_previews(model: &Model, carried: &Carried) -> Result
                     })
             });
             if taken {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "material {m} has the texture path {:?}, which is another material's preview",
                     t.path
                 )));
@@ -538,7 +557,8 @@ pub(crate) fn validate_slot_previews(model: &Model, carried: &Carried) -> Result
 fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
     let f = &model.features;
     let mut seen = HashSet::new();
-    let folders = crate::build26::material_folders(&model.materials, &mut FolderNames::default());
+    let folders =
+        crate::archive_build::material_folders(&model.materials, &mut FolderNames::default());
     // The entries the textured materials write their images to. Member
     // names that differ by case alone are one file to an extractor, so
     // entries are compared in lower case.
@@ -548,7 +568,7 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
         .zip(&folders)
         .enumerate()
         .filter_map(|(i, (mat, folder))| {
-            let file = crate::build26::texture_file_name(&model.carried, i, mat, folder)?;
+            let file = crate::archive_build::texture_file_name(&model.carried, i, mat, folder)?;
             let entry = format!("materials/{folder}/{file}");
             let image = match mat {
                 crate::Material::Textured { image_bytes, .. } => image_bytes.as_deref(),
@@ -562,12 +582,12 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
     let mut images: HashMap<String, (String, &[u8])> = HashMap::new();
     for (m, p) in &f.material_pbr {
         if *m >= model.materials.len() {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "physically based properties name material {m}"
             )));
         }
         if !seen.insert(*m) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "material {m} has more than one set of physically based properties"
             )));
         }
@@ -578,7 +598,7 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
             .flatten()
         {
             if !inside(&t.path) {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "material {m} has the texture path {:?}, which leaves its folder",
                     t.path
                 )));
@@ -590,7 +610,7 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                 && !t.png.is_empty()
                 && shared_slot(&entry, &material_folders);
             if !shared && !entry.starts_with(&own) {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "material {m} has the texture path {:?}, which is outside its folder",
                     t.path
                 )));
@@ -602,7 +622,7 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                     !(shared && *name == entry && *image == Some(t.png.as_slice()))
                 });
             if folded.ends_with("/material.xml") || taken {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "material {m} has the texture path {:?}, which is another entry of the archive",
                     t.path
                 )));
@@ -610,7 +630,7 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
             if !t.png.is_empty() {
                 if let Some((name, other)) = images.insert(folded, (entry.clone(), &t.png)) {
                     if name != entry || other != t.png.as_slice() {
-                        return Err(Error(format!(
+                        return Err(Error::invalid_model(format!(
                             "material {m} has two different images at the texture path {:?}",
                             t.path
                         )));
@@ -620,14 +640,14 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
         }
         for (k, _) in p.other_material_attrs.iter().chain(&p.other_pbr_attrs) {
             if !is_xml_name(k) {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "material {m} has the attribute name {k:?}, which is not an XML name"
                 )));
             }
         }
         for list in [&p.other_material_attrs, &p.other_pbr_attrs] {
             if let Some(k) = repeated_key(list) {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "material {m} has the attribute name {k:?} more than once"
                 )));
             }
@@ -636,7 +656,7 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
             .other_material_attrs
             .iter()
             .find(|(k, _)| {
-                crate::read26x::MATERIAL_ATTRS.contains(&k.as_str())
+                crate::archive_read_features::MATERIAL_ATTRS.contains(&k.as_str())
                     || k == "xmlns"
                     || k.starts_with("xmlns:")
             })
@@ -646,7 +666,7 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                     .find(|(k, _)| matches!(k.as_str(), "xScale" | "yScale"))
             });
         if let Some((k, _)) = fixed {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "material {m} has the attribute name {k:?}, which names an attribute written from its other fields"
             )));
         }
@@ -659,12 +679,12 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                 .iter()
                 .find(|(k, _)| !is_xml_name(k) || matches!(k.as_str(), "id" | "path" | "file_name"))
             {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "material {m} has the texture attribute name {k:?}, which is not an XML name"
                 )));
             }
             if let Some(k) = repeated_key(&t.other_attrs) {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "material {m} has the texture attribute name {k:?} more than once"
                 )));
             }
@@ -677,35 +697,41 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
     let env_folders: Vec<String> = f
         .environments
         .iter()
-        .map(|e| crate::build26::folder_name(&e.name, &mut taken))
+        .map(|e| crate::archive_build::folder_name(&e.name, &mut taken))
         .collect();
     for (e, folder) in f.environments.iter().zip(&env_folders) {
         // The name is written to the XML and to the record; a character
         // the XML cannot carry would leave the environment unfound on read.
-        if let Some(c) = e.name.chars().find(|c| !crate::xml26::xml_char(*c)) {
-            return Err(Error(format!(
+        if let Some(c) = e.name.chars().find(|c| !crate::archive_xml::xml_char(*c)) {
+            return Err(Error::invalid_model(format!(
                 "environment {:?} has a name holding {c:?}, a character XML cannot carry",
                 e.name
             )));
         }
         // An empty path names no image, and none is written.
         if !e.image.path.is_empty() {
-            if let Some(c) = e.image.path.chars().find(|c| !crate::xml26::xml_char(*c)) {
-                return Err(Error(format!(
+            if let Some(c) = e
+                .image
+                .path
+                .chars()
+                .find(|c| !crate::archive_xml::xml_char(*c))
+            {
+                return Err(Error::invalid_model(format!(
                     "environment {:?} has the image path {:?}, which holds {c:?}, a character XML cannot carry",
                     e.name, e.image.path
                 )));
             }
-            let entry = crate::read26x::environment_image_entry(&e.image.path, folder);
+            let entry =
+                crate::archive_read_features::environment_image_entry(&e.image.path, folder);
             let own = format!("environments/{folder}/");
             let Some(member) = entry.strip_prefix(&own) else {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "environment {:?} has the image path {:?}, which is outside its folder",
                     e.name, e.image.path
                 )));
             };
             if !inside(member) || member.split('/').any(|s| s == ".") {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "environment {:?} has the image path {:?}, which leaves its folder",
                     e.name, e.image.path
                 )));
@@ -715,20 +741,20 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
                 .iter()
                 .any(|taken| member.eq_ignore_ascii_case(taken))
             {
-                return Err(Error(format!(
+                return Err(Error::invalid_model(format!(
                     "environment {:?} has the image path {:?}, which is another entry of its folder",
                     e.name, e.image.path
                 )));
             }
         }
         if let Some((k, _)) = e.other_attrs.iter().find(|(k, _)| !is_xml_name(k)) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "environment {:?} has the attribute name {k:?}, which is not an XML name",
                 e.name
             )));
         }
         if let Some(k) = repeated_key(&e.other_attrs) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "environment {:?} has the attribute name {k:?} more than once",
                 e.name
             )));
@@ -736,36 +762,38 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
         if let Some((k, _)) = e
             .other_attrs
             .iter()
-            .find(|(k, _)| crate::read26x::ENVIRONMENT_ATTRS.contains(&k.as_str()))
+            .find(|(k, _)| crate::archive_read_features::ENVIRONMENT_ATTRS.contains(&k.as_str()))
         {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "environment {:?} has the attribute name {k:?}, which names an attribute written from its other fields",
                 e.name
             )));
         }
     }
     if f.current_environment.is_some_and(|c| c >= envs) {
-        return Err(Error(format!(
+        return Err(Error::invalid_model(format!(
             "the current environment is out of range, the model has {envs}"
         )));
     }
     let mut seen = HashSet::new();
     for (i, p) in &f.scene_environment {
         if *i >= model.scenes.len() {
-            return Err(Error(format!("a page environment names page {i}")));
+            return Err(Error::invalid_model(format!(
+                "a page environment names page {i}"
+            )));
         }
         if !seen.insert(*i) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "page {i} has more than one environment setting"
             )));
         }
         if p.environment.is_some_and(|e| e >= envs) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "page {i} names an environment, but the model has {envs}"
             )));
         }
         if !p.saved && (p.environment.is_some() || p.flag_a || p.flag_b) {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "page {i} does not save the environment property, so it holds no environment or flags"
             )));
         }
@@ -783,7 +811,7 @@ fn is_xml_name(k: &str) -> bool {
 
 /// The images of a material's physically based slots, as entries beside
 /// its `material.xml`.
-pub(crate) fn set_pbr_images(p: &crate::PbrMaterial, folder: &str, doc: &mut Document) {
+pub(crate) fn set_pbr_images(p: &crate::PbrMaterial, folder: &str, doc: &mut ArchiveDocument) {
     for t in [&p.metallic, &p.roughness, &p.normal, &p.occlusion]
         .into_iter()
         .flatten()
@@ -801,7 +829,7 @@ pub(crate) fn set_pbr_images(p: &crate::PbrMaterial, folder: &str, doc: &mut Doc
 pub(crate) fn apply_environments(
     model: &Model,
     top: &mut Record,
-    doc: &mut Document,
+    doc: &mut ArchiveDocument,
     fresh: &mut dyn FnMut() -> u64,
 ) {
     let f = &model.features;
@@ -816,12 +844,13 @@ pub(crate) fn apply_environments(
             // The image, the XML, then the thumbnail
             // (`corpus/2027/g-env.skp`).
             if !e.image.path.is_empty() && !e.hdr.is_empty() {
-                let entry = crate::read26x::environment_image_entry(&e.image.path, &folder);
+                let entry =
+                    crate::archive_read_features::environment_image_entry(&e.image.path, &folder);
                 doc.set_entry(&entry, e.hdr.clone());
             }
             doc.set_entry(
-                &crate::read26x::environment_entry(&folder),
-                crate::xml26::environment_xml(e).into_bytes(),
+                &crate::archive_read_features::environment_entry(&folder),
+                crate::archive_xml::environment_xml(e).into_bytes(),
             );
             let mut item = vec![
                 Record::kids(0x05DC, vec![Record::narrow(0x05DE, id)]),
@@ -974,7 +1003,7 @@ pub(crate) fn pattern_xml(h: &HatchPattern) -> String {
 /// (flags `0x6`), not at the maximum level SketchUp uses for it: the
 /// encoder reproduces levels 0 and 1 only, and every level is valid
 /// DEFLATE. A pattern without a preview gets no thumbnail record.
-pub(crate) fn hatch_list(model: &Model, ids: &[u64], doc: &mut Document) -> Option<Record> {
+pub(crate) fn hatch_list(model: &Model, ids: &[u64], doc: &mut ArchiveDocument) -> Option<Record> {
     let patterns = &model.features.hatch_patterns;
     if patterns.is_empty()
         && !model
@@ -996,7 +1025,7 @@ pub(crate) fn hatch_list(model: &Model, ids: &[u64], doc: &mut Document) -> Opti
             }
         }
         doc.set_entry(
-            &crate::read26x::xml_entry(&folder),
+            &crate::archive_read_features::xml_entry(&folder),
             pattern_xml(h).into_bytes(),
         );
         let mut item = vec![
@@ -1221,7 +1250,7 @@ fn newer_than_25(p: &crate::PbrMaterial) -> bool {
 
 /// The value a style without the setting `id` takes, where it has one.
 fn style_constant(id: u32) -> Option<&'static str> {
-    crate::xml26::STYLE_CONSTANTS
+    crate::archive_xml::STYLE_CONSTANTS
         .iter()
         .chain(&crate::builds::STYLE_CONSTANTS_BEFORE_26)
         .find(|c| c.0 == id)
@@ -1250,7 +1279,7 @@ fn drops_ambient_occlusion(model: &Model, row: &crate::builds::Row) -> bool {
                 (Some(id), Some(v)) => {
                     lacks(field.tag, id)
                         && style_constant(id)
-                            != Some(crate::xml26::ro_item(field.kind, v).1.as_str())
+                            != Some(crate::archive_xml::ro_item(field.kind, v).1.as_str())
                 }
                 _ => false,
             })
@@ -1299,7 +1328,7 @@ fn unheld_items(model: &Model, row: &crate::builds::Row) -> std::collections::BT
         for (field, (_, v)) in crate::settings::RO_FIELDS.iter().zip(ro.values()) {
             if let (Some(id), Some(v)) = (field.item, v) {
                 if view_record_lost(field.tag) {
-                    ask(id, crate::xml26::ro_item(field.kind, v).1);
+                    ask(id, crate::archive_xml::ro_item(field.kind, v).1);
                 }
             }
         }
@@ -1309,12 +1338,12 @@ fn unheld_items(model: &Model, row: &crate::builds::Row) -> std::collections::BT
     for ro in model.styles.iter().map(|s| &s.settings) {
         for (field, (_, v)) in crate::settings::RO_FIELDS.iter().zip(ro.values()) {
             if let (Some(id), Some(v)) = (field.item, v) {
-                ask(id, crate::xml26::ro_item(field.kind, v).1);
+                ask(id, crate::archive_xml::ro_item(field.kind, v).1);
             }
         }
     }
     for x in model.styles.iter().flat_map(|s| &s.items) {
-        ask(x.id, crate::xml26::value_item(&x.value).1);
+        ask(x.id, crate::archive_xml::value_item(&x.value).1);
     }
     out
 }

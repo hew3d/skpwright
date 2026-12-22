@@ -12,9 +12,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::archive_tree::Record;
 use crate::carried::{Carried, ImageSource, MaterialSource, Planes, Site};
 use crate::model::{Error, Model};
-use crate::tree26::Record;
 use crate::zip::{Archive, Entries};
 use crate::{
     AttrValue, Attribute, Definition, Diagnostic, FaceTexture, GeometryRun, Guide, Image, Instance,
@@ -123,7 +123,7 @@ pub(crate) fn report_unknown(
 }
 
 pub(crate) fn err(at: usize, what: &str) -> Error {
-    Error(format!("2026 model.dat @{at:#x}: {what}"))
+    Error::damaged(format!("2026 model.dat @{at:#x}: {what}"))
 }
 
 /// A container record's children.
@@ -489,9 +489,13 @@ fn slot_owners(
     features
         .material_pbr
         .iter()
-        .flat_map(|(_, p)| crate::build26x::slots_of(p).into_iter().flatten())
+        .flat_map(|(_, p)| {
+            crate::archive_build_features::slots_of(p)
+                .into_iter()
+                .flatten()
+        })
         .filter_map(|t| {
-            let (folder, _) = crate::build26x::member_of(&t.path)?;
+            let (folder, _) = crate::archive_build_features::member_of(&t.path)?;
             let (Material::Solid { name, .. } | Material::Textured { name, .. }) =
                 materials.get(*folders.get(folder)?)?;
             Some((t.path.clone(), name.clone()))
@@ -510,7 +514,7 @@ fn material(
     // A document that is not UTF-8 is read from its lossy text, and its
     // dictionary block is not one to write back.
     let mut as_read = true;
-    let xml = match zip.read(&entry).map_err(Error)? {
+    let xml = match zip.read(&entry).map_err(Error::damaged)? {
         Some(b) => String::from_utf8(b).unwrap_or_else(|e| {
             as_read = false;
             diags.push(Diagnostic::Skipped {
@@ -616,7 +620,7 @@ fn material(
                 own: path.starts_with(&format!("materials/{folder}/")),
             });
             let size = |k: &str| t.get(k).and_then(|v| v.parse::<f64>().ok());
-            let image_bytes = zip.read(&path).map_err(Error)?;
+            let image_bytes = zip.read(&path).map_err(Error::damaged)?;
             if image_bytes.is_none() {
                 diags.push(Diagnostic::UnresolvedSharedTexture { count: 1 });
             }
@@ -1304,7 +1308,7 @@ fn container(
                 material: s.material(h.material),
                 name: text(sp.get(SECTION_PLANE_NAME)),
                 symbol: text(sp.get(SECTION_PLANE_SYMBOL)),
-                hatch: uint(sp.get(crate::read26x::SECTION_HATCH))
+                hatch: uint(sp.get(crate::archive_read_features::SECTION_HATCH))
                     .and_then(|id| s.hatch.get(&id).copied()),
             });
         }
@@ -1396,7 +1400,7 @@ fn container(
         own(RunOwner::Instance(placed.len()), h.attrs);
         placed.push(p.clone());
         instances.push((p, x.at, text(x.get(INSTANCE_NAME))));
-        instance_hatch.push(uint(x.get(crate::read26x::INSTANCE_HATCH)));
+        instance_hatch.push(uint(x.get(crate::archive_read_features::INSTANCE_HATCH)));
         Ok(())
     };
     if let Some(pool) = pool(n, COMPONENTS, diags) {
@@ -1689,9 +1693,9 @@ fn meta_guid(m: &[u8]) -> Option<String> {
 pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
     let earlier = crate::ctx::last_copy(d);
     let d = &d[earlier..];
-    let start =
-        crate::ctx::zip_start(d).ok_or_else(|| Error("no ZIP archive after the header".into()))?;
-    let zip = Archive::open(d, start).map_err(Error)?;
+    let start = crate::ctx::zip_start(d)
+        .ok_or_else(|| Error::damaged("no ZIP archive after the header".into()))?;
+    let zip = Archive::open(d, start).map_err(Error::damaged)?;
     let mut m = parse_entries(&zip, version, crate::revision::header_revision(&d[..start]))?;
     note_earlier_copy(&mut m, earlier);
     Ok(m)
@@ -1705,7 +1709,7 @@ pub(crate) fn note_earlier_copy(m: &mut Model, len: usize) {
 }
 
 /// Parse a 2026 model from its archive entries — a file's ZIP, or a
-/// [`crate::Document`] in memory. `header_revision` is the header's
+/// [`crate::ArchiveDocument`] in memory. `header_revision` is the header's
 /// revision byte, checked against the revision of `meta/meta.dat`.
 pub(crate) fn parse_entries(
     zip: &dyn Entries,
@@ -1739,11 +1743,8 @@ pub(crate) fn parse_entries(
                 .push(Diagnostic::RevisionMismatch { meta: r, header: h });
         }
     }
-    m.revision = meta
-        .revision
-        .or(header_revision.map(u16::from))
-        .map(crate::Revision);
-    if let Some(r) = m.revision.filter(|r| *r > crate::Revision::NEWEST) {
+    m.revision = meta.revision.or(header_revision.map(u16::from));
+    if let Some(r) = m.revision.filter(|r| *r > crate::Revision::NEWEST.number()) {
         // The tree describes itself: what the newer revision added is
         // skipped as unknown records, and everything known is read.
         let unknown_records = m
@@ -1754,11 +1755,11 @@ pub(crate) fn parse_entries(
             )
             .count();
         m.diagnostics.push(Diagnostic::NewerRevision {
-            revision: r.number(),
+            revision: r,
             read_as: crate::Revision::NEWEST.number(),
             unknown_records,
         });
-        m.revision = Some(crate::Revision::NEWEST);
+        m.revision = Some(crate::Revision::NEWEST.number());
     }
     Ok(m)
 }
@@ -1767,8 +1768,8 @@ pub(crate) fn parse_entries(
 fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     let dat = zip
         .read("model.dat")
-        .map_err(Error)?
-        .ok_or_else(|| Error("2026 container without model.dat".into()))?;
+        .map_err(Error::damaged)?
+        .ok_or_else(|| Error::damaged("2026 container without model.dat".into()))?;
     let top_rec = *records(&dat, 0)?
         .first()
         .ok_or_else(|| err(0, "empty model.dat"))?;
@@ -1793,8 +1794,8 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         .and_then(|m| meta_guid(&m));
 
     // The hatch patterns that section planes, materials, instances and the
-    // rendering options name (`read26x`).
-    let hatches = crate::read26x::hatch_patterns(&top, zip, &mut diagnostics);
+    // rendering options name (`archive_read_features`).
+    let hatches = crate::archive_read_features::hatch_patterns(&top, zip, &mut diagnostics);
 
     // Materials (dense slots 1..), layers (slot 0 = the default layer, the
     // list's first entry, as on the 2017 path).
@@ -1979,7 +1980,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     // The names the 2026 writer gives preview entries: taken across the
     // definitions in file order, so a name a later definition shares
     // with an earlier one gets a suffix (§16.5).
-    let mut thumbnail_names_taken = crate::build26::FolderNames::default();
+    let mut thumbnail_names_taken = crate::archive_build::FolderNames::default();
     if let Some(sec) = pool(&top, DEFINITIONS, &mut diagnostics) {
         for lrec in sec.all(0x1770) {
             let Some(list) = pool(&Node::of_lenient(lrec).0, 0x1771, &mut diagnostics) else {
@@ -2025,7 +2026,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                 slots
                     .definition_name
                     .insert(id, text(d.get(DEFINITION_NAME)));
-                let behavior = match crate::settings26::behavior(&d) {
+                let behavior = match crate::archive_settings::behavior(&d) {
                     Ok(b) => b,
                     Err(_) => {
                         diagnostics.push(Diagnostic::Skipped {
@@ -2047,8 +2048,8 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                     .and_then(|c| c.node(0x251D).ok().flatten())
                     .and_then(|c| c.need(0x34BC).ok())
                     .and_then(|c| {
-                        let camera = crate::settings26::camera(&c).ok()?;
-                        Some((camera, crate::settings26::camera_byte(&c)))
+                        let camera = crate::archive_settings::camera(&c).ok()?;
+                        Some((camera, crate::archive_settings::camera_byte(&c)))
                     });
                 let named = preview
                     .as_ref()
@@ -2058,11 +2059,12 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
                     .map(|i| text(i.get(0x232A)))
                     .filter(|p| !p.is_empty());
                 let def_name = text(d.get(DEFINITION_NAME));
-                let safe = crate::build26::folder_name(&def_name, &mut thumbnail_names_taken);
+                let safe = crate::archive_build::folder_name(&def_name, &mut thumbnail_names_taken);
                 // A file from elsewhere names the entry after the
                 // definition as it is; a suffixed name says an earlier
                 // definition owns the plain entry.
-                let first = safe == crate::build26::folder_name(&def_name, &mut HashSet::new());
+                let first =
+                    safe == crate::archive_build::folder_name(&def_name, &mut HashSet::new());
                 let thumbnail = named
                     .and_then(|p| zip.read(&p).ok().flatten())
                     .or_else(|| zip.read(&format!("thumbnails/{safe}.png")).ok().flatten())
@@ -2151,7 +2153,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         );
         geometry.push(b.run);
     };
-    let (fonts, font_ids) = match crate::settings26::fonts(&top) {
+    let (fonts, font_ids) = match crate::archive_settings::fonts(&top) {
         Ok(f) => f,
         Err(_) => {
             diagnostics.push(Diagnostic::Skipped {
@@ -2200,9 +2202,9 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             })
         };
         match (
-            crate::settings26::texts(ents, &font_ids, Some(*id as usize), &slots),
-            crate::settings26::dimensions(ents, &font_ids, Some(*id as usize), &slots),
-            crate::settings26::radial_dimensions(ents, &font_ids, Some(*id as usize), &slots),
+            crate::archive_settings::texts(ents, &font_ids, Some(*id as usize), &slots),
+            crate::archive_settings::dimensions(ents, &font_ids, Some(*id as usize), &slots),
+            crate::archive_settings::radial_dimensions(ents, &font_ids, Some(*id as usize), &slots),
         ) {
             (Ok(t), Ok(dm), Ok(rd)) => {
                 for (x, d) in t {
@@ -2290,9 +2292,9 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         }
 
         match (
-            crate::settings26::texts(&root, &font_ids, None, &slots),
-            crate::settings26::dimensions(&root, &font_ids, None, &slots),
-            crate::settings26::radial_dimensions(&root, &font_ids, None, &slots),
+            crate::archive_settings::texts(&root, &font_ids, None, &slots),
+            crate::archive_settings::dimensions(&root, &font_ids, None, &slots),
+            crate::archive_settings::radial_dimensions(&root, &font_ids, None, &slots),
         ) {
             (Ok(t), Ok(dm), Ok(rd)) => {
                 for (x, d) in t {
@@ -2345,8 +2347,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     let camera = match top.node(0x01FA).and_then(|n| {
         n.map(|c| {
             let n = c.need(0x34BC)?;
-            let camera = crate::settings26::camera(&n)?;
-            carried.read_camera(Site::View, "", &camera, crate::settings26::camera_byte(&n));
+            let camera = crate::archive_settings::camera(&n)?;
+            carried.read_camera(
+                Site::View,
+                "",
+                &camera,
+                crate::archive_settings::camera_byte(&n),
+            );
             Ok(camera)
         })
         .transpose()
@@ -2370,8 +2377,8 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     let rendering = match top.node(0x01FB).and_then(|n| {
         n.map(|r| {
             let n = r.need(0x733C)?;
-            let ro = crate::settings26::rendering(&n);
-            carried.read_paint_flag(Site::View, "", &ro, crate::settings26::paint_flag(&n));
+            let ro = crate::archive_settings::rendering(&n);
+            carried.read_paint_flag(Site::View, "", &ro, crate::archive_settings::paint_flag(&n));
             Ok(ro)
         })
         .transpose()
@@ -2383,7 +2390,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         }
     };
     let shadows = match top.node(0x0204).and_then(|n| {
-        n.map(|s| crate::settings26::shadow(&s.need(0x6590)?))
+        n.map(|s| crate::archive_settings::shadow(&s.need(0x6590)?))
             .transpose()
     }) {
         Ok(s) => s,
@@ -2392,7 +2399,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             None
         }
     };
-    let st = match crate::settings26::styles(&top, zip, &mut carried) {
+    let st = match crate::archive_settings::styles(&top, zip, &mut carried) {
         Ok(st) => st,
         Err(_) => {
             lenient("styles", 0x0206, false);
@@ -2405,7 +2412,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         .map(|(id, i)| (*id, *i as usize - 1))
         .collect();
     let (scenes, selected_scene) =
-        match crate::settings26::scenes(&top, &st.names, &layer_index, zip, &mut carried) {
+        match crate::archive_settings::scenes(&top, &st.names, &layer_index, zip, &mut carried) {
             Ok(s) => s,
             Err(_) => {
                 lenient("scenes", 0x0207, false);
@@ -2413,7 +2420,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             }
         };
     let axes = match top.node(0x01FC).and_then(|n| {
-        n.map(|a| crate::settings26::axes(&a.need(0x4650)?))
+        n.map(|a| crate::archive_settings::axes(&a.need(0x4650)?))
             .transpose()
     }) {
         Ok(a) => a,
@@ -2422,14 +2429,14 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
             None
         }
     };
-    let text_defaults = match crate::settings26::text_defaults(&top, &font_ids) {
+    let text_defaults = match crate::archive_settings::text_defaults(&top, &font_ids) {
         Ok(t) => t,
         Err(_) => {
             lenient("text defaults", 0x01FE, false);
             None
         }
     };
-    let dimension_defaults = match crate::settings26::dimension_defaults(&top, &font_ids) {
+    let dimension_defaults = match crate::archive_settings::dimension_defaults(&top, &font_ids) {
         Ok(t) => t,
         Err(_) => {
             lenient("dimension defaults", 0x01FF, false);
@@ -2451,7 +2458,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         dictionaries.push((crate::Owner::Model, own));
     }
     // The settings' and lists' own dictionaries (§16.10).
-    dictionaries.extend(crate::owners26::read(&top, scenes.len(), &hatches.index));
+    dictionaries.extend(crate::archive_owners::read(
+        &top,
+        scenes.len(),
+        &hatches.index,
+    ));
 
     // Embedded images: every PNG/JPEG in the archive (thumbnails, textures).
     let mut images = Vec::new();
@@ -2473,13 +2484,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     }
 
     let material_folders = folder_materials.keys().cloned().collect();
-    let mut features = crate::read26x::features(
+    let mut features = crate::archive_read_features::features(
         &top,
         zip,
         &hatches,
         &slots.material,
         &slots.layer,
-        crate::read26x::Scanned {
+        crate::archive_read_features::Scanned {
             instance_hatch: &instance_hatch_ids,
             snaps: snap_list,
             results: result_list,
@@ -2559,7 +2570,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
     let geo_located = crate::model::geo_located_in(&dictionaries);
     let mut model = Model {
         carried,
-        container: crate::ctx::Container::Zip,
+        container: crate::ctx::Container::Archive,
         version,
         model_guid,
         definitions,

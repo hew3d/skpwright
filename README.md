@@ -137,7 +137,8 @@ exactly — 41,725 world vertices, 26,918 face rings, and 7,649 textured
 faces' UVs do).
 
 ```sh
-cargo test --workspace --release     # the acceptance suite
+cargo test --workspace --release --exclude skpwright-api-tests   # the acceptance suite
+cargo test --release -p skpwright-api-tests   # the stable API and the SDK guide's examples
 ./scripts/verify.sh                  # Kaitai grammar + reference-parser checks
 ./scripts/ci.sh                      # everything CI runs, in CI's order
 ./scripts/ci-local.sh                # the same, on a clean copy of the last commit
@@ -188,8 +189,7 @@ with the build's label, revision and record set:
 | 2026 | `{26.2.0}` (the web app) | 17 |
 | 2027 | `{27.0.267}` | 18 |
 
-With no release asked for, a model is written as `{26.2.0}`, or as
-`{27.0.267}` when it holds a feature first seen in SketchUp 2027.
+With no release asked for, a model is written as release 2027.
 SketchUp 2027's "save as 2021" option writes the `{27.0.267}` format
 unchanged, so a file saved that way is a 2027 file.
 
@@ -261,24 +261,24 @@ their rules as candidates (§2, §10.5, §14.6).
 - **Writing 2026-container files.** A file of any release 2021 to 2027
   round-trips byte for byte through the lossless `Document` (its DEFLATE
   streams re-encoded exactly). Any `Model` — read from either container
-  or built by another program — writes with `Model::write` as a 2026
-  file that SketchUp 2027 and the web app opened and re-saved with
-  matching content and that reads back equivalent, and with
-  `Model::write_as` or `skpwright convert --to <year>` as a file of any
-  release 2021 to 2027. Writing to a release drops what its build does
+  or built by another program — writes with `Model::write` or
+  `skpwright convert --to <year>` as a file of any release 2021 to
+  2027, release 2027 unless another is named. SketchUp 2027 and the web
+  app opened and re-saved the written files with matching content, and
+  they read back equivalent. Writing to a release drops what its build does
   not hold and reports each drop as a note. A `Document` takes surgical
   edits (a color, a transform, a coordinate) that change one record and
   nothing else ([`docs/WRITING.md`](docs/WRITING.md)).
 - **Writing stream-container files.** Every byte of a stream-container
   file is read as records and written back identical through a store map
   assigned anew, so any `Model` also writes as a file of any release 3 to
-  2020 (`Model::write_as`, `skpwright convert --to <release>`) and reads
+  2020 (`Model::write`, `skpwright convert --to <release>`) and reads
   back equivalent. Every written release up to 2017 was opened and
   re-saved by SketchUp Make 2017 without a dialog, with matching content,
   and the releases 2018 to 2020 by SketchUp 2027
   ([`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md), SketchUp acceptance). Writing to
   an earlier release drops what that release cannot hold and reports each
-  drop as a note. A `StreamDocument` takes in-place edits byte for byte.
+  drop as a note. A `Document` takes in-place edits byte for byte.
   What a written file carries, what it leaves behind and what is unknown
   is inventoried in [`docs/WRITING.md`](docs/WRITING.md).
 - **Post-2017 features.** What the 2026 container holds beyond the

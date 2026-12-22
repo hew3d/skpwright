@@ -5,9 +5,10 @@
 //! rest. A corpus file exercises what SketchUp wrote; this exercises what
 //! the writers and readers do with what a program sets.
 
+use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
 use skpwright::{
-    Attributes, Classification, Container, Dictionary, Document, Guide, GuidePoint, Material,
-    Model, Owner, SectionPlane, StreamDocument, StyleItem, StyleValue, Value,
+    Attributes, Classification, Container, Dictionary, Guide, GuidePoint, Material, Model, Owner,
+    SectionPlane, StyleItem, StyleValue, Value,
 };
 
 fn corpus(name: &str) -> std::path::PathBuf {
@@ -518,7 +519,7 @@ fn check(m: &Model, b: &Model, what: &str) {
                 // A material's dictionaries sit in its `material.xml`,
                 // which has no form for the flag.
                 let flag = match a.owner {
-                    Owner::Material(_) if b.container == Container::Zip => 0,
+                    Owner::Material(_) if b.container == Container::Archive => 0,
                     _ => d.flag,
                 };
                 out.entry(owner.clone()).or_default().push(format!(
@@ -605,7 +606,7 @@ fn every_carried_field_survives_a_2026_write() {
         ]
     );
     let b = Model::parse(&doc.write().unwrap()).unwrap();
-    assert_eq!(b.container, Container::Zip);
+    assert_eq!(b.container, Container::Archive);
     check(&m, &b, "2026");
 }
 
@@ -1151,7 +1152,15 @@ fn radial_dimension_without_an_edge_carries_its_arc() {
     d.edge = None;
     d.arc = Some(arc.clone());
 
-    let (bytes, notes) = m.to_release(skpwright::Release::R2017).unwrap();
+    let (bytes, notes) = {
+        let w = m
+            .to_bytes(&skpwright::WriteOptions::new().release(skpwright::Release::R2017))
+            .unwrap();
+        (
+            w.bytes,
+            w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+    };
     assert!(
         !notes.iter().any(|n| n.contains("radial")),
         "notes: {notes:?}"

@@ -13,8 +13,8 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use crate::read26::{tag_end, unescape, xml_attrs};
-use crate::xml26::{esc_attr_uncounted, g17, xml_char};
+use crate::archive_read::{tag_end, unescape, xml_attrs};
+use crate::archive_xml::{esc_attr_uncounted, g17, xml_char};
 use crate::{Dictionary, Value, MAX_NESTING};
 
 /// The prefix a generated block uses. A block read from a document keeps

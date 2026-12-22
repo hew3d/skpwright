@@ -66,7 +66,7 @@ const CASES: &[(&str, &[(usize, usize)])] = &[
 fn entity_lists_are_structurally_framed() {
     for (file, expected) in CASES {
         let d = corpus(file);
-        let runs = skpwright::geometry_runs(&d);
+        let runs = skpwright::unstable::geometry_runs(&d);
         assert_eq!(runs.len(), expected.len(), "{file}: run count");
         for (r, &(frame, read)) in runs.iter().zip(expected.iter()) {
             assert_eq!(r.frame, Some(frame), "{file}: declared frame");
@@ -100,7 +100,7 @@ fn unframed_surviving_runs_are_always_recorded() {
             continue; // SketchUp autosave backup (gitignored), not a corpus file
         }
         let d = std::fs::read(&path).unwrap();
-        let (runs, diags) = skpwright::geometry_runs_with_diagnostics(&d);
+        let (runs, diags) = skpwright::unstable::geometry_runs_with_diagnostics(&d);
         for r in runs {
             if r.frame.is_none() {
                 assert!(

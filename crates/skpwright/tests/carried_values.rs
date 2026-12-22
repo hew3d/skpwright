@@ -23,7 +23,10 @@ mod written;
 
 use common::{corpus_bytes, model};
 use conformance::evidence as history;
-use skpwright::{ArchiveTarget, Build, Document, Model, Record, Release, Revision, StreamDocument};
+use skpwright::unstable::{
+    ArchiveDocument as Document, ArchiveTarget, Build, Record, Revision, StreamDocument,
+};
+use skpwright::{Model, Release};
 use written::*;
 
 const THEATER: &str = "third-party/theater-2026.skp";

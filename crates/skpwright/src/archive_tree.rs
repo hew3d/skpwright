@@ -151,12 +151,12 @@ impl Record {
 
     /// Parse a whole `model.dat`: exactly one top-level record.
     pub fn parse_model_dat(dat: &[u8], notes: &mut Vec<String>) -> Result<Record, Error> {
-        let parts =
-            Self::split(dat).ok_or_else(|| Error("model.dat does not frame as a record".into()))?;
+        let parts = Self::split(dat)
+            .ok_or_else(|| Error::damaged("model.dat does not frame as a record".into()))?;
         match parts.as_slice() {
             [(tag, payload)] => Ok(Record::parse(*tag, payload, 0, notes)),
-            [] => Err(Error("empty model.dat".into())),
-            _ => Err(Error(format!(
+            [] => Err(Error::damaged("empty model.dat".into())),
+            _ => Err(Error::damaged(format!(
                 "model.dat holds {} top-level records, expected one",
                 parts.len()
             ))),

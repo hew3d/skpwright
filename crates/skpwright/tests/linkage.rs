@@ -120,7 +120,7 @@ fn declared_def_indexes_are_exposed() {
         ),
     ];
     for (file, expected) in cases {
-        let runs = skpwright::geometry_runs(&corpus(file));
+        let runs = skpwright::unstable::geometry_runs(&corpus(file));
         let got: Vec<(usize, Option<usize>)> =
             runs.iter().map(|r| (r.start, r.def_index)).collect();
         assert_eq!(&got, expected, "{file}: (start, def_index)");

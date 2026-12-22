@@ -1,5 +1,5 @@
 //! Authoring a stream-container file from a [`Model`] (`docs/WRITING.md`): the typed
-//! document of [`crate::file17`] filled from the model, every decoded
+//! document of [`crate::stream_file`] filled from the model, every decoded
 //! field from the model's value and every undecoded field at the value
 //! SketchUp writes in a default document (`corpus/2017/empty.skp`).
 //!
@@ -15,10 +15,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ar17::S16;
-use crate::file17::*;
 use crate::model::Error;
 use crate::settings::{RenderingOptions, RoKind, RoValue, RO_FIELDS};
+use crate::stream_ar::S16;
+use crate::stream_file::*;
 use crate::{
     count_dictionaries, deep_note, AttrValue, DefinitionKind, GeometryRun, Material, Model,
     Release, Scene, SceneProperties, INCH,
@@ -246,7 +246,7 @@ struct Builder<'m> {
     /// over one inside a definition.
     obj_of_pid: HashMap<u32, u32>,
     /// Objects by persistent id per run of the model, for anchors: a
-    /// 2017 file can reuse an id across definitions, so an anchor is
+    /// stream-container file can reuse an id across definitions, so an anchor is
     /// resolved in the run that holds it.
     runs: Vec<RunTable>,
     /// Images already written, by content.
@@ -311,7 +311,7 @@ fn put(dst: &mut [u8], at: usize, src: &[u8]) {
 fn camera(c: &crate::Camera) -> Camera17 {
     let mut cam = Camera17::default();
     let b = &mut cam.body;
-    let up = crate::build26::upright(c);
+    let up = crate::archive_build::upright(c);
     for (k, v) in inches(c.eye_m)
         .iter()
         .chain(&inches(c.target_m))
@@ -742,7 +742,7 @@ pub(crate) fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
                         stack.push((j, 0));
                     }
                     1 => {
-                        return Err(Error(format!(
+                        return Err(Error::invalid_model(format!(
                             "model cannot be written: definitions {:?} and {:?} place each other",
                             model.definitions[i].name, model.definitions[j].name
                         )))
@@ -906,8 +906,8 @@ impl<'m> Builder<'m> {
     }
 
     fn guid(&mut self, hex: &str) -> [u8; 16] {
-        crate::build26::guid_bytes(hex)
-            .unwrap_or_else(|| crate::build26::random_guid(&mut self.seed))
+        crate::archive_build::guid_bytes(hex)
+            .unwrap_or_else(|| crate::archive_build::random_guid(&mut self.seed))
     }
 
     /// Count the dictionaries the nesting limit leaves out of `owner`'s.
@@ -1109,7 +1109,7 @@ impl<'m> Builder<'m> {
     }
 
     fn own_dib(&mut self, id: u32, bytes: &[u8], quality: Option<u32>) -> Ptr {
-        let subtype = crate::xml26::image_type(bytes);
+        let subtype = crate::archive_xml::image_type(bytes);
         Ptr::new(
             id,
             Body::Dib(Dib {
@@ -1131,7 +1131,7 @@ impl<'m> Builder<'m> {
             id,
             Body::Dib(Dib {
                 subtype: 4,
-                data: Blob(crate::xml26::flat_png(w, h, [0xF0, 0xF0, 0xF0])),
+                data: Blob(crate::archive_xml::flat_png(w, h, [0xF0, 0xF0, 0xF0])),
                 quality: 0,
             }),
         )
@@ -1200,7 +1200,7 @@ impl<'m> Builder<'m> {
                             let (image, embedded) = if self.release.texture_image_object() {
                                 (self.dib(bytes, *jpeg_quality), None)
                             } else {
-                                let subtype = crate::xml26::image_type(bytes);
+                                let subtype = crate::archive_xml::image_type(bytes);
                                 let dib = Dib {
                                     subtype,
                                     data: Blob(bytes.to_vec()),
@@ -1281,7 +1281,7 @@ impl<'m> Builder<'m> {
                 let attrs = self.container(crate::Owner::LineStyle(k), Vec::new());
                 Ptr::new(
                     id,
-                    Body::LineStyle(Box::new(crate::file17::LineStyle17 {
+                    Body::LineStyle(Box::new(crate::stream_file::LineStyle17 {
                         pre: Pre { attrs, pid },
                         zero: 0,
                         pid2: pid,
@@ -1313,7 +1313,7 @@ impl<'m> Builder<'m> {
             .collect();
         Ptr::new(
             id,
-            Body::LayerGroup(Box::new(crate::file17::LayerGroup17 {
+            Body::LayerGroup(Box::new(crate::stream_file::LayerGroup17 {
                 pre: Pre { attrs, pid },
                 name: S16::new(&g.name),
                 children,
@@ -1662,7 +1662,7 @@ impl<'m> Builder<'m> {
                 .planes()
                 .get(f, &m.vertices)
                 .unwrap_or_else(|| {
-                    let d = crate::build26::plane_offset(f, m, inch_v);
+                    let d = crate::archive_build::plane_offset(f, m, inch_v);
                     [n[0], n[1], n[2], d]
                 });
             let mut loops = Vec::with_capacity(1 + f.holes.len());
@@ -1793,8 +1793,8 @@ impl<'m> Builder<'m> {
                 drawbase.locked = locked as u8;
             }
             let guid = own
-                .and_then(|(_, _, _, g)| crate::build26::guid_bytes(g))
-                .unwrap_or_else(|| crate::build26::random_guid(&mut self.seed));
+                .and_then(|(_, _, _, g)| crate::archive_build::guid_bytes(g))
+                .unwrap_or_else(|| crate::archive_build::random_guid(&mut self.seed));
             out.push(Ptr::new(
                 id,
                 Body::Instance(Box::new(Instance17 {
@@ -2258,10 +2258,10 @@ impl<'m> Builder<'m> {
                     // A float item has no 2017 form; the value every
                     // 2026 file gives it loses nothing.
                     let text = match v {
-                        RoValue::F32(x) => crate::xml26::g_digits(x as f64, 8),
+                        RoValue::F32(x) => crate::archive_xml::g_digits(x as f64, 8),
                         _ => String::new(),
                     };
-                    let constant = crate::xml26::STYLE_CONSTANTS
+                    let constant = crate::archive_xml::STYLE_CONSTANTS
                         .iter()
                         .any(|(i, k, t)| *i == id && *k == 6 && *t == text);
                     // The saved style and the current-settings style can
@@ -2294,7 +2294,7 @@ impl<'m> Builder<'m> {
                 crate::StyleValue::Color(c) => StyleVal::Rgba(*c),
                 crate::StyleValue::Other { kind, text } => {
                     // A value every 2026 file holds loses nothing.
-                    let constant = crate::xml26::STYLE_CONSTANTS
+                    let constant = crate::archive_xml::STYLE_CONSTANTS
                         .iter()
                         .any(|(id, k, t)| *id == x.id && k == kind && t == text);
                     // Listed once per style and item, as above.
@@ -2326,9 +2326,9 @@ impl<'m> Builder<'m> {
         if let Some(st) = &s.strokes {
             let images = st.images.iter().map(|b| self.dib_alone(b)).collect();
             let item = StyleItem {
-                id: crate::file17::ITEM_STROKES,
+                id: crate::stream_file::ITEM_STROKES,
                 values: Vec::new(),
-                strokes: Some(Box::new(crate::file17::Strokes17 {
+                strokes: Some(Box::new(crate::stream_file::Strokes17 {
                     numbers: [st.dropout_length, st.fade_factor],
                     a: st.width,
                     b: st.halo as u8,
@@ -2387,7 +2387,7 @@ impl<'m> Builder<'m> {
                     pre: Pre::default(),
                     zero: 0,
                     path: S16::new(&w.source_file),
-                    time: crate::xml26::watermark_time(w),
+                    time: crate::archive_xml::watermark_time(w),
                     position: w.position,
                     tiled: w.tiled as u8,
                     stretched: w.stretched as u8,
@@ -2488,7 +2488,7 @@ impl<'m> Builder<'m> {
             let id = self.id();
             body.photo = Ptr::new(
                 id,
-                Body::BackgroundImage(Box::new(crate::file17::BackgroundImage17 {
+                Body::BackgroundImage(Box::new(crate::stream_file::BackgroundImage17 {
                     path: S16::new(&p.path),
                     image,
                     width: p.width,
@@ -2567,7 +2567,7 @@ impl<'m> Builder<'m> {
         if release.space_has_groups()
             && crate::features::folders_too_deep(&model.features.layer_folders, 0)
         {
-            return Err(Error(format!(
+            return Err(Error::invalid_model(format!(
                 "layer folders are nested more than {} deep",
                 crate::features::FOLDER_DEPTH
             )));
@@ -3177,11 +3177,11 @@ impl<'m> Builder<'m> {
         let mut guids: std::collections::HashSet<[u8; 16]> = std::collections::HashSet::new();
         let mut renewed = 0;
         for s in styles.iter_mut() {
-            match crate::build26::guid_bytes(&s.guid) {
+            match crate::archive_build::guid_bytes(&s.guid) {
                 Some(g) if guids.insert(g) => {}
                 kept => {
                     renewed += kept.is_some() as usize;
-                    let g = crate::build26::random_guid(&mut self.seed);
+                    let g = crate::archive_build::random_guid(&mut self.seed);
                     guids.insert(g);
                     s.guid = g.iter().map(|b| format!("{b:02x}")).collect();
                 }
@@ -3401,18 +3401,18 @@ impl<'m> Builder<'m> {
         if !release.camera_is_object() || release.curve_has_ends() {
             // Read back first, so that the ids follow the stream.
             f = File17::read(&f.write()?)?;
-            let mut table = crate::file17::flatten(&mut f);
+            let mut table = crate::stream_file::flatten(&mut f);
             for b in table.values_mut() {
                 if let Body::Camera(c) = b {
                     if !release.camera_is_object() {
-                        crate::file17::camera_direction(c);
+                        crate::stream_file::camera_direction(c);
                     }
                 }
             }
             if release.curve_has_ends() {
-                crate::file17::link_curve_ends(&mut table);
+                crate::stream_file::link_curve_ends(&mut table);
             }
-            let bytes = crate::file17::write_flat(&f, table)?;
+            let bytes = crate::stream_file::write_flat(&f, table)?;
             f = File17::read(&bytes)?;
         }
         Ok(Built {
@@ -3497,7 +3497,7 @@ fn empty_run(def_index: Option<usize>) -> GeometryRun {
 /// every layout the grammar holds (§14).
 pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, Error> {
     if !release.grammar() {
-        return Err(Error(format!(
+        return Err(Error::unsupported_release(format!(
             "{UNSUPPORTED}: a file of release {} is not written: the grammar is that of {}",
             release.number(),
             Release::grammar_releases()
@@ -3507,7 +3507,7 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
     // it.
     let (model, cut) = model.within_nesting();
     let model = &*model;
-    crate::build26::validate(model)?;
+    crate::archive_build::validate(model)?;
     let max_pid = model.max_pid();
     let mut fonts = model.fonts.clone();
     if fonts.is_empty() {
@@ -3731,7 +3731,7 @@ mod tests {
             texture: None,
         };
         // The vertices stand 0 and 0.001 inches up the normal.
-        let d = crate::build26::plane_offset(&f, &m, |x| x / M_PER_INCH);
+        let d = crate::archive_build::plane_offset(&f, &m, |x| x / M_PER_INCH);
         assert!((d + 0.0005).abs() < 1e-12, "{d}");
     }
 
@@ -3753,7 +3753,7 @@ mod tests {
             image_width: 0.0,
         };
         let check = |c: &crate::Camera| {
-            let u = crate::build26::upright(c);
+            let u = crate::archive_build::upright(c);
             let d = [
                 c.target_m[0] - c.eye_m[0],
                 c.target_m[1] - c.eye_m[1],
@@ -3779,11 +3779,11 @@ mod tests {
         // Upright as it stands: unchanged to the bit.
         let kept = [0.6, 0.0, 0.8];
         assert_eq!(
-            crate::build26::upright(&cam([0.0; 3], [0.8, 0.0, -0.6], kept)),
+            crate::archive_build::upright(&cam([0.0; 3], [0.8, 0.0, -0.6], kept)),
             kept
         );
         // No line of sight at all.
-        let u = crate::build26::upright(&cam([1.0; 3], [1.0; 3], [0.0, 0.0, 3.0]));
+        let u = crate::archive_build::upright(&cam([1.0; 3], [1.0; 3], [0.0, 0.0, 3.0]));
         assert_eq!(u, [0.0, 0.0, 1.0]);
     }
 

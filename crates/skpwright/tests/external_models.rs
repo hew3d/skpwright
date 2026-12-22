@@ -96,31 +96,33 @@ enum Outcome {
 }
 
 fn facts(data: &[u8]) -> Facts {
-    let parse = Model::parse(data).map_err(|e| e.0).map(|m| Content {
-        whole: m
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, Diagnostic::WholeFile)),
-        desync: m
-            .diagnostics
-            .iter()
-            .find(|d| d.is_desync())
-            .map(|d| format!("{d:?}")),
-        drawn: !m.definitions.is_empty() || !m.geometry.is_empty(),
-        camera: m.camera.is_some(),
-        // A radial dimension names an edge of the measured curve, or holds
-        // an arc record (§10.12).
-        bare_radial: m
-            .radial_dimensions
-            .iter()
-            .find(|d| d.edge.is_none() && d.arc.is_none())
-            .map(|d| d.pid),
-    });
+    let parse = Model::parse(data)
+        .map_err(|e| e.to_string())
+        .map(|m| Content {
+            whole: m
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d, Diagnostic::WholeFile)),
+            desync: m
+                .diagnostics
+                .iter()
+                .find(|d| d.is_desync())
+                .map(|d| format!("{d:?}")),
+            drawn: !m.definitions.is_empty() || !m.geometry.is_empty(),
+            camera: m.camera.is_some(),
+            // A radial dimension names an edge of the measured curve, or holds
+            // an arc record (§10.12).
+            bare_radial: m
+                .radial_dimensions
+                .iter()
+                .find(|d| d.edge.is_none() && d.arc.is_none())
+                .map(|d| d.pid),
+        });
     Facts {
         header: has_header(data),
         container: skpwright::detect_container(data),
         parse,
-        verify: skpwright::verify(data).map_err(|e| e.0),
+        verify: skpwright::verify(data).map_err(|e| e.to_string()),
     }
 }
 
@@ -396,7 +398,7 @@ fn the_classifier_orders_its_outcomes() {
         Outcome::Failure(_)
     ));
 
-    for container in [Container::Stream, Container::Zip] {
+    for container in [Container::Stream, Container::Archive] {
         // A refusal by verify, whether or not the file parses.
         let mut f = sound(container);
         f.verify = Err(no());
@@ -409,7 +411,7 @@ fn the_classifier_orders_its_outcomes() {
         assert!(matches!(classify(&f), Outcome::Failure(_)));
     }
     assert_eq!(classify(&sound(Container::Stream)), Outcome::ReadStream);
-    assert_eq!(classify(&sound(Container::Zip)), Outcome::ReadArchive);
+    assert_eq!(classify(&sound(Container::Archive)), Outcome::ReadArchive);
 }
 
 #[test]
@@ -424,7 +426,7 @@ fn the_classifier_fails_a_verified_file_that_misses_a_check() {
         (|c| c.bare_radial = Some(7), false),
     ];
     for (i, (spoil, archive_too)) in spoilers.iter().enumerate() {
-        for container in [Container::Stream, Container::Zip] {
+        for container in [Container::Stream, Container::Archive] {
             let mut f = sound(container);
             spoil(f.parse.as_mut().unwrap());
             assert_eq!(

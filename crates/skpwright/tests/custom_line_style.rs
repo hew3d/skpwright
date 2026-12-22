@@ -3,9 +3,10 @@
 //! reads with an index past the stock list; writing the model it gives
 //! must not fail, and the style is either kept or reported.
 
-use skpwright::{
-    ArchiveTarget, Body, Document, Layer, Model, Record, Release, Revision, StreamDocument,
+use skpwright::unstable::{
+    ArchiveDocument as Document, ArchiveTarget, Body, Record, Revision, StreamDocument,
 };
+use skpwright::{Layer, Model, Release};
 
 const NAME: &str = "Custom Wide Dash";
 
@@ -108,9 +109,11 @@ fn writes_to_the_archive_container() {
 #[test]
 fn writes_to_a_release_with_line_styles() {
     let m = read();
-    let (out, notes) = m
-        .to_release(Release::R2020)
+    let written = m
+        .to_bytes(&skpwright::WriteOptions::new().release(Release::R2020))
         .unwrap_or_else(|e| panic!("{e}"));
+    let out = written.bytes;
+    let notes: Vec<String> = written.notes.iter().map(|n| n.to_string()).collect();
     StreamDocument::open(&out).unwrap();
     let back = Model::parse(&out).unwrap();
     let kept = back
@@ -131,6 +134,6 @@ fn writes_to_a_release_with_line_styles() {
 #[test]
 fn writes_to_a_release_without_line_styles() {
     let m = read();
-    m.to_release(Release::R2017)
+    m.to_bytes(&skpwright::WriteOptions::new().release(Release::R2017))
         .unwrap_or_else(|e| panic!("{e}"));
 }

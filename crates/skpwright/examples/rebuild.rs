@@ -3,10 +3,11 @@
 //! write's notes.
 //!
 //! ```text
-//! cargo run --release -p skpwright --example rebuild -- IN OUT
+//! cargo run --release -p skpwright --features unstable --example rebuild -- IN OUT
 //! ```
 
-use skpwright::{ArchiveTarget, Build, Model};
+use skpwright::unstable::{ArchiveTarget, Build};
+use skpwright::Model;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

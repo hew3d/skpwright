@@ -15,7 +15,7 @@ macro_rules! outln {
 pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
     // Header-only identification first: `id` must say WHAT a file is even
     // when the container is one this crate cannot read.
-    let Some((version, guid)) = skpwright::header_info(data) else {
+    let Some((version, guid)) = skpwright::unstable::header_info(data) else {
         return Err("malformed .skp header".into());
     };
     outln!(out, "version   {version}");
@@ -24,11 +24,13 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
     }
     match skpwright::detect_container(data) {
         skpwright::Container::Stream => {
-            if skpwright::is_8bit_form(data) {
+            if skpwright::unstable::is_8bit_form(data) {
                 // The inventory scan knows the UTF-16 string form only.
                 outln!(out, "classes   not counted (8-bit string form)");
             } else {
-                let classes = skpwright::inventory(data).map(|v| v.len()).unwrap_or(0);
+                let classes = skpwright::unstable::inventory(data)
+                    .map(|v| v.len())
+                    .unwrap_or(0);
                 outln!(out, "classes   {classes}");
             }
             let release = skpwright::Release::of_version(&version)
@@ -39,25 +41,21 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
                 } else {
                     "not read as a model"
                 };
-                outln!(out, "release   {} ({held})", crate::release_name(r));
+                outln!(out, "release   {} ({held})", r.name());
             }
         }
-        skpwright::Container::Zip => {
+        skpwright::Container::Archive => {
             outln!(
                 out,
                 "container SketchUp 2026 (ZIP archive, model.dat record tree)"
             );
             let release = skpwright::Release::of_version(&version)
-                .filter(|r| r.container() == skpwright::Container::Zip);
+                .filter(|r| r.container() == skpwright::Container::Archive);
             if let Some(r) = release {
-                outln!(
-                    out,
-                    "release   {} (read and written)",
-                    crate::release_name(r)
-                );
+                outln!(out, "release   {} (read and written)", r.name());
             }
         }
-        skpwright::Container::Unknown => {
+        _ => {
             outln!(out, "container unknown — id only; not readable here");
         }
     }
@@ -71,7 +69,7 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string());
     outln!(out, "== {name} ==  version {}", m.version);
-    if skpwright::detect_container(data) == skpwright::Container::Zip {
+    if skpwright::detect_container(data) == skpwright::Container::Archive {
         // Geometry offsets below are positions in the archive's model.dat.
         outln!(
             out,
@@ -84,7 +82,9 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
         outln!(
             out,
             "inventory: {} classes",
-            skpwright::inventory(data).map(|v| v.len()).unwrap_or(0)
+            skpwright::unstable::inventory(data)
+                .map(|v| v.len())
+                .unwrap_or(0)
         );
     }
     // Which walk served the file (SKP_FORMAT §4s) — never silent.

@@ -11,7 +11,7 @@ fn corpus(name: &str) -> Vec<u8> {
 fn inventory_matches_reference() {
     // Counts captured from the Python reference (tools/skpwalk.inventory).
     let (name, count) = ("box.skp", 58usize);
-    let inv = skpwright::inventory(&corpus(name)).expect("inventory");
+    let inv = skpwright::unstable::inventory(&corpus(name)).expect("inventory");
     assert_eq!(inv.len(), count, "class count for {name}");
     assert_eq!(inv[0], ("CArcCurve".to_string(), 3));
     assert_eq!(inv[count - 1], ("CWatermarkManager".to_string(), 2));

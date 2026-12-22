@@ -3,6 +3,7 @@ name = "skpwright"
 description = "Clean-room reader and writer for SketchUp .skp files of every release: 3 to 8 and 2013 to 2027"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -10,6 +11,11 @@ readme = "README.md"
 keywords = ["sketchup", "skp", "cad", "parser", "3d"]
 categories = ["parser-implementations"]
 exclude = ["tests/", "examples/"]
+
+# docs.rs builds the default features only: the `unstable` tier is not
+# documented there.
+[package.metadata.docs.rs]
+all-features = false
 
 # The core library keeps its runtime dependencies minimal so it drops
 # cleanly into any build: only a pure-Rust DEFLATE decoder, needed for the
@@ -23,7 +29,10 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 # Hooks for the mutation test (`docs/DEVELOPMENT.md`): one release rule
 # made wrong at a time, and a record of the rules each read asks. Off,
 # the rules are plain functions.
-mutation = []
+mutation = ["unstable"]
+# The unstable tier: `skpwright::unstable`, exempt from the stability
+# promise (`docs/DEVELOPMENT.md`). The core's own tests and examples need it.
+unstable = []
 
 [dev-dependencies]
 serde_json = "1"

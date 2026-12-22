@@ -6,7 +6,10 @@ mod common;
 mod written;
 
 use common::{corpus_bytes, model};
-use skpwright::{ArchiveTarget, Build, Document, Model, Record, Release, StreamDocument};
+use skpwright::unstable::{
+    ArchiveDocument as Document, ArchiveTarget, Build, Record, StreamDocument,
+};
+use skpwright::{Model, Release};
 use written::*;
 
 const FILES: [&str; 4] = [

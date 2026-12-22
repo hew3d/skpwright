@@ -13,10 +13,10 @@ mod conformance;
 mod written;
 
 use common::{corpus_bytes, model};
-use skpwright::{
-    ArchiveTarget, Attributes, Build, Dictionary, Document, Material, Model, Owner, Record,
-    Release, StreamDocument, Value,
+use skpwright::unstable::{
+    ArchiveDocument as Document, ArchiveTarget, Build, Record, StreamDocument,
 };
+use skpwright::{Attributes, Dictionary, Material, Model, Owner, Release, Value};
 use written::*;
 
 const TORCH: &str = "2022/minecraft_torch.skp";

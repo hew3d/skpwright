@@ -7,7 +7,8 @@ mod common;
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
-use skpwright::{ArchiveTarget, Document, Model, Record, WriteEnv};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Record};
+use skpwright::{Model, WriteEnv};
 
 const ARC_CURVES: u16 = 0x1397;
 const ARC_CURVE: u16 = 0x4C2C;
@@ -19,7 +20,7 @@ const LAST_EDGE: u16 = 0x4A3C;
 
 fn uint(r: Option<&Record>) -> u64 {
     match r.map(|r| &r.body) {
-        Some(skpwright::Body::Leaf(b)) => b
+        Some(skpwright::unstable::Body::Leaf(b)) => b
             .iter()
             .rev()
             .fold(0, |acc, &byte| acc << 8 | u64::from(byte)),
@@ -49,10 +50,7 @@ fn arc_ends(file: &[u8]) -> BTreeMap<u64, (u64, u64)> {
 }
 
 fn write(m: &Model) -> Vec<u8> {
-    let env = WriteEnv {
-        unix_time: 1_700_000_000,
-        seed: 7,
-    };
+    let env = WriteEnv::new(1_700_000_000, 7);
     m.to_archive_with(ArchiveTarget::ByContent, env).unwrap().0
 }
 

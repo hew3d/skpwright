@@ -59,7 +59,7 @@ doc: |
   byte, absent in 2013) are not modeled here: the structures that hold
   them (the document archive, entity containers, definitions, textured
   materials, the file tail) are not in this grammar, which stops at the
-  header and the version map; the Rust grammar (`file17.rs`) covers
+  header and the version map; the Rust grammar (`stream_file.rs`) covers
   them. The rules that give a release 3 to 8 file its own shape
   (SKP_FORMAT §14.4) are modeled only where they change a record this
   grammar holds (`>= 4`, `>= 5`, `>= 6` below; the layer's u16 of

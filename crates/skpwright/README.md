@@ -1,7 +1,7 @@
 # skpwright
 
 Clean-room reader and writer for the SketchUp `.skp` format, every
-release: 3, 4, 5, 6, 7, 8, 2013, 2014, 2015, 2016, 2017 and 2026.
+release: 3 to 8 and 2013 to 2027.
 Reads meshes, materials (solid and textured, including embedded images
 and per-corner UVs), the component/group hierarchy with transforms,
 layers, scenes, guides, attribute dictionaries, and the document's
@@ -19,12 +19,24 @@ is detailed enough to build an independent parser.
 
 ## Reading a model
 
-```rust
-let model = skpwright::Model::read("model.skp")?;   // from a path
-let model = skpwright::Model::parse(&bytes)?;       // from memory
+```rust,no_run
+use skpwright::Model;
 
-println!("{} ({} definitions, {} materials)",
-         model.version, model.definitions.len(), model.materials.len());
+fn main() -> Result<(), skpwright::Error> {
+    let model = Model::read("model.skp")?;          // from a path
+
+    let bytes = std::fs::read("model.skp").expect("the file is read");
+    let same = Model::parse(&bytes)?;               // from memory
+    assert_eq!(model.version, same.version);
+
+    println!(
+        "{} ({} definitions, {} materials)",
+        model.version,
+        model.definitions.len(),
+        model.materials.len()
+    );
+    Ok(())
+}
 ```
 
 `Model` exposes the document as plain data: `definitions`, `instances`,
@@ -35,13 +47,15 @@ document's `camera`, `rendering` options, `shadows` and `units`, its
 `diagnostics` (an empty desync set is the clean-parse signal). `scene()`
 composes the instance tree into `Node`s carrying world transforms,
 inherited materials, and visibility. Coordinates are exposed in meters
-(`skpwright::INCH` converts from the file's f64 inches). `header_info`
-identifies any `.skp` from its header alone.
+(`skpwright::INCH` converts from the file's f64 inches). `inspect`
+identifies a file (container, version, release, revision) without
+building its model.
 
 **Supported:** releases 3 to 8 and 2013 to 2020 (`{3.x}` to `{20.x}`),
 which share the stream container, one MFC `CArchive` object stream, and
-releases 2021 to 2027 (`{21.x}` to `{27.x}`), which share the 2026
-container, a ZIP archive of tagged records; both read and written. All
+releases 2021 to 2027 (`{21.x}` to `{27.x}`), which share the archive
+container, a ZIP archive of tagged records that the format
+specification calls the 2026 container; both read and written. All
 produce the same `Model`, and `Model::release()` reports which release a
 model was read from. Every 2017 corpus file but `section-plane-deactivated.skp`
 and `attr-nested.skp` has a 2026 twin that reads equivalent to it, and the COLLADA-oracle
@@ -53,26 +67,38 @@ and reported rather than failing the file.
 
 ## Writing a model
 
-```rust
-use skpwright::Release;
+```rust,no_run
+use skpwright::{Model, Release, WriteOptions};
 
-model.write("out.skp")?;                          // a 2026 file
-let notes = model.write_as("old.skp", Release::R2013)?;
-for note in &notes {
-    eprintln!("{note}");                          // what release 2013 could not hold
+fn main() -> Result<(), skpwright::Error> {
+    let model = Model::read("model.skp")?;
+    model.write("out.skp", &WriteOptions::default())?;       // release 2027
+
+    let for_2013 = WriteOptions::new().release(Release::R2013);
+    for note in model.write("old.skp", &for_2013)? {
+        eprintln!("{note}");                                 // what release 2013 could not hold
+    }
+
+    // The file SketchUp 2023 saves, in memory.
+    let written = model.to_bytes(&WriteOptions::new().release(Release::R2023))?;
+    println!("{} bytes", written.bytes.len());
+    Ok(())
 }
-model.write_as("for-2023.skp", Release::R2023)?;  // the file SketchUp 2023 saves
 ```
 
-`Document` round-trips a file of any release 2021 to 2027 byte for byte
-and takes surgical edits; `Document::from_model` authors a 2026 file
-from any model, and `Model::write_as` a file of any release 3 to 8 or
-2013 to 2027.
-`StreamDocument` does the same for a file of any release 3 to 2020
-(`StreamDocument::from_model(&model, Release::R2017)` authors one), takes
-in-place edits, and checks a file against the whole-file grammar with
-`verify()`. Writing to an earlier release drops what it cannot hold and
-reports each drop as a note.
+`Model::write` and `Model::to_bytes` author a file of any release 3 to
+8 or 2013 to 2027 from any model, release 2027 unless `WriteOptions`
+names another. Writing to an earlier release drops what it cannot hold
+and reports each drop as a note. `Document` opens a file of either
+container, writes it back byte for byte and takes edits that change one
+field: a vertex, an instance's transform, the hidden flag, a solid
+material's color. The free function `verify` checks a file against
+everything known of its format.
+
+Errors carry a kind a program can test (`Error::kind()`: not a SketchUp
+file, unsupported release, truncated, damaged, I/O and others). The API
+shown here is the stable one; the optional `unstable` feature exposes
+internals with no stability promise.
 
 Every observed file of releases 3 to 6 and 2013 to 2016 was written by
 SketchUp Make 2017 saving to that release, so a few layout details of

@@ -117,7 +117,7 @@ fn with_six_byte_runs(bytes: &[u8], last: u8) -> Vec<u8> {
 /// Read, write and compare: the file reads whole and writes back its own
 /// bytes.
 fn read_back(bytes: &[u8]) -> File17 {
-    let f = File17::read(bytes).unwrap_or_else(|e| panic!("{}", e.0));
+    let f = File17::read(bytes).unwrap_or_else(|e| panic!("{}", e.message()));
     assert_eq!(
         f.write().unwrap(),
         bytes,
@@ -430,7 +430,7 @@ fn a_release_3_write_refuses_an_active_layer_after_an_empty_layer_list() {
     assert!(f.space.active_layer.id().is_some());
     f.space.layers.clear();
     let e = f.write().expect_err("refused");
-    assert!(e.0.contains("no active layer"), "{}", e.0);
+    assert!(e.message().contains("no active layer"), "{}", e.message());
 }
 
 /// The other half, an assumption (no file holds the case):
@@ -510,8 +510,12 @@ fn an_8_bit_file_the_grammar_does_not_read_is_refused_naming_the_form() {
     let mut bytes = f.write().unwrap();
     bytes.truncate(bytes.len() - 100);
     let e = crate::Model::parse(&bytes).unwrap_err();
-    assert!(e.0.contains("8-bit string form"), "{}", e.0);
-    assert!(e.0.contains("the grammar did not read it"), "{}", e.0);
+    assert!(e.message().contains("8-bit string form"), "{}", e.message());
+    assert!(
+        e.message().contains("the grammar did not read it"),
+        "{}",
+        e.message()
+    );
     // The byte scan is not run on it either, and says so.
     let (runs, diags) = crate::geometry_runs_with_diagnostics(&bytes);
     assert!(runs.is_empty());
@@ -531,9 +535,9 @@ fn an_8_bit_file_with_a_label_of_no_release_is_refused_naming_the_label() {
     f.version = S16::new("{9.0.1}");
     let bytes = f.write().unwrap();
     let e = crate::Model::parse(&bytes).unwrap_err();
-    assert!(e.0.contains("8-bit string form"), "{}", e.0);
-    assert!(e.0.contains("{9.0.1}"), "{}", e.0);
-    assert!(!e.0.contains("did not read it"), "{}", e.0);
+    assert!(e.message().contains("8-bit string form"), "{}", e.message());
+    assert!(e.message().contains("{9.0.1}"), "{}", e.message());
+    assert!(!e.message().contains("did not read it"), "{}", e.message());
 }
 
 /// The file the list `corpus/builds.sha256` pins under `tag`, found by its

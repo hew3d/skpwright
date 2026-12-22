@@ -1,17 +1,17 @@
 //! The whole stream-container file as typed records (`docs/WRITING.md`, SKP_FORMAT
 //! §2–§10): every object of the archive and every field between them,
 //! from the header to the last byte. Each layout is one function over the
-//! symmetric codec ([`crate::ar17`]), so [`File17::read`] followed by
+//! symmetric codec ([`crate::stream_ar`]), so [`File17::read`] followed by
 //! [`File17::write`] reproduces a file byte for byte, and a `File17`
-//! built from a `Model` ([`crate::build17`]) is written by the same
+//! built from a `Model` ([`crate::stream_build`]) is written by the same
 //! layouts SketchUp's own files are read with.
 //!
 //! Fields whose meaning is not decoded are kept as the bytes they hold
 //! (`SKP_FORMAT.md` §15 lists them); nothing in a file is skipped.
 
-use crate::ar17::{Ar, R, S16};
 use crate::model::Error;
 use crate::release::ClassVersions;
+use crate::stream_ar::{Ar, R, S16};
 use crate::Release;
 
 /// A payload: an image, a schema archive, a block of fields.
@@ -209,7 +209,11 @@ impl AttrVal {
             0x11 => AttrVal::Vec3([0.0; 3]),
             0x12 => AttrVal::Dir3([0.0; 3]),
             0x14 => AttrVal::Xform([0.0; 13]),
-            other => return Err(Error(format!("attribute value type {other:#x} at {at:#x}"))),
+            other => {
+                return Err(Error::damaged(format!(
+                    "attribute value type {other:#x} at {at:#x}"
+                )))
+            }
         })
     }
 }
@@ -1143,7 +1147,7 @@ fn pre(ar: &mut Ar, v: &mut Pre) -> R {
     if ar.release().has_attributes() {
         ar.ptr_to(&mut v.attrs, ATTRS)?;
     } else if !ar.reading() && v.attrs != Ptr::Null {
-        return Err(Error(format!(
+        return Err(Error::unsupported_release(format!(
             "release {} stores no attributes",
             ar.release().number()
         )));
@@ -1207,7 +1211,7 @@ fn attr_value(ar: &mut Ar, v: &mut AttrVal, depth: u32) -> R {
         AttrVal::Xform(p) => ar.f64s(p),
         AttrVal::Array(items) => {
             if depth > 8 {
-                return Err(Error("attribute arrays nest deeper than 8".into()));
+                return Err(ar.layout_err("attribute arrays nest deeper than 8".into()));
             }
             let n = ar.count(items.len())?;
             // Elements are added as they are read: a count is only known
@@ -1258,7 +1262,7 @@ fn entries(ar: &mut Ar, v: &mut Vec<Entry>) -> R {
     }
     for e in v.iter_mut() {
         if e.key.is_empty() {
-            return Err(Error("an attribute key is empty".into()));
+            return Err(ar.layout_err("an attribute key is empty".into()));
         }
         ar.str(&mut e.key)?;
         value_type(ar, &mut e.value)?;
@@ -1298,7 +1302,7 @@ fn material(ar: &mut Ar, v: &mut Material17) -> R {
         v.texture = match textured {
             0 => None,
             1 => Some(Texture17::default()),
-            other => return Err(Error(format!("texture flag {other} at {at:#x}"))),
+            other => return Err(ar.layout_err(format!("texture flag {other} at {at:#x}"))),
         };
     }
     match &mut v.texture {
@@ -1308,12 +1312,12 @@ fn material(ar: &mut Ar, v: &mut Material17) -> R {
             let mut one = t.embedded.is_some() as u8;
             ar.u8(&mut one)?;
             if one != 1 {
-                return Err(Error(format!(
+                return Err(Error::unsupported_release(format!(
                     "{UNSUPPORTED}: a texture without its image, at {at:#x}"
                 )));
             }
             if t.attrs != Ptr::Null || t.image != Ptr::Null {
-                return Err(Error(format!(
+                return Err(Error::unsupported_release(format!(
                     "release {} holds a texture's image in place",
                     ar.release().number()
                 )));
@@ -1367,7 +1371,7 @@ fn layer(ar: &mut Ar, v: &mut Layer17) -> R {
     if ar.release().layer_has_style() {
         ar.ptr_to(&mut v.style, &["CCustomLineStyle"])?;
     } else if !ar.reading() && v.style != Ptr::Null {
-        return Err(Error(format!(
+        return Err(Error::unsupported_release(format!(
             "release {} stores no layer line style",
             ar.release().number()
         )));
@@ -1390,7 +1394,7 @@ fn space(ar: &mut Ar, v: &mut Space) -> R {
     if !v.layers.is_empty() || ar.release().empty_layers_have_active() {
         ar.ptr_to(&mut v.active_layer, LAYER)?;
     } else if !ar.reading() && v.active_layer != Ptr::Null {
-        return Err(Error(format!(
+        return Err(Error::unsupported_release(format!(
             "release {} stores no active layer after an empty layer list",
             ar.release().number()
         )));
@@ -1403,7 +1407,7 @@ fn space(ar: &mut Ar, v: &mut Space) -> R {
         // The run is at most six bytes; a longer one (a rule mutated to
         // one byte more) is a refusal, not an overrun.
         let Some(run) = v.groups.3.get_mut(..n) else {
-            return Err(Error(format!("a group run of {n} bytes")));
+            return Err(ar.layout_err(format!("a group run of {n} bytes")));
         };
         ar.bytes(run)?;
     }
@@ -1444,7 +1448,7 @@ fn pins(ar: &mut Ar, v: &mut Vec<[f64; 4]>) -> R {
     let n = ar.count(v.len())?;
     if ar.reading() {
         if n > 4 {
-            return Err(Error(format!("{n} texture pins on one side")));
+            return Err(ar.layout_err(format!("{n} texture pins on one side")));
         }
         v.clear();
         v.resize(n, [0.0; 4]);
@@ -1515,7 +1519,7 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
         if ar.release().has_styles() {
             ar.ptr_to(&mut v.style, &["CSkpStyle"])?;
         } else if !ar.reading() && v.style != Ptr::Null {
-            return Err(Error(format!(
+            return Err(Error::unsupported_release(format!(
                 "release {} stores no scene style",
                 ar.release().number()
             )));
@@ -1545,7 +1549,7 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
     }
     if !ar.release().scene_has_photo() {
         if !ar.reading() && v.photo != Ptr::Null {
-            return Err(Error(format!(
+            return Err(Error::unsupported_release(format!(
                 "release {} stores no matched photo",
                 ar.release().number()
             )));
@@ -1555,7 +1559,7 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
     ar.ptr_to(&mut v.photo, &["CBackgroundImage"])?;
     if !ar.release().scene_has_thumbnail() {
         if !ar.reading() && !v.thumb.0.is_empty() {
-            return Err(Error(format!(
+            return Err(Error::unsupported_release(format!(
                 "release {} stores no scene thumbnail",
                 ar.release().number()
             )));
@@ -1567,7 +1571,7 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
         ar.u8(&mut v.thumb_kind)?;
         ar.blob(&mut v.thumb.0)?;
     } else if !ar.reading() && !v.thumb.0.is_empty() {
-        return Err(Error("a scene thumbnail needs the flags 01 01".into()));
+        return Err(ar.layout_err("a scene thumbnail needs the flags 01 01".into()));
     }
     Ok(())
 }
@@ -1610,7 +1614,7 @@ fn style(ar: &mut Ar, v: &mut Style17) -> R {
                         6 => StyleVal::F32([0; 4]),
                         7 => StyleVal::F64(0.0),
                         other => {
-                            return Err(Error(format!(
+                            return Err(ar.layout_err(format!(
                                 "style value type {other} at {at:#x} (item {})",
                                 item.id
                             )))
@@ -1633,7 +1637,7 @@ fn style(ar: &mut Ar, v: &mut Style17) -> R {
                 match (item.id == ITEM_WATERMARKS, &value) {
                     (true, StyleVal::Ptr(_)) => {}
                     (false, StyleVal::Ptr(_)) | (true, _) => {
-                        return Err(Error(format!(
+                        return Err(ar.layout_err(format!(
                             "style item {} holds a value of the wrong kind",
                             item.id
                         )))
@@ -1655,12 +1659,12 @@ fn strokes(ar: &mut Ar, item: &mut StyleItem) -> R {
         item.strokes = Some(Default::default());
     }
     let Some(v) = item.strokes.as_deref_mut() else {
-        return Err(Error(format!("style item {ITEM_STROKES} holds no strokes")));
+        return Err(ar.layout_err(format!("style item {ITEM_STROKES} holds no strokes")));
     };
     let mut two = 2u32;
     ar.u32(&mut two)?;
     if two != 2 {
-        return Err(Error(format!("{two} numbers in the strokes at {at:#x}")));
+        return Err(ar.layout_err(format!("{two} numbers in the strokes at {at:#x}")));
     }
     ar.f64s(&mut v.numbers)?;
     ar.u32(&mut v.a)?;
@@ -1670,7 +1674,7 @@ fn strokes(ar: &mut Ar, item: &mut StyleItem) -> R {
     let n = ar.count(v.lengths.len())?;
     if ar.reading() {
         if n > 64 {
-            return Err(Error(format!("{n} stroke lengths at {at:#x}")));
+            return Err(ar.layout_err(format!("{n} stroke lengths at {at:#x}")));
         }
         v.lengths.clear();
         v.lengths.resize(n, 0);
@@ -1681,7 +1685,7 @@ fn strokes(ar: &mut Ar, item: &mut StyleItem) -> R {
     let n = ar.count(v.images.len())?;
     if ar.reading() {
         if n > 4096 {
-            return Err(Error(format!("{n} stroke images at {at:#x}")));
+            return Err(ar.layout_err(format!("{n} stroke images at {at:#x}")));
         }
         v.images.clear();
         v.images.resize(n, Ptr::Null);
@@ -1740,7 +1744,7 @@ fn photo(ar: &mut Ar, v: &mut BackgroundImage17) -> R {
     let n = ar.count(v.points.len())?;
     if ar.reading() {
         if n > 64 {
-            return Err(Error(format!("{n} points on a matched photo")));
+            return Err(ar.layout_err(format!("{n} points on a matched photo")));
         }
         v.points.clear();
         v.points.resize(n, [0.0; 3]);
@@ -1760,7 +1764,7 @@ fn photo(ar: &mut Ar, v: &mut BackgroundImage17) -> R {
 fn dimension_style(ar: &mut Ar, font: &mut Ptr, aligned: &mut u8, arrow: &mut u32) -> R {
     if !ar.release().dimension_has_font() {
         if !ar.reading() && *font != Ptr::Null {
-            return Err(Error(format!(
+            return Err(Error::unsupported_release(format!(
                 "release {} stores no dimension font",
                 ar.release().number()
             )));
@@ -1790,7 +1794,7 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
                 }
             } else {
                 if v.last().map(|e| e.0.text()) != Some(END_OF_VERSION_MAP.to_string()) {
-                    return Err(Error("the version map has no end marker".into()));
+                    return Err(ar.layout_err("the version map has no end marker".into()));
                 }
                 for (name, schema) in v.iter_mut() {
                     ar.str(name)?;
@@ -1892,7 +1896,7 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             if ar.release().instance_has_name() {
                 ar.str(&mut v.name)?;
             } else if !ar.reading() && !v.name.is_empty() {
-                return Err(Error(format!(
+                return Err(Error::unsupported_release(format!(
                     "release {} stores no instance name",
                     ar.release().number()
                 )));
@@ -2233,7 +2237,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         ar.ptr_to(&mut f.properties, ATTRS)?;
         ar.ptr_to(&mut f.preview, DIB)?;
     } else if !ar.reading() && (f.properties != Ptr::Null || f.preview != Ptr::Null) {
-        return Err(Error(format!(
+        return Err(Error::unsupported_release(format!(
             "release {} stores no model attributes or preview",
             rel.number()
         )));
@@ -2269,7 +2273,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     } else {
         ar.bytes(&mut f.text_defaults[..18])?;
         if !ar.reading() && f.screen_font != Ptr::Null {
-            return Err(Error(format!(
+            return Err(Error::unsupported_release(format!(
                 "release {} stores no screen font",
                 rel.number()
             )));
@@ -2281,7 +2285,10 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     ar.ptrs(&mut f.fonts)?;
     if !rel.has_styles() {
         if !ar.reading() && (!f.styles.is_empty() || f.current_style != Ptr::Null) {
-            return Err(Error(format!("release {} stores no style", rel.number())));
+            return Err(Error::unsupported_release(format!(
+                "release {} stores no style",
+                rel.number()
+            )));
         }
         return Ok(());
     }
@@ -2291,7 +2298,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         pre(ar, &mut f.line_styles_pre)?;
         ar.ptrs(&mut f.line_styles)?;
     } else if !ar.reading() && (!f.line_styles.is_empty() || f.line_styles_pre != Pre::default()) {
-        return Err(Error(format!(
+        return Err(Error::unsupported_release(format!(
             "release {} stores no line styles",
             rel.number()
         )));
@@ -2311,7 +2318,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     if rel.has_view_watermarks() {
         ar.ptrs(&mut f.watermarks)?;
     } else if !ar.reading() && !f.watermarks.is_empty() {
-        return Err(Error(format!(
+        return Err(Error::unsupported_release(format!(
             "release {} stores no watermark list of the view",
             rel.number()
         )));
@@ -2330,7 +2337,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         }
         Ok(())
     } else if !f.schemas.is_empty() {
-        Err(Error(format!(
+        Err(Error::unsupported_release(format!(
             "release {} holds no classification schema",
             rel.number()
         )))
@@ -2358,7 +2365,7 @@ fn unsupported(found: Option<Release>, version: &str) -> Error {
         Some(r) => format!("release {} ({version})", r.number()),
         None => format!("version {version}"),
     };
-    Error(format!(
+    Error::unsupported_release(format!(
         "{UNSUPPORTED}: a file of {named} is read as a model, but its records \
          are not: the grammar is that of {}",
         Release::grammar_releases()
@@ -2379,14 +2386,14 @@ impl File17 {
     /// Read a stream-container file for the model it holds: the fields between the
     /// objects as a `File17` whose every pointer is a reference, and the
     /// objects as they were collected.
-    pub fn collect(d: &[u8]) -> R<(File17, crate::ar17::Collected)> {
+    pub fn collect(d: &[u8]) -> R<(File17, crate::stream_ar::Collected)> {
         let release = Self::release_of(d)?;
         let mut ar = Ar::collector(d, 0, release);
         ar.set_eight_bit(crate::header::is_8bit(d));
         let (f, ar) = Self::read_with(ar)?;
         let collected = ar
             .into_collected()
-            .ok_or_else(|| Error("the reader collected nothing".into()))?;
+            .ok_or_else(|| Error::damaged("the reader collected nothing".into()))?;
         Ok((f, collected))
     }
 
@@ -2395,10 +2402,12 @@ impl File17 {
     /// later) is named as such rather than reported as damaged.
     fn release_of(d: &[u8]) -> R<Release> {
         if crate::detect_container(d) != crate::Container::Stream {
-            return Err(Error("not a .skp file of the stream container".into()));
+            return Err(Error::not_sketchup(
+                "not a .skp file of the stream container".into(),
+            ));
         }
         let version = crate::header::parse_header(d)
-            .ok_or_else(|| Error("malformed .skp header".into()))?
+            .ok_or_else(|| Error::damaged("malformed .skp header".into()))?
             .version;
         // A body labelled 21 is read as release 2020's until its
         // inventory says otherwise (`archive`).
@@ -2442,7 +2451,7 @@ impl File17 {
             if ar.remaining() >= SLACK_BLOCK
                 || !(ar.pos() + ar.remaining()).is_multiple_of(SLACK_BLOCK)
             {
-                return Err(Error(format!(
+                return Err(Error::damaged(format!(
                     "{} bytes follow the last record, at {:#x}",
                     ar.remaining(),
                     ar.pos()
@@ -2460,14 +2469,16 @@ impl File17 {
             ..
         }) = self.version_map.obj()
         else {
-            return Err(Error("the file has no version map".into()));
+            return Err(Error::damaged("the file has no version map".into()));
         };
         entries
             .iter()
             .map(|(name, schema)| {
                 u16::try_from(*schema)
                     .map(|s| (name.text(), s))
-                    .map_err(|_| Error(format!("schema {schema} of {} exceeds u16", name.text())))
+                    .map_err(|_| {
+                        Error::limit(format!("schema {schema} of {} exceeds u16", name.text()))
+                    })
             })
             .collect()
     }
@@ -2766,7 +2777,7 @@ pub(crate) fn write_flat_keeping(
 ) -> R<Vec<u8>> {
     let mut f = f.clone();
     let Some(Body::VersionMap(map)) = f.version_map.id().and_then(|id| table.get(&id)) else {
-        return Err(Error("the file has no version map".into()));
+        return Err(Error::invalid_model("the file has no version map".into()));
     };
     let mut ar = Ar::writer(f.release);
     ar.set_eight_bit(f.eight_bit);
@@ -2785,7 +2796,7 @@ pub(crate) fn write_flat_keeping(
     ar.u32(&mut f.seed)?;
     archive(&mut ar, &mut f)?;
     if all && !ar.pending.is_empty() {
-        return Err(Error(format!(
+        return Err(Error::invalid_model(format!(
             "{} objects of the flattened file are reached by no pointer",
             ar.pending.len()
         )));
@@ -2909,7 +2920,7 @@ fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
     (a, z)
 }
 
-/// The edges at an arc's start and end angle (as `build26`'s
+/// The edges at an arc's start and end angle (as `archive_build`'s
 /// `arc_end_edges` finds them), from the 14 f64 of a `CArcCurve` (§6.4:
 /// center, normal, x axis, start and end angle, y axis): each edge is
 /// placed by the angle of its middle, counted from the middle of the
@@ -3053,7 +3064,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
         let mut dirs = vec![root.join("third-party")];
         dirs.extend(
-            Release::ALL
+            Release::STREAM
                 .into_iter()
                 .filter(|r| r.grammar())
                 .map(|r| root.join(release_dir(r))),
@@ -3492,7 +3503,7 @@ mod tests {
     /// another order than along its chain. The number of curves written.
     fn assert_release_3_curve_ends(p: &std::path::Path) -> usize {
         let m = crate::Model::read(p).unwrap();
-        let built = crate::build17::from_model_for(&m, Release::R3).unwrap();
+        let built = crate::stream_build::from_model_for(&m, Release::R3).unwrap();
         let mut f = File17::read(&built.file.write().unwrap()).unwrap();
         let table = flatten(&mut f);
         let faults = curve_end_faults(&table);
@@ -3520,7 +3531,7 @@ mod tests {
         // ways, written again: the pair it stores, in its order.
         let p = root.join("3/render-aa-off.skp");
         let m = crate::Model::read(&p).unwrap();
-        let built = crate::build17::from_model_for(&m, Release::R3).unwrap();
+        let built = crate::stream_build::from_model_for(&m, Release::R3).unwrap();
         let written = File17::read(&built.file.write().unwrap()).unwrap();
         let native = File17::read(&std::fs::read(&p).unwrap()).unwrap();
         let pairs = |mut f: File17| {
@@ -3549,7 +3560,7 @@ mod tests {
     }
 
     /// Every committed model of either container written as release 3:
-    /// the stream releases and the 2026 container, the third-party
+    /// the stream releases and the archive container, the third-party
     /// benchmark among them.
     #[test]
     fn every_corpus_model_written_as_release_3_names_its_curve_ends() {
@@ -3635,7 +3646,7 @@ mod tests {
         if !b17.is_empty() {
             return Some((Release::R2017, b17));
         }
-        let r = Release::ALL
+        let r = Release::STREAM
             .into_iter()
             .rev()
             .find(|r| dir.join(release_dir(*r)).is_dir())?;
@@ -3737,7 +3748,11 @@ mod tests {
         // read too little.
         padded.pop();
         let e = File17::read(&padded).unwrap_err();
-        assert!(e.0.contains("follow the last record"), "{}", e.0);
+        assert!(
+            e.message().contains("follow the last record"),
+            "{}",
+            e.message()
+        );
         // A whole block or more is never slack.
         let mut long = bytes;
         long.extend(remnant(SLACK_BLOCK + pad));
@@ -3788,7 +3803,7 @@ mod tests {
                         .zip(&d)
                         .position(|(a, b)| a != b)
                         .unwrap_or(w.len().min(d.len()));
-                    Err(Error(format!(
+                    Err(Error::internal(format!(
                         "written file differs at {at:#x} ({} bytes written, {} read)",
                         w.len(),
                         d.len()
@@ -3801,7 +3816,7 @@ mod tests {
                 Ok(()) => {}
                 // Only a file outside the corpus may hold an undecoded
                 // structure.
-                Err(e) if e.0.contains(UNSUPPORTED) && !p.starts_with(&corpus) => {
+                Err(e) if e.message().contains(UNSUPPORTED) && !p.starts_with(&corpus) => {
                     eprintln!("{}: {e}", p.display());
                     unsupported += 1;
                 }
@@ -3812,7 +3827,7 @@ mod tests {
         eprintln!(
             "{n} files ({by_release:?} by release), {unsupported} with an undecoded structure"
         );
-        for r in Release::ALL.into_iter().filter(|r| r.grammar()) {
+        for r in Release::STREAM.into_iter().filter(|r| r.grammar()) {
             assert!(
                 by_release.get(&r.number()).copied().unwrap_or(0) >= 9,
                 "release {} has no checkpoint set",
@@ -3860,7 +3875,7 @@ mod tests {
             })
             .collect();
         let held = |r: &mut Rendering17| {
-            let full = newer.rendering_in(&r.fields.0, &crate::build17::RENDERING);
+            let full = newer.rendering_in(&r.fields.0, &crate::stream_build::RENDERING);
             r.fields.0 = older.rendering_of(&full);
         };
         held(&mut f.rendering);
@@ -4091,10 +4106,7 @@ mod tests {
     #[test]
     fn a_model_writes_alike_as_every_grammar_release() {
         let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
-        let env = crate::WriteEnv {
-            unix_time: 1_500_000_000,
-            seed: 3,
-        };
+        let env = crate::WriteEnv::new(1_500_000_000, 3);
         let mut n = 0;
         for dir in [
             "2017", "2016", "2015", "2014", "2013", "8", "7", "6", "5", "4",
@@ -4109,8 +4121,9 @@ mod tests {
                 }
                 let m = crate::Model::read(&p).unwrap();
                 let written = |r: Release| {
-                    let built = crate::env::with_env(env, || crate::build17::from_model_for(&m, r))
-                        .unwrap();
+                    let built =
+                        crate::env::with_env(env, || crate::stream_build::from_model_for(&m, r))
+                            .unwrap();
                     let bytes = built.file.write().unwrap();
                     let f = File17::read(&bytes).unwrap();
                     assert_eq!(f.release, r, "{}", p.display());
@@ -4118,7 +4131,7 @@ mod tests {
                     f
                 };
                 let base = written(Release::R2017);
-                for r in Release::ALL
+                for r in Release::STREAM
                     .into_iter()
                     .filter(|r| r.grammar() && *r < Release::R2017)
                 {
@@ -4190,7 +4203,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017");
         let read = |name: &str| File17::read(&std::fs::read(corpus.join(name)).unwrap()).unwrap();
-        let flat = || Blob(crate::xml26::flat_png(128, 128, [0xF0, 0xF0, 0xF0]));
+        let flat = || Blob(crate::archive_xml::flat_png(128, 128, [0xF0, 0xF0, 0xF0]));
         let save = |name: &str, f: &File17| {
             let bytes = f.write().unwrap();
             assert!(
@@ -4279,7 +4292,7 @@ mod tests {
             ("b4-from-2026-theater.skp", "third-party/theater-2026.skp"),
         ] {
             let m = crate::Model::read(root.join(source)).unwrap();
-            let built = crate::build17::from_model_for(&m, Release::R2017).unwrap();
+            let built = crate::stream_build::from_model_for(&m, Release::R2017).unwrap();
             save(name, &built.file);
         }
     }

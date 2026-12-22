@@ -9,7 +9,8 @@ mod written;
 
 use std::path::PathBuf;
 
-use skpwright::{ArchiveTarget, Build, Document, Release};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build};
+use skpwright::Release;
 use written::{all_below, env, root};
 
 fn model(rel: &str) -> skpwright::Model {
@@ -166,9 +167,9 @@ fn a_stream_write_selects_no_scene_where_none_is_selected() {
         let m = model(file);
         assert!(!m.scenes.is_empty(), "{file}: scenes");
         assert_eq!(m.selected_scene, None, "{file}: none selected");
-        for release in skpwright::Release::ALL {
+        for release in skpwright::Release::STREAM {
             let written = |m: &skpwright::Model| {
-                let bytes = skpwright::StreamDocument::from_model(m, release)
+                let bytes = skpwright::unstable::StreamDocument::from_model(m, release)
                     .unwrap_or_else(|e| panic!("{file}, {release:?}: {e}"))
                     .write();
                 skpwright::Model::parse(&bytes).unwrap()

@@ -4,7 +4,8 @@
 //! by SketchUp 2026, pin the flag bits; and the flags reach both public
 //! surfaces and both writers.
 
-use skpwright::{Container, Document, Model, StreamDocument};
+use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
+use skpwright::{Container, Model};
 
 fn corpus(name: &str) -> Vec<u8> {
     let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -85,7 +86,7 @@ fn the_flags_survive_both_writers() {
             "{file}: 2017 write"
         );
         let b = Model::parse(&Document::from_model(&m).unwrap().write().unwrap()).unwrap();
-        assert_eq!(b.container, Container::Zip);
+        assert_eq!(b.container, Container::Archive);
         assert_eq!(
             flags(&b, file),
             (casts, receives, locked),

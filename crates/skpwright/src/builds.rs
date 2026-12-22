@@ -102,11 +102,11 @@ pub(crate) enum Held {
 
 /// The style items a 2026 document gives a value of its own, beyond those a
 /// rendering-options record holds: (id, variant type, text). Every row of 26
-/// and later writes [`crate::xml26::STYLE_CONSTANTS`]; an earlier row writes
+/// and later writes [`crate::archive_xml::STYLE_CONSTANTS`]; an earlier row writes
 /// these too where every save of it holds them.
 /// The section fill (7015, 7016) is the constant here for a model that says
 /// nothing of it; at rows of 26 and later a document without its own takes
-/// the view's (`xml26::style_xml`), so the constant applies before 26.
+/// the view's (`archive_xml::style_xml`), so the constant applies before 26.
 pub(crate) const STYLE_CONSTANTS_BEFORE_26: [(u32, u32, &str); 4] = [
     (7015, 1, "0"),
     (7016, 4, "-16777216"),
@@ -157,14 +157,16 @@ impl Row {
             return if major >= 27 { Optional } else { No };
         }
         if major >= 26 {
-            let constant = crate::xml26::STYLE_CONSTANTS.iter().any(|c| c.0 == id);
+            let constant = crate::archive_xml::STYLE_CONSTANTS
+                .iter()
+                .any(|c| c.0 == id);
             return if constant { Required } else { Optional };
         }
         let required = |on: bool| if on { Required } else { No };
         let is = |labels: &[&str]| labels.contains(&self.label);
         match id {
             // The sketchy-edge strokes follow content at every row.
-            crate::file17::ITEM_STROKES => Optional,
+            crate::stream_file::ITEM_STROKES => Optional,
             1000..=1002 | 1004..=1012 | 1014..=1016 | 2001..=2008 | 4000..=4006 => Required,
             5000 | 5001 | 7000..=7005 | 7008 | 7010..=7018 | 8000..=8003 => Required,
             6000..=6004 | 7006 | 7007 if is(&["21.0.339"]) => Optional,
@@ -395,7 +397,7 @@ impl Build {
 
     /// The row a release is written as: `None` for a stream release.
     pub fn of_release(release: Release) -> Option<Build> {
-        if release.container() != Container::Zip {
+        if release.container() != Container::Archive {
             return None;
         }
         // 2026 is the one year whose row is a web build.
@@ -405,14 +407,10 @@ impl Build {
     /// The row a model was read from: its label, revision and line, the
     /// last entry of its save history. `None` when they name no row.
     pub fn of_model(model: &Model) -> Option<Build> {
-        if model.container != Container::Zip {
+        if model.container != Container::Archive {
             return None;
         }
-        Build::find(
-            &model.version,
-            Some(model.revision()?.number()),
-            saved_on_web(model),
-        )
+        Build::find(&model.version, Some(model.revision()?), saved_on_web(model))
     }
 
     fn find(version: &str, revision: Option<u16>, web: bool) -> Option<Build> {
@@ -544,7 +542,7 @@ pub mod mutation {
     }
 
     /// Apply a change to a set of names or ids to the written XML.
-    pub(crate) fn rewrite(build: Build, doc: &mut crate::Document) {
+    pub(crate) fn rewrite(build: Build, doc: &mut crate::ArchiveDocument) {
         let Some(change) = change(build) else { return };
         let file = match &change {
             Change::DropItem(_) | Change::AddItem(_) => "/style.xml",

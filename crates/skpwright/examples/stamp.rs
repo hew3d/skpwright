@@ -6,7 +6,7 @@
 //! changed. The `rev-` files of `corpus/2027` were made with it.
 //!
 //! ```text
-//! cargo run --release --example stamp -- IN OUT [FIELD=VALUE ...]
+//! cargo run --release -p skpwright --features unstable --example stamp -- IN OUT [FIELD=VALUE ...]
 //!   ver=X     meta/meta.dat 0x75, the version string (same length only)
 //!   r73=N r74=N r76=N r77=N
 //!             the u16 meta/meta.dat record of that hexadecimal tag
@@ -18,7 +18,7 @@
 //! record before the archive, outside every entry and the integrity word,
 //! so a same-length rewrite of its UTF-16 text in place keeps the file
 //! valid (`corpus/2027/rev-ver-25.skp`).
-use skpwright::Document;
+use skpwright::unstable::ArchiveDocument as Document;
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();

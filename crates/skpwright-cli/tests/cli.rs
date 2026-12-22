@@ -334,8 +334,8 @@ fn global_options_come_before_the_command() {
 fn convert_without_to_writes_2027_next_to_the_input() {
     let dir = scratch("convert");
     for (source, target, container) in [
-        ("2026/box.skp", "2027", skpwright::Container::Zip),
-        ("2017/box.skp", "2027", skpwright::Container::Zip),
+        ("2026/box.skp", "2027", skpwright::Container::Archive),
+        ("2017/box.skp", "2027", skpwright::Container::Archive),
     ] {
         let input = dir.join(format!("from-{}", source.replace('/', "-")));
         std::fs::copy(corpus(source), &input).unwrap();
@@ -375,7 +375,10 @@ fn convert_prints_the_writer_note_for_an_edgeless_radial() {
         .expect("the measured arc");
     m.radial_dimensions[0].edge = None;
     m.radial_dimensions[0].arc = Some(arc);
-    let (bytes, _) = m.to_release(skpwright::Release::R2017).unwrap();
+    let bytes = m
+        .to_bytes(&skpwright::WriteOptions::new().release(skpwright::Release::R2017))
+        .unwrap()
+        .bytes;
     std::fs::write(&input, bytes).unwrap();
 
     let r = skpwright(&["convert", &path(&input)]);
@@ -387,7 +390,7 @@ fn convert_prints_the_writer_note_for_an_edgeless_radial() {
     );
     let written = dir.join("edgeless-2027.skp");
     let m = skpwright::Model::read(&written).unwrap();
-    assert_eq!(m.container, skpwright::Container::Zip);
+    assert_eq!(m.container, skpwright::Container::Archive);
 }
 
 #[test]
@@ -726,9 +729,9 @@ fn convert_to_a_year_of_the_archive_writes_that_releases_row() {
             r.err
         );
         let m = skpwright::Model::read(&written).unwrap();
-        assert_eq!(m.container, skpwright::Container::Zip, "{year}");
+        assert_eq!(m.container, skpwright::Container::Archive, "{year}");
         assert_eq!(m.version, label, "{year}");
-        assert_eq!(m.revision(), Some(skpwright::Revision(revision)), "{year}");
+        assert_eq!(m.revision(), Some(revision), "{year}");
         assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{year}");
         assert_eq!(
             m.geometry
@@ -847,7 +850,7 @@ fn convert_to_2026_writes_the_2026_row() {
         let r = skpwright(&["convert", "--force", "--to", "2026", &path(&input)]);
         assert_eq!(r.code, OK, "{file}: {}", r.err);
         let m = skpwright::Model::read(&out).unwrap();
-        if m.version != "{26.2.0}" || m.revision() != Some(skpwright::Revision(17)) {
+        if m.version != "{26.2.0}" || m.revision() != Some(17) {
             wrong.push(format!("{file}: {} {:?}", m.version, m.revision()));
         }
         if let Some(about) = noted {
@@ -913,7 +916,7 @@ fn convert_to_2026_moves_a_2027_write_to_the_2026_row() {
     assert_eq!(r.code, OK, "{}", r.err);
     let m = skpwright::Model::read(&out).unwrap();
     assert_eq!(m.version, "{26.2.0}");
-    assert_eq!(m.revision(), Some(skpwright::Revision(17)));
+    assert_eq!(m.revision(), Some(17));
 }
 
 /// With no `--to`, a stream file is written as 2027.
@@ -1084,7 +1087,7 @@ fn a_convert_chain_returns_to_the_model() {
         assert_eq!(r.code, OK, "{to}: {}", r.err);
     }
     let m = skpwright::Model::read(&d).unwrap();
-    assert_eq!(m.container, skpwright::Container::Zip);
+    assert_eq!(m.container, skpwright::Container::Archive);
     let model = skpwright::Model::read(corpus("2017/box.skp")).unwrap();
     assert_eq!(
         m.geometry[0].mesh.vertices.len(),
@@ -1392,7 +1395,7 @@ fn dir_default_outdir_is_beside_the_dir_named_for_the_target() {
         let out = dir.join(format!("src-{name}/box.skp"));
         let m = model_at(&out);
         let want = if zip {
-            skpwright::Container::Zip
+            skpwright::Container::Archive
         } else {
             skpwright::Container::Stream
         };

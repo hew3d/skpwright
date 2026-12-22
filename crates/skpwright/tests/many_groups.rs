@@ -6,9 +6,10 @@
 
 use std::time::Instant;
 
+use skpwright::unstable::ArchiveDocument as Document;
 use skpwright::{
-    Definition, DefinitionKind, Document, GeometryRun, Mesh, MeshEdge, MeshFace, Model,
-    PlacedInstance, WriteEnv,
+    Definition, DefinitionKind, GeometryRun, Mesh, MeshEdge, MeshFace, Model, PlacedInstance,
+    WriteEnv,
 };
 
 const IDENTITY: [f64; 13] = [
@@ -103,10 +104,7 @@ fn groups(n: usize, extras: bool) -> Model {
 }
 
 fn write(m: &Model) -> Vec<u8> {
-    let env = WriteEnv {
-        unix_time: 1_700_000_000,
-        seed: 7,
-    };
+    let env = WriteEnv::new(1_700_000_000, 7);
     Document::from_model_with(m, env).unwrap().write().unwrap()
 }
 

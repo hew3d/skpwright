@@ -2,7 +2,8 @@
 //! (header and ZIP archive), as two real files are laid out. The reader
 //! takes the last copy and reports that an earlier one is ignored.
 
-use skpwright::{ArchiveTarget, Diagnostic, Document, Layer, Model, Release};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget};
+use skpwright::{Diagnostic, Layer, Model, Release};
 
 /// A file of a model built in code whose second layer is `name`.
 fn file(name: &str) -> Vec<u8> {
@@ -38,7 +39,10 @@ fn reads_as(two: &[u8], last: &[u8], first_len: usize) {
     assert_eq!(m.layers, Model::parse(last).unwrap().layers);
     assert_eq!(ignored(&m), [first_len]);
     assert!(m.diagnostics.iter().all(|d| !d.is_desync()));
-    assert_eq!(skpwright::header_info(two), skpwright::header_info(last));
+    assert_eq!(
+        skpwright::unstable::header_info(two),
+        skpwright::unstable::header_info(last)
+    );
     skpwright::verify(two).unwrap_or_else(|e| panic!("{e}"));
     let json = m.to_json();
     assert!(json.contains("\"earlier_copy\""), "{json}");
@@ -53,7 +57,15 @@ fn reads_as(two: &[u8], last: &[u8], first_len: usize) {
     );
 
     for release in [Release::R2017, Release::R2025] {
-        let (written, notes) = m.to_release(release).unwrap();
+        let (written, notes) = {
+            let w = m
+                .to_bytes(&skpwright::WriteOptions::new().release(release))
+                .unwrap();
+            (
+                w.bytes,
+                w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            )
+        };
         assert!(says_ignored(&notes), "{release:?}: {notes:?}");
         assert!(ignored(&Model::parse(&written).unwrap()).is_empty());
     }

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 fn checklist_matches_the_version_map() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let d = std::fs::read(root.join("corpus/2017/box.skp")).unwrap();
-    let inventory: BTreeSet<String> = skpwright::inventory(&d)
+    let inventory: BTreeSet<String> = skpwright::unstable::inventory(&d)
         .expect("inventory")
         .into_iter()
         .map(|(name, _)| name)

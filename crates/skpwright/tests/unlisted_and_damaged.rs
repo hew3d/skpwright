@@ -6,7 +6,8 @@
 
 mod common;
 
-use skpwright::{Diagnostic, Model, Release, StreamDocument};
+use skpwright::unstable::StreamDocument;
+use skpwright::{Diagnostic, Model, Release};
 
 /// The header strings of a release the grammar does not hold, and a
 /// corpus file to put them on.
@@ -32,7 +33,10 @@ fn a_file_of_an_unlisted_release_is_named_as_such() {
             let said = |e: skpwright::Error| e.to_string();
             for (api, result) in [
                 ("verify", skpwright::verify(&d).map_err(said)),
-                ("records", skpwright::records(&d).map(drop).map_err(said)),
+                (
+                    "records",
+                    skpwright::unstable::records(&d).map(drop).map_err(said),
+                ),
                 ("repack", skpwright::repack(&d).map(drop).map_err(said)),
             ] {
                 let e = result.expect_err(&format!("{what}: {api} accepted it"));
@@ -52,23 +56,27 @@ fn a_release_the_grammar_does_not_hold_is_not_written() {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/box.skp"),
     )
     .unwrap();
-    let env = skpwright::WriteEnv {
-        unix_time: 1,
-        seed: 1,
-    };
+    let env = skpwright::WriteEnv::new(1, 1);
     let path = std::env::temp_dir().join(format!("skpwright-unlisted-{}.skp", std::process::id()));
     for n in [2, 9, 12, 28] {
         let r = Release::unlisted(n);
         assert!(!r.grammar());
+        assert_eq!(r.name(), "", "{n}: an unlisted release has no name");
         let said = [
-            m.to_release(r).map(drop),
-            m.to_release_with(r, env).map(drop),
-            m.write_as(&path, r).map(drop),
-            m.write_as_with(&path, r, env).map(drop),
+            m.to_bytes(&skpwright::WriteOptions::new().release(r))
+                .map(drop),
+            m.to_bytes(&skpwright::WriteOptions::new().release(r).env(env))
+                .map(drop),
+            m.write(&path, &skpwright::WriteOptions::new().release(r))
+                .map(drop),
+            m.write(&path, &skpwright::WriteOptions::new().release(r).env(env))
+                .map(drop),
             StreamDocument::from_model(&m, r).map(drop),
         ];
         for result in said {
-            let e = result.expect_err("an unlisted release was written").0;
+            let e = result
+                .expect_err("an unlisted release was written")
+                .to_string();
             assert!(
                 e.contains(&format!("a file of release {n} is not written"))
                     && e.contains(GRAMMAR_IS),
@@ -85,17 +93,44 @@ fn a_release_write_with_an_environment_is_reproducible() {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/house.skp"),
     )
     .unwrap();
-    let env = |seed| skpwright::WriteEnv {
-        unix_time: 1_700_000_000,
-        seed,
-    };
-    for r in Release::ALL {
-        let (a, notes_a) = m.to_release_with(r, env(42)).unwrap();
-        let (b, notes_b) = m.to_release_with(r, env(42)).unwrap();
+    let env = |seed| skpwright::WriteEnv::new(1_700_000_000, seed);
+    for r in Release::STREAM {
+        let (a, notes_a) = {
+            let w = m
+                .to_bytes(&skpwright::WriteOptions::new().release(r).env(env(42)))
+                .unwrap();
+            (
+                w.bytes,
+                w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        let (b, notes_b) = {
+            let w = m
+                .to_bytes(&skpwright::WriteOptions::new().release(r).env(env(42)))
+                .unwrap();
+            (
+                w.bytes,
+                w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            )
+        };
         assert!(a == b && notes_a == notes_b, "release {}", r.number());
     }
-    let (a, _) = m.to_release_with(Release::R2016, env(42)).unwrap();
-    let (c, _) = m.to_release_with(Release::R2016, env(43)).unwrap();
+    let a = m
+        .to_bytes(
+            &skpwright::WriteOptions::new()
+                .release(Release::R2016)
+                .env(env(42)),
+        )
+        .unwrap()
+        .bytes;
+    let c = m
+        .to_bytes(
+            &skpwright::WriteOptions::new()
+                .release(Release::R2016)
+                .env(env(43)),
+        )
+        .unwrap()
+        .bytes;
     assert!(a != c);
 }
 
@@ -125,7 +160,7 @@ fn a_truncated_older_file_is_refused_or_diagnosed() {
             let what = format!("{file} cut at {cut}");
             let t = &d[..cut];
             assert!(skpwright::verify(t).is_err(), "{what}: verified");
-            assert!(skpwright::records(t).is_err(), "{what}: listed");
+            assert!(skpwright::unstable::records(t).is_err(), "{what}: listed");
             assert!(skpwright::repack(t).is_err(), "{what}: repacked");
             assert_refused_or_diagnosed(t, &what);
         }
@@ -164,7 +199,7 @@ fn a_damaged_older_file_never_panics() {
                 let _ = skpwright::verify(&t);
                 if let Ok(m) = Model::parse(&t) {
                     for r in [Release::R3, Release::R2013, Release::R2016] {
-                        let _ = m.to_release(r);
+                        let _ = m.to_bytes(&skpwright::WriteOptions::new().release(r));
                     }
                 }
             }

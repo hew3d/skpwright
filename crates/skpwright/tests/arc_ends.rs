@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use skpwright::{ArchiveTarget, Build, Document, Model, Record};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build, Record};
+use skpwright::Model;
 
 const ARC_CURVES: u16 = 0x1397;
 const ARC_CURVE: u16 = 0x4C2C;
@@ -19,7 +20,7 @@ const LAST_EDGE: u16 = 0x4A3C;
 
 fn uint(r: Option<&Record>) -> u64 {
     match r.map(|r| &r.body) {
-        Some(skpwright::Body::Leaf(b)) => b
+        Some(skpwright::unstable::Body::Leaf(b)) => b
             .iter()
             .rev()
             .fold(0, |acc, &byte| acc << 8 | u64::from(byte)),

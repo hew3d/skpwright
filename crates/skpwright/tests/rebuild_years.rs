@@ -14,16 +14,11 @@ use std::path::PathBuf;
 use conformance::{
     assert_rebuilt, assert_written, identical, is_web, row, row_of, rule_values, Row, ROWS,
 };
-use skpwright::{
-    ArchiveTarget, Build, Document, Feature, Model, Owner, PageEnvironment, PbrMaterial, Release,
-    Revision, StreamDocument, Value, WriteEnv,
-};
+use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build, StreamDocument};
+use skpwright::{Feature, Model, Owner, PageEnvironment, PbrMaterial, Release, Value, WriteEnv};
 
 fn env() -> WriteEnv {
-    WriteEnv {
-        unix_time: 1_800_000_000,
-        seed: 11,
-    }
+    WriteEnv::new(1_800_000_000, 11)
 }
 
 fn corpus(dir: &str) -> Vec<String> {
@@ -51,7 +46,7 @@ fn row_written(probe: &Model, b: Build) -> &'static Row {
         .to_archive_with(ArchiveTarget::Build(b), env())
         .unwrap();
     let m = Model::parse(&bytes).unwrap();
-    let rev = m.revision().expect("revision").number();
+    let rev = m.revision().expect("revision");
     row(&m.version, rev, is_web(&m)).unwrap_or_else(|| {
         panic!(
             "the writer has a row no save shows: {} r{rev} web={}",
@@ -101,7 +96,7 @@ fn each_release_names_the_row_of_the_table() {
         ));
         assert!(Build::rows().contains(&b), "{label}");
     }
-    for release in Release::ALL {
+    for release in Release::STREAM {
         assert!(Build::of_release(release).is_none());
         let err = probe
             .to_archive_with(ArchiveTarget::Release(release), env())
@@ -198,22 +193,29 @@ fn every_2017_model_writes_as_each_release() {
             let (bytes, _) = m
                 .to_archive_with(ArchiveTarget::Release(release), env())
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
-            let (again, _) = m
-                .to_release_with(release, env())
-                .unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert!(bytes == again, "{what}: to_release differs");
+            let again = m
+                .to_bytes(&skpwright::WriteOptions::new().release(release).env(env()))
+                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                .bytes;
+            assert!(bytes == again, "{what}: to_bytes differs");
             assert_written(&m, &bytes, row(label, revision, web).unwrap(), &what);
         }
     }
 }
 
 #[test]
-fn write_as_writes_the_release() {
+fn write_writes_the_release() {
     let m = common::model("2017/box.skp");
     let dir = std::env::temp_dir().join(format!("skpwright-write-as-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("box.skp");
-    m.write_as_with(&path, Release::R2023, env()).unwrap();
+    m.write(
+        &path,
+        &skpwright::WriteOptions::new()
+            .release(Release::R2023)
+            .env(env()),
+    )
+    .unwrap();
     let back = Model::read(&path).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(back.version, "{23.1.315}");
@@ -535,7 +537,7 @@ fn an_unchecked_page_environment_without_environments_is_no_feature() {
     };
     m.features.scene_environment = vec![(0, unchecked)];
     assert!(!m.features_used().contains(&Feature::PageEnvironments));
-    assert_eq!(m.min_revision(), Revision::R17);
+    assert_eq!(m.min_revision(), 17);
     for target in TARGETS
         .iter()
         .map(|t| ArchiveTarget::Release(t.0))
@@ -596,7 +598,7 @@ fn an_unknown_material_attribute_is_not_physically_based() {
             .iter()
             .any(|(_, p)| p.other_material_attrs == attrs);
         assert_eq!(kept, held, "{label}");
-        let doc = skpwright::Document::open(&bytes).unwrap();
+        let doc = skpwright::unstable::ArchiveDocument::open(&bytes).unwrap();
         let written = doc.entry_names().into_iter().any(|n| {
             n.ends_with("material.xml")
                 && String::from_utf8_lossy(doc.entry(n).unwrap()).contains("future=")
@@ -610,7 +612,7 @@ fn an_unknown_material_attribute_is_not_physically_based() {
 /// The entry names of `bytes` and whether any material definition of it
 /// names an occlusion map.
 fn occlusion_in(bytes: &[u8], image: &str) -> (bool, bool) {
-    let doc = skpwright::Document::open(bytes).unwrap();
+    let doc = skpwright::unstable::ArchiveDocument::open(bytes).unwrap();
     let names = doc.entry_names();
     let xml = names.iter().any(|n| {
         n.ends_with("material.xml") && {
@@ -638,7 +640,7 @@ fn an_occlusion_map_is_held_from_2027_alone() {
         .trim_start_matches("./")
         .to_string();
     assert!(m.features_used().contains(&Feature::OcclusionMaps));
-    assert_eq!(m.min_revision(), Revision::R18);
+    assert_eq!(m.min_revision(), 18);
 
     let target = |t| m.to_archive_with(t, env()).unwrap();
     let (bytes, notes) = target(ArchiveTarget::Release(Release::R2027));
@@ -671,12 +673,9 @@ fn an_occlusion_map_is_held_from_2027_alone() {
 
     // By content, a model read at revision 17 is written at 18 for it.
     let mut old = m.clone();
-    old.revision = Some(Revision::R17);
+    old.revision = Some(17);
     let (bytes, notes) = target_of(&old, ArchiveTarget::ByContent);
-    assert_eq!(
-        Model::parse(&bytes).unwrap().revision(),
-        Some(Revision::R18)
-    );
+    assert_eq!(Model::parse(&bytes).unwrap().revision(), Some(18));
     assert_eq!(occlusion_in(&bytes, &image), (true, true));
     assert!(notes.is_empty(), "{notes:?}");
 }

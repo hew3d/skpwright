@@ -69,7 +69,7 @@ pub struct Model {
     /// The attribute dictionaries of the model and its objects, by
     /// owner, in the order the file holds them. The stream-container reader
     /// and the 2026 reader fill it.
-    /// The settings and lists of the 2026 container (the current style,
+    /// The settings and lists of the archive container (the current style,
     /// axes, shadow settings, line styles, scenes, layer folders, hatch
     /// patterns) are owners too, `Owner::CurrentStyle` and the like.
     pub dictionaries: Vec<crate::Attributes>,
@@ -86,7 +86,7 @@ pub struct Model {
     ///
     /// These are the current settings, apart from the ones a style stores
     /// ([`Style::settings`](crate::Style::settings)). A model read from the
-    /// 2026 container is written back with every style's stored settings
+    /// archive container is written back with every style's stored settings
     /// as they are, and with the working style's document (the current
     /// settings as a style, SKP_FORMAT §16.14) as stored, as long as this
     /// field is as read. After an edit of any setting the working style's
@@ -124,9 +124,10 @@ pub struct Model {
     /// `0x74`, §16.27): 17 for SketchUp 2026 and the web app, 18 for
     /// SketchUp 2027. A revision newer than 18 is read as 18 (with a
     /// `Diagnostic::NewerRevision`). `None` for a stream-container file
-    /// and a model built in code. A writer keeps it unless the content
-    /// needs more ([`ArchiveTarget::ByContent`](crate::ArchiveTarget)).
-    pub revision: Option<crate::Revision>,
+    /// and a model built in code. A write of the stream or archive
+    /// container takes the revision from the release it writes, whatever
+    /// this field says.
+    pub revision: Option<u16>,
     /// The save history of a 2026-container file (`meta/meta.dat`
     /// `0x78`, §16.27), oldest first; empty for a stream-container file.
     /// A writer carries it and records its own save.
@@ -318,7 +319,7 @@ pub(crate) fn arc_of(p: &[f64; 14]) -> crate::Arc {
         y_axis_m: m([p[11], p[12], p[13]]),
         radius_m: (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() / INCH,
         start_rad: p[9],
-        end_rad: crate::read26::full_circle_end(p[9], p[10]),
+        end_rad: crate::archive_read::full_circle_end(p[9], p[10]),
     }
 }
 
@@ -374,14 +375,14 @@ fn curves_of(
     (out, slots_out)
 }
 
-/// What the grammar read beside the entities ([`crate::read17`]): with
+/// What the grammar read beside the entities ([`crate::stream_read`]): with
 /// it, nothing of the model is searched for in the file's bytes.
 pub(crate) struct Typed {
     pub materials: Vec<Material>,
     pub material_links: Vec<(u16, usize)>,
     pub attributes: Vec<Attribute>,
     pub images: Vec<crate::Image>,
-    pub settings: crate::settings17::Settings17,
+    pub settings: crate::stream_settings::Settings17,
     /// The slot of the model's active layer.
     pub active_layer: Option<usize>,
     /// The slot of the current paint material.
@@ -404,13 +405,111 @@ pub(crate) struct Typed {
     pub features: crate::Features,
 }
 
-/// A read/parse error.
+/// What kind of failure an [`Error`] reports.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorKind {
+    /// The bytes are not a file of the container asked for.
+    NotSketchUp,
+    /// The file or the target is of a release or form the library does not handle.
+    UnsupportedRelease,
+    /// The data ends before a field or structure is complete.
+    Truncated,
+    /// The data is there but cannot be read.
+    Damaged,
+    /// A length or count exceeds what the format holds.
+    Limit,
+    /// The model cannot be written.
+    InvalidModel,
+    /// An edit names an id or name the document does not hold.
+    NoSuchEntity,
+    /// An argument is not usable.
+    InvalidInput,
+    /// A file could not be read or written.
+    Io,
+    /// The library's own check failed.
+    Internal,
+}
+
+/// A read, write or edit error: a kind, a message and, for [`ErrorKind::Io`], the I/O kind.
 #[derive(Debug, Clone)]
-pub struct Error(pub String);
+pub struct Error {
+    kind: ErrorKind,
+    message: String,
+    io_kind: Option<std::io::ErrorKind>,
+}
+
+impl Error {
+    fn of(kind: ErrorKind, message: String) -> Error {
+        Error {
+            kind,
+            message,
+            io_kind: None,
+        }
+    }
+    pub(crate) fn not_sketchup(m: String) -> Error {
+        Error::of(ErrorKind::NotSketchUp, m)
+    }
+    pub(crate) fn unsupported_release(m: String) -> Error {
+        Error::of(ErrorKind::UnsupportedRelease, m)
+    }
+    pub(crate) fn truncated(m: String) -> Error {
+        Error::of(ErrorKind::Truncated, m)
+    }
+    pub(crate) fn damaged(m: String) -> Error {
+        Error::of(ErrorKind::Damaged, m)
+    }
+    pub(crate) fn limit(m: String) -> Error {
+        Error::of(ErrorKind::Limit, m)
+    }
+    pub(crate) fn invalid_model(m: String) -> Error {
+        Error::of(ErrorKind::InvalidModel, m)
+    }
+    pub(crate) fn no_such_entity(m: String) -> Error {
+        Error::of(ErrorKind::NoSuchEntity, m)
+    }
+    pub(crate) fn invalid_input(m: String) -> Error {
+        Error::of(ErrorKind::InvalidInput, m)
+    }
+    pub(crate) fn internal(m: String) -> Error {
+        Error::of(ErrorKind::Internal, m)
+    }
+    /// An I/O error, keeping its kind and its text.
+    pub(crate) fn io(e: &std::io::Error) -> Error {
+        Error {
+            kind: ErrorKind::Io,
+            message: e.to_string(),
+            io_kind: Some(e.kind()),
+        }
+    }
+    /// The same error with `prefix` in front of its message; kind and I/O kind stay.
+    pub(crate) fn prefixed(mut self, prefix: &str) -> Error {
+        self.message = format!("{prefix}{}", self.message);
+        self
+    }
+    /// The same error with `message` in place of its own; kind and I/O
+    /// kind stay.
+    pub(crate) fn with_message(mut self, message: String) -> Error {
+        self.message = message;
+        self
+    }
+    /// The message text.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+    /// The kind of failure.
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+    /// The `std::io::ErrorKind`, for [`ErrorKind::Io`] only.
+    pub fn io_kind(&self) -> Option<std::io::ErrorKind> {
+        self.io_kind
+    }
+}
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{}", self.message)
     }
 }
 impl std::error::Error for Error {}
@@ -431,20 +530,21 @@ impl Model {
         // walked. `header_info` still identifies such files.
         match crate::ctx::detect_container(d) {
             crate::ctx::Container::Stream => {}
-            crate::ctx::Container::Zip => {
-                let (version, _) =
-                    crate::header_info(d).ok_or_else(|| Error("malformed .skp header".into()))?;
-                return crate::read26::parse(d, version);
+            crate::ctx::Container::Archive => {
+                let (version, _) = crate::header_info(d)
+                    .ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
+                return crate::archive_read::parse(d, version);
             }
             crate::ctx::Container::Unknown => {
-                return Err(Error(
+                return Err(Error::not_sketchup(
                     "unsupported .skp container: neither the stream container (the MFC CArchive \
                      layout of releases 3 to 2020) nor the 2026 container"
                         .into(),
                 ))
             }
         }
-        let hdr = header::parse_header(d).ok_or_else(|| Error("malformed .skp header".into()))?;
+        let hdr = header::parse_header(d)
+            .ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
         if crate::Release::of_stream_label(&hdr.version).is_none() {
             // A release whose layouts the grammar does not hold (§14).
             return Self::refuse_8bit(d, Err(&hdr.version))
@@ -472,7 +572,7 @@ impl Model {
     /// was not tried) that label.
     fn refuse_8bit(d: &[u8], why: Result<&str, &str>) -> Option<Error> {
         header::is_8bit(d).then(|| {
-            Error(match why {
+            Error::unsupported_release(match why {
                 Ok(detail) => format!(
                     "a file in the 8-bit string form (§2) is read by the grammar only, and \
                      the grammar did not read it: {detail}"
@@ -485,12 +585,12 @@ impl Model {
         })
     }
 
-    /// The model by the whole-file grammar ([`crate::read17`]): the
+    /// The model by the whole-file grammar ([`crate::stream_read`]): the
     /// reader of a release 17 file. An error says why the grammar does
     /// not read the file — it holds a structure that is not decoded, or
     /// it is damaged — and the walk then serves it.
     pub(crate) fn parse_grammar(d: &[u8], hdr: &header::Header) -> Result<Model, String> {
-        let r = crate::read17::read(d).map_err(|e| e.0)?;
+        let r = crate::stream_read::read(d).map_err(|e| e.message().to_string())?;
         let typed = Typed {
             materials: r.materials,
             material_links: r.material_links,
@@ -556,7 +656,7 @@ impl Model {
                     }
                 }
             }
-            Err(f) if f.detail == crate::carchive::OUT_OF_MEMORY => Err(Error(format!(
+            Err(f) if f.detail == crate::carchive::OUT_OF_MEMORY => Err(Error::damaged(format!(
                 "out of memory while reading the model section at 0x{:x} ({} bytes in): \
                  the model is larger than this process can hold",
                 f.at,
@@ -634,7 +734,7 @@ impl Model {
         let units = Units::from_attributes(&attributes);
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
-        let s17 = crate::settings17::read(d, None, &[]);
+        let s17 = crate::stream_settings::read(d, None, &[]);
         Ok(Model {
             carried: Default::default(),
             container: Container::Stream,
@@ -1194,7 +1294,7 @@ impl Model {
 
         let mut s17 = match typed.as_mut() {
             Some(t) => std::mem::take(&mut t.settings),
-            None => crate::settings17::read(d, Some(map), &cw.layer_slots),
+            None => crate::stream_settings::read(d, Some(map), &cw.layer_slots),
         };
         // Texts and dimensions belong to the definition whose slot range
         // holds them (§4s: each definition's subtree is contiguous).
@@ -1556,15 +1656,6 @@ impl Model {
         }
     }
 
-    /// Write the model as a 2026 `.skp` file, the format current
-    /// SketchUp saves (`docs/WRITING.md`): the same as
-    /// `Document::from_model(self)?.write_to(path)`. For a file of a
-    /// particular release (3 to 8, 2013 to 2027) use
-    /// [`write_as`](Self::write_as).
-    pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
-        crate::Document::from_model(self)?.write_to(path)
-    }
-
     /// The release of the file the model was read from, by the major
     /// number of its version string (`Release::R2016` for a `{16.0.1}`
     /// file, `Release::R2025` for a `{25.0.634}` one), or `None` for a
@@ -1576,46 +1667,31 @@ impl Model {
         crate::Release::of_version(&self.version).filter(|r| r.container() == self.container)
     }
 
-    /// The model as the bytes of a file of `release`, with a note for each
-    /// thing the release cannot hold. A release of 3 to 8 or 2013 to 2020
-    /// writes the stream container (§14): persistent ids are lost before
-    /// 2017, and so is whatever the writer leaves out
-    /// ([`StreamDocument::notes`](crate::StreamDocument::notes)); only the
-    /// releases the grammar holds are written
-    /// ([`crate::Release::grammar`]), any other is an error naming them. A
-    /// release of 2021 to 2027 writes the 2026 container
-    /// ([`ArchiveTarget::Release`](crate::ArchiveTarget)).
-    pub fn to_release(&self, release: crate::Release) -> Result<(Vec<u8>, Vec<String>), Error> {
-        self.to_release_with(release, crate::WriteEnv::system())
+    /// The model as the bytes of a file of the release `options` name
+    /// (2027 by default), with a note for each thing the release cannot
+    /// hold. A release of 3 to 8 or 2013 to 2020 writes the stream
+    /// container: persistent ids are lost before 2017, and so is whatever
+    /// the writer leaves out; a release of 2021 to 2027 writes the archive
+    /// container. The same model and options (an env set with
+    /// [`WriteOptions::env`](crate::WriteOptions::env)) give the same bytes.
+    pub fn to_bytes(&self, options: &crate::WriteOptions) -> Result<crate::Written, Error> {
+        let built = crate::write::document_from_model(self, options)?;
+        Ok(crate::Written {
+            bytes: built.to_bytes()?,
+            notes: built.notes(),
+        })
     }
 
-    /// [`to_release`](Self::to_release) with the save time and seed
-    /// taken from `env` rather than the system: the same model, release
-    /// and `env` give the same bytes.
-    pub fn to_release_with(
+    /// Write the model to `path` as [`to_bytes`](Self::to_bytes) gives it,
+    /// and return the notes of what the release could not hold.
+    pub fn write(
         &self,
-        release: crate::Release,
-        env: crate::WriteEnv,
-    ) -> Result<(Vec<u8>, Vec<String>), Error> {
-        if release.container() == Container::Zip {
-            return self.to_archive_with(crate::ArchiveTarget::Release(release), env);
-        }
-        let doc = crate::StreamDocument::from_model_with(self, release, env)?;
-        let mut notes = Vec::new();
-        // Slot ids of a release without ids are not ids SketchUp saved,
-        // and a model without any has none to lose.
-        let source_has_ids = self
-            .release()
-            .is_none_or(|r| r.container() == Container::Zip || r.has_pids())
-            && self.max_pid() > 0;
-        if !release.has_pids() && source_has_ids {
-            notes.push(format!(
-                "persistent ids are not stored by release {}; SketchUp assigns new ones",
-                release.number()
-            ));
-        }
-        notes.extend(doc.notes().iter().cloned());
-        Ok((doc.write(), notes))
+        path: impl AsRef<std::path::Path>,
+        options: &crate::WriteOptions,
+    ) -> Result<Vec<crate::Note>, Error> {
+        let written = self.to_bytes(options)?;
+        std::fs::write(path, &written.bytes).map_err(|e| Error::io(&e))?;
+        Ok(written.notes)
     }
 
     /// The model revision of the 2026-container file it was read from
@@ -1623,7 +1699,7 @@ impl Model {
     /// 2027; a newer revision reads as 18 with a
     /// [`Diagnostic::NewerRevision`](crate::Diagnostic::NewerRevision).
     /// `None` for a stream-container file and a model built in code.
-    pub fn revision(&self) -> Option<crate::Revision> {
+    pub fn revision(&self) -> Option<u16> {
         self.revision
     }
 
@@ -1659,41 +1735,45 @@ impl Model {
         out
     }
 
-    /// The lowest revision of the 2026 container (§16.27) that holds the
+    /// The lowest revision of the archive container (§16.27) that holds the
     /// model's content: 17 unless a feature in use needs 18
     /// ([`Feature::since`](crate::Feature::since)).
-    pub fn min_revision(&self) -> crate::Revision {
+    pub fn min_revision(&self) -> u16 {
         self.features_used()
             .into_iter()
             .map(crate::Feature::since)
             .max()
-            .unwrap_or(crate::Revision::R17)
+            .unwrap_or(crate::Revision::R17.number())
     }
 
-    /// The model as the bytes of a 2026-container file of the revision
-    /// `target` names (§16.27), with a note for each kind of thing the
-    /// revision cannot hold and whatever else the writer leaves out
-    /// ([`Document::from_model_for`](crate::Document::from_model_for)).
-    /// [`write`](Self::write) writes `ArchiveTarget::ByContent`.
-    pub fn to_archive(
-        &self,
-        target: crate::ArchiveTarget,
-    ) -> Result<(Vec<u8>, Vec<String>), Error> {
-        self.to_archive_with(target, crate::WriteEnv::system())
+    unstable_pub! {
+        /// The model as the bytes of a 2026-container file of the revision
+        /// `target` names (§16.27), with a note for each kind of thing the
+        /// revision cannot hold and whatever else the writer leaves out
+        /// ([`Document::from_model_for`](crate::ArchiveDocument::from_model_for)).
+        /// [`to_bytes`](Self::to_bytes) writes a release by its build row.
+        fn to_archive(
+            &self,
+            target: crate::ArchiveTarget,
+        ) -> Result<(Vec<u8>, Vec<String>), Error> {
+            self.to_archive_with(target, crate::WriteEnv::system())
+        }
     }
 
-    /// [`to_archive`](Self::to_archive) with the save time and seed taken
-    /// from `env` rather than the system: the same model, target and
-    /// `env` give the same bytes.
-    pub fn to_archive_with(
-        &self,
-        target: crate::ArchiveTarget,
-        env: crate::WriteEnv,
-    ) -> Result<(Vec<u8>, Vec<String>), Error> {
-        crate::env::with_env(env, || {
-            let doc = crate::Document::from_model_for(self, target)?;
-            Ok((doc.write()?, doc.notes().to_vec()))
-        })
+    unstable_pub! {
+        /// [`to_archive`](Self::to_archive) with the save time and seed taken
+        /// from `env` rather than the system: the same model, target and
+        /// `env` give the same bytes.
+        fn to_archive_with(
+            &self,
+            target: crate::ArchiveTarget,
+            env: crate::WriteEnv,
+        ) -> Result<(Vec<u8>, Vec<String>), Error> {
+            crate::env::with_env(env, || {
+                let doc = crate::ArchiveDocument::from_model_for(self, target)?;
+                Ok((doc.write()?, doc.notes().to_vec()))
+            })
+        }
     }
 
     /// The note of a write of a model whose read left out dictionaries at
@@ -1831,36 +1911,9 @@ impl Model {
             .unwrap_or(0)
     }
 
-    /// Write the model as a `.skp` file of `release` at `path`
-    /// ([`to_release`](Self::to_release)): `Release::R2017` for the file
-    /// SketchUp 2017 and every later release open, any other release the
-    /// grammar holds (3 to 8, 2013 to 2016) for a file of that release.
-    /// A release of 2021 to 2027 writes its file of the 2026 container.
-    /// Returns the notes of what the release could not hold.
-    pub fn write_as(
-        &self,
-        path: impl AsRef<std::path::Path>,
-        release: crate::Release,
-    ) -> Result<Vec<String>, Error> {
-        self.write_as_with(path, release, crate::WriteEnv::system())
-    }
-
-    /// [`write_as`](Self::write_as) with the save time and seed taken
-    /// from `env` ([`to_release_with`](Self::to_release_with)).
-    pub fn write_as_with(
-        &self,
-        path: impl AsRef<std::path::Path>,
-        release: crate::Release,
-        env: crate::WriteEnv,
-    ) -> Result<Vec<String>, Error> {
-        let (bytes, notes) = self.to_release_with(release, env)?;
-        std::fs::write(path, bytes).map_err(|e| Error(e.to_string()))?;
-        Ok(notes)
-    }
-
     /// Read and parse a `.skp` file from disk.
     pub fn read(path: impl AsRef<std::path::Path>) -> Result<Model, Error> {
-        let d = std::fs::read(path).map_err(|e| Error(e.to_string()))?;
+        let d = std::fs::read(path).map_err(|e| Error::io(&e))?;
         Model::parse(&d)
     }
 
@@ -1873,7 +1926,7 @@ impl Model {
             "container",
             match self.container {
                 Container::Stream => "stream",
-                Container::Zip => "zip",
+                Container::Archive => "zip",
                 Container::Unknown => "unknown",
             },
         );
@@ -2284,7 +2337,7 @@ impl Model {
         }
         j.key("revision");
         match self.revision {
-            Some(r) => j.raw_usize(r.number() as usize),
+            Some(r) => j.raw_usize(r as usize),
             None => j.raw_null(),
         }
         j.key("animation");
@@ -3998,5 +4051,32 @@ mod tests {
             ),
             "a per-entry resolution failure inside a successful tier must also be flagged: {diags:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::{Error, ErrorKind};
+
+    #[test]
+    fn limit_and_internal_keep_their_kind_and_text() {
+        let limit = Error::limit("string exceeds the u32 length".into());
+        assert_eq!(limit.kind(), ErrorKind::Limit);
+        assert_eq!(limit.io_kind(), None);
+        assert_eq!(limit.to_string(), "string exceeds the u32 length");
+        let internal = Error::internal("the written file does not read back: x".into());
+        assert_eq!(internal.kind(), ErrorKind::Internal);
+        assert_eq!(internal.io_kind(), None);
+        assert_eq!(internal.message(), "the written file does not read back: x");
+    }
+
+    #[test]
+    fn a_prefix_keeps_the_kind_and_the_io_kind() {
+        let wrapped = Error::limit("x".into()).prefixed("Cls: ");
+        assert_eq!(wrapped.kind(), ErrorKind::Limit);
+        assert_eq!(wrapped.to_string(), "Cls: x");
+        let io = Error::io(&std::io::Error::from(std::io::ErrorKind::NotFound)).prefixed("p: ");
+        assert_eq!(io.kind(), ErrorKind::Io);
+        assert_eq!(io.io_kind(), Some(std::io::ErrorKind::NotFound));
     }
 }

@@ -5,14 +5,16 @@ members = [
     "crates/skpwright",
     "crates/skpwright-cli",
     "crates/skpwright-capi",
+    "crates/skpwright-api-tests",
 ]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/hew3d/skpwright"
 authors = ["Kurt Granroth <kurt.git@granroth.com>"]
+rust-version = "1.100"
 
 [profile.release]
 opt-level = 3

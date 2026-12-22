@@ -2,9 +2,10 @@
 //! containers (`docs/WRITING.md`): the case of a program exporting its
 //! own geometry.
 
+use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
 use skpwright::{
-    Container, Definition, DefinitionKind, Diagnostic, Document, GeometryRun, Layer, Material,
-    Mesh, MeshEdge, MeshFace, Model, PlacedInstance, StreamDocument,
+    Container, Definition, DefinitionKind, Diagnostic, GeometryRun, Layer, Material, Mesh,
+    MeshEdge, MeshFace, Model, PlacedInstance,
 };
 
 /// A box of `size` meters with its corner at the origin: 8 vertices, 12
@@ -373,15 +374,12 @@ fn a_model_read_in_part_is_not_written() {
 /// time are all the environment's.
 #[test]
 fn a_supplied_environment_makes_the_file_reproducible() {
-    let env = skpwright::WriteEnv {
-        unix_time: 1_700_000_000,
-        seed: 7,
-    };
+    let env = skpwright::WriteEnv::new(1_700_000_000, 7);
     let m = built();
     let a = Document::from_model_with(&m, env).unwrap().write().unwrap();
     let b = Document::from_model_with(&m, env).unwrap().write().unwrap();
     assert_eq!(a, b, "2026");
-    let other = Document::from_model_with(&m, skpwright::WriteEnv { seed: 8, ..env })
+    let other = Document::from_model_with(&m, skpwright::WriteEnv::new(1_700_000_000, 8))
         .unwrap()
         .write()
         .unwrap();
@@ -589,7 +587,7 @@ fn a_dimension_anchored_on_a_curve_is_written() {
     assert!(back.dimensions[0].start.entity.is_some());
     // The 2026 container names the curve too.
     let back = Model::parse(
-        &skpwright::Document::from_model(&m)
+        &skpwright::unstable::ArchiveDocument::from_model(&m)
             .unwrap()
             .write()
             .unwrap(),
@@ -638,7 +636,7 @@ fn a_dimension_on_one_placement_of_a_definition_stays_on_it() {
     .unwrap();
     assert_eq!(paths(&w17), [vec![4809], vec![4809]], "2017");
     let w26 = Model::parse(
-        &skpwright::Document::from_model(&m)
+        &skpwright::unstable::ArchiveDocument::from_model(&m)
             .unwrap()
             .write()
             .unwrap(),
@@ -697,7 +695,7 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
     )
     .unwrap();
     let w26 = Model::parse(
-        &skpwright::Document::from_model(&m)
+        &skpwright::unstable::ArchiveDocument::from_model(&m)
             .unwrap()
             .write()
             .unwrap(),
@@ -722,7 +720,7 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
         d17.notes()
     );
     assert!(Model::parse(&d17.write()).unwrap().dimensions.is_empty());
-    let d26 = skpwright::Document::from_model(&m).unwrap();
+    let d26 = skpwright::unstable::ArchiveDocument::from_model(&m).unwrap();
     assert!(
         d26.notes().iter().any(|n| n.contains("two edges meet")),
         "{:?}",

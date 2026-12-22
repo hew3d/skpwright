@@ -10,7 +10,8 @@ mod written;
 
 use common::{corpus_bytes, model};
 use conformance::{row, violations, Mode};
-use skpwright::{ArchiveTarget, Build, Model, Release, RenderingOptions};
+use skpwright::unstable::{ArchiveTarget, Build};
+use skpwright::{Model, Release, RenderingOptions};
 use written::*;
 
 const RED: [u8; 4] = [255, 0, 0, 255];

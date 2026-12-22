@@ -7,7 +7,8 @@ mod common;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
-use skpwright::{Container, Model, Release, StreamDocument};
+use skpwright::unstable::StreamDocument;
+use skpwright::{Container, Model, Release};
 
 /// Year, release and the label a file of it is written with.
 const ARCHIVE: [(u32, Release, &str); 7] = [
@@ -39,15 +40,15 @@ fn files(dir: &str) -> Vec<String> {
 #[test]
 fn the_archive_releases_are_listed_apart_from_the_stream_ones() {
     assert_eq!(Release::ARCHIVE, ARCHIVE.map(|(_, r, _)| r));
-    assert_eq!(Release::ALL.len(), 14);
-    assert!(Release::ALL.iter().all(|r| r.number() <= 20));
+    assert_eq!(Release::STREAM.len(), 14);
+    assert!(Release::STREAM.iter().all(|r| r.number() <= 20));
     for (year, r, _) in ARCHIVE {
         assert_eq!(u32::from(r.number()), year - 2000);
-        assert_eq!(r.container(), Container::Zip, "{year}");
+        assert_eq!(r.container(), Container::Archive, "{year}");
         assert!(!r.grammar(), "{year}");
-        assert!(!Release::ALL.contains(&r), "{year}");
+        assert!(!Release::STREAM.contains(&r), "{year}");
     }
-    for r in Release::ALL {
+    for r in Release::STREAM {
         assert_eq!(r.container(), Container::Stream, "{}", r.number());
     }
     assert!(Release::R2020 < Release::R2021);
@@ -161,7 +162,7 @@ fn the_grammar_does_not_write_an_archive_release() {
         let e = StreamDocument::from_model(&m, r)
             .map(drop)
             .expect_err("a stream document of an archive release");
-        assert!(e.0.contains("is not written"), "{}", e.0);
+        assert!(e.to_string().contains("is not written"), "{}", e);
     }
 }
 
@@ -232,7 +233,7 @@ fn no_stream_layout_answers_for_an_archive_release() {
     // Under the mutation feature every predicate is named by a rule: none
     // is left out of the list above.
     #[cfg(feature = "mutation")]
-    for rule in skpwright::mutation::Rule::ALL {
+    for rule in skpwright::unstable::mutation::Rule::ALL {
         let name = rule.name();
         assert!(
             name == "run_len" || asked.iter().any(|(n, _)| *n == name),

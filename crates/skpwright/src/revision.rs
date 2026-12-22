@@ -1,13 +1,13 @@
-//! The model revision of the 2026 container (spec §16.27): the u16
+//! The model revision of the archive container (spec §16.27): the u16
 //! `0x74` of `meta/meta.dat`, repeated as the header byte before the
 //! archive, and the save history `0x78` beside it. SketchUp 2027 opens a
 //! file whose revision is at most its own (18) and refuses a higher one,
 //! whatever the version strings say; the revision, not the version label,
 //! is what a writer must get right.
 
-use crate::read26::{records, Node};
+use crate::archive_read::{records, Node};
 
-/// A revision of the 2026 container's model format (`meta/meta.dat`
+/// A revision of the archive container's model format (`meta/meta.dat`
 /// `0x74`). Saves of 2021 to 2025 hold 8 to 17, the web app's `{26.2.0}`
 /// files 17 and SketchUp 2027's (`{27.0.267}`) 18. A write by content or
 /// by revision produces 17 or 18; a write for a release also produces 11,
@@ -54,7 +54,7 @@ impl std::fmt::Display for Revision {
 }
 
 /// Which revision [`Model::to_archive`](crate::Model::to_archive) and
-/// [`Document::from_model_for`](crate::Document::from_model_for) write.
+/// [`Document::from_model_for`](crate::ArchiveDocument::from_model_for) write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ArchiveTarget {
     /// Revision 17 (`{26.2.0}`), or 18 (`{27.0.267}`) when the model's
@@ -77,14 +77,14 @@ pub enum ArchiveTarget {
     Build(crate::Build),
 }
 
-/// One entry of a 2026 file's save history, oldest first: the records
+/// One entry of an archive-container file's save history, oldest first: the records
 /// `0x78 > 0xc8 > 0xc9 > 0xca` of `meta/meta.dat`. A save by the
 /// application of the last entry updates that entry's time; a save by
 /// another appends an entry (spec §16.27).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SaveEntry {
     /// `0xcb`: the application, e.g. `SketchUp Web`; `Pre SU 2021` for the
-    /// entry a model made before the 2026 container starts with.
+    /// entry a model made before the archive container starts with.
     pub app: String,
     /// `0xcc`: the save time, seconds since 1970.
     pub time: u32,
@@ -186,7 +186,7 @@ pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
             out.unnumbered.push(out.history.len());
         }
         out.history.push(SaveEntry {
-            app: crate::read26::text(e.get(0xCB)),
+            app: crate::archive_read::text(e.get(0xCB)),
             time: time.map_or(0, u32::from_le_bytes),
             build: e.get(0xCD).map_or(0, |r| {
                 let mut b = [0u8; 8];
@@ -221,7 +221,7 @@ mod tests {
         }];
         for rev in Revision::WRITTEN {
             let row = crate::Build::of_revision(rev).row();
-            let m = crate::xml26::meta_dat(
+            let m = crate::archive_xml::meta_dat(
                 &[1; 16],
                 "Inches",
                 "x",

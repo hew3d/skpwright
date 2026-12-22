@@ -3,7 +3,8 @@
 //! and 7e-4), and a model written back must hold the same up vector: the
 //! writers turn it square to the line of sight.
 
-use skpwright::{ArchiveTarget, Camera, Model, Release};
+use skpwright::unstable::ArchiveTarget;
+use skpwright::{Camera, Model, Release};
 
 /// Looking along (0.8, 0, -0.6) with the up vector leaning 7.2e-4 rad
 /// into the view direction.
@@ -49,5 +50,10 @@ fn the_archive_writer_keeps_the_up_vector() {
 
 #[test]
 fn the_stream_writer_keeps_the_up_vector() {
-    check(&built().to_release(Release::R2017).unwrap().0);
+    check(
+        &built()
+            .to_bytes(&skpwright::WriteOptions::new().release(Release::R2017))
+            .unwrap()
+            .bytes,
+    );
 }

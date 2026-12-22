@@ -25,12 +25,12 @@ use std::fmt::{self, Debug, Write};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hasher};
 use std::sync::Arc;
 
+use crate::archive_tree::Record;
 use crate::builds::{Row, BOX_FLAG, HISTORY_BUILD, LAYER_PREVIEW, MATERIAL_THUMBNAIL, PAINT_FLAG};
 use crate::features::{
     Features, HatchPattern, HatchTexture, LayerFolder, PbrMaterial, PbrTexture, RenderHatch,
 };
 use crate::settings::RoValue;
-use crate::tree26::Record;
 use crate::{
     bounded_dictionaries, Animation, Attribute, Camera, Cut, Dictionary, GeometryRun, Layer,
     Material, MeshFace, Model, Owner, RenderingOptions, SaveEntry, Style, Units, Watermark,

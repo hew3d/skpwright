@@ -13,16 +13,16 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::archive_doc::ArchiveDocument;
+use crate::archive_tree::Record;
+use crate::archive_xml;
 use crate::builds::{Build, Row, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
 use crate::carried::{Carried, Planes, Site};
-use crate::doc26::Document;
 use crate::features::RenderHatch;
 use crate::model::Error;
 use crate::settings::{
     Camera, RenderingOptions, RoKind, RoValue, ShadowInfo, Watermark, RO_FIELDS,
 };
-use crate::tree26::Record;
-use crate::xml26;
 use crate::{
     deep_note, AttrValue, DefinitionKind, GeometryRun, Material, MeshFace, Model, Scene,
     SceneProperties,
@@ -133,7 +133,7 @@ fn v3_in_v(m: [f64; 3]) -> Vec<f64> {
     m.map(inch_v).to_vec()
 }
 
-use crate::build17::{inch, inch_v};
+use crate::stream_build::{inch, inch_v};
 
 fn rgba(tag: u16, c: [u8; 4]) -> Record {
     Record::leaf(tag, c.to_vec())
@@ -178,7 +178,7 @@ pub(crate) fn texture_file_name(
     };
     let ext = image_bytes
         .as_deref()
-        .map(xml26::image_ext)
+        .map(archive_xml::image_ext)
         .unwrap_or("jpg");
     // The texture name can be the full path the image was loaded from
     // (stream-container files keep it); the archive entry is its basename,
@@ -715,7 +715,7 @@ fn rendering_record(
             .map(|(t, b)| Record::leaf(t, b))
             .collect(),
     );
-    crate::build26x::insert_render_hatch(&mut record, &block);
+    crate::archive_build_features::insert_render_hatch(&mut record, &block);
     record
 }
 
@@ -873,11 +873,11 @@ fn line_styles(ids: &mut Ids, row: &Row, carried: &Carried) -> Record {
 }
 
 /// A sketchy-edge style's stroke images beside its document (§16.14).
-fn stroke_entries(doc: &mut Document, folder: &str, strokes: Option<&crate::Strokes>) {
+fn stroke_entries(doc: &mut ArchiveDocument, folder: &str, strokes: Option<&crate::Strokes>) {
     let Some(st) = strokes else { return };
     for (k, png) in st.images.iter().enumerate() {
         doc.set_entry(
-            &format!("styles/{folder}/{}", xml26::stroke_file(st, k)),
+            &format!("styles/{folder}/{}", archive_xml::stroke_file(st, k)),
             png.clone(),
         );
     }
@@ -1002,7 +1002,7 @@ struct Tables {
     /// Instance name by persistent id.
     instance_names: HashMap<u32, String>,
     /// Entity ids by persistent id, for scene references and anchors. A
-    /// 2017 file can reuse a persistent id across definitions; scenes name
+    /// stream-container file can reuse a persistent id across definitions; scenes name
     /// the model's own entities, so the root container's entry wins.
     id_of_pid: HashMap<u32, u64>,
     /// Vertex ids by persistent id (texts and dimensions anchor to them),
@@ -1012,7 +1012,7 @@ struct Tables {
     instance_of_pid: HashMap<u32, u64>,
     /// The model's dictionaries, by owner.
     dicts: HashMap<crate::Owner, Vec<Held>>,
-    /// Dictionary values of a type the 2026 container is not known to
+    /// Dictionary values of a type the archive container is not known to
     /// hold, left out.
     lost: Lost,
     /// What the nesting limit cut from each owner's dictionaries.
@@ -1031,7 +1031,7 @@ struct Tables {
     /// Radial dimensions whose edge the container does not hold.
     lost_radial_dimensions: usize,
     /// Radial dimensions that name no edge (§10.12), whatever arc they
-    /// hold: a form not observed in the 2026 container.
+    /// hold: a form not observed in the archive container.
     lost_edgeless_radials: usize,
     /// Texts and dimensions with an anchor on where two edges meet whose
     /// second edge the file does not hold.
@@ -2647,7 +2647,7 @@ fn dimension_record(
 
 /// Build a 2026 document from `model`.
 /// The units as written (§16.12): engineering length format (2) exists
-/// only in 2017 files, and SketchUp's conversion writes decimal feet for
+/// only in stream-container files, and SketchUp's conversion writes decimal feet for
 /// it, so the option record and `meta.dat` both carry that.
 fn written_units(model: &Model) -> crate::settings::Units {
     let mut units = model.units.clone();
@@ -2675,8 +2675,12 @@ fn written_units(model: &Model) -> crate::settings::Units {
 /// releases 3 to 8 or 2013 to 2016 has no other reader and is written as
 /// read.
 pub(crate) fn validate(model: &Model) -> Result<(), Error> {
-    crate::build26x::validate(model)?;
-    let bad = |msg: String| Err(Error(format!("model cannot be written: {msg}")));
+    crate::archive_build_features::validate(model)?;
+    let bad = |msg: String| {
+        Err(Error::invalid_model(format!(
+            "model cannot be written: {msg}"
+        )))
+    };
     let release: u32 = model
         .version
         .trim_start_matches('{')
@@ -2813,14 +2817,15 @@ fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<Build, Erro
         ArchiveTarget::ByContent => {
             let own = model
                 .revision
+                .map(Revision)
                 .or_else(|| model.version.starts_with("{27.").then_some(Revision::R18));
             own.unwrap_or(Revision::R17)
-                .max(model.min_revision())
+                .max(Revision(model.min_revision()))
                 .clamp(Revision::R17, Revision::NEWEST)
         }
         ArchiveTarget::Revision(r) if Revision::WRITTEN.contains(&r) => r,
         ArchiveTarget::Revision(r) => {
-            return Err(Error(format!(
+            return Err(Error::invalid_input(format!(
             "revision {r} is not written: a 2026-container file is written at revision {} or {}",
             Revision::R17,
             Revision::R18
@@ -2828,7 +2833,7 @@ fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<Build, Erro
         }
         ArchiveTarget::Release(release) => {
             let build = Build::of_release(release).ok_or_else(|| {
-                Error(format!(
+                Error::invalid_input(format!(
                     "release {} is not written to the 2026 container: its releases are 2021 to 2027",
                     release.number()
                 ))
@@ -2840,7 +2845,10 @@ fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<Build, Erro
     Ok(Build::of_revision(revision))
 }
 
-pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<Document, Error> {
+pub(crate) fn from_model(
+    model: &Model,
+    target: crate::ArchiveTarget,
+) -> Result<ArchiveDocument, Error> {
     // What the model carries, held to the model as it was handed over.
     let mut carried = model.carried.matching(model);
     // A tree nested past the limit is cut before anything walks or copies
@@ -2848,9 +2856,9 @@ pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<
     let (model, cut) = model.within_nesting();
     let model = &*model;
     // A slot path read from a file follows what it named there.
-    let model = &*crate::build26x::follow_slot_paths(model, &carried);
+    let model = &*crate::archive_build_features::follow_slot_paths(model, &carried);
     validate(model)?;
-    crate::build26x::validate_slot_previews(model, &carried)?;
+    crate::archive_build_features::validate_slot_previews(model, &carried)?;
     let by_revision = matches!(
         target,
         crate::ArchiveTarget::ByContent | crate::ArchiveTarget::Revision(_)
@@ -2862,7 +2870,7 @@ pub(crate) fn from_model(model: &Model, target: crate::ArchiveTarget) -> Result<
     #[cfg(feature = "mutation")]
     let row = &crate::builds::mutation::row(target);
     let doc = if let Some((kept, notes)) =
-        crate::build26x::strip_to_row(model, row, by_revision, &mut carried)
+        crate::archive_build_features::strip_to_row(model, row, by_revision, &mut carried)
     {
         carried.drop_changed_previews(model, &kept);
         let mut doc = build(&kept, row, &carried, &cut)?;
@@ -2888,8 +2896,8 @@ fn build(
     row: &Row,
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
-) -> Result<Document, Error> {
-    let (doc, dropped) = xml26::counting(|| build_document(model, row, carried, cut));
+) -> Result<ArchiveDocument, Error> {
+    let (doc, dropped) = archive_xml::counting(|| build_document(model, row, carried, cut));
     let mut doc = doc?;
     if dropped > 0 {
         doc.notes.push(format!(
@@ -2904,8 +2912,8 @@ fn build_document(
     row: &Row,
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
-) -> Result<Document, Error> {
-    let mut doc = Document::blank(&row.version(), crate::Revision(row.revision));
+) -> Result<ArchiveDocument, Error> {
+    let mut doc = ArchiveDocument::blank(&row.version(), crate::Revision(row.revision));
     let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
     // Ids start past every persistent id the model carries.
@@ -3016,7 +3024,7 @@ fn build_document(
     let mut taken = FolderNames::default();
     let mut material_ids = Vec::with_capacity(model.materials.len());
     let mut material_records = Vec::with_capacity(model.materials.len());
-    let image_materials = crate::build17::image_materials(model);
+    let image_materials = crate::stream_build::image_materials(model);
     let (mut lost_unread, mut lost_material, mut lost_chars) = (0, 0, 0);
     let mut lost_flags = 0;
     // Dictionaries whose carried block held records the model does not and
@@ -3090,7 +3098,7 @@ fn build_document(
             .find(|(m, _)| *m == material_ids.len() - 1)
             .map(|(_, p)| p);
         if let Some(p) = pbr {
-            crate::build26x::set_pbr_images(p, &folder, &mut doc);
+            crate::archive_build_features::set_pbr_images(p, &folder, &mut doc);
         }
         // The name the writer gives a textured material's image.
         let mut image_name = None;
@@ -3103,7 +3111,7 @@ fn build_document(
             } => {
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
-                    with_block(xml26::solid_material_xml(
+                    with_block(archive_xml::solid_material_xml(
                         row,
                         name,
                         [rgba[0], rgba[1], rgba[2]],
@@ -3128,7 +3136,7 @@ fn build_document(
             } => {
                 let ext = image_bytes
                     .as_deref()
-                    .map(xml26::image_ext)
+                    .map(archive_xml::image_ext)
                     .unwrap_or("jpg");
                 let texture_name = texture.clone().filter(|s| !s.is_empty());
                 let file_name = texture_file_name(carried, index, mat, &folder).unwrap_or_default();
@@ -3144,7 +3152,7 @@ fn build_document(
                 let avg = avg_rgba.unwrap_or([128, 128, 128, 255]);
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
-                    with_block(xml26::textured_material_xml(
+                    with_block(archive_xml::textured_material_xml(
                         row,
                         name,
                         &folder,
@@ -3183,7 +3191,7 @@ fn build_document(
                     [&p.metallic, &p.roughness, &p.normal, &p.occlusion]
                         .into_iter()
                         .flatten()
-                        .map(|t| crate::build26x::slot_entry(&t.path, &folder))
+                        .map(|t| crate::archive_build_features::slot_entry(&t.path, &folder))
                 })
                 .collect();
             let slot_names = slot_entries.iter().filter_map(|e| e.strip_prefix(&own));
@@ -3227,7 +3235,7 @@ fn build_document(
         let folder = folder_name(&folder, &mut taken);
         doc.set_entry(
             &format!("materials/{folder}/material.xml"),
-            xml26::layer_material_xml(
+            archive_xml::layer_material_xml(
                 row,
                 &format!("Layer_{}", l.name),
                 [l.rgba[0], l.rgba[1], l.rgba[2]],
@@ -3411,7 +3419,7 @@ fn build_document(
     // Each definition after the definitions it places, as SketchUp writes
     // them: SketchUp's web app drops a definition that places one written
     // after it.
-    for i in crate::build17::definition_order(model)? {
+    for i in crate::stream_build::definition_order(model)? {
         let d = &model.definitions[i];
         let run = d
             .map_index
@@ -3454,14 +3462,14 @@ fn build_document(
             )],
         )];
         match &d.thumbnail {
-            Some(bytes) if matches!(xml26::image_type(bytes), 1 | 4) => {
-                let path = format!("thumbnails/{name}.{}", xml26::image_ext(bytes));
+            Some(bytes) if matches!(archive_xml::image_type(bytes), 1 | 4) => {
+                let path = format!("thumbnails/{name}.{}", archive_xml::image_ext(bytes));
                 doc.set_entry(&path, bytes.clone());
                 let mut image = vec![
-                    Record::u32(0x2329, xml26::image_type(bytes)),
+                    Record::u32(0x2329, archive_xml::image_type(bytes)),
                     Record::string(0x232A, &path),
                 ];
-                if xml26::image_type(bytes) == 1 {
+                if archive_xml::image_type(bytes) == 1 {
                     image.push(Record::u32(0x232C, 70));
                 }
                 thumbnail_kids.push(Record::kids(0x251E, vec![Record::kids(0x2328, image)]));
@@ -3576,7 +3584,7 @@ fn build_document(
     let mut wm_members: HashMap<Vec<u8>, String> = HashMap::new(); // image -> path
     let mut wm_taken = FolderNames::default();
     let mut watermark_paths =
-        |doc: &mut Document, ids: &mut Ids, ws: &[Watermark]| -> Vec<(usize, String, u64)> {
+        |doc: &mut ArchiveDocument, ids: &mut Ids, ws: &[Watermark]| -> Vec<(usize, String, u64)> {
             ws.iter()
                 .enumerate()
                 .filter_map(|(i, w)| {
@@ -3587,7 +3595,7 @@ fn build_document(
                             // The member takes what follows the last colon.
                             let name = w.name.rsplit(':').next().unwrap_or_default();
                             let base = folder_name(name, &mut wm_taken);
-                            let p = format!("watermarks/{base}.{}", xml26::image_ext(bytes));
+                            let p = format!("watermarks/{base}.{}", archive_xml::image_ext(bytes));
                             doc.set_entry(&p, bytes.clone());
                             wm_members.insert(bytes.clone(), p.clone());
                             p
@@ -3608,7 +3616,7 @@ fn build_document(
     // The settings the view's rendering record is written from.
     let view_ro = view.unwrap_or(&default_ro);
     let black = RenderHatch::default();
-    let named_view = xml26::ViewSettings {
+    let named_view = archive_xml::ViewSettings {
         section_fill: view_ro.section_fill == Some(true),
         section_fill_color: view_ro.section_fill_color.unwrap_or([0, 0, 0, 255]),
         hatch: &black,
@@ -3629,7 +3637,7 @@ fn build_document(
         color: fill,
         ..h.clone()
     });
-    let current_view = xml26::ViewSettings {
+    let current_view = archive_xml::ViewSettings {
         hatch: &view_hatch,
         default_fill_style: view_ro.default_section_fill_style == Some(true),
         ..named_view
@@ -3642,7 +3650,7 @@ fn build_document(
         let wms = watermark_paths(&mut doc, &mut ids, &s.watermarks);
         let wm_ids: Vec<u64> = wms.iter().map(|w| w.2).collect();
         let images = watermark_images(carried, Some(i), s.watermarks.len());
-        let wms: Vec<xml26::WatermarkEntry<'_>> = wms
+        let wms: Vec<archive_xml::WatermarkEntry<'_>> = wms
             .into_iter()
             .map(|(k, path, _)| {
                 let (file, id) = images[k];
@@ -3662,14 +3670,14 @@ fn build_document(
             && s.items.is_empty()
             && s.strokes.is_none();
         let settings = if i == active_style
-            && (model.container != crate::ctx::Container::Zip || no_document)
+            && (model.container != crate::ctx::Container::Archive || no_document)
         {
             model.rendering.as_ref().unwrap_or(&s.settings)
         } else {
             &s.settings
         };
-        let document = |view: Option<xml26::ViewSettings<'_>>| {
-            xml26::style_xml(
+        let document = |view: Option<archive_xml::ViewSettings<'_>>| {
+            archive_xml::style_xml(
                 row,
                 &s.name,
                 &s.description,
@@ -3685,7 +3693,7 @@ fn build_document(
         // The modified flag compares the style's own settings. This document
         // is not written, so what it drops is not counted.
         if i == active_style {
-            active_xml = xml26::counting(|| document(None)).0;
+            active_xml = archive_xml::counting(|| document(None)).0;
         }
         doc.set_entry(&format!("styles/{folder}/style.xml"), xml.into_bytes());
         stroke_entries(&mut doc, &folder, s.strokes.as_ref());
@@ -3705,7 +3713,7 @@ fn build_document(
     let current_name = format!("{}_1", current.name);
     let current_guid = guid_bytes(&current.guid).unwrap_or_else(|| random_guid(&mut seed));
     let current_images = watermark_images(carried, None, model.watermarks.len());
-    let current_wms: Vec<xml26::WatermarkEntry<'_>> =
+    let current_wms: Vec<archive_xml::WatermarkEntry<'_>> =
         watermark_paths(&mut doc, &mut ids, &model.watermarks)
             .into_iter()
             .map(|(k, path, _)| {
@@ -3749,7 +3757,7 @@ fn build_document(
     let current_xml = |settings: &RenderingOptions,
                        items: &[crate::StyleItem],
                        strokes: Option<&crate::Strokes>| {
-        xml26::style_xml(
+        archive_xml::style_xml(
             row,
             current_style
                 .filter(|c| c.name != current_name_default)
@@ -3770,11 +3778,11 @@ fn build_document(
     let modified = match carried.edited(view) {
         Some(w) => {
             // Compared alone, never written: not counted.
-            let (before, _) = xml26::counting(|| match &w.as_read {
+            let (before, _) = archive_xml::counting(|| match &w.as_read {
                 Some(r) => current_xml(r, &with_dashes(r.dashes), current.strokes.as_ref()),
                 None => current_xml(&w.settings, &w.items, w.strokes.as_ref()),
             });
-            crate::settings26::style_setting_differs(&written, &active_xml, &before)
+            crate::archive_settings::style_setting_differs(&written, &active_xml, &before)
         }
         None => {
             // The active style's own settings, apart from those read.
@@ -3839,7 +3847,7 @@ fn build_document(
     // The archive members a record has named so far.
     let mut wm_named: HashSet<&str> = HashSet::new();
     for (w, path, wm_id) in &all_wms {
-        let (fitting, stretch) = xml26::fitting_of(w);
+        let (fitting, stretch) = archive_xml::fitting_of(w);
         let bytes = w.image_bytes.as_deref().unwrap_or(&[]);
         let wm_id = *wm_id;
         // A member is named with its image type once, by its path alone
@@ -3848,7 +3856,7 @@ fn build_document(
             Record::kids(
                 0x2328,
                 vec![
-                    Record::u32(0x2329, xml26::image_type(bytes)),
+                    Record::u32(0x2329, archive_xml::image_type(bytes)),
                     Record::string(0x232A, path),
                 ],
             )
@@ -3861,7 +3869,7 @@ fn build_document(
                 entity(wm_id),
                 Record::string(0x2EE1, &w.source_file),
                 Record::u8(0x2EE2, 0),
-                Record::u32(0x2EE3, xml26::watermark_time(w)),
+                Record::u32(0x2EE3, archive_xml::watermark_time(w)),
                 Record::string(0x2EE4, &w.name),
                 Record::u32(0x2EE5, w.position),
                 Record::kids(0x2EE6, vec![image]),
@@ -3911,7 +3919,7 @@ fn build_document(
             let path = format!(
                 "matched_photos/{}.{}",
                 folder_name(stem, &mut photo_names),
-                xml26::image_ext(&p.image)
+                archive_xml::image_ext(&p.image)
             );
             doc.set_entry(&path, p.image.clone());
             image.push(Record::kids(
@@ -3919,7 +3927,7 @@ fn build_document(
                 vec![Record::kids(
                     0x2328,
                     vec![
-                        Record::u32(0x2329, xml26::image_type(&p.image)),
+                        Record::u32(0x2329, archive_xml::image_type(&p.image)),
                         Record::string(0x232A, &path),
                     ],
                 )],
@@ -4330,7 +4338,7 @@ fn build_document(
                 // The display settings' own dictionaries lead the record in
                 // an entity base without an id (§16.10).
                 if let Some(a) = tables.attributes(crate::Owner::RenderingOptions, None) {
-                    if let crate::tree26::Body::Kids(k) = &mut ro.body {
+                    if let crate::archive_tree::Body::Kids(k) = &mut ro.body {
                         k.insert(0, Record::kids(0x05DC, vec![a]));
                     }
                 }
@@ -4461,16 +4469,16 @@ fn build_document(
     // The hatch list, the procedure registry and the coordinate reference
     // system stand in every file of 27, empty where the model has none
     // (`corpus/2027/n-base.skp`); `prune` takes them from earlier rows.
-    let list = crate::build26x::hatch_list(model, &tables.hatch_ids, &mut doc)
+    let list = crate::archive_build_features::hatch_list(model, &tables.hatch_ids, &mut doc)
         .unwrap_or_else(|| empty_list(0x0211, 0x7D00, 0x7D01));
-    crate::build26x::insert_hatch_list(&mut top, list);
-    if let (Some(id), crate::tree26::Body::Kids(kids)) = (current_photo, &mut top.body) {
+    crate::archive_build_features::insert_hatch_list(&mut top, list);
+    if let (Some(id), crate::archive_tree::Body::Kids(kids)) = (current_photo, &mut top.body) {
         if let Some(at) = kids.iter().position(|r| r.tag == 0x0201) {
             kids.insert(at + 1, Record::narrow(0x0202, id));
         }
     }
     let mut line_style_notes = Vec::new();
-    let folder_ids = crate::build26x::apply_layer_features(
+    let folder_ids = crate::archive_build_features::apply_layer_features(
         model,
         &mut top,
         &layer_ids,
@@ -4478,18 +4486,21 @@ fn build_document(
         &mut line_style_notes,
     );
     doc.notes.extend(line_style_notes);
-    crate::build26x::apply_page_extras(model, &mut top, &folder_ids);
-    let lost_owners = crate::owners26::write(model, &mut top, &mut |o| tables.attributes(o, None));
-    crate::build26x::apply_environments(model, &mut top, &mut doc, &mut || ids.fresh());
-    if let crate::tree26::Body::Kids(kids) = &mut top.body {
+    crate::archive_build_features::apply_page_extras(model, &mut top, &folder_ids);
+    let lost_owners =
+        crate::archive_owners::write(model, &mut top, &mut |o| tables.attributes(o, None));
+    crate::archive_build_features::apply_environments(model, &mut top, &mut doc, &mut || {
+        ids.fresh()
+    });
+    if let crate::archive_tree::Body::Kids(kids) = &mut top.body {
         let kinds = &model.features.procedure_kinds;
         kids.push(if kinds.is_empty() {
             Record::kids(0x0215, vec![Record::empty(0x7D82)])
         } else {
-            crate::build26x::procedure_registry(kinds)
+            crate::archive_build_features::procedure_registry(kinds)
         });
         kids.push(match &model.features.crs {
-            Some(c) => crate::build26x::crs_section(c),
+            Some(c) => crate::archive_build_features::crs_section(c),
             None => Record::kids(0x0218, vec![Record::empty(0x7E90)]),
         });
     }
@@ -4509,7 +4520,7 @@ fn build_document(
     // The model's previews as it carries them, else flat images. A JPEG is
     // kept at the rows of 25, the only rows whose confirmed saves hold one;
     // at the other rows it is left out with its own note.
-    let flat = xml26::flat_png(128, 96, [0xF0, 0xF0, 0xF0]);
+    let flat = archive_xml::flat_png(128, 96, [0xF0, 0xF0, 0xF0]);
     let jpeg_row = row.major_minor().0 == 25;
     let mut preview_entry = |b: &Option<Vec<u8>>| match b {
         Some(bytes) if bytes.starts_with(b"\x89PNG") => bytes.clone(),
@@ -4532,11 +4543,11 @@ fn build_document(
     let temp: String = guid.iter().map(|b| format!("{b:02x}")).collect();
     doc.set_entry(
         "meta/meta.dat",
-        xml26::meta_dat(
+        archive_xml::meta_dat(
             &guid,
             unit_name,
             &temp,
-            xml26::now_secs(),
+            archive_xml::now_secs(),
             row,
             &model.save_history,
             carried,
@@ -4638,7 +4649,7 @@ fn build_document(
 
 /// The member `thumbnail.jpg` of a material's folder, after its other
 /// members, and the record `0x32ce` that names it.
-fn preview_record(doc: &mut Document, folder: &str, jpeg: &[u8]) -> Record {
+fn preview_record(doc: &mut ArchiveDocument, folder: &str, jpeg: &[u8]) -> Record {
     let path = format!("materials/{folder}/thumbnail.jpg");
     doc.set_entry(&path, jpeg.to_vec());
     Record::kids(0x32CE, vec![Record::string(0x2134, &path)])
@@ -4649,7 +4660,7 @@ fn preview_record(doc: &mut Document, folder: &str, jpeg: &[u8]) -> Record {
 /// physically based slots whether or not the file holds their bytes, or
 /// another image already written.
 fn preview_item<'a>(
-    doc: &mut Document,
+    doc: &mut ArchiveDocument,
     folder: &str,
     mut image_names: impl Iterator<Item = &'a str>,
     jpeg: &[u8],

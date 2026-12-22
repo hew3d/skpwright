@@ -15,7 +15,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{corpus_bytes, sha256};
-use skpwright::Document;
+use skpwright::unstable::ArchiveDocument as Document;
 
 /// (size, sha256) of the confirmed saves with one thumbnail, each with
 /// `meta/meta.dat` as the second entry.

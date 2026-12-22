@@ -1,6 +1,6 @@
 //! SketchUp 2027's saves of the `corpus/2017` models (opened in 2027 and
 //! saved as a copy, in the 2026 container) read equivalent to their 2017
-//! originals, like the web app's conversions (`tests/read26.rs`).
+//! originals, like the web app's conversions (`tests/read_archive.rs`).
 //!
 //! The saves are 17 MB and stay outside the repository: with
 //! `SKPWRIGHT_TWINS27_DIR` naming a directory of `<name>.skp` for the

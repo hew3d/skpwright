@@ -13,7 +13,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::model;
-use skpwright::{Attributes, Dictionary, Model, Owner, Record, Release, Value};
+use skpwright::unstable::Record;
+use skpwright::{Attributes, Dictionary, Model, Owner, Release, Value};
 use written::*;
 
 static ASKED: AtomicUsize = AtomicUsize::new(0);

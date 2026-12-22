@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::archive_read::{entity_id, f64s, text, uint, xml_attrs, Node, Rec};
 use crate::carried::{Carried, Document as CarriedDocument, Site, WatermarkImage};
 use crate::model::Error;
-use crate::read26::{entity_id, f64s, text, uint, xml_attrs, Node, Rec};
 use crate::settings::*;
 use crate::zip::Entries;
 use crate::INCH;
@@ -85,7 +85,7 @@ pub(crate) fn paint_flag(n: &Node<'_>) -> u8 {
     first_byte(n.get(0x7382))
 }
 
-fn first_byte(r: Option<crate::read26::Rec<'_>>) -> u8 {
+fn first_byte(r: Option<crate::archive_read::Rec<'_>>) -> u8 {
     r.and_then(|r| r.data.first().copied()).unwrap_or(0)
 }
 
@@ -158,13 +158,14 @@ fn style_document(xml: &str) -> StyleDocument {
         let end = body.find("</sty:item>").unwrap_or(body.len());
         if ty == 13 && id == 5001 {
             watermarks = screen_images(&body[..end]);
-        } else if ty == 13 && id == crate::file17::ITEM_STROKES {
+        } else if ty == 13 && id == crate::stream_file::ITEM_STROKES {
             strokes = npr_edge(&body[..end]);
         } else if ty == 13 {
             // Another structured item: none is observed.
         } else {
-            let value =
-                crate::read26::unescape(body[..end.min(body.find('<').unwrap_or(end))].trim());
+            let value = crate::archive_read::unescape(
+                body[..end.min(body.find('<').unwrap_or(end))].trim(),
+            );
             items.push((id, ty, value));
         }
         rest = &body[end..];
@@ -437,7 +438,7 @@ fn document_description(zip: &dyn Entries, name: &str) -> Option<String> {
     let tag = &xml[at..at + xml[at..].find('>')?];
     let i = tag.find(" desc=\"")? + 7;
     let j = tag[i..].find('"')?;
-    (j > 0).then(|| crate::read26::unescape(&tag[i..i + j]))
+    (j > 0).then(|| crate::archive_read::unescape(&tag[i..i + j]))
 }
 
 /// What a style document holds beside its watermarks.
@@ -774,8 +775,8 @@ pub(crate) fn texts(
     container: &Node<'_>,
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
-    slots: &crate::read26::Slots,
-) -> Result<Vec<(Text, crate::read26::Dicts)>, Error> {
+    slots: &crate::archive_read::Slots,
+) -> Result<Vec<(Text, crate::archive_read::Dicts)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1398)? else {
         return Ok(out);
@@ -789,7 +790,8 @@ pub(crate) fn texts(
         let off = f64s::<3>(t.get(0x55F5), t.at)?;
         let (layer, material, hidden) = slots.drawn(&t)?;
         let (casts_shadows, receives_shadows) = slots.shadows(&t)?;
-        let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&t));
+        let dicts =
+            crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&t));
         out.push((
             Text {
                 layer,
@@ -827,8 +829,8 @@ pub(crate) fn dimensions(
     container: &Node<'_>,
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
-    slots: &crate::read26::Slots,
-) -> Result<Vec<(Dimension, crate::read26::Dicts)>, Error> {
+    slots: &crate::archive_read::Slots,
+) -> Result<Vec<(Dimension, crate::archive_read::Dicts)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1399)? else {
         return Ok(out);
@@ -837,7 +839,8 @@ pub(crate) fn dimensions(
         let base = d.need(0x59D8)?;
         let (layer, material, hidden) = slots.drawn(&base)?;
         let (casts_shadows, receives_shadows) = slots.shadows(&base)?;
-        let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&base));
+        let dicts =
+            crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&base));
         out.push((
             Dimension {
                 layer,
@@ -871,8 +874,8 @@ pub(crate) fn radial_dimensions(
     container: &Node<'_>,
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
-    slots: &crate::read26::Slots,
-) -> Result<Vec<(RadialDimension, crate::read26::Dicts)>, Error> {
+    slots: &crate::archive_read::Slots,
+) -> Result<Vec<(RadialDimension, crate::archive_read::Dicts)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x139A)? else {
         return Ok(out);
@@ -881,7 +884,8 @@ pub(crate) fn radial_dimensions(
         let base = d.need(0x59D8)?;
         let (layer, material, hidden) = slots.drawn(&base)?;
         let (casts_shadows, receives_shadows) = slots.shadows(&base)?;
-        let dicts = crate::read26::read_dictionaries(crate::read26::attrs_of_drawing(&base));
+        let dicts =
+            crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&base));
         out.push((
             RadialDimension {
                 layer,

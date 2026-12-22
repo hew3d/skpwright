@@ -112,15 +112,15 @@ continue-past-unknown parsing has to be architected, not patched in.
 - **`crates/skpwright`** — the reference implementation. Key seams:
   - `carchive.rs` — the MFC tag protocol, one shared store map, big-tag
     escapes, escalated strings.
-  - `read26.rs`, `settings26.rs`, `zip.rs` — the 2026 container: the ZIP
+  - `archive_read.rs`, `archive_settings.rs`, `zip.rs` — the 2026 container: the ZIP
     reader and the tagged record tree; the path every file of releases
     2021 to 2027 takes. The reader has no branch on the revision or the
     build: a record a build does not write is read as absent.
-  - `features.rs`, `read26x.rs`, `build26x.rs` — the post-2017 features:
+  - `features.rs`, `archive_read_features.rs`, `archive_build_features.rs` — the post-2017 features:
     the `Features` types, the reader that fills them from the record tree
     and the archive's XML entries, and the writer that puts them back
     (`docs/WRITING.md`).
-  - `ar17.rs`, `file17.rs`, `read17.rs` — the stream container: the
+  - `stream_ar.rs`, `stream_file.rs`, `stream_read.rs` — the stream container: the
     symmetric codec, the grammar of the whole file, and the reader that
     builds the model from it; the path for every file of releases 3 to
     8 and 2013 to 2020, and the one the writer writes by for them.
@@ -143,10 +143,10 @@ continue-past-unknown parsing has to be architected, not patched in.
   - `mesh.rs` / `model.rs` — mesh materialization (ring chaining,
     plane-oriented winding, UV transforms) and model assembly with JSON
     writers.
-  - `doc26.rs`, `tree26.rs`, `deflate.rs`, `zip.rs` (writer half) — the
+  - `archive_doc.rs`, `archive_tree.rs`, `deflate.rs`, `zip.rs` (writer half) — the
     lossless 2026 document: the owned record tree, the zlib-exact DEFLATE
     encoder and the archive writer (`docs/WRITING.md`).
-  - `build26.rs`, `xml26.rs`, `edit26.rs` — authoring a 2026 document
+  - `archive_build.rs`, `archive_xml.rs`, `archive_edit.rs` — authoring a 2026 document
     from a `Model`, the material/style documents and thumbnails it
     needs, and the surgical setters.
   - `builds.rs` — the build table: one row per build of 2021 to 2027
@@ -158,6 +158,21 @@ continue-past-unknown parsing has to be architected, not patched in.
     regression test.
 - **`crates/skpwright-cli`**, **`crates/skpwright-capi`** — thin
   consumers of the core (see `SDK.md`).
+
+### The unstable tier
+
+The core crate has a feature, `unstable`, off by default. With it the
+module `skpwright::unstable` exists and holds the items exempt from the
+stability promise (the container-level documents, the build and
+revision tables, the record and layout inspectors, the mutation hooks);
+the methods of `Release` and `Model` that belong to it are `pub(crate)`
+without it (`unstable_pub!` in `macros.rs`). The feature `mutation`
+implies it. The core's own tests and examples name those items, so
+`cargo test -p skpwright` without the feature fails to compile on
+purpose: add `--features unstable`. Workspace-wide commands need
+nothing, because the command-line tool depends on the core with the
+feature. `crates/skpwright-api-tests` depends on the core with default
+features only and proves the stable tier.
 
 ## Provenance conventions in source comments
 
@@ -184,7 +199,8 @@ continue-past-unknown parsing has to be architected, not patched in.
 ## Acceptance state
 
 The current test suite is the acceptance record
-(`cargo test --workspace --release` + `scripts/verify.sh`):
+(`cargo test --workspace --release --exclude skpwright-api-tests`,
+`cargo test --release -p skpwright-api-tests` + `scripts/verify.sh`):
 
 - Every 2017-era corpus file reads whole by the grammar, and reads the
   same by the continuous walk with zero desync diagnostics; the byte-scan
@@ -205,8 +221,8 @@ The current test suite is the acceptance record
   included, and every corpus model of either container writes as a 2026
   file and as a file of each release from 3 to 2020 that reads back
   equivalent.
-- The files of `corpus/2027` read as authored, `Document::open(b).write()
-  == b` for each, and each model writes to a file that reads back to an
+- The files of `corpus/2027` read as authored,
+  `Document::parse(b)?.to_bytes()? == b` for each, and each model writes to a file that reads back to an
   equal `Features` (`crates/skpwright/tests/post2017_hatch.rs`,
   `post2017_layers_render.rs`, `post2017_pbr_env.rs`,
   `post2017_pages_misc.rs`). Single-option files not in the corpus are
@@ -215,7 +231,7 @@ The current test suite is the acceptance record
   above 18 as 18 with a diagnostic (SketchUp 2027 desktop refuses a hand-edited one; no real file exists), and a model writes by content
   (revision 17, or 18 for what only 18 holds), at the revision asked
   for, 17 leaving out what only 18 holds, or as the release asked for
-  (`crates/skpwright/tests/revision26.rs`, spec §16.27).
+  (`crates/skpwright/tests/revision_archive.rs`, spec §16.27).
 - Every committed save of 2021 to 2025 reads with no diagnostic and no
   unknown record, verifies, and reproduces byte for byte through a
   repack and through a rewrite of its record tree
@@ -301,7 +317,7 @@ cannot be redistributed and are never added to the repository or
 corpus. Point `SKPWRIGHT_EXTERNAL_MODELS` at a local directory of them:
 
 ```sh
-SKPWRIGHT_EXTERNAL_MODELS=/path/to/models cargo test --release -p skpwright --test external_models -- --nocapture
+SKPWRIGHT_EXTERNAL_MODELS=/path/to/models cargo test --release -p skpwright --features unstable --test external_models -- --nocapture
 ```
 
 The test reads every file under the directory whose name ends `.skp`,
@@ -396,7 +412,7 @@ collection's `MANIFEST.tsv` (its columns are given under "The five
 stream files pinned by hash"):
 
 ```sh
-SKPWRIGHT_SAVES21_DIR=/path/to/collection cargo test --release -p skpwright --test saves21
+SKPWRIGHT_SAVES21_DIR=/path/to/collection cargo test --release -p skpwright --features unstable --test saves21
 ```
 
 Each listed file must be there with its hash, verify, reproduce byte for
@@ -411,7 +427,7 @@ path a third-party file stores is never quoted.
 The measurement is repeatable from a collection:
 
 ```sh
-cargo build --release -p skpwright --example facts
+cargo build --release -p skpwright --features unstable --example facts
 python3 -I tools/saves_facts.py COLLECTION target/release/examples/facts OUT [--list corpus/saves-2021-2025.sha256]
 python3 -I tools/saves_facts.py corpus target/release/examples/facts OUTC
 python3 -I tools/build_table.py OUT/tables.json OUTC/tables.json crates/skpwright/tests/common/build_table.rs
@@ -441,7 +457,7 @@ have no COLLADA export or content dump, and `scripts/verify.sh` does not
 cover them.
 
 Two examples serve the same checks by hand: `cargo run --release -p
-skpwright --example rebuild -- IN OUT` writes a file anew from its model
+skpwright --features unstable --example rebuild -- IN OUT` writes a file anew from its model
 at its own row and prints the notes, and `--example compare --
 [--saved] [--list] ORIGINAL OTHER` compares two files by content.
 `--list` prints every difference instead of stopping at the first, and
@@ -494,15 +510,15 @@ first column and the SHA-256 in the sixth. They run when
 `SKPWRIGHT_BUILDS_DIR` names that root:
 
 ```sh
-SKPWRIGHT_BUILDS_DIR=/path/to/collection cargo test --release -p skpwright --test builds_pinned
-SKPWRIGHT_BUILDS_DIR=/path/to/collection cargo test --release -p skpwright --lib builds_tests
+SKPWRIGHT_BUILDS_DIR=/path/to/collection cargo test --release -p skpwright --features unstable --test builds_pinned
+SKPWRIGHT_BUILDS_DIR=/path/to/collection cargo test --release -p skpwright --features unstable --lib builds_tests
 ```
 
 `tests/builds_pinned.rs` requires each file to be there with its hash,
 to read whole by the grammar with no desync, to repack to its own bytes
 and to show its rule in the bytes or the model. The unit test
 `the_pinned_files_hold_the_state_their_rules_describe`
-(`src/file17/builds_tests.rs`) checks what only the grammar's own
+(`src/stream_file/builds_tests.rs`) checks what only the grammar's own
 structures show: the 8-bit flag, the space with an empty layer list and
 no pointer, the 179-byte block. Unset, both pass without running; the
 check that the list names each tag once always runs.
@@ -528,7 +544,7 @@ positions are given relative to a structure.
 A completeness sweep with a SketchUp that can set properties from a script
 (an instrument; no API is evidence): from one saved base model, make a
 copy per property, change that one property, save it, and compare the
-typed model (`cargo run --release --example modeldump <file>` prints the
+typed model (`cargo run --release -p skpwright --features unstable --example modeldump <file>` prints the
 whole `Model` with `Debug`) of the copy with the base's, a second save of
 the base subtracting what a save changes by itself (thumbnails, GUIDs).
 A copy whose file changed but whose typed model did not names a field not
@@ -559,7 +575,7 @@ cell is a rule at one release other than 2017 (3 to 8, 2013 to 2016 and
 2018 to 2020); the test makes one cell wrong at a time: a presence
 negated, a length or range end one byte longer, the display-settings parts of release 5 in place of those of
 6 and later (release 6's before). The cargo feature `mutation` holds
-the hooks: `skpwright::mutation::set_mutation` picks the cell, and every
+the hooks: `skpwright::unstable::mutation::set_mutation` picks the cell, and every
 rule records the cells it is asked at (`consulted`,
 `reset_consulted`). Without the feature each rule ends in an identity
 call that compiles away, and nothing else changes.
@@ -599,7 +615,8 @@ of that release, made by the corpus conventions and added to every
 release's checkpoint set (`corpus/README.md`), never a file the writer
 made and never a weaker check. A new predicate gets a `Rule` and the
 same trailing call as the others; a unit test of `release.rs` fails for
-a `pub fn` predicate of `Release` without one. Every comparison of a
+a predicate of `Release` (a `fn` taking `self` in `unstable_pub!`)
+without one. Every comparison of a
 release outside `release.rs` that decides a layout or what the writer
 emits is such a predicate too (`stores_dynamic_attributes`,
 `camera_stores_aspect`, `keeps_own_version`).
@@ -673,7 +690,7 @@ A cell is one value of one row: each of the 17 rule flags, the label,
 the revision, the line, meta `0x76`, `0x77` and `0x70`, the build word,
 each required XML name left out and one outside the row's set added,
 each required style item left out and an item no save holds (9999)
-added. `skpwright::build_mutation::set_mutation` makes one cell wrong. A
+added. `skpwright::unstable::build_mutation::set_mutation` makes one cell wrong. A
 cell is killed when a committed save of that row, or of a row with
 identical rules, fails the rebuild check of `tests/rebuild_years.rs`
 with it wrong: the rebuilt file no longer conforms, no longer reads

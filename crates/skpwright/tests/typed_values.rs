@@ -10,10 +10,8 @@ mod common;
 mod written;
 
 use common::{corpus_bytes, model};
-use skpwright::{
-    ArchiveTarget, Attributes, Build, Dictionary, Model, Owner, Record, Release, StreamDocument,
-    Value,
-};
+use skpwright::unstable::{ArchiveTarget, Build, Record, StreamDocument};
+use skpwright::{Attributes, Dictionary, Model, Owner, Release, Value};
 use written::*;
 
 const WITNESS: &str = "2025/attribute_bool_time_2025.skp";

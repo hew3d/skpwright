@@ -9,7 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use skpwright::{Body, Document, Model, Owner, Record};
+use skpwright::unstable::{ArchiveDocument as Document, Body, Record};
+use skpwright::{Model, Owner};
 
 pub use crate::build_table::{Row, Rules, CONTENT_NAMES, PAIRS, ROWS};
 use crate::common;
@@ -35,7 +36,7 @@ pub fn is_web(m: &Model) -> bool {
 
 /// The row a model was read from.
 pub fn row_of(m: &Model) -> Option<&'static Row> {
-    row(&m.version, m.revision()?.number(), is_web(m))
+    row(&m.version, m.revision()?, is_web(m))
 }
 
 /// Whether two rows have identical rule values (decisions 14 and 21): the

@@ -7,7 +7,8 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use skpwright::{Container, Diagnostic, Model, StreamDocument};
+use skpwright::unstable::StreamDocument;
+use skpwright::{Container, Diagnostic, Model};
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -191,7 +192,7 @@ fn external_models_write_as_2017() {
         let Ok(a) = Model::read(&p) else { continue };
         // The byte-scan fallback reads older releases and damaged files
         // without the structure a writer needs.
-        let continuous = a.container == Container::Zip
+        let continuous = a.container == Container::Archive
             || a.diagnostics
                 .iter()
                 .any(|d| matches!(d, Diagnostic::ContinuousWalk { .. }));

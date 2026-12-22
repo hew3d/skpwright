@@ -4,9 +4,8 @@
 
 use std::path::PathBuf;
 
-use skpwright::{
-    Document, Environment, Features, Model, PageEnvironment, PbrMaterial, PbrTexture, WriteEnv,
-};
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{Environment, Features, Model, PageEnvironment, PbrMaterial, PbrTexture, WriteEnv};
 
 const FILES: [&str; 20] = [
     "f-material-pbr",
@@ -46,10 +45,7 @@ fn model(name: &str) -> Model {
 }
 
 fn env() -> WriteEnv {
-    WriteEnv {
-        unix_time: 1_700_000_000,
-        seed: 7,
-    }
+    WriteEnv::new(1_700_000_000, 7)
 }
 
 fn assert_no_diagnostics(name: &str, m: &Model) {
@@ -903,7 +899,7 @@ fn shared_slot_is_kept(file: &[u8], user: &str, target: &str, image: &[u8]) {
     assert_eq!(normal(&m), (target.to_string(), image.to_vec()), "read");
     for release in [skpwright::Release::R2025, skpwright::Release::R2027] {
         let (written, _) = m
-            .to_archive_with(skpwright::ArchiveTarget::Release(release), env())
+            .to_archive_with(skpwright::unstable::ArchiveTarget::Release(release), env())
             .unwrap_or_else(|e| panic!("{release:?}: {e}"));
         let back = Model::parse(&written).unwrap();
         assert_no_diagnostics("rewritten", &back);
@@ -1804,7 +1800,7 @@ fn a_slot_at_another_materials_preview_leaves_the_preview() {
     };
     let write = |m: &Model| {
         m.to_archive_with(
-            skpwright::ArchiveTarget::Release(skpwright::Release::R2027),
+            skpwright::unstable::ArchiveTarget::Release(skpwright::Release::R2027),
             env(),
         )
     };
@@ -1948,7 +1944,8 @@ fn a_slot_in_another_materials_folder_as_the_file_names_it_is_read_and_rewritten
         assert_eq!(normal(&m, user).png, image, "{target}: read");
         assert_eq!(normal(&m, owner).png, image, "{target}: read");
         for release in [skpwright::Release::R2025, skpwright::Release::R2027] {
-            let written = match m.to_archive_with(skpwright::ArchiveTarget::Release(release), env())
+            let written = match m
+                .to_archive_with(skpwright::unstable::ArchiveTarget::Release(release), env())
             {
                 Ok(w) => w.0,
                 Err(e) => {
@@ -2030,7 +2027,7 @@ fn slot_images(m: &Model) -> Vec<(String, [Option<Vec<u8>>; 4])> {
 fn written_with_images(what: &str, m: &Model) -> Result<(), String> {
     let (written, _) = m
         .to_archive_with(
-            skpwright::ArchiveTarget::Release(skpwright::Release::R2027),
+            skpwright::unstable::ArchiveTarget::Release(skpwright::Release::R2027),
             env(),
         )
         .map_err(|e| format!("{what}: refused: {e}"))?;
@@ -2200,7 +2197,7 @@ fn old_image_moves_off(m: &Model, user: &str, target: &str, old: &[u8]) -> Vec<M
         .into_iter()
         .map(|release| {
             let (written, _) = m
-                .to_archive_with(skpwright::ArchiveTarget::Release(release), env())
+                .to_archive_with(skpwright::unstable::ArchiveTarget::Release(release), env())
                 .unwrap_or_else(|e| panic!("{release:?}: {e}"));
             let back = Model::parse(&written).unwrap();
             assert_no_diagnostics("rewritten", &back);

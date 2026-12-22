@@ -7,7 +7,7 @@
 //! from one carries an empty [`Features`].
 
 /// The post-2017 features of a model. Empty (`is_empty`) for every model
-/// read from a stream-container file and for a 2026 file that uses none.
+/// read from a stream-container file and for an archive-container file that uses none.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Features {
     /// The model's hatch patterns, in the order of the file's hatch list
@@ -144,20 +144,20 @@ impl Features {
         p.saved || !self.environments.is_empty() || self.current_environment.is_some()
     }
 
-    /// The lowest revision of the 2026 container (§16.27) that holds every
-    /// feature of *these fields* in use: [`Revision::R17`](crate::Revision::R17)
+    /// The lowest revision of the archive container (§16.27) that holds every
+    /// feature of *these fields* in use: 17
     /// when none needs more, else the newest [`Feature::since`] among them.
     /// Two features live outside `Features`, on the section planes and in
     /// the display settings ([`Feature::SectionHatch`],
     /// [`Feature::DefaultSectionFillStyle`]); this method cannot see them,
     /// so for a whole model use
     /// [`Model::min_revision`](crate::Model::min_revision).
-    pub fn min_revision(&self) -> crate::Revision {
+    pub fn min_revision(&self) -> u16 {
         self.used()
             .into_iter()
             .map(Feature::since)
             .max()
-            .unwrap_or(crate::Revision::R17)
+            .unwrap_or(crate::Revision::R17.number())
     }
 }
 
@@ -228,13 +228,13 @@ impl Feature {
         }
     }
 
-    /// The first written revision of the 2026 container that holds the
+    /// The first written revision of the archive container that holds the
     /// feature (§16.27): 17 for one the `{26.2.0}` build holds, else 18.
-    pub fn since(self) -> crate::Revision {
+    pub fn since(self) -> u16 {
         if self.first() <= (26, 2) {
-            crate::Revision::R17
+            crate::Revision::R17.number()
         } else {
-            crate::Revision::R18
+            crate::Revision::R18.number()
         }
     }
 

@@ -6,7 +6,7 @@
 pub mod api;
 
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Symbol, Uint8Array};
-use skpwright::WriteEnv;
+use skpwright::{Release, WriteEnv};
 use wasm_bindgen::prelude::*;
 
 /// The types the generated `.d.ts` files refer to. They match
@@ -116,7 +116,7 @@ impl Model {
     /// The target the model is written for by default.
     #[wasm_bindgen(js_name = defaultTarget)]
     pub fn default_target(&self) -> String {
-        api::DEFAULT_TARGET.to_string()
+        Release::LATEST.name().to_string()
     }
 
     /// The file's thumbnail, or its preview image when it has none, as the
@@ -154,7 +154,7 @@ impl Model {
         Ok(object([
             ("bytes", Uint8Array::from(bytes.as_slice()).into()),
             ("notes", notes.into()),
-            ("target", api::name(target).into()),
+            ("target", target.name().into()),
         ])
         .unchecked_into())
     }
@@ -245,10 +245,10 @@ fn given_env(env: &JsValue) -> Result<WriteEnv, JsError> {
         .ok_or_else(|| JsError::new("unixTime must be a number"))?;
     let seed = u64::try_from(field(env, "seed")?)
         .map_err(|_| JsError::new("seed must be a bigint from 0 to 2^64 - 1"))?;
-    Ok(WriteEnv {
-        unix_time: api::unix_time(unix_time).map_err(error)?,
+    Ok(WriteEnv::new(
+        api::unix_time(unix_time).map_err(error)?,
         seed,
-    })
+    ))
 }
 
 /// The environment taken from the host: the core crate has no clock or
@@ -264,8 +264,5 @@ fn current_env() -> Result<WriteEnv, JsError> {
         .map_err(|_| JsError::new("crypto.getRandomValues is not available"))?;
     let mut seed = [0u8; 8];
     random.copy_to(&mut seed);
-    Ok(WriteEnv {
-        unix_time,
-        seed: u64::from_le_bytes(seed),
-    })
+    Ok(WriteEnv::new(unix_time, u64::from_le_bytes(seed)))
 }

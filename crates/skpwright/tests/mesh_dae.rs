@@ -241,7 +241,7 @@ fn canon_full(ring: &[[i64; 3]]) -> Vec<[i64; 3]> {
 }
 
 fn mesh_union(name: &str) -> skpwright::Mesh {
-    let runs = skpwright::geometry_runs(&corpus(name));
+    let runs = skpwright::unstable::geometry_runs(&corpus(name));
     assert!(!runs.is_empty(), "{name}: no surviving runs");
     let mut all = skpwright::Mesh::default();
     for r in runs {
@@ -401,7 +401,7 @@ fn layers_mesh_matches_dae() {
 fn soft_smooth_flags_and_mesh() {
     // The drawn box is the SECOND run (the first is a stale instance-less
     // definition, SKP_FORMAT §4j) — the .dae covers the drawn one.
-    let runs = skpwright::geometry_runs(&corpus("soft-smooth-edges.skp"));
+    let runs = skpwright::unstable::geometry_runs(&corpus("soft-smooth-edges.skp"));
     let drawn = runs.last().unwrap();
     assert_eq!(drawn.mesh.faces.len(), 6);
     assert_eq!(drawn.mesh.edges.len(), 12);
@@ -410,6 +410,6 @@ fn soft_smooth_flags_and_mesh() {
         "every drawn edge was softened+smoothed"
     );
     // And box.skp's edges are all hard.
-    let plain = skpwright::geometry_runs(&corpus("box.skp"));
+    let plain = skpwright::unstable::geometry_runs(&corpus("box.skp"));
     assert!(plain[0].mesh.edges.iter().all(|e| !e.soft && !e.smooth));
 }

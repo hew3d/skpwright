@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 
-use crate::read26::{attrs_of, entity_id, read_dictionaries, Dicts, Node, Rec};
-use crate::tree26::Record;
+use crate::archive_read::{attrs_of, entity_id, read_dictionaries, Dicts, Node, Rec};
+use crate::archive_tree::Record;
 use crate::Owner;
 
 const FOLDER: u16 = 0x3E80;
@@ -128,7 +128,7 @@ pub(crate) fn read(
     out
 }
 
-/// The folders under `n`, in pre-order, as `read26x` lists them.
+/// The folders under `n`, in pre-order, as `archive_read_features` lists them.
 fn folders(
     n: &Node<'_>,
     depth: usize,

@@ -28,13 +28,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use conformance::{identical, is_web, row, row_of, rule_values, Mode, Row, ROWS};
-use skpwright::build_mutation::{set_mutation, Change, Xml, FLAGS};
-use skpwright::{ArchiveTarget, Build, Model, WriteEnv};
+use skpwright::unstable::build_mutation::{set_mutation, Change, Xml, FLAGS};
+use skpwright::unstable::{ArchiveTarget, Build};
+use skpwright::{Model, WriteEnv};
 
-const ENV: WriteEnv = WriteEnv {
-    unix_time: 1_800_000_000,
-    seed: 11,
-};
+const ENV: WriteEnv = WriteEnv::new(1_800_000_000, 11);
 
 /// An item id and nothing a save holds.
 const NO_ITEM: u32 = 9999;
@@ -98,7 +96,7 @@ fn writer_rows() -> Vec<(&'static Row, Build)> {
         .map(|&b| {
             let (bytes, _) = probe.to_archive_with(ArchiveTarget::Build(b), ENV).unwrap();
             let m = Model::parse(&bytes).unwrap();
-            let r = row(&m.version, m.revision().unwrap().number(), is_web(&m)).unwrap();
+            let r = row(&m.version, m.revision().unwrap(), is_web(&m)).unwrap();
             (r, b)
         })
         .collect()

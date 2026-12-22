@@ -5,14 +5,14 @@
 //! of each untouched entry and the zlib-exact encoder for the rest.
 //! `model` reads the same [`Model`] as [`Model::parse`].
 
+use crate::archive_tree::Record;
 use crate::model::Error;
-use crate::tree26::Record;
 use crate::zip::{self, Entries, OutEntry};
 use crate::Model;
 
-/// The bytes before the archive of every observed 2026 file: the two
+/// The bytes before the archive of every observed archive-container file: the two
 /// string records, then `VFF`, u16 8, u16 1, the u16 revision (§16.27;
-/// 17 here, set by [`Document::blank`]) and the integrity word (§16.1).
+/// 17 here, set by [`ArchiveDocument::blank`]) and the integrity word (§16.1).
 const HEADER_MAGIC: [u8; 9] = [0x56, 0x46, 0x46, 0x08, 0x00, 0x01, 0x00, 0x11, 0x00];
 
 /// One archive entry: its decoded content, and the original compressed
@@ -60,7 +60,7 @@ fn unreproduced(flags: u16) -> bool {
 
 /// A SketchUp 2026 file, losslessly.
 #[derive(Debug, Clone)]
-pub struct Document {
+pub struct ArchiveDocument {
     header: Vec<u8>,
     version: String,
     entries: Vec<Entry>,
@@ -78,23 +78,23 @@ pub struct Document {
     source: Option<Vec<u8>>,
 }
 
-impl Document {
-    /// Open a 2026 file's bytes. Refuses what the reader refuses: no
+impl ArchiveDocument {
+    /// Open an archive-container file's bytes. Refuses what the reader refuses: no
     /// archive, a missing `model.dat`, or an entry that fails its CRC-32.
-    pub fn open(d: &[u8]) -> Result<Document, Error> {
-        if crate::detect_container(d) != crate::Container::Zip {
-            return Err(Error("not a 2026 .skp container".into()));
+    pub fn open(d: &[u8]) -> Result<ArchiveDocument, Error> {
+        if crate::detect_container(d) != crate::Container::Archive {
+            return Err(Error::not_sketchup("not a 2026 .skp container".into()));
         }
         let earlier = crate::ctx::last_copy(d);
         let d = &d[earlier..];
         let (version, _) =
-            crate::header_info(d).ok_or_else(|| Error("malformed .skp header".into()))?;
+            crate::header_info(d).ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
         let start = crate::ctx::zip_start(d)
-            .ok_or_else(|| Error("no ZIP archive after the header".into()))?;
-        let zip = zip::Archive::open(d, start).map_err(Error)?;
+            .ok_or_else(|| Error::damaged("no ZIP archive after the header".into()))?;
+        let zip = zip::Archive::open(d, start).map_err(Error::damaged)?;
         let mut entries = Vec::with_capacity(zip.entries.len());
         for e in &zip.entries {
-            let content = zip.read_entry(e).map_err(Error)?;
+            let content = zip.read_entry(e).map_err(Error::damaged)?;
             // The original stream is reused only when it is DEFLATE, the
             // one method the writer declares; a stored entry (method 0)
             // is re-encoded from its content.
@@ -107,9 +107,9 @@ impl Document {
             });
         }
         if !entries.iter().any(|e| e.name == "model.dat") {
-            return Err(Error("2026 container without model.dat".into()));
+            return Err(Error::damaged("2026 container without model.dat".into()));
         }
-        Ok(Document {
+        Ok(ArchiveDocument {
             header: d[..start].to_vec(),
             version,
             entries,
@@ -124,15 +124,15 @@ impl Document {
     }
 
     /// [`open`](Self::open) from a path.
-    pub fn read(path: impl AsRef<std::path::Path>) -> Result<Document, Error> {
-        let d = std::fs::read(path).map_err(|e| Error(e.to_string()))?;
-        Document::open(&d)
+    pub fn read(path: impl AsRef<std::path::Path>) -> Result<ArchiveDocument, Error> {
+        let d = std::fs::read(path).map_err(|e| Error::io(&e))?;
+        ArchiveDocument::open(&d)
     }
 
     /// A new, empty document with the standard header for `version`
     /// (e.g. `{26.2.0}`) and `revision`, and no entries; the authoring
     /// path fills it.
-    pub(crate) fn blank(version: &str, revision: crate::Revision) -> Document {
+    pub(crate) fn blank(version: &str, revision: crate::Revision) -> ArchiveDocument {
         let mut header = Vec::new();
         for s in ["SketchUp Model", version] {
             header.extend([0xFF, 0xFE, 0xFF, s.encode_utf16().count() as u8]);
@@ -142,7 +142,7 @@ impl Document {
         let at = header.len() - 2;
         header[at..].copy_from_slice(&revision.number().to_le_bytes());
         header.extend(crate::env::random_bytes());
-        Document {
+        ArchiveDocument {
             header,
             version: version.to_string(),
             entries: Vec::new(),
@@ -234,7 +234,7 @@ impl Document {
     pub fn tree(&mut self) -> Result<Record, Error> {
         let dat = self
             .entry("model.dat")
-            .ok_or_else(|| Error("2026 container without model.dat".into()))?;
+            .ok_or_else(|| Error::damaged("2026 container without model.dat".into()))?;
         let mut notes = Vec::new();
         let tree = Record::parse_model_dat(dat, &mut notes)?;
         self.notes = notes;
@@ -306,7 +306,7 @@ impl Document {
                 out[at..].copy_from_slice(&w.to_le_bytes());
             }
         }
-        out.extend(zip::write_archive(&out_entries).map_err(Error)?);
+        out.extend(zip::write_archive(&out_entries).map_err(Error::limit)?);
         Ok(out)
     }
 
@@ -323,7 +323,7 @@ impl Document {
 
     /// [`write`](Self::write) to a path.
     pub fn write_to(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
-        std::fs::write(path, self.write()?).map_err(|e| Error(e.to_string()))
+        std::fs::write(path, self.write()?).map_err(|e| Error::io(&e))
     }
 
     /// Check the document against `file`, the bytes it was opened from:
@@ -342,17 +342,17 @@ impl Document {
                 .zip(file)
                 .position(|(a, b)| a != b)
                 .unwrap_or(written.len().min(file.len()));
-            return Err(Error(format!(
+            return Err(Error::damaged(format!(
                 "the file does not reproduce from its archive: first difference at {at:#x}"
             )));
         }
         let dat = self
             .entry("model.dat")
-            .ok_or_else(|| Error("2026 container without model.dat".into()))?;
+            .ok_or_else(|| Error::damaged("2026 container without model.dat".into()))?;
         let mut notes = Vec::new();
         let tree = Record::parse_model_dat(dat, &mut notes)?;
         if let Some(note) = notes.first() {
-            return Err(Error(note.clone()));
+            return Err(Error::damaged(note.clone()));
         }
         let back = tree.to_bytes();
         if back != dat {
@@ -361,7 +361,7 @@ impl Document {
                 .zip(dat)
                 .position(|(a, b)| a != b)
                 .unwrap_or(back.len().min(dat.len()));
-            return Err(Error(format!(
+            return Err(Error::damaged(format!(
                 "model.dat does not reproduce from its records: first difference at {at:#x}"
             )));
         }
@@ -420,7 +420,7 @@ impl Document {
         }
         let dat = self
             .entry("model.dat")
-            .ok_or_else(|| Error("2026 container without model.dat".into()))?;
+            .ok_or_else(|| Error::damaged("2026 container without model.dat".into()))?;
         let mut notes = Vec::new();
         let tree = Record::parse_model_dat(dat, &mut notes)?;
         let _ = writeln!(out, "model.dat:");
@@ -433,12 +433,12 @@ impl Document {
 
     /// The document as a [`Model`] — the same decode as [`Model::parse`].
     pub fn model(&self) -> Result<Model, Error> {
-        let mut m = crate::read26::parse_entries(
+        let mut m = crate::archive_read::parse_entries(
             self,
             self.version.clone(),
             crate::revision::header_revision(&self.header),
         )?;
-        crate::read26::note_earlier_copy(&mut m, self.earlier);
+        crate::archive_read::note_earlier_copy(&mut m, self.earlier);
         Ok(m)
     }
 
@@ -448,16 +448,16 @@ impl Document {
     /// container or from another program. The revision is the lowest
     /// that holds the content and no lower than the model's own
     /// ([`ArchiveTarget::ByContent`](crate::ArchiveTarget::ByContent)).
-    pub fn from_model(model: &Model) -> Result<Document, Error> {
-        crate::build26::from_model(model, crate::ArchiveTarget::ByContent)
+    pub fn from_model(model: &Model) -> Result<ArchiveDocument, Error> {
+        crate::archive_build::from_model(model, crate::ArchiveTarget::ByContent)
     }
 
     /// [`from_model`](Self::from_model) with the save time and seed taken
     /// from `env` rather than the system: a reproducible file, or one
     /// written where there is no system clock.
-    pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<Document, Error> {
+    pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<ArchiveDocument, Error> {
         crate::env::with_env(env, || {
-            crate::build26::from_model(model, crate::ArchiveTarget::ByContent)
+            crate::archive_build::from_model(model, crate::ArchiveTarget::ByContent)
         })
     }
 
@@ -467,8 +467,11 @@ impl Document {
     /// revision 18 holds with a note for each kind of thing left out
     /// ([`notes`](Self::notes)); `Revision::R18` a file of SketchUp 2027
     /// (`{27.0.267}`). Any other revision is an error.
-    pub fn from_model_for(model: &Model, target: crate::ArchiveTarget) -> Result<Document, Error> {
-        crate::build26::from_model(model, target)
+    pub fn from_model_for(
+        model: &Model,
+        target: crate::ArchiveTarget,
+    ) -> Result<ArchiveDocument, Error> {
+        crate::archive_build::from_model(model, target)
     }
 
     /// Put the entries in the order SketchUp writes them: `meta/`,
@@ -514,7 +517,7 @@ impl Document {
     }
 }
 
-impl Entries for Document {
+impl Entries for ArchiveDocument {
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(self.entry(name).map(<[u8]>::to_vec))
     }
@@ -555,7 +558,7 @@ mod tests {
     fn open_write_is_identity_with_and_without_repack() {
         for p in corpus_files() {
             let d = std::fs::read(&p).unwrap();
-            let mut doc = Document::open(&d).unwrap();
+            let mut doc = ArchiveDocument::open(&d).unwrap();
             let w = doc.write().unwrap();
             if w != d {
                 let at = w
@@ -591,7 +594,7 @@ mod tests {
     fn document_model_equals_model_parse() {
         for p in corpus_files() {
             let d = std::fs::read(&p).unwrap();
-            let doc = Document::open(&d).unwrap();
+            let doc = ArchiveDocument::open(&d).unwrap();
             let a = Model::parse(&d).unwrap();
             let b = doc.model().unwrap();
             assert_eq!(a.to_json(), b.to_json(), "{}", p.display());
@@ -612,7 +615,7 @@ mod tests {
                     continue;
                 }
                 let d = std::fs::read(&p).unwrap();
-                let doc = Document::open(&d).unwrap();
+                let doc = ArchiveDocument::open(&d).unwrap();
                 let crcs: Vec<u32> = doc.entries.iter().map(|e| zip::crc32(&e.content)).collect();
                 match doc.integrity_word(&crcs) {
                     Some(w) => {
@@ -630,10 +633,10 @@ mod tests {
 
     #[test]
     fn blank_header_matches_the_corpus_shape() {
-        let doc = Document::blank("{26.2.0}", crate::Revision::R17);
+        let doc = ArchiveDocument::blank("{26.2.0}", crate::Revision::R17);
         assert_eq!(doc.header.len(), 0x41);
         assert_eq!(&doc.header[0x34..0x3d], &HEADER_MAGIC);
-        let r18 = Document::blank("{27.0.267}", crate::Revision::R18);
+        let r18 = ArchiveDocument::blank("{27.0.267}", crate::Revision::R18);
         assert_eq!(crate::revision::header_revision(&r18.header), Some(0x12));
         assert_eq!(&doc.header[0x20..0x24], &[0xFF, 0xFE, 0xFF, 8]);
         assert_eq!(
@@ -654,19 +657,19 @@ mod tests {
     fn stored_entries_are_reencoded_on_write() {
         let d = std::fs::read(&corpus_files()[0]).unwrap();
         let start = crate::ctx::zip_start(&d).unwrap();
-        let dat = Document::open(&d)
+        let dat = ArchiveDocument::open(&d)
             .unwrap()
             .entry("model.dat")
             .unwrap()
             .to_vec();
         let mut file = d[..start].to_vec();
         file.extend(crate::zip::tests::stored_archive(b"model.dat", &dat, b""));
-        let doc = Document::open(&file).unwrap();
+        let doc = ArchiveDocument::open(&file).unwrap();
         // `write` returns an unedited file as it is; `rebuild` is the
         // writer.
         let written = doc.rebuild().unwrap();
         assert_ne!(written, file);
-        let again = Document::open(&written).unwrap();
+        let again = ArchiveDocument::open(&written).unwrap();
         assert_eq!(again.entry("model.dat").unwrap(), &dat[..]);
         assert_eq!(
             again.model().unwrap().geometry.len(),

@@ -1,6 +1,6 @@
 //! The stream container's archive codec (`docs/WRITING.md`, SKP_FORMAT §3):
 //! one type that both reads and writes the MFC `CArchive` object stream, so
-//! every record layout in [`crate::file17`] is written once and serves both
+//! every record layout in [`crate::stream_file`] is written once and serves both
 //! directions. Reading fills a value from the stream; writing emits the
 //! value. A layout that reads a file and writes it back reproduces the
 //! bytes, because the two directions cannot disagree about a field.
@@ -14,9 +14,9 @@
 
 use std::collections::HashMap;
 
-use crate::file17::{Body, Obj, Ptr};
 use crate::model::Error;
 use crate::release::ClassVersions;
+use crate::stream_file::{Body, Obj, Ptr};
 use crate::Release;
 
 pub(crate) type R<T = ()> = Result<T, Error>;
@@ -162,12 +162,20 @@ pub(crate) struct Ar<'a> {
     inlined: u32,
     /// Writing: objects named by reference only, written where the
     /// first reference to them falls (a flattened file,
-    /// [`crate::file17::write_flat`]).
+    /// [`crate::stream_file::write_flat`]).
     pub pending: HashMap<u32, Body>,
 }
 
-fn err<T>(msg: String) -> R<T> {
-    Err(Error(msg))
+fn damaged<T>(msg: String) -> R<T> {
+    Err(Error::damaged(msg))
+}
+
+fn invalid_model<T>(msg: String) -> R<T> {
+    Err(Error::invalid_model(msg))
+}
+
+fn truncated<T>(msg: String) -> R<T> {
+    Err(Error::truncated(msg))
 }
 
 impl<'a> Ar<'a> {
@@ -316,6 +324,16 @@ impl<'a> Ar<'a> {
         self.rd.is_some()
     }
 
+    /// A layout failure: the file is damaged when reading, the model
+    /// cannot be written when writing.
+    pub fn layout_err(&self, msg: String) -> Error {
+        if self.reading() {
+            Error::damaged(msg)
+        } else {
+            Error::invalid_model(msg)
+        }
+    }
+
     /// The stream offset: bytes read, or bytes written.
     pub fn pos(&self) -> usize {
         if self.reading() {
@@ -369,7 +387,7 @@ impl<'a> Ar<'a> {
                     .pos
                     .checked_add(v.len())
                     .filter(|&e| e <= d.len())
-                    .ok_or_else(|| Error(format!("stream ends at {:#x}", self.pos)))?;
+                    .ok_or_else(|| Error::truncated(format!("stream ends at {:#x}", self.pos)))?;
                 v.copy_from_slice(&d[self.pos..end]);
                 self.pos = end;
             }
@@ -386,14 +404,14 @@ impl<'a> Ar<'a> {
                     .pos
                     .checked_add(n)
                     .filter(|&e| e <= d.len())
-                    .ok_or_else(|| Error(format!("stream ends at {:#x}", self.pos)))?;
+                    .ok_or_else(|| Error::truncated(format!("stream ends at {:#x}", self.pos)))?;
                 v.clear();
                 v.extend_from_slice(&d[self.pos..end]);
                 self.pos = end;
             }
             None => {
                 if v.len() != n {
-                    return err(format!("a {n}-byte block holds {} bytes", v.len()));
+                    return invalid_model(format!("a {n}-byte block holds {} bytes", v.len()));
                 }
                 self.out.extend_from_slice(v);
             }
@@ -446,11 +464,11 @@ impl<'a> Ar<'a> {
     /// against the bytes that remain (every element takes at least one).
     pub fn count(&mut self, len: usize) -> R<usize> {
         let mut n = u32::try_from(len)
-            .map_err(|_| Error(format!("a list of {len} elements exceeds the u32 count")))?;
+            .map_err(|_| Error::limit(format!("a list of {len} elements exceeds the u32 count")))?;
         self.u32(&mut n)?;
         let n = n as usize;
         if self.reading() && n > self.remaining() {
-            return err(format!(
+            return truncated(format!(
                 "count {n} at {:#x} exceeds the {} bytes that remain",
                 self.pos - 4,
                 self.remaining()
@@ -470,7 +488,7 @@ impl<'a> Ar<'a> {
             let mut m = [0u8; 3];
             self.bytes(&mut m)?;
             if m != [0xFF, 0xFE, 0xFF] {
-                return err(format!("no string record at {at:#x}: {m:02x?}"));
+                return damaged(format!("no string record at {at:#x}: {m:02x?}"));
             }
             let mut b = 0u8;
             self.u8(&mut b)?;
@@ -489,7 +507,7 @@ impl<'a> Ar<'a> {
                 .map(|x| x > self.remaining())
                 .unwrap_or(true)
             {
-                return err(format!(
+                return truncated(format!(
                     "string of {n} units at {at:#x} runs past the stream"
                 ));
             }
@@ -510,8 +528,8 @@ impl<'a> Ar<'a> {
                 self.out.push(0xFF);
                 self.out.extend_from_slice(&(n as u16).to_le_bytes());
             } else {
-                let n32 =
-                    u32::try_from(n).map_err(|_| Error("string exceeds the u32 length".into()))?;
+                let n32 = u32::try_from(n)
+                    .map_err(|_| Error::limit("string exceeds the u32 length".into()))?;
                 self.out.extend_from_slice(&[0xFF, 0xFF, 0xFF]);
                 self.out.extend_from_slice(&n32.to_le_bytes());
             }
@@ -538,7 +556,7 @@ impl<'a> Ar<'a> {
                 self.u16(&mut w)?;
                 n = w as usize;
                 if w == 0xFFFE {
-                    return err(format!(
+                    return damaged(format!(
                         "string at {at:#x} starts with the UTF-16 marker in an 8-bit file"
                     ));
                 }
@@ -549,7 +567,7 @@ impl<'a> Ar<'a> {
                 }
             }
             if n > self.remaining() {
-                return err(format!(
+                return truncated(format!(
                     "string of {n} bytes at {at:#x} runs past the stream"
                 ));
             }
@@ -571,14 +589,14 @@ impl<'a> Ar<'a> {
                 self.out.push(0xFF);
                 self.out.extend_from_slice(&(n as u16).to_le_bytes());
             } else {
-                let n32 =
-                    u32::try_from(n).map_err(|_| Error("string exceeds the u32 length".into()))?;
+                let n32 = u32::try_from(n)
+                    .map_err(|_| Error::limit("string exceeds the u32 length".into()))?;
                 self.out.extend_from_slice(&[0xFF, 0xFF, 0xFF]);
                 self.out.extend_from_slice(&n32.to_le_bytes());
             }
             for u in &v.0 {
                 let b = u8::try_from(*u).map_err(|_| {
-                    Error(format!(
+                    Error::invalid_model(format!(
                         "character {u:#x} does not fit the 8-bit string form"
                     ))
                 })?;
@@ -601,7 +619,7 @@ impl<'a> Ar<'a> {
             let mut mask = 0u8;
             self.u8(&mut mask)?;
             if mask > 0x0F {
-                return err(format!("persistent id mask {mask:#x} at {at:#x}"));
+                return damaged(format!("persistent id mask {mask:#x} at {at:#x}"));
             }
             let mut pid = 0u32;
             for k in 0..4 {
@@ -609,7 +627,7 @@ impl<'a> Ar<'a> {
                     let mut b = 0u8;
                     self.u8(&mut b)?;
                     if b == 0 {
-                        return err(format!("persistent id at {at:#x} stores a zero byte"));
+                        return damaged(format!("persistent id at {at:#x} stores a zero byte"));
                     }
                     pid |= u32::from(b) << (8 * k);
                 }
@@ -636,10 +654,10 @@ impl<'a> Ar<'a> {
     pub fn ptr(&mut self, p: &mut Ptr) -> R {
         self.depth += 1;
         let r = if self.depth > MAX_DEPTH {
-            err(format!(
+            Err(self.layout_err(format!(
                 "objects nest deeper than {MAX_DEPTH} at {:#x}",
                 self.pos()
-            ))
+            )))
         } else if self.reading() {
             self.read_ptr().map(|v| *p = v)
         } else {
@@ -661,9 +679,9 @@ impl<'a> Ar<'a> {
         };
         match class {
             Some(c) if classes.contains(&c) => Ok(()),
-            other => err(format!(
+            other => Err(self.layout_err(format!(
                 "pointer at {at:#x} names {other:?}, expected one of {classes:?}"
-            )),
+            ))),
         }
     }
 
@@ -678,20 +696,20 @@ impl<'a> Ar<'a> {
                 self.u16(&mut schema)?;
                 self.u16(&mut len)?;
                 if len > 64 {
-                    return err(format!("class name of {len} bytes at {at:#x}"));
+                    return damaged(format!("class name of {len} bytes at {at:#x}"));
                 }
                 let mut name = vec![0u8; len as usize];
                 self.bytes(&mut name)?;
                 let name = String::from_utf8(name)
-                    .map_err(|_| Error(format!("class name at {at:#x} is not ASCII")))?;
+                    .map_err(|_| Error::damaged(format!("class name at {at:#x} is not ASCII")))?;
                 let class = Body::static_name(&name).ok_or_else(|| {
-                    Error(format!(
+                    Error::unsupported_release(format!(
                         "{}: class {name} at {at:#x} has no layout",
-                        crate::file17::UNSUPPORTED
+                        crate::stream_file::UNSUPPORTED
                     ))
                 })?;
                 if self.schemas.insert(name.clone(), schema).is_some() {
-                    return err(format!("class {name} declared twice, at {at:#x}"));
+                    return damaged(format!("class {name} declared twice, at {at:#x}"));
                 }
                 self.slots += 1;
                 self.class_at.insert(self.slots, class);
@@ -715,13 +733,13 @@ impl<'a> Ar<'a> {
         let id = self.slots;
         self.object_at.insert(id, class);
         let mut body = Body::new(class)
-            .ok_or_else(|| Error(format!("no layout for class {class} at {at:#x}")))?;
+            .ok_or_else(|| Error::damaged(format!("no layout for class {class} at {at:#x}")))?;
         if let Some(c) = self.collected.as_mut() {
             // The slot is taken before the body is read: the objects
             // inside it take the slots that follow.
             c.map
                 .try_reserve(1)
-                .map_err(|_| Error(crate::carchive::OUT_OF_MEMORY.into()))?;
+                .map_err(|_| Error::damaged(crate::carchive::OUT_OF_MEMORY.into()))?;
             c.map
                 .push(crate::carchive::Slot::Object(crate::entity::Entity::Other(
                     class.to_string(),
@@ -732,8 +750,8 @@ impl<'a> Ar<'a> {
                 ..Default::default()
             });
         }
-        let read = crate::file17::layout(self, &mut body)
-            .map_err(|e| Error(format!("{class} at {at:#x}: {}", e.0)));
+        let read = crate::stream_file::layout(self, &mut body)
+            .map_err(|e| e.prefixed(&format!("{class} at {at:#x}: ")));
         let frame = self.open.pop();
         read?;
         let (Some(c), Some(mut frame)) = (self.collected.as_mut(), frame) else {
@@ -741,14 +759,14 @@ impl<'a> Ar<'a> {
         };
         (frame.end, frame.last) = (self.pos, self.slots);
         c.map[id as usize] =
-            crate::carchive::Slot::Object(crate::read17::entity(&body, &frame, c.release));
-        if let Some(container) = crate::read17::attributes_of(&body) {
+            crate::carchive::Slot::Object(crate::stream_read::entity(&body, &frame, c.release));
+        if let Some(container) = crate::stream_read::attributes_of(&body) {
             c.attributes.push((id, container));
         }
         if matches!(body, Body::Def(_)) {
             c.definitions.push(frame);
         }
-        if crate::read17::kept(&body) {
+        if crate::stream_read::kept(&body) {
             c.records.insert(id, body);
         }
         Ok(Ptr::Ref(id))
@@ -756,7 +774,7 @@ impl<'a> Ar<'a> {
 
     fn class_ref(&self, slot: u32, at: usize) -> R<&'static str> {
         self.class_at.get(&slot).copied().ok_or_else(|| {
-            Error(format!(
+            Error::damaged(format!(
                 "class reference to slot {slot} at {at:#x} names no class"
             ))
         })
@@ -764,7 +782,7 @@ impl<'a> Ar<'a> {
 
     fn back_ref(&self, slot: u32, at: usize) -> R<Ptr> {
         if !self.object_at.contains_key(&slot) {
-            return err(format!(
+            return damaged(format!(
                 "back-reference to slot {slot} at {at:#x} names no object"
             ));
         }
@@ -781,7 +799,7 @@ impl<'a> Ar<'a> {
             }
             Ptr::Ref(id) => {
                 let slot = *self.slot_of_id.get(id).ok_or_else(|| {
-                    Error(format!(
+                    Error::invalid_model(format!(
                         "reference to object {id}, which is not written yet"
                     ))
                 })?;
@@ -796,10 +814,9 @@ impl<'a> Ar<'a> {
                 let class = o.body.class_name();
                 match self.slot_of_class.get(class).copied() {
                     None => {
-                        let schema = *self
-                            .schemas
-                            .get(class)
-                            .ok_or_else(|| Error(format!("no schema for class {class}")))?;
+                        let schema = *self.schemas.get(class).ok_or_else(|| {
+                            Error::invalid_model(format!("no schema for class {class}"))
+                        })?;
                         self.out.extend_from_slice(&W_NEW_CLASS.to_le_bytes());
                         self.out.extend_from_slice(&schema.to_le_bytes());
                         self.out
@@ -822,12 +839,12 @@ impl<'a> Ar<'a> {
                     .slots
                     .checked_add(1)
                     .filter(|s| *s < DW_BIG_CLASS)
-                    .ok_or_else(|| Error("the store map is full".into()))?;
+                    .ok_or_else(|| Error::limit("the store map is full".into()))?;
                 if self.slot_of_id.insert(o.id, self.slots).is_some() {
-                    return err(format!("object id {} is written twice", o.id));
+                    return invalid_model(format!("object id {} is written twice", o.id));
                 }
-                crate::file17::layout(self, &mut o.body)
-                    .map_err(|e| Error(format!("{class}: {}", e.0)))?;
+                crate::stream_file::layout(self, &mut o.body)
+                    .map_err(|e| e.prefixed(&format!("{class}: ")))?;
             }
         }
         Ok(())
@@ -844,9 +861,9 @@ impl<'a> Ar<'a> {
             self.inlined += 1;
             let id = INLINE_IDS + self.inlined;
             let mut body = Body::new(class)
-                .ok_or_else(|| Error(format!("no layout for class {class} at {at:#x}")))?;
-            crate::file17::layout(self, &mut body)
-                .map_err(|e| Error(format!("{class} in place at {at:#x}: {}", e.0)))?;
+                .ok_or_else(|| Error::damaged(format!("no layout for class {class} at {at:#x}")))?;
+            crate::stream_file::layout(self, &mut body)
+                .map_err(|e| e.prefixed(&format!("{class} in place at {at:#x}: ")))?;
             if let Some(c) = self.collected.as_mut() {
                 c.records.insert(id, body);
                 *p = Ptr::Ref(id);
@@ -861,9 +878,11 @@ impl<'a> Ar<'a> {
             }
         }
         match p {
-            Ptr::New(o) if o.body.class_name() == class => crate::file17::layout(self, &mut o.body)
-                .map_err(|e| Error(format!("{class} in place: {}", e.0))),
-            _ => err(format!("{class} in place at {at:#x} is not one")),
+            Ptr::New(o) if o.body.class_name() == class => {
+                crate::stream_file::layout(self, &mut o.body)
+                    .map_err(|e| e.prefixed(&format!("{class} in place: ")))
+            }
+            _ => Err(self.layout_err(format!("{class} in place at {at:#x} is not one"))),
         }
     }
 
@@ -901,7 +920,7 @@ impl<'a> Ar<'a> {
         }
         for p in v.iter_mut() {
             if *p == Ptr::Null {
-                return err("a null pointer inside a null-terminated list".into());
+                return Err(self.layout_err("a null pointer inside a null-terminated list".into()));
             }
             self.ptr(p)?;
         }

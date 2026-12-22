@@ -27,8 +27,29 @@ fi
 step "cargo fmt" cargo fmt --all --check
 step "clippy" cargo clippy --workspace --all-targets -- -D warnings
 step "clippy (mutation)" cargo clippy --workspace --all-targets --features skpwright/mutation -- -D warnings
-step "test" cargo test --workspace --release
+# skpwright-api-tests is excluded here: a workspace-wide build unifies the
+# `unstable` feature on, which breaks its compile_fail doctests. It runs on its
+# own below, where only the stable tier is built.
+step "test" cargo test --workspace --release --exclude skpwright-api-tests
 step "test (mutation)" cargo test --release -p skpwright --features mutation --test mutation --test mutation_builds
+
+# Single-package runs: only these leave `unstable` off, so only they prove the
+# stable tier.
+step "clippy (stable lib)" cargo clippy -p skpwright --lib -- -D warnings
+step "test (api-tests)" cargo test --release -p skpwright-api-tests
+step "check (capi)" cargo check -p skpwright-capi
+step "doc" env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p skpwright
+
+# cargo-semver-checks, pinned; installed once into SKPWRIGHT_CI_TOOLS (not the
+# cargo bin directory, which holds rustup's proxies). The baseline is the
+# newest release on crates.io.
+SEMVER_CHECKS_VERSION=0.52.0
+SKPWRIGHT_CI_TOOLS=${SKPWRIGHT_CI_TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/skpwright-ci-tools}
+PATH="$SKPWRIGHT_CI_TOOLS/bin:$PATH"
+if ! cargo semver-checks --version 2>/dev/null | grep -q " $SEMVER_CHECKS_VERSION"; then
+  step "install cargo-semver-checks" cargo install --locked --version "$SEMVER_CHECKS_VERSION" --root "$SKPWRIGHT_CI_TOOLS" cargo-semver-checks
+fi
+step "semver" cargo semver-checks -p skpwright --default-features
 
 # scripts/verify.sh needs Node (the Kaitai compiler) and Python (kaitaistruct);
 # CI runs it on Linux only.

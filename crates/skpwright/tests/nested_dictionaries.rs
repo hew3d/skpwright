@@ -23,10 +23,8 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 
 use common::{corpus_bytes, model, sha256};
-use skpwright::{
-    ArchiveTarget, Attributes, Build, Diagnostic, Dictionary, Model, Owner, Record, Release,
-    StreamDocument, Value,
-};
+use skpwright::unstable::{ArchiveTarget, Build, Record, StreamDocument};
+use skpwright::{Attributes, Diagnostic, Dictionary, Model, Owner, Release, Value};
 use written::*;
 
 const BOX: &str = "2026/box.skp";

@@ -5,56 +5,74 @@
 //! 2021 to 2025 use it too). Both containers yield the same [`Model`].
 //! Derived solely from observed `.skp` files and
 //! their COLLADA exports — no Trimble SDK. It writes both containers:
-//! [`Model::write`] authors a 2026 file from a model and [`Model::write_as`]
-//! a file of any release from 3 to 2020; [`Document`] and [`StreamDocument`]
-//! edit a file of either container in place. See `docs/SKP_FORMAT.md` for
+//! [`Model::to_bytes`] and [`Model::write`] author a file of any release
+//! from a model, 2027 by default; the document types edit a file of either
+//! container in place. See `docs/SKP_FORMAT.md` for
 //! the format and `docs/SDK.md` for how to use this crate.
 
-mod ar17;
-mod build17;
-mod build26;
-mod build26x;
+#![forbid(unsafe_code)]
+// Without the `unstable` feature the tier's items are crate-private and
+// some have no caller.
+#![cfg_attr(not(feature = "unstable"), allow(dead_code))]
+
+#[macro_use]
+mod macros;
+
+mod archive_build;
+mod archive_build_features;
+mod archive_doc;
+mod archive_edit;
+mod archive_owners;
+mod archive_read;
+mod archive_read_features;
+mod archive_settings;
+mod archive_tree;
+mod archive_xml;
 mod builds;
 mod carchive;
 mod carried;
-pub mod ctx;
+mod ctx;
 mod deflate;
-mod doc17;
-mod doc26;
-mod edit26;
+mod document;
 mod entity;
 mod env;
 mod extract;
 mod features;
-mod file17;
 mod header;
 mod history;
 mod matdict;
 mod matwalk;
 mod mesh;
 mod model;
-mod owners26;
-mod read17;
-mod read26;
-mod read26x;
 mod release;
 mod resolve;
 mod revision;
 mod settings;
-mod settings17;
-mod settings26;
-mod tree26;
+mod stream_ar;
+mod stream_build;
+mod stream_doc;
+mod stream_file;
+mod stream_read;
+mod stream_settings;
 mod walk;
 mod walk2;
-mod xml26;
+mod write;
 mod zip;
 
-#[doc(hidden)]
-pub use builds::Build;
-pub use carchive::{mfc_strlen, Stall};
-pub use ctx::{detect_container, Container, Ctx};
-pub use doc17::StreamDocument;
-pub use doc26::Document;
+// The items below belong to the `unstable` tier: they are reachable inside
+// the crate and, with the feature, through [`unstable`].
+#[allow(unused_imports)]
+pub(crate) use archive_doc::ArchiveDocument;
+#[allow(unused_imports)]
+pub(crate) use archive_tree::{Body, Record};
+#[allow(unused_imports)]
+pub(crate) use builds::Build;
+#[allow(unused_imports)]
+pub(crate) use carchive::{mfc_strlen, Stall};
+#[allow(unused_imports)]
+pub(crate) use ctx::Ctx;
+pub use ctx::{detect_container, Container};
+pub use document::{inspect, Document, FileInfo};
 pub use env::WriteEnv;
 pub use features::{
     Crs, CurrentStyle, Environment, EnvironmentImage, Feature, Features, HatchLine, HatchPattern,
@@ -62,17 +80,17 @@ pub use features::{
     ProcedureKind, ProcedureResult, RenderHatch, Snap,
 };
 pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
-pub use tree26::{Body, Record};
+#[allow(unused_imports)]
+pub(crate) use stream_doc::StreamDocument;
+pub use write::{Note, WriteOptions, Written};
 // `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
-#[cfg(feature = "mutation")]
-pub use builds::mutation as build_mutation;
 #[doc(hidden)]
 pub use carried::Carried;
-pub use model::{Error, Model, Node};
-#[cfg(feature = "mutation")]
-pub use release::mutation;
+pub use model::{Error, ErrorKind, Model, Node};
 pub use release::Release;
-pub use revision::{ArchiveTarget, Revision, SaveEntry};
+pub use revision::SaveEntry;
+#[allow(unused_imports)]
+pub(crate) use revision::{ArchiveTarget, Revision};
 pub(crate) use settings::WorkingStyle;
 pub use settings::{
     Anchor, Animation, Axes, Behavior, Camera, Dimension, DimensionDefaults, Font, Leader,
@@ -80,43 +98,97 @@ pub use settings::{
     Style, StyleItem, StyleValue, Text, TextDefaults, Units, Watermark,
 };
 
+#[cfg(feature = "unstable")]
+pub mod unstable {
+    //! Items exempt from the stability promise: they may change or go in
+    //! any release. This module exists only with the `unstable` feature.
+
+    pub use crate::archive_doc::ArchiveDocument;
+    pub use crate::archive_tree::{Body, Record};
+    #[cfg(feature = "mutation")]
+    pub use crate::builds::mutation as build_mutation;
+    pub use crate::builds::Build;
+    pub use crate::carchive::{mfc_strlen, Stall};
+    pub use crate::ctx::Ctx;
+    #[cfg(feature = "mutation")]
+    pub use crate::release::mutation;
+    pub use crate::revision::{ArchiveTarget, Revision};
+    pub use crate::stream_doc::StreamDocument;
+
+    /// Header-only identification: `(version, model_guid)`. Works even
+    /// when the container is unreadable past the fixed header. The model
+    /// GUID is a per-model identifier the stream container's header
+    /// carries (SKP_FORMAT §2); it is `None` for any other container.
+    pub fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
+        crate::header_info(d)
+    }
+
+    /// The records of a file of either container as text.
+    pub fn records(d: &[u8]) -> Result<String, crate::Error> {
+        crate::records(d)
+    }
+
+    /// The class inventory a stream-container file states up front.
+    pub fn inventory(d: &[u8]) -> Result<Vec<(String, u32)>, Stall> {
+        crate::inventory(d)
+    }
+
+    /// Whether a stream-container file is in the 8-bit string form
+    /// (SKP_FORMAT §2).
+    pub fn is_8bit_form(d: &[u8]) -> bool {
+        crate::is_8bit_form(d)
+    }
+
+    /// The candidate geometry runs of a stream-container file.
+    pub fn geometry_runs(d: &[u8]) -> Vec<crate::GeometryRun> {
+        crate::geometry_runs(d)
+    }
+
+    /// [`geometry_runs`] plus every recorded [`crate::Diagnostic`].
+    pub fn geometry_runs_with_diagnostics(
+        d: &[u8],
+    ) -> (Vec<crate::GeometryRun>, Vec<crate::Diagnostic>) {
+        crate::geometry_runs_with_diagnostics(d)
+    }
+}
+
 /// Check a file of either container against everything known of its
-/// format: [`Document::verify`] for a 2026 file, [`StreamDocument::verify`]
-/// for a file of any release from 3 to 2020. A file that passes is
-/// understood completely. A stream-container file is held to the grammar
-/// alone, so one that [`StreamDocument::open`] refuses for its in-place
-/// setters can still pass.
+/// format: an archive-container file is checked as [`Document::verify`]
+/// checks it, a stream-container file of any release from 3 to 2020 by
+/// the whole grammar. A file that passes is understood completely. A
+/// stream-container file is held to the grammar alone, so one that
+/// [`Document::parse`] refuses for its in-place setters can still pass.
 pub fn verify(d: &[u8]) -> Result<(), Error> {
     match detect_container(d) {
-        Container::Zip => Document::open(d)?.verify(d),
-        Container::Stream => doc17::verify(d),
-        Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
+        Container::Archive => ArchiveDocument::open(d)?.verify(d),
+        Container::Stream => stream_doc::verify(d),
+        Container::Unknown => Err(Error::not_sketchup("not a SketchUp .skp file".into())),
     }
 }
 
 /// The records of a file of either container as text:
 /// [`Document::records`] or [`StreamDocument::records`].
-pub fn records(d: &[u8]) -> Result<String, Error> {
+pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
     match detect_container(d) {
-        Container::Zip => Document::open(d)?.records(),
-        Container::Stream => doc17::records(d),
-        Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
+        Container::Archive => ArchiveDocument::open(d)?.records(),
+        Container::Stream => stream_doc::records(d),
+        Container::Unknown => Err(Error::not_sketchup("not a SketchUp .skp file".into())),
     }
 }
 
 /// A file of either container written anew from its content: every
-/// archive entry of a 2026 file encoded again, a stream-container file
+/// archive entry of an archive-container file encoded again, a stream-container file
 /// written from its records. The bytes are the file's own for a file
 /// SketchUp saved.
 pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
     match detect_container(d) {
-        Container::Zip => {
-            let mut doc = Document::open(d)?;
+        Container::Archive => {
+            let mut doc = ArchiveDocument::open(d)?;
             doc.repack();
             doc.write()
         }
-        Container::Stream => doc17::repacked(d),
-        Container::Unknown => Err(Error("not a SketchUp .skp file".into())),
+        Container::Stream => stream_doc::repacked(d),
+        Container::Unknown => Err(Error::not_sketchup("not a SketchUp .skp file".into())),
     }
 }
 
@@ -125,7 +197,7 @@ pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
 /// say WHAT a file is before refusing it. The model GUID is a per-model
 /// identifier the stream container's header carries (SKP_FORMAT §2);
 /// it is `None` for any other container, whose header has no such field.
-pub fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
+pub(crate) fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
     let d = &d[ctx::last_copy(d)..];
     let h = header::parse_header(d)?;
     let guid = (detect_container(d) == Container::Stream).then_some(h.model_guid);
@@ -172,7 +244,7 @@ pub struct Definition {
     pub thumbnail_camera: Option<Camera>,
     /// A point a stream-container file stores with a definition (§7.1), meters:
     /// zero in most files, and not the component's axes origin (Change
-    /// Axes leaves it); its meaning is not decoded. A 2026 file has no
+    /// Axes leaves it); its meaning is not decoded. An archive-container file has no
     /// place for it.
     pub point_m: [f64; 3],
     /// A flag both containers store with a definition (§7.1, `0x1582`),
@@ -238,7 +310,7 @@ pub struct Instance {
     /// §4q drawbase layer slot; `None` on the byte-scan fallback.
     pub layer: Option<u16>,
     /// The placing object's GLOBAL map slot (§4s) on the stream container's
-    /// continuous walk; `None` on the byte-scan fallback and on 2026 files,
+    /// continuous walk; `None` on the byte-scan fallback and on archive-container files,
     /// which have no store map.
     pub slot: Option<usize>,
     /// The placement's own 16-byte GUID, hex; empty when unknown.
@@ -542,7 +614,7 @@ pub enum Value {
     /// [`Instance::transform`] is another 13-number transform with the
     /// same order (row-major 3x3, translation in inches, then `w`); that
     /// this value is the same transform in the same units is not shown.
-    /// The 2026 container has no known record for it: a write to it, and
+    /// The archive container has no known record for it: a write to it, and
     /// a stream write below release 8, leave the transform out (the rest
     /// of an array holding it stays) and count it in the notes. The
     /// 2026 reader gives `Nil` for a record it does not know.
@@ -729,15 +801,15 @@ pub enum Owner {
     Styles,
     /// The line-style list itself (§16.8).
     LineStyles,
-    /// The hatch-pattern list itself; 2026 container only (§16.8).
+    /// The hatch-pattern list itself; archive container only (§16.8).
     HatchPatterns,
-    /// The environment list itself; 2026 container only (§16.8).
+    /// The environment list itself; archive container only (§16.8).
     Environments,
 }
 
 impl Owner {
     /// A settings or list owner: the model's settings and lists rather
-    /// than an object of its drawing. The 2026 container holds all of
+    /// than an object of its drawing. The archive container holds all of
     /// them; the stream container holds those its release has a record
     /// for (`Definitions`, `HatchPatterns`, `Environments` and
     /// `HatchPattern` in none).
@@ -827,7 +899,7 @@ pub struct PlacedInstance {
     /// hidden layer is not displayed/exported.
     pub layer: u16,
     /// The placing object's GLOBAL map slot (§4s) on the stream container's
-    /// continuous walk; `None` on the byte-scan fallback and on 2026 files,
+    /// continuous walk; `None` on the byte-scan fallback and on archive-container files,
     /// which have no store map.
     pub slot: Option<usize>,
     /// The placement's own 16-byte GUID, hex; empty when unknown, and a
@@ -942,7 +1014,7 @@ pub struct GeometryRun {
     /// observed ones link two group placements of a dynamic component;
     /// what the relationship means is not decoded.
     pub relationships: Vec<[u32; 2]>,
-    /// The 2026 container's flag byte (§16.4 `0x139f`): bit 0 says the
+    /// The archive container's flag byte (§16.4 `0x139f`): bit 0 says the
     /// container holds entities and is placed from the root (or is the
     /// root), which is when SketchUp caches its bounds; a writer derives
     /// it. Bits 1 (2) and 2 (4) were seen set after a text and a section
@@ -959,6 +1031,7 @@ pub struct GeometryRun {
 /// some clean files (thumbnail false-positive runs, dynamic-component
 /// fragments), so it is informational, not a desync signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Diagnostic {
     /// The walk stalled mid-run and recovered at a later entity header.
     Resync {
@@ -1096,7 +1169,7 @@ pub(crate) fn earlier_copy_note(len: usize) -> String {
     )
 }
 
-/// Why a candidate run was filtered out of [`geometry_runs`].
+/// Why a candidate run was filtered out of `geometry_runs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunFilterReason {
     /// No vertices and no edges — a thumbnail/scan false positive.
@@ -1139,7 +1212,7 @@ impl Diagnostic {
 
 /// Whether the file is in the 8-bit string form (§2).
 #[doc(hidden)]
-pub fn is_8bit_form(d: &[u8]) -> bool {
+pub(crate) fn is_8bit_form(d: &[u8]) -> bool {
     header::is_8bit(d)
 }
 
@@ -1147,7 +1220,7 @@ pub fn is_8bit_form(d: &[u8]) -> bool {
 /// filters (drop degenerate + low-confidence runs). The byte scan knows
 /// only the UTF-16 string form: a file in the 8-bit form (§2) gives no
 /// runs (see [`geometry_runs_with_diagnostics`]).
-pub fn geometry_runs(d: &[u8]) -> Vec<GeometryRun> {
+pub(crate) fn geometry_runs(d: &[u8]) -> Vec<GeometryRun> {
     geometry_runs_with_diagnostics(d).0
 }
 
@@ -1157,7 +1230,7 @@ pub fn geometry_runs(d: &[u8]) -> Vec<GeometryRun> {
 /// A file in the 8-bit string form (§2) is not scanned, since the scan
 /// knows only the UTF-16 form: the result is empty, with one
 /// [`Diagnostic::WholeFileRefused`] that says so.
-pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagnostic>) {
+pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagnostic>) {
     let mut out = Vec::new();
     let mut diagnostics = Vec::new();
     if header::is_8bit(d) {
@@ -1278,7 +1351,7 @@ pub fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagno
 
 /// Enumerate every class in a file via its `CVersionMap`: `(classname, schema)`.
 /// Works on any file (the version map is written up front).
-pub fn inventory(d: &[u8]) -> Result<Vec<(String, u32)>, Stall> {
+pub(crate) fn inventory(d: &[u8]) -> Result<Vec<(String, u32)>, Stall> {
     let start = header::object_stream_start(d).ok_or_else(|| Stall_new("<no header>"))?;
     let mut ar = carchive::CArchive::new(d, start);
     let vm = ar.read_object()?;

@@ -35,7 +35,7 @@ packages (`bindings/`), the website with its in-browser converter
    came from. Mark inferred-but-unverified findings as candidates. Do not
    overstate.
 3. **The corpus is the oracle.** No parser change lands without
-   `cargo test --workspace --release` and `scripts/verify.sh` green on
+   `cargo test --workspace --release --exclude skpwright-api-tests` (plus `-p skpwright-api-tests`) and `scripts/verify.sh` green on
    the whole corpus. COLLADA exports are ground truth for coordinates,
    connectivity, material RGBA, and UVs (a 1 m box must yield 8 vertices
    / 12 edges / 6 faces).
@@ -122,7 +122,7 @@ scripts/dist/        release build and publish scripts (docs/DEVELOPMENT.md, "Re
 - Post-2017 features (spec §16.17–§16.26): hatch patterns, layer
   folders, line styles, physically based materials, environments, the
   coordinate reference system, snaps, procedures. They read into
-  `Model.features` (`features.rs`, `read26x.rs`, `build26x.rs`); most of
+  `Model.features` (`features.rs`, `archive_read_features.rs`, `archive_build_features.rs`); most of
   their state is archive XML (`hatchpatterns/`, `environments/`,
   `materials/`) beside a few `model.dat` records. A field authored once
   is a candidate. First releases: current-settings style, its modified
@@ -139,12 +139,12 @@ scripts/dist/        release build and publish scripts (docs/DEVELOPMENT.md, "Re
   edits; structural changes shift all later offsets — anchor on typed
   exact coordinates searched as f64 inches instead.
 - A stream-container structure is a layout in
-  `crates/skpwright/src/file17.rs`: the grammar reads the whole file and
+  `crates/skpwright/src/stream_file.rs`: the grammar reads the whole file and
   writes it back, so a layout is right when every file that holds the
   structure reproduces byte for byte. The model is built from the
-  grammar (`read17.rs`); `walk2.rs` + `entity.rs` serve only files the
+  grammar (`stream_read.rs`); `walk2.rs` + `entity.rs` serve only files the
   grammar refuses. For the 2026 container: `tools/skp26.py` (+
-  `skp26_check.py` against the 2017 decode), ported in `read26.rs`.
+  `skp26_check.py` against the 2017 decode), ported in `archive_read.rs`.
   `tools/skp26_dump.py` prints one archive file's entries, meta records,
   history and style items.
 - `tools/carchive.py` / `skpwalk.py` / `skpparse.py` are FROZEN — they
@@ -248,18 +248,18 @@ or macOS. What works, and what to watch:
 
 ## Commands
 
-- The check to run when a change merges: `./scripts/ci-local.sh [--linux-only|--mac-only] [commit]`. It runs everything GitHub runs (`scripts/ci.sh`: format check, clippy twice, tests, mutation tests, `verify.sh` on Linux) on a clean copy of the commit, so commit first. The Mac run needs `SKPWRIGHT_CI_MAC` set to an ssh destination; exit 3 means nothing ran.
-- Build/test: `cargo test --workspace --release`
+- The check to run when a change merges: `./scripts/ci-local.sh [--linux-only|--mac-only] [commit]`. It runs everything GitHub runs (`scripts/ci.sh`: format check, clippy twice, tests, mutation tests, the single-package stable-tier steps (clippy, api-tests, capi check, doc, semver-checks), `verify.sh` on Linux) on a clean copy of the commit, so commit first. The Mac run needs `SKPWRIGHT_CI_MAC` set to an ssh destination; exit 3 means nothing ran.
+- Build/test: `cargo test --workspace --release --exclude skpwright-api-tests` (the api-tests crate runs alone as `cargo test --release -p skpwright-api-tests`: a workspace run turns `unstable` on and breaks its compile_fail doctests)
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings` (kept clean on the toolchain pinned in `rust-toolchain.toml`; a newer Rust is an edit to that file); also with `--features skpwright/mutation`
 - Mutation matrix (release rules vs the checkpoint sets): `cargo test --release -p skpwright --features mutation --test mutation`
 - Mutation matrix (build-table rules vs the saves of 2021 to 2025): `cargo test --release -p skpwright --features mutation --test mutation_builds`
 - Verify grammar + reference parser: `./scripts/verify.sh`
 - Analyze bytes: `python3 tools/skptool.py <cmd> corpus/2017/<file>.skp`
   (Python tooling is stdlib-only)
-- Test against local production-scale files (never committed): `SKPWRIGHT_EXTERNAL_MODELS=<dir> cargo test --workspace --release`
-- Test against the pinned saves of 2021 to 2025 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --test saves21 --test integrity_word --test nested_dictionaries`
-- Test against the five pinned stream files (never committed): `SKPWRIGHT_BUILDS_DIR=<collection root> cargo test --release -p skpwright --test builds_pinned` (and `--lib builds_tests` for the in-crate half)
-- Compare the content of two files: `cargo run --release -p skpwright --example compare -- [--saved] [--list] A B`
+- Test against local production-scale files (never committed): `SKPWRIGHT_EXTERNAL_MODELS=<dir> cargo test --workspace --release --exclude skpwright-api-tests`
+- Test against the pinned saves of 2021 to 2025 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --features unstable --test saves21 --test integrity_word --test nested_dictionaries`
+- Test against the five pinned stream files (never committed): `SKPWRIGHT_BUILDS_DIR=<collection root> cargo test --release -p skpwright --features unstable --test builds_pinned` (and `--lib builds_tests` for the in-crate half)
+- Compare the content of two files: `cargo run --release -p skpwright --features unstable --example compare -- [--saved] [--list] A B`
 - Bindings (outside the workspace; relock both after a version change): `cargo test --locked --release --manifest-path bindings/wasm/Cargo.toml`, `node bindings/wasm/build.mjs`, `node --test bindings/wasm/test/*.test.mjs`; `maturin build --release --locked --manifest-path bindings/python/Cargo.toml --out target/wheels`, install the wheel, `pytest bindings/python/tests`
 - Site (in `site/`): `pnpm install`, `pnpm build`, `pnpm check`, `pnpm test` (needs `cargo build --release -p skpwright-cli` or `SKPWRIGHT_CLI`, and Playwright's chromium, firefox and webkit). No `style` attribute, inline script or inline style in a page: the content security policy forbids them
 - Release: `scripts/dist/host.sh` builds this machine's assets; the procedure is in `docs/DEVELOPMENT.md`

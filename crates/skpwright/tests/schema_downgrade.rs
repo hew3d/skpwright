@@ -69,7 +69,7 @@ fn doctored_schema_downgrades_instead_of_misparsing() {
     let original = corpus("box.skp");
 
     // Control: the pristine file yields the box.
-    let runs = skpwright::geometry_runs(&original);
+    let runs = skpwright::unstable::geometry_runs(&original);
     assert!(
         runs.iter()
             .any(|r| r.topology.vertices == 8 && r.topology.edges == 12),
@@ -85,7 +85,7 @@ fn doctored_schema_downgrades_instead_of_misparsing() {
     // The walk must not panic, and must NOT reproduce the box as if the
     // 2017 CEdge layout had been confirmed — the reader was refused, so the
     // run degrades (stall/resync; typically filtered as degenerate).
-    let runs = skpwright::geometry_runs(&doctored);
+    let runs = skpwright::unstable::geometry_runs(&doctored);
     assert!(
         !runs
             .iter()
@@ -99,7 +99,7 @@ fn in_range_schema_still_reads_everything() {
     // Regression guard for the registry refactor itself: the whole corpus
     // suite (differential/topology) covers this too, but assert the flagship
     // file inline so this test file stands alone.
-    let runs = skpwright::geometry_runs(&corpus("box.skp"));
+    let runs = skpwright::unstable::geometry_runs(&corpus("box.skp"));
     assert_eq!(runs.len(), 1, "box.skp is exactly one geometry run");
     assert_eq!(runs[0].topology.faces, 6);
     assert_eq!(runs[0].resolved.0, runs[0].resolved.1, "fully resolved");
