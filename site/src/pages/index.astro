@@ -1,6 +1,7 @@
 ---
 import Converter from '../components/Converter.astro';
 import FaqList from '../components/FaqList.astro';
+import ReleaseScale from '../components/ReleaseScale.astro';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import { firstLiveToolChannel, libraryInstallCommands } from '../channels';
 import { libraries, pages, releaseRows, type ReleaseRow } from '../content/site';
@@ -19,101 +20,274 @@ function supportPhrase({ read, write }: ReleaseRow): string | undefined {
 ---
 
 <BaseLayout title={text.title} description={text.description} noSiteName>
-  <div class="container home">
-    <div class="prose">
-      <h1>{text.heading}</h1>
-      <p>{text.lead}</p>
+  <section class="hero">
+    <div class="container hero-columns">
+      <div class="hero-text">
+        <h1 class="title-home">{text.heading}</h1>
+        <p class="lead">{text.lead}</p>
+      </div>
+      <div class="hero-panel">
+        <Converter />
+      </div>
     </div>
+  </section>
 
-    <Converter />
-
-    <section class="prose">
-      <h2>{text.everyVersion.heading}</h2>
-      {text.everyVersion.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
-      <ul>
+  <section class="container section stack">
+    <div class="columns">
+      <div class="eyebrow-number columns-head">
+        <h2 class="title-home-section">{text.everyVersion.heading}</h2>
+      </div>
+      <div class="columns-body">
+        {text.everyVersion.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+      </div>
+    </div>
+    <ReleaseScale />
+    <div class="support">
+      <ul class="rows">
         {
           releaseRows.map((row) => {
             const support = supportPhrase(row);
             return (
               <li>
-                {row.label}
+                <span class="mono">{row.label}</span>
                 {support && `: ${support}`}
               </li>
             );
           })
         }
       </ul>
-      <p><a href={text.everyVersion.link.href}>{text.everyVersion.link.label}</a></p>
-    </section>
+      <a class="link-row" href={text.everyVersion.link.href}>{text.everyVersion.link.label}</a>
+    </div>
+  </section>
 
-    <section class="prose">
-      <h2>{text.cleanRoom.heading}</h2>
-      {text.cleanRoom.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
-      <p><a href={text.cleanRoom.link.href}>{text.cleanRoom.link.label}</a></p>
-    </section>
+  <section class="band">
+    <div class="container section">
+      <div class="clean-room">
+        <div class="eyebrow-number">
+          <h2 class="title-home-section">{text.cleanRoom.heading}</h2>
+        </div>
+        {text.cleanRoom.paragraphs.map((paragraph) => <p class="lead">{paragraph}</p>)}
+        <a class="link-row" href={text.cleanRoom.link.href}>{text.cleanRoom.link.label}</a>
+      </div>
+    </div>
+  </section>
 
-    <section class="prose">
-      <h2>{text.getIt.heading}</h2>
-      <p>{text.getIt.toolIntro}</p>
-      <ul>
-        {
-          systems.map((system) => {
-            const channel = firstLiveToolChannel(system);
-            return (
-              <li>
-                {text.getIt.osLabels[system]}
-                {channel && ': '}
-                {channel &&
-                  channel.commands.map((command, index) => (
-                    <>
-                      {index > 0 && <br />}
-                      <code>{command}</code>
-                    </>
-                  ))}
-              </li>
-            );
-          })
-        }
-      </ul>
-      <p>{text.getIt.librariesIntro}</p>
-      <ul>
-        {
-          libraries.map((library) => {
-            const commands = libraryInstallCommands(library);
-            return (
-              <li>
-                {library.name}:{' '}
-                {commands
-                  ? commands.map((command, index) => (
-                      <>
-                        {index > 0 && <br />}
-                        <code>{command}</code>
-                      </>
-                    ))
-                  : text.getIt.fromRelease}
-              </li>
-            );
-          })
-        }
-      </ul>
-      <p><a href={text.getIt.link.href}>{text.getIt.link.label}</a></p>
-    </section>
+  <section class="container section stack">
+    <div class="eyebrow-number">
+      <h2 class="title-home-section">{text.getIt.heading}</h2>
+    </div>
+    <div class="cards">
+      <div class="card">
+        <p>{text.getIt.toolIntro}</p>
+        <ul class="rows">
+          {
+            systems.map((system) => {
+              const channel = firstLiveToolChannel(system);
+              return (
+                <li class="install">
+                  <strong>
+                    {text.getIt.osLabels[system]}
+                    {channel && <span class="row-colon">: </span>}
+                  </strong>
+                  {channel && (
+                    <span class="install-how">
+                      {channel.commands.map((command, index) => (
+                        <>
+                          {index > 0 && <br />}
+                          <code>{command}</code>
+                        </>
+                      ))}
+                    </span>
+                  )}
+                </li>
+              );
+            })
+          }
+        </ul>
+      </div>
+      <div class="card">
+        <p>{text.getIt.librariesIntro}</p>
+        <ul class="rows">
+          {
+            libraries.map((library) => {
+              const commands = libraryInstallCommands(library);
+              return (
+                <li class="install">
+                  <strong>
+                    {library.name}
+                    <span class="row-colon">: </span>
+                  </strong>
+                  <span class="install-how">
+                    {commands
+                      ? commands.map((command, index) => (
+                          <>
+                            {index > 0 && <br />}
+                            <code>{command}</code>
+                          </>
+                        ))
+                      : text.getIt.fromRelease}
+                  </span>
+                </li>
+              );
+            })
+          }
+        </ul>
+      </div>
+    </div>
+    <a class="link-row section-link" href={text.getIt.link.href}>{text.getIt.link.label}</a>
+  </section>
 
-    <section class="prose">
-      <h2>{text.faq.heading}</h2>
-      <FaqList limit={5} level="h3" />
-      <p><a href={text.faq.link.href}>{text.faq.link.label}</a></p>
-    </section>
-  </div>
+  <section class="questions">
+    <div class="container section columns questions-columns">
+      <div class="questions-head">
+        <div class="eyebrow-number">
+          <h2 class="title-home-section">{text.faq.heading}</h2>
+        </div>
+        <a class="link-row" href={text.faq.link.href}>{text.faq.link.label}</a>
+      </div>
+      <div class="questions-list">
+        <FaqList limit={5} level="h3" />
+      </div>
+    </div>
+  </section>
 </BaseLayout>
 
 <style>
-  .home {
-    padding-block: var(--space-lg);
+  /* The one gradient: the drawing grid, ruled without an image request. */
+  .hero {
+    background-image:
+      linear-gradient(var(--color-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--color-grid) 1px, transparent 1px);
+    background-size: 40px 40px;
+    border-bottom: 1px solid var(--color-border);
   }
 
-  /* Not `* + *`: the converter's root is outside this page's style scope. */
-  .home > section {
-    margin-top: var(--space-lg);
+  /* Two columns from 984 px of inner width; the panel drops below otherwise. */
+  .hero-columns {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 3rem var(--space-xl);
+    padding-block: calc(var(--section-pad) - var(--space-sm)) calc(var(--section-pad) - var(--space-xs));
+  }
+
+  .hero-text {
+    display: flex;
+    flex: 1.3 1 32.5rem;
+    flex-direction: column;
+    gap: var(--space-md);
+    min-width: 0;
+  }
+
+  .hero-text .lead {
+    max-width: 34em;
+  }
+
+  .hero-panel {
+    flex: 1 1 25rem;
+    min-width: 0;
+  }
+
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2.25rem;
+  }
+
+  .columns {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--space-md) var(--space-xl);
+  }
+
+  .columns-head {
+    flex: 1 1 22.5rem;
+    min-width: 0;
+  }
+
+  .columns-body {
+    display: flex;
+    flex: 1 1 26.25rem;
+    flex-direction: column;
+    gap: var(--space-sm);
+    min-width: 0;
+    color: var(--color-text-secondary);
+  }
+
+  .support {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-sm);
+  }
+
+  .support .rows {
+    width: 100%;
+    max-width: var(--measure);
+  }
+
+  .clean-room {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1.25rem;
+    max-width: var(--measure);
+  }
+
+  .cards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-md);
+  }
+
+  .cards > .card {
+    display: flex;
+    flex: 1 1 27.5rem;
+    flex-direction: column;
+    gap: var(--space-sm);
+  }
+
+  .install {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-3xs) 1.25rem;
+  }
+
+  .install strong {
+    flex: 0 0 5.5rem;
+  }
+
+  .install-how {
+    flex: 1 1 15rem;
+    min-width: 0;
+    font-size: var(--font-size-sm);
+  }
+
+  .section-link {
+    align-self: flex-start;
+  }
+
+  .questions {
+    border-top: 1px solid var(--color-border);
+  }
+
+  .questions-columns {
+    align-items: flex-start;
+    gap: var(--space-lg) var(--space-xl);
+  }
+
+  .questions-head {
+    display: flex;
+    flex: 1 1 17.5rem;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-xs);
+  }
+
+  .questions-list {
+    flex: 2 1 32.5rem;
+    min-width: 0;
   }
 </style>

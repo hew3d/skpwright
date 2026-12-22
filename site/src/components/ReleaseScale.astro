@@ -1,0 +1,110 @@
+---
+// Every release on one scale, drawn from releaseRows: a tick per release, a
+// line over each container's releases and a break where the numbering skips.
+// Hidden from assistive technology, since the list or table beside it says the
+// same, and not shown where it does not fit.
+import { releaseRows, type ReleaseRow } from '../content/site';
+
+interface Slot {
+  /** The release's number; null for the break in the numbering. */
+  release: string | null;
+  container: ReleaseRow['container'];
+}
+
+const slots: Slot[] = [];
+for (const { releases, container } of releaseRows) {
+  for (const release of releases) {
+    const before = slots.at(-1);
+    if (before && Number(release) - Number(before.release) > 1) {
+      slots.push({ release: null, container: before.container });
+    }
+    slots.push({ release, container });
+  }
+}
+---
+
+<div class="release-scale" aria-hidden="true">
+  {
+    slots.map((slot, index) => (
+      <span
+        class:list={[
+          'slot',
+          slot.container === 'Archive' ? 'archive' : 'stream',
+          index > 0 && slots[index - 1].container !== slot.container && 'starts',
+        ]}
+      >
+        {slot.release === null ? (
+          <span class="break">//</span>
+        ) : (
+          <>
+            <span class="tick" />
+            <span>{slot.release}</span>
+          </>
+        )}
+      </span>
+    ))
+  }
+</div>
+
+<style>
+  .release-scale {
+    display: flex;
+    padding: 2.25rem var(--space-sm) 1.75rem;
+    font-family: var(--font-family-mono);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.25;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+  }
+
+  /* Equal widths, none narrower than its number. */
+  .slot {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2xs);
+    padding-inline: 1px;
+    border-top: 2px solid var(--color-rule);
+  }
+
+  .archive {
+    border-top-color: var(--color-link);
+  }
+
+  .starts {
+    margin-left: var(--space-md);
+  }
+
+  .tick {
+    width: 1px;
+    height: 1rem;
+    background: var(--color-rule);
+  }
+
+  .archive .tick {
+    background: var(--color-link);
+  }
+
+  .break {
+    padding-top: 1.375rem;
+    color: var(--color-text-muted);
+  }
+
+  @media (min-width: 1100px) {
+    .release-scale {
+      padding-inline: var(--space-lg);
+    }
+
+    .starts {
+      margin-left: 1.75rem;
+    }
+  }
+
+  @media (max-width: 899.98px) {
+    .release-scale {
+      display: none;
+    }
+  }
+</style>

@@ -9,29 +9,41 @@ const text = pages.privacy;
 <ProseLayout title={text.title} description={text.description} heading={text.heading}>
   {
     text.statements.map((statement) => (
-      <section>
-        <h2>{statement.heading}</h2>
-        <p>{statement.text}</p>
+      <section class="ruled rail">
+        <div class="rail-head eyebrow-number">
+          <h2>{statement.heading}</h2>
+        </div>
+        <div class="rail-body">
+          <p>{statement.text}</p>
+        </div>
       </section>
     ))
   }
 
   {
     config.hewHandoff.live && (
-      <section>
-        <h2>{text.hew.heading}</h2>
-        <p>{text.hew.text}</p>
+      <section class="ruled rail">
+        <div class="rail-head eyebrow-number">
+          <h2>{text.hew.heading}</h2>
+        </div>
+        <div class="rail-body">
+          <p>{text.hew.text}</p>
+        </div>
       </section>
     )
   }
 
-  <section>
-    <h2>{text.check.heading}</h2>
-    <p>{text.check.intro}</p>
-    <ol>
-      {text.check.steps.map((step) => <li>{step}</li>)}
-    </ol>
-    <p>{text.check.outro}</p>
-    <p><a href={text.check.link.href}>{text.check.link.label}</a></p>
+  <section class="ruled rail">
+    <div class="rail-head eyebrow-number">
+      <h2>{text.check.heading}</h2>
+    </div>
+    <div class="rail-body">
+      <p>{text.check.intro}</p>
+      <ol>
+        {text.check.steps.map((step) => <li>{step}</li>)}
+      </ol>
+      <p>{text.check.outro}</p>
+      <p><a href={text.check.link.href}>{text.check.link.label}</a></p>
+    </div>
   </section>
 </ProseLayout>

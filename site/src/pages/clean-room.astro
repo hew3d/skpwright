@@ -3,25 +3,137 @@ import ProseLayout from '../layouts/ProseLayout.astro';
 import { pages } from '../content/site';
 
 const text = pages.cleanRoom;
+// The box drawing goes after the second paragraph of the second section.
+const drawingSection = 1;
+const drawingAfter = 1;
+// A balanced heading would otherwise break a word at its hyphen.
+const hyphenated = /(\S+-\S+)/;
 ---
 
 <ProseLayout title={text.title} description={text.description} heading={text.heading}>
   {
-    text.sections.map((section) => {
+    text.sections.map((section, sectionIndex) => {
       const links = 'links' in section ? section.links : undefined;
       return (
-        <section>
-          <h2>{section.heading}</h2>
-          {section.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
-          {links && (
-            <ul>
-              {links.map((link) => (
-                <li><a href={link.href}>{link.label}</a></li>
-              ))}
-            </ul>
-          )}
+        <section class="ruled rail">
+          <div class="rail-head eyebrow-number">
+            <h2>
+              {section.heading.split(hyphenated).map((part, i) => (i % 2 ? <span class="word">{part}</span> : part))}
+            </h2>
+          </div>
+          <div class="rail-body">
+            {section.paragraphs.map((paragraph, index) => (
+              <>
+                <p>{paragraph}</p>
+                {sectionIndex === drawingSection && index === drawingAfter && (
+                  <figure class="drawing">
+                    <svg viewBox="0 0 230 200" aria-hidden="true" focusable="false">
+                      <path class="drawing-axes" d="M90 135H190M90 135V35M90 135 40 170" />
+                      <path class="drawing-edges" d="M40 70H140V170H40zM40 70 90 35H190L140 70M190 35V135L140 170" />
+                      <g class="drawing-vertices">
+                        <circle cx="40" cy="70" r="4" />
+                        <circle cx="140" cy="70" r="4" />
+                        <circle cx="140" cy="170" r="4" />
+                        <circle cx="90" cy="35" r="4" />
+                        <circle cx="190" cy="35" r="4" />
+                        <circle cx="190" cy="135" r="4" />
+                        <circle cx="90" cy="135" r="4" />
+                      </g>
+                      <circle class="drawing-origin" cx="40" cy="170" r="5.5" />
+                      <path class="drawing-dimension" d="M40 186H140M40 181V191M140 181V191" />
+                    </svg>
+                    <figcaption>
+                      {text.drawingCaption.map((line) => <span>{line}</span>)}
+                    </figcaption>
+                  </figure>
+                )}
+              </>
+            ))}
+            {links && (
+              <ul class="rows">
+                {links.map((link) => (
+                  <li><a class="link-row" href={link.href}>{link.label}</a></li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>
       );
     })
   }
 </ProseLayout>
+
+<style>
+  .rail-head .word {
+    white-space: nowrap;
+  }
+
+  /* The box: a surface figure with a hairline, its drawing and two caption lines. */
+  .drawing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.25rem 2.25rem;
+    padding: 1.75rem;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+  }
+
+  .drawing svg {
+    flex: 0 1 14.375rem;
+    width: 100%;
+    max-width: 14.375rem;
+    height: auto;
+  }
+
+  .drawing figcaption {
+    flex: 1 1 13.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    font-family: var(--font-family-mono);
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
+  }
+
+  /* A narrow screen: less padding, so each caption line keeps to one line. */
+  @media (max-width: 30rem) {
+    .drawing {
+      padding-inline: 1rem;
+    }
+  }
+
+  /* The narrowest screens: the figure also takes the page padding. */
+  @media (max-width: 22.4375rem) {
+    .drawing {
+      margin-inline: calc(-1 * var(--page-pad));
+      border-inline: 0;
+    }
+  }
+
+  .drawing-axes,
+  .drawing-edges {
+    fill: none;
+    stroke: var(--color-text);
+    stroke-width: 1.5;
+  }
+
+  .drawing-axes {
+    stroke-dasharray: 4 4;
+  }
+
+  .drawing-vertices {
+    fill: var(--color-text);
+  }
+
+  /* The one vermilion element of this page: the origin. */
+  .drawing-origin {
+    fill: var(--color-accent);
+  }
+
+  .drawing-dimension {
+    fill: none;
+    stroke: var(--color-text-muted);
+    stroke-width: 1;
+  }
+</style>

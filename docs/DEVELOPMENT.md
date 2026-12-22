@@ -1018,10 +1018,10 @@ site/src/components/    the header, footer, FAQ list and the converter's markup
 site/src/layouts/       the two page layouts
 site/src/content/       site.ts (every page's text) and faq/ (one file a question)
 site/src/converter/     the converter: the page script, the Worker, strings.ts
-site/src/styles/        tokens.css (colors, fonts, spacing) and global.css
+site/src/styles/        tokens.css (colors, type, spacing), fonts.css (the font faces) and global.css
 site/src/config.ts      addresses and the install channels
 site/src/wasm/pkg/      the web build of the npm package; built, not committed
-site/public/            _headers (the response headers) and brand/
+site/public/            _headers (the response headers), brand/ (the icon and the social image) and fonts/
 site/tests/             the Playwright suite
 site/wrangler.jsonc     the deployment
 ```
@@ -1077,11 +1077,29 @@ commercial licensing, and the install channels. Each channel has a
 true. Set a flag once the channel's first version is out. Direct
 downloads are shown whatever the flags say.
 
-The look is a neutral placeholder. Branding changes in three places
-and in no page: the custom properties of `src/styles/tokens.css`, the
-logo `public/brand/logo.svg`, and the social image
-`public/brand/social.png`. The color scheme follows the system
-setting; a toggle would need an inline script.
+The site wears the project's brand, whose master files and rules are
+in the repository's `brand/` folder (`brand/README.md`). The site
+holds it in five places:
+
+- `src/styles/tokens.css` holds every color, for both color schemes,
+  with the type, spacing and widths. No other stylesheet holds a color
+  literal.
+- `src/styles/fonts.css` declares the font faces. Their files are in
+  `public/fonts/` with their licenses, and `public/fonts/README.md`
+  records each file's source, version and hash.
+- `public/brand/logo.svg` is the site's icon, a byte-for-byte copy of
+  `brand/icon-small.svg`. A test holds the two equal, so change the
+  file in `brand/` and copy it.
+- `public/brand/social.png` is the social image, 1200 × 630: the
+  composition of `brand/social.png` laid out for that size.
+- The header and the footer draw the mark, the wordmark and the
+  dovetail strip as inline SVG and live text. Their fills come from
+  classes, so they follow the color scheme.
+
+The color scheme follows the system setting; a toggle would need an
+inline script. The home page's script loads every declared font face
+before it shows the converter as ready, so no font is fetched after
+that point.
 
 Every string a visitor reads is in `src/content/site.ts`,
 `src/content/faq/` or `src/converter/strings.ts`.

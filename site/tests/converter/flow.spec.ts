@@ -171,7 +171,7 @@ test.describe('the conversion flow', () => {
     await expectShown(page, ['drop-zone', 'file-input', 'source', 'thumbnail', 'target', 'convert', 'start-over']);
     await tid(page, 'convert').click();
     await expectState(page, 'done');
-    await expectShown(page, ['drop-zone', 'file-input', 'source', 'thumbnail', 'target', 'convert', 'start-over', 'download']);
+    await expectShown(page, ['drop-zone', 'file-input', 'source', 'thumbnail', 'target', 'convert', 'start-over', 'download', 'notes']);
     await expect(tid(page, 'download')).toHaveAttribute('download', 'house-2027.skp');
   });
 

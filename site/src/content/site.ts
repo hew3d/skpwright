@@ -367,6 +367,8 @@ skpwright model house.skp                  # what the file holds`,
     description:
       'How Skpwright established the SketchUp file format from files alone, with no SketchUp SDK or code.',
     heading: 'Clean-room',
+    /** Under the box drawing in the second section: two lines of facts. */
+    drawingCaption: ['1 m = 39.37007874015748 in', '8 vertices / 12 edges / 6 faces'],
     sections: [
       {
         heading: 'What clean-room means here',

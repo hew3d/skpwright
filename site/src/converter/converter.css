@@ -8,9 +8,11 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: var(--space-sm);
-  max-width: var(--measure);
-  margin-top: var(--space-md);
+  gap: 1.25rem;
+  min-width: 0;
+  padding: var(--card-pad);
+  background: var(--color-surface);
+  border: 1px solid var(--color-rule);
 }
 
 /* The state decides what is shown; no display rule may override that. */
@@ -18,36 +20,116 @@
   display: none !important;
 }
 
-.converter-zone {
+.converter-zone,
+.converter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+/* The drop zone's frame: large while no file is open, centered. */
+.converter-drop {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--space-xs);
-  padding: var(--space-md);
+  padding: 3.5rem var(--space-md);
   text-align: center;
-  background: var(--color-surface);
-  border: 2px dashed var(--color-border);
-  border-radius: var(--radius-md);
+  border: 1px dashed var(--color-text-muted);
 }
 
-.converter-zone.is-over {
-  border-color: var(--color-accent);
+.converter-drop [data-part='choose'] {
+  min-height: 3.25rem;
+  padding-inline: 1.75rem;
+}
+
+.converter-loading {
+  font-weight: var(--font-weight-semibold);
+}
+
+.converter-drop [data-part='drop-hint'] {
+  font-size: var(--font-size-base);
+}
+
+/* Compact once a file is open, after a file failure, and while busy. */
+.converter:is(
+    [data-converter-state='reading'],
+    [data-converter-state='ready'],
+    [data-converter-state='converting'],
+    [data-converter-state='done'],
+    [data-converter-state='failed']
+  )
+  .converter-drop {
+  flex-flow: row wrap;
+  justify-content: flex-start;
+  padding: var(--space-sm);
+  text-align: left;
+}
+
+.converter:is(
+    [data-converter-state='reading'],
+    [data-converter-state='ready'],
+    [data-converter-state='converting'],
+    [data-converter-state='done'],
+    [data-converter-state='failed']
+  )
+  .converter-drop
+  [data-part='choose'] {
+  min-height: 2.75rem;
+}
+
+/* Beside the button, wrapping its own text; under it only on a narrow page. */
+.converter:is(
+    [data-converter-state='ready'],
+    [data-converter-state='done'],
+    [data-converter-state='failed']
+  )
+  .converter-drop
+  [data-part='drop-hint'] {
+  flex: 1 1 8rem;
+  min-width: 0;
+  font-size: var(--font-size-sm);
+}
+
+.converter-zone[aria-disabled='true'] .converter-drop {
   border-style: solid;
+  border-color: var(--color-border);
 }
 
-.converter-zone[aria-disabled='true'] {
-  border-style: solid;
+/* A file dragged over. The padding gives back the border's second pixel. */
+.converter-zone.is-over .converter-drop {
+  margin: -1px;
+  border: 2px solid var(--color-rule);
+  background: var(--color-bg);
 }
 
-.converter-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-xs);
-  padding: var(--space-md);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+.converter-privacy {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.converter-ready {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+/*
+ * One button is vermilion: the next step (design B10). "Try again" and
+ * "Download" show only where they are it; the others are drawn as secondary
+ * buttons once a later step shows.
+ */
+.converter:is(
+    [data-converter-state='ready'],
+    [data-converter-state='converting'],
+    [data-converter-state='done']
+  )
+  [data-part='choose'],
+.converter[data-converter-state='done'] [data-part='convert'] {
+  --button-text: initial;
+  --button-bg: initial;
+  --button-border: initial;
 }
 
 .converter-muted {
@@ -55,16 +137,36 @@
   color: var(--color-text-muted);
 }
 
-.converter-ready {
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-}
-
 .converter-file {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-2xs);
+  gap: var(--space-3xs) 0.875rem;
+}
+
+.converter-file > * {
+  min-width: 0;
+}
+
+.converter [data-part='file-name'],
+.converter [data-part='result-name'] {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.converter-size,
+.converter-source {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-sm);
+}
+
+.converter-size {
+  color: var(--color-text-muted);
+}
+
+.converter-source {
+  margin-left: auto;
 }
 
 /* A long file name must not widen a phone's page. */
@@ -76,79 +178,34 @@
   overflow-wrap: anywhere;
 }
 
-.converter-heading {
-  font-size: var(--font-size-lg);
+/* The preview pane (D40): the thumbnail, with its caption under it. */
+.converter-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  min-width: 0;
 }
 
 .converter-preview:empty {
   display: none;
 }
 
-.converter-targets {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2xs) var(--space-xs);
-}
-
-.converter-targets select {
-  min-height: 2.75rem;
-  padding: var(--space-2xs) var(--space-xs);
-  background: var(--color-bg);
-  border: 1px solid var(--color-text-muted);
-  border-radius: var(--radius-sm);
-}
-
-.converter progress {
-  width: 100%;
-  accent-color: var(--color-accent);
-}
-
-.converter-notes ul {
-  padding-left: var(--space-md);
-}
-
-.converter-notes h3 {
-  font-size: var(--font-size-base);
-}
-
-.converter .button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 2.75rem;
-  padding: var(--space-2xs) var(--space-md);
-  font-weight: var(--font-weight-semibold);
-  text-decoration: none;
-  color: var(--color-text);
-  background: var(--color-bg);
-  border: 1px solid var(--color-text-muted);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-.converter .button-primary {
-  color: var(--color-accent-contrast);
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.converter .button:disabled,
-.converter select:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
-.converter > [data-part='start-over'] {
+.converter-preview > .button {
   align-self: flex-start;
 }
 
-/* The preview pane (D40): the thumbnail, with its caption under it. */
+.converter-thumbnail,
+.converter-preview hew-viewer {
+  padding: 1.25rem;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
 .converter-thumbnail {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-3xs);
+  align-items: center;
+  gap: var(--space-2xs);
   max-width: 100%;
   margin: 0;
 }
@@ -160,17 +217,118 @@
   max-width: 100%;
   max-height: 16rem;
   object-fit: contain;
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
 }
 
-.converter-thumbnail figcaption {
-  font-size: var(--font-size-sm);
+.converter-thumbnail figcaption,
+.converter-preview hew-viewer + [role='status'] {
+  font-size: 0.875rem;
   color: var(--color-text-muted);
 }
 
-/* The 3D view and the "Open in Hew" parts (viewer.ts, hew.ts). */
+.converter-targets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2xs) var(--space-xs);
+}
+
+.converter-targets label {
+  flex-basis: 100%;
+  margin-bottom: calc(-1 * var(--space-3xs));
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.converter-targets select {
+  flex: 1 1 11rem;
+  min-width: 0;
+  height: 3rem;
+  padding-inline: var(--space-xs);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-nav);
+  font-weight: var(--font-weight-medium);
+  background: var(--color-surface);
+  border: 1px solid var(--color-rule);
+}
+
+.converter-targets [data-part='convert'] {
+  min-height: 3rem;
+  padding-inline: 1.75rem;
+}
+
+.converter select:disabled {
+  color: var(--color-text-muted);
+  border-color: var(--color-border);
+  cursor: default;
+}
+
+.converter progress {
+  width: 100%;
+  accent-color: var(--color-text);
+}
+
+.converter [data-part='progress-text'] {
+  font-weight: var(--font-weight-semibold);
+}
+
+.converter [data-part='size-warning'] {
+  padding-top: 0.875rem;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  border-top: 1px solid var(--color-border);
+}
+
+.converter [data-part='result'] {
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.converter-heading {
+  font-size: var(--font-size-result);
+  line-height: 1.1;
+}
+
+.converter-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  padding-top: 0.875rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.converter-notes h3 {
+  font-size: var(--font-size-nav);
+}
+
+.converter-notes ul {
+  padding-left: 1.25rem;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.converter [data-part='download'],
+.converter [data-part='retry'] {
+  align-self: flex-start;
+  min-height: 3.25rem;
+  padding-inline: 1.75rem;
+}
+
+.converter-message {
+  padding: 0.875rem var(--space-sm);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* The ring goes inside the band, where its color has contrast. */
+.converter-message:focus-visible {
+  outline-offset: -4px;
+}
+
+.converter > [data-part='start-over'] {
+  align-self: flex-start;
+}
+
+/* The "Open in Hew" parts (hew.ts) and the 3D view's size (viewer.ts). */
 .converter-preview hew-viewer {
   display: block;
   width: 100%;
@@ -184,10 +342,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-2xs);
-}
-
-.converter-hew p {
-  margin: 0;
 }
 
 .converter-hew [data-part='hew-fallback'] {

@@ -1,0 +1,47 @@
+/*
+ * The site's faces, served from public/fonts/ with their licenses. The files
+ * are used unmodified, and no face has a local() source, so an installed copy
+ * never stands in for the shipped one. The converter loads every face declared
+ * here before its ready line.
+ */
+
+@font-face {
+  font-family: 'Archivo Expanded';
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url('/fonts/ArchivoExpanded-ExtraBold.woff2') format('woff2');
+}
+
+/* One variable file for the three weights. */
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url('/fonts/IBMPlexSansVar-Roman-Latin1.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/IBMPlexMono-Regular-Latin1.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/IBMPlexMono-Medium-Latin1.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/IBMPlexMono-SemiBold-Latin1.woff2') format('woff2');
+}

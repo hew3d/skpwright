@@ -11,16 +11,10 @@ const { title, description, heading } = Astro.props;
 ---
 
 <BaseLayout title={title} description={description}>
-  <article class="container page">
-    <div class="prose">
+  <div class="container page-body">
+    <div class="page-intro">
       <h1>{heading}</h1>
-      <slot />
     </div>
-  </article>
+    <slot />
+  </div>
 </BaseLayout>
-
-<style>
-  .page {
-    padding-block: var(--space-lg);
-  }
-</style>

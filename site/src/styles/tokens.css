@@ -1,26 +1,37 @@
 /*
- * Design tokens. The look is a neutral placeholder: brand colors, fonts and
- * spacing change here and nowhere else. The color scheme follows the system
- * setting; there is no toggle.
+ * Design tokens: every color of the site, and its type, spacing and widths.
+ * No other site stylesheet holds a color literal. The color scheme follows the
+ * system setting; there is no toggle. The faces are declared in fonts.css.
  */
 
 :root {
   /* Type */
-  --font-family-base: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-family-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas,
-    monospace;
+  --font-family-system: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-family-base: 'IBM Plex Sans', var(--font-family-system);
+  --font-family-display: 'Archivo Expanded', var(--font-family-system);
+  --font-family-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', 'Cascadia Code',
+    Menlo, Consolas, monospace;
   --font-weight-regular: 400;
+  --font-weight-medium: 500;
   --font-weight-semibold: 600;
-  --font-weight-bold: 700;
-  --line-height-body: 1.6;
-  --line-height-heading: 1.2;
+  --font-weight-display: 800;
+  --line-height-body: 1.55;
+  --line-height-code: 1.7;
+  --tracking-label: 0.1em;
+  --tracking-eyebrow: 0.12em;
 
-  /* Type scale */
-  --font-size-sm: 0.875rem;
-  --font-size-base: 1rem;
-  --font-size-lg: 1.25rem;
-  --font-size-xl: 1.5rem;
-  --font-size-2xl: clamp(2rem, 1.6rem + 1.8vw, 2.75rem);
+  /* Type scale (16 px to the rem) */
+  --font-size-label: 0.8125rem;
+  --font-size-code: 0.90625rem;
+  --font-size-sm: 0.9375rem;
+  --font-size-nav: 1rem;
+  --font-size-base: 1.0625rem;
+  --font-size-lg: 1.1875rem;
+  --font-size-xl: clamp(1.625rem, 2.6vw, 2.25rem);
+  --font-size-2xl: clamp(2.25rem, 4.4vw, 4rem);
+  --font-size-home-h1: clamp(2.125rem, 3.9vw, 3.5rem);
+  --font-size-home-h2: clamp(1.875rem, 3.2vw, 2.75rem);
+  --font-size-result: 1.5rem;
 
   /* Spacing */
   --space-3xs: 0.25rem;
@@ -31,36 +42,73 @@
   --space-lg: 2.5rem;
   --space-xl: 4rem;
 
-  /* Radii */
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  /* Layout. The container width is that of its content, inside the padding. */
+  --container-width: 77.5rem;
+  --measure: 44em;
+  --page-pad: 2rem;
+  --section-pad: 5.5rem;
+  --card-pad: 1.75rem;
 
-  /* Layout */
-  --container-width: 64rem;
-  --measure: 65ch;
+  /* Square corners */
+  --radius-sm: 0;
+  --radius-md: 0;
 
   /* Color, light */
-  --color-bg: #ffffff;
-  --color-surface: #f4f5f7;
-  --color-text: #17191c;
-  --color-text-muted: #51565e;
-  --color-border: #d5d8de;
-  --color-accent: #2f4a6b;
+  --color-bg: #eef1f0;
+  --color-surface: #fbfcfb;
+  --color-code-bg: var(--color-surface);
+  --color-text: #10151a;
+  --color-text-secondary: #2b343a;
+  --color-text-muted: #4a555c;
+  --color-border: #c9d0ce;
+  --color-rule: #10151a;
+  --color-grid: #e0e5e3;
+  --color-accent: #c42d17;
   --color-accent-contrast: #ffffff;
-  --color-code-bg: #eceef1;
-  --color-focus-ring: #2f4a6b;
+  --color-link: #2146c7;
+  --color-focus-ring: #2146c7;
+  --color-band-bg: #10151a;
+  --color-band-edge: #10151a;
+  --color-band-text: #eef1f0;
+  --color-band-lead: #d5dbd9;
+  --color-band-muted: #a3aeb3;
+  --color-band-rule: #4a555c;
+  --color-band-link: #8faaff;
+  --color-selected-bg: #10151a;
+  --color-selected-text: #eef1f0;
+  --color-logo-upper: #10151a;
+  --color-logo-lower: #c42d17;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-bg: #121316;
-    --color-surface: #1b1d21;
-    --color-text: #e8eaed;
-    --color-text-muted: #a8adb6;
-    --color-border: #363a42;
-    --color-accent: #a9c1e0;
-    --color-accent-contrast: #121316;
-    --color-code-bg: #23262b;
-    --color-focus-ring: #a9c1e0;
+    --color-bg: #10151a;
+    --color-surface: #182026;
+    --color-text: #eef1f0;
+    --color-text-secondary: #d5dbd9;
+    --color-text-muted: #a3aeb3;
+    --color-border: #2f3a41;
+    --color-rule: #eef1f0;
+    --color-grid: #172026;
+    --color-accent: #ff6a4d;
+    --color-accent-contrast: #10151a;
+    --color-link: #8faaff;
+    --color-focus-ring: #8faaff;
+    --color-band-bg: #182026;
+    --color-band-edge: #2f3a41;
+    --color-band-rule: #2f3a41;
+    --color-selected-bg: #eef1f0;
+    --color-selected-text: #10151a;
+    --color-logo-upper: #eef1f0;
+    --color-logo-lower: #ff6a4d;
+  }
+}
+
+/* Narrow widths. */
+@media (max-width: 599.98px) {
+  :root {
+    --page-pad: 1.25rem;
+    --section-pad: 3.5rem;
+    --card-pad: 1.25rem;
   }
 }

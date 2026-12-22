@@ -1,5 +1,5 @@
 ---
-import ProseLayout from '../layouts/ProseLayout.astro';
+import BaseLayout from '../layouts/BaseLayout.astro';
 import { config } from '../config';
 import { libraryInstallCommands, liveToolChannels } from '../channels';
 import { libraries, pages } from '../content/site';
@@ -7,89 +7,329 @@ import { libraryVersion } from '../version';
 
 const text = pages.get;
 const systems = ['linux', 'macos', 'windows'] as const;
+
+/** Each usage line as its command and its comment, which is set under it. */
+const usage = text.tool.usage.split('\n').map((line) => line.split(/\s+(?=#)/));
 ---
 
-<ProseLayout title={text.title} description={text.description} heading={text.heading}>
-  <p>{text.intro}</p>
+<BaseLayout title={text.title} description={text.description}>
+  <div class="container page-body">
+    <div class="page-intro">
+      <h1>{text.heading}</h1>
+      <p class="lead">{text.intro}</p>
+    </div>
 
-  <h2>{text.tool.heading}</h2>
-  <p>{text.tool.intro}</p>
-  <pre><code>{text.tool.usage}</code></pre>
+    <section class="ruled part">
+      <div class="part-head">
+        <h2 id="tool">{text.tool.heading}</h2>
+        <p>{text.tool.intro}</p>
+      </div>
+      <div class="tool">
+        <div class="tool-get">
+          <div class="card picker">
+            {/* Hidden unless the stylesheet can tie each radio to its panel. */}
+            <div class="selector" role="radiogroup" aria-labelledby="tool" hidden>
+              {
+                systems.map((system) => (
+                  <>
+                    <input
+                      type="radio"
+                      class="visually-hidden"
+                      name="os"
+                      id={`os-${system}`}
+                      autocomplete="off"
+                      checked={system === 'macos'}
+                    />
+                    <label for={`os-${system}`}>{text.tool.os[system].heading}</label>
+                  </>
+                ))
+              }
+            </div>
+            {
+              systems.map((system) => {
+                const os = text.tool.os[system];
+                return (
+                  <section class={`panel system panel-${system}`}>
+                    <h3>{os.heading}</h3>
+                    {liveToolChannels(system).map((channel) => (
+                      <div class="channel">
+                        <p>{channel.name}</p>
+                        <pre><code>{channel.commands.join('\n')}</code></pre>
+                      </div>
+                    ))}
+                    <p>{os.downloadsIntro}</p>
+                    <ul class="rows">
+                      {os.downloads.map((download) => (
+                        <li class="download">
+                          <span>
+                            {download.label}
+                            <span class="row-colon">: </span>
+                          </span>
+                          <code>{download.file(libraryVersion)}</code>
+                        </li>
+                      ))}
+                    </ul>
+                    {os.note !== null && <p class="note">{os.note}</p>}
+                    <a class="link-row" href={`${config.releasesUrl}/latest`}>
+                      {text.tool.releaseLink}
+                    </a>
+                  </section>
+                );
+              })
+            }
+          </div>
+          <p class="quiet">{text.tool.checksums}</p>
+        </div>
+        <pre class="usage"><code>{usage.map(([command, comment], index) => <>{index > 0 && '\n\n'}{command}{'\n'}<span class="pre-muted">{comment}</span></>)}</code></pre>
+      </div>
+    </section>
 
-  {
-    systems.map((system) => {
-      const os = text.tool.os[system];
-      return (
-        <section class="system">
-          <h3>{os.heading}</h3>
-          {liveToolChannels(system).map((channel) => (
-            <>
-              <p>{channel.name}</p>
-              <pre><code>{channel.commands.join('\n')}</code></pre>
-            </>
-          ))}
-          <p>{os.downloadsIntro}</p>
-          <ul>
-            {os.downloads.map((download) => (
-              <li>
-                {download.label}: <code>{download.file(libraryVersion)}</code>
-              </li>
-            ))}
-          </ul>
-          <p>
-            <a href={`${config.releasesUrl}/latest`}>{text.tool.releaseLink}</a>
-          </p>
-          {os.note !== null && <p>{os.note}</p>}
-        </section>
-      );
-    })
-  }
+    <section class="ruled part">
+      <div class="part-head">
+        <h2 id="library">{text.library.heading}</h2>
+        <p>{text.library.intro}</p>
+      </div>
+      <div class="card picker">
+        <div class="selector" role="radiogroup" aria-labelledby="library" hidden>
+          {
+            libraries.map((library) => (
+              <>
+                <input
+                  type="radio"
+                  class="visually-hidden"
+                  name="library"
+                  id={`lib-${library.id}`}
+                  autocomplete="off"
+                  checked={library.id === 'rust'}
+                />
+                <label for={`lib-${library.id}`}>{library.name}</label>
+              </>
+            ))
+          }
+        </div>
+        {
+          libraries.map((library) => {
+            const commands = libraryInstallCommands(library);
+            return (
+              <section class={`panel library panel-${library.id}`}>
+                <h3>{library.name}</h3>
+                <div class="library-columns">
+                  <div class="library-about">
+                    <p>{library.about}</p>
+                    {commands ? (
+                      <pre><code>{commands.join('\n')}</code></pre>
+                    ) : (
+                      <p>
+                        {library.fromRelease}{' '}
+                        <a href={`${config.releasesUrl}/latest`}>{text.library.releaseLink}</a>
+                      </p>
+                    )}
+                    <p class="quiet">{library.exampleCaption}</p>
+                    <a class="link-row" href={library.docs.href}>
+                      {library.docs.label}
+                    </a>
+                  </div>
+                  <pre class="example"><code>{library.example}</code></pre>
+                </div>
+              </section>
+            );
+          })
+        }
+      </div>
+    </section>
 
-  <p>{text.tool.checksums}</p>
-
-  <h2>{text.library.heading}</h2>
-  <p>{text.library.intro}</p>
-  {
-    libraries.map((library) => {
-      const commands = libraryInstallCommands(library);
-      return (
-        <section class="library">
-          <h3>{library.name}</h3>
-          <p>{library.about}</p>
-          {commands ? (
-            <pre><code>{commands.join('\n')}</code></pre>
-          ) : (
-            <p>
-              {library.fromRelease}{' '}
-              <a href={`${config.releasesUrl}/latest`}>{text.library.releaseLink}</a>
-            </p>
-          )}
-          <p>{library.exampleCaption}</p>
-          <pre><code>{library.example}</code></pre>
-          <p><a href={library.docs.href}>{library.docs.label}</a></p>
-        </section>
-      );
-    })
-  }
-
-  <section class="license-box">
-    <h2>{text.license.heading}</h2>
-    {text.license.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
-    <p><a href={text.license.link.href}>{text.license.link.label}</a></p>
-  </section>
-</ProseLayout>
+    <section class="ruled rail">
+      <div class="rail-head">
+        <h2>{text.license.heading}</h2>
+      </div>
+      <div class="rail-body">
+        {text.license.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+        <a class="link-row" href={text.license.link.href}>{text.license.link.label}</a>
+      </div>
+    </section>
+  </div>
+</BaseLayout>
 
 <style>
-  .system,
-  .library {
-    margin-top: var(--space-lg);
+  .part,
+  .tool-get,
+  .panel,
+  .picker {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
   }
 
-  .license-box {
-    margin-top: var(--space-xl);
-    padding: var(--space-md);
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
+  .part {
+    gap: 1.75rem;
+  }
+
+  .part-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+  }
+
+  .part-head p {
+    max-width: var(--measure);
+    color: var(--color-text-secondary);
+  }
+
+  /* The usage block sits beside the card from 900 px, under it below that. */
+  .tool {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-lg);
+    align-items: start;
+  }
+
+  @media (min-width: 900px) {
+    .tool {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .tool-get {
+    gap: var(--space-sm);
+  }
+
+  .picker {
+    gap: var(--space-md);
+  }
+
+  .panel {
+    gap: 1.125rem;
+  }
+
+  .panel .link-row {
+    align-self: flex-start;
+  }
+
+  .channel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2xs);
+  }
+
+  .download {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-3xs) 1.25rem;
+  }
+
+  .download > span {
+    flex: 0 0 13rem;
+    font-size: var(--font-size-nav);
+  }
+
+  .download code {
+    flex: 1 1 16rem;
+    min-width: 0;
+    font-size: var(--font-size-code);
+  }
+
+  .quiet {
+    font-size: var(--font-size-sm);
+  }
+
+  .quiet,
+  .card .quiet {
+    color: var(--color-text-muted);
+  }
+
+  .library-columns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-md) var(--space-lg);
+    align-items: flex-start;
+  }
+
+  .library-about {
+    display: flex;
+    flex: 1 1 20rem;
+    flex-direction: column;
+    gap: var(--space-sm);
+    min-width: 0;
+  }
+
+  .example {
+    flex: 2 1 32.5rem;
+    min-width: 0;
+  }
+
+  /*
+   * The selectors: on screen, and only where :has() works. Elsewhere the radios
+   * stay hidden and every panel shows under its own heading.
+   */
+  @media screen {
+    @supports selector(:has(*)) {
+      .selector {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2xs);
+      }
+
+      .selector label {
+        display: inline-flex;
+        align-items: center;
+        min-height: 2.75rem;
+        padding-inline: 1.125rem;
+        font-size: var(--font-size-nav);
+        font-weight: var(--font-weight-medium);
+        border: 1px solid var(--color-rule);
+        cursor: pointer;
+      }
+
+      .selector label:hover {
+        text-decoration: underline 2px var(--color-text-muted);
+        text-underline-offset: 0.4em;
+      }
+
+      .selector input:checked + label {
+        text-decoration: none;
+        color: var(--color-selected-text);
+        background: var(--color-selected-bg);
+      }
+
+      /* Forced colors override the selected colors, so the border marks the choice. */
+      @media (forced-colors: active) {
+        .selector input:checked + label {
+          padding-inline: calc(1.125rem - 3px);
+          border-width: 4px;
+        }
+      }
+
+      .selector input:focus-visible + label {
+        outline: 2px solid var(--color-focus-ring);
+        outline-offset: 2px;
+      }
+
+      /*
+       * WebKit stops matching :focus-visible once an arrow key moves the choice,
+       * so there any focus shows the ring. Only WebKit has hanging-punctuation;
+       * elsewhere :focus would show the ring after a click too.
+       */
+      @supports (hanging-punctuation: first) {
+        .selector input:focus + label {
+          outline: 2px solid var(--color-focus-ring);
+          outline-offset: 2px;
+        }
+      }
+
+      .panel > h3 {
+        display: none;
+      }
+
+      .picker:not(:has(#os-linux:checked)) .panel-linux,
+      .picker:not(:has(#os-macos:checked)) .panel-macos,
+      .picker:not(:has(#os-windows:checked)) .panel-windows,
+      .picker:not(:has(#lib-rust:checked)) .panel-rust,
+      .picker:not(:has(#lib-javascript:checked)) .panel-javascript,
+      .picker:not(:has(#lib-python:checked)) .panel-python,
+      .picker:not(:has(#lib-c:checked)) .panel-c {
+        display: none;
+      }
+    }
   }
 </style>

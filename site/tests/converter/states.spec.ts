@@ -156,7 +156,7 @@ test.describe('states and the controls they show (D38)', () => {
     await tid(page, 'convert').click();
     await expectState(page, 'done');
     await expectControls(page, [
-      'drop-zone', 'file-input', 'source', 'thumbnail', 'target', 'convert', 'start-over', 'download',
+      'drop-zone', 'file-input', 'source', 'thumbnail', 'target', 'convert', 'start-over', 'download', 'notes',
     ]);
     await expect(converterRoot(page)).toContainText('house-2027.skp');
     await expect(tid(page, 'download')).toHaveAttribute('download', 'house-2027.skp');

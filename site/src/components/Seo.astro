@@ -28,3 +28,20 @@ const ogImageUrl = new URL('/brand/social.png', Astro.site).toString();
 <meta name="twitter:card" content="summary_large_image" />
 
 <link rel="icon" type="image/svg+xml" href="/brand/logo.svg" />
+
+<!-- The two faces every page draws at once. Without `crossorigin` a preloaded
+     font is fetched twice. -->
+<link
+  rel="preload"
+  href="/fonts/ArchivoExpanded-ExtraBold.woff2"
+  as="font"
+  type="font/woff2"
+  crossorigin
+/>
+<link
+  rel="preload"
+  href="/fonts/IBMPlexSansVar-Roman-Latin1.woff2"
+  as="font"
+  type="font/woff2"
+  crossorigin
+/>

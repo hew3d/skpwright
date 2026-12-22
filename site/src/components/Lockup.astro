@@ -1,0 +1,78 @@
+---
+// The mark and the wordmark, as the header and the footer draw them: inline
+// SVG filled by class, so it follows the color scheme. All of it is hidden from
+// assistive technology; a link around it names itself in hidden text.
+interface Props {
+  /** Header: the two-tail mark at 32 px. Footer: the one-tail mark at 22 px. */
+  size: 'header' | 'footer';
+}
+
+const { size } = Astro.props;
+const side = size === 'header' ? 32 : 22;
+const mark =
+  size === 'header'
+    ? {
+        upper: 'M12 12H84V44H72L75 62H57L60 44H36L39 62H21L24 44H12z',
+        lower:
+          'M12 48H19.33L16.33 66H43.67L40.67 48H55.33L52.33 66H79.67L76.67 48H84V84H12z',
+      }
+    : {
+        upper: 'M12 12H84V44H60L63 62H33L36 44H12z',
+        lower: 'M12 49H30.17L27.17 67H68.83L65.83 49H84V84H12z',
+      };
+---
+
+<span class:list={['lockup', size]} aria-hidden="true">
+  <svg width={side} height={side} viewBox="8 8 80 80" focusable="false">
+    <path class="upper" d={mark.upper}></path>
+    <path class="lower" d={mark.lower}></path>
+  </svg>
+  <span class="wordmark">skp<span class="wright">wright</span></span>
+</span>
+
+<style>
+  .lockup {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .header {
+    gap: 0.625rem;
+  }
+
+  .footer {
+    gap: 0.5rem;
+  }
+
+  svg {
+    flex: none;
+  }
+
+  .upper {
+    fill: var(--color-logo-upper);
+  }
+
+  .lower {
+    fill: var(--color-logo-lower);
+  }
+
+  .wordmark {
+    font-family: var(--font-family-display);
+    font-weight: var(--font-weight-display);
+    line-height: 1;
+    letter-spacing: -0.02em;
+    color: var(--color-logo-upper);
+  }
+
+  .header .wordmark {
+    font-size: 1.25rem;
+  }
+
+  .footer .wordmark {
+    font-size: 1rem;
+  }
+
+  .wright {
+    color: var(--color-logo-lower);
+  }
+</style>

@@ -9,28 +9,40 @@ const contact = config.licensingContact;
 ---
 
 <ProseLayout title={text.title} description={text.description} heading={text.heading}>
-  <section>
-    <h2>{gpl.heading}</h2>
-    {gpl.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+  <section class="ruled rail">
+    <div class="rail-head eyebrow-number">
+      <h2>{gpl.heading}</h2>
+    </div>
+    <div class="rail-body">
+      {gpl.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+    </div>
   </section>
 
-  <section>
-    <h2>{uses.heading}</h2>
-    {uses.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
-    {uses.link && <p><a href={uses.link.href}>{uses.link.label}</a></p>}
+  <section class="ruled rail">
+    <div class="rail-head eyebrow-number">
+      <h2>{uses.heading}</h2>
+    </div>
+    <div class="rail-body">
+      {uses.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+      {uses.link && <p><a href={uses.link.href}>{uses.link.label}</a></p>}
+    </div>
   </section>
 
-  <section>
-    <h2>{commercial.heading}</h2>
-    {commercial.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
-    {
-      contact ? (
-        <p>
-          {commercial.contact} <a href={`mailto:${contact}`}>{contact}</a>.
-        </p>
-      ) : (
-        <p>{commercial.noContact}</p>
-      )
-    }
+  <section class="ruled rail">
+    <div class="rail-head eyebrow-number">
+      <h2>{commercial.heading}</h2>
+    </div>
+    <div class="rail-body">
+      {commercial.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+      {
+        contact ? (
+          <p>
+            {commercial.contact} <a href={`mailto:${contact}`}>{contact}</a>.
+          </p>
+        ) : (
+          <p>{commercial.noContact}</p>
+        )
+      }
+    </div>
   </section>
 </ProseLayout>

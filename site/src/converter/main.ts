@@ -101,6 +101,14 @@ const pageLoaded = new Promise<void>((resolve) => {
   if (document.readyState === 'complete') resolve();
   else window.addEventListener('load', () => resolve(), { once: true });
 });
+/**
+ * True once the page has loaded and every face its stylesheets declare has
+ * loaded or failed: a face first drawn by a later state would otherwise be
+ * fetched after the ready line.
+ */
+const pageSettled = pageLoaded.then(() =>
+  Promise.allSettled([...document.fonts].map((face) => face.load())),
+);
 
 /** The "Open in Hew" groups: the file as opened, and the converted file. */
 let hewOriginal: HewGroup | null = null;
@@ -319,7 +327,7 @@ function receive(response: Response): void {
     case 'ready': {
       targets = [...response.targets].reverse();
       const from = worker;
-      void pageLoaded.then(() => {
+      void pageSettled.then(() => {
         if (worker !== from || state !== 'starting') return;
         if (chosen) void read(chosen);
         else enter('idle');

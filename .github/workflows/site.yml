@@ -1,5 +1,5 @@
-# The website in site/. A push that touches the site or the wasm binding
-# builds and tests it. A manual dispatch, or publishing a release, also
+# The website in site/. A push that touches the site, the wasm binding or the
+# logo set builds and tests it. A manual dispatch, or publishing a release, also
 # deploys what was built and tested to Cloudflare, as a Worker with static
 # assets (site/wrangler.jsonc).
 #
@@ -16,6 +16,8 @@ on:
     paths:
       - 'site/**'
       - 'bindings/wasm/**'
+      # The site's icon is held equal to a file of the logo set.
+      - 'brand/**'
       - '.github/workflows/site.yml'
   workflow_dispatch:
   release:

@@ -1,64 +1,137 @@
 ---
-import ProseLayout from '../layouts/ProseLayout.astro';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import ReleaseScale from '../components/ReleaseScale.astro';
 import { pages, releaseRows, releaseTable } from '../content/site';
 
 const text = pages.versions;
 ---
 
-<ProseLayout title={text.title} description={text.description} heading={text.heading}>
-  {text.intro.map((paragraph) => <p>{paragraph}</p>)}
+<BaseLayout title={text.title} description={text.description}>
+  <div class="container page-body">
+    <div class="page-intro">
+      <h1>{text.heading}</h1>
+      {text.intro.map((paragraph) => <p class="lead">{paragraph}</p>)}
+    </div>
 
-  <div class="table-scroll" tabindex="0">
-    <table>
-      <caption>{releaseTable.caption}</caption>
-      <thead>
-        <tr>
-          <th scope="col">{releaseTable.columns.release}</th>
-          <th scope="col">{releaseTable.columns.container}</th>
-          <th scope="col">{releaseTable.columns.read}</th>
-          <th scope="col">{releaseTable.columns.write}</th>
-        </tr>
-      </thead>
-      <tbody>
+    <ReleaseScale />
+
+    <section class="stack">
+      <div class="table-box" tabindex="0">
+        <table>
+          <caption><span>{releaseTable.caption}</span></caption>
+          <thead>
+            <tr>
+              <th scope="col">{releaseTable.columns.release}</th>
+              <th scope="col">{releaseTable.columns.container}</th>
+              <th scope="col">{releaseTable.columns.read}</th>
+              <th scope="col">{releaseTable.columns.write}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {
+              releaseRows.flatMap((row) =>
+                row.releases.map((name) => (
+                  <tr>
+                    <th scope="row">{name}</th>
+                    <td>{row.container}</td>
+                    <td>{row.read}</td>
+                    <td>{row.write}</td>
+                  </tr>
+                )),
+              )
+            }
+          </tbody>
+        </table>
+      </div>
+      <p>{text.tableNote}</p>
+    </section>
+
+    <section class="stack">
+      <div class="ruled drops-head">
+        <h2>{text.drops.heading}</h2>
+        <p>{text.drops.intro}</p>
+      </div>
+      <div class="drop-grid">
         {
-          releaseRows.flatMap((row) =>
-            row.releases.map((name) => (
-              <tr>
-                <th scope="row">{name}</th>
-                <td>{row.container}</td>
-                <td>{row.read}</td>
-                <td>{row.write}</td>
-              </tr>
-            )),
-          )
+          text.drops.sections.map((section) => (
+            <section class="drop">
+              <h3>{section.heading}</h3>
+              {section.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+            </section>
+          ))
         }
-      </tbody>
-    </table>
+      </div>
+    </section>
+
+    <section class="band closing">
+      <p>{text.evidence.text}</p>
+      <a class="link-row" href={text.evidence.link.href}>{text.evidence.link.label}</a>
+    </section>
   </div>
-  <p>{text.tableNote}</p>
-
-  <h2>{text.drops.heading}</h2>
-  <p>{text.drops.intro}</p>
-  {
-    text.drops.sections.map((section) => (
-      <section class="drop">
-        <h3>{section.heading}</h3>
-        {section.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
-      </section>
-    ))
-  }
-
-  <p>{text.evidence.text}</p>
-  <p><a href={text.evidence.link.href}>{text.evidence.link.label}</a></p>
-</ProseLayout>
+</BaseLayout>
 
 <style>
-  .table-scroll {
-    max-width: 100%;
-    overflow-x: auto;
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+  }
+
+  /* The table keeps its columns and scrolls inside its box when the page is narrow. */
+  .table-box {
+    container-type: inline-size;
+  }
+
+  .table-box table {
+    min-width: 32.5rem;
+  }
+
+  /* The caption wraps to the width of the box, not of the wider table. */
+  .table-box caption span {
+    display: inline-block;
+    max-width: calc(100cqi - 2 * var(--space-md));
+  }
+
+  .drops-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+  }
+
+  .drops-head p {
+    max-width: var(--measure);
+    color: var(--color-text-secondary);
+  }
+
+  /* Each block under a 1 px rule, in a grid that wraps to one column when narrow. */
+  .drop-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 26.25rem), 1fr));
+    gap: 2rem 2.5rem;
   }
 
   .drop {
-    margin-top: var(--space-md);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    padding-top: var(--space-sm);
+    border-top: 1px solid var(--color-rule);
+  }
+
+  .drop p {
+    color: var(--color-text-secondary);
+  }
+
+  .closing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 2.5rem;
+    padding: 1.75rem 2rem;
+  }
+
+  .closing p {
+    max-width: var(--measure);
   }
 </style>

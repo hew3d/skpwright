@@ -22,17 +22,43 @@ const entries = await Promise.all(
 );
 ---
 
-{
-  entries.map(({ id, question, Answer }) => (
-    <section class="prose faq-entry">
-      <Question id={id}>{question}</Question>
-      <Answer />
-    </section>
-  ))
-}
+<div class="faq-list">
+  {
+    entries.map(({ id, question, Answer }) => (
+      <section class="prose faq-entry">
+        <Question id={id}>{question}</Question>
+        <Answer />
+      </section>
+    ))
+  }
+</div>
 
 <style>
+  /* One look at either heading level: rows with a rule above the first. */
   .faq-entry {
-    margin-top: var(--space-lg);
+    padding-block: 1.25rem;
+    border-top: 1px solid var(--color-border);
+  }
+
+  .faq-entry:first-child {
+    border-top-color: var(--color-rule);
+  }
+
+  /* The answer comes from markdown, outside this component's style scope. */
+  .faq-entry > :global(* + *) {
+    margin-top: var(--space-2xs);
+  }
+
+  /* A code block keeps the band colors of global.css. */
+  .faq-entry > :global(* + *:not(pre)) {
+    color: var(--color-text-secondary);
+  }
+
+  .faq-entry :is(h2, h3) {
+    font-family: var(--font-family-base);
+    font-size: var(--font-size-lg);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.3;
+    letter-spacing: normal;
   }
 </style>

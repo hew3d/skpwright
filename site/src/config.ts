@@ -1,6 +1,7 @@
 // What is not yet known, in one place: addresses, and which install channels
-// have a first version. Brand colors, fonts and spacing are in
-// styles/tokens.css; the logo and social image are in public/brand/.
+// have a first version. Colors, type and spacing are in styles/tokens.css and
+// the faces in styles/fonts.css; the site's icon and social image are in
+// public/brand/, and the master logo files in the repository's brand/.
 //
 // This module imports nothing, so that astro.config.ts and the tests can
 // import it. It runs at build time only; the page script gets what it needs
