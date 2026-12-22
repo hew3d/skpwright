@@ -9,7 +9,7 @@ fn main() {
     let path = std::env::args()
         .nth(1)
         .expect("usage: find_hidden <file.skp>");
-    let m = skpwright::Model::read(&path).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&path).unwrap();
     let mut found = 0;
     for (ri, run) in m.geometry.iter().enumerate() {
         for (ei, e) in run.mesh.edges.iter().enumerate() {

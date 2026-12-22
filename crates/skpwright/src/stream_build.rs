@@ -20,7 +20,7 @@ use crate::settings::{RenderingOptions, RoKind, RoValue, RO_FIELDS};
 use crate::stream_ar::S16;
 use crate::stream_file::*;
 use crate::{
-    count_dictionaries, deep_note, AttrValue, DefinitionKind, GeometryRun, Material, Model,
+    count_dictionaries, deep_note, AttrValue, DefinitionKind, GeometryRun, Material, RawModel,
     Release, Scene, SceneProperties, INCH,
 };
 
@@ -211,7 +211,7 @@ const LINE_STYLES: [(&str, &str); 12] = [
 ];
 
 struct Builder<'m> {
-    model: &'m Model,
+    model: &'m RawModel,
     /// The first run of each definition (`runs_by_def`).
     run_of_def: HashMap<usize, usize>,
     /// The release the file is written as.
@@ -294,12 +294,12 @@ fn inches(m: [f64; 3]) -> [f64; 3] {
 /// normal, x axis, start and end angle, y axis.
 fn arc_params(a: &crate::Arc) -> [f64; 14] {
     let mut p = [0.0f64; 14];
-    p[..3].copy_from_slice(&inches(a.center_m));
+    p[..3].copy_from_slice(&a.twins.center.inches_of(a.center_m, inch));
     p[3..6].copy_from_slice(&a.normal);
-    p[6..9].copy_from_slice(&inches(a.x_axis_m));
+    p[6..9].copy_from_slice(&a.twins.x_axis.inches_of(a.x_axis_m, inch));
     p[9] = a.start_rad;
     p[10] = a.end_rad;
-    p[11..].copy_from_slice(&inches(a.y_axis_m));
+    p[11..].copy_from_slice(&a.twins.y_axis.inches_of(a.y_axis_m, inch));
     p
 }
 
@@ -308,13 +308,14 @@ fn put(dst: &mut [u8], at: usize, src: &[u8]) {
 }
 
 /// A camera (§10.6).
-fn camera(c: &crate::Camera) -> Camera17 {
+fn camera(c: &crate::settings::Camera) -> Camera17 {
     let mut cam = Camera17::default();
     let b = &mut cam.body;
     let up = crate::archive_build::upright(c);
-    for (k, v) in inches(c.eye_m)
+    for (k, v) in c
+        .eye_in()
         .iter()
-        .chain(&inches(c.target_m))
+        .chain(&c.target_in())
         .chain(&up)
         .enumerate()
     {
@@ -324,7 +325,7 @@ fn camera(c: &crate::Camera) -> Camera17 {
     put(b, 80, &c.undecoded[1].to_le_bytes());
     b[88] = c.perspective as u8;
     put(b, 89, &c.fov_deg.to_le_bytes());
-    put(b, 97, &inch(c.parallel_height_m).to_le_bytes());
+    put(b, 97, &c.parallel_height_in().to_le_bytes());
     cam.description = S16::new(&c.description);
     put(b, 129, &c.aspect_ratio.to_le_bytes());
     put(&mut cam.tail, 0, &c.image_width.to_le_bytes());
@@ -333,24 +334,6 @@ fn camera(c: &crate::Camera) -> Camera17 {
     put(&mut cam.tail, 17, &c.offset_2d[0].to_le_bytes());
     put(&mut cam.tail, 25, &c.offset_2d[1].to_le_bytes());
     cam
-}
-
-fn default_camera() -> crate::Camera {
-    crate::Camera {
-        eye_m: [-4.0, -6.0, 3.5],
-        target_m: [0.0, 0.0, 0.5],
-        up: [0.0, 0.0, 1.0],
-        perspective: true,
-        fov_deg: 35.0,
-        parallel_height_m: 133.0 * M_PER_INCH,
-        two_point_perspective: false,
-        description: String::new(),
-        undecoded: [1.0, 1000.0],
-        aspect_ratio: 0.0,
-        scale_2d: 1.0,
-        offset_2d: [0.0; 2],
-        image_width: 0.0,
-    }
 }
 
 /// The camera of a definition that stores no thumbnail image: at
@@ -531,13 +514,13 @@ fn shadow(s: &crate::ShadowInfo) -> Shadow17 {
 
 /// The axes (§10.10); `shown` is whether a scene displays them, and 0
 /// on the model's.
-fn axes(a: Option<&crate::Axes>, shown: u8) -> Axes17 {
+fn axes(a: Option<&crate::settings::Axes>, shown: u8) -> Axes17 {
     let mut out = Axes17 {
         shown,
         ..Default::default()
     };
     if let Some(a) = a {
-        out.origin = inches(a.origin_m);
+        out.origin = a.origin_in();
         out.x = a.x;
         out.y = a.y;
         out.z = a.z;
@@ -675,7 +658,7 @@ fn font(f: &crate::Font) -> Font17 {
     tail[1] = f.italic as u8;
     put(&mut tail, 2, &f.size_pt.to_le_bytes());
     tail[6] = f.model_height as u8;
-    put(&mut tail, 7, &inch(f.height_m).to_le_bytes());
+    put(&mut tail, 7, &f.height_in().to_le_bytes());
     Font17 {
         pre: Pre::default(),
         name: S16::new(&f.family),
@@ -688,7 +671,7 @@ fn font(f: &crate::Font) -> Font17 {
 /// a 2026 definition that places one written after it, and a 2017 object
 /// is written where it is first mentioned. A file SketchUp wrote is already
 /// in this order, and keeps it.
-pub(crate) fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
+pub(crate) fn definition_order(model: &RawModel) -> Result<Vec<usize>, Error> {
     let n = model.definitions.len();
     let index_of_ref = |defref: u32| -> Option<usize> {
         model
@@ -760,7 +743,7 @@ pub(crate) fn definition_order(model: &Model) -> Result<Vec<usize>, Error> {
 
 /// The materials of placed images, by index: an image's own material,
 /// marked in both containers (§8.1, §16.6).
-pub(crate) fn image_materials(model: &Model) -> HashSet<usize> {
+pub(crate) fn image_materials(model: &RawModel) -> HashSet<usize> {
     let runs = runs_by_def(model);
     model
         .definitions
@@ -780,7 +763,7 @@ pub(crate) fn image_materials(model: &Model) -> HashSet<usize> {
 }
 
 /// The first run of each definition, by map index.
-fn runs_by_def(model: &Model) -> HashMap<usize, usize> {
+fn runs_by_def(model: &RawModel) -> HashMap<usize, usize> {
     let mut runs = HashMap::new();
     for (i, r) in model.geometry.iter().enumerate() {
         if let Some(d) = r.def_index {
@@ -792,7 +775,7 @@ fn runs_by_def(model: &Model) -> HashMap<usize, usize> {
 
 /// The first run of the definition with `map_index`, from `runs_by_def`.
 fn run_of<'m>(
-    model: &'m Model,
+    model: &'m RawModel,
     runs: &HashMap<usize, usize>,
     map_index: Option<usize>,
 ) -> Option<&'m GeometryRun> {
@@ -1427,7 +1410,7 @@ impl<'m> Builder<'m> {
 
     /// An anchor (§10.1) of an annotation in run `owner`; `None` when it
     /// names an entity the file does not hold.
-    fn anchor(&mut self, a: &crate::Anchor, owner: Option<usize>) -> Option<Anchor17> {
+    fn anchor(&mut self, a: &crate::settings::Anchor, owner: Option<usize>) -> Option<Anchor17> {
         let located = a
             .entity
             .and_then(|p| self.locate(owner, p, a.kind == 2, &a.path));
@@ -1458,8 +1441,7 @@ impl<'m> Builder<'m> {
         // A vertex anchor stores no point: the vertex gives it.
         let point = match a.kind {
             2 => [0.0; 3],
-            5 => [a.point_m[0], inch(a.point_m[1]), inch(a.point_m[2])],
-            _ => inches(a.point_m),
+            _ => a.point_in(),
         };
         Some(Anchor17 {
             kind: a.kind,
@@ -1843,7 +1825,7 @@ impl<'m> Builder<'m> {
             let pid = self.pids.keep(g.pid);
             self.note_pid(g.pid, id, is_root, ri);
             let mut params = [0.0f64; 8];
-            params[..3].copy_from_slice(&inches(g.point_m));
+            params[..3].copy_from_slice(&g.point_in());
             params[3..6].copy_from_slice(&g.direction);
             params[6..].copy_from_slice(&g.bounds);
             out.push(Ptr::new(
@@ -1886,8 +1868,8 @@ impl<'m> Builder<'m> {
                         receives_shadows: g.receives_shadows as u8,
                         ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
                     },
-                    point: inches(g.point_m),
-                    anchor: inches(g.anchor_m),
+                    point: g.twins.point.inches_of(g.point_m, inch),
+                    anchor: g.twins.anchor.inches_of(g.anchor_m, inch),
                     b: g.flag,
                 })),
             ));
@@ -1911,7 +1893,7 @@ impl<'m> Builder<'m> {
                         receives_shadows: p.receives_shadows as u8,
                         ..self.drawbase(p.material.unwrap_or(0), p.hidden, p.layer)
                     },
-                    points: p.points_m.iter().map(|q| inches(*q)).collect(),
+                    points: p.points_in(),
                 })),
             ));
         }
@@ -1968,11 +1950,6 @@ impl<'m> Builder<'m> {
                 crate::Leader::ViewBased => 1,
                 crate::Leader::Pushpin => 2,
             };
-            let leader_offset = if x.leader == crate::Leader::Pushpin {
-                inches(x.leader_offset)
-            } else {
-                x.leader_offset
-            };
             out.push(Ptr::new(
                 id,
                 Body::Text(Box::new(Text17 {
@@ -1988,7 +1965,7 @@ impl<'m> Builder<'m> {
                     font: self.font_ptr(x.font),
                     screen: x.screen_position,
                     anchor,
-                    leader_offset,
+                    leader_offset: x.leader_offset_in(),
                     view_direction: x.view_direction,
                     leader,
                     one: 1,
@@ -2039,7 +2016,7 @@ impl<'m> Builder<'m> {
                     normal: d.normal,
                     x_axis: d.x_axis,
                     u: d.variant,
-                    offset: inch(d.offset_m),
+                    offset: d.offset_in(),
                     zero: d.undecoded,
                     text_position: d.text_position,
                 })),
@@ -2505,7 +2482,7 @@ impl<'m> Builder<'m> {
                 .camera
                 .clone()
                 .or_else(|| model.camera.clone())
-                .unwrap_or_else(default_camera);
+                .unwrap_or_default();
             body.camera = Ptr::new(self.id(), Body::Camera(Box::new(camera(&c))));
         }
         let shadows = s.shadows.as_ref().or(model.shadows.as_ref());
@@ -3091,7 +3068,7 @@ impl<'m> Builder<'m> {
         f.camera = Ptr::new(
             self.id(),
             Body::Camera(Box::new(camera(
-                model.camera.as_ref().unwrap_or(&default_camera()),
+                model.camera.as_ref().unwrap_or(&Default::default()),
             ))),
         );
         f.rendering = rendering(model.rendering.as_ref(), shadows.displayed, release);
@@ -3495,7 +3472,7 @@ fn empty_run(def_index: Option<usize>) -> GeometryRun {
 
 /// Build the document of `model` as a file of `release`, one whose
 /// every layout the grammar holds (§14).
-pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, Error> {
+pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built, Error> {
     if !release.grammar() {
         return Err(Error::unsupported_release(format!(
             "{UNSUPPORTED}: a file of release {} is not written: the grammar is that of {}",
@@ -3511,14 +3488,7 @@ pub(crate) fn from_model_for(model: &Model, release: Release) -> Result<Built, E
     let max_pid = model.max_pid();
     let mut fonts = model.fonts.clone();
     if fonts.is_empty() {
-        fonts.push(crate::Font {
-            family: "Tahoma".into(),
-            bold: false,
-            italic: false,
-            size_pt: 12,
-            model_height: false,
-            height_m: crate::Font::DEFAULT_HEIGHT_M,
-        });
+        fonts.push(crate::Font::default());
     }
     let mut b = Builder {
         model,
@@ -3612,6 +3582,7 @@ mod tests {
             })
             .collect();
         let arc = Arc {
+            twins: Default::default(),
             center_m: [0.0; 3],
             normal: [0.0, 0.0, 1.0],
             x_axis_m: [1.0, 0.0, 0.0],
@@ -3737,7 +3708,8 @@ mod tests {
 
     #[test]
     fn a_camera_is_stored_upright() {
-        let cam = |eye: [f64; 3], target: [f64; 3], up: [f64; 3]| crate::Camera {
+        let cam = |eye: [f64; 3], target: [f64; 3], up: [f64; 3]| crate::settings::Camera {
+            twins: Default::default(),
             eye_m: eye,
             target_m: target,
             up,
@@ -3752,7 +3724,7 @@ mod tests {
             offset_2d: [0.0; 2],
             image_width: 0.0,
         };
-        let check = |c: &crate::Camera| {
+        let check = |c: &crate::settings::Camera| {
             let u = crate::archive_build::upright(c);
             let d = [
                 c.target_m[0] - c.eye_m[0],
@@ -3794,7 +3766,7 @@ mod tests {
     #[test]
     fn a_scenes_axes_byte_follows_its_rendering_options() {
         use crate::{RenderingOptions, Scene, SceneProperties};
-        let mut m = Model {
+        let mut m = RawModel {
             rendering: Some(RenderingOptions {
                 model_axes: false,
                 ..Default::default()

@@ -4,7 +4,7 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(model) = skpwright::Model::parse(data) else {
+    let Ok(model) = skpwright::unstable::raw::RawModel::parse(data) else {
         return;
     };
     let written = match model.release() {
@@ -14,6 +14,6 @@ fuzz_target!(|data: &[u8]| {
         None => skpwright::unstable::ArchiveDocument::from_model(&model).and_then(|doc| doc.write()),
     };
     if let Ok(bytes) = written {
-        let _ = skpwright::Model::parse(&bytes);
+        let _ = skpwright::unstable::raw::RawModel::parse(&bytes);
     }
 });

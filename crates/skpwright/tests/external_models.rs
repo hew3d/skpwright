@@ -44,7 +44,8 @@ use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 use common::sha256;
-use skpwright::{Container, Diagnostic, Model};
+use skpwright::unstable::raw::RawModel as Model;
+use skpwright::{Container, Diagnostic};
 
 /// Files read, below which the directory is taken to be the wrong one.
 const MINIMUM_READ: usize = 20;

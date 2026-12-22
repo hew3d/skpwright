@@ -6,8 +6,9 @@
 
 mod common;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
-use skpwright::{Diagnostic, Model, Release};
+use skpwright::{Diagnostic, Release};
 
 /// The header strings of a release the grammar does not hold, and a
 /// corpus file to put them on.

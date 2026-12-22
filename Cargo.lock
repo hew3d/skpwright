@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "skpwright"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "miniz_oxide",
  "serde_json",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "skpwright-api-tests"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde_json",
  "skpwright",
@@ -107,14 +107,14 @@ dependencies = [
 
 [[package]]
 name = "skpwright-capi"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "skpwright",
 ]
 
 [[package]]
 name = "skpwright-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "skpwright",
 ]

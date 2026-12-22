@@ -13,7 +13,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::*;
-use skpwright::{Material, Model};
+use skpwright::unstable::raw::{Material, RawModel as Model};
 
 #[test]
 fn every_2026_file_reads_equivalent_to_its_2017_original() {
@@ -149,7 +149,7 @@ fn curves_guide_points_and_kinds_read_equivalent() {
 /// A style of older origin holds its colors as variant type 5 (§16.14).
 #[test]
 fn type_5_colours_of_a_style_are_read() {
-    let m = skpwright::Model::read(concat!(
+    let m = skpwright::unstable::raw::RawModel::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../corpus/2021/Clip2040_v1.skp"
     ))

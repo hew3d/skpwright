@@ -5,8 +5,9 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::{Attributes, LayerFolder, RawModel as Model};
 use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
-use skpwright::{Attributes, Dictionary, LayerFolder, Model, Owner, Release, SceneProperties};
+use skpwright::{Dictionary, Owner, Release, SceneProperties};
 
 fn model(rel: &str) -> Model {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

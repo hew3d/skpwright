@@ -3,8 +3,9 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{Model, Release};
+use skpwright::Release;
 
 fn write(m: &Model) -> Vec<u8> {
     Document::from_model(m).unwrap().write().unwrap()

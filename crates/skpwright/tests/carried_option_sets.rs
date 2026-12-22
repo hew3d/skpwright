@@ -19,10 +19,11 @@ mod conformance;
 mod written;
 
 use common::{corpus_bytes, model};
+use skpwright::unstable::raw::{AttrValue, Attribute, RawModel as Model};
 use skpwright::unstable::{
     ArchiveDocument as Document, ArchiveTarget, Build, Record, Revision, StreamDocument,
 };
-use skpwright::{AttrValue, Attribute, Model, Release};
+use skpwright::Release;
 use written::*;
 
 const CLIP: &str = "2021/Clip2040_v1.skp";

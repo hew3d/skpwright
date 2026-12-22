@@ -7,8 +7,9 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
-use skpwright::{Model, Owner, Release, Value, WriteEnv};
+use skpwright::{Owner, Release, Value, WriteEnv};
 
 const CASES: [(&str, Owner, &str); 19] = [
     ("j-attr-style", Owner::CurrentStyle, "v"),

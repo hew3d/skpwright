@@ -7,8 +7,9 @@ mod common;
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Record};
-use skpwright::{Model, WriteEnv};
+use skpwright::WriteEnv;
 
 const ARC_CURVES: u16 = 0x1397;
 const ARC_CURVE: u16 = 0x4C2C;

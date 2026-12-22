@@ -6,9 +6,9 @@
 
 use serde_json::{json, Value};
 
-fn material_json(m: &skpwright::Material) -> Value {
+fn material_json(m: &skpwright::unstable::raw::Material) -> Value {
     match m {
-        skpwright::Material::Solid {
+        skpwright::unstable::raw::Material::Solid {
             name,
             rgba,
             opacity,
@@ -16,7 +16,7 @@ fn material_json(m: &skpwright::Material) -> Value {
         } => {
             json!({"name": name, "kind": "solid", "rgba": rgba, "opacity": opacity})
         }
-        skpwright::Material::Textured {
+        skpwright::unstable::raw::Material::Textured {
             name,
             texture,
             applied_size_in,
@@ -33,17 +33,17 @@ fn material_json(m: &skpwright::Material) -> Value {
     }
 }
 
-fn name_of(m: &skpwright::Model, slot: Option<u16>) -> Value {
+fn name_of(m: &skpwright::unstable::raw::RawModel, slot: Option<u16>) -> Value {
     match slot.and_then(|s| m.material_of(s)) {
-        Some(skpwright::Material::Solid { name, .. })
-        | Some(skpwright::Material::Textured { name, .. }) => {
+        Some(skpwright::unstable::raw::Material::Solid { name, .. })
+        | Some(skpwright::unstable::raw::Material::Textured { name, .. }) => {
             json!(name)
         }
         None => Value::Null,
     }
 }
 
-fn layer_of(m: &skpwright::Model, slot: u16) -> Value {
+fn layer_of(m: &skpwright::unstable::raw::RawModel, slot: u16) -> Value {
     m.layer_of(slot)
         .map(|l| json!(l.name))
         .unwrap_or(Value::Null)
@@ -51,7 +51,7 @@ fn layer_of(m: &skpwright::Model, slot: u16) -> Value {
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: oracle17 <file.skp>");
-    let m = skpwright::Model::read(&path).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&path).unwrap();
     let runs: Vec<Value> = m
         .geometry
         .iter()
@@ -87,7 +87,11 @@ fn main() {
             json!({"faces": faces, "edges": edges})
         })
         .collect();
-    fn walk(m: &skpwright::Model, n: &skpwright::Node, out: &mut Vec<Value>) {
+    fn walk(
+        m: &skpwright::unstable::raw::RawModel,
+        n: &skpwright::unstable::raw::Node,
+        out: &mut Vec<Value>,
+    ) {
         out.push(json!({
             "definition": n.definition, "world": n.world,
             "material": name_of(m, Some(n.material)), "layer": layer_of(m, n.layer),

@@ -6,16 +6,16 @@
 
 use std::path::PathBuf;
 
-fn model(name: &str) -> skpwright::Model {
+fn model(name: &str) -> skpwright::unstable::raw::RawModel {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus/2017");
     p.push(name);
-    skpwright::Model::parse(&std::fs::read(p).unwrap()).unwrap()
+    skpwright::unstable::raw::RawModel::parse(&std::fs::read(p).unwrap()).unwrap()
 }
 
-fn rgba(m: &skpwright::Material) -> [u8; 4] {
+fn rgba(m: &skpwright::unstable::raw::Material) -> [u8; 4] {
     match m {
-        skpwright::Material::Solid { rgba, .. } => *rgba,
+        skpwright::unstable::raw::Material::Solid { rgba, .. } => *rgba,
         other => panic!("expected a solid material, got {other:?}"),
     }
 }
@@ -84,7 +84,9 @@ fn material_one_face_links_the_texture() {
         .find(|f| f.front_material.is_some())
         .unwrap();
     match m.material_of(face.front_material.unwrap()).unwrap() {
-        skpwright::Material::Textured { name, .. } => assert_eq!(name, "[Wood Floor Light]"),
+        skpwright::unstable::raw::Material::Textured { name, .. } => {
+            assert_eq!(name, "[Wood Floor Light]")
+        }
         other => panic!("expected the textured material, got {other:?}"),
     }
 }
@@ -102,7 +104,9 @@ fn opacity_applies_only_with_the_use_opacity_flag() {
             .materials
             .iter()
             .find_map(|m| match m {
-                skpwright::Material::Solid { name, opacity, .. } if name == want => Some(*opacity),
+                skpwright::unstable::raw::Material::Solid { name, opacity, .. } if name == want => {
+                    Some(*opacity)
+                }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("solid material {want:?}"))
@@ -125,7 +129,9 @@ fn textured_opacity_follows_the_use_opacity_flag() {
             .materials
             .iter()
             .find_map(|m| match m {
-                skpwright::Material::Textured { name, opacity, .. } if name == want => {
+                skpwright::unstable::raw::Material::Textured { name, opacity, .. }
+                    if name == want =>
+                {
                     Some(*opacity)
                 }
                 _ => None,
@@ -141,9 +147,9 @@ fn textured_opacity_follows_the_use_opacity_flag() {
     // SketchUp's 2026 save of the same house stores `trans` 0.52 too.
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus/2026/house.skp");
-    let saved = skpwright::Model::parse(&std::fs::read(p).unwrap()).unwrap();
+    let saved = skpwright::unstable::raw::RawModel::parse(&std::fs::read(p).unwrap()).unwrap();
     let glass = saved.materials.iter().find_map(|m| match m {
-        skpwright::Material::Textured { name, opacity, .. }
+        skpwright::unstable::raw::Material::Textured { name, opacity, .. }
             if name == "[Translucent Glass Tinted]" =>
         {
             Some(*opacity)

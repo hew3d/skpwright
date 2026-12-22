@@ -24,7 +24,7 @@ fn corpus(name: &str) -> Vec<u8> {
 
 #[test]
 fn blank_template_box_is_template_independent() {
-    let m = skpwright::Model::parse(&corpus("blank-template-box.skp")).unwrap();
+    let m = skpwright::unstable::raw::RawModel::parse(&corpus("blank-template-box.skp")).unwrap();
     assert_eq!(m.diagnostics.iter().filter(|d| d.is_desync()).count(), 0);
     assert!(
         m.materials.is_empty(),
@@ -80,12 +80,13 @@ fn pre_2017_versions_parse_with_diagnosed_degradation() {
         ("../2016/box.skp", "{16.0.1}"),
     ] {
         let d = corpus(file);
-        let m = skpwright::Model::parse(&d).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let m =
+            skpwright::unstable::raw::RawModel::parse(&d).unwrap_or_else(|e| panic!("{file}: {e}"));
         assert_eq!(m.version, version, "{file}");
         // Extractors keep working at header/record level.
         assert!(
             m.materials.iter().any(
-                |mat| matches!(mat, skpwright::Material::Solid { name, .. } if name == "Default")
+                |mat| matches!(mat, skpwright::unstable::raw::Material::Solid { name, .. } if name == "Default")
             ),
             "{file}: Default material extracted"
         );
@@ -137,7 +138,8 @@ fn post_2017_container_identifies_and_reads() {
             "{}",
             p.display()
         );
-        let m = skpwright::Model::parse(&d).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let m = skpwright::unstable::raw::RawModel::parse(&d)
+            .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         assert_eq!(m.version, version);
         assert!(
             m.diagnostics.is_empty(),
@@ -161,7 +163,7 @@ fn damaged_post_2017_files_fail_cleanly() {
         .chain([d.len() - 1, d.len() - 22])
     {
         assert!(
-            skpwright::Model::parse(&d[..cut]).is_err(),
+            skpwright::unstable::raw::RawModel::parse(&d[..cut]).is_err(),
             "truncated to {cut}"
         );
     }
@@ -176,7 +178,7 @@ fn damaged_post_2017_files_fail_cleanly() {
         let mut bad = d.clone();
         bad[at + off] ^= 0x5A;
         assert!(
-            skpwright::Model::parse(&bad).is_err(),
+            skpwright::unstable::raw::RawModel::parse(&bad).is_err(),
             "byte flipped at {}",
             at + off
         );
@@ -249,7 +251,7 @@ fn header_guid_is_per_model() {
     assert_ne!(guid(corpus_path("empty.skp")), box_guid);
     assert_ne!(guid(corpus_path("house.skp")), box_guid);
 
-    let mut m = skpwright::Model::parse(&corpus("box.skp")).unwrap();
+    let mut m = skpwright::unstable::raw::RawModel::parse(&corpus("box.skp")).unwrap();
     assert_eq!(m.model_guid.as_deref(), Some(box_guid.as_str()));
     assert!(m
         .to_json()
@@ -308,7 +310,7 @@ fn every_older_file_reads_without_panicking() {
     let mut panics = Vec::new();
     for path in &files {
         if let Err(payload) = std::panic::catch_unwind(|| {
-            let _ = skpwright::Model::read(path);
+            let _ = skpwright::unstable::raw::RawModel::read(path);
         }) {
             let msg = payload
                 .downcast_ref::<&str>()

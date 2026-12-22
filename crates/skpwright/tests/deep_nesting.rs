@@ -10,8 +10,9 @@ mod common;
 mod written;
 
 use common::model;
+use skpwright::unstable::raw::{Attributes, RawModel as Model};
 use skpwright::unstable::StreamDocument;
-use skpwright::{Attributes, Dictionary, Model, Owner, Release, Value};
+use skpwright::{Dictionary, Owner, Release, Value};
 use written::*;
 
 /// Cloning or dropping the model needs this much.

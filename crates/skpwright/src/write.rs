@@ -3,7 +3,7 @@
 //! options, which `Model::to_bytes` and the stable `Document::from_model`
 //! both go through.
 
-use crate::{Container, Error, Model, Release, WriteEnv};
+use crate::{Container, Error, RawModel, Release, WriteEnv};
 
 /// What a write takes: the release to write and, optionally, the save
 /// time and seed.
@@ -110,7 +110,10 @@ pub(crate) enum Inner {
 /// The document of `model` for the release and env of `options`. Both
 /// writers read the env while they build the document and not when they
 /// write its bytes.
-pub(crate) fn document_from_model(model: &Model, options: &WriteOptions) -> Result<Built, Error> {
+pub(crate) fn document_from_model(
+    model: &RawModel,
+    options: &WriteOptions,
+) -> Result<Built, Error> {
     let release = options.target();
     let env = options.resolved_env();
     if release.container() == Container::Archive {

@@ -6,7 +6,8 @@ mod common;
 mod written;
 
 use common::model;
-use skpwright::{Material, Model, Release};
+use skpwright::unstable::raw::{Material, RawModel as Model};
+use skpwright::Release;
 use written::*;
 
 /// U+0001 and U+FFFE stand between the letters; [`CLEAN`] is what XML can

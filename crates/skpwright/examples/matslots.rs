@@ -2,7 +2,7 @@
 fn main() {
     let path = std::env::args().nth(1).expect("usage: matslots <file.skp>");
     let d = std::fs::read(&path).expect("read");
-    let model = skpwright::Model::parse(&d).expect("parse");
+    let model = skpwright::unstable::raw::RawModel::parse(&d).expect("parse");
     let mut refs: Vec<u16> = model
         .geometry
         .iter()
@@ -11,7 +11,7 @@ fn main() {
         .flatten()
         .collect();
     let mut irefs: Vec<u16> = model.instances.iter().filter_map(|i| i.material).collect();
-    fn walk(n: &skpwright::Node, out: &mut Vec<u16>) {
+    fn walk(n: &skpwright::unstable::raw::Node, out: &mut Vec<u16>) {
         if n.material != 0 {
             out.push(n.material);
         }
@@ -33,7 +33,7 @@ fn main() {
     let textured = model
         .materials
         .iter()
-        .filter(|m| matches!(m, skpwright::Material::Textured { .. }))
+        .filter(|m| matches!(m, skpwright::unstable::raw::Material::Textured { .. }))
         .count();
     let with_bytes = model
         .materials
@@ -41,7 +41,7 @@ fn main() {
         .filter(|m| {
             matches!(
                 m,
-                skpwright::Material::Textured {
+                skpwright::unstable::raw::Material::Textured {
                     image_bytes: Some(_),
                     ..
                 }

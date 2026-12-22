@@ -11,11 +11,11 @@
 
 use std::path::PathBuf;
 
-fn model(name: &str) -> skpwright::Model {
+fn model(name: &str) -> skpwright::unstable::raw::RawModel {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus/2017");
     p.push(name);
-    skpwright::Model::parse(&std::fs::read(p).unwrap()).unwrap()
+    skpwright::unstable::raw::RawModel::parse(&std::fs::read(p).unwrap()).unwrap()
 }
 
 /// corpus-relative paths to check: the 2017 file, plus its 2026 twin when
@@ -31,17 +31,17 @@ fn twins(name: &str) -> Vec<String> {
     out
 }
 
-fn model_rel(rel: &str) -> skpwright::Model {
+fn model_rel(rel: &str) -> skpwright::unstable::raw::RawModel {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus");
     p.push(rel);
-    skpwright::Model::parse(&std::fs::read(p).unwrap()).unwrap()
+    skpwright::unstable::raw::RawModel::parse(&std::fs::read(p).unwrap()).unwrap()
 }
 
 /// The user drawing's run: the model-root entity list (last on the
 /// continuous path; single-run files on the byte-scan fallback degenerate
 /// to the same).
-fn user_run(m: &skpwright::Model) -> &skpwright::GeometryRun {
+fn user_run(m: &skpwright::unstable::raw::RawModel) -> &skpwright::unstable::raw::GeometryRun {
     m.geometry.last().expect("at least one geometry run")
 }
 

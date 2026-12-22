@@ -7,8 +7,9 @@
 mod common;
 
 use common::{corpus_bytes, model};
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Revision};
-use skpwright::{Diagnostic, Feature, Model, SaveEntry, WriteEnv};
+use skpwright::{Diagnostic, Feature, SaveEntry, WriteEnv};
 
 fn env() -> WriteEnv {
     WriteEnv::new(1_800_000_000, 11)

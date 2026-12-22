@@ -2,9 +2,9 @@
 fn main() {
     let path = std::env::args().nth(1).expect("usage: matdump <file.skp>");
     let d = std::fs::read(&path).expect("read");
-    let model = skpwright::Model::parse(&d).expect("parse");
+    let model = skpwright::unstable::raw::RawModel::parse(&d).expect("parse");
     for (i, m) in model.materials.iter().enumerate() {
-        if let skpwright::Material::Textured {
+        if let skpwright::unstable::raw::Material::Textured {
             name,
             texture,
             image_bytes,

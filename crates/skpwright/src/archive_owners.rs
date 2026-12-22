@@ -228,7 +228,7 @@ fn attach(rec: &mut Record, attrs: Record) {
 /// gives an owner's `0x05dd` record. Returns how many owners' dictionaries
 /// have no record to sit in.
 pub(crate) fn write(
-    model: &crate::Model,
+    model: &crate::RawModel,
     top: &mut Record,
     attrs: &mut dyn FnMut(Owner) -> Option<Record>,
 ) -> usize {

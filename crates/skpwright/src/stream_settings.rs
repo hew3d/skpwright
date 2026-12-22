@@ -106,6 +106,7 @@ fn document_tail(
         return None;
     }
     s.axes = Some(Axes {
+        twin: Default::default(),
         origin_m: m3(v(ax + 13)?),
         x,
         y,
@@ -179,6 +180,7 @@ fn font_ref(
     let j = mfc_str_end_at(d, body + 3)?;
     let t = d.get(j..j + 15)?;
     s.fonts.push(Font {
+        twin: Default::default(),
         family: name,
         bold: t[0] != 0,
         italic: t[1] != 0,
@@ -650,7 +652,7 @@ fn scenes(
     layer_slots: &[usize],
 ) -> Vec<(Scene, usize)> {
     let mut out = Vec::new();
-    // The layer-list objects, list order, are `Model::layers` (model.rs);
+    // The layer-list objects, list order, are `RawModel::layers` (model.rs);
     // each definition's inline Layer0 copy is a separate map object.
     // A page preamble: null attribute pointer, pid mask, pid bytes (§5.1;
     // mask 0 on authored files, a pid on third-party models), then the
@@ -744,6 +746,7 @@ fn scene_at(
         };
         let o = v(j + 13)?;
         axes = Some(Axes {
+            twin: Default::default(),
             origin_m: [o[0] / INCH, o[1] / INCH, o[2] / INCH],
             x: v(j + 37)?,
             y: v(j + 61)?,
@@ -885,6 +888,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
         {
             font_index.insert(slot, s.fonts.len());
             s.fonts.push(Font {
+                twin: Default::default(),
                 family: name.clone(),
                 bold: *bold,
                 italic: *italic,
@@ -911,6 +915,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
     // path there (a malformed file), and a writer follows what it has.
     let path_of = |path: &[Child]| path.iter().map_while(pid_of).collect::<Vec<u32>>();
     let anchor = |kind: u32, p: [f64; 3], entity: &Child, path: &[Child]| Anchor {
+        twin: Default::default(),
         path: path_of(path),
         second: None,
         second_path: Vec::new(),
@@ -937,6 +942,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     _ => Leader::None,
                 };
                 s.texts.push(Text {
+                    twin: Default::default(),
                     pid: *pid,
                     def_index: None, // set by the caller from the map slot
                     content: t.content.clone(),
@@ -991,6 +997,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
             }
             Slot::Object(Entity::Dimension { pid, body: dm }) => {
                 s.dimensions.push(Dimension {
+                    twin: Default::default(),
                     pid: *pid,
                     def_index: None, // set by the caller from the map slot
                     text_override: dm.text_override.clone(),

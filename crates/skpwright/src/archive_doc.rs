@@ -8,7 +8,7 @@
 use crate::archive_tree::Record;
 use crate::model::Error;
 use crate::zip::{self, Entries, OutEntry};
-use crate::Model;
+use crate::RawModel;
 
 /// The bytes before the archive of every observed archive-container file: the two
 /// string records, then `VFF`, u16 8, u16 1, the u16 revision (§16.27;
@@ -431,8 +431,9 @@ impl ArchiveDocument {
         Ok(out)
     }
 
-    /// The document as a [`Model`] — the same decode as [`Model::parse`].
-    pub fn model(&self) -> Result<Model, Error> {
+    /// The document as a [`RawModel`](crate::unstable::raw::RawModel), the same
+    /// decode as [`RawModel::parse`](crate::unstable::raw::RawModel::parse).
+    pub fn model(&self) -> Result<RawModel, Error> {
         let mut m = crate::archive_read::parse_entries(
             self,
             self.version.clone(),
@@ -448,14 +449,17 @@ impl ArchiveDocument {
     /// container or from another program. The revision is the lowest
     /// that holds the content and no lower than the model's own
     /// ([`ArchiveTarget::ByContent`](crate::ArchiveTarget::ByContent)).
-    pub fn from_model(model: &Model) -> Result<ArchiveDocument, Error> {
+    pub fn from_model(model: &RawModel) -> Result<ArchiveDocument, Error> {
         crate::archive_build::from_model(model, crate::ArchiveTarget::ByContent)
     }
 
     /// [`from_model`](Self::from_model) with the save time and seed taken
     /// from `env` rather than the system: a reproducible file, or one
     /// written where there is no system clock.
-    pub fn from_model_with(model: &Model, env: crate::WriteEnv) -> Result<ArchiveDocument, Error> {
+    pub fn from_model_with(
+        model: &RawModel,
+        env: crate::WriteEnv,
+    ) -> Result<ArchiveDocument, Error> {
         crate::env::with_env(env, || {
             crate::archive_build::from_model(model, crate::ArchiveTarget::ByContent)
         })
@@ -468,7 +472,7 @@ impl ArchiveDocument {
     /// ([`notes`](Self::notes)); `Revision::R18` a file of SketchUp 2027
     /// (`{27.0.267}`). Any other revision is an error.
     pub fn from_model_for(
-        model: &Model,
+        model: &RawModel,
         target: crate::ArchiveTarget,
     ) -> Result<ArchiveDocument, Error> {
         crate::archive_build::from_model(model, target)
@@ -595,7 +599,7 @@ mod tests {
         for p in corpus_files() {
             let d = std::fs::read(&p).unwrap();
             let doc = ArchiveDocument::open(&d).unwrap();
-            let a = Model::parse(&d).unwrap();
+            let a = RawModel::parse(&d).unwrap();
             let b = doc.model().unwrap();
             assert_eq!(a.to_json(), b.to_json(), "{}", p.display());
         }

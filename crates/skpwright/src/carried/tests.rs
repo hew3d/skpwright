@@ -1,0 +1,728 @@
+//! Carried values follow their owners through the calls of a model.
+
+use super::*;
+use crate::{
+    Anchor, Attributes, Color, DefinitionKind, DimensionData, EdgeId, Entities, EntityId,
+    GeoLocation, GuideData, TextData, Transform,
+};
+
+const FILES: [&str; 4] = [
+    "2017/feature-pack.skp",
+    "2016/annotation-order.skp",
+    "2025/genuine_scenes_2025.skp",
+    "2027/attr-nested.skp",
+];
+
+fn file(name: &str) -> RawModel {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    RawModel::parse(&std::fs::read(corpus.join(name)).unwrap()).unwrap()
+}
+
+/// Every owner a dictionary can have but the settings and lists, a few of
+/// each list of a run.
+fn owners(m: &RawModel) -> Vec<Owner> {
+    let mut out = vec![Owner::Model, Owner::CurrentStyle];
+    let mut run = |kind: fn(usize, usize) -> Owner, r: usize, n: usize| {
+        out.extend((0..n.min(4)).map(|i| kind(r, i)));
+    };
+    for (r, g) in m.geometry.iter().enumerate() {
+        run(Owner::Face, r, g.mesh.faces.len());
+        run(Owner::Edge, r, g.mesh.edges.len());
+        run(Owner::Vertex, r, g.mesh.vertices.len());
+        run(Owner::Curve, r, g.curves.len());
+        run(Owner::Instance, r, g.placed.len());
+        run(Owner::Image, r, g.images.len());
+        run(Owner::SectionPlane, r, g.sections.len());
+        run(Owner::GuidePoint, r, g.guide_points.len());
+        run(Owner::Polyline, r, g.polylines.len());
+    }
+    let mut list = |kind: fn(usize) -> Owner, n: usize| out.extend((0..n).map(kind));
+    list(Owner::Material, m.materials.len());
+    list(Owner::Layer, m.layers.len());
+    list(Owner::Definition, m.definitions.len());
+    list(Owner::Scene, m.scenes.len());
+    list(Owner::SceneAxes, m.scenes.len());
+    list(Owner::Style, m.styles.len());
+    list(Owner::HatchPattern, m.features.hatch_patterns.len());
+    list(Owner::Guide, m.guides.len());
+    list(Owner::Text, m.texts.len());
+    list(Owner::Dimension, m.dimensions.len());
+    list(Owner::RadialDimension, m.radial_dimensions.len());
+    let mut folders = Vec::new();
+    pre_order(&m.features.layer_folders, &mut folders);
+    list(Owner::LayerFolder, folders.len());
+    out
+}
+
+/// The model of a file with a value of every map for every owner it has,
+/// told apart by content. With `bare`, no entity has a persistent id and no
+/// definition a guid, so that a fingerprint takes in every field.
+fn filled(name: &str, bare: bool) -> Model {
+    let mut m = file(name);
+    let mut wrapped = Model::from_raw(m);
+    for n in 0..3 {
+        let folder = wrapped
+            .add_layer_folder(&format!("folder {n}"), None)
+            .unwrap();
+        let inner = wrapped.add_layer_folder("inner", Some(folder)).unwrap();
+        let layer = wrapped.add_layer(&format!("in {n}")).unwrap();
+        wrapped
+            .layer_mut(layer)
+            .unwrap()
+            .set_folder(Some(inner))
+            .unwrap();
+        wrapped.add_scene("more").unwrap();
+        wrapped
+            .add_style("more", RenderingOptions::sketchup_default())
+            .unwrap();
+        wrapped
+            .add_material("more", Color::new(n, 2, 3, 255))
+            .unwrap();
+        wrapped
+            .add_watermark(Watermark {
+                name: "same".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    m = wrapped.into_raw();
+    let ro = RenderingOptions::sketchup_default();
+    m.camera.get_or_insert_with(Default::default);
+    m.rendering.get_or_insert(ro.clone());
+    for s in &mut m.scenes {
+        s.camera.get_or_insert_with(Default::default);
+        s.rendering.get_or_insert(ro.clone());
+    }
+    m.active_style = Some(1);
+    for (i, s) in m.styles.iter_mut().enumerate() {
+        s.guid = format!("style {i}");
+    }
+    if bare {
+        for d in &mut m.definitions {
+            d.guid.clear();
+            d.thumbnail_camera.get_or_insert_with(Default::default);
+        }
+        for g in &mut m.geometry {
+            g.mesh.faces.iter_mut().for_each(|x| x.pid = 0);
+            g.mesh.edges.iter_mut().for_each(|x| x.pid = 0);
+            g.mesh.vertex_pids.iter_mut().for_each(|x| *x = 0);
+            g.curves.iter_mut().for_each(|x| x.pid = 0);
+            g.images.iter_mut().for_each(|x| x.pid = 0);
+            g.placed.iter_mut().for_each(|x| x.pid = 0);
+            g.sections.iter_mut().for_each(|x| x.pid = 0);
+            g.guide_points.iter_mut().for_each(|x| x.pid = 0);
+            g.polylines.iter_mut().for_each(|x| x.pid = 0);
+        }
+        m.instances.iter_mut().for_each(|x| x.pid = 0);
+        // Nothing is named by an id any more.
+        for g in &mut m.geometry {
+            g.active_section = None;
+            g.relationships.clear();
+        }
+        for s in &mut m.scenes {
+            s.hidden_entities.clear();
+            s.active_section_planes.clear();
+        }
+        let anchors = m.texts.iter_mut().map(|t| &mut t.anchor);
+        for a in anchors.chain(
+            m.dimensions
+                .iter_mut()
+                .flat_map(|d| [&mut d.start, &mut d.end]),
+        ) {
+            *a = Default::default();
+        }
+        m.radial_dimensions.iter_mut().for_each(|x| x.edge = None);
+        m.guides.iter_mut().for_each(|x| x.pid = 0);
+        m.texts.iter_mut().for_each(|x| x.pid = 0);
+        m.dimensions.iter_mut().for_each(|x| x.pid = 0);
+        m.radial_dimensions.iter_mut().for_each(|x| x.pid = 0);
+    }
+    m.dictionaries.clear();
+    let mut blocks = Vec::new();
+    for (n, owner) in owners(&m).into_iter().enumerate() {
+        let names = [format!("a{n}"), format!("b{n}")];
+        blocks.extend((0..2).map(|k| (owner, k, names[k].clone().into_bytes(), false)));
+        m.dictionaries.push(Attributes {
+            owner,
+            dictionaries: names.map(|x| Dictionary::new(&x)).into(),
+        });
+    }
+
+    let mut c = Carried::default();
+    let mut planes = Planes::default();
+    for run in &m.geometry {
+        for face in &run.mesh.faces {
+            planes.read(Planes::print(face, &run.mesh.vertices), [1.0; 4]);
+        }
+    }
+    c.read_planes(planes);
+    c.read_camera(Site::View, "", m.camera.as_ref().unwrap(), 200);
+    c.read_paint_flag(Site::View, "", m.rendering.as_ref().unwrap(), 200);
+    for (i, s) in m.scenes.iter().enumerate() {
+        let (site, n) = (Site::Scene(i), i as u8 + 1);
+        c.read_camera(site, &s.name, s.camera.as_ref().unwrap(), n);
+        c.read_paint_flag(site, &s.name, s.rendering.as_ref().unwrap(), n);
+    }
+    for (i, d) in m.definitions.iter().enumerate() {
+        if let Some(camera) = &d.thumbnail_camera {
+            c.read_camera(Site::Definition(i), &d.name, camera, i as u8 + 1);
+        }
+    }
+    for (i, mat) in m.materials.iter().enumerate() {
+        let d = material_dictionaries(&m, i).0;
+        let block = MaterialBlock {
+            text: Some(format!("block {i}")),
+            unread: i,
+            held: 2,
+        };
+        c.read_material_block(i, mat, &d, block);
+        c.read_material_preview(i, mat, &d, &m.features, vec![i as u8]);
+        let source = MaterialSource {
+            trans: Some(i as f64),
+            image: None,
+        };
+        c.read_material_source(i, mat, source);
+    }
+    for (i, l) in m.layers.iter().enumerate() {
+        c.read_layer_preview(i, l, vec![i as u8]);
+    }
+    for (i, s) in m.styles.iter().enumerate() {
+        c.read_active_style(i, &s.guid, s.settings.clone());
+        c.read_style_text(i, s, format!("text {i}"));
+        c.read_old_colours(Some(i), &s.guid, [i as u32].into());
+    }
+    c.read_old_colours(None, &m.styles[1].guid, [99].into());
+    c.read_current_text(&m.styles, m.active_style, &m.features, "current".into());
+    for (i, w) in m.watermarks.iter().enumerate() {
+        let image = WatermarkImage {
+            file_name: None,
+            id: Some(i as u32),
+        };
+        c.read_watermark_image(None, None, i, w, image);
+    }
+    c.option_sets = Some(Kept {
+        print: options_print(&m.attributes, &m.units, &m.animation),
+        value: Vec::new(),
+    });
+    c.documented = m.styles.iter().map(|s| s.name.clone()).collect();
+    c.read_dictionaries(&m, blocks);
+    m.carried = c;
+    Model::from_raw(m)
+}
+
+/// The values that match, by map and the name of their owner. A nested
+/// block goes by the name of its dictionary, which no two share.
+fn matched(m: &RawModel) -> BTreeMap<(&'static str, String), String> {
+    let c = m.carried.matching(m);
+    let mut out = BTreeMap::new();
+    let mut put = |map: &'static str, owner: String, value: String| {
+        assert_eq!(
+            out.insert((map, owner.clone()), value),
+            None,
+            "{map} {owner}"
+        );
+    };
+    let site = |s: &Site| match s {
+        Site::View => "view".to_string(),
+        Site::Scene(i) => format!("scene {}", m.scenes[*i].name),
+        Site::Definition(i) => format!("definition {i} {}", m.definitions[*i].name),
+    };
+    let material = |i: &usize| crate::edit::material_name(&m.materials[*i]).to_string();
+    let style = |i: &usize| m.styles[*i].name.clone();
+    let document = |d: &Document| d.as_ref().map_or("current".into(), style);
+    for (s, k) in &c.cameras {
+        // By name alone: a position changes.
+        let owner = match s {
+            Site::Definition(i) => format!("definition {}", m.definitions[*i].name),
+            s => site(s),
+        };
+        put("cameras", owner, k.value.to_string());
+    }
+    (c.paint_flags.iter()).for_each(|(s, k)| put("paint_flags", site(s), k.value.to_string()));
+    for (i, k) in &c.material_blocks {
+        if let Some(text) = &k.value.text {
+            put("material_blocks", material(i), text.clone());
+        }
+    }
+    for (i, k) in &c.material_previews {
+        put("material_previews", material(i), format!("{:?}", k.value));
+    }
+    for (i, k) in &c.material_sources {
+        put("material_sources", material(i), format!("{:?}", k.value));
+    }
+    for (i, k) in &c.layer_previews {
+        let name = m.layers[*i].name.clone();
+        put("layer_previews", name, format!("{:?}", k.value));
+    }
+    for (i, k) in &c.active_style {
+        put("active_style", style(i), format!("{:?}", k.value));
+    }
+    (c.style_texts.iter()).for_each(|(i, k)| put("style_texts", style(i), k.value.clone()));
+    for (d, k) in &c.old_colours {
+        put("old_colours", document(d), format!("{:?}", k.value));
+    }
+    for ((d, i), k) in &c.watermark_images {
+        assert!(*i < m.watermarks.len());
+        put(
+            "watermarks",
+            format!("{} {:?}", document(d), k.value.id),
+            String::new(),
+        );
+    }
+    if let Some(k) = &c.current_text {
+        put("current_text", String::new(), k.value.clone());
+    }
+    if c.option_sets.is_some() {
+        put("option_sets", String::new(), String::new());
+    }
+    let held = by_owner(m);
+    for ((owner, i), k) in &c.nested {
+        assert!(!k.value.loose);
+        let name = held[owner][*i].name.clone();
+        let value = String::from_utf8_lossy(&k.value.payload).into_owned();
+        put("nested", name, value);
+    }
+    out
+}
+
+/// Make a change; the entries that no longer match are given back, and all
+/// the others match with the value they had.
+#[track_caller]
+fn lost(m: &mut Model, change: impl FnOnce(&mut Model)) -> Vec<(&'static str, String)> {
+    let before = matched(&m.raw);
+    change(m);
+    assert_eq!(m.raw.check_coherent(), Ok(()));
+    let after = matched(&m.raw);
+    for (key, value) in &after {
+        assert_eq!(before.get(key), Some(value), "{key:?}");
+    }
+    let gone = before.into_keys().filter(|k| !after.contains_key(k));
+    gone.collect()
+}
+
+#[track_caller]
+fn keeps(m: &mut Model, change: impl FnOnce(&mut Model)) {
+    assert_eq!(lost(m, change), []);
+}
+
+/// Every fixture: coherent, with every value matching to begin with.
+fn each(f: impl Fn(&str, Model)) {
+    for name in FILES {
+        for bare in [false, true] {
+            let m = filled(name, bare);
+            assert_eq!(m.raw.check_coherent(), Ok(()), "{name}");
+            let nested = m.raw.carried.nested.len();
+            let held = matched(&m.raw);
+            assert_eq!(held.keys().filter(|k| k.0 == "nested").count(), nested);
+            f(name, m);
+        }
+    }
+}
+
+fn containers(m: &Model) -> Vec<Entities> {
+    let all = m
+        .definitions()
+        .filter(|&d| m.definition(d).unwrap().kind() != DefinitionKind::Image);
+    let all = all.map(Entities::Definition);
+    let all = std::iter::once(Entities::Root).chain(all);
+    // The few that hold most kinds of entity.
+    let mut all: Vec<_> = all.collect();
+    all.sort_by_key(|&w| {
+        let held = [
+            m.faces(w).next().is_some(),
+            m.curves(w).next().is_some(),
+            m.instances(w).next().is_some(),
+            m.texts(w).next().is_some() || m.guides(w).next().is_some(),
+        ];
+        std::cmp::Reverse((w == Entities::Root, held.iter().filter(|&&h| h).count()))
+    });
+    all.truncate(3);
+    all
+}
+
+#[test]
+fn an_addition_leaves_every_value() {
+    each(|_, mut m| {
+        for within in containers(&m) {
+            keeps(&mut m, |m| {
+                m.add_material("new", Color::new(1, 2, 3, 255)).unwrap();
+                m.add_layer("new").unwrap();
+                m.add_scene("new").unwrap();
+                m.add_style("new", RenderingOptions::default()).unwrap();
+                m.add_watermark(Watermark::default()).unwrap();
+                let first = m.layer_folders().next();
+                m.add_layer_folder("new", first).unwrap();
+                m.add_layer_folder("new", None).unwrap();
+            });
+            keeps(&mut m, |m| {
+                let d = m.add_definition("new", DefinitionKind::Component).unwrap();
+                m.add_instance(within, d, Transform::IDENTITY).unwrap();
+                m.add_group(within, "group", Transform::IDENTITY).unwrap();
+                m.add_image(within, b"BM new".to_vec(), [1.0, 1.0], Transform::IDENTITY)
+                    .unwrap();
+                m.add_guide(within, [0.0; 3], [1.0, 0.0, 0.0], GuideData::default())
+                    .unwrap();
+                m.add_guide_point(within, [0.0; 3]).unwrap();
+                m.add_section_plane(within, [0.0, 0.0, 1.0, 5.0]).unwrap();
+                m.add_polyline(within, &[[0.0; 3], [1.0; 3]]).unwrap();
+            });
+            keeps(&mut m, |m| {
+                let at = |x: f64, y: f64| [x + 0.123, y + 0.456, 789.0];
+                m.add_face(within, &[at(0.0, 0.0), at(9.0, 0.0), at(9.0, 9.0)], &[])
+                    .unwrap();
+                m.add_edge(within, at(50.0, 0.0), at(60.0, 0.0)).unwrap();
+            });
+        }
+    });
+}
+
+#[test]
+fn a_curve_moves_the_blocks_of_its_edges_with_them() {
+    each(|_, mut m| {
+        let at = |x: f64| [x, 0.5, 777.0];
+        // The second edge comes first in the chain, and the first runs
+        // against it.
+        let edges: Vec<EdgeId> = [(2.0, 1.0), (0.0, 1.0), (2.0, 3.0), (3.0, 4.0)]
+            .map(|(a, b)| m.add_edge(Entities::Root, at(a), at(b)).unwrap())
+            .into();
+        let mut raw = m.into_raw();
+        let root = raw.geometry.iter().position(|r| r.def_index.is_none());
+        let (r, n) = (root.unwrap(), raw.geometry[root.unwrap()].mesh.edges.len());
+        for e in &mut raw.geometry[r].mesh.edges[n - 4..] {
+            e.pid = 0;
+        }
+        let new: Vec<Owner> = (n - 4..n).map(|i| Owner::Edge(r, i)).collect();
+        for (k, &owner) in new.iter().enumerate() {
+            raw.dictionaries.push(Attributes {
+                owner,
+                dictionaries: vec![Dictionary::new(format!("edge {k}"))],
+            });
+        }
+        let mut carried = std::mem::take(&mut raw.carried);
+        carried.read_dictionaries(
+            &raw,
+            (new.iter().enumerate())
+                .map(|(k, &o)| (o, 0, vec![k as u8], false))
+                .collect(),
+        );
+        raw.carried = carried;
+        let mut m = Model::from_raw(raw);
+        keeps(&mut m, |m| {
+            m.add_curve(Entities::Root, &edges, None).unwrap();
+        });
+        let first = m.raw.dictionaries.iter().find(|a| a.owner == new[0]);
+        assert_eq!(first.unwrap().dictionaries[0].name, "edge 1");
+    });
+}
+
+#[test]
+fn an_id_given_to_an_owner_leaves_its_values() {
+    each(|name, m| {
+        let mut all = m.clone();
+        keeps(&mut all, |m| {
+            m.make_persistent_ids_unique();
+        });
+        // Every plane is still found.
+        let found = |m: &Model| -> usize {
+            let runs = m.raw.geometry.iter();
+            let planes = &m.raw.carried.planes;
+            runs.map(|r| {
+                let faces = r.mesh.faces.iter();
+                faces
+                    .filter(|f| planes.get(f, &r.mesh.vertices).is_some())
+                    .count()
+            })
+            .sum()
+        };
+        let faces: usize = m.raw.geometry.iter().map(|r| r.mesh.faces.len()).sum();
+        assert_eq!((found(&m), found(&all)), (faces, faces), "{name}");
+        let mut m = m;
+        for within in containers(&m) {
+            let vertices: Vec<_> = m.vertices(within).take(2).collect();
+            let [a, b] = vertices[..] else { continue };
+            let anchor = |v: crate::VertexId| Anchor::Vertex {
+                entity: v.into(),
+                path: Vec::new(),
+            };
+            let faces: Vec<EntityId> = m.faces(within).take(2).map(Into::into).collect();
+            keeps(&mut m, |m| {
+                m.add_text(within, "t", anchor(a), TextData::default())
+                    .unwrap();
+                m.add_dimension(within, anchor(a), anchor(b), DimensionData::default())
+                    .unwrap();
+                let scene = m.scenes().next().unwrap();
+                m.scene_mut(scene)
+                    .unwrap()
+                    .set_hidden_entities(Some(&faces))
+                    .unwrap();
+            });
+        }
+    });
+}
+
+/// The names of the dictionaries an owner has, which its blocks go by.
+fn blocks(m: &Model, owner: Owner) -> Vec<(&'static str, String)> {
+    let held = by_owner(&m.raw);
+    let held = held.get(&owner).cloned().unwrap_or_default();
+    held.iter().map(|d| ("nested", d.name.clone())).collect()
+}
+
+#[test]
+fn a_removal_drops_the_values_of_what_goes_alone() {
+    each(|_, m| {
+        for (i, id) in m.materials().enumerate() {
+            let name = m.material(id).unwrap().name().to_string();
+            let mut want = vec![
+                ("material_blocks", name.clone()),
+                ("material_previews", name.clone()),
+                ("material_sources", name),
+            ];
+            want.extend(blocks(&m, Owner::Material(i)));
+            let mut m = m.clone();
+            assert_eq!(lost(&mut m, |m| m.remove_material(id).unwrap()), want);
+        }
+        for (i, id) in m.layers().enumerate().skip(1) {
+            let name = m.layer(id).unwrap().name().to_string();
+            let mut want = vec![("layer_previews", name)];
+            want.extend(blocks(&m, Owner::Layer(i)));
+            let mut m = m.clone();
+            assert_eq!(lost(&mut m, |m| m.remove_layer(id).unwrap()), want);
+        }
+        for (i, id) in m.scenes().enumerate() {
+            let name = format!("scene {}", m.scene(id).unwrap().name());
+            let mut want = vec![("cameras", name.clone()), ("paint_flags", name)];
+            want.extend(blocks(&m, Owner::Scene(i)));
+            want.extend(blocks(&m, Owner::SceneAxes(i)));
+            want.sort();
+            let mut m = m.clone();
+            assert_eq!(lost(&mut m, |m| m.remove_scene(id).unwrap()), want);
+        }
+        for (i, id) in m.styles().enumerate() {
+            let name = m.style(id).unwrap().name().to_string();
+            let mut want = vec![
+                ("active_style", name.clone()),
+                ("old_colours", name.clone()),
+                ("style_texts", name.clone()),
+            ];
+            if i == 1 {
+                // The active one, to which the current settings belong.
+                want.extend([
+                    ("current_text", String::new()),
+                    ("old_colours", "current".into()),
+                ]);
+            }
+            want.extend(blocks(&m, Owner::Style(i)));
+            want.sort();
+            let mut m = m.clone();
+            assert_eq!(lost(&mut m, |m| m.remove_style(id).unwrap()), want);
+            assert!(!m.raw.carried.has_document(&name));
+        }
+        for (i, id) in m.layer_folders().enumerate() {
+            let want = blocks(&m, Owner::LayerFolder(i));
+            let mut m = m.clone();
+            assert_eq!(lost(&mut m, |m| m.remove_layer_folder(id).unwrap()), want);
+        }
+        for (i, id) in m.watermarks().enumerate() {
+            let want = [("watermarks", format!("current {:?}", Some(i)))];
+            let mut m = m.clone();
+            assert_eq!(lost(&mut m, |m| m.remove_watermark(id).unwrap()), want);
+        }
+    });
+}
+
+/// Of what no longer matches, that whose dictionary is still there.
+fn left(m: &Model, lost: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
+    let all = m.raw.dictionaries.iter().flat_map(|a| &a.dictionaries);
+    let names: BTreeSet<&str> = all.map(|d| d.name.as_str()).collect();
+    let mut lost = lost;
+    lost.retain(|(map, name)| *map != "nested" || names.contains(name.as_str()));
+    lost
+}
+
+#[test]
+fn a_removal_of_entities_leaves_the_others_their_blocks() {
+    each(|_, m| {
+        for within in containers(&m) {
+            macro_rules! remove {
+                ($($list:ident $remove:ident),+) => {$(
+                    for id in m.$list(within).take(3) {
+                        let mut m = m.clone();
+                        let gone = lost(&mut m, |m| m.$remove(id).unwrap());
+                        assert_eq!(left(&m, gone), [], stringify!($remove));
+                    }
+                )+};
+            }
+            remove!(
+                faces remove_face, edges remove_edge, curves remove_curve,
+                instances remove_instance, images remove_image,
+                section_planes remove_section_plane, guide_points remove_guide_point,
+                polylines remove_polyline, guides remove_guide, texts remove_text,
+                dimensions remove_dimension, radial_dimensions remove_radial_dimension
+            );
+            let mut m = m.clone();
+            let gone = lost(&mut m, |m| m.clear(within).unwrap());
+            assert_eq!(left(&m, gone), []);
+        }
+        for id in m.definitions().take(5) {
+            let name = format!("definition {}", m.definition(id).unwrap().name());
+            let mut m = m.clone();
+            let mut gone = lost(&mut m, |m| m.remove_definition(id).unwrap());
+            gone.retain(|g| *g != ("cameras", name.clone()));
+            assert_eq!(left(&m, gone), []);
+        }
+    });
+}
+
+#[test]
+fn a_moved_placement_gives_up_its_blocks_alone() {
+    let mut moved = 0;
+    for name in FILES {
+        for bare in [false, true] {
+            let m = filled(name, bare);
+            let ids: Vec<_> = m.instances(Entities::Root).take(2).collect();
+            for (i, id) in ids.into_iter().enumerate() {
+                let mut m = m.clone();
+                let d = m.add_definition("to", DefinitionKind::Component).unwrap();
+                let root = m.raw.geometry.iter().position(|r| r.def_index.is_none());
+                let own = blocks(&m, Owner::Instance(root.unwrap(), i));
+                let to = Entities::Definition(d);
+                let gone = lost(&mut m, |m| m.move_instance(id, to).unwrap());
+                assert_eq!(gone, own);
+                moved += 1;
+            }
+        }
+    }
+    assert!(moved > 0);
+}
+
+#[test]
+fn a_change_to_a_folder_leaves_those_around_it() {
+    each(|_, mut m| {
+        let folders: Vec<_> = m.layer_folders().collect();
+        let position = m.tables.folders.position(folders[1].0).unwrap();
+        assert_eq!(m.layer_folder(folders[1]).unwrap().name(), "inner");
+        let own = blocks(&m, Owner::LayerFolder(position));
+        let gone = lost(&mut m, |m| {
+            m.layer_folder_mut(folders[1])
+                .unwrap()
+                .set_hidden(true)
+                .unwrap();
+        });
+        assert_eq!(gone, own);
+        keeps(&mut m, |m| {
+            let layer = m.layers().nth(1).unwrap();
+            m.layer_mut(layer)
+                .unwrap()
+                .set_folder(Some(folders[0]))
+                .unwrap();
+            m.layer_mut(layer).unwrap().set_folder(None).unwrap();
+        });
+    });
+}
+
+#[test]
+fn a_changed_owner_gives_its_values_up_and_a_no_op_does_not() {
+    each(|_, mut m| {
+        let material = m.materials().next().unwrap();
+        let name = m.material(material).unwrap().name().to_string();
+        keeps(&mut m, |m| {
+            m.material_mut(material).unwrap().set_name(&name).unwrap();
+            m.set_units(m.units().clone()).unwrap();
+        });
+        let gone = lost(&mut m, |m| {
+            let mut material = m.material_mut(material).unwrap();
+            material.set_opacity(0.123).unwrap();
+        });
+        assert_eq!(gone, [("material_previews", name)]);
+        let gone = lost(&mut m, |m| {
+            let mut units = m.units().clone();
+            units.length_snap_length += 1.0;
+            m.set_units(units).unwrap();
+        });
+        assert_eq!(gone, [("option_sets", String::new())]);
+        // One that did not match before stays as it was: undone, it does.
+        let first = m.layers().nth(1).unwrap();
+        let second = m.layers().nth(2).unwrap();
+        let old = m.layer(second).unwrap().name().to_string();
+        let gone = lost(&mut m, |m| {
+            m.layer_mut(second).unwrap().set_name("other").unwrap();
+        });
+        assert!(gone.contains(&("layer_previews", old.clone())));
+        lost(&mut m, |m| m.remove_layer(first).unwrap());
+        m.layer_mut(second).unwrap().set_name(&old).unwrap();
+        assert!(matched(&m.raw).contains_key(&("layer_previews", old)));
+    });
+}
+
+#[test]
+fn names_that_values_are_held_by_follow_a_rename() {
+    let mut m = filled(FILES[0], false);
+    let id = m.materials().next().unwrap();
+    let old = m.material(id).unwrap().name().to_string();
+    let path = |s: &str| format!("materials/{s}/a.png");
+    let owners = [(path(&old), old.clone()), (path("other"), "other".into())];
+    m.raw.carried.read_slot_owners(owners.into());
+    m.material_mut(id).unwrap().set_name("fresh").unwrap();
+    assert_eq!(m.raw.carried.slot_owner(&path(&old)), Some("fresh"));
+    assert_eq!(m.raw.carried.slot_owner(&path("other")), Some("other"));
+
+    let id = m.styles().next().unwrap();
+    let old = m.style(id).unwrap().name().to_string();
+    m.style_mut(id).unwrap().set_name("fresh").unwrap();
+    assert!(m.raw.carried.has_document("fresh"));
+    assert!(!m.raw.carried.has_document(&old));
+}
+
+#[test]
+fn dictionaries_set_or_taken_leave_the_blocks_of_the_others() {
+    let mut m = filled(FILES[0], false);
+    let own = blocks(&m, Owner::Model);
+    // Fewer dictionaries: the block past them is gone.
+    let first = Dictionary::new(own[0].1.clone());
+    let gone = lost(&mut m, |m| {
+        m.set_attributes(crate::OwnerId::Model, vec![first])
+            .unwrap();
+    });
+    assert_eq!(gone, own[1..]);
+
+    // A geo location before the others: taking it away moves them.
+    let mut raw = filled(FILES[0], false).into_raw();
+    let held = raw
+        .dictionaries
+        .iter_mut()
+        .find(|a| a.owner == Owner::Model);
+    held.unwrap()
+        .dictionaries
+        .insert(0, Dictionary::new("GeoReference"));
+    raw.carried
+        .move_nested(|o| (o != Owner::Model).then_some(o));
+    let mut carried = std::mem::take(&mut raw.carried);
+    let blocks = (0..3).map(|i| (Owner::Model, i, vec![i as u8], false));
+    carried.read_dictionaries(&raw, blocks.collect());
+    raw.carried = carried;
+    let mut m = Model::from_raw(raw);
+    m.set_geo_location(Some(GeoLocation::default())).unwrap();
+    let gone = lost(&mut m, |m| m.set_geo_location(None).unwrap());
+    assert_eq!(gone, [("nested", "GeoReference".into())]);
+    assert_eq!(m.raw.carried.nested[&(Owner::Model, 0)].value.payload, [1]);
+}
+
+#[test]
+fn the_first_dictionary_of_a_model_leaves_the_option_sets() {
+    let mut m = filled(FILES[0], false);
+    m.raw.dictionaries.clear();
+    m.raw.carried.nested.clear();
+    let location = GeoLocation {
+        latitude: 1.0,
+        uses_georeferencing: true,
+        ..Default::default()
+    };
+    m.set_geo_location(Some(location)).unwrap();
+    m.edit_carried(|c, m| c.keep_option_sets(m));
+    let attributes = m.raw.attributes.len();
+    let face = m.faces(Entities::Root).next().unwrap();
+    m.set_attributes(face.into(), vec![Dictionary::new("d")])
+        .unwrap();
+    assert_ne!(m.raw.attributes.len(), attributes);
+    assert!(m.raw.carried.has_option_sets(&m.raw));
+}

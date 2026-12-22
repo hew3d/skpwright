@@ -9,8 +9,9 @@ mod common;
 mod written;
 
 use common::model;
+use skpwright::unstable::raw::{Attributes, RawModel as Model};
 use skpwright::unstable::StreamDocument;
-use skpwright::{Attributes, Dictionary, Model, Owner, Release, Value};
+use skpwright::{Dictionary, Owner, Release, Value};
 use written::{env, write};
 
 /// Nine matrix values, three of translation and a scalar, each told apart

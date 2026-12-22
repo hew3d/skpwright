@@ -29,8 +29,9 @@ use std::path::PathBuf;
 
 use conformance::{identical, is_web, row, row_of, rule_values, Mode, Row, ROWS};
 use skpwright::unstable::build_mutation::{set_mutation, Change, Xml, FLAGS};
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveTarget, Build};
-use skpwright::{Model, WriteEnv};
+use skpwright::WriteEnv;
 
 const ENV: WriteEnv = WriteEnv::new(1_800_000_000, 11);
 

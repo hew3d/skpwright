@@ -13,11 +13,33 @@ use crate::archive_tree::{Body, Record};
 use crate::archive_xml::esc;
 use crate::features::{base64, pattern_bytes};
 use crate::model::Error;
-use crate::{ArchiveDocument, Crs, HatchPattern, LayerFolder, Model, RenderHatch};
+use crate::{ArchiveDocument, Crs, HatchPattern, LayerFolder, RawModel, RenderHatch};
+
+/// The check of a hatch pattern alone: its texture's path stays in the
+/// pattern's folder and is not that of the definition there.
+pub(crate) fn check_hatch_texture(h: &HatchPattern) -> Result<(), Error> {
+    if let Some(t) = &h.texture {
+        let p = t.path.trim_start_matches("./");
+        if p.is_empty() || p.starts_with('/') || p.contains('\\') || p.split('/').any(|s| s == "..")
+        {
+            return Err(Error::invalid_model(format!(
+                "hatch pattern {:?} has the texture path {:?}, which leaves its folder",
+                h.name, t.path
+            )));
+        }
+        if p.eq_ignore_ascii_case("hatchpattern.xml") {
+            return Err(Error::invalid_model(format!(
+                "hatch pattern {:?} has the texture path {:?}, which is the entry of its definition",
+                h.name, t.path
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// The check of `archive_build::validate`: every reference a feature makes
 /// names something the model holds.
-pub(crate) fn validate(model: &Model) -> Result<(), Error> {
+pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
     let f = &model.features;
     let patterns = f.hatch_patterns.len();
     let bad = |what: &str, at: usize| {
@@ -26,25 +48,7 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
         )))
     };
     for h in &f.hatch_patterns {
-        if let Some(t) = &h.texture {
-            let p = t.path.trim_start_matches("./");
-            if p.is_empty()
-                || p.starts_with('/')
-                || p.contains('\\')
-                || p.split('/').any(|s| s == "..")
-            {
-                return Err(Error::invalid_model(format!(
-                    "hatch pattern {:?} has the texture path {:?}, which leaves its folder",
-                    h.name, t.path
-                )));
-            }
-            if p.eq_ignore_ascii_case("hatchpattern.xml") {
-                return Err(Error::invalid_model(format!(
-                    "hatch pattern {:?} has the texture path {:?}, which is the entry of its definition",
-                    h.name, t.path
-                )));
-            }
-        }
+        check_hatch_texture(h)?;
     }
     for &(m, h) in &f.material_hatch {
         if m >= model.materials.len() {
@@ -124,7 +128,7 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
 }
 
 /// The references of the pages' extras, the snaps and the procedures.
-fn validate_pages_misc(model: &Model) -> Result<(), Error> {
+fn validate_pages_misc(model: &RawModel) -> Result<(), Error> {
     fn count(list: &[LayerFolder]) -> usize {
         list.iter().map(|f| 1 + count(&f.folders)).sum()
     }
@@ -262,7 +266,7 @@ pub(crate) fn inside(path: &str) -> bool {
 /// Another goes to the owner's folder, else to that of a material holding the
 /// same image under the same name, else to the slot's own. A path that was
 /// not read is left as it is.
-pub(crate) fn follow_slot_paths<'a>(model: &'a Model, carried: &Carried) -> Cow<'a, Model> {
+pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> Cow<'a, RawModel> {
     if !carried.has_slot_owners() {
         return Cow::Borrowed(model);
     }
@@ -522,7 +526,7 @@ fn material_name(m: &crate::Material) -> &str {
 
 /// No slot takes the entry of another material's preview, unless it holds
 /// the preview itself. `model` is validated.
-pub(crate) fn validate_slot_previews(model: &Model, carried: &Carried) -> Result<(), Error> {
+pub(crate) fn validate_slot_previews(model: &RawModel, carried: &Carried) -> Result<(), Error> {
     let folders =
         crate::archive_build::material_folders(&model.materials, &mut FolderNames::default());
     let at_folder: HashMap<&str, usize> = folders
@@ -554,7 +558,80 @@ pub(crate) fn validate_slot_previews(model: &Model, carried: &Carried) -> Result
     Ok(())
 }
 
-fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
+/// The check of an environment alone, written to `folder`.
+pub(crate) fn check_environment(e: &crate::Environment, folder: &str) -> Result<(), Error> {
+    // The name is written to the XML and to the record; a character
+    // the XML cannot carry would leave the environment unfound on read.
+    if let Some(c) = e.name.chars().find(|c| !crate::archive_xml::xml_char(*c)) {
+        return Err(Error::invalid_model(format!(
+            "environment {:?} has a name holding {c:?}, a character XML cannot carry",
+            e.name
+        )));
+    }
+    // An empty path names no image, and none is written.
+    if !e.image.path.is_empty() {
+        if let Some(c) = e
+            .image
+            .path
+            .chars()
+            .find(|c| !crate::archive_xml::xml_char(*c))
+        {
+            return Err(Error::invalid_model(format!(
+                "environment {:?} has the image path {:?}, which holds {c:?}, a character XML cannot carry",
+                e.name, e.image.path
+            )));
+        }
+        let entry = crate::archive_read_features::environment_image_entry(&e.image.path, folder);
+        let own = format!("environments/{folder}/");
+        let Some(member) = entry.strip_prefix(&own) else {
+            return Err(Error::invalid_model(format!(
+                "environment {:?} has the image path {:?}, which is outside its folder",
+                e.name, e.image.path
+            )));
+        };
+        if !inside(member) || member.split('/').any(|s| s == ".") {
+            return Err(Error::invalid_model(format!(
+                "environment {:?} has the image path {:?}, which leaves its folder",
+                e.name, e.image.path
+            )));
+        }
+        let member = member.trim_start_matches("./");
+        if ["environment.xml", "thumbnail.jpg"]
+            .iter()
+            .any(|taken| member.eq_ignore_ascii_case(taken))
+        {
+            return Err(Error::invalid_model(format!(
+                "environment {:?} has the image path {:?}, which is another entry of its folder",
+                e.name, e.image.path
+            )));
+        }
+    }
+    if let Some((k, _)) = e.other_attrs.iter().find(|(k, _)| !is_xml_name(k)) {
+        return Err(Error::invalid_model(format!(
+            "environment {:?} has the attribute name {k:?}, which is not an XML name",
+            e.name
+        )));
+    }
+    if let Some(k) = repeated_key(&e.other_attrs) {
+        return Err(Error::invalid_model(format!(
+            "environment {:?} has the attribute name {k:?} more than once",
+            e.name
+        )));
+    }
+    if let Some((k, _)) = e
+        .other_attrs
+        .iter()
+        .find(|(k, _)| crate::archive_read_features::ENVIRONMENT_ATTRS.contains(&k.as_str()))
+    {
+        return Err(Error::invalid_model(format!(
+            "environment {:?} has the attribute name {k:?}, which names an attribute written from its other fields",
+            e.name
+        )));
+    }
+    Ok(())
+}
+
+fn validate_pbr_environments(model: &RawModel) -> Result<(), Error> {
     let f = &model.features;
     let mut seen = HashSet::new();
     let folders =
@@ -700,75 +777,7 @@ fn validate_pbr_environments(model: &Model) -> Result<(), Error> {
         .map(|e| crate::archive_build::folder_name(&e.name, &mut taken))
         .collect();
     for (e, folder) in f.environments.iter().zip(&env_folders) {
-        // The name is written to the XML and to the record; a character
-        // the XML cannot carry would leave the environment unfound on read.
-        if let Some(c) = e.name.chars().find(|c| !crate::archive_xml::xml_char(*c)) {
-            return Err(Error::invalid_model(format!(
-                "environment {:?} has a name holding {c:?}, a character XML cannot carry",
-                e.name
-            )));
-        }
-        // An empty path names no image, and none is written.
-        if !e.image.path.is_empty() {
-            if let Some(c) = e
-                .image
-                .path
-                .chars()
-                .find(|c| !crate::archive_xml::xml_char(*c))
-            {
-                return Err(Error::invalid_model(format!(
-                    "environment {:?} has the image path {:?}, which holds {c:?}, a character XML cannot carry",
-                    e.name, e.image.path
-                )));
-            }
-            let entry =
-                crate::archive_read_features::environment_image_entry(&e.image.path, folder);
-            let own = format!("environments/{folder}/");
-            let Some(member) = entry.strip_prefix(&own) else {
-                return Err(Error::invalid_model(format!(
-                    "environment {:?} has the image path {:?}, which is outside its folder",
-                    e.name, e.image.path
-                )));
-            };
-            if !inside(member) || member.split('/').any(|s| s == ".") {
-                return Err(Error::invalid_model(format!(
-                    "environment {:?} has the image path {:?}, which leaves its folder",
-                    e.name, e.image.path
-                )));
-            }
-            let member = member.trim_start_matches("./");
-            if ["environment.xml", "thumbnail.jpg"]
-                .iter()
-                .any(|taken| member.eq_ignore_ascii_case(taken))
-            {
-                return Err(Error::invalid_model(format!(
-                    "environment {:?} has the image path {:?}, which is another entry of its folder",
-                    e.name, e.image.path
-                )));
-            }
-        }
-        if let Some((k, _)) = e.other_attrs.iter().find(|(k, _)| !is_xml_name(k)) {
-            return Err(Error::invalid_model(format!(
-                "environment {:?} has the attribute name {k:?}, which is not an XML name",
-                e.name
-            )));
-        }
-        if let Some(k) = repeated_key(&e.other_attrs) {
-            return Err(Error::invalid_model(format!(
-                "environment {:?} has the attribute name {k:?} more than once",
-                e.name
-            )));
-        }
-        if let Some((k, _)) = e
-            .other_attrs
-            .iter()
-            .find(|(k, _)| crate::archive_read_features::ENVIRONMENT_ATTRS.contains(&k.as_str()))
-        {
-            return Err(Error::invalid_model(format!(
-                "environment {:?} has the attribute name {k:?}, which names an attribute written from its other fields",
-                e.name
-            )));
-        }
+        check_environment(e, folder)?;
     }
     if f.current_environment.is_some_and(|c| c >= envs) {
         return Err(Error::invalid_model(format!(
@@ -827,7 +836,7 @@ pub(crate) fn set_pbr_images(p: &crate::PbrMaterial, folder: &str, doc: &mut Arc
 /// ids and flags in the scene records. Nothing happens for a model
 /// without environments or page settings.
 pub(crate) fn apply_environments(
-    model: &Model,
+    model: &RawModel,
     top: &mut Record,
     doc: &mut ArchiveDocument,
     fresh: &mut dyn FnMut() -> u64,
@@ -902,7 +911,7 @@ pub(crate) fn apply_environments(
 /// The layer folders, display names and times a page holds beyond the
 /// typed fields (`Features::scene_pages`). `folder_ids` is the id of each
 /// layer folder in pre-order.
-pub(crate) fn apply_page_extras(model: &Model, top: &mut Record, folder_ids: &[u64]) {
+pub(crate) fn apply_page_extras(model: &RawModel, top: &mut Record, folder_ids: &[u64]) {
     let f = &model.features;
     if f.scene_pages.is_empty() {
         return;
@@ -1003,7 +1012,11 @@ pub(crate) fn pattern_xml(h: &HatchPattern) -> String {
 /// (flags `0x6`), not at the maximum level SketchUp uses for it: the
 /// encoder reproduces levels 0 and 1 only, and every level is valid
 /// DEFLATE. A pattern without a preview gets no thumbnail record.
-pub(crate) fn hatch_list(model: &Model, ids: &[u64], doc: &mut ArchiveDocument) -> Option<Record> {
+pub(crate) fn hatch_list(
+    model: &RawModel,
+    ids: &[u64],
+    doc: &mut ArchiveDocument,
+) -> Option<Record> {
     let patterns = &model.features.hatch_patterns;
     if patterns.is_empty()
         && !model
@@ -1090,7 +1103,7 @@ pub(crate) fn insert_render_hatch(options: &mut Record, h: &RenderHatch) {
 /// past the stock ones the file holds (a custom style, read past the
 /// twelve stock indices) is left out and noted in `notes`.
 pub(crate) fn apply_layer_features(
-    model: &Model,
+    model: &RawModel,
     top: &mut Record,
     layer_ids: &[u64],
     fresh: &mut dyn FnMut() -> u64,
@@ -1264,7 +1277,7 @@ fn is_ambient_occlusion(field: &crate::settings::RoField) -> bool {
 /// Whether the model sets an ambient occlusion setting to other than its
 /// default where `row` does not hold it: as a record of the current view or
 /// a scene, or as an item of a style.
-fn drops_ambient_occlusion(model: &Model, row: &crate::builds::Row) -> bool {
+fn drops_ambient_occlusion(model: &RawModel, row: &crate::builds::Row) -> bool {
     let lacks_record = |tag: u16| {
         crate::builds::GATED_RECORDS
             .iter()
@@ -1303,7 +1316,7 @@ const DEFAULT_SECTION_FILL_STYLE_ITEM: u32 = 7020;
 /// The ids of the style items the model sets to something other than the
 /// value a style without the setting takes, which `row` does not hold,
 /// ambient occlusion and the default section fill style apart.
-fn unheld_items(model: &Model, row: &crate::builds::Row) -> std::collections::BTreeSet<u32> {
+fn unheld_items(model: &RawModel, row: &crate::builds::Row) -> std::collections::BTreeSet<u32> {
     let mut out = std::collections::BTreeSet::new();
     let mut ask = |id: u32, text: String| {
         let ambient = crate::settings::RO_FIELDS
@@ -1356,14 +1369,14 @@ fn unheld_items(model: &Model, row: &crate::builds::Row) -> std::collections::BT
 /// the caller asked for a revision, or for none, and the row is the web
 /// app's `{26.2.0}` (`by_revision`).
 pub(crate) fn strip_to_row(
-    model: &Model,
+    model: &RawModel,
     row: &crate::builds::Row,
     by_revision: bool,
     carried: &mut Carried,
-) -> Option<(Model, Vec<String>)> {
+) -> Option<(RawModel, Vec<String>)> {
     use crate::{Feature, Owner};
     carried.drop_for(row);
-    let holds = |f: Feature| f.first() <= row.major_minor();
+    let holds = |f: Feature| row.holds(f);
     let mut newer: Vec<Feature> = model
         .features_used()
         .into_iter()

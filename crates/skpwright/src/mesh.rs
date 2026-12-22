@@ -9,8 +9,7 @@
 
 use crate::carchive::{Child, Slot};
 use crate::entity::Entity;
-
-const METERS_PER_INCH: f64 = 0.0254;
+use crate::METERS_PER_INCH;
 
 /// One materialized geometry run: coordinates in METERS.
 #[derive(Debug, Clone, Default)]
@@ -55,7 +54,7 @@ pub struct MeshFace {
     /// Unit normal, from the face's decoded plane.
     pub normal: [f64; 3],
     /// Raw archive material indexes (`0` = none); link via
-    /// `Model::material_of`.
+    /// `RawModel::material_of`.
     pub front_material: Option<u16>,
     pub back_material: Option<u16>,
     /// Per-entity hidden flag (Phase 3.4, SKP_FORMAT §4q).
@@ -63,7 +62,7 @@ pub struct MeshFace {
     /// Whether the face casts and receives shadows (§5.2, §16.4).
     pub casts_shadows: bool,
     pub receives_shadows: bool,
-    /// Layer archive slot (0 = default layer); link via `Model::layer_of`.
+    /// Layer archive slot (0 = default layer); link via `RawModel::layer_of`.
     pub layer: u16,
     /// The face's `CFaceTextureCoords`, when it has one (§4u/§4v).
     /// A painted side WITHOUT one uses the identity placement.
@@ -96,23 +95,134 @@ impl Default for MeshFace {
 /// PROJECTIVE matrix mapping texture space (inches) to the face-local frame
 /// (`[t_u, t_v, 1] · K`, row-vector convention), plus the §4u pin lists.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct FaceTexture {
+    /// The front side's matrix.
     pub front: [f64; 9],
+    /// The back side's matrix.
     pub back: [f64; 9],
     /// Trailing per-side f64 triples — zero on user faces, TBD (§4v).
     pub front_extra: [f64; 3],
+    /// The back side's triple.
     pub back_extra: [f64; 3],
     /// §4u pins `(anchor_u, anchor_v, face_x, face_y)`, inches.
     pub front_pins: Vec<[f64; 4]>,
+    /// The back side's pins.
     pub back_pins: Vec<[f64; 4]>,
-    /// Two u32s, semantics TBD ((1,0) affine-era, (0,1) pin-era observed).
+    /// One per side, front then back. A side with a matrix other than the
+    /// identity has a non-zero flag and an unpositioned side 0 in nearly
+    /// every file; what the values mean beyond that is not decoded.
     pub flags: [u32; 2],
+}
+
+impl FaceTexture {
+    /// A placement that maps both sides as an unpositioned face does.
+    pub fn identity() -> FaceTexture {
+        let unit = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        FaceTexture {
+            front: unit,
+            back: unit,
+            front_extra: [0.0; 3],
+            back_extra: [0.0; 3],
+            front_pins: Vec::new(),
+            back_pins: Vec::new(),
+            flags: [0, 0],
+        }
+    }
+
+    /// The matrix of one side that puts points of a face at the given UV
+    /// coordinates: exactly for three points, by least squares for more.
+    ///
+    /// `normal` is the face's unit normal, each pair a point in inches in
+    /// the face's container with its UV pair, and `size` the applied size
+    /// of the material in inches. `None` for fewer than three points, for
+    /// points on one line, and for coordinates that no placement gives
+    /// because they lie on one line themselves. The side's entry of
+    /// [`flags`](Self::flags) goes with the matrix: 1 on a positioned side.
+    pub fn fit(
+        normal: [f64; 3],
+        pairs: &[([f64; 3], [f64; 2])],
+        size: [f64; 2],
+    ) -> Option<[f64; 9]> {
+        let given =
+            (normal.iter().chain(&size)).chain(pairs.iter().flat_map(|(p, uv)| p.iter().chain(uv)));
+        if pairs.len() < 3
+            || !given.clone().all(|x| x.is_finite())
+            || size.iter().any(|&s| s <= 0.0)
+        {
+            return None;
+        }
+        let normal = normalize(normal);
+        if normal == [0.0; 3] {
+            return None;
+        }
+        let (u, v) = face_frame(normal);
+        let n = pairs.len() as f64;
+        let mean = |f: &dyn Fn(usize) -> f64| (0..pairs.len()).map(f).sum::<f64>() / n;
+        // The face-local coordinates and the texture's, about their means.
+        let column = |f: &dyn Fn(usize) -> f64| -> (f64, Vec<f64>) {
+            let m = mean(f);
+            (m, (0..pairs.len()).map(|i| f(i) - m).collect())
+        };
+        let (x0, x) = column(&|i| dot(pairs[i].0, u));
+        let (y0, y) = column(&|i| dot(pairs[i].0, v));
+        let (s0, s) = column(&|i| pairs[i].1[0] * size[0]);
+        let (t0, t) = column(&|i| pairs[i].1[1] * size[1]);
+        // Texture = [a b; c d] of (x, y), a row for each of x and y.
+        let [a, c] = plane_fit(&x, &y, &s)?;
+        let [b, d] = plane_fit(&x, &y, &t)?;
+        // The stored matrix goes the other way, from texture to face.
+        let det = a * d - b * c;
+        if !det.is_finite() || det.abs() <= 1e-12 * (a * a + b * b + c * c + d * d) {
+            return None;
+        }
+        let [ka, kb, kc, kd] = [d / det, -b / det, -c / det, a / det];
+        let out = [
+            ka,
+            kb,
+            0.0,
+            kc,
+            kd,
+            0.0,
+            x0 - (s0 * ka + t0 * kc),
+            y0 - (s0 * kb + t0 * kd),
+            1.0,
+        ];
+        out.iter().all(|k| k.is_finite()).then_some(out)
+    }
+}
+
+/// The `[p, q]` for which `p x + q y` is nearest `z`, all three about their
+/// means; `None` when the points `(x, y)` are on one line.
+fn plane_fit(x: &[f64], y: &[f64], z: &[f64]) -> Option<[f64; 2]> {
+    let inner = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    // The longer column first.
+    if inner(x, x) < inner(y, y) {
+        return plane_fit(y, x, z).map(|[q, p]| [p, q]);
+    }
+    let xx = inner(x, x);
+    if xx == 0.0 {
+        return None;
+    }
+    // What of y is not along x, taken twice against rounding.
+    let along = inner(x, y) / xx;
+    let mut rest: Vec<f64> = y.iter().zip(x).map(|(y, x)| y - along * x).collect();
+    let again = inner(x, &rest) / xx;
+    rest.iter_mut().zip(x).for_each(|(r, x)| *r -= again * x);
+    let rr = inner(&rest, &rest);
+    if rr <= 1e-20 * xx {
+        return None;
+    }
+    let q = inner(&rest, z) / rr;
+    Some([inner(x, z) / xx - q * (along + again), q])
 }
 
 /// Which side of a face a texture query concerns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
+    /// The side the normal points away from.
     Front,
+    /// The other side.
     Back,
 }
 
@@ -134,11 +244,11 @@ pub struct UvXform {
 impl UvXform {
     /// UV of a world-space point in METERS (§4v formula).
     pub fn apply(&self, p_m: [f64; 3]) -> [f64; 2] {
-        let p = [
-            p_m[0] / METERS_PER_INCH,
-            p_m[1] / METERS_PER_INCH,
-            p_m[2] / METERS_PER_INCH,
-        ];
+        self.apply_in(p_m.map(|x| x / METERS_PER_INCH))
+    }
+
+    /// UV of a world-space point in inches.
+    pub(crate) fn apply_in(&self, p: [f64; 3]) -> [f64; 2] {
         let xl = dot(p, self.u_axis);
         let yl = dot(p, self.v_axis);
         let k = &self.kinv;
@@ -151,7 +261,7 @@ impl UvXform {
 
 impl MeshFace {
     /// The §4v UV transform for `side`, given the side's material applied
-    /// size in inches (`Model::material_of` on the side's material slot).
+    /// size in inches (`RawModel::material_of` on the side's material slot).
     /// `None` only when the projective map is singular (never observed).
     pub fn uv_xform(&self, side: Side, applied_size_in: (f64, f64)) -> Option<UvXform> {
         let (u_axis, v_axis) = face_frame(self.normal);
@@ -223,10 +333,10 @@ pub struct MeshEdge {
     /// Whether the edge casts and receives shadows (§5.2, §16.4).
     pub casts_shadows: bool,
     pub receives_shadows: bool,
-    /// Layer archive slot (0 = default layer); link via `Model::layer_of`.
+    /// Layer archive slot (0 = default layer); link via `RawModel::layer_of`.
     pub layer: u16,
     /// The material painted on the edge, by archive slot; link via
-    /// `Model::material_of`.
+    /// `RawModel::material_of`.
     pub material: Option<u16>,
     /// Index into the run's `curves` when the edge belongs to a curve.
     pub curve: Option<u32>,
@@ -488,7 +598,7 @@ pub(crate) fn build_ranges(
     (mesh, slots_of)
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 

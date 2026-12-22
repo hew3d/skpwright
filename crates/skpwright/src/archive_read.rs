@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::archive_tree::Record;
 use crate::carried::{Carried, ImageSource, MaterialSource, Planes, Site};
-use crate::model::{Error, Model};
+use crate::model::{Error, RawModel};
 use crate::zip::{Archive, Entries};
 use crate::{
     AttrValue, Attribute, Definition, Diagnostic, FaceTexture, GeometryRun, Guide, Image, Instance,
@@ -860,6 +860,7 @@ fn snaps(n: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Result<Vec<crate::Snap>, 
         );
         let v = |tag: u16| f64s::<3>(sn.get(tag), sn.at);
         out.push(crate::Snap {
+            twin: Default::default(),
             definition: None,
             pid: drawing(&sn)?.id,
             position_m: v(SNAP_POSITION)?.map(|x| x * M_PER_INCH),
@@ -1243,6 +1244,7 @@ fn container(
                 pid: entity_id(&c)?,
                 members: uint(c.get(CURVE_MEMBERS)).unwrap_or(0),
                 arc: Some(crate::Arc {
+                    twins: Default::default(),
                     center_m: m([p[0], p[1], p[2]]),
                     normal: [p[3], p[4], p[5]],
                     x_axis_m: m([p[7], p[8], p[9]]),
@@ -1424,6 +1426,7 @@ fn container(
                 drawing(&g.need(GUIDE_BASE)?)?.attrs,
             );
             guides.push(Guide {
+                twin: Default::default(),
                 layer,
                 material,
                 hidden,
@@ -1450,6 +1453,7 @@ fn container(
                 drawing(&g.need(GUIDE_BASE)?)?.attrs,
             );
             guide_points.push(crate::GuidePoint {
+                twins: Default::default(),
                 layer,
                 material,
                 hidden,
@@ -1482,6 +1486,7 @@ fn container(
             let (casts_shadows, receives_shadows) = s.shadows(&pl)?;
             own(RunOwner::Polyline(polylines.len()), drawing(&pl)?.attrs);
             polylines.push(crate::Polyline {
+                twin: Default::default(),
                 pid: drawing(&pl)?.id,
                 points_m,
                 layer,
@@ -1690,7 +1695,7 @@ fn meta_guid(m: &[u8]) -> Option<String> {
 }
 
 /// Parse a 2026-container file. `version` is the header's version string.
-pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
+pub(crate) fn parse(d: &[u8], version: String) -> Result<RawModel, Error> {
     let earlier = crate::ctx::last_copy(d);
     let d = &d[earlier..];
     let start = crate::ctx::zip_start(d)
@@ -1702,7 +1707,7 @@ pub(crate) fn parse(d: &[u8], version: String) -> Result<Model, Error> {
 }
 
 /// Report that the `len` bytes of an earlier copy were not read.
-pub(crate) fn note_earlier_copy(m: &mut Model, len: usize) {
+pub(crate) fn note_earlier_copy(m: &mut RawModel, len: usize) {
     if len > 0 {
         m.diagnostics.insert(0, Diagnostic::EarlierCopy { len });
     }
@@ -1715,7 +1720,7 @@ pub(crate) fn parse_entries(
     zip: &dyn Entries,
     version: String,
     header_revision: Option<u8>,
-) -> Result<Model, Error> {
+) -> Result<RawModel, Error> {
     let mut m = parse_tree(zip, version)?;
     let (meta, problems) = match zip.read("meta/meta.dat").ok().flatten() {
         Some(b) => crate::revision::read_meta(&b),
@@ -1765,7 +1770,7 @@ pub(crate) fn parse_entries(
 }
 
 /// The model of `model.dat` and the entries it names.
-fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
+fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     let dat = zip
         .read("model.dat")
         .map_err(Error::damaged)?
@@ -2256,7 +2261,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         }
     }
     definition_links.sort_unstable();
-    // The root run's span is empty: `Model::scene` treats instances lying
+    // The root run's span is empty: `RawModel::scene` treats instances lying
     // outside every run as scene roots, exactly the root's instances.
     // The model's own entities. A file whose damage swallowed the root
     // section still yields its definitions; the missing root is recorded.
@@ -2568,7 +2573,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<Model, Error> {
         })
         .collect();
     let geo_located = crate::model::geo_located_in(&dictionaries);
-    let mut model = Model {
+    let mut model = RawModel {
         carried,
         container: crate::ctx::Container::Archive,
         version,

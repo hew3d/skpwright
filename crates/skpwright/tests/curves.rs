@@ -58,7 +58,7 @@ fn dae_line_counts(name: &str) -> Vec<u32> {
 #[test]
 fn curve_skp_ccurves_match_the_dae_polylines() {
     for dir in twin_dirs("curve.skp") {
-        let m = skpwright::Model::parse(&corpus_at(dir, "curve.skp")).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "curve.skp")).unwrap();
         // The continuous walk is the 2017 path; a 2026 file has no such diagnostic.
         if dir == "2017" {
             assert!(

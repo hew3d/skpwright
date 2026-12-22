@@ -21,11 +21,11 @@ use crate::{
 /// copied. The fields named are every other one, or it does not compile.
 macro_rules! with_dictionaries {
     ($model:expr, $dictionaries:expr, [$($field:ident),* $(,)?]) => {{
-        let Model {
+        let RawModel {
             $($field,)*
             dictionaries: _,
         } = $model;
-        Model {
+        RawModel {
             $($field: $field.clone(),)*
             dictionaries: $dictionaries,
         }
@@ -34,7 +34,7 @@ macro_rules! with_dictionaries {
 
 /// Everything decoded from a `.skp` file.
 #[derive(Debug, Clone)]
-pub struct Model {
+pub struct RawModel {
     pub version: String,
     /// Which file layout the model came from.
     pub container: Container,
@@ -159,18 +159,18 @@ pub struct Model {
     pub diagnostics: Vec<Diagnostic>,
     /// Carried state from reading, not API: what the file held that the
     /// model has no field for, written again while its owner is as read.
-    /// Replacing or editing [`rendering`](Model::rendering) makes the
+    /// Replacing or editing [`rendering`](RawModel::rendering) makes the
     /// writer use the rendering settings for the working style.
     #[doc(hidden)]
     pub carried: crate::Carried,
 }
 
-impl Default for Model {
+impl Default for RawModel {
     /// An empty model, for a program that builds one to write
     /// (`docs/WRITING.md`): no entities, and every setting left for the
     /// writer to fill with a default document's.
-    fn default() -> Model {
-        Model {
+    fn default() -> RawModel {
+        RawModel {
             version: String::new(),
             container: Container::Unknown,
             model_guid: None,
@@ -225,7 +225,7 @@ impl Default for Model {
 pub struct Node {
     /// The placed definition's name, when linked.
     pub definition: Option<String>,
-    /// Index into `Model::geometry` of the definition's run, when found.
+    /// Index into `RawModel::geometry` of the definition's run, when found.
     pub run: Option<usize>,
     /// The instance's raw 13-f64 transform (inches translation).
     pub local: [f64; 13],
@@ -313,6 +313,7 @@ pub(crate) fn arc_of(p: &[f64; 14]) -> crate::Arc {
     let m = |v: [f64; 3]| v.map(|x| x / INCH);
     let x = [p[6], p[7], p[8]];
     crate::Arc {
+        twins: Default::default(),
         center_m: m([p[0], p[1], p[2]]),
         normal: [p[3], p[4], p[5]],
         x_axis_m: m(x),
@@ -417,7 +418,8 @@ pub enum ErrorKind {
     Truncated,
     /// The data is there but cannot be read.
     Damaged,
-    /// A length or count exceeds what the format holds.
+    /// A length or count exceeds what the format holds. A call that is
+    /// refused for want of persistent ids may have used some.
     Limit,
     /// The model cannot be written.
     InvalidModel,
@@ -514,8 +516,8 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-impl Model {
-    /// Parse a `.skp` file's bytes into a [`Model`].
+impl RawModel {
+    /// Parse a `.skp` file's bytes into a [`RawModel`].
     ///
     /// The CONTINUOUS single-archive walk (SKP_FORMAT §4s) is tried first: it
     /// is the exact reading of the model section (one global store map, so
@@ -524,7 +526,7 @@ impl Model {
     /// the cross-checks, the byte-scan fallback serves the file and the
     /// abandoned attempt is recorded as a `ContinuousFallback` diagnostic —
     /// which path ran is never silent.
-    pub fn parse(d: &[u8]) -> Result<Model, Error> {
+    pub fn parse(d: &[u8]) -> Result<RawModel, Error> {
         // Container gate (Phase 0.1): the 2026 container has its
         // own reader; anything unrecognized is refused cleanly instead of
         // walked. `header_info` still identifies such files.
@@ -589,7 +591,7 @@ impl Model {
     /// reader of a release 17 file. An error says why the grammar does
     /// not read the file — it holds a structure that is not decoded, or
     /// it is damaged — and the walk then serves it.
-    pub(crate) fn parse_grammar(d: &[u8], hdr: &header::Header) -> Result<Model, String> {
+    pub(crate) fn parse_grammar(d: &[u8], hdr: &header::Header) -> Result<RawModel, String> {
         let r = crate::stream_read::read(d).map_err(|e| e.message().to_string())?;
         let typed = Typed {
             materials: r.materials,
@@ -639,7 +641,7 @@ impl Model {
 
     /// The model by the continuous walk (§4s), and by the run-based path
     /// when the walk does not complete.
-    pub(crate) fn parse_walk(d: &[u8], hdr: header::Header) -> Result<Model, Error> {
+    pub(crate) fn parse_walk(d: &[u8], hdr: header::Header) -> Result<RawModel, Error> {
         match crate::walk2::walk(d) {
             Ok(cw) => {
                 let end = cw.end;
@@ -676,7 +678,7 @@ impl Model {
 
     /// The byte-scan fallback path (fresh per-run maps + byte-scan
     /// extractors) — every pre-§4s behavior, bit-identical.
-    fn parse_byte_scan(d: &[u8], hdr: header::Header) -> Result<Model, Error> {
+    fn parse_byte_scan(d: &[u8], hdr: header::Header) -> Result<RawModel, Error> {
         let (geometry, mut diagnostics) = geometry_runs_with_diagnostics(d);
         // Phase 1.2: linkage consumes the runs' declared map indexes; a
         // fallback to the positional zip is recorded, never silent.
@@ -735,7 +737,7 @@ impl Model {
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
         let s17 = crate::stream_settings::read(d, None, &[]);
-        Ok(Model {
+        Ok(RawModel {
             carried: Default::default(),
             container: Container::Stream,
             version: hdr.version,
@@ -797,7 +799,7 @@ impl Model {
         hdr: &header::Header,
         mut cw: crate::walk2::Continuous,
         mut typed: Option<Typed>,
-    ) -> Option<Model> {
+    ) -> Option<RawModel> {
         use crate::carchive::Slot;
         use crate::entity::Entity;
         let owned_map = std::mem::take(&mut cw.map);
@@ -919,6 +921,7 @@ impl Model {
                 }) = s
                 {
                     guides.push(Guide {
+                        twin: Default::default(),
                         def_index,
                         point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
                         direction: [params[3], params[4], params[5]],
@@ -1102,6 +1105,7 @@ impl Model {
                             drawn,
                             flag,
                         }) => Some(crate::GuidePoint {
+                            twins: Default::default(),
                             pid: *pid,
                             point_m: points_in[0].map(|x| x / INCH),
                             anchor_m: points_in[1].map(|x| x / INCH),
@@ -1122,6 +1126,7 @@ impl Model {
                             points_in,
                             drawn,
                         }) => Some(crate::Polyline {
+                            twin: Default::default(),
                             pid: *pid,
                             points_m: points_in.iter().map(|p| p.map(|x| x / INCH)).collect(),
                             layer: drawn.layer,
@@ -1476,7 +1481,7 @@ impl Model {
         };
         let mut carried = crate::Carried::default();
         carried.read_planes(planes.into_inner());
-        Some(Model {
+        Some(RawModel {
             carried,
             container: Container::Stream,
             version: hdr.version.clone(),
@@ -1536,6 +1541,10 @@ impl Model {
     /// definition run — in-definition children are reachable through
     /// `GeometryRun::placed` and appear as node children instead). World
     /// transforms compose `parent × local` with translations in meters.
+    ///
+    /// The tree is built from file offsets, so it answers for a model as
+    /// read and not for one built or changed in code. `Model::walk`
+    /// answers for both.
     pub fn scene(&self) -> Vec<Node> {
         let top_level = self.instances.iter().filter(|i| {
             !self
@@ -1801,7 +1810,7 @@ impl Model {
     /// and what the cut leaves out of each owner's. A writer takes a model
     /// through here before anything clones or walks its dictionaries. The
     /// model is handed back itself where none is nested that deep.
-    pub(crate) fn within_nesting(&self) -> (Cow<'_, Model>, HashMap<crate::Owner, crate::Cut>) {
+    pub(crate) fn within_nesting(&self) -> (Cow<'_, RawModel>, HashMap<crate::Owner, crate::Cut>) {
         let mut cut: HashMap<crate::Owner, crate::Cut> = HashMap::new();
         let dictionaries: Vec<crate::Attributes> = self
             .dictionaries
@@ -1912,9 +1921,9 @@ impl Model {
     }
 
     /// Read and parse a `.skp` file from disk.
-    pub fn read(path: impl AsRef<std::path::Path>) -> Result<Model, Error> {
+    pub fn read(path: impl AsRef<std::path::Path>) -> Result<RawModel, Error> {
         let d = std::fs::read(path).map_err(|e| Error::io(&e))?;
-        Model::parse(&d)
+        RawModel::parse(&d)
     }
 
     /// Serialize to JSON (stable key order; mirrors the reference parser's shape).
@@ -2361,7 +2370,7 @@ impl Model {
         // whose informational RunFiltered entries fire by design
         // (attributes.skp's fragment filtering). The zero-desync invariant
         // makes absence the norm; RunFiltered stays API-level on
-        // `Model::diagnostics`.
+        // `RawModel::diagnostics`.
         //
         // The revision diagnostics and EarlierCopy are the exception: they
         // are informational, but without them a JSON consumer cannot tell a
@@ -2612,7 +2621,7 @@ impl Model {
             });
             j.end_obj();
         });
-        // Composed scene leaves: DFS over Model::scene().
+        // Composed scene leaves: DFS over RawModel::scene().
         j.key("scene");
         j.begin_arr();
         fn rec(j: &mut Json, n: &Node) {
@@ -3966,7 +3975,7 @@ mod tests {
     fn byte_scan_fallback_flags_unresolved_shared_textures() {
         let d = corpus("house.skp");
         let hdr = header::parse_header(&d).expect("house.skp header");
-        let m = Model::parse_byte_scan(&d, hdr).expect("byte-scan fallback parse");
+        let m = RawModel::parse_byte_scan(&d, hdr).expect("byte-scan fallback parse");
         assert!(
             m.materials.iter().any(
                 |mat| matches!(mat, Material::Textured { name, .. } if name.contains("Wood Floor Light"))

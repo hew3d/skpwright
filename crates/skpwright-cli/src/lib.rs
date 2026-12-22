@@ -492,7 +492,7 @@ fn model(p: &Parsed, io: &mut Io) -> i32 {
     let Some((data, m)) = read_model(&p.files[0], io) else {
         return FAILED;
     };
-    report::summary(&p.files[0].to_string_lossy(), &m, &data, io.out);
+    report::summary(&p.files[0].to_string_lossy(), m.as_raw(), &data, io.out);
     OK
 }
 
@@ -911,10 +911,10 @@ fn convert_file(
     let Some((_, model)) = read_model(input, io) else {
         return FAILED;
     };
-    let from = match (model.container, model.release()) {
+    let from = match (model.container(), model.release()) {
         (skpwright::Container::Unknown, _) => "unknown".to_string(),
         (_, Some(r)) => r.name().to_string(),
-        (_, None) => format!("version {}", model.version),
+        (_, None) => format!("version {}", model.version()),
     };
     let output = match output {
         Some(o) => o.to_path_buf(),

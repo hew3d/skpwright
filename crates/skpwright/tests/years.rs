@@ -31,8 +31,9 @@ mod common;
 use common::sha256;
 use std::path::{Path, PathBuf};
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
-use skpwright::{Container, Diagnostic, Model, Release};
+use skpwright::{Container, Diagnostic, Release};
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -439,7 +440,7 @@ fn rendering_as_held_by(ro: &mut skpwright::RenderingOptions, release: Release) 
 
 /// A camera as a file of `release` holds it: no two-point perspective,
 /// 2D zoom or pan before release 6 (§14).
-fn camera_as_held_by(c: &mut skpwright::Camera, release: Release) {
+fn camera_as_held_by(c: &mut skpwright::unstable::raw::Camera, release: Release) {
     if release.camera_tail_len() < 33 {
         c.two_point_perspective = false;
         c.scale_2d = 1.0;
@@ -541,7 +542,8 @@ fn as_held_by(mut m: Model, release: Release) -> Model {
     }
     if release.font_tail_len() < 15 {
         for f in &mut m.fonts {
-            (f.model_height, f.height_m) = (false, skpwright::Font::DEFAULT_HEIGHT_M);
+            (f.model_height, f.height_m) =
+                (false, skpwright::unstable::raw::Font::DEFAULT_HEIGHT_M);
         }
     }
     for c in m
@@ -602,7 +604,7 @@ fn as_held_by(mut m: Model, release: Release) -> Model {
     }
     if !release.dib_has_quality() {
         for mat in &mut m.materials {
-            if let skpwright::Material::Textured { jpeg_quality, .. } = mat {
+            if let skpwright::unstable::raw::Material::Textured { jpeg_quality, .. } = mat {
                 *jpeg_quality = None;
             }
         }
@@ -881,7 +883,8 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
     }
     if release.font_tail_len() < 15
         && m.fonts.iter().any(|f| {
-            f.model_height || ![0.0, skpwright::Font::DEFAULT_HEIGHT_M].contains(&f.height_m)
+            f.model_height
+                || ![0.0, skpwright::unstable::raw::Font::DEFAULT_HEIGHT_M].contains(&f.height_m)
         })
     {
         v.push("font heights are not stored");
@@ -899,7 +902,7 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
         && m.materials.iter().any(|x| {
             matches!(
                 x,
-                skpwright::Material::Textured {
+                skpwright::unstable::raw::Material::Textured {
                     jpeg_quality: Some(_),
                     ..
                 }

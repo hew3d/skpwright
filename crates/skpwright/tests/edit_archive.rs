@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, Body, Record};
-use skpwright::Model;
 
 fn corpus(rel: &str) -> Vec<u8> {
     std::fs::read(
@@ -193,7 +193,9 @@ fn recolouring_a_material_touches_its_document_only() {
         .materials
         .iter()
         .find_map(|m| match m {
-            skpwright::Material::Solid { name, .. } if name != "Default" => Some(name.clone()),
+            skpwright::unstable::raw::Material::Solid { name, .. } if name != "Default" => {
+                Some(name.clone())
+            }
             _ => None,
         })
         .unwrap();
@@ -217,10 +219,10 @@ fn recolouring_a_material_touches_its_document_only() {
     let m = again
         .materials
         .iter()
-        .find(|m| matches!(m, skpwright::Material::Solid { name: n, .. } if *n == name))
+        .find(|m| matches!(m, skpwright::unstable::raw::Material::Solid { name: n, .. } if *n == name))
         .unwrap();
     match m {
-        skpwright::Material::Solid { rgba, opacity, .. } => {
+        skpwright::unstable::raw::Material::Solid { rgba, opacity, .. } => {
             assert_eq!(&rgba[..3], &[10, 20, 30]);
             assert!((opacity - 0.2).abs() < 1e-9, "{opacity}");
         }

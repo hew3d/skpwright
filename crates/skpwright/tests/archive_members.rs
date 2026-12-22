@@ -15,8 +15,9 @@ mod common;
 mod written;
 
 use common::{corpus_bytes, model};
+use skpwright::unstable::raw::{Material, RawModel as Model};
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build};
-use skpwright::{Material, Model, Release, Watermark};
+use skpwright::{Release, Watermark};
 use written::*;
 
 const HOUSE: &str = "2026/house.skp";

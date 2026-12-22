@@ -10,8 +10,8 @@ use common::corpus_bytes;
 use other_zip::{
     entries, locals_reversed, relaid, relaid_storing, with_comment, with_wrong_descriptor, Layout,
 };
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::Model;
 
 const BOX: &str = "2026/box-component.skp";
 

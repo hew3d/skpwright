@@ -17,7 +17,7 @@ fn corpus(name: &str) -> Vec<u8> {
 
 #[test]
 fn cube_survives_a_definition_full_of_unknowns() {
-    let m = skpwright::Model::parse(&corpus("mixed-definition.skp")).unwrap();
+    let m = skpwright::unstable::raw::RawModel::parse(&corpus("mixed-definition.skp")).unwrap();
 
     // The outer definition's run (declared map index 89 — SKP_FORMAT §4h).
     let outer = m
@@ -57,7 +57,7 @@ fn cube_survives_a_definition_full_of_unknowns() {
     );
     assert_eq!(
         outer.placed,
-        vec![skpwright::PlacedInstance {
+        vec![skpwright::unstable::raw::PlacedInstance {
             pid: outer.placed[0].pid,
             defref: 22,
             transform: outer.placed[0].transform,
@@ -77,7 +77,8 @@ fn cube_survives_a_definition_full_of_unknowns() {
     );
     let t = &outer.placed[0].transform;
     assert!(
-        (t[9] / skpwright::INCH - 1.0).abs() < 1e-9 && (t[11] / skpwright::INCH - 0.5).abs() < 1e-9,
+        (t[9] / skpwright::unstable::INCH - 1.0).abs() < 1e-9
+            && (t[11] / skpwright::unstable::INCH - 0.5).abs() < 1e-9,
         "nested instance translation is the authored (1 m, 0, 0.5 m): {t:?}"
     );
 

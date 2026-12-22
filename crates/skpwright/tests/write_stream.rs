@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
-use skpwright::Model;
 
 fn corpus(rel: &str) -> Vec<u8> {
     std::fs::read(
@@ -16,7 +16,7 @@ fn corpus(rel: &str) -> Vec<u8> {
     .unwrap()
 }
 
-fn root_run(m: &Model) -> &skpwright::GeometryRun {
+fn root_run(m: &Model) -> &skpwright::unstable::raw::GeometryRun {
     m.geometry.iter().find(|r| r.def_index.is_none()).unwrap()
 }
 
@@ -143,7 +143,9 @@ fn recolouring_a_material_changes_its_record() {
         .materials
         .iter()
         .find_map(|x| match x {
-            skpwright::Material::Solid { name, .. } if name != "Default" => Some(name.clone()),
+            skpwright::unstable::raw::Material::Solid { name, .. } if name != "Default" => {
+                Some(name.clone())
+            }
             _ => None,
         })
         .unwrap();
@@ -165,10 +167,10 @@ fn recolouring_a_material_changes_its_record() {
     let mat = again
         .materials
         .iter()
-        .find(|x| matches!(x, skpwright::Material::Solid { name: n, .. } if *n == name))
+        .find(|x| matches!(x, skpwright::unstable::raw::Material::Solid { name: n, .. } if *n == name))
         .unwrap();
     match mat {
-        skpwright::Material::Solid { rgba, opacity, .. } => {
+        skpwright::unstable::raw::Material::Solid { rgba, opacity, .. } => {
             assert_eq!(&rgba[..3], &[10, 20, 30]);
             assert!((opacity - 0.2).abs() < 1e-9, "{opacity}");
         }

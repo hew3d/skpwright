@@ -18,6 +18,7 @@
 #[macro_use]
 mod macros;
 
+mod annotations;
 mod archive_build;
 mod archive_build_features;
 mod archive_doc;
@@ -29,24 +30,43 @@ mod archive_settings;
 mod archive_tree;
 mod archive_xml;
 mod builds;
+mod capability;
 mod carchive;
 mod carried;
+mod coherent;
 mod ctx;
 mod deflate;
+mod detach;
 mod document;
+mod edit;
+mod edit_annot;
+mod edit_attrs;
+mod edit_draw;
+mod edit_mesh;
+mod edit_model;
+mod edit_place;
+mod edit_scene;
 mod entity;
 mod env;
 mod extract;
 mod features;
+mod handles;
 mod header;
 mod history;
+mod ids;
+mod index;
 mod matdict;
 mod matwalk;
 mod mesh;
 mod model;
+mod placement;
+mod public_model;
+mod raw_types;
 mod release;
+mod remove;
 mod resolve;
 mod revision;
+mod rows;
 mod settings;
 mod stream_ar;
 mod stream_build;
@@ -54,49 +74,104 @@ mod stream_doc;
 mod stream_file;
 mod stream_read;
 mod stream_settings;
+mod tables;
+mod twin;
+mod values;
+mod views;
+mod views_doc;
+mod views_mesh;
 mod walk;
 mod walk2;
+mod weld;
 mod write;
 mod zip;
 
 // The items below belong to the `unstable` tier: they are reachable inside
 // the crate and, with the feature, through [`unstable`].
+pub use annotations::{
+    Anchor, DimensionData, DimensionRef, GuideData, GuideRef, OtherAnchor, RadialDimensionData,
+    RadialDimensionRef, TextData, TextRef,
+};
 #[allow(unused_imports)]
 pub(crate) use archive_doc::ArchiveDocument;
 #[allow(unused_imports)]
 pub(crate) use archive_tree::{Body, Record};
 #[allow(unused_imports)]
 pub(crate) use builds::Build;
+pub use capability::Capability;
 #[allow(unused_imports)]
 pub(crate) use carchive::{mfc_strlen, Stall};
+#[allow(unused_imports)]
+pub(crate) use carried::Carried;
 #[allow(unused_imports)]
 pub(crate) use ctx::Ctx;
 pub use ctx::{detect_container, Container};
 pub use document::{inspect, Document, FileInfo};
+pub use edit::{LayerFolderMut, LayerMut, MaterialMut};
+pub use edit_annot::{DimensionMut, FontMut, RadialDimensionMut, TextMut};
+pub use edit_draw::{GuideMut, GuidePointMut, ImageMut, PolylineMut, SectionPlaneMut};
+pub use edit_mesh::{EdgeMut, FaceMut};
+pub use edit_model::{
+    ClassificationMut, EnvironmentMut, HatchPatternMut, ProcedureMut, SnapMut, WatermarkMut,
+};
+pub use edit_place::{DefinitionMut, InstanceMut};
+pub use edit_scene::{SceneMut, StyleMut};
 pub use env::WriteEnv;
 pub use features::{
-    Crs, CurrentStyle, Environment, EnvironmentImage, Feature, Features, HatchLine, HatchPattern,
-    HatchTexture, LayerFolder, PageEnvironment, PageExtras, PbrMaterial, PbrTexture, Procedure,
-    ProcedureKind, ProcedureResult, RenderHatch, Snap,
+    Crs, CurrentStyle, Environment, EnvironmentImage, Feature, HatchLine, HatchPattern,
+    HatchTexture, PbrMaterial, PbrTexture, ProcedureKind, RenderHatch,
 };
-pub use mesh::{FaceTexture, Mesh, MeshEdge, MeshFace, Side, UvXform};
 #[allow(unused_imports)]
-pub(crate) use stream_doc::StreamDocument;
-pub use write::{Note, WriteOptions, Written};
-// `Arc`, `Curve`, `DefinitionKind`, `GuidePoint`, `ImagePlacement` are defined below.
-#[doc(hidden)]
-pub use carried::Carried;
-pub use model::{Error, ErrorKind, Model, Node};
+pub(crate) use features::{Features, LayerFolder, PageEnvironment, Procedure, Snap};
+pub use handles::{
+    ClassificationId, CurveId, DefinitionId, DimensionId, EdgeId, Entities, EntityId,
+    EnvironmentId, FaceId, FontId, GuideId, GuidePointId, HatchPatternId, ImageId, InstanceId,
+    LayerFolderId, LayerId, MaterialId, OwnerId, PolylineId, ProcedureId, RadialDimensionId,
+    SceneId, SectionPlaneId, SnapId, StyleId, TextId, VertexId, WatermarkId,
+};
+pub use mesh::{FaceTexture, Side};
+#[allow(unused_imports)]
+pub(crate) use mesh::{Mesh, MeshEdge, MeshFace, UvXform};
+pub use model::{Error, ErrorKind};
+#[allow(unused_imports)]
+pub(crate) use model::{Node, RawModel};
+pub use placement::{Visit, Walk};
+pub use public_model::Model;
+#[allow(unused_imports)]
+pub(crate) use raw_types::{
+    Arc, AttrValue, Attribute, Attributes, Curve, Definition, GeometryRun, Guide, GuidePoint,
+    Image, ImagePlacement, Instance, Layer, Material, PlacedInstance, Polyline, SectionPlane,
+    Topology,
+};
 pub use release::Release;
 pub use revision::SaveEntry;
 #[allow(unused_imports)]
 pub(crate) use revision::{ArchiveTarget, Revision};
 pub(crate) use settings::WorkingStyle;
 pub use settings::{
-    Anchor, Animation, Axes, Behavior, Camera, Dimension, DimensionDefaults, Font, Leader,
-    MatchPhoto, RadialDimension, RenderingOptions, Scene, SceneProperties, ShadowInfo, Strokes,
-    Style, StyleItem, StyleValue, Text, TextDefaults, Units, Watermark,
+    Animation, Behavior, Leader, MatchPhoto, RenderingOptions, SceneProperties, ShadowInfo,
+    Strokes, StyleItem, StyleValue, Units, Watermark,
 };
+#[allow(unused_imports)]
+pub(crate) use settings::{Dimension, Font, RadialDimension, Scene, Style, Text};
+#[allow(unused_imports)]
+pub(crate) use stream_doc::StreamDocument;
+pub use values::{
+    Axes, Camera, Color, CurveArc, DimensionDefaults, TextDefaults, Transform, INCHES_PER_METER,
+    METERS_PER_INCH,
+};
+pub use views::{
+    DefinitionRef, ImageRef, InstanceRef, LayerFolderRef, LayerRef, MaterialRef, TextureRef,
+};
+pub use views_doc::{
+    ClassificationRef, EnvironmentRef, FontData, FontRef, GeoLocation, HatchPatternRef, PageExtras,
+    ProcedureData, ProcedureRef, ProcedureResult, SceneRef, SnapData, SnapRef, StyleRef,
+    WatermarkRef,
+};
+pub use views_mesh::{
+    CurveRef, EdgeRef, FaceRef, GuidePointRef, Loop, PolylineRef, SectionPlaneRef, UvMap, VertexRef,
+};
+pub use write::{Note, WriteOptions, Written};
 
 #[cfg(feature = "unstable")]
 pub mod unstable {
@@ -114,6 +189,34 @@ pub mod unstable {
     pub use crate::release::mutation;
     pub use crate::revision::{ArchiveTarget, Revision};
     pub use crate::stream_doc::StreamDocument;
+
+    pub mod raw {
+        //! The structure of a file as the readers give it and the writers
+        //! take it: [`RawModel`] and every struct it is made of, with their
+        //! public fields, mixed units and file-shaped linkage.
+
+        pub use crate::carried::Carried;
+        pub use crate::features::{
+            Features, LayerFolder, PageEnvironment, PageExtras, Procedure, ProcedureResult, Snap,
+        };
+        pub use crate::mesh::{Mesh, MeshEdge, MeshFace, UvXform};
+        pub use crate::model::{Node, RawModel};
+        pub use crate::raw_types::{
+            Arc, AttrValue, Attribute, Attributes, Curve, Definition, GeometryRun, Guide,
+            GuidePoint, Image, ImagePlacement, Instance, Layer, Material, PlacedInstance, Polyline,
+            SectionPlane, Topology,
+        };
+        pub use crate::settings::{
+            Anchor, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, Scene,
+            Style, Text, TextDefaults,
+        };
+        pub use crate::twin::{ArcTwins, CameraTwins, GuidePointTwins, PointTwins, Twin};
+    }
+
+    /// 1 meter in inches: the readers divide most lengths by this. The
+    /// stable constants are [`INCHES_PER_METER`](crate::INCHES_PER_METER)
+    /// and [`METERS_PER_INCH`](crate::METERS_PER_INCH).
+    pub const INCH: f64 = crate::INCH;
 
     /// Header-only identification: `(version, model_guid)`. Works even
     /// when the container is unreadable past the fixed header. The model
@@ -205,397 +308,42 @@ pub(crate) fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
 }
 
 /// 1 meter in inches; `.skp` stores coordinates as f64 inches.
-pub const INCH: f64 = 39.37007874015748;
+pub(crate) const INCH: f64 = 39.37007874015748;
 
 /// What a definition is (§16.5 `0x1583`): a component, a group's
 /// anonymous definition, or an imported image's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum DefinitionKind {
     #[default]
+    /// A component.
     Component,
+    /// A group's anonymous definition.
     Group,
+    /// An imported image's definition.
     Image,
-}
-
-/// A component or group definition: `{ name, guid }`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Definition {
-    pub name: String,
-    pub guid: String,
-    pub kind: DefinitionKind,
-    pub description: String,
-    /// The library path the definition was loaded from (empty when none).
-    pub source_path: String,
-    /// Component behavior (§7.1, §16.5).
-    pub behavior: Behavior,
-    /// UNIX time of the definition's last edit; 0 when the reader could
-    /// not see it.
-    pub timestamp: u32,
-    /// The key instance def-refs carry: on the stream container's
-    /// continuous walk the definition object's GLOBAL archive map slot
-    /// (SKP_FORMAT §4s); on the 2026 path the definition's entity-container
-    /// persistent id (§16.5). `None` on the byte-scan fallback (which links
-    /// positionally through `Model::definition_links` instead).
-    pub map_index: Option<usize>,
-    /// The definition's preview image, a PNG or a JPEG, as the file
-    /// holds it; a group's definition has none.
-    pub thumbnail: Option<Vec<u8>>,
-    /// The camera the preview was rendered with.
-    pub thumbnail_camera: Option<Camera>,
-    /// A point a stream-container file stores with a definition (§7.1), meters:
-    /// zero in most files, and not the component's axes origin (Change
-    /// Axes leaves it); its meaning is not decoded. An archive-container file has no
-    /// place for it.
-    pub point_m: [f64; 3],
-    /// A flag both containers store with a definition (§7.1, `0x1582`),
-    /// set on some definitions and clear on others; its meaning is not
-    /// decoded, and a new definition takes it set.
-    pub flag: bool,
-}
-
-impl Default for Definition {
-    /// A new definition: a component with the flag set, as the writers
-    /// wrote every definition before the flag was carried.
-    fn default() -> Definition {
-        Definition {
-            name: String::new(),
-            guid: String::new(),
-            kind: DefinitionKind::Component,
-            description: String::new(),
-            source_path: String::new(),
-            behavior: Behavior::default(),
-            timestamp: 0,
-            map_index: None,
-            thumbnail: None,
-            thumbnail_camera: None,
-            flag: true,
-            point_m: [0.0; 3],
-        }
-    }
-}
-
-/// A placed component/group instance.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Instance {
-    /// Persistent id of the placing object — the identity a scene's
-    /// `hidden_entities` names; 0 on the byte-scan fallback.
-    pub pid: u32,
-    /// Name of the definition this instance places (if resolvable).
-    pub definition: Option<String>,
-    /// The referenced definition's declared map index (§4h; on the
-    /// continuous path the definition object's GLOBAL map slot, §4s —
-    /// u32: big maps pass 0x7FFF slots via the MFC big-tag escape, §4t).
-    pub defref: u32,
-    /// File offset of the instance's transform block — used to tell
-    /// top-level instances (scene roots) from in-definition children.
-    pub offset: usize,
-    /// Translation in meters (row 9..11 of the transform, ÷ INCH).
-    pub translation_m: [f64; 3],
-    /// Full 13-f64 transform: 3×3 row-major rotation/scale + translation + w.
-    pub transform: [f64; 13],
-    /// Drawbase matref (§4q) — material painted on the instance, inherited
-    /// by default-material faces below it. `None` on the byte-scan path
-    /// (the byte-scan fallback's transform-anchored scan never sees the
-    /// drawbase).
-    pub material: Option<u16>,
-    /// The instance's own name ("Slab", "Front Wall", …). `None` on the
-    /// byte-scan fallback, which cannot see it.
-    pub name: Option<String>,
-    /// `Some(true)` = a `CGroup`, `Some(false)` = a `CComponentInstance`
-    /// (§4s: identical layouts, distinct classes). `None` on the
-    /// byte-scan fallback, which cannot tell them apart.
-    pub is_group: Option<bool>,
-    /// §4q drawbase hidden flag; `None` on the byte-scan fallback.
-    pub hidden: Option<bool>,
-    /// §4q drawbase layer slot; `None` on the byte-scan fallback.
-    pub layer: Option<u16>,
-    /// The placing object's GLOBAL map slot (§4s) on the stream container's
-    /// continuous walk; `None` on the byte-scan fallback and on archive-container files,
-    /// which have no store map.
-    pub slot: Option<usize>,
-    /// The placement's own 16-byte GUID, hex; empty when unknown.
-    pub guid: String,
-    /// Whether the placement casts and receives shadows, and whether it
-    /// is locked (§5.2, §16.4); `None` on the byte-scan fallback.
-    pub casts_shadows: Option<bool>,
-    pub receives_shadows: Option<bool>,
-    pub locked: Option<bool>,
-}
-
-/// A material. `.skp` distinguishes solid from textured by on-disk shape.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Material {
-    Solid {
-        name: String,
-        rgba: [u8; 4],
-        /// Effective opacity 0..1 (§8.1): one minus the stored
-        /// transparency when its flag is set, else 1.0.
-        opacity: f64,
-        /// The colorize type (§8.1, `colorizeType`): 0 on every authored
-        /// material, 1 on some library glass.
-        colorize_type: u32,
-    },
-    Textured {
-        name: String,
-        texture: Option<String>,
-        applied_size_in: Option<(f64, f64)>,
-        /// JPEG quality setting, 0–100 (§8.1, §16.6); `None` on PNG
-        /// textures and when the container does not carry it.
-        jpeg_quality: Option<u32>,
-        /// The material's embedded image, byte-for-byte (Phase 3.5): the
-        /// inline CDib payload (PNG or JPEG).
-        image_bytes: Option<Vec<u8>>,
-        /// The material's color (§8.1: the RGBA right after the texture
-        /// filename) — what `.dae` exports emit as the material's diffuse:
-        /// the image's average color, or the tint of a colorized
-        /// texture. API-level only, like `image_bytes` (the frozen-oracle
-        /// JSON predates it).
-        avg_rgba: Option<[u8; 4]>,
-        /// The texture is colorized (material type 2, §8.1): it is drawn
-        /// tinted with `avg_rgba`, which then differs from the image's
-        /// own average.
-        colorized: bool,
-        /// The average color of the image itself, as the file stores it.
-        /// A release-2017 file has no place for it beside a tint: a
-        /// colorized texture holds the tint in both of its colors (§8.1)
-        /// and reads back with the tint here.
-        texture_avg_rgba: Option<[u8; 4]>,
-        /// The colorize type (§8.1, `colorizeType`).
-        colorize_type: u32,
-        /// Effective opacity 0..1, as for solids: one minus the stored
-        /// transparency when the use-transparency flag byte is set, else
-        /// 1.0 (house.skp's "[Translucent Glass Tinted]" stores 0.52
-        /// flag-on and reads 0.48). API-level only, like `image_bytes`.
-        opacity: f64,
-    },
-}
-
-/// A model layer: name, visibility, and display color.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Layer {
-    pub name: String,
-    pub visible: bool,
-    pub rgba: [u8; 4],
-}
-
-/// A section plane (`CSectionPlane`, §10.3) as placed in its owning
-/// entity list, in that list's LOCAL frame (the model's for the root run,
-/// the definition's for a definition run): the stored `[A, B, C, D]` with
-/// the unit normal `(A, B, C)` and the offset `D` in inches, so a point
-/// `p` (inches) lies on the plane when `A·x + B·y + C·z + D = 0`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SectionPlane {
-    /// Persistent id — the identity a scene's `active_section_planes`
-    /// names.
-    pub pid: u32,
-    pub plane: [f64; 4],
-    pub hidden: bool,
-    /// Name and symbol (§16.4; stream releases 2018 and later, §14); empty
-    /// for an earlier stream release and on the continuous walk, which does
-    /// not decode them.
-    pub name: String,
-    pub symbol: String,
-    /// The layer's archive slot (0 = the default layer); link via
-    /// `Model::layer_of`.
-    pub layer: u16,
-    /// The material's archive slot; link via `Model::material_of`.
-    pub material: Option<u16>,
-    /// Whether it casts and receives shadows (§5.2, §16.4).
-    pub casts_shadows: bool,
-    pub receives_shadows: bool,
-    /// The plane's hatch pattern (`0x4460`): an index into
-    /// `Model::features.hatch_patterns`; `None` on the stream container
-    /// and for a plane without one.
-    pub hatch: Option<usize>,
-}
-
-impl Default for SectionPlane {
-    /// A visible section plane that casts and receives shadows, as
-    /// SketchUp draws one; the rest zero and empty.
-    fn default() -> SectionPlane {
-        SectionPlane {
-            pid: 0,
-            plane: [0.0; 4],
-            hidden: false,
-            name: String::new(),
-            symbol: String::new(),
-            layer: 0,
-            material: None,
-            casts_shadows: true,
-            receives_shadows: true,
-            hatch: None,
-        }
-    }
-}
-
-/// A curve (`CCurve` / `CArcCurve`, §6.4; §16.4 `0x1396` / `0x1397`): a
-/// welded run of edges, with the arc's geometry when it is an arc. Edges
-/// name their curve through [`MeshEdge::curve`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct Curve {
-    pub pid: u32,
-    /// Declared member-edge count.
-    pub members: u32,
-    pub arc: Option<Arc>,
-}
-
-/// An arc's geometry, in meters and radians: center, unit normal, the
-/// radius-scaled x and y axes of its plane (`y = normal × x`), the radius,
-/// and the start and end angles from the x axis.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Arc {
-    pub center_m: [f64; 3],
-    pub normal: [f64; 3],
-    pub x_axis_m: [f64; 3],
-    pub y_axis_m: [f64; 3],
-    pub radius_m: f64,
-    pub start_rad: f64,
-    pub end_rad: f64,
-}
-
-/// A tape-measure guide point (`CConstructionPoint`, §10.3; §16.4
-/// `0x1392`): the point and the anchor it was measured from, meters, in
-/// the owning run's local frame.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GuidePoint {
-    pub pid: u32,
-    pub point_m: [f64; 3],
-    pub anchor_m: [f64; 3],
-    /// The layer's archive slot (0 = the default layer); link via
-    /// `Model::layer_of`.
-    pub layer: u16,
-    /// The material's archive slot; link via `Model::material_of`.
-    pub material: Option<u16>,
-    pub hidden: bool,
-    /// Whether it casts and receives shadows (§5.2, §16.4).
-    pub casts_shadows: bool,
-    pub receives_shadows: bool,
-    /// The byte after the points (§10.3, §16.4 `0x426f`): 1 for a
-    /// point from the Tape Measure, 0 in some third-party components;
-    /// not decoded.
-    pub flag: u8,
-}
-
-impl Default for GuidePoint {
-    /// A visible guide point that casts and receives shadows, as
-    /// SketchUp draws one; the rest zero.
-    fn default() -> GuidePoint {
-        GuidePoint {
-            pid: 0,
-            point_m: [0.0; 3],
-            anchor_m: [0.0; 3],
-            layer: 0,
-            material: None,
-            hidden: false,
-            casts_shadows: true,
-            receives_shadows: true,
-            flag: 1,
-        }
-    }
-}
-
-/// A 3D polyline (`CPolyline3d`, §10.13; §16.4 `0x1395`): a chain of
-/// points, meters, in the owning run's local frame. Neither SketchUp nor
-/// its web app draws one with a standard tool; the Freehand tool with
-/// Shift held does in SketchUp Make 2017.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Polyline {
-    pub pid: u32,
-    pub points_m: Vec<[f64; 3]>,
-    /// The layer's archive slot (0 = the default layer); link via
-    /// `Model::layer_of`.
-    pub layer: u16,
-    /// The material's archive slot; link via `Model::material_of`.
-    pub material: Option<u16>,
-    pub hidden: bool,
-    /// Whether it casts and receives shadows (§5.2, §16.4).
-    pub casts_shadows: bool,
-    pub receives_shadows: bool,
-}
-
-impl Default for Polyline {
-    /// A visible polyline that casts and receives shadows; the rest
-    /// zero.
-    fn default() -> Polyline {
-        Polyline {
-            pid: 0,
-            points_m: Vec::new(),
-            layer: 0,
-            material: None,
-            hidden: false,
-            casts_shadows: true,
-            receives_shadows: true,
-        }
-    }
-}
-
-/// A placed image (§16.4 `0x1390`): an instance of an image definition
-/// ([`DefinitionKind::Image`]), read from both containers (a stream-container
-/// `CImage` carries an instance's layout, §10.4).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ImagePlacement {
-    pub pid: u32,
-    /// The image definition's `Definition::map_index`.
-    pub defref: u32,
-    pub transform: [f64; 13],
-    pub hidden: bool,
-    pub layer: u16,
-    /// Whether it casts and receives shadows (§5.2, §16.4): a placed
-    /// image receives shadows and casts none.
-    pub casts_shadows: bool,
-    pub receives_shadows: bool,
-}
-
-/// A construction line (guide): a point + unit direction, point in meters.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Guide {
-    /// The owning definition's `Definition::map_index`; `None` for a guide
-    /// among the model's own entities. Coordinates are in the owner's
-    /// local frame. `None` on the byte-scan fallback, which only finds
-    /// guides by class name.
-    pub def_index: Option<usize>,
-    pub point_m: [f64; 3],
-    pub direction: [f64; 3],
-    /// Persistent id; 0 on the byte-scan fallback.
-    pub pid: u32,
-    /// Line-parameter bounds along `direction`, inches; ±1e30 = infinite.
-    pub bounds: [f64; 2],
-    /// The layer's archive slot (0 = the default layer); link via
-    /// `Model::layer_of`.
-    pub layer: u16,
-    /// The material's archive slot; link via `Model::material_of`.
-    pub material: Option<u16>,
-    pub hidden: bool,
-    /// Whether it casts and receives shadows (§5.2, §16.4).
-    pub casts_shadows: bool,
-    pub receives_shadows: bool,
-    /// The dash pattern as a 16-bit mask: `0xFFFF` solid, `0x3333` dashed,
-    /// `0x8888` dotted, `0xF0F0` long dashes, `0x1C47` dash-dot-dash (the
-    /// four values SketchUp's patterns store; any mask round-trips).
-    pub stipple: u16,
-}
-
-/// A typed value of an option-set entry.
-#[derive(Debug, Clone, PartialEq)]
-pub enum AttrValue {
-    Int(i32),
-    F64(f64),
-    Bool(bool),
 }
 
 /// A value of an attribute dictionary (§10.5, §16.8).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub enum Value {
     #[default]
+    /// No value.
     Nil,
+    /// A 32-bit integer.
     Int(i32),
+    /// A 32-bit float. No archive record is known for it.
     Float(f32),
+    /// A 64-bit float.
     Double(f64),
+    /// A boolean.
     Bool(bool),
     /// Seconds since 1970-01-01 UTC (2017 type `0x09`): the time of a
     /// shadow study (`ShadowTime`), its sunrise and its sunset.
     Time(u32),
+    /// A string.
     Text(String),
+    /// A list of values, which may hold lists.
     Array(Vec<Value>),
     /// Eight bytes of a type that is not decoded (2017 type `0x0c`).
     Bytes8([u8; 8]),
@@ -611,7 +359,7 @@ pub enum Value {
     /// identity matrix, so the order of the nine and the meaning of the
     /// thirteenth are unverified.
     ///
-    /// [`Instance::transform`] is another 13-number transform with the
+    /// `unstable::raw::Instance::transform` is another 13-number transform with the
     /// same order (row-major 3x3, translation in inches, then `w`); that
     /// this value is the same transform in the same units is not shown.
     /// The archive container has no known record for it: a write to it, and
@@ -692,7 +440,9 @@ pub(crate) fn deep_note(count: usize) -> String {
 /// object carries, as SketchUp's extensions and dynamic components store
 /// their data.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Dictionary {
+    /// The dictionary's name.
     pub name: String,
     /// The entries in the order the file holds them.
     pub entries: Vec<(String, Value)>,
@@ -719,17 +469,19 @@ impl Dictionary {
 }
 
 /// What owns a set of dictionaries: the model or an object of it, named
-/// by its place in the model's lists.
+/// by its place in the model's lists: a position in the file as read, not
+/// a handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Owner {
+    /// The model itself.
     Model,
-    /// Index into `Model::definitions`.
+    /// Index into `RawModel::definitions`.
     Definition(usize),
-    /// Index into `Model::materials`.
+    /// Index into `RawModel::materials`.
     Material(usize),
-    /// Index into `Model::layers`.
+    /// Index into `RawModel::layers`.
     Layer(usize),
-    /// Index into `Model::geometry`, then into the run's `mesh.faces`.
+    /// Index into `RawModel::geometry`, then into the run's `mesh.faces`.
     Face(usize, usize),
     /// Into the run's `mesh.vertices` (a vertex carries dictionaries when
     /// an extension attaches data to it, as anchors on a surface do).
@@ -748,45 +500,45 @@ pub enum Owner {
     GuidePoint(usize, usize),
     /// Into the run's `polylines`.
     Polyline(usize, usize),
-    /// Index into `Model::guides`.
+    /// Index into `RawModel::guides`.
     Guide(usize),
-    /// Index into `Model::texts`.
+    /// Index into `RawModel::texts`.
     Text(usize),
-    /// Index into `Model::dimensions`.
+    /// Index into `RawModel::dimensions`.
     Dimension(usize),
-    /// Index into `Model::radial_dimensions`.
+    /// Index into `RawModel::radial_dimensions`.
     RadialDimension(usize),
-    /// The document's display settings, `Model::rendering` (§10.7): a
+    /// The document's display settings, `RawModel::rendering` (§10.7): a
     /// renderer keeps its own settings there.
     RenderingOptions,
     /// The document's current style settings (§16.10), kept apart from
     /// the style list.
     CurrentStyle,
-    /// The model's axes, `Model::axes` (§16.10).
+    /// The model's axes, `RawModel::axes` (§16.10).
     Axes,
-    /// The model's shadow settings, `Model::shadows` (§16.10).
+    /// The model's shadow settings, `RawModel::shadows` (§16.10).
     ShadowInfo,
     /// Index into the line styles of the file (§16.10): the twelve stock
     /// styles a written file holds, in their order.
     LineStyle(usize),
-    /// Index into `Model::scenes`: the scene's own record (§16.10).
+    /// Index into `RawModel::scenes`: the scene's own record (§16.10).
     Scene(usize),
-    /// Index into `Model::scenes`: the scene's copy of the display
+    /// Index into `RawModel::scenes`: the scene's copy of the display
     /// settings (§16.10).
     SceneRendering(usize),
-    /// A layer folder of `Model::features.layer_folders`, by its place
+    /// A layer folder of `RawModel::features.layer_folders`, by its place
     /// in pre-order (§16.10): a folder before its own folders, the first
     /// top folder being 0.
     LayerFolder(usize),
-    /// Index into `Model::features.hatch_patterns` (§16.10).
+    /// Index into `RawModel::features.hatch_patterns` (§16.10).
     HatchPattern(usize),
-    /// Index into `Model::styles`: a style of the list, apart from the
+    /// Index into `RawModel::styles`: a style of the list, apart from the
     /// current settings (§16.8).
     Style(usize),
-    /// Index into `Model::scenes`: the scene's copy of the shadow
+    /// Index into `RawModel::scenes`: the scene's copy of the shadow
     /// settings (§16.8).
     SceneShadowInfo(usize),
-    /// Index into `Model::scenes`: the scene's copy of the axes (§16.8).
+    /// Index into `RawModel::scenes`: the scene's copy of the axes (§16.8).
     SceneAxes(usize),
     /// The material list itself (§16.8).
     Materials,
@@ -843,184 +595,14 @@ impl Owner {
 /// SKC archive SketchUp loaded from `source_path`, as the file holds
 /// it.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Classification {
+    /// The classification's name.
     pub name: String,
+    /// The path the archive was loaded from, as stored.
     pub source_path: String,
     /// The `.skc` file, a ZIP archive.
     pub data: Vec<u8>,
-}
-
-/// The dictionaries of one owner.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Attributes {
-    pub owner: Owner,
-    pub dictionaries: Vec<Dictionary>,
-}
-
-/// One entry of an option set of the model: the units, animation and
-/// similar settings. The entries of attribute dictionaries are in
-/// [`Model::dictionaries`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct Attribute {
-    pub key: String,
-    pub value: AttrValue,
-}
-
-/// An embedded image (`CDib`): thumbnail or material texture.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Image {
-    /// "png" or "jpg".
-    pub kind: String,
-    /// Declared image length in bytes.
-    pub bytes: usize,
-}
-
-/// An in-list component/group instance placement (Phase 3.3): which
-/// definition it places (by declared map index — match against
-/// `GeometryRun::def_index`) and its 13-f64 transform.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlacedInstance {
-    /// Persistent id of the placing object — the identity a scene's
-    /// `hidden_entities` names; 0 on the byte-scan fallback.
-    pub pid: u32,
-    pub defref: u32,
-    pub transform: [f64; 13],
-    /// `true` = a `CGroup` placement, `false` = a `CComponentInstance`
-    /// (§4s: identical layouts, distinct classes — the class carries the
-    /// group-vs-component identity, exactly as on [`Instance`]).
-    pub is_group: bool,
-    /// Drawbase matref (§4q): material painted on the instance itself,
-    /// inherited by default-material faces in its subtree (0 = none).
-    pub material: u16,
-    /// §4q drawbase hidden flag — a hidden instance hides its subtree
-    /// (exports are WYSIWYG: hidden subtrees are dropped).
-    pub hidden: bool,
-    /// §4q drawbase layer slot (0 = default layer); an instance on a
-    /// hidden layer is not displayed/exported.
-    pub layer: u16,
-    /// The placing object's GLOBAL map slot (§4s) on the stream container's
-    /// continuous walk; `None` on the byte-scan fallback and on archive-container files,
-    /// which have no store map.
-    pub slot: Option<usize>,
-    /// The placement's own 16-byte GUID, hex; empty when unknown, and a
-    /// writer then makes one.
-    pub guid: String,
-    /// Whether the placement casts and receives shadows (§5.2, §16.4).
-    pub casts_shadows: bool,
-    pub receives_shadows: bool,
-    /// Locked against editing.
-    pub locked: bool,
-}
-
-impl Default for PlacedInstance {
-    /// A placement that casts and receives shadows and is not locked,
-    /// as SketchUp makes one; the rest zero and empty.
-    fn default() -> PlacedInstance {
-        PlacedInstance {
-            pid: 0,
-            defref: 0,
-            transform: [0.0; 13],
-            is_group: false,
-            material: 0,
-            hidden: false,
-            layer: 0,
-            slot: None,
-            guid: String::new(),
-            casts_shadows: true,
-            receives_shadows: true,
-            locked: false,
-        }
-    }
-}
-
-/// Resolved concrete topology of one geometry run (a box → 8/12/6).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Topology {
-    pub vertices: usize,
-    pub edges: usize,
-    pub faces: usize,
-    pub loops: usize,
-    pub edge_uses: usize,
-    pub curves: usize,
-    /// Non-mesh annotation entities in the run (Phase 6.2: house-plus's
-    /// extras surface as counts, never as geometry): linear dimensions,
-    /// texts, section planes, placed images, construction points,
-    /// radial dimensions, 3D polylines.
-    pub dimensions: usize,
-    pub texts: usize,
-    pub section_planes: usize,
-    pub images_placed: usize,
-    pub construction_points: usize,
-    pub radial_dimensions: usize,
-    pub polylines: usize,
-}
-
-/// One user-geometry run (a top-level drawing, or one component definition).
-#[derive(Debug, Clone, Default)]
-pub struct GeometryRun {
-    /// File offset where the run's entity stream begins.
-    pub start: usize,
-    /// File offset just past the last byte the walk consumed.
-    pub end: usize,
-    /// Top-level entity-list elements read (edges/faces/instances — inline
-    /// children like a CEdge's vertices are pool objects, not list elements).
-    pub top_level: usize,
-    /// The list's declared element count (`u32` immediately before the list,
-    /// Phase 1.1), when plausible. `top_level == frame` means the walk
-    /// consumed the list EXACTLY as framed.
-    pub frame: Option<usize>,
-    /// The owning object's archive map index as DECLARED by the pre-list
-    /// prelude (Phase 1.2). For a component definition's run this equals the
-    /// def-ref u16 its instances carry — the structural instance→definition
-    /// link.
-    pub def_index: Option<usize>,
-    /// Resolved concrete counts (from the object pool).
-    pub topology: Topology,
-    /// (satisfied, total) back-reference constraints.
-    pub resolved: (usize, usize),
-    /// The materialized mesh (Phase 3.1): vertices in meters, faces as
-    /// oriented rings, edges with flags.
-    pub mesh: Mesh,
-    /// In-list child instances (Phase 3.3): the run's definition places
-    /// these children — the hierarchy's edges.
-    pub placed: Vec<PlacedInstance>,
-    /// Welded/freehand `CCurve` records in the run (§4t): the declared
-    /// member-edge count of each, serialization order. Continuous-path
-    /// only (the byte-scan fallback never decodes CCurve bodies).
-    pub curve_members: Vec<u32>,
-    /// Section planes placed in the run, serialization order (§10.3), in
-    /// the run's local frame. Continuous-path only.
-    pub sections: Vec<SectionPlane>,
-    /// The run's curves (plain and arc), serialization order; edges point
-    /// at them through [`MeshEdge::curve`]. Continuous-path and 2026 only.
-    pub curves: Vec<Curve>,
-    /// Tape-measure guide points placed in the run, local frame.
-    pub guide_points: Vec<GuidePoint>,
-    /// 3D polylines drawn in the run, local frame.
-    pub polylines: Vec<Polyline>,
-    /// Placed images (2026 only; a stream-container file's are counted in
-    /// `Topology::images_placed` but not decoded).
-    pub images: Vec<ImagePlacement>,
-    /// Persistent id of the run's ACTIVE section plane — the one cutting
-    /// its entity list — when one is active. 2026: every container records
-    /// it (§16.4, `0x1394`, present only while a plane is active). 2017:
-    /// the root tail's first pointer names the ROOT list's active plane
-    /// (§4l), so it is read for the root run; a definition's own active
-    /// plane is not decoded there (definition tails have another shape)
-    /// and reads `None`. `None` on the byte-scan fallback.
-    pub active_section: Option<u32>,
-    /// The run's relationships (`CRelationship`, §7.1; §16.4 `0x639c`):
-    /// pairs of related entities by persistent id, in file order. The
-    /// observed ones link two group placements of a dynamic component;
-    /// what the relationship means is not decoded.
-    pub relationships: Vec<[u32; 2]>,
-    /// The archive container's flag byte (§16.4 `0x139f`): bit 0 says the
-    /// container holds entities and is placed from the root (or is the
-    /// root), which is when SketchUp caches its bounds; a writer derives
-    /// it. Bits 1 (2) and 2 (4) were seen set after a text and a section
-    /// plane were first created, recording history rather than content,
-    /// and are written as carried. `None` from a stream-container file.
-    pub container_flags: Option<u8>,
 }
 
 /// A recorded parse anomaly (Phase 0.4). Clean files of releases 2013 to
@@ -1035,49 +617,79 @@ pub struct GeometryRun {
 pub enum Diagnostic {
     /// The walk stalled mid-run and recovered at a later entity header.
     Resync {
+        /// Offset where the walk stalled.
         at: usize,
+        /// Offset of the entity header it resumed at.
         resumed_at: usize,
+        /// The class name recorded with the stall.
         class: String,
     },
     /// The stream ended while a run was still being walked.
-    Truncated { at: usize },
+    Truncated {
+        /// Offset the walk had reached.
+        at: usize,
+    },
     /// An undecodable-but-delimited class body was skipped (Phase 0.3 rule).
     Skipped {
+        /// The class of the skipped body.
         class: String,
+        /// Offset of the body.
         at: usize,
+        /// Its length in bytes.
         bytes: usize,
     },
     /// A 2026-container attribute value that is, or holds, a value of a type
     /// the reader does not take (`bytes` bytes from `at`) reads as nil; a
     /// 2026 write rebuilt from the model holds nil there.
     /// Informational: the rest of the file is read in place.
-    UnreadValue { at: usize, bytes: usize },
+    UnreadValue {
+        /// Offset of the value's record.
+        at: usize,
+        /// Its length in bytes.
+        bytes: usize,
+    },
     /// Attribute dictionaries past the nesting limit, or a stored one
     /// reached a second time, are left out; `level` counts dictionary
     /// levels below those of the owner.
-    DictionaryNesting { owner: Owner, level: usize },
+    DictionaryNesting {
+        /// What owns the dictionaries.
+        owner: Owner,
+        /// The level at which reading stopped.
+        level: usize,
+    },
     /// A candidate run was dropped by the reference filters — recorded, never
     /// silent (Phase 0.4).
     RunFiltered {
+        /// Offset where the run starts.
         start: usize,
+        /// Why it was dropped.
         reason: RunFilterReason,
     },
     /// No plausible entity-list count u32 preceded this run (Phase 1.1) —
     /// the walk fell back to the gap/stall heuristics for its framing.
     /// Informational: junk candidate runs lack frames by nature.
-    HeuristicFraming { at: usize },
+    HeuristicFraming {
+        /// Offset of the run.
+        at: usize,
+    },
     /// No structural entity-list candidate was found (Phase 1.3: the
     /// definition-list prelude and root-list "IEND" signatures both
     /// missing), so the walk anchored on the densest-cluster heuristic at
     /// this offset. Informational: the fallback is the long-validated
     /// pre-1.3 behavior.
-    HeuristicAnchor { at: usize },
+    HeuristicAnchor {
+        /// The offset the walk anchored at.
+        at: usize,
+    },
     /// Instance→definition linkage could not be established structurally
     /// (declared map indexes + name-record bracketing, Phase 1.2) and fell
     /// back to the sorted-defref ↔ file-order zip. Informational: the
     /// fallback is the previously validated behavior, but it is positional,
     /// not structural.
-    HeuristicLinkage { definitions: usize },
+    HeuristicLinkage {
+        /// How many definitions were linked by position.
+        definitions: usize,
+    },
     /// The file was read whole by its grammar (SKP_FORMAT §2–§10): every
     /// record from the header to the last byte, each in the place the
     /// format gives it. Nothing of the model was searched for.
@@ -1088,19 +700,28 @@ pub enum Diagnostic {
     /// The grammar did not read this release 17 file, for the reason
     /// given — a structure that is not decoded (§15) among them — and
     /// the walk served it. Informational.
-    WholeFileRefused { detail: String },
+    WholeFileRefused {
+        /// The reason, as text.
+        detail: String,
+    },
     /// The CONTINUOUS single-archive walk (SKP_FORMAT §4s) parsed this file:
     /// `base` pre-model slots were calibrated, and the model section walked
     /// with zero desyncs (a continuous attempt either completes exactly or
     /// is abandoned). Informational — the path marker.
-    ContinuousWalk { base: usize },
+    ContinuousWalk {
+        /// The number of slots before the model.
+        base: usize,
+    },
     /// The continuous walk was attempted and died at `at` during `stage`
     /// (anchor/calibration/layer-list/definitions/trailing-defs/root-list/
     /// validation); the byte-scan fallback served the file instead.
     /// Informational: the fallback IS the long-validated behavior.
     ContinuousFallback {
+        /// The stage that failed.
         stage: String,
+        /// Offset where it failed.
         at: usize,
+        /// The reason, as text.
         detail: String,
     },
     /// A pre-model pad slot was bound to a class by its read-site
@@ -1108,34 +729,55 @@ pub enum Diagnostic {
     /// binding: thumbnail children → CCamera/CDib, entity attribute
     /// pointers → CAttributeContainer, container children →
     /// CAttributeNamed). Informational: calibration evidence, never silent.
-    PadSlotBound { slot: usize, class: String },
+    PadSlotBound {
+        /// The slot.
+        slot: usize,
+        /// The class it was bound to.
+        class: String,
+    },
     /// The §4s material slot arithmetic (first slot = base − (M + D) + 1,
     /// dibs interleaved after their material) disagreed with the observed
     /// face matrefs or the manager's declared count, so face→material
     /// linkage fell back to the documented §4n suffix alignment.
-    MaterialLinkFallback { declared: usize, extracted: usize },
+    MaterialLinkFallback {
+        /// The manager's declared count of materials, 0 when it was not read.
+        declared: usize,
+        /// How many materials were read.
+        extracted: usize,
+    },
     /// `count` shared-texture materials' back-refs (§8.1) could not be
     /// resolved to their owning material's image bytes and keep
     /// `image_bytes: None` — the anchor an owner lookup needs was missing
     /// (the §4n suffix fallback placed no slots, or the file took the
     /// byte-scan fallback, which never establishes the §4s global
     /// anchor) or a specific owner lookup came up empty. Informational: the
-    /// loss is recorded on `Model::diagnostics`, like every other fallback
+    /// loss is recorded on [`Model::diagnostics`], like every other fallback
     /// here, rather than left silent.
-    UnresolvedSharedTexture { count: usize },
+    UnresolvedSharedTexture {
+        /// How many materials were left without image bytes.
+        count: usize,
+    },
     /// A 2026-container file whose header revision byte (§16.27) is not
     /// the revision `meta/meta.dat` holds; the model takes the latter.
     /// SketchUp 2027 opens such a file (`corpus/2027/rev-hdr-99.skp`).
     /// Informational.
-    RevisionMismatch { meta: u16, header: u8 },
+    RevisionMismatch {
+        /// The revision `meta/meta.dat` holds.
+        meta: u16,
+        /// The header's revision byte.
+        header: u8,
+    },
     /// A 2026-container file of a revision newer than any this crate
     /// knows (§16.27): read as `read_as`, the newest known. The record
     /// tree describes itself, so the records of the newer revision that
     /// the reader does not know are skipped: `unknown_records` of them,
     /// counted where the reader checks for unknown tags. Informational.
     NewerRevision {
+        /// The file's revision.
         revision: u16,
+        /// The revision it was read as.
         read_as: u16,
+        /// How many records were skipped.
         unknown_records: usize,
     },
     /// `meta/meta.dat` of a 2026-container file is absent, damaged or
@@ -1143,22 +785,38 @@ pub enum Diagnostic {
     /// from (the revision then falls back to the header byte, the history
     /// to what could be read). One diagnostic per problem. Informational:
     /// the model's content is not affected.
-    MalformedMeta { detail: String },
+    MalformedMeta {
+        /// The problem, as text.
+        detail: String,
+    },
     /// A stream-container file holds `len` bytes after its last record,
     /// from offset `at`, and ends on a 4096-byte boundary: the remnant of
     /// a longer earlier save (candidate, §2). They are not part of the
     /// model; the file writes back with them. Informational.
-    SlackAfterLastRecord { at: usize, len: usize },
+    SlackAfterLastRecord {
+        /// Offset of the first byte after the last record.
+        at: usize,
+        /// How many bytes follow it.
+        len: usize,
+    },
     /// A file in the 8-bit string form (§2) holds `bytes` bytes of 0x80
     /// and above in its strings, the first at `at`: their code page is
     /// unknown. They are kept as read and written back as they are.
     /// Informational.
-    UnknownCodePage { at: usize, bytes: usize },
+    UnknownCodePage {
+        /// Offset of the first such byte.
+        at: usize,
+        /// How many such bytes the strings hold.
+        bytes: usize,
+    },
     /// A 2026-container file is two whole files back to back: the last is
     /// read, and the `len` bytes of the earlier one are ignored (candidate).
     /// Writing the model, or copying the file, gives the last one alone.
     /// Informational.
-    EarlierCopy { len: usize },
+    EarlierCopy {
+        /// The length of the earlier copy, in bytes.
+        len: usize,
+    },
 }
 
 /// What a writer says of a file that held [`Diagnostic::EarlierCopy`].
@@ -1176,7 +834,9 @@ pub enum RunFilterReason {
     Degenerate,
     /// Back-reference resolution below the 75% confidence floor.
     LowConfidence {
+        /// Back-references that resolved.
         satisfied: usize,
+        /// Back-references checked.
         constraints: usize,
     },
 }

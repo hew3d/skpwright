@@ -3,10 +3,11 @@
 //! reads with an index past the stock list; writing the model it gives
 //! must not fail, and the style is either kept or reported.
 
+use skpwright::unstable::raw::{Layer, RawModel as Model};
 use skpwright::unstable::{
     ArchiveDocument as Document, ArchiveTarget, Body, Record, Revision, StreamDocument,
 };
-use skpwright::{Layer, Model, Release};
+use skpwright::Release;
 
 const NAME: &str = "Custom Wide Dash";
 

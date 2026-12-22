@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build, Record};
-use skpwright::Model;
 
 const ARC_CURVES: u16 = 0x1397;
 const ARC_CURVE: u16 = 0x4C2C;

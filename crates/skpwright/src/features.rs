@@ -6,6 +6,10 @@
 //! container; a stream-container file holds none of it, so a model read
 //! from one carries an empty [`Features`].
 
+use crate::stream_build::inch;
+use crate::twin::{Length, Twin};
+use crate::METERS_PER_INCH;
+
 /// The post-2017 features of a model. Empty (`is_empty`) for every model
 /// read from a stream-container file and for an archive-container file that uses none.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -17,7 +21,7 @@ pub struct Features {
     /// `(material index, hatch pattern index)`: the materials that use a
     /// hatch pattern (`0x32cf` in the material record).
     pub material_hatch: Vec<(usize, usize)>,
-    /// `(index into Model::instances, hatch pattern index)`: the groups
+    /// `(index into RawModel::instances, hatch pattern index)`: the groups
     /// and component instances that carry a hatch pattern (`0x1969` in
     /// the instance record).
     pub instance_hatch: Vec<(usize, usize)>,
@@ -25,7 +29,7 @@ pub struct Features {
     /// `None` while they hold the defaults.
     pub render_hatch: Option<RenderHatch>,
     /// The layer folders at the top of the layer tree (`0x3a9b > 0x3e80`),
-    /// in file order. Layers stay one flat list in `Model::layers`; a
+    /// in file order. Layers stay one flat list in `RawModel::layers`; a
     /// folder names the layers directly in it by their index there. A
     /// layer in no folder is listed nowhere.
     pub layer_folders: Vec<LayerFolder>,
@@ -33,12 +37,12 @@ pub struct Features {
     /// not the plain copy of the active style: another name or description
     /// (a renamed style leaves it behind), or the modified flag set.
     pub current_style: Option<CurrentStyle>,
-    /// `(index into Model::layers, index into the file's line style list)`:
+    /// `(index into RawModel::layers, index into the file's line style list)`:
     /// the layers that name a line style (`0x3c91`). The list holds the
     /// twelve stock styles, in the order SketchUp lists them (index 0 is
     /// "Solid Basic"). A layer that is absent here names none.
     pub layer_line_styles: Vec<(usize, usize)>,
-    /// `(index into Model::layers, value)`: the layers whose page
+    /// `(index into RawModel::layers, value)`: the layers whose page
     /// behavior (`0x3c90`, a `u32`) is not 0. Only 0 and 1 are values
     /// SketchUp's authoring offers; the meaning of 1 is a candidate
     /// (non-default behavior when pages are added). Other values are
@@ -47,7 +51,7 @@ pub struct Features {
     /// The model's coordinate reference system (`0x0218 > 0x7e90`); `None`
     /// while the record is empty.
     pub crs: Option<Crs>,
-    /// `(index into Model::materials, properties)`: the materials whose
+    /// `(index into RawModel::materials, properties)`: the materials whose
     /// physically based properties differ from a plain material's (every
     /// default is listed on [`PbrMaterial`]). The properties are the
     /// `mat:pbrMR` block of the material's `material.xml` and a few
@@ -60,12 +64,12 @@ pub struct Features {
     /// Index into `environments` of the current environment (`0x791a`);
     /// `None` when the file names none.
     pub current_environment: Option<usize>,
-    /// `(index into Model::scenes, settings)`: the pages whose environment
+    /// `(index into RawModel::scenes, settings)`: the pages whose environment
     /// settings differ from a page that saves no environment choice (the
     /// default: the page keeps the "environment" property, names no
     /// environment and has both flags clear).
     pub scene_environment: Vec<(usize, PageEnvironment)>,
-    /// `(index into Model::scenes, extras)`: the pages that hold more than
+    /// `(index into RawModel::scenes, extras)`: the pages that hold more than
     /// the typed `Scene` fields carry and the defaults give (the layer
     /// folders they hide, a display name that is not derived, their own
     /// transition time and delay).
@@ -163,7 +167,7 @@ impl Features {
 
 /// A kind of post-2017 content, for the revision that holds it
 /// ([`since`](Self::since)) and the notes of a writer that leaves it out.
-/// Most are fields of [`Features`]; [`SectionHatch`](Self::SectionHatch)
+/// Most are fields of `unstable::raw::Features`; [`SectionHatch`](Self::SectionHatch)
 /// and [`DefaultSectionFillStyle`](Self::DefaultSectionFillStyle) are on
 /// the section planes and the display settings
 /// ([`Model::features_used`](crate::Model::features_used)).
@@ -201,7 +205,9 @@ pub enum Feature {
     Environments,
     /// `Features::scene_environment` (§16.24).
     PageEnvironments,
-    /// `Features::scene_pages` (§16.24).
+    /// `Features::scene_pages` (§16.24). A page's own transition and
+    /// delay are kept by every release from 4; the display name and hidden
+    /// layer folders are not held before 2022.
     PageExtras,
     /// `Features::snaps` (§16.25).
     Snaps,
@@ -268,10 +274,12 @@ impl Feature {
 /// The current-settings style record (§16.14) of a model whose current
 /// settings differ from the active style's own record.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct CurrentStyle {
     /// The name of its document's folder in the archive (`styles/<name>`),
     /// the active style's name followed by `_1` unless it was renamed.
     pub name: String,
+    /// The description its document holds.
     pub description: String,
     /// The u8 `0x697c`: set while the current settings differ from the
     /// active style in a setting the style holds; a setting changed and
@@ -288,6 +296,7 @@ pub struct CurrentStyle {
 /// roughness, normal or occlusion texture, or enabling a map, makes the
 /// workflow 1 on its own; setting the factors alone leaves it 0.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct PbrMaterial {
     /// `workflow`: 0 classic, 1 metallic-roughness.
     pub workflow: u32,
@@ -304,14 +313,18 @@ pub struct PbrMaterial {
     /// `enable_metalness`, `enable_roughness`, `enable_normal` and
     /// `enable_occlusion`: the map is in use.
     pub enable_metalness: bool,
+    /// The roughness map is in use.
     pub enable_roughness: bool,
+    /// The normal map is in use.
     pub enable_normal: bool,
+    /// The occlusion map is in use.
     pub enable_occlusion: bool,
     /// `roughness_texture_invert`. Candidate: the roughness map is
     /// inverted; no authored file sets it.
     pub roughness_texture_invert: bool,
     /// `metallicFactor` and `roughnessFactor`.
     pub metallic_factor: f32,
+    /// `roughnessFactor`.
     pub roughness_factor: f32,
     /// `normalMapStyle`: 0 OpenGL, 1 DirectX (the default).
     pub normal_map_style: u32,
@@ -328,8 +341,11 @@ pub struct PbrMaterial {
     pub scale: Option<[f64; 2]>,
     /// The four texture slots, each an empty element when unset.
     pub metallic: Option<PbrTexture>,
+    /// The roughness slot.
     pub roughness: Option<PbrTexture>,
+    /// The normal slot.
     pub normal: Option<PbrTexture>,
+    /// The occlusion slot.
     pub occlusion: Option<PbrTexture>,
     /// Attributes of `mat:material` the reader does not type, in file
     /// order.
@@ -399,7 +415,8 @@ impl Default for PbrMaterial {
 /// re-encoded (grayscale for the metallic, roughness and occlusion
 /// slots, RGB for the normal slot); the PNG is kept as the archive holds
 /// it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct PbrTexture {
     /// The element's `id`: 1 for the first slot that holds an image, 2
     /// for the next, in slot order.
@@ -412,6 +429,10 @@ pub struct PbrTexture {
     /// the material it named when materials are renamed or removed. Several slots
     /// given the same source image are stored as separate entries
     /// (`tex.png`, `tex_1.png`, ...).
+    ///
+    /// The default, an empty path, is not a valid one. Give one in the form
+    /// `ao.png` or `./ao.png`: [`set_pbr`](crate::MaterialMut::set_pbr)
+    /// refuses a path that is empty or leaves the material's folder.
     pub path: String,
     /// The `file_name` attribute: the source image's file name.
     pub file_name: String,
@@ -425,6 +446,7 @@ pub struct PbrTexture {
 /// thumbnail path from the list item in `model.dat`, and the images in
 /// `environments/<folder>/`.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Environment {
     /// `0x7b0d`; also the `name` attribute. A name of an environment made
     /// without one is the image's file name without its extension.
@@ -488,9 +510,15 @@ impl Default for Environment {
 
 /// The `ibl_image` element of `environment.xml`.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct EnvironmentImage {
+    /// Its `id` attribute.
     pub id: u32,
+    /// The path of the image in the archive, relative to the environment's
+    /// folder: `./sky.hdr` or `sky.hdr`. Empty, the default, names no
+    /// image, and an environment that holds one is refused.
     pub path: String,
+    /// The file name the image was loaded from.
     pub file_name: String,
 }
 
@@ -562,13 +590,15 @@ pub struct PageExtras {
 /// A snap (`0x7530`, in `0x139d`): a position with a normal and an x axis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snap {
-    /// Index into `Model::definitions` of the definition that holds it;
+    /// Index into `RawModel::definitions` of the definition that holds it;
     /// `None` for the model itself.
     pub definition: Option<usize>,
     /// Persistent id.
     pub pid: u32,
     /// `0x7531`.
     pub position_m: [f64; 3],
+    /// The inches given for `position_m`, when a caller set them.
+    pub twin: Twin<[f64; 3]>,
     /// `0x7532`.
     pub normal: [f64; 3],
     /// `0x7533`, kept as stored: the x axis crossed with the normal
@@ -588,10 +618,28 @@ impl Default for Snap {
             definition: None,
             pid: 0,
             position_m: [0.0; 3],
+            twin: Twin::default(),
             normal: [0.0, 0.0, 1.0],
             third_axis: [0.0, -1.0, 0.0],
             x_axis: [1.0, 0.0, 0.0],
             kind: 2,
+        }
+    }
+}
+
+impl Snap {
+    /// The position in inches: as set, else converted from the meters
+    /// as the length of any other field is, though a reader multiplies this
+    /// one by 0.0254.
+    pub(crate) fn position_in(&self) -> [f64; 3] {
+        self.twin.inches_of(self.position_m, inch)
+    }
+
+    unstable_pub! {
+        /// Set the position in inches; a writer stores exactly these.
+        fn set_position_in(&mut self, inches: [f64; 3]) {
+            self.position_m = inches.convert(|x| x * METERS_PER_INCH);
+            self.twin = Twin::new(inches, self.position_m);
         }
     }
 }
@@ -602,7 +650,7 @@ impl Default for Snap {
 /// entities and is kept here. The operation is not redone on a read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Procedure {
-    /// Index into `Model::definitions`.
+    /// Index into `RawModel::definitions`.
     pub definition: usize,
     /// `0x7ec3`: the procedure's name.
     pub name: String,
@@ -614,7 +662,7 @@ pub struct Procedure {
     pub parameters: String,
     /// The instances in the wrapper (`0x13a4 > 0x13ec > 0x1388`), in file
     /// order: the one instance of the result in the samples. The result's
-    /// own definition is an ordinary entry of `Model::definitions`.
+    /// own definition is an ordinary entry of `RawModel::definitions`.
     pub results: Vec<ProcedureResult>,
 }
 
@@ -623,7 +671,7 @@ pub struct Procedure {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcedureResult {
     pub pid: u32,
-    /// Index into `Model::definitions`.
+    /// Index into `RawModel::definitions`.
     pub definition: usize,
     pub transform: [f64; 13],
     pub is_group: bool,
@@ -641,6 +689,7 @@ pub struct ProcedureResult {
 
 /// An entry of the model's procedure registry (`0x0215 > 0x7d82`).
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct ProcedureKind {
     /// `0x7d83`: the name a procedure carries as `Procedure::name`.
     pub name: String,
@@ -672,7 +721,7 @@ pub struct LayerFolder {
     /// `0x3e85`. Candidate: the folder is not visible on new pages (the
     /// only authored change that sets it, with nothing else changed).
     pub hidden_on_new_pages: bool,
-    /// Indices into `Model::layers` of the layers directly in the folder
+    /// Indices into `RawModel::layers` of the layers directly in the folder
     /// (`0x3e84`).
     pub layers: Vec<usize>,
     /// The subfolders (`0x3e83`).
@@ -684,6 +733,7 @@ pub struct LayerFolder {
 /// and `height` are a candidate (meters: round authored values are stored
 /// without a conversion).
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Crs {
     /// `0x7e91`.
     pub eastings: f64,
@@ -729,12 +779,15 @@ pub struct Crs {
 /// in `model.dat` holds only the name and the thumbnail's path; every
 /// other field is the `hatchpatterns/<name>/hatchpattern.xml` entry.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct HatchPattern {
+    /// The pattern's name.
     pub name: String,
     /// The fill color (`colorRed`, `colorGreen`, `colorBlue`).
     pub color: [u8; 3],
     /// `xScale` and `yScale`.
     pub x_scale: f64,
+    /// `yScale`.
     pub y_scale: f64,
     /// `rotationAngle`, in degrees.
     pub rotation: f64,
@@ -774,22 +827,43 @@ impl Default for HatchPattern {
 /// negative (gap) entries are stored without their sign. A line without
 /// a dash list is stored as the single pair `(1.0, 0.0)`.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct HatchLine {
+    /// Degrees.
     pub angle: f32,
+    /// Where the line family starts.
     pub origin: [f32; 2],
+    /// The offset along the line.
     pub shift: f32,
+    /// The offset across it.
     pub offset: f32,
+    /// `(on, off)` pairs.
     pub dashes: Vec<(f32, f32)>,
+}
+
+impl Default for HatchLine {
+    /// A solid line at angle 0 through the origin.
+    fn default() -> HatchLine {
+        HatchLine {
+            angle: 0.0,
+            origin: [0.0, 0.0],
+            shift: 0.0,
+            offset: 0.0,
+            dashes: vec![(1.0, 0.0)],
+        }
+    }
 }
 
 /// The image of a texture-based hatch pattern: the `textureName` element
 /// of the XML and the entry it names, next to the XML.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct HatchTexture {
     /// The element's `id` attribute.
     pub id: u32,
     /// The `path` attribute: the image's place relative to the XML's
-    /// folder, e.g. `./tex.png`.
+    /// folder, e.g. `./tex.png`. The default, an empty path, is refused
+    /// when a pattern is added.
     pub path: String,
     /// The `file_name` attribute: the path of the source image as given
     /// when the pattern was made.
@@ -805,11 +879,13 @@ pub struct HatchTexture {
 /// [`RenderingOptions::section_fill_color`](crate::RenderingOptions) for
 /// both.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct RenderHatch {
     /// The fill color (`0x7d0c`), RGBA.
     pub color: [u8; 4],
     /// `0x7d0e` and `0x7d0f`.
     pub x_scale: f32,
+    /// `0x7d0f`.
     pub y_scale: f32,
     /// `0x7d14`, in degrees.
     pub rotation: f32,

@@ -2,8 +2,9 @@
 //! (header and ZIP archive), as two real files are laid out. The reader
 //! takes the last copy and reports that an earlier one is ignored.
 
+use skpwright::unstable::raw::{Layer, RawModel as Model};
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget};
-use skpwright::{Diagnostic, Layer, Model, Release};
+use skpwright::{Diagnostic, Release};
 
 /// A file of a model built in code whose second layer is `name`.
 fn file(name: &str) -> Vec<u8> {

@@ -5,8 +5,9 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::{Features, LayerFolder, RawModel as Model};
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{Crs, Features, LayerFolder, Model, RenderingOptions, WriteEnv};
+use skpwright::{Crs, RenderingOptions, WriteEnv};
 
 const FILES: [&str; 13] = [
     "f-layer-folder",
@@ -311,7 +312,7 @@ fn a_model_without_the_features_writes_none_of_their_records() {
 fn an_authored_model() {
     let mut m = model("f-layer-folder");
     for name in ["Walls", "Doors"] {
-        m.layers.push(skpwright::Layer {
+        m.layers.push(skpwright::unstable::raw::Layer {
             name: name.into(),
             visible: true,
             rgba: [10, 20, 30, 255],

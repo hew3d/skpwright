@@ -10,9 +10,10 @@ use crate::archive_settings::{ids, ids_checked};
 use crate::carried::Carried;
 use crate::features::{
     pattern_lines, unbase64, Crs, Environment, EnvironmentImage, HatchPattern, HatchTexture,
-    LayerFolder, PageEnvironment, PageExtras, PbrMaterial, PbrTexture, Procedure, ProcedureKind,
-    ProcedureResult, RenderHatch, Snap,
+    LayerFolder, PageEnvironment, PbrMaterial, PbrTexture, Procedure, ProcedureKind, RenderHatch,
+    Snap,
 };
+use crate::features::{PageExtras, ProcedureResult};
 use crate::zip::Entries;
 use crate::{Diagnostic, Features, PlacedInstance};
 
@@ -412,7 +413,7 @@ pub(crate) struct Scanned<'a> {
     pub(crate) material_folders: &'a HashSet<String>,
 }
 
-/// A layer's index in `Model::layers` from its id.
+/// A layer's index in `RawModel::layers` from its id.
 fn layer_index(layers: &HashMap<u32, u16>, id: u32) -> Option<usize> {
     layers.get(&id).map(|slot| *slot as usize - 1)
 }

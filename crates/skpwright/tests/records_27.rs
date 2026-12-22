@@ -11,8 +11,9 @@ mod written;
 use std::path::PathBuf;
 
 use common::{corpus_bytes, model};
+use skpwright::unstable::raw::{RawModel as Model, Scene};
 use skpwright::unstable::{ArchiveTarget, Record};
-use skpwright::{Feature, Model, Release, Scene};
+use skpwright::{Feature, Release};
 use written::*;
 
 const TOP: [u16; 3] = [0x0211, 0x0215, 0x0218];

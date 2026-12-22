@@ -6,8 +6,9 @@ mod common;
 mod written;
 
 use common::model;
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveTarget, Build, Record, Revision};
-use skpwright::{Model, Release};
+use skpwright::Release;
 use written::*;
 
 const ARCHIVE: [Release; 7] = [

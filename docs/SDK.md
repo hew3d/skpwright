@@ -44,7 +44,7 @@ takes edits that change one field (see "Writing" below and
 
 ```toml
 [dependencies]
-skpwright = "0.9"
+skpwright = "0.10"
 ```
 
 The core crate's only runtime dependency is a pure-Rust DEFLATE decoder.
@@ -65,11 +65,12 @@ release removes or changes nothing in the stable API, and the minimum
 supported Rust version rises only in a minor release, never in a patch
 release.
 
-`ErrorKind`, `Container`, `Diagnostic`, `FileInfo` and `Written` are
-`#[non_exhaustive]`: a later release can add a variant or a field, so a
-`match` on one of the enums needs a wildcard arm. `Model`'s data
-structs are not marked, and their public fields are the part of the API
-most likely to change before 1.0.
+The enums and the value structs of the stable API are
+`#[non_exhaustive]`, so a later release can add a variant or a field.
+`Color` and `Transform` are the exceptions. A `match` on one of the
+enums needs a wildcard arm, and a value struct is made with
+`Default::default()` or its named constructor and then assigned to,
+never with a struct literal.
 
 ### Reading a model
 
@@ -81,14 +82,18 @@ fn main() -> Result<(), skpwright::Error> {
 
     let bytes = std::fs::read("model.skp").expect("the file is read");
     let same = Model::parse(&bytes)?;               // from memory
-    assert_eq!(model.version, same.version);
+    assert_eq!(model.version(), same.version());
 
     println!(
         "{} ({} definitions, {} materials)",
-        model.version,
-        model.definitions.len(),
-        model.materials.len()
+        model.version(),
+        model.definitions().count(),
+        model.materials().count()
     );
+    for id in model.materials() {
+        let material = model.material(id).expect("a listed handle resolves");
+        println!("{}: {:?}", material.name(), material.color());
+    }
     Ok(())
 }
 ```
@@ -124,268 +129,595 @@ container give `ErrorKind::NotSketchUp`. `detect_container(bytes)`
 answers the container question alone and never fails: it returns
 `Container::Unknown` for anything else.
 
-`Model` exposes the document as plain data:
+### Handles, views and values
 
-| field / method | contents |
+`Model` has no public field. Everything in it is one of two sorts.
+
+An **entity** has a handle: a small `Copy` value such as `MaterialId`,
+`FaceId` or `InstanceId`. A handle stays valid until its entity is
+removed, whatever else is added, removed or reordered, and the model
+never issues a removed entity's handle again. Handles are allocated in
+file order, so the same bytes and the same calls give the same handles.
+A handle belongs to the model that issued it and to that model's
+clones; used on another model it is not detected, and the call returns
+`None`, `ErrorKind::NoSuchEntity` or some entity of that model.
+
+A **value** is a plain struct with public fields that holds no index:
+`Camera`, `RenderingOptions`, `ShadowInfo`, `Units`, `Dictionary`,
+`FaceTexture`, `PbrMaterial` and the like. A value may hold handles.
+
+Each kind of entity is reached the same way. For a kind that belongs
+to the model, such as a material:
+
+| call | gives |
 |---|---|
-| `version`, `model_guid` | header identification (`model_guid` is `Some` for every file read, from the stream container's header or an archive-container file's `meta/meta.dat`, and `None` only for a model built in code) |
-| `container` | which file layout the model was read from: `Container::Stream` or `Container::Archive`; `Container::Unknown` for a model built in code |
-| `revision`, `revision()` | the model revision of an archive-container file as a number, `Option<u16>`; `None` for any other model |
-| `definitions` | component/group definitions (`name`, `guid`, map slot, `behavior`, `timestamp`) |
-| `instances` | placements: persistent id (`pid`), definition ref, 13-value transform, name, global store-map `slot` |
-| `geometry` | per-definition/root `GeometryRun`s: resolved `Topology` counts, a materialized `Mesh`, child `PlacedInstance`s, placed `SectionPlane`s, `GuidePoint`s and 3D `Polyline`s |
-| `materials`, `layers`, `guides`, `images` | appearance and document data |
-| `attributes` | the entries of the option sets (units, animation and similar settings) whose value is an integer, a double or a boolean, in stored order: `Attribute { key, value: AttrValue }`. The entries of attribute dictionaries are in `dictionaries` |
-| `scenes` | the document's named views, as typed `Scene`s (see below) |
-| `features` | what only the archive container holds: hatch patterns, layer folders, environments, physically based materials, the coordinate reference system, snaps, procedures and the newer page settings (see "Post-2017 features") |
-| `camera`, `rendering`, `shadows`, `units` | the current view and document settings: `Camera`, `RenderingOptions`, `ShadowInfo`, `Units` |
-| `styles`, `active_style`, `watermarks` | saved `Style`s, the index into `styles` of the active one, and the current view's `Watermark`s |
-| `fonts`, `texts`, `dimensions`, `radial_dimensions` | annotation entities: `Font`s, and `Text`/`Dimension`/`RadialDimension` entities that index into `fonts` |
-| `diagnostics` | every anomaly the walk recorded — an empty desync set is the clean-parse signal |
-| `scene()` | the composed instance tree as `Node`s with world transforms, inherited materials, visibility |
-| `material_of(slot)`, `layer_of(slot)`, `applied_size_of(slot)` | resolve store-map slot references from meshes/instances |
-| `to_json()`, `mesh_json()` | the whole model, or per-run meshes + composed scene, as JSON |
+| `model.materials()` | every `MaterialId`, in file order |
+| `model.material(id)` | `Option<MaterialRef>`, a view with one accessor per property; `None` for a removed entity |
+| `model.add_material(..)` | a new one and its handle |
+| `model.material_mut(id)` | `Option<MaterialMut>`, with a setter per property |
+| `model.remove_material(id)` | removes it and everything that goes with it |
+
+A kind that lives in an entity list takes the list as an argument:
+`model.faces(Entities::Root)` or
+`model.faces(Entities::Definition(id))`. The root's list and each
+definition's list are separate, and `model.entities_of(entity)` says
+which one holds an entity.
+
+| handle | entity | lives in |
+|---|---|---|
+| `MaterialId`, `LayerId`, `LayerFolderId`, `DefinitionId` | material, layer (tag), layer folder, component, group or image definition | the model |
+| `SceneId`, `StyleId`, `FontId`, `WatermarkId`, `ClassificationId` | as named | the model |
+| `HatchPatternId`, `EnvironmentId`, `SnapId`, `ProcedureId` | the features added after 2017 | the model |
+| `VertexId`, `EdgeId`, `FaceId`, `CurveId` | mesh elements, and curves and arcs | an entity list |
+| `InstanceId`, `ImageId` | a placement of a component or group, a placed image | an entity list |
+| `SectionPlaneId`, `GuidePointId`, `PolylineId`, `GuideId` | as named | an entity list |
+| `TextId`, `DimensionId`, `RadialDimensionId` | annotations | an entity list |
+
+`EntityId` is an enum over the handles of an entity list, and
+`OwnerId` over everything that can own attribute dictionaries.
+
+Model-wide accessors:
+
+| method | contents |
+|---|---|
+| `version()`, `guid()` | the header's version string and the model GUID. `guid()` is `Some` for every file read and `None` for a model built in code; `version()` is then empty |
+| `container()` | the layout the model was read from: `Container::Stream` or `Container::Archive`; `Container::Unknown` for a model built in code |
+| `release()`, `revision()`, `min_revision()` | the release the version names; the model revision of an archive file; the lowest revision that holds every feature the model uses |
+| `diagnostics()`, `read_in_part()` | every anomaly the read recorded, and whether any of them means part of the file was not read |
+| `save_history()`, `features_used()` | an archive file's save entries; the post-2017 features in use |
+| `thumbnail()`, `preview()` | the model's two images, `Option<&[u8]>`, with `set_thumbnail` and `set_preview` |
+| `camera()`, `rendering()`, `shadows()`, `units()`, `axes()`, `animation()` | the current view and the document settings, each with a setter |
+| `default_layer()`, `active_layer()`, `active_style()`, `selected_scene()`, `current_material()` | the handles the document singles out |
+| `attributes(owner)` | every attribute dictionary of an owner, in order |
+| `walk(limit)`, `placement_count(limit)` | the placement tree (see "The placement tree") |
+| `to_json()`, `mesh_json()` | the whole model, or its meshes and composed scene, as JSON |
+
+`to_json()` and `mesh_json()` of a model that was read and not changed
+are the JSON of the file as read. For a model changed through the API,
+or built in code, they are the JSON of that model written as the
+latest release and read back, so they show what the file would hold.
 
 ### Geometry
 
-Coordinates are exposed in **meters** (the file stores f64 inches;
-`skpwright::INCH` is the conversion constant). A `Mesh` holds vertices,
-edges with soft/smooth flags, and faces as ordered vertex rings (outer
-ring plus hole rings, wound to agree with the decoded plane normal).
-`Mesh::vertices_in` keeps each vertex's inches as the file stores them:
-about a fifth of real coordinates share a meter value with a
-neighboring inch value, so a writer stores the file's own inches while
-they still give the vertex's meters, and an unedited vertex keeps its
-bits. A program that moves a vertex changes `vertices` only.
+Every length the API takes or returns is `f64` inches, the unit the
+file stores. `METERS_PER_INCH` (0.0254) and `INCHES_PER_METER` are the
+conversion constants. A coordinate set through the API is written with
+exactly the bits given, in both containers, and a vertex reads back
+with those bits. Other lengths (a camera's eye, a guide's point, an
+arc's center) are stored with the given bits too, and read back from a
+file to within 8 units in the last place: the readers keep them in
+another unit, and two neighboring inch values can share one stored
+form.
 
 ```rust,no_run
+use skpwright::{Entities, Model};
+
 fn main() -> Result<(), skpwright::Error> {
-    let model = skpwright::Model::read("box.skp")?;
-    for run in &model.geometry {
-        let t = &run.topology;                 // a 1 m box: 8 / 12 / 6
-        println!("v={} e={} f={}", t.vertices, t.edges, t.faces);
+    let model = Model::read("box.skp")?;
+    let root = Entities::Root;
+    println!(
+        "v={} e={} f={}",                       // a 1 m box drawn in the model: 8 / 12 / 6
+        model.vertices(root).count(),
+        model.edges(root).count(),
+        model.faces(root).count()
+    );
+    for id in model.faces(root) {
+        let face = model.face(id).expect("a listed handle resolves");
+        let corners: Vec<[f64; 3]> = face.outer().points().collect();
+        println!(
+            "{} corners, {} hole(s), normal {:?}",
+            corners.len(),
+            face.holes().count(),
+            face.normal()
+        );
+    }
+    for id in model.definitions() {
+        let definition = model.definition(id).expect("a listed handle resolves");
+        let inside = definition.entities();
+        println!("{}: {} face(s)", definition.name(), model.faces(inside).count());
     }
     Ok(())
 }
 ```
 
-Each `Instance`/`PlacedInstance` carries the placing object's persistent
-id (`pid`) — the join key into `Scene::hidden_entities` — and, on a
-stream-container file read exactly, its global store-map `slot`; `slot` is `None` on
-the byte-scan fallback and on archive-container files, and `pid` is `0` on
-the byte-scan fallback. `GeometryRun` also carries `sections: Vec<SectionPlane>`
-— the section planes placed directly in that run, in the run's LOCAL
-frame (unit normal `plane[0..3]`, offset `plane[3]`, inches), read on
-both containers; `Scene::active_section_planes` names them by `pid`, and
-`GeometryRun::active_section` is the `pid` of the plane currently cutting
-that run's entity list (the model's own active cut, outside any scene).
-The archive container records it for every container (`0x1394`); a
-stream-container file records the root list's in the root tail (§4l), so
-there it is read for the root run only and is `None` for definitions.
+A face is an outer `Loop` and the loops of its holes. Every loop, outer
+or hole, runs counter-clockwise about the face's normal. An edge has
+two ends (`EdgeRef::ends`), the soft, smooth and hidden flags, and the
+curve it belongs to, if any. A curve's members are the edges that name
+it (`CurveRef::edges`), and a curve that is an arc also holds a
+`CurveArc`.
 
-### World space and UVs
+A section plane holds a unit normal and an offset in inches
+(`SectionPlaneRef::plane`), in the frame of its own entity list.
+`model.active_section_plane(within)` is the plane that cuts that list.
+The archive container records it for every list; a stream file records
+the root's only.
 
-`Model::scene()` composes transforms down the instance tree. For textured
-faces, `MeshFace::uv_xform(side, applied_size)` returns the projection
-that maps face positions to UVs — matching SketchUp's own COLLADA export
-per corner:
+An instance or a mesh element has a persistent id
+(`persistent_id()`), which is what a `Document` setter takes. Ids are 0
+in a file read by the byte-scan fallback. Vertices are numbered apart
+from every other entity, so a vertex and an edge can share an id
+without naming each other.
+
+### The placement tree
+
+`model.walk(limit)` visits every placement path of the model, depth
+first in file order. It uses no recursion, handles any depth, and does
+not descend into a definition that is already on the path, so a
+definition that places itself terminates. Each `Visit` gives the path
+of instances from the root, the innermost instance and the transform
+to the root's coordinates.
 
 ```rust,no_run
+use skpwright::{Entities, Model, Side};
+
 fn main() -> Result<(), skpwright::Error> {
-    let model = skpwright::Model::read("house.skp")?;
-    for node in model.scene() {
-        // node.world: row-major 4x4, translation in meters
-        // node.material: the inherited material slot, 0 for none
-        // node.hidden, node.layer: visibility inputs
-        let name = node.definition.as_deref().unwrap_or("?");
-        println!("{name}: {} child node(s)", node.children.len());
+    let model = Model::read("house.skp")?;
+    let mut walk = model.walk(1_000_000);
+    for visit in &mut walk {
+        let instance = model.instance(visit.instance()).expect("a visited handle resolves");
+        let Some(definition) = instance.definition() else { continue };
+        let to_root = visit.transform();
+        for id in model.faces(Entities::Definition(definition)) {
+            let face = model.face(id).expect("a listed handle resolves");
+            // A side the face does not paint shows the material of the
+            // nearest painted instance on the path.
+            let material = match face.front_material() {
+                Some(own) => Some(own),
+                None => model.effective_material(id, visit.path())?,
+            };
+            let corners: Vec<[f64; 3]> =
+                face.outer().points().map(|p| to_root.apply(p)).collect();
+            let uv = material
+                .and_then(|m| model.uv_map(id, Side::Front, m))
+                .and_then(|map| face.outer().points().next().map(|p| map.apply(p)));
+            println!("{} corners, first UV {uv:?}", corners.len());
+        }
+    }
+    if walk.truncated() {
+        eprintln!("more than a million placements; the rest were not visited");
     }
     Ok(())
 }
 ```
 
-A material's `opacity` changed in 0.5.0: the file stores a
-transparency, and `opacity` is now one minus it (0.4 returned the stored
-value, so house.skp's tinted glass read 0.52 where it now reads 0.48).
-Only a value of 0.5 reads the same in both.
+`placement_count(limit)` is the number of visits an unlimited walk
+would make, or `None` when that is more than `limit`. Where no
+definition reaches itself it is computed per definition without
+walking.
+
+`effective_material(face, path)` is the material of the nearest
+instance on the path that has one, innermost first. It is the same for
+both sides. The benchmark model's export confirms the rule; the format
+specification (§9.4) calls it unproven beyond the observed cases.
+`layers_visible(entity, path)` is false when the entity's layer, or
+the layer of any instance on the path, is not visible. A folder's
+hidden flag does not enter. Both return `ErrorKind::NoSuchEntity` when
+the path is not a placement path that ends at the entity's list.
+
+`uv_map(face, side, material)` returns the projection from a point of
+the face, in inches in the face's own list, to the UV pair, matching
+SketchUp's own COLLADA export per corner. It is `None` for a material
+with no texture.
+
+`Transform` is the stored thirteen numbers: a 3x3 block in row-major
+order, a translation in inches and a weight. `to_matrix`, `then` and
+`apply` do not read the weight, and `then` and `from_matrix` give a
+transform whose weight is 1.
 
 ### Document settings
 
-`Model` carries the document's saved view and display settings as typed
-structs, shared by both readers: `Camera`, `RenderingOptions`,
-`ShadowInfo`, `Units`, `Style`, `Watermark`, `Axes`, `TextDefaults`,
-`DimensionDefaults`, `Animation`, `SceneProperties`, `Scene`, `Font`,
-`Anchor`, `Leader`, `Text`, `Dimension`, `RadialDimension`, `Strokes`,
-`MatchPhoto`, and `Behavior` (a definition's component behavior). Positions are in meters and angles in degrees,
-matching the rest of the API; the one value kept in the document's
-display unit is `Units::length_snap_length`.
+The current view and the display settings are values: `Camera`,
+`RenderingOptions`, `ShadowInfo`, `Units`, `Axes`, `Animation`,
+`TextDefaults` and `DimensionDefaults`. Lengths are inches and angles
+degrees. Four things are not inches, and each is documented on its
+item: `RenderingOptions::fog_start_m` and `fog_end_m` are meters, a
+text's leader offset is screen space unless its leader is a pushpin,
+`Units::length_snap_length` is in the unit the file stores, and the
+coordinate reference's eastings, northings and height pass through as
+stored.
 
 ```rust,no_run
 fn main() -> Result<(), skpwright::Error> {
     let model = skpwright::Model::read("model.skp")?;
-    if let Some(cam) = &model.camera {
-        println!("eye {:?}, fov {} deg", cam.eye_m, cam.fov_deg);
+    if let Some(camera) = model.camera() {
+        println!("eye {:?} in, fov {} deg", camera.eye, camera.fov_deg);
     }
-    println!("length unit {}", model.units.length_unit);
-    for style in &model.styles {
-        println!("{}: {} watermark(s)", style.name, style.watermarks.len());
+    println!("length unit {}", model.units().length_unit);
+    for id in model.styles() {
+        let style = model.style(id).expect("a listed handle resolves");
+        println!("{}: {} watermark(s)", style.name(), style.watermarks().len());
+    }
+    for id in model.scenes() {
+        let scene = model.scene(id).expect("a listed handle resolves");
+        println!("{} hides {} layer(s)", scene.name(), scene.hidden_layers().len());
     }
     Ok(())
 }
 ```
 
+A setting the model does not hold (`camera()`, `rendering()` or
+`shadows()` returning `None`) is written as the default document of the
+target container. The two containers' defaults differ in a few values,
+so an unset setting can read back differently from a stream file and
+an archive file. Set it to get the same value in both.
+
 `RenderingOptions` holds the full set of display-settings fields
-(edges, profiles, shadows-on-faces-style toggles, background/sky/ground
-colors, section-plane display, and more), including the Model Info ▸
-Components settings `component_axes` (show component axes while
-editing) and `fade_rest_of_model` / `fade_similar_components`
-(opacities 0–1); `style_view()` reduces it to just the fields a saved
-style records — component editing isn't one of them — and
-`section_planes()` / `section_cuts()` decode the packed section-display
-bits. A `Style` pairs a `RenderingOptions` with its own `Watermark`s.
-Archive-container records: `docs/SKP_FORMAT.md` §16.10; stream-container layout: §10.7.
-The options added after 2017 are `Option` fields, `None` for a
-stream-container file and for a file of a release that has no record
-for one (ambient occlusion before 2024, its color and multiplier
-before 2026), and `Some` in every 2026 or 2027 file: the horizon
-color (`horizon_color`), the default section fill style
+(edges, profiles, background, sky and ground colors, section-plane
+display, and more), including the Model Info ▸ Components settings
+`component_axes` and `fade_rest_of_model` / `fade_similar_components`
+(opacities 0 to 1). `style_view()` reduces it to the fields a saved
+style records, and `section_planes()` / `section_cuts()` decode the
+packed section-display bits. Its derived `Default` is all zero, a
+wireframe without edges; `RenderingOptions::sketchup_default()` is the
+display of SketchUp's default document. Archive-container records:
+`docs/SKP_FORMAT.md` §16.10; stream-container layout: §10.7.
+
+The options added after 2017 are `Option` fields: the horizon color
+(`horizon_color`), the section fill (`section_fill`,
+`section_fill_color`), the default section fill style
 (`default_section_fill_style`) and ambient occlusion
 (`ambient_occlusion`, `_distance`, `_intensity`, `_multiplier`,
-`_color_enabled`, `_color`; the three real values are `f32`, as stored).
-The default section fill style is a setting of the model's display
-settings: `features_used()` counts it there alone, and a scene's value
-is not written.
-`SceneProperties` gains `ENVIRONMENT` (512) and `POINT_CLOUD_DATA` (1024),
-and `Anchor::kind` 7, a point on a face (§16.25).
+`_color_enabled`, `_color`). They are `None` for a stream file and for
+a file of a release that has no record for one, and an option left
+`None` is written as the target container's default. The default
+section fill style belongs to the model's display settings: a scene's
+value is left out at 2027 with a note, and `add_style` and
+`StyleMut::set_settings` refuse a style that has it on.
 
-`Model::axes` is the model axes (`origin_m`, and unit vectors `x`, `y`,
-`z`), and `Model::text_defaults` / `Model::dimension_defaults` are the
-defaults applied to newly created texts and dimensions: a `font` index
-into `Model::fonts` (`None` when unset), an `arrow` style (0 none, 1
-slash, 2 dot, 3 closed, 4 open), and RGBA colors — dimensions also
-carry `aligned` (text aligned to the dimension line vs. the screen) and
-`text_position` (0 above, 1 centered, 3 below). All three are `None`
-only when the record could not be located; in a stream-container file they sit in
-the document tail after the shadow record (`docs/SKP_FORMAT.md`
-§10.11), in an archive-container file under `0x01fc` / `0x01fe` / `0x01ff` (§16.3,
-§16.13). `Model::anti_aliased_textures` (Model Info ▸ Rendering) is
-`Option<bool>` for the same reason, read from the style manager's tail
-in the stream container (§10.11) and from `0x020c` in the archive
-container (§16.3).
+A **scene** holds its name, description, which parts it saves
+(`SceneRef::saved`, a `SceneProperties`) and the parts themselves:
+`camera`, `rendering`, `style`, `shadows`, `axes`, `hidden_entities`,
+`active_section_planes`, `hidden_layers` and `environment`. Each
+`SceneMut` setter keeps a part and its bit together: `Some` stores the
+part and sets the bit, `None` clears both. For a list, `Some(&[])`
+means "saved, nothing hidden". `hidden_entities` never lists a vertex,
+and `set_hidden_entities` refuses one. A page read from a file older
+than the environment property reads as saving it with no environment,
+which is what a build that has the property stores;
+`set_environment(None)` means the page does not save it, so do not
+call it to keep such a page.
 
-`Model::animation` (`Animation`: `transitions`, `transition_s`,
-`delay_s` — seconds each scene is shown — and `loop_slideshow`) and
-`Model::geo_located` (the model has a geo-location set) have no
-settings record of their own in either container. `animation` is read
-from the option-set entries in `Model::attributes` and defaults to
-all-zero/`false` fields when they are absent. `geo_located` is set when
-a dictionary in `Model::dictionaries`, at any depth, holds
-`UsesGeoReferencing` set.
+`model.text_defaults()` and `model.dimension_defaults()` are the
+defaults of new texts and dimensions: fonts as `Option<FontId>`, an
+`arrow` style (0 none, 1 slash, 2 dot, 3 closed, 4 open) and colors;
+dimensions also hold `aligned` and `text_position` (0 above, 1
+centered, 3 below). `model.anti_aliased_textures()` is `Option<bool>`.
+All three are `None` only when the record could not be located.
 
-`scenes` changed in 0.4.0 from `Vec<String>` (names only) to
-`Vec<Scene>`: each `Scene` carries its name, description, which parts
-it saves (`Scene::saved: SceneProperties`), and the saved parts
-themselves (`camera`, `rendering`, `style`, `shadows`, `axes`,
-`hidden_entities`, `active_section_planes`, `hidden_layers`,
-`in_animation`) — present exactly when `saved` reports that property.
-`hidden_layers` holds indices into `Model::layers` (stream-container layout:
-`docs/SKP_FORMAT.md` §10.10; archive container: §16.15). Code that only read
-scene names now reads `scene.name` on each `Scene`.
+`model.geo_location()` is the model's geo-location as a `GeoLocation`:
+latitude, longitude, north angle, the model translation as stored, and
+the uses-georeferencing flag. `set_geo_location` writes it where the
+writers read it.
 
-`Text` and `Dimension` are annotation entities (persistent id, an
-`Anchor` — what they're attached to: kind, point, and the anchored
-entity's persistent id when one is stored — and a `font` index into
-`Model::fonts`); `Definition` gained `behavior: Behavior` (glue,
-cuts-opening, camera-facing, shadow flags) and `timestamp` (the
-definition's last-edit time, UNIX seconds, 0 when unavailable).
+A **text** or a **dimension** holds an `Anchor` for what it is attached
+to: nothing, a point, a vertex, an edge's midpoint, a point on an edge
+or on a face, where two edges meet, or an arc's center. An anchor on
+an entity holds the entity and the path of instances down to it. Three
+anchor values are stored numbers the API does not vouch for:
+`OnEdge`'s parameter is a fraction of the edge counted from its first
+end, which rests on one sample, and the points of `OnFace` and
+`EdgesMeet` are as stored, in a unit and frame that are not decoded.
+`Anchor::Other` is an anchor the API cannot express; it can be read
+and stored back, not built.
 
-A file of any release from 3 to 2020 is read whole by its grammar (`Diagnostic::WholeFile`):
-every record in the place the format gives it, nothing searched for. A
-file the grammar refuses — one holding a structure that is not decoded,
-named in `Diagnostic::WholeFileRefused` — is served by the continuous
-walk. Two cases stand apart (spec §2, §14.6). A stream file
-labeled 21 whose class map is that of the one such build seen is read
-whole by release 2020's layouts; `Model::version` is its label and
-`Model::release()` is `None`. A file whose strings are 8-bit is read by
-the grammar or not at all: the walk and the byte scans read the UTF-16
-form only, so `Model::parse` and `Document::parse` return an error of
-kind `UnsupportedRelease` that names the form. The **byte-scan fallback** — used only when both fail, for a
-stream-container file the grammar refuses and the continuous walk
-cannot read (a damaged file, or one of a version the grammar does not
-hold), and recorded as a diagnostic when it triggers — cannot resolve these as fully: it leaves `texts`, `dimensions`,
-and `fonts` empty, and scene entity-id lists (`hidden_entities`,
-`active_section_planes`, `hidden_layers`) empty. Instances and placed
-components on the fallback carry `pid = 0` and `slot = None`, since it
-cannot resolve persistent ids or global map slots. `camera`, `rendering`,
-`shadows`, `units`, `styles`, `watermarks`, `axes`, `text_defaults`,
-`dimension_defaults`, `anti_aliased_textures`, `animation`, and
-`geo_located` are unaffected, except that the `font` index inside
-`text_defaults`/`dimension_defaults` comes back `None` unless the tail
-happens to redefine that font inline (fonts otherwise come from the
-map, which the fallback doesn't have).
+A file of any release from 3 to 2020 is read whole by its grammar
+(`Diagnostic::WholeFile`): every record in the place the format gives
+it, nothing searched for. A file the grammar refuses, one holding a
+structure that is not decoded and named in
+`Diagnostic::WholeFileRefused`, is served by the continuous walk. Two
+cases stand apart (spec §2, §14.6). A stream file labeled 21 whose
+class map is that of the one such build seen is read whole by release
+2020's layouts; `Model::version()` is its label and `Model::release()`
+is `None`. A file whose strings are 8-bit is read by the grammar or
+not at all, so `Model::parse` and `Document::parse` return an error of
+kind `UnsupportedRelease` that names the form.
+
+The **byte-scan fallback** is used only when both fail, for a damaged
+stream file or one of a version the grammar does not hold, and is
+recorded as a diagnostic. It reads less: no texts, dimensions or
+fonts, no scene id lists, and every persistent id 0. A model read this
+way is for reading. Written back, its definitions are empty, because
+the fallback ties a definition to its geometry in a way the writers
+do not follow.
+
+### Build and change a model
+
+`Model::new()` is an empty model with the default layer. Geometry
+comes from points: `add_face` takes the outer loop and the loops of
+the holes, welds each point to the vertex at exactly the same place,
+and creates the edges that are not there yet.
+
+```rust,no_run
+use skpwright::{Camera, Color, Entities, Model, Release, Transform, WriteOptions};
+
+fn main() -> Result<(), skpwright::Error> {
+    let mut model = Model::new();
+
+    // A group holding a 1 m cube. Each face runs counter-clockwise seen
+    // from outside, so its front faces out.
+    let (group, instance) = model.add_group(Entities::Root, "Box", Transform::IDENTITY)?;
+    let inside = Entities::Definition(group);
+    let m = skpwright::INCHES_PER_METER;
+    let quads: [[[f64; 3]; 4]; 6] = [
+        [[0.0, 0.0, 0.0], [0.0, m, 0.0], [m, m, 0.0], [m, 0.0, 0.0]],
+        [[0.0, 0.0, m], [m, 0.0, m], [m, m, m], [0.0, m, m]],
+        [[0.0, 0.0, 0.0], [m, 0.0, 0.0], [m, 0.0, m], [0.0, 0.0, m]],
+        [[0.0, m, 0.0], [0.0, m, m], [m, m, m], [m, m, 0.0]],
+        [[0.0, 0.0, 0.0], [0.0, 0.0, m], [0.0, m, m], [0.0, m, 0.0]],
+        [[m, 0.0, 0.0], [m, m, 0.0], [m, m, m], [m, 0.0, m]],
+    ];
+    let mut faces = Vec::new();
+    for quad in &quads {
+        faces.push(model.add_face(inside, quad, &[])?);
+    }
+    assert_eq!(model.vertices(inside).count(), 8);
+    assert_eq!(model.edges(inside).count(), 12);
+
+    // A layer for the instance, and paint for the top face.
+    let walls = model.add_layer("Walls")?;
+    model.instance_mut(instance).expect("it was just added").set_layer(walls)?;
+    let red = model.add_material("Red", Color::new(200, 30, 30, 255))?;
+    model.face_mut(faces[1]).expect("it was just added").set_front_material(Some(red))?;
+
+    // A scene that saves a camera and hides the layer.
+    let scene = model.add_scene("Scene 1")?;
+    let mut camera = Camera::default();
+    camera.eye = [100.0, 100.0, 100.0];
+    camera.target = [0.0, 0.0, 0.0];
+    camera.up = [0.0, 0.0, 1.0];
+    camera.perspective = true;
+    camera.fov_deg = 35.0;
+    let mut page = model.scene_mut(scene).expect("it was just added");
+    page.set_camera(Some(camera))?;
+    page.set_hidden_layers(Some(&[walls]))?;
+
+    model.write("box-2017.skp", &WriteOptions::new().release(Release::R2017))?;
+    model.write("box.skp", &WriteOptions::default())?;       // release 2027
+    Ok(())
+}
+```
+
+The rules every `add_` call and setter follows:
+
+- **Names** of layers, materials, definitions, scenes, styles, hatch
+  patterns and environments are made unique by a suffix (`Walls#1`),
+  and an empty name is replaced (`Tag`, `Material`, `Component`,
+  `Group`, `Scene`, `Style`, `Pattern`, `Environment`). The call
+  succeeds; read the name back. Other names are stored as given.
+- **Persistent ids** are assigned by the model, one more than the
+  greatest it holds, and have no setter. Before a call makes anything
+  refer to an entity by id (a scene hiding it, an anchor, an instance
+  name), an entity whose id is 0 or shared gets a new one, and
+  everything that named it follows.
+- **A setter given the value its getter returns changes nothing**: no
+  bytes, and none of the values the file held that the model has no
+  field for.
+- **A reference** takes a handle and returns `NoSuchEntity` for a
+  removed one. An unusable argument is `InvalidInput`. A change that
+  would make the model unwritable is `InvalidModel`: a cycle of
+  definitions through placements, images or procedure results. A
+  definition placed directly in itself is accepted.
+- **Limits** are reported, not published: a model with no free
+  material or layer slot, or no free persistent id, returns
+  `ErrorKind::Limit`. A call refused for want of ids may have used
+  some.
+- **Nothing is validated beyond what each call states.** `add_face`
+  accepts a loop that is not planar or crosses itself. Welding is by
+  exact equality of the three coordinates.
+
+`add_curve(within, edges, arc)` joins edges that form one chain into a
+curve. It puts the member edges in one directed chain, an arc's
+starting at the arc's start, and may turn an edge end for end to do
+so; no face changes. With an arc, the arc must be circular (unit
+normal, axes square to each other and to the normal, both of the
+radius's length) and must start within 1e-6 inch of an end of the
+chain, else `InvalidInput`. A curve SketchUp stored that fails these,
+such as a sheared arc, reads and writes back untouched, and its edges
+can be added as a plain curve.
+
+`FaceMut::reverse()` flips a face so that it looks the same from each
+physical side: the normal is negated, the loops reversed, the two
+sides' materials swapped, and the texture placement carried to the
+other side. SketchUp's own Reverse Faces keeps each material on its
+side instead. `set_point` moves a vertex and leaves normals alone;
+`recompute_normal` takes the normal from the outer loop.
+
+`FaceTexture::fit(normal, pairs, size)` returns the matrix that puts
+three or more points of a face at given UV coordinates (move, scale,
+rotate, shear). A four-pin perspective placement can be read and
+copied; it is not computed.
+
+Materials: `add_material(name, color)` makes a solid one, with the
+color's alpha as its opacity. `add_textured_material(name, image,
+size)` takes a PNG, JPEG, BMP or TIFF and the size in inches one
+repeat covers. `set_pbr` refuses a texture whose `path` leaves the
+material's folder; `PbrTexture::default()` has an empty path, which is
+not valid, so give one such as `ao.png`. A path that collides with
+another material's is refused when the model is written ("What a write
+keeps").
+
+Attribute dictionaries are read with `attributes(owner)` and replaced
+with `set_attributes(owner, dictionaries)`.
+
+### Remove and move
+
+```rust,no_run
+use skpwright::{Entities, Model, WriteOptions};
+
+fn main() -> Result<(), skpwright::Error> {
+    let mut model = Model::read("model.skp")?;
+
+    let unused = model.remove_unused_materials();
+    println!("{} unused material(s) removed", unused.len());
+
+    // Remove the definition of the first instance: its entities and
+    // every placement of it, anywhere, go with it.
+    let first = model.instances(Entities::Root).next();
+    if let Some(definition) = first.and_then(|i| model.instance(i)?.definition()) {
+        model.remove_definition(definition)?;
+    }
+
+    // Keep the faces that are painted, in one pass.
+    let painted: std::collections::HashSet<_> = model
+        .faces(Entities::Root)
+        .filter(|&f| model.face(f).is_some_and(|face| face.front_material().is_some()))
+        .collect();
+    model.retain_faces(Entities::Root, |f| painted.contains(&f))?;
+
+    model.write("smaller.skp", &WriteOptions::default())?;
+    Ok(())
+}
+```
+
+A removal leaves nothing stale. A single reference to the removed
+entity becomes none, a list loses the entry, and these go with it:
+
+| removed | goes with it | otherwise |
+|---|---|---|
+| material | its PBR and hatch records, its dictionaries | whatever it painted is unpainted |
+| layer | its line-style and page-behavior records, its dictionaries | everything on it moves to the default layer, which cannot be removed |
+| layer folder | its dictionaries | its layers and subfolders move to its parent |
+| definition | its entities, every placement of it, the annotations held for it, its dictionaries, its snaps and procedure | |
+| instance, image | its name, dictionaries and hatch record; a text anchored only to it, a dimension both of whose ends are | |
+| edge | every face that uses it, a radial dimension on it, its dictionaries | it leaves its curve; a curve or a vertex left with no edge is removed |
+| face, curve | its dictionaries; for a curve, a radial dimension on one of its edges | its edges stay |
+| scene | its page extras and environment entry, its dictionaries | the selected scene becomes none if it was this one |
+| style | its dictionaries | a scene naming it keeps its display settings and loses the name; the active style becomes the first remaining |
+
+An anchor that loses its entity is detached, not emptied: it becomes
+`Anchor::Point` where the geometry put it (the vertex, the edge's
+midpoint, the arc's center, the crossing of the two edges, or for a
+point on a face the average of the face's corners, which is a point of
+the face and not the point the text was attached at). The same
+happens to anchors through an instance that `move_instance` moves or
+`set_definition` repoints.
+
+`retain_faces` and `retain_edges` cost time proportional to the list,
+however many go; removing the same faces one at a time is quadratic.
+`clear(within)` empties an entity list and keeps the definition, its
+name, GUID, placements and dictionaries. `move_instance(id, to)` moves
+a placement to another list and keeps its handle; nothing else moves
+between lists. `remove_unused_layers` and `remove_unplaced_groups`
+complete the set, and `make_persistent_ids_unique` gives every entity
+its own id, vertices apart from the rest, and returns how many it
+changed.
+
+Values the file held that the model has no field for (`docs/WRITING.md`,
+"Values carried from a read file") follow their owner through
+every one of these calls. Removing one material does not cost another
+material its stored preview.
+
+### What a release holds
+
+```rust,no_run
+use skpwright::{Capability, Feature, Release};
+
+fn main() {
+    for release in [Release::R2019, Release::R2020, Release::R2021, Release::R2022] {
+        println!("{release}: {}", release.holds(Capability::LayerFolders));
+    }                                            // false, true, false, true
+    assert!(Release::R2027.holds_feature(Feature::Environments));
+    for capability in Capability::ALL {
+        println!("{}", capability.describe());
+    }
+}
+```
+
+`Release::holds(capability)` is true exactly when a file written for
+that release reads back with the content and the write gives no note
+about it. Each answer comes from the predicate the writer itself
+consults. There is no "first release" accessor: layer folders are held
+by 2020, not by 2021, and again from 2022, so a capability is a set of
+releases. `holds_feature` answers the same for a `Feature`; a feature
+counts as held when all of it is, so `Feature::PageExtras` is false
+before 2022 although every release from 4 keeps a page's own
+transition and delay.
 
 ### Post-2017 features
 
-`Model::features` (`Features`) holds what only the archive container
-holds (`docs/SKP_FORMAT.md` §16.17 to §16.26). It is empty for every
-stream-container file and for an archive-container file that uses none of it
-(`Features::is_empty`), and the JSON of such a model has no `features`
-key. Every reference inside it is an index: into `Features` itself (a
-hatch pattern, an environment), or into `Model::layers`,
-`materials`, `scenes`, `definitions` or `instances`. The writer refuses a
-model whose index is out of range (`docs/WRITING.md`).
+Hatch patterns, layer folders, line styles, physically based
+materials, environments, the coordinate reference system, snaps and
+procedures are what only the archive container holds
+(`docs/SKP_FORMAT.md` §16.17 to §16.26). Each is reached like any
+other entity or as a property of the entity it belongs to.
 
 ```rust,no_run
-use skpwright::{HatchPattern, Model, WriteOptions};
+use skpwright::{Color, HatchPattern, Model, WriteOptions};
 
 fn main() -> Result<(), skpwright::Error> {
     let model = Model::read("model-2027.skp")?;
-    let f = &model.features;
-    for h in &f.hatch_patterns {
-        println!("{}: color {:?}, {} line(s)", h.name, h.color, h.lines.len());
+    for id in model.hatch_patterns() {
+        let pattern = model.hatch_pattern(id).expect("a listed handle resolves").data();
+        println!("{}: color {:?}, {} line(s)", pattern.name, pattern.color, pattern.lines.len());
     }
-    for &(layer, style) in &f.layer_line_styles {
-        println!("{} draws with line style {style}", model.layers[layer].name);
+    for id in model.layers() {
+        let layer = model.layer(id).expect("a listed handle resolves");
+        if let Some(style) = layer.line_style() {
+            println!("{} draws with line style {style}", layer.name());
+        }
     }
-    if let Some(crs) = &f.crs {
+    if let Some(crs) = model.coordinate_reference() {
         println!("{}: {} E, {} N", crs.name, crs.eastings, crs.northings);
     }
 
-    // Authoring: a hatch pattern. A material, a section plane, an instance
-    // or the display settings name it by its index in `hatch_patterns`.
-    let mut m = Model::default();
-    m.features.hatch_patterns.push(HatchPattern {
-        name: "Diagonal".into(),
-        color: [200, 30, 30],
-        ..Default::default()
-    });
-    m.write("hatched.skp", &WriteOptions::default())?;   // release 2027
+    // Authoring: a hatch pattern, and a material that uses it.
+    let mut built = Model::new();
+    let mut pattern = HatchPattern::default();
+    pattern.name = "Diagonal".into();
+    pattern.color = [200, 30, 30];
+    let hatch = built.add_hatch_pattern(pattern)?;
+    let wall = built.add_material("Wall", Color::new(200, 200, 200, 255))?;
+    built.material_mut(wall).expect("it was just added").set_hatch(Some(hatch))?;
+    built.write("hatched.skp", &WriteOptions::default())?;   // release 2027
     Ok(())
 }
 ```
 
-| `Features` field | contents |
-|---|---|
-| `hatch_patterns` | `HatchPattern`s: `name`, `color` (RGB), `x_scale`, `y_scale`, `rotation` (degrees), `pat_name` (the `.pat` path, `None` without line data), `lines` (`HatchLine`: `angle`, `origin`, `shift`, `offset`, `dashes` as `(on, off)` pairs), `texture` (`HatchTexture`: `id`, `path`, `file_name`, `png`), `thumbnail` (the JPEG) |
-| `material_hatch`, `instance_hatch` | `(material index, pattern index)` and `(index into Model::instances, pattern index)` |
-| `SectionPlane::hatch` | the plane's pattern index, `Option<usize>` (a field of `Model::geometry[..].sections[..]`) |
-| `render_hatch` | `Option<RenderHatch>`: the display settings' section hatch (`color` RGBA, scales, `rotation`, `pat_name`, `lines`, `texture_slots`); `None` while the defaults. `color` mirrors `section_fill_color`, which is the value a write takes |
-| `layer_folders` | `LayerFolder`s at the top of the tree: `name`, `hidden`, `hidden_on_new_pages`, `layers` (indices into `Model::layers`), `folders` (subfolders). A layer in no folder is listed nowhere |
-| `layer_line_styles` | `(layer index, line style index)`; the twelve stock styles are indices 0 to 11, 0 being `Solid Basic`. A file can hold more styles than those, and a writer leaves out a layer's index past 11 with a note naming the layer |
-| `layer_page_behavior` | `(layer index, value)` for the layers whose value is not 0 |
-| `crs` | `Option<Crs>`: `eastings`, `northings`, `height`, `x_axis` (2D), `scale`, `name`, `description`, `map_zone`, `unknown` (records not understood, kept as `(tag, bytes)`) |
-| `material_pbr` | `(material index, PbrMaterial)`: `workflow`, `promo_state`, `enable_*` flags, `metallic_factor`, `roughness_factor`, `normal_map_style` (0 OpenGL, 1 DirectX), `normal_scale`, `occlusion_strength`, `base_color_factor`, `scale`, four `Option<PbrTexture>` slots (`metallic`, `roughness`, `normal`, `occlusion`; each with `id`, `path`, `file_name`, `png`), and the attributes and elements the reader does not type. A plain material is not listed. A material whose block is at the defaults apart from `promo_state` is listed, but is not counted by `features_used()` and takes no note when a write leaves the block out. A material with an occlusion slot also counts as `Feature::OcclusionMaps`, which a write for release 2026 leaves out with a note |
-| `environments`, `current_environment` | `Environment`s (`name`, `description`, `rotation_angle`, `skybox_gain`, `reflection_gain`, `ibl_enabled`, `skybox_enabled`, `shadow_light_enabled`, `shadow_light_position`, `ibl_filename`, `image`, `hdr` bytes, `thumbnail` JPEG) and the index of the current one |
-| `scene_environment` | `(scene index, PageEnvironment)`: `saved`, `environment`, `flag_a`, `flag_b`. A page that saves no environment choice is not listed |
-| `scene_pages` | `(scene index, PageExtras)`: `hidden_layer_folders` (indices in pre-order), `display_name`, `transition_s`, `delay_s` (`None` = the model's). A page at the defaults is not listed |
-| `snaps` | `Snap`s: `definition` (`None` for the model), `pid`, `position_m`, `normal`, `third_axis`, `x_axis`, `kind` |
-| `procedures`, `procedure_kinds` | `Procedure`s (`definition`, `name`, `version`, `flags`, `parameters` as the stored JSON, `results` as `ProcedureResult`s) and the registry's `ProcedureKind`s (`name`, `description`) |
+| feature | read | change |
+|---|---|---|
+| hatch patterns | `hatch_patterns()`, `HatchPatternRef::data()` (a `HatchPattern`: `name`, `color`, scales, `rotation`, `pat_name`, `lines`, `texture`, `thumbnail`); `MaterialRef::hatch`, `InstanceRef::hatch`, `SectionPlaneRef::hatch`; `model.render_hatch()` | `add_hatch_pattern`, `set_data`, the three `set_hatch`, `set_render_hatch` |
+| layer folders | `layer_folders()` in pre-order, `LayerFolderRef::{parent, folders, layers}`, `LayerRef::folder`; `SceneRef::page_extras()` for the folders a page hides | `add_layer_folder(name, parent)`, `LayerMut::set_folder`, `SceneMut::set_hidden_folders`. A folder is not re-parented |
+| line styles | `LayerRef::line_style()`, the stored index; the twelve stock styles are 0 to 11, 0 being `Solid Basic`. A file stores no list of styles | `LayerMut::set_line_style`, which takes 0 to 11 |
+| physically based materials | `MaterialRef::pbr()`, a `PbrMaterial` | `MaterialMut::set_pbr` |
+| environments | `environments()`, `EnvironmentRef::data()`, `model.current_environment()`, `SceneRef::environment()` | `add_environment`, `set_current_environment`, `SceneMut::set_environment` |
+| coordinate reference system | `model.coordinate_reference()`, a `Crs`, its values as stored | `set_coordinate_reference` |
+| snaps | `snaps()`, `SnapRef` (`definition()` is `None` for the model itself) | `add_snap(definition, data)`, `SnapMut` |
+| procedures | `procedures()`, `ProcedureRef`, `model.procedure_kinds()` | `add_procedure(definition, data)`, `ProcedureMut` |
+| page settings | `SceneRef::page_extras()`: `display_name`, `transition_s`, `delay_s`, `hidden_layer_folders` | `SceneMut::set_display_name`, `set_transition_s`, `set_delay_s`, `set_hidden_folders` |
+
+Watermarks, hatch patterns, environments and classifications are
+value-shaped: the view has `name()` and `data()`, which returns the
+whole value, and the mutator has `set_name` and `set_data`.
 
 Fields marked candidate in the specification (`hidden_on_new_pages`,
-`flag_a` and `flag_b`, `third_axis`, `kind`, `version`, `flags`) carry
-the stored value without a stated meaning. Images and archive entries
-(`png`, `hdr`, `thumbnail`) are the bytes the archive holds; the writer
-writes them as given, and a missing one is left out of the file.
+`third_axis`, a snap's `kind`, a procedure's `version` and `flags`, a
+dimension's `variant`) carry the stored value without a stated
+meaning. A few stored values whose meaning is not decoded at all have
+no accessor; they are kept as read and are reachable under the
+`unstable` feature. Images and archive entries (`png`, `hdr`,
+`thumbnail`) are the bytes the archive holds; the writer writes them
+as given, and a missing one is left out of the file.
 
 ### Revisions
 
@@ -487,7 +819,7 @@ use skpwright::{ErrorKind, Model};
 
 fn main() -> Result<(), skpwright::Error> {
     match Model::read("model.skp") {
-        Ok(model) => println!("{} definitions", model.definitions.len()),
+        Ok(model) => println!("{} definitions", model.definition_count()),
         Err(e) => match e.kind() {
             ErrorKind::NotSketchUp => eprintln!("not a SketchUp file"),
             ErrorKind::Io if e.io_kind() == Some(std::io::ErrorKind::NotFound) => {
@@ -535,7 +867,7 @@ size.
 ### Diagnostics
 
 A file that `Model::parse` accepts is read to the end, and anomalies
-are never silent: they land in `model.diagnostics`. On an archive-container file a damaged entity container, material
+are never silent: they land in `model.diagnostics()`. On an archive-container file a damaged entity container, material
 or settings section is skipped and recorded as `Diagnostic::Skipped`
 (geometry before the damage survives), and a record tag the reader does
 not know at the top level of `model.dat` or among an entity container's
@@ -626,7 +958,7 @@ held; `Model::write(path, &WriteOptions::default())` writes
 ### Edit a file in place
 
 ```rust,no_run
-use skpwright::Document;
+use skpwright::{Document, Entities};
 
 fn main() -> Result<(), skpwright::Error> {
     let bytes = std::fs::read("model.skp").expect("the file is read");
@@ -636,14 +968,16 @@ fn main() -> Result<(), skpwright::Error> {
 
     // Ids come from the model the document decodes.
     let model = doc.model()?;
-    if let Some(&pid) = model.geometry.iter().flat_map(|run| &run.mesh.vertex_pids).next() {
+    if let Some(vertex) = model.vertices(Entities::Root).next() {
+        let pid = model.vertex(vertex).expect("a listed handle resolves").persistent_id();
         doc.set_vertex(pid, [1.0, 2.0, 0.5])?;                 // meters
     }
-    if let Some(instance) = model.instances.first() {
-        let mut transform = instance.transform;
-        transform[9] += 12.0;                                  // translation x, inches
-        doc.set_transform(instance.pid, transform)?;
-        doc.set_hidden(instance.pid, true)?;
+    if let Some(id) = model.instances(Entities::Root).next() {
+        let instance = model.instance(id).expect("a listed handle resolves");
+        let mut transform = instance.transform();
+        transform.0[9] += 12.0;                                // translation x, inches
+        doc.set_transform(instance.persistent_id(), transform.0)?;
+        doc.set_hidden(instance.persistent_id(), true)?;
     }
     doc.set_material_color("Wall", [200, 30, 30], 1.0)?;       // a solid material, by name
 
@@ -717,7 +1051,11 @@ They, the record tree and the archive's entries are under the
 
 The crate has one optional feature, `unstable`, off by default. With it
 the module `skpwright::unstable` exists, and a few more methods on
-`Release`, `Model` and `Document` become public. Nothing behind the
+`Release`, `Model` and `Document` become public. `unstable::raw` holds
+the structure of a file as the readers give it and the writers take
+it: `RawModel` and the structs it is made of, with public fields, mixed
+units (meters and inches) and the file's own linkage by slot and
+index. `Model` wraps one. Nothing behind the
 feature is covered by the stability statement: any release, a patch
 release included, can change or remove it. The command-line tool and
 the project's own tests use it; the C ABI, the npm package and the
@@ -725,11 +1063,11 @@ Python package are built without it.
 
 ```toml
 [dependencies]
-skpwright = { version = "0.9", features = ["unstable"] }
+skpwright = { version = "0.10", features = ["unstable"] }
 ```
 
 A program that depends on it should pin the exact version
-(`version = "=0.9.0"`).
+(`version = "=0.10.0"`).
 
 ```text
 skpwright::unstable
@@ -740,9 +1078,11 @@ skpwright::unstable
     records(bytes)                     every record of a file, as text
     inventory(bytes), is_8bit_form(bytes), mfc_strlen, Stall, Ctx
     geometry_runs(bytes), geometry_runs_with_diagnostics(bytes)
+    raw::RawModel and its structs      the model as the file shapes it
 
 Document::as_stream(), as_stream_mut(), as_archive(), as_archive_mut()
-Model::to_archive(target), Model::to_archive_with(target, env)
+Model::from_raw(raw), as_raw(), into_raw()
+RawModel::to_archive(target), to_archive_with(target, env), check_coherent(), scene()
 Release::number(), version_string(), of_version(), grammar(), and the layout questions
 ```
 
@@ -751,9 +1091,9 @@ use skpwright::unstable::{ArchiveTarget, Revision};
 
 // {26.2.0} at revision 17, or {27.0.267} at 18 when the model holds a
 // feature first seen in SketchUp 2027 or was read at 18.
-let (bytes, notes) = model.to_archive(ArchiveTarget::ByContent)?;
+let (bytes, notes) = model.as_raw().to_archive(ArchiveTarget::ByContent)?;
 // Exactly revision 17, dropping what only 18 holds, with notes.
-let (bytes, notes) = model.to_archive(ArchiveTarget::Revision(Revision::R17))?;
+let (bytes, notes) = model.as_raw().to_archive(ArchiveTarget::Revision(Revision::R17))?;
 
 // The edits that archive documents alone take, and the record tree.
 let mut doc = skpwright::Document::read("model-2027.skp")?;
@@ -768,12 +1108,22 @@ archive.set_tree(&root);
 `ArchiveDocument::tree` replaces the document's notes with those of the
 parse it runs.
 
+`Model::from_raw` accepts any `RawModel`, coherent or not. A reference
+that resolves to nothing reads as none (a material) or as the default
+layer; geometry that no definition names is not reachable through
+handles and is written as it stands. `RawModel::check_coherent` says
+whether every index, slot and id in a raw model names something.
+`RawModel::scene()` builds its tree from file offsets, so it answers
+for a model as read and not for one built or changed in code; `walk`
+answers for both.
+
 ### What a write keeps
 
 What `Model::write` does not carry: the undecoded records of
 `docs/SKP_FORMAT.md` §16.16, which are written at the constant values
 every corpus file shares, and, in an archive-container file, a stream-container definition's
-point (`Definition::point_m`), for which the archive container has no record.
+point (`DefinitionRef::point`), for which the archive container has no
+record; that is why it has no setter.
 A `Document` edit keeps all of them.
 
 A model read from an archive-container file also carries values the public
@@ -816,9 +1166,9 @@ write that generates the block, or writes a stream file, adds a note
 counting the dictionaries that lost them. A `Document` keeps every
 byte.
 
-`Dictionary::new(name)` makes an empty dictionary. `Dictionary` is not
-`#[non_exhaustive]`: a struct literal names `children` or ends with
-`..Dictionary::new(name)`.
+`Dictionary::new(name)` makes an empty dictionary; assign its
+`entries` and `children` afterwards. `Dictionary` is
+`#[non_exhaustive]`, like every value struct.
 
 Attribute values of the types the stream container holds are read from
 both containers, with two exceptions: `Value::Time`, `Bytes8`, `Vector`
@@ -840,7 +1190,7 @@ type whose payload has the wrong size, and an array that holds either.
 It is informational: the rest of the file is read in place, and a
 archive-container write rebuilt from the model holds nil there.
 
-`Model::selected_scene` is written as it stands: `None` selects
+`Model::selected_scene()` is written as it stands: `None` selects
 no scene in either container.
 
 A write adds a note when it cannot keep something the model held:
@@ -882,29 +1232,19 @@ environment image path that points outside its own folder, is reported as
 `Skipped` and its entry is not read.
 
 Beyond geometry and settings, a model carries what the files store of
-each object: `Model::dictionaries` holds the attribute dictionaries of
-the model and its objects (`Attributes { owner: Owner, dictionaries }`,
-each `Dictionary` a name, typed `Value` entries and its nested
-dictionaries in `children`; a material's live in its `material.xml` in
-the archive container, children as nested elements, which has no form for
-`Dictionary::flag` and does not hold it); every drawing
-element — text, dimension, guide, guide point, section plane, edge —
-has its `layer`, `material` and `hidden`; every one, faces, edges and
-placed images included, whether it `casts_shadows` and
-`receives_shadows`; a `PlacedInstance` its `guid` and `locked`; a `Definition` its
-`thumbnail`, `thumbnail_camera`, `flag` and `point_m`; a `Scene` its
-`thumbnail` and `match_photo`; a `Style` its `strokes` and the `items`
-its settings do not name; a `Material` its
-`colorize_type`; a `GuidePoint` its `flag`; a `Text` whether its
-`leader_hidden`; a `Font` its `model_height` and `height_m`; a
-`Camera` its `aspect_ratio`, `scale_2d` and `offset_2d`; the model its
-`thumbnail` and `preview`, `classifications`, `active_layer`,
-`current_material`, `selected_scene`, `app_session_count`, `revision`
-and `save_history`. Each of
-these types except `Attributes`, `Guide`, `ImagePlacement`, `Material`,
-`Style`, `Font` and `Camera` has a `Default`, so a program builds one by
-naming the fields it sets; the fields added in 0.5.0 break a struct
-literal that names every field.
+each object. `attributes(owner)` returns the attribute dictionaries of
+the model or of one of its objects, each `Dictionary` a name, typed
+`Value` entries and its nested dictionaries in `children`. A
+material's dictionaries live in its `material.xml` in the archive
+container, which has no form for `Dictionary::flag` and does not hold
+it. Every drawing element (text, dimension, guide, guide point,
+section plane, edge) has its layer, material and hidden flag, and
+every one, faces and placed images included, says whether it casts and
+receives shadows. An instance has its GUID and lock, a definition its
+thumbnail and the camera that rendered it, a scene its thumbnail and
+matched photo, a style its strokes and the items its settings do not
+name, a font its model height, and the model its thumbnail, preview,
+classifications, active layer, current material and selected scene.
 
 ## The command-line tool
 
@@ -1106,7 +1446,7 @@ index) and their watermarks, `watermarks` (the current view's), `fonts`,
 `texts`, `dimensions`, `revision` (the archive container's model revision,
 `null` for any other model), and any desync diagnostics. `container` is
 `"stream"`, `"zip"` or `"unknown"`. A `features` object (every list of
-`Model::features`, with image and archive entries reduced to their byte
+the post-2017 features, with image and archive entries reduced to their byte
 counts) is present only while the model uses a post-2017 feature, so the
 JSON of every earlier file is unchanged. A material's dictionaries read
 from an archive-container file appear in `dictionaries` under the owner
@@ -1119,7 +1459,7 @@ dictionary value is `[type, value]`, the type one of `nil`, `int`,
 `direction` and `transform` (13 numbers; the stream container only). A
 number that is infinite or not a number is `null`.
 
-The `attributes` array is `Model::attributes`: one `[key, type, value]`
+The `attributes` array holds the option sets: one `[key, type, value]`
 per integer, double or boolean entry of the option sets, the type `int`,
 `f64` or `bool`, in stored order. It holds no dictionary entry; those
 are under `dictionaries`. `corpus/2017/box.skp` lists 14 entries.
@@ -1310,13 +1650,13 @@ interpreter lock.
   stream-container model or one built in code, or where the active style
   was read without a style document, the active style's saved document is
   written from
-  `Model::rendering` (as SketchUp's own conversion does), so its
+  `Model::rendering()` (as SketchUp's own conversion does), so its
   `styles` entry is not kept as given. A model read from the archive
   container otherwise keeps every style's stored settings, and editing
-  `Model::rendering` does not change the active style. It also keeps the
+  `Model::rendering()` does not change the active style. It also keeps the
   working style's document (`<name>_1`, the current settings as a style)
-  as stored while `Model::rendering` is as read; after an edit of any
-  setting its settings are written from `Model::rendering`, with the
+  as stored while `Model::rendering()` is as read; after an edit of any
+  setting its settings are written from `Model::rendering()`, with the
   active style's strokes and unnamed items. (2) Style archive
   folders are made unique case-insensitively with a numeric suffix. A
   style whose folder name already ends in `_1`, or two names that differ

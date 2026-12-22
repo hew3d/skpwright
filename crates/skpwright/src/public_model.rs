@@ -1,0 +1,306 @@
+//! The public [`Model`]: a [`RawModel`] behind accessors.
+
+use std::path::Path;
+
+use crate::index::Held;
+use crate::tables::Tables;
+use crate::views::default_layer;
+use crate::{
+    Container, Diagnostic, Error, Feature, Note, RawModel, Release, SaveEntry, WriteEnv,
+    WriteOptions, Written,
+};
+
+/// A SketchUp model: what was read from a `.skp` file, or one built by a
+/// program to be written.
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub(crate) raw: Held,
+    /// The handles of what `raw` holds.
+    pub(crate) tables: Tables,
+    /// Changed through the API, or made by [`Model::new`]: the JSON is
+    /// then taken from the model written and read back.
+    pub(crate) changed: bool,
+}
+
+impl Default for Model {
+    /// [`Model::new`].
+    fn default() -> Model {
+        Model::new()
+    }
+}
+
+impl Model {
+    /// An empty model with its default layer, `Layer0`, for a program to
+    /// build one and write it. Every setting is left for the writer to fill
+    /// with a default document's: that of the container written, so an
+    /// unset setting can read back differently from the two containers.
+    pub fn new() -> Model {
+        let mut raw = RawModel::default();
+        // The color both writers give a default layer they synthesize.
+        raw.layers.push(default_layer());
+        raw.layer_links.push((0, 0));
+        Model::wrap(raw, true)
+    }
+
+    fn wrap(raw: RawModel, changed: bool) -> Model {
+        let tables = Tables::of(&raw);
+        Model {
+            raw: Held::new(raw),
+            tables,
+            changed,
+        }
+    }
+
+    unstable_pub! {
+        /// The model that holds `raw`, which may be any: one that is not
+        /// coherent is kept as it is.
+        fn from_raw(raw: RawModel) -> Model {
+            Model::wrap(raw, false)
+        }
+    }
+
+    unstable_pub! {
+        /// The structure the model holds.
+        fn as_raw(&self) -> &RawModel {
+            &self.raw
+        }
+    }
+
+    unstable_pub! {
+        /// The structure the model holds, taken out of it.
+        fn into_raw(self) -> RawModel {
+            self.raw.into_inner()
+        }
+    }
+
+    /// The model of a `.skp` file's bytes, of either container.
+    ///
+    /// Each anomaly of the read is recorded in
+    /// [`diagnostics`](Self::diagnostics).
+    pub fn parse(bytes: &[u8]) -> Result<Model, Error> {
+        RawModel::parse(bytes).map(Model::from_raw)
+    }
+
+    /// [`parse`](Self::parse) the file at `path`.
+    ///
+    /// A file read by the byte-scan fallback
+    /// ([`Diagnostic::ContinuousFallback`] with definitions) gives its
+    /// definitions no map index: a file written from the model holds them
+    /// empty.
+    pub fn read(path: impl AsRef<Path>) -> Result<Model, Error> {
+        RawModel::read(path).map(Model::from_raw)
+    }
+
+    /// The model as the bytes of a file of the release `options` name
+    /// (2027 by default), with a note for each thing the release cannot
+    /// hold. A release of 3 to 8 or 2013 to 2020 writes the stream
+    /// container: persistent ids are lost before 2017, and so is whatever
+    /// the writer leaves out; a release of 2021 to 2027 writes the archive
+    /// container. The same model and options (an env set with
+    /// [`WriteOptions::env`]) give the same bytes.
+    pub fn to_bytes(&self, options: &WriteOptions) -> Result<Written, Error> {
+        self.raw.to_bytes(options)
+    }
+
+    /// Write the model to `path` as [`to_bytes`](Self::to_bytes) gives it,
+    /// and return the notes of what the release could not hold.
+    pub fn write(
+        &self,
+        path: impl AsRef<Path>,
+        options: &WriteOptions,
+    ) -> Result<Vec<Note>, Error> {
+        self.raw.write(path, options)
+    }
+
+    /// The model as JSON text.
+    ///
+    /// For a model changed through the API, or made by [`new`](Self::new),
+    /// this is the JSON of the model written for [`Release::LATEST`] and
+    /// read back, so it shows what the file holds; the cost is a write and
+    /// a read. If that write fails it is the JSON of the model as it
+    /// stands.
+    pub fn to_json(&self) -> String {
+        self.as_written().as_ref().unwrap_or(&self.raw).to_json()
+    }
+
+    /// The meshes of the model and the placements that compose them, as
+    /// JSON text. What it shows of a changed model is as for
+    /// [`to_json`](Self::to_json).
+    pub fn mesh_json(&self) -> String {
+        self.as_written().as_ref().unwrap_or(&self.raw).mesh_json()
+    }
+
+    /// A changed model as a file of the latest release reads; `None` for
+    /// one that is not changed, or that cannot be written.
+    fn as_written(&self) -> Option<RawModel> {
+        if !self.changed {
+            return None;
+        }
+        let options = WriteOptions::new()
+            .release(Release::LATEST)
+            .env(WriteEnv::new(0, 0));
+        let written = self.raw.to_bytes(&options).ok()?;
+        RawModel::parse(&written.bytes).ok()
+    }
+
+    /// Which file layout the model was read from;
+    /// [`Container::Unknown`] for a model not read from a file.
+    pub fn container(&self) -> Container {
+        self.raw.container
+    }
+
+    /// The version string of the file the model was read from, such as
+    /// `{17.3.116}`; empty for a model not read from a file.
+    pub fn version(&self) -> &str {
+        &self.raw.version
+    }
+
+    /// The release of the file the model was read from, by the major
+    /// number of its version string (`Release::R2016` for a `{16.0.1}`
+    /// file, `Release::R2025` for a `{25.0.634}` one), or `None` for a
+    /// model built in code and a version that is no release of the
+    /// file's container.
+    pub fn release(&self) -> Option<Release> {
+        self.raw.release()
+    }
+
+    /// The model revision of the archive-container file the model was read
+    /// from: 17 for SketchUp 2026 and the web app, 18 for SketchUp 2027;
+    /// a newer revision reads as 18 with a
+    /// [`Diagnostic::NewerRevision`]. `None` for a stream-container file
+    /// and a model built in code.
+    pub fn revision(&self) -> Option<u16> {
+        self.raw.revision()
+    }
+
+    /// The lowest revision of the archive container that holds the model's
+    /// content: 17 unless a feature in use needs 18
+    /// ([`Feature::since`]).
+    pub fn min_revision(&self) -> u16 {
+        self.raw.min_revision()
+    }
+
+    /// The model's identifier from the header of a stream-container file:
+    /// kept across re-saves of the same model, distinct between models.
+    pub fn guid(&self) -> Option<&str> {
+        self.raw.model_guid.as_deref()
+    }
+
+    /// Every anomaly recorded during the read, in order.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.raw.diagnostics
+    }
+
+    /// Whether part of the file was lost or could not be taken in the read:
+    /// the diagnostics hold a resync, a truncation, a skipped record, a cut
+    /// dictionary tree, an unread value, a newer revision or an unresolved
+    /// shared texture.
+    pub fn read_in_part(&self) -> bool {
+        self.raw.diagnostics.iter().any(|d| {
+            matches!(
+                d,
+                Diagnostic::Resync { .. }
+                    | Diagnostic::Truncated { .. }
+                    | Diagnostic::Skipped { .. }
+                    | Diagnostic::DictionaryNesting { .. }
+                    | Diagnostic::UnreadValue { .. }
+                    | Diagnostic::NewerRevision { .. }
+                    | Diagnostic::UnresolvedSharedTexture { .. }
+            )
+        })
+    }
+
+    /// The save history of an archive-container file, oldest first; empty
+    /// for any other model.
+    pub fn save_history(&self) -> &[SaveEntry] {
+        self.raw.save_history()
+    }
+
+    /// The kinds of post-2017 content in use, in the order of [`Feature`].
+    pub fn features_used(&self) -> Vec<Feature> {
+        self.raw.features_used()
+    }
+
+    /// The model's preview image, a PNG, as the file holds it.
+    pub fn thumbnail(&self) -> Option<&[u8]> {
+        self.raw.thumbnail.as_deref()
+    }
+
+    /// The smaller preview image beside [`thumbnail`](Self::thumbnail).
+    pub fn preview(&self) -> Option<&[u8]> {
+        self.raw.preview.as_deref()
+    }
+
+    /// Set or remove the model's preview image.
+    pub fn set_thumbnail(&mut self, thumbnail: Option<Vec<u8>>) -> Result<(), Error> {
+        if self.raw.thumbnail != thumbnail {
+            self.raw.thumbnail = thumbnail;
+            self.changed = true;
+        }
+        Ok(())
+    }
+
+    /// Set or remove the smaller preview image.
+    pub fn set_preview(&mut self, preview: Option<Vec<u8>>) -> Result<(), Error> {
+        if self.raw.preview != preview {
+            self.raw.preview = preview;
+            self.changed = true;
+        }
+        Ok(())
+    }
+
+    /// How many component, group and image definitions the model holds.
+    pub fn definition_count(&self) -> usize {
+        self.raw.definitions.len()
+    }
+
+    /// How many geometry runs the model holds, one for the model's own
+    /// entities and one for each definition: a statistic of the file.
+    pub fn geometry_run_count(&self) -> usize {
+        self.raw.geometry.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn corpus(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/../../corpus/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_new_model_holds_the_default_layer_and_is_written() {
+        let m = Model::new();
+        for release in [Release::R2017, Release::LATEST] {
+            let options = WriteOptions::new()
+                .release(release)
+                .env(WriteEnv::new(1_700_000_000, 7));
+            let written = m.to_bytes(&options).unwrap();
+            let back = Model::parse(&written.bytes).unwrap();
+            let names: Vec<_> = back.raw.layers.iter().map(|l| l.name.as_str()).collect();
+            assert_eq!(names, ["Layer0"]);
+            assert!(!back.read_in_part());
+        }
+        assert!(m.to_json().contains("\"version\":\"{27."));
+    }
+
+    #[test]
+    fn the_json_of_an_unchanged_model_is_the_raw_json() {
+        for name in ["2017/box.skp", "2026/box.skp"] {
+            let mut m = Model::parse(&corpus(name)).unwrap();
+            assert_eq!(m.to_json(), m.raw.to_json());
+            assert_eq!(m.mesh_json(), m.raw.mesh_json());
+            let same = m.thumbnail().map(<[u8]>::to_vec);
+            m.set_thumbnail(same).unwrap();
+            assert!(!m.changed, "{name}: the value given is the one held");
+            m.set_preview(Some(vec![1])).unwrap();
+            assert!(m.changed);
+            assert!(m.to_json().contains("\"version\":\"{27."), "{name}");
+        }
+    }
+}

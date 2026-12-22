@@ -199,7 +199,7 @@ fn check(stem: &str, check_dae_uv: bool, tol: f64) -> (usize, f64) {
 fn check_in(dir: &str, stem: &str, check_dae_uv: bool, tol: f64) -> (usize, f64) {
     let label = format!("{dir}/{stem}");
     let skp = corpus_at(dir, &format!("{stem}.skp"));
-    let model = skpwright::Model::parse(&skp).expect("parse");
+    let model = skpwright::unstable::raw::RawModel::parse(&skp).expect("parse");
     let dae = dae_textured(&format!("{stem}.dae"));
     assert!(!dae.is_empty(), "{label}: no textured .dae faces");
 
@@ -303,12 +303,13 @@ fn png_texture_applied_size_is_36in() {
     // §4v: subtype-4 (PNG) dib payloads are followed by w/h directly —
     // the JPEG-shaped read used to report 0×0 here.
     for dir in twin_dirs("png-texture.skp") {
-        let model = skpwright::Model::parse(&corpus_at(dir, "png-texture.skp")).unwrap();
+        let model =
+            skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "png-texture.skp")).unwrap();
         let m = model
             .materials
             .iter()
             .find_map(|m| match m {
-                skpwright::Material::Textured {
+                skpwright::unstable::raw::Material::Textured {
                     name,
                     applied_size_in,
                     ..

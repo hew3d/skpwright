@@ -11,8 +11,9 @@ mod conformance;
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget};
-use skpwright::{Feature, Model, Release, WriteEnv};
+use skpwright::{Feature, Release, WriteEnv};
 
 fn env() -> WriteEnv {
     WriteEnv::new(1_800_000_000, 11)

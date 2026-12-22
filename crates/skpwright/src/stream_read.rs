@@ -660,7 +660,7 @@ fn settings_dictionaries(
     if let Some(Body::Style(st)) = body(&f.current_style) {
         add(Owner::CurrentStyle, &st.pre);
     }
-    // A style of the list by its place in `Model::styles`, which holds
+    // A style of the list by its place in `RawModel::styles`, which holds
     // each identifier once.
     let mut seen = Vec::new();
     for p in &f.styles {
@@ -980,6 +980,7 @@ fn shadow(s: &Shadow17, displayed: bool) -> ShadowInfo {
 
 fn axes(a: &Axes17) -> Axes {
     Axes {
+        twin: Default::default(),
         origin_m: a.origin.map(|x| x / INCH),
         x: a.x,
         y: a.y,
@@ -1303,7 +1304,7 @@ fn settings(
 }
 
 /// The layer line styles and layer folders a release 2019 or 2020 file
-/// holds, in the terms of `Model::features`: layers by their index in
+/// holds, in the terms of `RawModel::features`: layers by their index in
 /// the layer list, line styles by their place in the file's style list.
 fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
     use crate::LayerFolder;
@@ -1339,7 +1340,7 @@ fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
         if t.is_some() || d.is_some() {
             out.scene_pages.push((
                 k,
-                crate::PageExtras {
+                crate::features::PageExtras {
                     transition_s: t,
                     delay_s: d,
                     ..Default::default()
@@ -1405,7 +1406,7 @@ fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
 
 #[cfg(test)]
 mod tests {
-    use crate::{header, Diagnostic, Model};
+    use crate::{header, Diagnostic, RawModel};
     use std::path::PathBuf;
 
     /// The stream-container files to compare the readers on: the corpus, and the
@@ -1438,7 +1439,7 @@ mod tests {
     }
 
     /// The parts of a model, each as text.
-    fn parts(m: &Model) -> Vec<(&'static str, String)> {
+    fn parts(m: &RawModel) -> Vec<(&'static str, String)> {
         let diagnostics: Vec<&Diagnostic> = m
             .diagnostics
             .iter()
@@ -1555,8 +1556,8 @@ mod tests {
                 }
                 let name = path.display();
                 let mut g =
-                    Model::parse_grammar(&d, &hdr).unwrap_or_else(|e| panic!("{name}: {e}"));
-                let w = Model::parse_walk(&d, hdr).unwrap();
+                    RawModel::parse_grammar(&d, &hdr).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let w = RawModel::parse_walk(&d, hdr).unwrap();
                 assert!(
                     g.definitions.iter().any(|d| d.thumbnail_camera.is_some())
                         || g.definitions.is_empty(),
@@ -1669,7 +1670,7 @@ mod tests {
             if !hdr.version.starts_with("{17.") {
                 continue;
             }
-            let (Ok(source), Ok(model)) = (File17::read(&d), Model::parse(&d)) else {
+            let (Ok(source), Ok(model)) = (File17::read(&d), RawModel::parse(&d)) else {
                 continue;
             };
             let Ok(built) = crate::stream_build::from_model_for(&model, crate::Release::R2017)
@@ -1793,7 +1794,7 @@ mod tests {
     ) -> (crate::Dictionary, Vec<(Owner, usize)>) {
         let mut f = File17::read(&nested_file()).unwrap();
         change(outer_of(&mut f));
-        let m = Model::parse(&f.write().unwrap()).unwrap();
+        let m = RawModel::parse(&f.write().unwrap()).unwrap();
         assert!(
             m.diagnostics.contains(&Diagnostic::WholeFile),
             "{:?}",
@@ -1972,7 +1973,7 @@ mod tests {
             1_000_001,
             vec![named_record(1_000_000, "child", Ptr::Ref(root))],
         );
-        let m = Model::parse(&f.write().unwrap()).unwrap();
+        let m = RawModel::parse(&f.write().unwrap()).unwrap();
         let outer = m
             .dictionaries
             .iter()
@@ -2014,7 +2015,7 @@ mod tests {
     #[test]
     fn a_textured_materials_container_hangs_from_its_preamble() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2026/house.skp");
-        let mut m = Model::parse(&std::fs::read(path).unwrap()).unwrap();
+        let mut m = RawModel::parse(&std::fs::read(path).unwrap()).unwrap();
         let at = m
             .materials
             .iter()
@@ -2111,7 +2112,7 @@ mod tests {
         let source = nested_file();
         let want = holders(&source);
         assert_eq!(want.len(), 4, "{want:#?}");
-        let model = Model::parse(&source).unwrap();
+        let model = RawModel::parse(&source).unwrap();
         let built = crate::stream_build::from_model_for(&model, crate::Release::R2017).unwrap();
         assert_eq!(holders(&built.file.write().unwrap()), want);
     }
@@ -2446,8 +2447,8 @@ mod tests {
                 continue;
             }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            let g = Model::parse_grammar(&d, &hdr).ok();
-            let w = Model::parse_walk(&d, hdr).ok().filter(|m| {
+            let g = RawModel::parse_grammar(&d, &hdr).ok();
+            let w = RawModel::parse_walk(&d, hdr).ok().filter(|m| {
                 m.diagnostics
                     .iter()
                     .any(|d| matches!(d, Diagnostic::ContinuousWalk { .. }))

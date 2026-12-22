@@ -63,7 +63,12 @@ pub(crate) fn id(data: &[u8], out: &mut dyn Write) -> Result<(), String> {
 }
 
 /// The summary `model` prints.
-pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut dyn Write) {
+pub(crate) fn summary(
+    path: &str,
+    m: &skpwright::unstable::raw::RawModel,
+    data: &[u8],
+    out: &mut dyn Write,
+) {
     let name = std::path::Path::new(path)
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -240,7 +245,7 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
         outln!(out, "materials: {}", m.materials.len());
         for mat in &m.materials {
             match mat {
-                skpwright::Material::Solid {
+                skpwright::unstable::raw::Material::Solid {
                     name,
                     rgba,
                     opacity,
@@ -248,7 +253,7 @@ pub(crate) fn summary(path: &str, m: &skpwright::Model, data: &[u8], out: &mut d
                 } => {
                     outln!(out, "  {name:?} solid rgba={rgba:?} opacity={opacity}");
                 }
-                skpwright::Material::Textured {
+                skpwright::unstable::raw::Material::Textured {
                     name,
                     texture,
                     image_bytes: _,
@@ -412,7 +417,7 @@ mod tests {
     fn model_prints_the_note_of_an_unknown_code_page() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/3/box.skp");
         let data = std::fs::read(dir).unwrap();
-        let mut m = skpwright::Model::parse(&data).unwrap();
+        let mut m = skpwright::unstable::raw::RawModel::parse(&data).unwrap();
         m.diagnostics
             .push(skpwright::Diagnostic::UnknownCodePage { at: 0x40, bytes: 3 });
         let out = text(|o| summary("x.skp", &m, &data, o));

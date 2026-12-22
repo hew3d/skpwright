@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use skpwright::{Material, Model};
+use skpwright::unstable::raw::{Material, RawModel as Model};
 
 mod pinned;
 #[allow(unused_imports)]
@@ -220,7 +220,7 @@ pub type RunSig = (
     Vec<([P; 2], bool, bool, bool, (bool, bool))>,
 );
 
-pub fn run_sig(r: &skpwright::GeometryRun) -> RunSig {
+pub fn run_sig(r: &skpwright::unstable::raw::GeometryRun) -> RunSig {
     let v = |i: u32| key(r.mesh.vertices[i as usize]);
     let mut faces: Vec<_> = r
         .mesh
@@ -262,7 +262,7 @@ pub fn run_sig(r: &skpwright::GeometryRun) -> RunSig {
     (faces, edges)
 }
 
-pub fn font_of(m: &Model, i: Option<usize>) -> Option<skpwright::Font> {
+pub fn font_of(m: &Model, i: Option<usize>) -> Option<skpwright::unstable::raw::Font> {
     i.map(|i| m.fonts[i].clone())
 }
 
@@ -284,7 +284,11 @@ pub fn close3(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
     (0..3).all(|i| close(a[i], b[i], tol))
 }
 
-pub fn same_camera(a: &skpwright::Camera, b: &skpwright::Camera, what: &str) {
+pub fn same_camera(
+    a: &skpwright::unstable::raw::Camera,
+    b: &skpwright::unstable::raw::Camera,
+    what: &str,
+) {
     check!(
         close3(a.eye_m, b.eye_m, 1e-6),
         "{what}: eye {:?} vs {:?}",
@@ -431,7 +435,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
 
     // 3. The composed scene: every placed leaf's definition, world
     //    matrix, inherited material, layer and hidden flag.
-    fn leaves(m: &Model, n: &skpwright::Node, out: &mut Vec<String>) {
+    fn leaves(m: &Model, n: &skpwright::unstable::raw::Node, out: &mut Vec<String>) {
         let turns = SAVED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed)
             && m.definitions
                 .iter()
@@ -571,15 +575,16 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         m.current_material
             .and_then(|i| m.materials.get(i))
             .map(|x| match x {
-                skpwright::Material::Solid { name, .. }
-                | skpwright::Material::Textured { name, .. } => name.clone(),
+                skpwright::unstable::raw::Material::Solid { name, .. }
+                | skpwright::unstable::raw::Material::Textured { name, .. } => name.clone(),
             })
     };
     check_eq!(current(a), current(b), "{what}: current material");
 
     // 6. Document-level lists.
-    let scene_names =
-        |m: &skpwright::Model| -> Vec<String> { m.scenes.iter().map(|s| s.name.clone()).collect() };
+    let scene_names = |m: &skpwright::unstable::raw::RawModel| -> Vec<String> {
+        m.scenes.iter().map(|s| s.name.clone()).collect()
+    };
     check_eq!(scene_names(a), scene_names(b), "{what}: scenes");
     let guides = |m: &Model| {
         multiset(m.guides.iter().map(|g| {
@@ -892,7 +897,7 @@ fn option_entries(
                 .iter()
                 .filter(|x| !skip.contains(&x.key.as_str()))
                 .map(|x| match x.value {
-                    skpwright::AttrValue::F64(v) => format!("{} f64 {v:.6}", x.key),
+                    skpwright::unstable::raw::AttrValue::F64(v) => format!("{} f64 {v:.6}", x.key),
                     ref v => format!("{} {v:?}", x.key),
                 }),
         )
@@ -1201,7 +1206,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             || skpwright::Release::of_version(&m.version).is_none_or(|r| r.has_pids())
     };
     let same_ids = instance_pids(a) == instance_pids(b) && stored(a) && stored(b);
-    let texts = |m: &Model| -> BTreeMap<String, skpwright::Text> {
+    let texts = |m: &Model| -> BTreeMap<String, skpwright::unstable::raw::Text> {
         m.texts
             .iter()
             .map(|t| (t.content.clone(), t.clone()))
@@ -1287,7 +1292,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         let edges = |m: &Model| multiset(m.radial_dimensions.iter().map(|d| d.edge));
         check_eq!(edges(a), edges(b), "{what}: radial dimension edges");
     }
-    let dims = |m: &Model| -> BTreeMap<i64, skpwright::Dimension> {
+    let dims = |m: &Model| -> BTreeMap<i64, skpwright::unstable::raw::Dimension> {
         m.dimensions
             .iter()
             .map(|d| ((d.offset_m * 1e6).round() as i64, d.clone()))

@@ -58,8 +58,9 @@ mod common;
 
 use std::sync::atomic::Ordering::Relaxed;
 
+use skpwright::unstable::raw::{Attribute, Features, RawModel as Model};
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{Attribute, Container, Dictionary, Features, Model, Owner, SaveEntry};
+use skpwright::{Container, Dictionary, Owner, SaveEntry};
 
 /// Every dictionary of `ds` and of its children, at any depth.
 fn all_dictionaries<'a>(ds: &'a [Dictionary], out: &mut Vec<&'a Dictionary>) {

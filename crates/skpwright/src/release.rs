@@ -525,26 +525,47 @@ impl std::str::FromStr for Release {
 }
 
 impl Release {
+    /// SketchUp 3.
     pub const R3: Release = Release(3);
+    /// SketchUp 4.
     pub const R4: Release = Release(4);
+    /// SketchUp 5.
     pub const R5: Release = Release(5);
+    /// SketchUp 6.
     pub const R6: Release = Release(6);
+    /// SketchUp 7.
     pub const R7: Release = Release(7);
+    /// SketchUp 8.
     pub const R8: Release = Release(8);
+    /// SketchUp 2013.
     pub const R2013: Release = Release(13);
+    /// SketchUp 2014.
     pub const R2014: Release = Release(14);
+    /// SketchUp 2015.
     pub const R2015: Release = Release(15);
+    /// SketchUp 2016.
     pub const R2016: Release = Release(16);
+    /// SketchUp 2017.
     pub const R2017: Release = Release(17);
+    /// SketchUp 2018.
     pub const R2018: Release = Release(18);
+    /// SketchUp 2019.
     pub const R2019: Release = Release(19);
+    /// SketchUp 2020.
     pub const R2020: Release = Release(20);
+    /// SketchUp 2021.
     pub const R2021: Release = Release(21);
+    /// SketchUp 2022.
     pub const R2022: Release = Release(22);
+    /// SketchUp 2023.
     pub const R2023: Release = Release(23);
+    /// SketchUp 2024.
     pub const R2024: Release = Release(24);
+    /// SketchUp 2025.
     pub const R2025: Release = Release(25);
+    /// SketchUp 2026.
     pub const R2026: Release = Release(26);
+    /// SketchUp 2027.
     pub const R2027: Release = Release(27);
 
     /// The newest release, the default target.

@@ -346,7 +346,7 @@ fn convert_without_to_writes_2027_next_to_the_input() {
             "from-{}-{target}.skp",
             source.trim_end_matches(".skp").replace('/', "-")
         ));
-        let m = skpwright::Model::read(&written).unwrap();
+        let m = skpwright::unstable::raw::RawModel::read(&written).unwrap();
         assert_eq!(m.container, container, "{source}");
         assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{source}");
         assert_eq!(
@@ -363,7 +363,8 @@ fn convert_prints_the_writer_note_for_an_edgeless_radial() {
     let input = dir.join("edgeless.skp");
     // The measured edge of a corpus radial, dropped and replaced by its
     // arc: a radial that names no edge (§10.12).
-    let mut m = skpwright::Model::read(corpus("2017/dimension-radius-arc.skp")).unwrap();
+    let mut m =
+        skpwright::unstable::raw::RawModel::read(corpus("2017/dimension-radius-arc.skp")).unwrap();
     let edge = m.radial_dimensions[0].edge.expect("the measured edge");
     let arc = m
         .geometry
@@ -389,7 +390,7 @@ fn convert_prints_the_writer_note_for_an_edgeless_radial() {
         r.err
     );
     let written = dir.join("edgeless-2027.skp");
-    let m = skpwright::Model::read(&written).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&written).unwrap();
     assert_eq!(m.container, skpwright::Container::Archive);
 }
 
@@ -622,7 +623,7 @@ fn convert_to_a_release_writes_that_release() {
         let out = path(dir.join(format!("box-{to}.skp")));
         let r = skpwright(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
         assert_eq!(r.code, OK, "{to}: {}", r.err);
-        let m = skpwright::Model::read(&out).unwrap();
+        let m = skpwright::unstable::raw::RawModel::read(&out).unwrap();
         assert_eq!(m.release(), Some(release), "{to}");
         assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{to}");
         let id = skpwright(&["id", &out]);
@@ -678,7 +679,7 @@ fn convert_takes_a_release_by_year_or_the_numbers_3_to_8() {
         let out = path(dir.join(format!("out-{to}.skp")));
         let r = skpwright(&["convert", "--to", to, &corpus("2017/box.skp"), &out]);
         assert_eq!(r.code, OK, "{to}: {}", r.err);
-        let m = skpwright::Model::read(&out).unwrap();
+        let m = skpwright::unstable::raw::RawModel::read(&out).unwrap();
         assert_eq!(m.release().map(|r| r.number()), Some(release), "{to}");
     }
 }
@@ -717,7 +718,7 @@ fn convert_to_a_year_of_the_archive_writes_that_releases_row() {
     let dir = scratch("to-row");
     let input = dir.join("src.skp");
     std::fs::copy(corpus("2017/box.skp"), &input).unwrap();
-    let source = skpwright::Model::read(&input).unwrap();
+    let source = skpwright::unstable::raw::RawModel::read(&input).unwrap();
     for (year, label, revision) in ROWS {
         let r = skpwright(&["convert", "--to", year, &path(&input)]);
         assert_eq!(r.code, OK, "{year}: {}", r.err);
@@ -728,7 +729,7 @@ fn convert_to_a_year_of_the_archive_writes_that_releases_row() {
             "{year}: {}",
             r.err
         );
-        let m = skpwright::Model::read(&written).unwrap();
+        let m = skpwright::unstable::raw::RawModel::read(&written).unwrap();
         assert_eq!(m.container, skpwright::Container::Archive, "{year}");
         assert_eq!(m.version, label, "{year}");
         assert_eq!(m.revision(), Some(revision), "{year}");
@@ -779,7 +780,12 @@ fn convert_moves_an_archive_file_to_another_year() {
             "{file}: {}",
             r.err
         );
-        assert_eq!(skpwright::Model::read(&out).unwrap().version, label);
+        assert_eq!(
+            skpwright::unstable::raw::RawModel::read(&out)
+                .unwrap()
+                .version,
+            label
+        );
     }
 }
 
@@ -797,14 +803,14 @@ fn convert_to_a_year_notes_what_its_row_does_not_hold() {
     let r = skpwright(&["convert", "--to", "2021", &file, &out]);
     assert_eq!(r.code, OK, "{}", r.err);
     assert!(note(&r.err, "hatch pattern"), "{}", r.err);
-    let m = skpwright::Model::read(&out).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&out).unwrap();
     assert!(m.features.hatch_patterns.is_empty());
 
     let out = path(dir.join("hatch-2027.skp"));
     let r = skpwright(&["convert", "--to", "2027", &file, &out]);
     assert_eq!(r.code, OK, "{}", r.err);
     assert!(!note(&r.err, "hatch pattern"), "{}", r.err);
-    let m = skpwright::Model::read(&out).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&out).unwrap();
     assert!(!m.features.hatch_patterns.is_empty());
 
     // Layer folders are first held in 2022.
@@ -814,7 +820,7 @@ fn convert_to_a_year_notes_what_its_row_does_not_hold() {
         let r = skpwright(&["convert", "--to", year, &file, &out]);
         assert_eq!(r.code, OK, "{year}: {}", r.err);
         assert_eq!(!note(&r.err, "layer folders"), held, "{year}: {}", r.err);
-        let m = skpwright::Model::read(&out).unwrap();
+        let m = skpwright::unstable::raw::RawModel::read(&out).unwrap();
         assert_eq!(!m.features.layer_folders.is_empty(), held, "{year}");
     }
 }
@@ -849,7 +855,7 @@ fn convert_to_2026_writes_the_2026_row() {
         std::fs::copy(corpus(&file), &input).unwrap();
         let r = skpwright(&["convert", "--force", "--to", "2026", &path(&input)]);
         assert_eq!(r.code, OK, "{file}: {}", r.err);
-        let m = skpwright::Model::read(&out).unwrap();
+        let m = skpwright::unstable::raw::RawModel::read(&out).unwrap();
         if m.version != "{26.2.0}" || m.revision() != Some(17) {
             wrong.push(format!("{file}: {} {:?}", m.version, m.revision()));
         }
@@ -883,7 +889,7 @@ fn convert_to_2026_writes_the_2026_row() {
         &path(&hatch),
     ]);
     assert_eq!(r.code, OK, "{}", r.err);
-    let m = skpwright::Model::read(&hatch).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&hatch).unwrap();
     assert!(m.features.hatch_patterns.is_empty());
     let env = dir.join("env.skp");
     let r = skpwright(&[
@@ -894,7 +900,7 @@ fn convert_to_2026_writes_the_2026_row() {
         &path(&env),
     ]);
     assert_eq!(r.code, OK, "{}", r.err);
-    let m = skpwright::Model::read(&env).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&env).unwrap();
     assert!(m.features.environments.is_empty());
 }
 
@@ -914,7 +920,7 @@ fn convert_to_2026_moves_a_2027_write_to_the_2026_row() {
     let out = path(dir.join("o.skp"));
     let r = skpwright(&["convert", "--to", "2026", &w, &out]);
     assert_eq!(r.code, OK, "{}", r.err);
-    let m = skpwright::Model::read(&out).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&out).unwrap();
     assert_eq!(m.version, "{26.2.0}");
     assert_eq!(m.revision(), Some(17));
 }
@@ -926,7 +932,12 @@ fn convert_without_to_writes_a_stream_file_as_2027() {
     let out = path(dir.join("o.skp"));
     let r = skpwright(&["convert", &corpus("2017/box.skp"), &out]);
     assert_eq!(r.code, OK, "{}", r.err);
-    assert_eq!(skpwright::Model::read(&out).unwrap().version, "{27.0.267}");
+    assert_eq!(
+        skpwright::unstable::raw::RawModel::read(&out)
+            .unwrap()
+            .version,
+        "{27.0.267}"
+    );
 }
 
 /// The 21 targets write 21 different labels from one 2027 source.
@@ -967,7 +978,9 @@ fn convert_to_each_release_writes_its_own_label() {
             &path(&out),
         ]);
         assert_eq!(r.code, OK, "{to}: {}", r.err);
-        let label = skpwright::Model::read(&out).unwrap().version;
+        let label = skpwright::unstable::raw::RawModel::read(&out)
+            .unwrap()
+            .version;
         assert_eq!(label, want, "--to {to}");
         if let Some(other) = seen.insert(label.clone(), to) {
             panic!("{to} and {other} both write {label}");
@@ -1012,7 +1025,7 @@ fn convert_without_to_writes_an_archive_file_as_2027_and_names_its_year() {
             r.err
         );
         let written = dir.join(format!("in{year}-2027.skp"));
-        let m = skpwright::Model::read(&written).unwrap();
+        let m = skpwright::unstable::raw::RawModel::read(&written).unwrap();
         assert_eq!(m.release(), Some(skpwright::Release::R2027), "{file}");
         assert_eq!(skpwright(&["verify", &path(&written)]).code, OK, "{file}");
     }
@@ -1086,9 +1099,9 @@ fn a_convert_chain_returns_to_the_model() {
         let r = skpwright(&["convert", "--to", to, &from, out]);
         assert_eq!(r.code, OK, "{to}: {}", r.err);
     }
-    let m = skpwright::Model::read(&d).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&d).unwrap();
     assert_eq!(m.container, skpwright::Container::Archive);
-    let model = skpwright::Model::read(corpus("2017/box.skp")).unwrap();
+    let model = skpwright::unstable::raw::RawModel::read(corpus("2017/box.skp")).unwrap();
     assert_eq!(
         m.geometry[0].mesh.vertices.len(),
         model.geometry[0].mesh.vertices.len()
@@ -1170,8 +1183,8 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn model_at(file: &Path) -> skpwright::Model {
-    skpwright::Model::read(file).unwrap()
+fn model_at(file: &Path) -> skpwright::unstable::raw::RawModel {
+    skpwright::unstable::raw::RawModel::read(file).unwrap()
 }
 
 #[test]
@@ -1342,12 +1355,12 @@ fn dir_without_to_writes_2027() {
     let r = skpwright(&["convert", &path(&src)]);
     assert_eq!(r.code, OK, "{}", r.err);
     let written = dir.join("src-2027/box.skp");
-    let m = skpwright::Model::read(&written).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(&written).unwrap();
     assert_eq!(m.release(), Some(skpwright::Release::R2027));
     let out = dir.join("out");
     let r = skpwright(&["convert", &path(&src), &path(&out)]);
     assert_eq!(r.code, OK, "{}", r.err);
-    let m = skpwright::Model::read(out.join("box.skp")).unwrap();
+    let m = skpwright::unstable::raw::RawModel::read(out.join("box.skp")).unwrap();
     assert_eq!(m.release(), Some(skpwright::Release::R2027));
 }
 

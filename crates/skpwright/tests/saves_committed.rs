@@ -7,8 +7,9 @@ mod common;
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{Container, Diagnostic, Model, Release};
+use skpwright::{Container, Diagnostic, Release};
 
 const YEARS: [&str; 5] = ["2021", "2022", "2023", "2024", "2025"];
 

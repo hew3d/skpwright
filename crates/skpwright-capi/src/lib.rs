@@ -504,7 +504,7 @@ pub unsafe extern "C" fn skpwright_mesh_json(m: *mut SkpwrightModel) -> *const c
 #[no_mangle]
 pub unsafe extern "C" fn skpwright_definition_count(m: *const SkpwrightModel) -> usize {
     guard(0, || match model_arg(m) {
-        Some(h) => h.model.definitions.len(),
+        Some(h) => h.model.definition_count(),
         None => 0,
     })
 }
@@ -517,7 +517,7 @@ pub unsafe extern "C" fn skpwright_definition_count(m: *const SkpwrightModel) ->
 #[no_mangle]
 pub unsafe extern "C" fn skpwright_geometry_run_count(m: *const SkpwrightModel) -> usize {
     guard(0, || match model_arg(m) {
-        Some(h) => h.model.geometry.len(),
+        Some(h) => h.model.geometry_run_count(),
         None => 0,
     })
 }
@@ -604,13 +604,14 @@ mod tests {
     fn unwritable_model() -> *mut SkpwrightModel {
         let m = handle("2017/box.skp");
         unsafe {
-            let run = (*m)
-                .model
+            let mut raw = (*m).model.as_raw().clone();
+            let run = raw
                 .geometry
                 .iter_mut()
                 .find(|r| !r.mesh.edges.is_empty())
                 .unwrap();
             run.mesh.edges[0].v0 = u32::MAX;
+            (*m).model = skpwright::Model::from_raw(raw);
         }
         m
     }
@@ -697,7 +698,7 @@ mod tests {
         } else {
             Container::Stream
         };
-        assert_eq!(back.container, container, "{name}");
+        assert_eq!(back.container(), container, "{name}");
         assert_eq!(back.release(), Some(release), "{name}");
     }
 
@@ -1029,7 +1030,9 @@ mod tests {
     fn source_is_null_without_a_release() {
         let m = handle("2017/box.skp");
         unsafe {
-            (*m).model.version = "{99.0.0}".into();
+            let mut raw = (*m).model.as_raw().clone();
+            raw.version = "{99.0.0}".into();
+            (*m).model = skpwright::Model::from_raw(raw);
             assert!((*m).model.release().is_none());
             assert!(skpwright_source(m).is_null());
             assert!(skpwright_source(std::ptr::null()).is_null());
@@ -1049,6 +1052,7 @@ mod tests {
         assert!(core_notes(BOX, "2017").is_empty());
         let by_content = skpwright::Model::read(corpus_path(BOX))
             .unwrap()
+            .as_raw()
             .to_archive(skpwright::unstable::ArchiveTarget::ByContent)
             .unwrap()
             .1;
@@ -1470,7 +1474,7 @@ mod tests {
             assert_eq!(written.release(), Some(skpwright::Release::R2027), "{rel}");
             assert_eq!(written.revision(), Some(Revision::R18.number()), "{rel}");
             let target = Model::read(&as_2027).unwrap();
-            assert_eq!(written.version, target.version, "{rel}: write is 2027");
+            assert_eq!(written.version(), target.version(), "{rel}: write is 2027");
             assert_eq!(written.revision(), target.revision(), "{rel}");
             let written = Model::read(&as_2026).unwrap();
             assert_eq!(written.revision(), Some(Revision::R17.number()), "{rel}");

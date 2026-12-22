@@ -7,8 +7,9 @@ mod common;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
-use skpwright::{Container, Model, Release};
+use skpwright::{Container, Release};
 
 /// Year, release and the label a file of it is written with.
 const ARCHIVE: [(u32, Release, &str); 7] = [

@@ -6,11 +6,11 @@
 
 use std::time::Instant;
 
-use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{
-    Definition, DefinitionKind, GeometryRun, Mesh, MeshEdge, MeshFace, Model, PlacedInstance,
-    WriteEnv,
+use skpwright::unstable::raw::{
+    Definition, GeometryRun, Mesh, MeshEdge, MeshFace, PlacedInstance, RawModel as Model,
 };
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{DefinitionKind, WriteEnv};
 
 const IDENTITY: [f64; 13] = [
     1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,

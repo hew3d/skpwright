@@ -53,7 +53,7 @@ impl std::fmt::Display for Revision {
     }
 }
 
-/// Which revision [`Model::to_archive`](crate::Model::to_archive) and
+/// Which revision `RawModel::to_archive` and
 /// [`Document::from_model_for`](crate::ArchiveDocument::from_model_for) write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ArchiveTarget {

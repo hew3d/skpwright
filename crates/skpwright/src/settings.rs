@@ -5,7 +5,9 @@
 //! `tests/archive_read.rs` holds every converted corpus file to its original.
 
 use crate::features::RenderHatch;
-use crate::INCH;
+use crate::stream_build::inch;
+use crate::twin::{CameraTwins, Length, Twin};
+use crate::{INCH, METERS_PER_INCH};
 
 /// The working style's document of a 2026-container file
 /// (`styles/<name>_1`, §16.14) beside the current settings as read.
@@ -41,6 +43,8 @@ pub struct Camera {
     pub fov_deg: f64,
     /// View height in meters (parallel-projection cameras).
     pub parallel_height_m: f64,
+    /// The inches given for the lengths above, when a caller set them.
+    pub twins: CameraTwins,
     pub two_point_perspective: bool,
     pub description: String,
     /// The two f64 at body +72 and +80 (§10.6; §16.9 `0x34c0` /
@@ -77,6 +81,7 @@ impl Camera {
         let v3 = |o: usize| -> Option<[f64; 3]> { Some([f(o)?, f(o + 8)?, f(o + 16)?]) };
         let m = |v: [f64; 3]| [v[0] / INCH, v[1] / INCH, v[2] / INCH];
         Some(Camera {
+            twins: Default::default(),
             eye_m: m(v3(body)?),
             target_m: m(v3(body + 24)?),
             up: v3(body + 48)?,
@@ -91,6 +96,71 @@ impl Camera {
             offset_2d: [f(tail + 17)?, f(tail + 25)?],
             image_width: f(tail)?,
         })
+    }
+}
+
+impl Default for Camera {
+    /// The view the writers give a model that has none.
+    fn default() -> Camera {
+        Camera {
+            eye_m: [-4.0, -6.0, 3.5],
+            target_m: [0.0, 0.0, 0.5],
+            up: [0.0, 0.0, 1.0],
+            perspective: true,
+            fov_deg: 35.0,
+            parallel_height_m: 133.0 * METERS_PER_INCH,
+            twins: CameraTwins::default(),
+            two_point_perspective: false,
+            description: String::new(),
+            undecoded: [1.0, 1000.0],
+            aspect_ratio: 0.0,
+            scale_2d: 1.0,
+            offset_2d: [0.0; 2],
+            image_width: 0.0,
+        }
+    }
+}
+
+impl Camera {
+    /// The eye in inches: as set, else converted from the meters.
+    pub(crate) fn eye_in(&self) -> [f64; 3] {
+        self.twins.eye.inches_of(self.eye_m, inch)
+    }
+
+    unstable_pub! {
+        /// Set the eye in inches; a writer stores exactly these.
+        fn set_eye_in(&mut self, inches: [f64; 3]) {
+            self.eye_m = inches.convert(|x| x / INCH);
+            self.twins.eye = Twin::new(inches, self.eye_m);
+        }
+    }
+
+    /// The target in inches: as set, else converted from the meters.
+    pub(crate) fn target_in(&self) -> [f64; 3] {
+        self.twins.target.inches_of(self.target_m, inch)
+    }
+
+    unstable_pub! {
+        /// Set the target in inches; a writer stores exactly these.
+        fn set_target_in(&mut self, inches: [f64; 3]) {
+            self.target_m = inches.convert(|x| x / INCH);
+            self.twins.target = Twin::new(inches, self.target_m);
+        }
+    }
+
+    /// The view height in inches: as set, else converted from the meters.
+    pub(crate) fn parallel_height_in(&self) -> f64 {
+        self.twins
+            .parallel_height
+            .inches_of(self.parallel_height_m, inch)
+    }
+
+    unstable_pub! {
+        /// Set the view height in inches; a writer stores exactly these.
+        fn set_parallel_height_in(&mut self, inches: f64) {
+            self.parallel_height_m = inches.convert(|x| x / INCH);
+            self.twins.parallel_height = Twin::new(inches, self.parallel_height_m);
+        }
     }
 }
 
@@ -158,7 +228,13 @@ macro_rules! rendering_options {
         /// The display settings of the document or of a style (§10.7, §16.10).
         /// Every field is pinned by a one-change pair; the fields marked
         /// undecoded in the spec are not exposed.
+        ///
+        /// An `Option` field is `None` where the file read has no record
+        /// for it. A write stores the target container's default for a
+        /// `None`, so the option can read back differently from a stream
+        /// file and an archive file; set it to get one value in both.
         #[derive(Debug, Clone, PartialEq, Default)]
+        #[cfg_attr(not(feature = "unstable"), non_exhaustive)]
         pub struct RenderingOptions {
             $( $(#[$doc])* pub $name: $ty, )*
         }
@@ -269,11 +345,15 @@ rendering_options! {
     /// 0 wireframe, 1 hidden line, 2 shaded, 5 monochrome; textures are
     /// `textures` below.
     face_style: u32 = U32, 0x733d, Some(0), Some(2001);
+    /// X-ray mode is on.
     xray: bool = Bool, 0x733e, Some(4), Some(2004);
+    /// Transparent materials are drawn transparent.
     material_transparency: bool = Bool, 0x733f, Some(5), Some(2005);
     /// Shaded with textures (with `face_style` 2).
     textures: bool = Bool, 0x7340, Some(30), Some(2007);
+    /// Edges are drawn.
     edges: bool = U32, 0x7341, Some(7), Some(1000);
+    /// Back edges are drawn.
     back_edges: bool = Bool, 0x7356, Some(187), Some(1015);
     /// The value of `0x7341` (style item 1000) when it is neither 0 nor 1
     /// (2 in a style that displays its edges another way; `edges` reads
@@ -290,15 +370,25 @@ rendering_options! {
     profiles_only: Option<bool> = Bool, 0x7355, None, None;
     /// 0 by material, 1 all the same color, 2 by axis.
     edge_color_mode: u32 = U32, 0x7348, Some(31), Some(1002);
+    /// The edge color, RGBA.
     edge_color: [u8; 4] = Rgba, 0x7358, Some(15), Some(1014);
+    /// Profile edges are drawn.
     profiles: bool = Bool, 0x734f, Some(40), Some(1006);
+    /// The width of profile edges.
     profiles_width: u32 = U32, 0x7350, Some(41), Some(1007);
+    /// Depth cue is on.
     depth_cue: bool = Bool, 0x7351, Some(45), Some(1008);
+    /// The depth cue's width.
     depth_cue_width: u32 = U32, 0x7352, Some(46), Some(1009);
+    /// Edge extensions are drawn.
     extension: bool = Bool, 0x734d, Some(35), Some(1004);
+    /// The length of edge extensions.
     extension_length: u32 = U32, 0x734e, Some(36), Some(1005);
+    /// Endpoints are drawn.
     endpoints: bool = Bool, 0x7353, Some(50), Some(1010);
+    /// The length of endpoints.
     endpoints_length: u32 = U32, 0x7354, Some(51), Some(1011);
+    /// Jitter is on.
     jitter: bool = Bool, 0x734b, Some(6), Some(1012);
     /// Edge settings ▸ Dashes: layer line styles drawn dashed (`0x734c`;
     /// in the stream container from 2019, §14.5). Both containers read
@@ -306,35 +396,55 @@ rendering_options! {
     /// setting and reads `None`. `None` written means on, as in a new
     /// model; `Some(false)` is written off in both containers.
     dashes: Option<bool> = Bool, 0x734c, None, None;
+    /// The default color of a face's front, RGBA.
     front_color: [u8; 4] = Rgba, 0x735c, Some(61), Some(2002);
+    /// The default color of a face's back, RGBA.
     back_color: [u8; 4] = Rgba, 0x735d, Some(65), Some(2003);
     /// 0 faster, 2 nicer.
     transparency_quality: u32 = U32, 0x7377, Some(160), Some(2006);
     /// Candidate: X-ray opacity (the control cannot be changed in
     /// SketchUp Make 2017).
     xray_opacity: f64 = F64, 0x7378, Some(179), Some(2008);
+    /// The background color, RGBA.
     background: [u8; 4] = Rgba, 0x7357, Some(11), Some(4000);
+    /// The sky is drawn.
     sky: bool = Bool, 0x7368, Some(133), Some(4002);
+    /// The sky color, RGBA.
     sky_color: [u8; 4] = Rgba, 0x7365, Some(121), Some(4001);
+    /// The ground is drawn.
     ground: bool = Bool, 0x7369, Some(134), Some(4004);
+    /// The ground color, RGBA.
     ground_color: [u8; 4] = Rgba, 0x7367, Some(129), Some(4003);
     /// 0–100.
     ground_transparency: u32 = U32, 0x736b, Some(136), Some(4005);
+    /// The ground is shown from below.
     ground_from_below: bool = Bool, 0x736a, Some(135), Some(4006);
+    /// Watermarks are drawn.
     watermarks: bool = Bool, 0x735e, Some(178), Some(5000);
+    /// The color of selected entities, RGBA.
     selected_color: [u8; 4] = Rgba, 0x7359, Some(19), Some(7000);
+    /// The color of locked entities, RGBA.
     locked_color: [u8; 4] = Rgba, 0x735a, Some(174), Some(7001);
+    /// The color of guides, RGBA.
     guides_color: [u8; 4] = Rgba, 0x735b, Some(23), Some(7002);
+    /// Guides are hidden.
     guides_hidden: bool = Bool, 0x7346, Some(120), Some(7012);
+    /// The model axes are drawn.
     model_axes: bool = Bool, 0x7343, Some(117), Some(7008);
+    /// Entities are drawn in their layer's color.
     color_by_layer: bool = Bool, 0x7347, Some(29), Some(7011);
+    /// Hidden geometry is shown.
     hidden_geometry: bool = Bool, 0x7380, Some(56), Some(7017);
     /// 2026 only; a stream-container file's single hidden-geometry setting fills
     /// both.
     hidden_objects: bool = Bool, 0x7381, Some(56), Some(7018);
+    /// The color of the active section plane, RGBA.
     active_section_color: [u8; 4] = Rgba, 0x7370, Some(140), Some(7003);
+    /// The color of an inactive section plane, RGBA.
     inactive_section_color: [u8; 4] = Rgba, 0x7371, Some(144), Some(7004);
+    /// The color of section cuts, RGBA.
     section_cut_color: [u8; 4] = Rgba, 0x7372, Some(148), Some(7005);
+    /// The width of section cut lines.
     section_cut_width: u32 = U32, 0x7374, Some(152), Some(7014);
     /// Bit 1 section planes shown, bit 2 section cuts shown.
     section_display: u32 = U32, 0x7375, Some(156), Some(7013);
@@ -347,7 +457,10 @@ rendering_options! {
     horizon_color: Option<[u8; 4]> = Rgba, 0x7366, Some(125), Some(4007);
     /// Default section fill style enabled (candidate name: the fill takes
     /// the style's own color and pattern instead of the section plane's);
-    /// 2027 and later only.
+    /// 2027 and later only. It belongs to the model's display settings: a
+    /// named style does not hold it, and
+    /// [`add_style`](crate::Model::add_style) and a style's `set_settings`
+    /// refuse `Some(true)`.
     default_section_fill_style: Option<bool> = Bool, 0x738c, None, Some(7020);
     /// Ambient occlusion on; 2026 and later only.
     ambient_occlusion: Option<bool> = Bool, 0x7383, None, Some(8100);
@@ -363,8 +476,11 @@ rendering_options! {
     ambient_occlusion_color: Option<[u8; 4]> = Rgba, 0x738a, None, Some(8106);
     /// Ambient occlusion multiplier (default 1); 2026 and later only.
     ambient_occlusion_multiplier: Option<f32> = F32, 0x7389, None, Some(8107);
+    /// Fog is on.
     fog: bool = Bool, 0x735f, Some(87), None;
+    /// The fog color, RGBA.
     fog_color: [u8; 4] = Rgba, 0x7360, Some(88), None;
+    /// Fog takes the background color.
     fog_uses_background: bool = Bool, 0x7361, Some(92), None;
     /// Meters; −1 when unset.
     fog_start_m: f64 = F64, 0x7362, Some(93), None;
@@ -382,8 +498,11 @@ rendering_options! {
     fade_similar_components: f64 = F64, 0x736d, Some(77), None;
     /// Match Photo.
     background_photo: bool = Bool, 0x737c, Some(188), Some(8000);
+    /// The background photo's opacity.
     background_photo_opacity: f64 = F64, 0x737d, Some(189), Some(8001);
+    /// The matched photo is drawn in the foreground.
     foreground_photo: bool = Bool, 0x737e, Some(197), Some(8002);
+    /// The foreground photo's opacity.
     foreground_photo_opacity: f64 = F64, 0x737f, Some(198), Some(8003);
 }
 
@@ -400,9 +519,11 @@ impl RenderingOptions {
         out
     }
 
+    /// Section planes are shown: bit 1 of `section_display`.
     pub fn section_planes(&self) -> bool {
         self.section_display & 1 != 0
     }
+    /// Section cuts are shown: bit 2 of `section_display`.
     pub fn section_cuts(&self) -> bool {
         self.section_display & 2 != 0
     }
@@ -478,23 +599,33 @@ fn inches_to_m_or_unset(x: f64) -> f64 {
 
 /// The sun and shadow settings of the document or a scene (§10.9, §16.11).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct ShadowInfo {
     /// Date and time, UNIX seconds.
     pub time: u32,
+    /// The city, as text.
     pub city: String,
+    /// The country, as text.
     pub country: String,
+    /// Degrees east.
     pub longitude: f64,
+    /// Degrees north.
     pub latitude: f64,
     /// Hours east of UTC.
     pub tz_offset_h: f64,
+    /// Shadows are displayed.
     pub displayed: bool,
+    /// Shadows fall on faces.
     pub on_faces: bool,
+    /// Shadows fall on the ground.
     pub on_ground: bool,
+    /// The `EdgesCastShadows` option.
     pub from_edges: bool,
     /// 0–100.
     pub light: u32,
     /// 0–100.
     pub dark: u32,
+    /// The `UseSunForAllShading` option.
     pub use_sun_for_shading: bool,
     /// Daylight saving time applies (§10.9 `0x6592`).
     pub daylight_saving: bool,
@@ -531,6 +662,7 @@ impl Default for ShadowInfo {
 
 /// The document's unit settings (`UnitsOptions`, §16.12).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Units {
     /// 0 decimal, 1 architectural, 2 engineering, 3 fractional.
     pub length_format: u32,
@@ -538,14 +670,19 @@ pub struct Units {
     pub length_unit: u32,
     /// Decimal places, or the power of two for fractions.
     pub length_precision: u32,
+    /// Decimal places of angles.
     pub angle_precision: u32,
+    /// Length snapping is on.
     pub length_snap: bool,
     /// In the display unit.
     pub length_snap_length: f64,
+    /// Angle snapping is on.
     pub angle_snap: bool,
     /// Degrees.
     pub snap_angle: f64,
+    /// The `SuppressUnitsDisplay` option.
     pub suppress_units_display: bool,
+    /// The `ForceInchDisplay` option.
     pub force_inch_display: bool,
     /// 0 in², 1 ft², 2 mm², 3 cm², 4 m², 5 yd². Every archive-container file holds
     /// it; a stream-container file only when a later SketchUp saved it (SketchUp
@@ -553,7 +690,9 @@ pub struct Units {
     pub area_unit: Option<u32>,
     /// 0 in³ … 5 yd³, 6 liters, 7 US gallons; present as `area_unit` is.
     pub volume_unit: Option<u32>,
+    /// Decimal places of areas; present as `area_unit` is.
     pub area_precision: Option<u32>,
+    /// Decimal places of volumes; present as `area_unit` is.
     pub volume_precision: Option<u32>,
 }
 
@@ -620,15 +759,20 @@ impl Units {
 }
 
 /// A watermark of a style (§10.8, §16.14).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Watermark {
+    /// The watermark's name.
     pub name: String,
     /// The image file the watermark was loaded from.
     pub source_file: String,
     /// True for a background watermark, false for an overlay.
     pub background: bool,
+    /// The image is tiled.
     pub tiled: bool,
+    /// The image is stretched.
     pub stretched: bool,
+    /// A stretched image keeps its aspect ratio.
     pub keep_aspect_ratio: bool,
     /// Grid cell 0–8, row-major from the top left (4 = center), for
     /// positioned watermarks.
@@ -650,6 +794,7 @@ pub struct Watermark {
 /// The strokes of a sketchy-edge style (§10.8): the images its edges
 /// are drawn with, one for each stroke length and variant.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Strokes {
     /// The 2026 style document's `dropoutLength` (0.0–0.02 observed).
     pub dropout_length: f64,
@@ -671,15 +816,19 @@ pub struct Strokes {
 
 /// The photo of a Match Photo scene (§10.10).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct MatchPhoto {
     /// Where the image was loaded from.
     pub path: String,
     /// The image, as the file holds it.
     pub image: Vec<u8>,
+    /// The image's width, as stored.
     pub width: u32,
+    /// The image's height, as stored.
     pub height: u32,
     /// UNIX seconds.
     pub time: u32,
+    /// The scale, as stored.
     pub scale: f64,
     /// Points in the image, x and y from 0 to 1 and a zero: the ends of
     /// the perspective bars among them; which point is which is not
@@ -707,23 +856,43 @@ pub struct Style {
 
 /// A style item by its id (§10.8, §16.14).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct StyleItem {
+    /// The item's id.
     pub id: u32,
+    /// Its value.
     pub value: StyleValue,
+}
+
+impl Default for StyleItem {
+    /// Item 0, off.
+    fn default() -> StyleItem {
+        StyleItem {
+            id: 0,
+            value: StyleValue::Bool(false),
+        }
+    }
 }
 
 /// A style item's value: the 2017 value types and the 2026 variant types
 /// (1 bool, 4 integer, 7 double; a 2017 color is 2026 type 4).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub enum StyleValue {
+    /// A boolean.
     Bool(bool),
+    /// An integer.
     Int(i32),
+    /// A double.
     Double(f64),
+    /// A color, RGBA.
     Color([u8; 4]),
     /// A 2026 variant type with no known 2017 counterpart (type 6 on
     /// items 8102, 8103 and 8107), with its text.
     Other {
+        /// The variant type.
         kind: u32,
+        /// The value as the document writes it.
         text: String,
     },
 }
@@ -732,9 +901,39 @@ pub enum StyleValue {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Axes {
     pub origin_m: [f64; 3],
+    /// The inches given for `origin_m`, when a caller set them.
+    pub twin: Twin<[f64; 3]>,
     pub x: [f64; 3],
     pub y: [f64; 3],
     pub z: [f64; 3],
+}
+
+impl Default for Axes {
+    /// The axes of a new document.
+    fn default() -> Axes {
+        Axes {
+            origin_m: [0.0; 3],
+            twin: Twin::default(),
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        }
+    }
+}
+
+impl Axes {
+    /// The origin in inches: as set, else converted from the meters.
+    pub(crate) fn origin_in(&self) -> [f64; 3] {
+        self.twin.inches_of(self.origin_m, inch)
+    }
+
+    unstable_pub! {
+        /// Set the origin in inches; a writer stores exactly these.
+        fn set_origin_in(&mut self, inches: [f64; 3]) {
+            self.origin_m = inches.convert(|x| x / INCH);
+            self.twin = Twin::new(inches, self.origin_m);
+        }
+    }
 }
 
 /// Which properties a scene saves (§16.15 `0x7149`); the bits a stream-container file
@@ -743,22 +942,28 @@ pub struct Axes {
 pub struct SceneProperties(pub u32);
 
 impl SceneProperties {
+    /// The camera.
     pub const CAMERA: u32 = 1;
     /// Switching off either the style or the rendering options of a 2027
     /// page clears this bit alone and drops the rendering record, so the
     /// two options are not separable.
     pub const STYLE_AND_FOG: u32 = 2;
+    /// The shadow settings.
     pub const SHADOWS: u32 = 4;
+    /// The axes.
     pub const AXES: u32 = 8;
     /// The 2017 hidden-geometry property.
     pub const HIDDEN_GEOMETRY: u32 = 16;
+    /// The visible layers.
     pub const VISIBLE_LAYERS: u32 = 32;
+    /// The active section planes.
     pub const ACTIVE_SECTION_PLANES: u32 = 64;
     /// 2026: hidden geometry and hidden objects as separate bits. In
     /// SketchUp 2027 files each switches off alone (leaving bit 16 set);
     /// switching off the page's plain "hidden" option clears 16, 128 and
     /// 256 together.
     pub const HIDDEN_GEOMETRY_2: u32 = 128;
+    /// Hidden objects; see `HIDDEN_GEOMETRY_2`.
     pub const HIDDEN_OBJECTS: u32 = 256;
     /// The page's environment (2027: the option clears this bit alone).
     pub const ENVIRONMENT: u32 = 512;
@@ -766,6 +971,7 @@ impl SceneProperties {
     /// alone). Bit 2048 is set in every page seen and no option clears
     /// it.
     pub const POINT_CLOUD_DATA: u32 = 1024;
+    /// Whether `bit`, one of the constants, is set.
     pub fn has(self, bit: u32) -> bool {
         self.0 & bit != 0
     }
@@ -789,7 +995,7 @@ pub struct Scene {
     pub hidden_entities: Vec<u32>,
     /// Persistent ids of the active section planes.
     pub active_section_planes: Vec<u32>,
-    /// Indices into `Model::layers` of the layers the scene hides. Empty
+    /// Indices into `RawModel::layers` of the layers the scene hides. Empty
     /// on the byte-scan fallback.
     pub hidden_layers: Vec<usize>,
     pub in_animation: bool,
@@ -836,11 +1042,41 @@ pub struct Font {
     pub model_height: bool,
     /// The model-units height, meters: 10 inches until one is set.
     pub height_m: f64,
+    /// The inches given for `height_m`, when a caller set them.
+    pub twin: Twin<f64>,
 }
 
 impl Font {
     /// The height a font is stored with until one is set: 10 inches.
     pub const DEFAULT_HEIGHT_M: f64 = 10.0 / INCH;
+
+    /// The height in inches: as set, else converted from the meters.
+    pub(crate) fn height_in(&self) -> f64 {
+        self.twin.inches_of(self.height_m, inch)
+    }
+
+    unstable_pub! {
+        /// Set the height in inches; a writer stores exactly these.
+        fn set_height_in(&mut self, inches: f64) {
+            self.height_m = inches.convert(|x| x / INCH);
+            self.twin = Twin::new(inches, self.height_m);
+        }
+    }
+}
+
+impl Default for Font {
+    /// The font the writers give a model that has none.
+    fn default() -> Font {
+        Font {
+            family: "Tahoma".into(),
+            bold: false,
+            italic: false,
+            size_pt: 12,
+            model_height: false,
+            height_m: Font::DEFAULT_HEIGHT_M,
+            twin: Twin::default(),
+        }
+    }
 }
 
 /// What a text or dimension is attached to (§16.13 anchor).
@@ -853,6 +1089,8 @@ pub struct Anchor {
     pub kind: u32,
     /// Meters; for kind 5 the first component is the edge parameter.
     pub point_m: [f64; 3],
+    /// The inches given for `point_m`, when a caller set them.
+    pub twin: Twin<[f64; 3]>,
     /// Persistent id of the anchored entity, when one is stored.
     pub entity: Option<u32>,
     /// The instance path to that entity when it lives inside a group or
@@ -867,12 +1105,44 @@ pub struct Anchor {
     pub second_path: Vec<u32>,
 }
 
+impl Anchor {
+    /// The point in inches: as set, else converted from the meters. For
+    /// kind 5 the first component is the edge parameter as it stands.
+    pub(crate) fn point_in(&self) -> [f64; 3] {
+        let m = self.point_m;
+        let held = self.twin.current(&m);
+        if self.kind == 5 {
+            let [_, a, b] = held.unwrap_or_else(|| m.map(inch));
+            return [m[0], a, b];
+        }
+        // A twin set under kind 5 holds a parameter, not a length, first.
+        held.filter(|p| (p[0] / INCH).same_bits(&m[0]))
+            .unwrap_or_else(|| m.map(inch))
+    }
+
+    unstable_pub! {
+        /// Set the point in inches; a writer stores exactly these. For
+        /// kind 5 the first component is the edge parameter, stored as
+        /// given.
+        fn set_point_in(&mut self, inches: [f64; 3]) {
+            let [p, a, b] = inches;
+            let first = if self.kind == 5 { p } else { p / INCH };
+            self.point_m = [first, a / INCH, b / INCH];
+            self.twin = Twin::new(inches, self.point_m);
+        }
+    }
+}
+
 /// How a text is led to its anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub enum Leader {
     #[default]
+    /// No leader.
     None,
+    /// A view-based leader: its offset is in screen space.
     ViewBased,
+    /// A pushpin leader: its offset is in model space.
     Pushpin,
 }
 
@@ -890,15 +1160,17 @@ pub struct Text {
     /// Model-space offset for a pushpin leader, screen-space for a
     /// view-based one.
     pub leader_offset: [f64; 3],
+    /// The inches given for `leader_offset`, when a caller set them.
+    pub twin: Twin<[f64; 3]>,
     pub leader: Leader,
     /// 0 none, 1 slash, 2 dot, 3 closed, 4 open.
     pub arrow: u32,
-    /// Index into `Model::fonts`.
+    /// Index into `RawModel::fonts`.
     pub font: Option<usize>,
     /// The layer's archive slot (0 = the default layer); link via
-    /// `Model::layer_of`.
+    /// `RawModel::layer_of`.
     pub layer: u16,
-    /// The material's archive slot; link via `Model::material_of`.
+    /// The material's archive slot; link via `RawModel::material_of`.
     pub material: Option<u16>,
     pub hidden: bool,
     /// Whether it casts and receives shadows (§5.2, §16.4).
@@ -923,6 +1195,7 @@ impl Default for Text {
             screen_position: [0.0; 2],
             anchor: Anchor::default(),
             leader_offset: [0.0; 3],
+            twin: Twin::default(),
             leader: Leader::None,
             arrow: 0,
             font: None,
@@ -933,6 +1206,33 @@ impl Default for Text {
             receives_shadows: true,
             view_direction: [0.0, 0.0, -1.0],
             leader_hidden: false,
+        }
+    }
+}
+
+impl Text {
+    /// The leader offset as a file stores it: inches for a pushpin (as
+    /// set, else converted from the meters), the screen-space numbers as
+    /// they stand for another leader.
+    pub(crate) fn leader_offset_in(&self) -> [f64; 3] {
+        if self.leader == Leader::Pushpin {
+            self.twin.inches_of(self.leader_offset, inch)
+        } else {
+            self.leader_offset
+        }
+    }
+
+    unstable_pub! {
+        /// Set the leader offset: in inches for a pushpin, where a writer
+        /// stores exactly these; the numbers as given for another leader.
+        fn set_leader_offset_in(&mut self, offset: [f64; 3]) {
+            if self.leader == Leader::Pushpin {
+                self.leader_offset = offset.map(|x| x / INCH);
+                self.twin = Twin::new(offset, self.leader_offset);
+            } else {
+                self.leader_offset = offset;
+                self.twin = Twin::default();
+            }
         }
     }
 }
@@ -952,18 +1252,20 @@ pub struct Dimension {
     pub x_axis: [f64; 3],
     /// Offset of the dimension line from the measured points, meters.
     pub offset_m: f64,
+    /// The inches given for `offset_m`, when a caller set them.
+    pub twin: Twin<f64>,
     /// 0 above, 1 centered, 3 outside the dimension line.
     pub text_position: u32,
     /// Text aligned to the dimension line (else to the screen).
     pub aligned: bool,
-    /// Index into `Model::fonts`.
+    /// Index into `RawModel::fonts`.
     pub font: Option<usize>,
     /// The arrow at the ends: 0 none, 1 slash, 2 dot, 3 closed, 4 open.
     pub arrow: u32,
     /// The layer's archive slot (0 = the default layer); link via
-    /// `Model::layer_of`.
+    /// `RawModel::layer_of`.
     pub layer: u16,
-    /// The material's archive slot; link via `Model::material_of`.
+    /// The material's archive slot; link via `RawModel::material_of`.
     pub material: Option<u16>,
     pub hidden: bool,
     /// Whether it casts and receives shadows (§5.2, §16.4).
@@ -1005,16 +1307,16 @@ pub struct RadialDimension {
     pub leader: [f64; 2],
     /// Empty for the automatic measurement text.
     pub text_override: String,
-    /// Index into `Model::fonts`.
+    /// Index into `RawModel::fonts`.
     pub font: Option<usize>,
     /// Text aligned to the dimension line (else to the screen).
     pub aligned: bool,
     /// The arrow at the end: 0 none, 1 slash, 2 dot, 3 closed, 4 open.
     pub arrow: u32,
     /// The layer's archive slot (0 = the default layer); link via
-    /// `Model::layer_of`.
+    /// `RawModel::layer_of`.
     pub layer: u16,
-    /// The material's archive slot; link via `Model::material_of`.
+    /// The material's archive slot; link via `RawModel::material_of`.
     pub material: Option<u16>,
     pub hidden: bool,
     /// Whether it casts and receives shadows (§5.2, §16.4).
@@ -1059,6 +1361,7 @@ impl Default for Dimension {
             normal: [0.0, 0.0, 1.0],
             x_axis: [1.0, 0.0, 0.0],
             offset_m: 0.0,
+            twin: Twin::default(),
             text_position: 0,
             aligned: false,
             font: None,
@@ -1074,14 +1377,34 @@ impl Default for Dimension {
     }
 }
 
+impl Dimension {
+    /// The offset in inches: as set, else converted from the meters.
+    pub(crate) fn offset_in(&self) -> f64 {
+        self.twin.inches_of(self.offset_m, inch)
+    }
+
+    unstable_pub! {
+        /// Set the offset in inches; a writer stores exactly these.
+        fn set_offset_in(&mut self, inches: f64) {
+            self.offset_m = inches.convert(|x| x / INCH);
+            self.twin = Twin::new(inches, self.offset_m);
+        }
+    }
+}
+
 /// A component definition's behavior (§7.1, §16.5).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Behavior {
+    /// The component glues to a surface.
     pub glues_to_surface: bool,
     /// 0 any, 1 horizontal, 2 vertical, 3 sloped.
     pub glue_plane: u32,
+    /// The component cuts an opening.
     pub cuts_opening: bool,
+    /// The component always faces the camera.
     pub always_faces_camera: bool,
+    /// Its shadows face the sun.
     pub shadows_face_sun: bool,
     /// The u32 after the behavior bits (§7.1; §16.5 `0x1b5a`): 0, but
     /// 0x7a and 0x7f on two dynamic components; meaning undecoded.
@@ -1090,12 +1413,15 @@ pub struct Behavior {
 
 /// Scene animation settings (`PageOptions` and `SlideshowOptions`, §16.12).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(feature = "unstable"), non_exhaustive)]
 pub struct Animation {
+    /// Scene transitions are on.
     pub transitions: bool,
     /// Seconds.
     pub transition_s: f64,
     /// Seconds each scene is shown.
     pub delay_s: f64,
+    /// The slideshow loops.
     pub loop_slideshow: bool,
 }
 
@@ -1121,9 +1447,9 @@ impl Animation {
 /// Defaults for new texts (§10.11, §16.13).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextDefaults {
-    /// Index into `Model::fonts` (leader text).
+    /// Index into `RawModel::fonts` (leader text).
     pub font: Option<usize>,
-    /// Index into `Model::fonts` (screen text).
+    /// Index into `RawModel::fonts` (screen text).
     pub screen_font: Option<usize>,
     /// 0 none, 1 slash, 2 dot, 3 closed, 4 open.
     pub arrow: u32,
@@ -1137,7 +1463,7 @@ pub struct TextDefaults {
 /// Defaults for new dimensions (§10.11, §16.13).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DimensionDefaults {
-    /// Index into `Model::fonts`.
+    /// Index into `RawModel::fonts`.
     pub font: Option<usize>,
     /// Text aligned to the dimension line (else to the screen).
     pub aligned: bool,

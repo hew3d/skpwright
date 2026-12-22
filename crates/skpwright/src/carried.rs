@@ -19,6 +19,13 @@
 //! fingerprint itself, so that a face keeps its plane wherever an edit of the
 //! model moves it, and it is compared where the face is written.
 //! The stream-container writer uses no other value.
+//!
+//! A call that changes a [`Model`] brings the keys up to date with it: a
+//! value whose owner moved, or whose fingerprint takes in something that
+//! the call changed beside its owner, goes on matching; one whose owner the
+//! call was asked to change does not; one whose owner is gone is dropped
+//! ([`Carried::cut`], [`Model::carry`]). A material's hatch pattern counts
+//! as its own content, since its preview shows it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::{self, Debug, Write};
@@ -30,10 +37,11 @@ use crate::builds::{Row, BOX_FLAG, HISTORY_BUILD, LAYER_PREVIEW, MATERIAL_THUMBN
 use crate::features::{
     Features, HatchPattern, HatchTexture, LayerFolder, PbrMaterial, PbrTexture, RenderHatch,
 };
-use crate::settings::RoValue;
+use crate::remove::Removal;
+use crate::settings::{Camera, RoValue};
 use crate::{
-    bounded_dictionaries, Animation, Attribute, Camera, Cut, Dictionary, GeometryRun, Layer,
-    Material, MeshFace, Model, Owner, RenderingOptions, SaveEntry, Style, Units, Watermark,
+    bounded_dictionaries, Animation, Attribute, Cut, Dictionary, GeometryRun, Layer, Material,
+    MeshFace, Model, Owner, RawModel, RenderingOptions, SaveEntry, Style, Units, Watermark,
     WorkingStyle,
 };
 
@@ -123,6 +131,13 @@ impl Planes {
     /// `print` is that of the face `plane` was read for.
     pub(crate) fn read(&mut self, print: u64, plane: [f64; 4]) {
         self.0.entry(print).or_insert(plane);
+    }
+
+    /// The face of `print` has another one, with the plane it had.
+    fn follow(&mut self, print: u64, now: u64) {
+        if let Some(&plane) = self.0.get(&print) {
+            self.0.insert(now, plane);
+        }
     }
 }
 
@@ -334,7 +349,7 @@ type OwnerPrint = (String, Option<Print>);
 struct OwnerPrints(HashMap<Owner, OwnerPrint>);
 
 impl OwnerPrints {
-    fn of(&mut self, model: &Model, owner: Owner) -> &OwnerPrint {
+    fn of(&mut self, model: &RawModel, owner: Owner) -> &OwnerPrint {
         self.0.entry(owner).or_insert_with(|| {
             let mut kind = format!("{owner:?}");
             kind.truncate(kind.find('(').unwrap_or(kind.len()));
@@ -358,7 +373,7 @@ fn nested_print((kind, identity): &OwnerPrint, dictionary: &Dictionary) -> Print
 }
 
 /// The dictionaries of each owner, in the order the model holds them.
-fn by_owner(model: &Model) -> HashMap<Owner, Vec<&Dictionary>> {
+fn by_owner(model: &RawModel) -> HashMap<Owner, Vec<&Dictionary>> {
     let mut held: HashMap<Owner, Vec<&Dictionary>> = HashMap::new();
     for a in &model.dictionaries {
         held.entry(a.owner).or_default().extend(&a.dictionaries);
@@ -371,7 +386,7 @@ fn by_owner(model: &Model) -> HashMap<Owner, Vec<&Dictionary>> {
 /// with every field and the length of its list, and a change to either
 /// gives up the block. `None` for the model's settings and lists, of which
 /// there is one each.
-fn owner_identity(model: &Model, owner: Owner) -> Option<Print> {
+fn owner_identity(model: &RawModel, owner: Owner) -> Option<Print> {
     fn entity<T: Debug>(list: &[T], index: usize, pid: impl Fn(&T) -> u32) -> Option<Print> {
         let x = list.get(index)?;
         Some(match pid(x) {
@@ -670,10 +685,13 @@ pub(crate) struct NestedBlock {
     pub(crate) payload: Vec<u8>,
     /// It holds records that the dictionary's children do not.
     pub(crate) unknown: bool,
+    /// It matches, and its fingerprint is to be taken anew when the change
+    /// under way is done ([`Model::carry`]).
+    loose: bool,
 }
 
 /// What reading a file keeps for writing it again. Not API: see
-/// [`Model::carried`](crate::Model).
+/// [`RawModel::carried`](crate::RawModel::carried).
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
 pub struct Carried {
@@ -730,7 +748,7 @@ pub struct Carried {
 }
 
 /// The dictionaries of the material at `index`.
-fn material_dictionaries(model: &Model, index: usize) -> Printed {
+fn material_dictionaries(model: &RawModel, index: usize) -> Printed {
     bounded_dictionaries(
         model
             .dictionaries
@@ -809,7 +827,7 @@ impl Carried {
     /// and the dictionary's place among the owner's.
     pub(crate) fn read_dictionaries(
         &mut self,
-        model: &Model,
+        model: &RawModel,
         blocks: Vec<(Owner, usize, Vec<u8>, bool)>,
     ) {
         let mut prints = OwnerPrints::default();
@@ -817,7 +835,11 @@ impl Carried {
         for (owner, index, payload, unknown) in blocks {
             if let Some(d) = held.get(&owner).and_then(|d| d.get(index)) {
                 let print = nested_print(prints.of(model, owner), d);
-                let value = NestedBlock { payload, unknown };
+                let value = NestedBlock {
+                    payload,
+                    unknown,
+                    loose: false,
+                };
                 self.nested.insert((owner, index), Kept { print, value });
             }
         }
@@ -948,12 +970,394 @@ impl Carried {
     }
 }
 
+// ---- following a change
+
+/// Give the values of a map the keys `to` says; `None` drops one.
+fn rekey<K: Ord, T>(map: &mut BTreeMap<K, T>, to: impl Fn(K) -> Option<K>) {
+    let held = std::mem::take(map).into_iter();
+    *map = held.filter_map(|(k, v)| Some((to(k)?, v))).collect();
+}
+
+/// Whether the fingerprint of an owner takes in more than an id or a name:
+/// every field, or the length of its list.
+fn is_fragile(model: &RawModel, owner: Owner) -> bool {
+    match owner {
+        Owner::LayerFolder(_) => true,
+        Owner::Definition(i) => model.definitions.get(i).is_some_and(|d| d.guid.is_empty()),
+        _ => crate::ids::pid_at(model, owner) == Some(0),
+    }
+}
+
+impl Carried {
+    /// Whether the text of the current-settings record matches.
+    pub(crate) fn has_current_text(&self, model: &RawModel) -> bool {
+        self.current_text.as_ref().is_some_and(|k| {
+            Some(k.print) == current_text_print(&model.styles, model.active_style, &model.features)
+        })
+    }
+
+    /// Key what was read of the current view's watermarks by where they are
+    /// now, before one is removed. What has no place keeps its key.
+    pub(crate) fn place_watermarks(&mut self, list: &[Watermark]) {
+        let mut read = Vec::new();
+        self.watermark_images.retain(|&(document, i), kept| {
+            if document.is_none() {
+                read.push((i, kept.clone()));
+            }
+            document.is_some()
+        });
+        let now: Vec<Print> = list.iter().map(|w| watermark_print(None, w)).collect();
+        let was: Vec<(usize, Print)> = read.iter().map(|(i, k)| (*i, k.print)).collect();
+        let mut unplaced = Vec::new();
+        for ((i, kept), place) in read.into_iter().zip(places(&was, &now)) {
+            match place {
+                Some(place) => drop(self.watermark_images.insert((None, place), kept)),
+                None if i < now.len() => unplaced.push((i, kept)),
+                None => {}
+            }
+        }
+        for (i, kept) in unplaced {
+            self.watermark_images.entry((None, i)).or_insert(kept);
+        }
+    }
+
+    /// `taken` was taken out of a model, which is `model` now: the values
+    /// of what is gone are dropped, the others move with their owners.
+    /// `styles` are the names of the styles that are gone, `active` says
+    /// that the active one is among them, and `text` that the text of the
+    /// current settings matched before.
+    pub(crate) fn cut(
+        &mut self,
+        taken: &Removal,
+        model: &RawModel,
+        styles: &[String],
+        active: bool,
+        text: bool,
+    ) {
+        // Most removals take out entities of a container alone.
+        if !taken.scenes.is_empty() || !taken.definitions.is_empty() {
+            let site = |site: Site| {
+                Some(match site {
+                    Site::View => Site::View,
+                    Site::Scene(i) => Site::Scene(taken.scenes.moved(i)?),
+                    Site::Definition(i) => Site::Definition(taken.definitions.moved(i)?),
+                })
+            };
+            rekey(&mut self.cameras, site);
+            rekey(&mut self.paint_flags, site);
+        }
+        if !taken.materials.is_empty() {
+            let material = |i| taken.materials.moved(i);
+            rekey(&mut self.material_blocks, material);
+            rekey(&mut self.material_previews, material);
+            rekey(&mut self.material_sources, material);
+        }
+        if !taken.layers.is_empty() {
+            rekey(&mut self.layer_previews, |i| taken.layers.moved(i));
+        }
+        if !taken.styles.is_empty() || !taken.watermarks.is_empty() {
+            let style = |i| taken.styles.moved(i);
+            let document = |d: Document| match d {
+                None => Some(None),
+                Some(i) => style(i).map(Some),
+            };
+            rekey(&mut self.active_style, style);
+            rekey(&mut self.style_texts, style);
+            rekey(&mut self.old_colours, document);
+            rekey(&mut self.watermark_images, |(d, i)| match d {
+                None => Some((None, taken.watermarks.moved(i)?)),
+                Some(_) => Some((document(d)?, i)),
+            });
+        }
+        if active {
+            // Both belong to the active style.
+            self.current_text = None;
+            self.old_colours.remove(&None);
+        } else if text {
+            let now = current_text_print(&model.styles, model.active_style, &model.features);
+            if let (Some(kept), Some(now)) = (&mut self.current_text, now) {
+                kept.print = now;
+            }
+        }
+        // Of two styles with one name the other may be the one read.
+        self.documented
+            .retain(|n| !styles.contains(n) || model.styles.iter().any(|s| s.name == *n));
+        self.move_nested(|owner| taken.owner(owner));
+    }
+
+    /// Give the nested blocks the owners `to` says; `None` drops one.
+    pub(crate) fn move_nested(&mut self, to: impl Fn(Owner) -> Option<Owner>) {
+        let held = std::mem::take(&mut self.nested).into_iter();
+        self.nested = held
+            .filter_map(|((owner, index), kept)| Some(((to(owner)?, index), kept)))
+            .collect();
+    }
+
+    /// Of the dictionaries of `owner`, those at `gone` (ascending) were
+    /// taken out and `left` are left.
+    pub(crate) fn cut_dictionaries(&mut self, owner: Owner, gone: &[usize], left: usize) {
+        if !self.nested.keys().any(|k| k.0 == owner) {
+            return;
+        }
+        let held = std::mem::take(&mut self.nested).into_iter();
+        self.nested = held
+            .filter_map(|((o, i), kept)| {
+                if o != owner {
+                    return Some(((o, i), kept));
+                }
+                let i = gone.binary_search(&i).err().map(|n| i - n)?;
+                (i < left).then_some(((o, i), kept))
+            })
+            .collect();
+    }
+
+    /// The nested blocks that match and are not loose yet, of the owners
+    /// `pick` takes.
+    fn matching_nested(
+        &self,
+        model: &RawModel,
+        pick: impl Fn(Owner) -> bool,
+    ) -> Vec<(Owner, usize)> {
+        let mut picked: Vec<_> = (self.nested.iter())
+            .filter(|(key, kept)| !kept.value.loose && pick(key.0))
+            .collect();
+        if picked.is_empty() {
+            return Vec::new();
+        }
+        let mut prints = OwnerPrints::default();
+        let held = by_owner(model);
+        picked.retain(|(&(owner, index), kept)| {
+            let d = held.get(&owner).and_then(|d| d.get(index));
+            d.is_some_and(|d| nested_print(prints.of(model, owner), d) == kept.print)
+        });
+        picked.into_iter().map(|(&key, _)| key).collect()
+    }
+
+    /// Take the fingerprints of the loose blocks anew.
+    fn settle_nested(&mut self, model: &RawModel) {
+        let mut prints = OwnerPrints::default();
+        let held = by_owner(model);
+        for (&(owner, index), kept) in self.nested.iter_mut().filter(|x| x.1.value.loose) {
+            kept.value.loose = false;
+            if let Some(d) = held.get(&owner).and_then(|d| d.get(index)) {
+                kept.print = nested_print(prints.of(model, owner), d);
+            }
+        }
+    }
+
+    /// Whether the option sets match.
+    pub(crate) fn has_option_sets(&self, model: &RawModel) -> bool {
+        let now = || options_print(&model.attributes, &model.units, &model.animation);
+        self.option_sets.as_ref().is_some_and(|k| k.print == now())
+    }
+
+    /// The attributes changed beside what a call was asked to change.
+    pub(crate) fn keep_option_sets(&mut self, model: &RawModel) {
+        if let Some(kept) = &mut self.option_sets {
+            kept.print = options_print(&model.attributes, &model.units, &model.animation);
+        }
+    }
+
+    /// A style named `old` is named `new`; `shared` where another one still
+    /// has the old name.
+    pub(crate) fn rename_style(&mut self, old: &str, new: &str, shared: bool) {
+        if let Some(at) = self.documented.iter().position(|n| n == old) {
+            if shared {
+                self.documented.push(new.into());
+            } else {
+                self.documented[at] = new.into();
+            }
+        }
+    }
+
+    /// The material at `position` of `materials`, which hold its old name
+    /// `old` still, gets the name `new`.
+    pub(crate) fn rename_material(
+        &mut self,
+        materials: &[Material],
+        position: usize,
+        old: &str,
+        new: &str,
+    ) {
+        if !self.slot_owners.values().any(|n| n == old) {
+            return;
+        }
+        // Of several materials with one name, the folder tells which is
+        // meant.
+        let mut named = materials.iter().map(crate::edit::material_name);
+        let shared = named.by_ref().filter(|n| *n == old).nth(1).is_some();
+        let folder = shared.then(|| {
+            let mut names = crate::archive_build::FolderNames::default();
+            crate::archive_build::material_folders(materials, &mut names).swap_remove(position)
+        });
+        for (path, owner) in Arc::make_mut(&mut self.slot_owners) {
+            let within = |f: &String| {
+                let rest = path.strip_prefix("materials/");
+                rest.and_then(|r| r.strip_prefix(f.as_str()))
+                    .is_some_and(|r| r.starts_with('/'))
+            };
+            if owner == old && folder.as_ref().is_none_or(within) {
+                *owner = new.into();
+            }
+        }
+    }
+
+    /// The face of the fingerprint `print` ([`Planes::print`]) has the
+    /// fingerprint `now`.
+    pub(crate) fn follow_plane(&mut self, print: u64, now: u64) {
+        if self.planes.0.contains_key(&print) {
+            Arc::make_mut(&mut self.planes).follow(print, now);
+        }
+    }
+}
+
+impl Model {
+    /// Make a change after which every nested block that matched still
+    /// does, whatever of its owner's fields or list the change bears on.
+    /// The change moves the keys of owners that move itself
+    /// ([`Carried::move_nested`]).
+    pub(crate) fn carry<R>(&mut self, change: impl FnOnce(&mut Model) -> R) -> R {
+        self.carry_of(is_fragile, change)
+    }
+
+    /// As [`carry`](Self::carry), for a call asked to change `owner`: its
+    /// blocks match only if they do so by themselves.
+    pub(crate) fn carry_but<R>(&mut self, owner: Owner, change: impl FnOnce(&mut Model) -> R) -> R {
+        self.carry_of(|m, o| o != owner && is_fragile(m, o), change)
+    }
+
+    /// As [`carry`](Self::carry), for a change of the persistent id of
+    /// `owner`; a face keeps its plane too.
+    pub(crate) fn carry_id<R>(&mut self, owner: Owner, change: impl FnOnce(&mut Model) -> R) -> R {
+        let print = |m: &RawModel| match owner {
+            Owner::Face(r, i) => {
+                let mesh = &m.geometry.get(r)?.mesh;
+                Some(Planes::print(mesh.faces.get(i)?, &mesh.vertices))
+            }
+            _ => None,
+        };
+        let was = print(&self.raw);
+        let out = self.carry_of(|m, o| o == owner || is_fragile(m, o), change);
+        if let (Some(was), Some(now)) = (was, print(&self.raw)) {
+            if was != now && !self.raw.carried.planes.0.is_empty() {
+                self.raw.carried.follow_plane(was, now);
+            }
+        }
+        out
+    }
+
+    fn carry_of<R>(
+        &mut self,
+        pick: impl Fn(&RawModel, Owner) -> bool,
+        change: impl FnOnce(&mut Model) -> R,
+    ) -> R {
+        let raw = &*self.raw;
+        if raw.carried.nested.is_empty() {
+            return change(self);
+        }
+        let loose = raw.carried.matching_nested(raw, |o| pick(raw, o));
+        if !loose.is_empty() {
+            let raw = &mut *self.raw;
+            for key in loose {
+                if let Some(kept) = raw.carried.nested.get_mut(&key) {
+                    kept.value.loose = true;
+                }
+            }
+        }
+        // A change within a change leaves the settling to the outer one.
+        let outer = !std::mem::replace(&mut self.tables.carrying, true);
+        let out = change(self);
+        if outer {
+            self.tables.carrying = false;
+            if (self.raw.carried.nested.values()).any(|k| k.value.loose) {
+                self.edit_carried(|carried, m| carried.settle_nested(m));
+            }
+        }
+        out
+    }
+
+    /// Change what is carried beside the model it is carried for.
+    pub(crate) fn edit_carried<R>(&mut self, f: impl FnOnce(&mut Carried, &RawModel) -> R) -> R {
+        let raw = &mut *self.raw;
+        let mut carried = std::mem::take(&mut raw.carried);
+        let out = f(&mut carried, raw);
+        raw.carried = carried;
+        out
+    }
+}
+
+// ---- checking
+
+impl Carried {
+    /// Whether every position a kept value is keyed by is one the model
+    /// holds; whether its owner is still as read is not asked.
+    pub(crate) fn check_positions(&self, model: &RawModel) -> Result<(), String> {
+        fn within<'a>(
+            keys: impl Iterator<Item = &'a usize>,
+            len: usize,
+            what: &str,
+        ) -> Result<(), String> {
+            for &i in keys {
+                if i >= len {
+                    return Err(format!("carried {what} is keyed {i}, past a list of {len}"));
+                }
+            }
+            Ok(())
+        }
+        let (materials, styles) = (model.materials.len(), model.styles.len());
+        for site in self.cameras.keys().chain(self.paint_flags.keys()) {
+            match site {
+                Site::View => {}
+                Site::Scene(i) => within([i].into_iter(), model.scenes.len(), "scene camera")?,
+                Site::Definition(i) => within(
+                    std::iter::once(i),
+                    model.definitions.len(),
+                    "definition camera",
+                )?,
+            }
+        }
+        within(self.material_blocks.keys(), materials, "material block")?;
+        within(self.material_previews.keys(), materials, "material preview")?;
+        within(self.material_sources.keys(), materials, "material source")?;
+        within(
+            self.layer_previews.keys(),
+            model.layers.len(),
+            "layer preview",
+        )?;
+        within(self.active_style.keys(), styles, "active style")?;
+        within(self.style_texts.keys(), styles, "style text")?;
+        within(
+            self.unnumbered.keys(),
+            model.save_history.len(),
+            "save number",
+        )?;
+        let documents = self.old_colours.keys();
+        let documents = documents.chain(self.watermark_images.keys().map(|k| &k.0));
+        within(documents.flatten(), styles, "style document")?;
+        for &(owner, position) in self.nested.keys() {
+            let held: usize = model
+                .dictionaries
+                .iter()
+                .filter(|a| a.owner == owner)
+                .map(|a| a.dictionaries.len())
+                .sum();
+            if position >= held {
+                return Err(format!(
+                    "carried nested block {position} of {owner:?}, which holds {held} dictionaries"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 // ---- writing
+
 impl Carried {
     /// What of this holds for `model`: the values whose owner is as read.
     /// The current-settings document is compared where it is written
     /// ([`unedited`](Self::unedited)).
-    pub(crate) fn matching(&self, model: &Model) -> Carried {
+    pub(crate) fn matching(&self, model: &RawModel) -> Carried {
         let mut c = self.clone();
         retain(&mut c.cameras, |site| {
             let (name, camera) = match *site {
@@ -1034,7 +1438,7 @@ impl Carried {
 
     /// Move what was read of each watermark image to the place its watermark
     /// has now in the list of its document ([`places`]).
-    fn follow_watermarks(&mut self, model: &Model) {
+    fn follow_watermarks(&mut self, model: &RawModel) {
         let mut documents: BTreeMap<Document, Vec<(usize, Kept<WatermarkImage>)>> = BTreeMap::new();
         for ((document, i), kept) in std::mem::take(&mut self.watermark_images) {
             documents.entry(document).or_default().push((i, kept));
@@ -1058,7 +1462,7 @@ impl Carried {
     }
 
     /// Keep the nested blocks whose dictionary and owner are as read.
-    fn retain_nested(&mut self, model: &Model) {
+    fn retain_nested(&mut self, model: &RawModel) {
         let mut prints = OwnerPrints::default();
         let held = by_owner(model);
         self.nested.retain(|&(owner, index), kept| {
@@ -1070,7 +1474,7 @@ impl Carried {
 
     /// Drop the material previews that no longer show their material:
     /// `written` is `model` without what the row written leaves out.
-    pub(crate) fn drop_changed_previews(&mut self, model: &Model, written: &Model) {
+    pub(crate) fn drop_changed_previews(&mut self, model: &RawModel, written: &RawModel) {
         self.material_previews.retain(|&i, _| {
             material_features(&model.features, i, true)
                 == material_features(&written.features, i, true)
@@ -1278,3 +1682,6 @@ impl Carried {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

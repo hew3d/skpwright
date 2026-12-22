@@ -3,8 +3,9 @@
 //! and 7e-4), and a model written back must hold the same up vector: the
 //! writers turn it square to the line of sight.
 
+use skpwright::unstable::raw::{Camera, RawModel as Model};
 use skpwright::unstable::ArchiveTarget;
-use skpwright::{Camera, Model, Release};
+use skpwright::Release;
 
 /// Looking along (0.8, 0, -0.6) with the up vector leaning 7.2e-4 rad
 /// into the view direction.
@@ -29,6 +30,7 @@ fn built() -> Model {
             scale_2d: 1.0,
             offset_2d: [0.0; 2],
             image_width: 0.0,
+            ..Default::default()
         }),
         ..Default::default()
     }

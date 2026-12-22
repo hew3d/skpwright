@@ -210,7 +210,7 @@ fn a_stream_file_labelled_21_with_the_stream_21_map_reads_whole() {
     let bytes = with_six_byte_runs(&bytes, 0);
     let f = read_back(&bytes);
     assert_eq!(f.version.text(), "{21.0.1}");
-    let m = crate::Model::parse(&bytes).unwrap();
+    let m = crate::RawModel::parse(&bytes).unwrap();
     assert_eq!(m.version, "{21.0.1}");
     assert_eq!(m.release(), None);
     assert!(
@@ -244,7 +244,7 @@ fn a_stream_file_labelled_21_with_another_map_is_refused() {
         );
         // The model is still served, by the walk, and says that the
         // grammar did not read the file.
-        let m = crate::Model::parse(&bytes).expect("served by the walk");
+        let m = crate::RawModel::parse(&bytes).expect("served by the walk");
         assert!(
             matches!(
                 m.diagnostics.first(),
@@ -472,7 +472,7 @@ fn a_file_in_the_8_bit_string_form_reads_whole_and_writes_back() {
     assert!(g.eight_bit);
     assert_eq!(g.high_bytes, 0);
     assert_eq!(g.version.text(), f.version.text());
-    let m = crate::Model::parse(&bytes).unwrap();
+    let m = crate::RawModel::parse(&bytes).unwrap();
     assert!(m.diagnostics.contains(&crate::Diagnostic::WholeFile));
     assert!(!m
         .diagnostics
@@ -492,7 +492,7 @@ fn a_high_byte_in_the_8_bit_form_is_kept_and_noted() {
     let g = read_back(&bytes);
     assert_eq!(g.doc_name.0, [0x61, 0xE9]);
     assert_eq!(g.high_bytes, 1);
-    let m = crate::Model::parse(&bytes).unwrap();
+    let m = crate::RawModel::parse(&bytes).unwrap();
     assert!(m.diagnostics.iter().any(|d| matches!(
         d,
         crate::Diagnostic::UnknownCodePage { bytes: 1, at } if *at > 0
@@ -509,7 +509,7 @@ fn an_8_bit_file_the_grammar_does_not_read_is_refused_naming_the_form() {
     f.eight_bit = true;
     let mut bytes = f.write().unwrap();
     bytes.truncate(bytes.len() - 100);
-    let e = crate::Model::parse(&bytes).unwrap_err();
+    let e = crate::RawModel::parse(&bytes).unwrap_err();
     assert!(e.message().contains("8-bit string form"), "{}", e.message());
     assert!(
         e.message().contains("the grammar did not read it"),
@@ -534,7 +534,7 @@ fn an_8_bit_file_with_a_label_of_no_release_is_refused_naming_the_label() {
     f.eight_bit = true;
     f.version = S16::new("{9.0.1}");
     let bytes = f.write().unwrap();
-    let e = crate::Model::parse(&bytes).unwrap_err();
+    let e = crate::RawModel::parse(&bytes).unwrap_err();
     assert!(e.message().contains("8-bit string form"), "{}", e.message());
     assert!(e.message().contains("{9.0.1}"), "{}", e.message());
     assert!(!e.message().contains("did not read it"), "{}", e.message());

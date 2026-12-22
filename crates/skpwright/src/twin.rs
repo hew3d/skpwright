@@ -1,0 +1,170 @@
+//! The inches a caller gave for a length the raw structs hold in meters.
+//!
+//! Meters cannot tell every pair of neighboring inch values apart, so a
+//! writer that converts them back can miss the caller's value by the last
+//! bits. A twin beside the meters keeps the inches. It counts only while
+//! the meters still have the bits it was set with: an edit of the meters
+//! alone makes it stale, and the writers then convert as they do for a
+//! model read from a file. The readers fill no twin.
+
+/// A length, or three of them, compared by bits.
+pub trait Length: Copy {
+    /// Whether the two have the same bits.
+    fn same_bits(&self, other: &Self) -> bool;
+    /// Every number of it through `f`.
+    fn convert(self, f: impl Fn(f64) -> f64) -> Self;
+}
+
+impl Length for f64 {
+    fn same_bits(&self, other: &f64) -> bool {
+        self.to_bits() == other.to_bits()
+    }
+    fn convert(self, f: impl Fn(f64) -> f64) -> f64 {
+        f(self)
+    }
+}
+
+impl Length for [f64; 3] {
+    fn same_bits(&self, other: &[f64; 3]) -> bool {
+        self.map(f64::to_bits) == other.map(f64::to_bits)
+    }
+    fn convert(self, f: impl Fn(f64) -> f64) -> [f64; 3] {
+        self.map(f)
+    }
+}
+
+/// The inches given for a field in meters, with the meters stored for
+/// them; empty by default. Two twins always compare equal: the meters
+/// beside them are what a struct's equality is about.
+#[derive(Debug, Clone, Copy)]
+pub struct Twin<T> {
+    /// (inches, meters).
+    held: Option<(T, T)>,
+}
+
+impl<T> Default for Twin<T> {
+    fn default() -> Twin<T> {
+        Twin { held: None }
+    }
+}
+
+impl<T> PartialEq for Twin<T> {
+    fn eq(&self, _: &Twin<T>) -> bool {
+        true
+    }
+}
+
+impl<T: Length> Twin<T> {
+    /// The twin of `inches`, stored in meters as `meters`.
+    pub(crate) fn new(inches: T, meters: T) -> Twin<T> {
+        Twin {
+            held: Some((inches, meters)),
+        }
+    }
+
+    /// The inches, when `meters` are still those they were stored with.
+    pub(crate) fn current(&self, meters: &T) -> Option<T> {
+        self.held
+            .filter(|(_, m)| m.same_bits(meters))
+            .map(|(inches, _)| inches)
+    }
+
+    /// The inches of the field that holds `meters`: the twin's while it is
+    /// current, else each number through `convert`.
+    pub(crate) fn inches_of(&self, meters: T, convert: impl Fn(f64) -> f64) -> T {
+        self.current(&meters)
+            .unwrap_or_else(|| meters.convert(convert))
+    }
+}
+
+/// The twins of a list of points, current point by point. A list of
+/// another length than the one they were set with has none.
+#[derive(Debug, Clone, Default)]
+pub struct PointTwins(Vec<Twin<[f64; 3]>>);
+
+impl PartialEq for PointTwins {
+    /// As for [`Twin`].
+    fn eq(&self, _: &PointTwins) -> bool {
+        true
+    }
+}
+
+impl PointTwins {
+    /// The twins of `inches`, stored in meters as `meters`.
+    pub(crate) fn new(inches: &[[f64; 3]], meters: &[[f64; 3]]) -> PointTwins {
+        PointTwins(
+            inches
+                .iter()
+                .zip(meters)
+                .map(|(i, m)| Twin::new(*i, *m))
+                .collect(),
+        )
+    }
+
+    /// The inches of the list that holds `meters`.
+    pub(crate) fn inches_of(
+        &self,
+        meters: &[[f64; 3]],
+        convert: impl Fn(f64) -> f64,
+    ) -> Vec<[f64; 3]> {
+        let twins = (self.0.len() == meters.len()).then_some(&self.0);
+        meters
+            .iter()
+            .enumerate()
+            .map(|(i, m)| match twins {
+                Some(t) => t[i].inches_of(*m, &convert),
+                None => m.map(&convert),
+            })
+            .collect()
+    }
+}
+
+/// The twins of a [`Camera`](crate::settings::Camera).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CameraTwins {
+    pub(crate) eye: Twin<[f64; 3]>,
+    pub(crate) target: Twin<[f64; 3]>,
+    pub(crate) parallel_height: Twin<f64>,
+}
+
+/// The twins of an [`Arc`](crate::raw_types::Arc).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ArcTwins {
+    pub(crate) center: Twin<[f64; 3]>,
+    pub(crate) x_axis: Twin<[f64; 3]>,
+    pub(crate) y_axis: Twin<[f64; 3]>,
+    pub(crate) radius: Twin<f64>,
+}
+
+/// The twins of a [`GuidePoint`](crate::raw_types::GuidePoint).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GuidePointTwins {
+    pub(crate) point: Twin<[f64; 3]>,
+    pub(crate) anchor: Twin<[f64; 3]>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_twin_counts_while_its_meters_keep_their_bits() {
+        let t = Twin::new([1.0, 2.0, 3.0], [10.0, 20.0, 30.0]);
+        let miss = |_| -1.0;
+        assert_eq!(t.inches_of([10.0, 20.0, 30.0], miss), [1.0, 2.0, 3.0]);
+        assert_eq!(t.inches_of([10.0, 20.5, 30.0], miss), [-1.0; 3]);
+        assert_eq!(Twin::default().inches_of(10.0, miss), -1.0);
+        // The sign of a zero is a bit.
+        assert_eq!(Twin::new(5.0, 0.0).inches_of(-0.0, miss), -1.0);
+    }
+
+    #[test]
+    fn a_list_is_current_point_by_point_at_its_own_length() {
+        let (a, b) = ([[1.0; 3], [2.0; 3]], [[10.0; 3], [20.0; 3]]);
+        let t = PointTwins::new(&a, &b);
+        let miss = |_| -1.0;
+        assert_eq!(t.inches_of(&b, miss), a);
+        assert_eq!(t.inches_of(&[b[0], [21.0; 3]], miss), [a[0], [-1.0; 3]]);
+        assert_eq!(t.inches_of(&b[..1], miss), [[-1.0; 3]]);
+    }
+}

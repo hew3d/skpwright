@@ -7,8 +7,9 @@
 mod common;
 mod written;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{Container, Model, Release, Watermark};
+use skpwright::{Container, Release, Watermark};
 use std::collections::BTreeSet;
 use written::*;
 

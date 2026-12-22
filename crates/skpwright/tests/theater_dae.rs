@@ -17,7 +17,7 @@ fn corpus(name: &str) -> Vec<u8> {
     std::fs::read(p).unwrap()
 }
 
-// ---- linear algebra (row layout matches skpwright::Node::world) ----
+// ---- linear algebra (row layout matches skpwright::unstable::raw::Node::world) ----
 
 type M4 = [f64; 16];
 
@@ -402,9 +402,9 @@ fn parse_dae(name: &str) -> Dae {
 /// filtering: this export was made with "Export Hidden Geometry" ON
 /// (unfiltered vertex counts match the dae; the WYSIWYG-filtered set is
 /// ~3k vertices short), so hidden entities/layers are compared too.
-fn our_leaves(m: &skpwright::Model) -> Vec<(M4, usize, u16)> {
+fn our_leaves(m: &skpwright::unstable::raw::RawModel) -> Vec<(M4, usize, u16)> {
     let mut out = Vec::new();
-    fn rec(n: &skpwright::Node, out: &mut Vec<(M4, usize, u16)>) {
+    fn rec(n: &skpwright::unstable::raw::Node, out: &mut Vec<(M4, usize, u16)>) {
         if let Some(ri) = n.run {
             out.push((n.world, ri, n.material));
         }
@@ -455,7 +455,7 @@ impl Snap {
 #[test]
 fn theater_2017_world_equivalence() {
     let data = corpus("../third-party/theater-2017.skp");
-    let m = skpwright::Model::parse(&data).unwrap();
+    let m = skpwright::unstable::raw::RawModel::parse(&data).unwrap();
     assert!(
         m.diagnostics
             .iter()
@@ -475,12 +475,13 @@ fn theater_2017_world_equivalence() {
 /// unchanged against the 2026 model.
 #[test]
 fn theater_2026_world_equivalence() {
-    let m = skpwright::Model::parse(&corpus("../third-party/theater-2026.skp")).unwrap();
+    let m = skpwright::unstable::raw::RawModel::parse(&corpus("../third-party/theater-2026.skp"))
+        .unwrap();
     assert_eq!(m.version, "{26.2.0}");
     check_against_dae(&m);
 }
 
-fn check_against_dae(m: &skpwright::Model) {
+fn check_against_dae(m: &skpwright::unstable::raw::RawModel) {
     let dae = parse_dae("../third-party/theater-2017.dae");
     let leaves = our_leaves(m);
 
@@ -620,8 +621,10 @@ fn check_against_dae(m: &skpwright::Model) {
         .materials
         .iter()
         .filter_map(|mat| match mat {
-            skpwright::Material::Solid { rgba, .. } => Some([rgba[0], rgba[1], rgba[2]]),
-            skpwright::Material::Textured {
+            skpwright::unstable::raw::Material::Solid { rgba, .. } => {
+                Some([rgba[0], rgba[1], rgba[2]])
+            }
+            skpwright::unstable::raw::Material::Textured {
                 avg_rgba: Some(c), ..
             } => Some([c[0], c[1], c[2]]),
             _ => None,

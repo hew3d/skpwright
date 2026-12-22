@@ -51,7 +51,8 @@ fn clean_corpus_has_zero_desync_diagnostics() {
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let d = std::fs::read(&path).unwrap();
-        let m = skpwright::Model::parse(&d).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let m =
+            skpwright::unstable::raw::RawModel::parse(&d).unwrap_or_else(|e| panic!("{name}: {e}"));
         if !m.version.starts_with("{17.") {
             continue; // pre-2017: parse-without-panic is the current bar
         }
@@ -115,7 +116,8 @@ fn corrupted_stream_resyncs_and_records_diagnostics() {
         .expect("a CEdge with an inline first vertex inside the run");
     doctored[h + 17..h + 19].copy_from_slice(&[0xFF, 0xFF]);
 
-    let m = skpwright::Model::parse(&doctored).expect("corrupted stream must still parse");
+    let m = skpwright::unstable::raw::RawModel::parse(&doctored)
+        .expect("corrupted stream must still parse");
     let resyncs: Vec<_> = m
         .diagnostics
         .iter()
@@ -161,7 +163,7 @@ fn every_2017_file_takes_the_continuous_path() {
     let mut checked = 0;
     for path in &files {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let m = skpwright::Model::parse(&std::fs::read(path).unwrap()).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&std::fs::read(path).unwrap()).unwrap();
         if !m.version.starts_with("{17.") {
             continue;
         }
@@ -202,7 +204,7 @@ fn a_misplaced_root_list_end_falls_back_loudly() {
         .collect();
     assert_eq!(hits.len(), 1, "box.skp root tail marker");
     d[hits[0] + 5] = 0x00; // FF FE FF -> 00 FE FF
-    let m = skpwright::Model::parse(&d).unwrap();
+    let m = skpwright::unstable::raw::RawModel::parse(&d).unwrap();
     assert!(
         m.diagnostics.iter().any(|x| matches!(
             x,

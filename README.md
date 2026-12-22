@@ -106,13 +106,17 @@ cargo run -p skpwright-cli --release -- convert --to 2021 --dry-run corpus/2017/
 As a library:
 
 ```rust
-let model = skpwright::Model::read("model.skp")?;   // any observed release
-for run in &model.geometry {
-    // a 1 m box: 8 vertices / 12 edges / 6 faces
-    println!("{:?}", run.topology);
+use skpwright::{Entities, Model};
+
+let model = Model::read("model.skp")?;              // any observed release
+let root = Entities::Root;
+// a 1 m box drawn in the model: 8 vertices / 12 edges / 6 faces
+println!("{} faces", model.faces(root).count());
+for face in model.faces(root) {
+    let corners: Vec<[f64; 3]> = model.face(face).unwrap().outer().points().collect();
 }
-for node in model.scene() {
-    // composed world transforms, inherited materials
+for visit in model.walk(1_000_000) {
+    // each placement, with its transform to the root, in inches
 }
 ```
 

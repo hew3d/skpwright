@@ -8,11 +8,11 @@
 
 use std::path::PathBuf;
 
-use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{
-    Features, Model, PageExtras, Procedure, ProcedureKind, ProcedureResult, SceneProperties, Snap,
-    WriteEnv,
+use skpwright::unstable::raw::{
+    Features, PageExtras, Procedure, ProcedureResult, RawModel as Model, Snap,
 };
+use skpwright::unstable::ArchiveDocument as Document;
+use skpwright::{ProcedureKind, SceneProperties, WriteEnv};
 
 const FILES: [&str; 16] = [
     "h-snap",
@@ -72,7 +72,7 @@ fn definition(m: &Model, name: &str) -> usize {
     m.definitions.iter().position(|d| d.name == name).unwrap()
 }
 
-fn root(m: &Model) -> &skpwright::GeometryRun {
+fn root(m: &Model) -> &skpwright::unstable::raw::GeometryRun {
     m.geometry.iter().find(|r| r.def_index.is_none()).unwrap()
 }
 
@@ -560,14 +560,18 @@ fn an_authored_model() {
     page.in_animation = false;
     page.saved = SceneProperties(0xfff);
     m.scenes.push(page);
-    m.features.layer_folders.push(skpwright::LayerFolder {
-        name: "F".into(),
-        ..Default::default()
-    });
-    m.features.layer_folders.push(skpwright::LayerFolder {
-        name: "G".into(),
-        ..Default::default()
-    });
+    m.features
+        .layer_folders
+        .push(skpwright::unstable::raw::LayerFolder {
+            name: "F".into(),
+            ..Default::default()
+        });
+    m.features
+        .layer_folders
+        .push(skpwright::unstable::raw::LayerFolder {
+            name: "G".into(),
+            ..Default::default()
+        });
     m.features.scene_pages.push((
         m.scenes.len() - 1,
         PageExtras {
@@ -585,6 +589,7 @@ fn an_authored_model() {
         third_axis: [0.0, 0.0, 1.0],
         x_axis: [0.0, 1.0, 0.0],
         kind: 7,
+        ..Default::default()
     });
     m.features.snaps.push(Snap {
         position_m: [1.0, 2.0, 3.0],

@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use crate::carchive::Slot;
 use crate::entity::Entity;
 use crate::model::Error;
-use crate::Model;
+use crate::RawModel;
 
 const M_PER_INCH: f64 = 0.0254;
 
@@ -169,7 +169,7 @@ impl StreamDocument {
     /// from either container or from another program. Whatever the model
     /// holds that a file of `release` cannot take from it is listed in
     /// [`notes`](Self::notes).
-    pub fn from_model(model: &Model, release: crate::Release) -> Result<StreamDocument, Error> {
+    pub fn from_model(model: &RawModel, release: crate::Release) -> Result<StreamDocument, Error> {
         Self::from_model_with(model, release, crate::WriteEnv::system())
     }
 
@@ -177,7 +177,7 @@ impl StreamDocument {
     /// from `env` rather than the system: a reproducible file, or one
     /// written where there is no system clock.
     pub fn from_model_with(
-        model: &Model,
+        model: &RawModel,
         release: crate::Release,
         env: crate::WriteEnv,
     ) -> Result<StreamDocument, Error> {
@@ -248,9 +248,9 @@ impl StreamDocument {
         std::fs::write(path, &self.bytes)
     }
 
-    /// The document as a [`Model`].
-    pub fn model(&self) -> Result<Model, Error> {
-        Model::parse(&self.bytes)
+    /// The document as a [`RawModel`](crate::unstable::raw::RawModel).
+    pub fn model(&self) -> Result<RawModel, Error> {
+        RawModel::parse(&self.bytes)
     }
 
     fn site(&self, pid: u32) -> Result<Site, Error> {

@@ -24,11 +24,11 @@ fn twins(name: &str) -> Vec<String> {
     out
 }
 
-fn model(rel: &str) -> skpwright::Model {
+fn model(rel: &str) -> skpwright::unstable::raw::RawModel {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus");
     p.push(rel);
-    skpwright::Model::parse(&std::fs::read(p).unwrap()).unwrap()
+    skpwright::unstable::raw::RawModel::parse(&std::fs::read(p).unwrap()).unwrap()
 }
 
 #[test]

@@ -22,7 +22,7 @@ fn instance_is_group_matches_source_class() {
         ("box-group.skp", Some(true)),
         ("box-component.skp", Some(false)),
     ] {
-        let m = skpwright::Model::parse(&corpus(file)).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus(file)).unwrap();
         assert_eq!(m.instances.len(), 1, "{file}: one placed instance");
         assert_eq!(m.instances[0].is_group, want, "{file}: Instance::is_group");
     }
@@ -35,7 +35,7 @@ fn scene_node_is_group_matches_source_class() {
         ("box-group.skp", Some(true)),
         ("box-component.skp", Some(false)),
     ] {
-        let m = skpwright::Model::parse(&corpus(file)).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus(file)).unwrap();
         let scene = m.scene();
         assert_eq!(scene.len(), 1, "{file}: one scene root");
         assert_eq!(scene[0].is_group, want, "{file}: Node::is_group");
@@ -51,7 +51,7 @@ fn scene_node_is_group_matches_source_class() {
 #[test]
 fn is_group_reaches_both_json_surfaces() {
     for (file, want) in [("group.skp", "true"), ("box-component.skp", "false")] {
-        let m = skpwright::Model::parse(&corpus(file)).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus(file)).unwrap();
 
         let instances: serde_json::Value = serde_json::from_str(&m.to_json()).unwrap();
         assert_eq!(

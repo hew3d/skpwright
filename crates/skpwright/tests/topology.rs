@@ -78,7 +78,7 @@ fn box_topology_matches_between_containers() {
         p.push("../../corpus");
         p.push(rel);
         let d = std::fs::read(&p).unwrap();
-        let m = skpwright::Model::parse(&d).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&d).unwrap();
         let root = m
             .geometry
             .iter()

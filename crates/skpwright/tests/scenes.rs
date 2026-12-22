@@ -13,11 +13,11 @@ use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build};
 use skpwright::Release;
 use written::{all_below, env, root};
 
-fn model(rel: &str) -> skpwright::Model {
+fn model(rel: &str) -> skpwright::unstable::raw::RawModel {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus");
     p.push(rel);
-    skpwright::Model::parse(&std::fs::read(p).unwrap()).unwrap()
+    skpwright::unstable::raw::RawModel::parse(&std::fs::read(p).unwrap()).unwrap()
 }
 
 /// `2017/<name>` and, when the corpus holds it, the file's 2026 twin.
@@ -32,7 +32,7 @@ fn twins(name: &str) -> Vec<String> {
     out
 }
 
-fn names(m: &skpwright::Model) -> Vec<String> {
+fn names(m: &skpwright::unstable::raw::RawModel) -> Vec<String> {
     m.scenes.iter().map(|s| s.name.clone()).collect()
 }
 
@@ -95,7 +95,7 @@ fn a_scene_behind_an_escalated_class_reference_is_found() {
     big.extend([0xff, 0x7f]);
     big.extend((0x8000_0000 | u32::from(tag & 0x7fff)).to_le_bytes());
     big.extend(&d[at..]);
-    let m = skpwright::Model::parse(&big).unwrap();
+    let m = skpwright::unstable::raw::RawModel::parse(&big).unwrap();
     assert_eq!(names(&m), ["Scene 1", "Scene 2"]);
 }
 
@@ -111,7 +111,7 @@ fn a_section_plane_reads_to_its_exact_extent() {
         let [a, b, c, d] = root.sections[0].plane;
         assert!(a.abs() < 1e-12 && b.abs() < 1e-12 && (c.abs() - 1.0).abs() < 1e-12);
         assert!(
-            (d.abs() - 0.5 * skpwright::INCH).abs() < 1e-6,
+            (d.abs() - 0.5 * skpwright::unstable::INCH).abs() < 1e-6,
             "{rel}: offset {d}"
         );
         assert!(
@@ -168,11 +168,11 @@ fn a_stream_write_selects_no_scene_where_none_is_selected() {
         assert!(!m.scenes.is_empty(), "{file}: scenes");
         assert_eq!(m.selected_scene, None, "{file}: none selected");
         for release in skpwright::Release::STREAM {
-            let written = |m: &skpwright::Model| {
+            let written = |m: &skpwright::unstable::raw::RawModel| {
                 let bytes = skpwright::unstable::StreamDocument::from_model(m, release)
                     .unwrap_or_else(|e| panic!("{file}, {release:?}: {e}"))
                     .write();
-                skpwright::Model::parse(&bytes).unwrap()
+                skpwright::unstable::raw::RawModel::parse(&bytes).unwrap()
             };
             let back = written(&m);
             assert_eq!(names(&back), names(&m), "{file}, {release:?}");
@@ -233,7 +233,7 @@ fn an_archive_write_selects_no_scene_where_none_is_selected() {
             outputs.push((format!("{target:?}"), bytes));
         }
         for (what, bytes) in outputs {
-            let back = skpwright::Model::parse(&bytes).unwrap();
+            let back = skpwright::unstable::raw::RawModel::parse(&bytes).unwrap();
             assert_eq!(names(&back), names(&m), "{file}, {what}");
             if records(&bytes) != 0 || back.selected_scene.is_some() {
                 wrong.push(format!(
@@ -256,7 +256,7 @@ fn an_archive_write_selects_no_scene_where_none_is_selected() {
         chosen.selected_scene = Some(0);
         let bytes = Document::from_model(&chosen).unwrap().write().unwrap();
         assert_eq!(records(&bytes), 1, "{file}: chosen");
-        let back = skpwright::Model::parse(&bytes).unwrap();
+        let back = skpwright::unstable::raw::RawModel::parse(&bytes).unwrap();
         assert_eq!(back.selected_scene, Some(0), "{file}: chosen");
     }
     assert!(wrong.is_empty(), "a scene was selected: {wrong:#?}");

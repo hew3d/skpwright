@@ -24,7 +24,7 @@ use crate::settings::{
     Camera, RenderingOptions, RoKind, RoValue, ShadowInfo, Watermark, RO_FIELDS,
 };
 use crate::{
-    deep_note, AttrValue, DefinitionKind, GeometryRun, Material, MeshFace, Model, Scene,
+    deep_note, AttrValue, DefinitionKind, GeometryRun, Material, MeshFace, RawModel, Scene,
     SceneProperties,
 };
 
@@ -121,18 +121,6 @@ fn drawn(
     )
 }
 
-/// Inches of a point the reader divides by [`INCH`]: each the stored
-/// value the reader turns back into the very meters (§4c).
-fn v3_in(m: [f64; 3]) -> Vec<f64> {
-    m.map(inch).to_vec()
-}
-
-/// Inches of a point the reader multiplies by 0.0254: vertices, arcs and
-/// guide points.
-fn v3_in_v(m: [f64; 3]) -> Vec<f64> {
-    m.map(inch_v).to_vec()
-}
-
 use crate::stream_build::{inch, inch_v};
 
 fn rgba(tag: u16, c: [u8; 4]) -> Record {
@@ -208,7 +196,7 @@ pub(crate) fn texture_file_name(
 /// The entry each textured material's image goes to. A material read with a
 /// path shares a member only with those read with the same path and still
 /// holding the same image; one without shares with any equal image.
-fn image_members(model: &Model, carried: &Carried, folders: &[String]) -> Vec<Option<String>> {
+fn image_members(model: &RawModel, carried: &Carried, folders: &[String]) -> Vec<Option<String>> {
     let own: Vec<Option<String>> = model
         .materials
         .iter()
@@ -535,14 +523,14 @@ fn camera_record(c: &Camera, byte: u8) -> Record {
     Record::kids(
         0x34BC,
         vec![
-            Record::f64s_of(0x34BD, &v3_in(c.eye_m)),
-            Record::f64s_of(0x34BE, &v3_in(c.target_m)),
+            Record::f64s_of(0x34BD, &c.eye_in()),
+            Record::f64s_of(0x34BE, &c.target_in()),
             Record::f64s_of(0x34BF, &up),
             Record::f64(0x34C0, c.undecoded[0]),
             Record::f64(0x34C1, c.undecoded[1]),
             Record::u8(0x34C2, c.perspective as u8),
             Record::f64(0x34C4, c.fov_deg),
-            Record::f64(0x34C3, inch(c.parallel_height_m)),
+            Record::f64(0x34C3, c.parallel_height_in()),
             Record::f64(0x34C5, c.aspect_ratio),
             Record::u8(0x34C6, 1),
             Record::u8(0x34C7, 0),
@@ -555,24 +543,6 @@ fn camera_record(c: &Camera, byte: u8) -> Record {
             Record::u8(0x34CE, byte),
         ],
     )
-}
-
-fn default_camera() -> Camera {
-    Camera {
-        eye_m: [-4.0, -6.0, 3.5],
-        target_m: [0.0, 0.0, 0.5],
-        up: [0.0, 0.0, 1.0],
-        perspective: true,
-        fov_deg: 35.0,
-        parallel_height_m: 133.0 * M_PER_INCH,
-        two_point_perspective: false,
-        description: String::new(),
-        undecoded: [1.0, 1000.0],
-        aspect_ratio: 0.0,
-        scale_2d: 1.0,
-        offset_2d: [0.0; 2],
-        image_width: 0.0,
-    }
 }
 
 /// The rendering-options record (§16.10) in its observed order: the
@@ -795,9 +765,14 @@ fn default_shadows() -> ShadowInfo {
 }
 
 /// An axes record (§16.3 `0x4650`).
-fn axes_record(a: Option<&crate::Axes>) -> Record {
+fn axes_record(a: Option<&crate::settings::Axes>) -> Record {
     let (o, x, y, z) = match a {
-        Some(a) => (v3_in(a.origin_m), a.x.to_vec(), a.y.to_vec(), a.z.to_vec()),
+        Some(a) => (
+            a.origin_in().to_vec(),
+            a.x.to_vec(),
+            a.y.to_vec(),
+            a.z.to_vec(),
+        ),
         None => (
             vec![0.0; 3],
             vec![1.0, 0.0, 0.0],
@@ -1087,7 +1062,7 @@ impl Tables {
 fn container(
     run: &GeometryRun,
     ri: Option<usize>,
-    model: &Model,
+    model: &RawModel,
     t: &mut Tables,
     ids: &mut Ids,
     seed: &mut u64,
@@ -1223,9 +1198,9 @@ fn container(
         .enumerate()
         .filter_map(|(i, c)| c.arc.as_ref().map(|a| (i, c, a)))
         .map(|(i, c, a)| {
-            let center = v3_in_v(a.center_m);
-            let x = v3_in_v(a.x_axis_m);
-            let y = v3_in_v(a.y_axis_m);
+            let center = a.center_in();
+            let x = a.x_axis_in();
+            let y = a.y_axis_in();
             let n = a.normal;
             let offset = -(n[0] * center[0] + n[1] * center[1] + n[2] * center[2]);
             let mut frame = Vec::with_capacity(16);
@@ -1234,7 +1209,7 @@ fn container(
             frame.push(offset);
             frame.extend(x);
             frame.extend(y);
-            frame.push(inch_v(a.radius_m));
+            frame.push(a.radius_in());
             frame.push(a.start_rad);
             frame.push(a.end_rad);
             Record::kids(
@@ -1471,7 +1446,7 @@ fn container(
             let id = ids.keep(g.pid);
             t.note(g.pid, id, is_root);
             guide_ids.push(id);
-            let mut v = v3_in(g.point_m);
+            let mut v = g.point_in().to_vec();
             v.extend(g.direction);
             v.extend(g.bounds);
             Record::kids(
@@ -1522,8 +1497,8 @@ fn container(
                             t,
                         )],
                     ),
-                    Record::f64s_of(0x426D, &v3_in_v(p.point_m)),
-                    Record::f64s_of(0x426E, &v3_in_v(p.anchor_m)),
+                    Record::f64s_of(0x426D, &p.point_in()),
+                    Record::f64s_of(0x426E, &p.anchor_in()),
                     Record::u8(0x426F, p.flag),
                 ],
             )
@@ -1544,7 +1519,7 @@ fn container(
             let id = ids.keep(p.pid);
             t.note(p.pid, id, is_root);
             polyline_ids.push(id);
-            let points: Vec<f64> = p.points_m.iter().flat_map(|q| v3_in(*q)).collect();
+            let points = p.points_in().concat();
             Record::kids(
                 0x4844,
                 vec![
@@ -1714,7 +1689,7 @@ fn container(
                     0x7530,
                     vec![
                         drawing(id, None, None, SHADOW_FLAGS, None),
-                        Record::f64s_of(0x7531, &v3_in(sn.position_m)),
+                        Record::f64s_of(0x7531, &sn.position_in()),
                         Record::f64s_of(0x7532, &sn.normal),
                         Record::f64s_of(0x7533, &sn.third_axis),
                         Record::f64s_of(0x7534, &sn.x_axis),
@@ -1875,7 +1850,7 @@ fn container(
 }
 
 /// The reference a placement of definition `index` names it by.
-fn defref_of(model: &Model, index: usize) -> Option<u32> {
+fn defref_of(model: &RawModel, index: usize) -> Option<u32> {
     model
         .definitions
         .get(index)?
@@ -1892,7 +1867,7 @@ fn defref_of(model: &Model, index: usize) -> Option<u32> {
 
 /// The first run and the first definition of each map index. Both
 /// skip a run without a definition and a definition without a map index.
-fn map_indexes(model: &Model) -> (HashMap<usize, usize>, HashMap<usize, usize>) {
+fn map_indexes(model: &RawModel) -> (HashMap<usize, usize>, HashMap<usize, usize>) {
     let mut runs = HashMap::new();
     for (i, r) in model.geometry.iter().enumerate() {
         if let Some(d) = r.def_index {
@@ -1909,7 +1884,7 @@ fn map_indexes(model: &Model) -> (HashMap<usize, usize>, HashMap<usize, usize>) 
 }
 
 /// The run a placement's definition ref names.
-fn run_of_ref(model: &Model, run_of_map: &HashMap<usize, usize>, defref: u32) -> Option<usize> {
+fn run_of_ref(model: &RawModel, run_of_map: &HashMap<usize, usize>, defref: u32) -> Option<usize> {
     let i = model
         .definition_links
         .binary_search_by_key(&defref, |l| l.0)
@@ -1920,7 +1895,7 @@ fn run_of_ref(model: &Model, run_of_map: &HashMap<usize, usize>, defref: u32) ->
 
 /// The runs of the definitions placed from the root, directly or
 /// through other placements (§16.4 `0x139f` bit 0).
-fn live_runs(model: &Model, run_of_map: &HashMap<usize, usize>) -> HashSet<usize> {
+fn live_runs(model: &RawModel, run_of_map: &HashMap<usize, usize>) -> HashSet<usize> {
     let mut live = HashSet::new();
     let mut stack: Vec<usize> = model
         .geometry
@@ -1965,7 +1940,7 @@ fn live_runs(model: &Model, run_of_map: &HashMap<usize, usize>) -> HashSet<usize
 /// eight corners of the placed definition's bounds under the placement
 /// transform. Memoized by run; a cycle or a depth past 64 counts nothing.
 fn run_bounds(
-    model: &Model,
+    model: &RawModel,
     ri: usize,
     run_of_map: &HashMap<usize, usize>,
     cache: &mut HashMap<usize, Option<[[f64; 3]; 2]>>,
@@ -1994,7 +1969,7 @@ fn run_bounds(
 /// `b` grown by the eight corners of each placed definition's bounds
 /// under its placement transform.
 fn add_placements(
-    model: &Model,
+    model: &RawModel,
     mut b: Option<[[f64; 3]; 2]>,
     placements: &[(u32, [f64; 13])],
     run_of_map: &HashMap<usize, usize>,
@@ -2035,7 +2010,7 @@ fn add_placements(
 /// counts.
 fn bounds_in(
     run: &GeometryRun,
-    model: &Model,
+    model: &RawModel,
     owns: &dyn Fn(Option<usize>) -> bool,
 ) -> Option<[[f64; 3]; 2]> {
     let m = &run.mesh;
@@ -2052,15 +2027,13 @@ fn bounds_in(
         add(vin(*v));
     }
     for p in &run.polylines {
-        for q in &p.points_m {
-            add(q.map(inch));
-        }
+        p.points_in().into_iter().for_each(&mut add);
     }
     for g in &run.guide_points {
-        add(g.point_m.map(inch_v));
+        add(g.point_in());
     }
     for g in model.guides.iter().filter(|g| owns(g.def_index)) {
-        add(g.point_m.map(inch));
+        add(g.point_in());
     }
     // A radial dimension's leader ends on the radius at the leader's
     // angle in the curve's frame, `r − leader[1]` from the centre (§10.12).
@@ -2086,7 +2059,7 @@ fn bounds_in(
     // offset: along normal × x axis when the x axis follows the measured
     // line (variant 1), along −x axis when the frame is turned a quarter
     // turn (variant 2) (§16.13).
-    let anchor_at = |a: &crate::Anchor| -> Option<[f64; 3]> {
+    let anchor_at = |a: &crate::settings::Anchor| -> Option<[f64; 3]> {
         if !a.path.is_empty() {
             return None;
         }
@@ -2108,7 +2081,7 @@ fn bounds_in(
                 let t = a.point_m[0];
                 Some(std::array::from_fn(|k| p[k] + t * (q[k] - p[k])))
             }
-            _ => Some(a.point_m.map(inch)),
+            _ => Some(a.point_in()),
         }
     };
     for d in model.dimensions.iter().filter(|d| owns(d.def_index)) {
@@ -2125,7 +2098,7 @@ fn bounds_in(
                 n[0] * x[1] - n[1] * x[0],
             ]
         };
-        let off = inch(d.offset_m);
+        let off = d.offset_in();
         add(std::array::from_fn(|k| p[k] + off * dir[k]));
         add(std::array::from_fn(|k| q[k] + off * dir[k]));
     }
@@ -2142,7 +2115,8 @@ fn bounds_in(
             .and_then(|i| m.vertices.get(i));
         if let Some(v) = at {
             let v = vin(*v);
-            add(std::array::from_fn(|k| v[k] + inch(x.leader_offset[k])));
+            let off = x.leader_offset_in();
+            add(std::array::from_fn(|k| v[k] + off[k]));
         }
     }
     lo[0].is_finite().then_some([lo, hi])
@@ -2391,7 +2365,7 @@ pub(crate) fn plane_offset(f: &MeshFace, m: &crate::Mesh, inches: impl Fn(f64) -
 /// definition holding the entity `pid` (empty when it is a model entity
 /// or cannot be found); the first placement wins when a definition is
 /// placed more than once.
-pub(crate) fn instance_path(model: &Model, pid: u32) -> Vec<u32> {
+pub(crate) fn instance_path(model: &RawModel, pid: u32) -> Vec<u32> {
     let holds = |r: &GeometryRun| {
         r.mesh.vertex_pids.contains(&pid)
             || r.mesh.edges.iter().any(|e| e.pid == pid)
@@ -2463,16 +2437,11 @@ pub(crate) fn instance_path(model: &Model, pid: u32) -> Vec<u32> {
 /// Whether an anchor that names two entities (kind 9, where two edges
 /// meet) can be written whole: SketchUp does not open a file holding one
 /// that lacks its second.
-fn crossing_held(a: &crate::Anchor, t: &Tables) -> bool {
+fn crossing_held(a: &crate::settings::Anchor, t: &Tables) -> bool {
     a.kind != 9 || a.second.is_some_and(|p| t.id_of_pid.contains_key(&p))
 }
 
-fn anchor_record(tag: u16, a: &crate::Anchor, t: &Tables, model: &Model) -> Record {
-    let point = if a.kind == 5 {
-        vec![a.point_m[0], inch(a.point_m[1]), inch(a.point_m[2])]
-    } else {
-        v3_in(a.point_m)
-    };
+fn anchor_record(tag: u16, a: &crate::settings::Anchor, t: &Tables, model: &RawModel) -> Record {
     // An entity and the instances leading to it: the model's path, else
     // derived from the placement tree (an entity inside a definition
     // needs the instances leading to it).
@@ -2512,7 +2481,7 @@ fn anchor_record(tag: u16, a: &crate::Anchor, t: &Tables, model: &Model) -> Reco
             0x5208,
             vec![
                 Record::u32(0x5209, a.kind),
-                Record::f64s_of(0x520A, &point),
+                Record::f64s_of(0x520A, &a.point_in()),
                 Record::kids(0x520B, vec![first]),
                 Record::kids(0x520C, vec![second]),
             ],
@@ -2525,16 +2494,11 @@ fn font_id(t: &Tables, font: Option<usize>) -> u64 {
         .unwrap_or(t.default_font)
 }
 
-fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &Model) -> Record {
+fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &RawModel) -> Record {
     let leader = match x.leader {
         crate::Leader::None => 0,
         crate::Leader::ViewBased => 1,
         crate::Leader::Pushpin => 2,
-    };
-    let offset = if x.leader == crate::Leader::Pushpin {
-        v3_in(x.leader_offset)
-    } else {
-        x.leader_offset.to_vec()
     };
     Record::kids(
         0x55F0,
@@ -2553,7 +2517,7 @@ fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &M
             Record::f64(0x55F2, x.screen_position[0]),
             Record::f64(0x55F3, x.screen_position[1]),
             anchor_record(0x55F4, &x.anchor, t, model),
-            Record::f64s_of(0x55F5, &offset),
+            Record::f64s_of(0x55F5, &x.leader_offset_in()),
             Record::u8(0x55F6, 1),
             Record::f64s_of(0x55F7, &x.view_direction),
             Record::u8(0x55F8, 0),
@@ -2610,7 +2574,7 @@ fn dimension_record(
     id: u64,
     index: usize,
     t: &mut Tables,
-    model: &Model,
+    model: &RawModel,
 ) -> Record {
     Record::kids(
         0x5BCC,
@@ -2639,7 +2603,7 @@ fn dimension_record(
             Record::f64s_of(0x5BD0, &d.x_axis),
             Record::u32(0x5BD1, d.variant),
             Record::f64(0x5BD3, d.undecoded),
-            Record::f64(0x5BD2, inch(d.offset_m)),
+            Record::f64(0x5BD2, d.offset_in()),
             Record::u32(0x5BD4, d.text_position),
         ],
     )
@@ -2649,7 +2613,7 @@ fn dimension_record(
 /// The units as written (§16.12): engineering length format (2) exists
 /// only in stream-container files, and SketchUp's conversion writes decimal feet for
 /// it, so the option record and `meta.dat` both carry that.
-fn written_units(model: &Model) -> crate::settings::Units {
+fn written_units(model: &RawModel) -> crate::settings::Units {
     let mut units = model.units.clone();
     if units.length_format == 2 {
         units.length_format = 0;
@@ -2674,7 +2638,7 @@ fn written_units(model: &Model) -> crate::settings::Units {
 /// file's, so a file written from it would not be the model. A file of
 /// releases 3 to 8 or 2013 to 2016 has no other reader and is written as
 /// read.
-pub(crate) fn validate(model: &Model) -> Result<(), Error> {
+pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
     crate::archive_build_features::validate(model)?;
     let bad = |msg: String| {
         Err(Error::invalid_model(format!(
@@ -2807,7 +2771,7 @@ pub(crate) fn validate(model: &Model) -> Result<(), Error> {
 
 /// The build `target` names for `model` (§16.27), or the error for a target
 /// that is not written. The header's label is the build's.
-fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<Build, Error> {
+fn target_row(model: &RawModel, target: crate::ArchiveTarget) -> Result<Build, Error> {
     use crate::{ArchiveTarget, Revision};
     let revision = match target {
         // The lowest revision that holds the content, and no lower than
@@ -2846,7 +2810,7 @@ fn target_row(model: &Model, target: crate::ArchiveTarget) -> Result<Build, Erro
 }
 
 pub(crate) fn from_model(
-    model: &Model,
+    model: &RawModel,
     target: crate::ArchiveTarget,
 ) -> Result<ArchiveDocument, Error> {
     // What the model carries, held to the model as it was handed over.
@@ -2892,7 +2856,7 @@ pub(crate) fn from_model(
 /// feature the model has. `model` is validated; `carried` holds what of its
 /// carried values applies.
 fn build(
-    model: &Model,
+    model: &RawModel,
     row: &Row,
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
@@ -2908,7 +2872,7 @@ fn build(
 }
 
 fn build_document(
-    model: &Model,
+    model: &RawModel,
     row: &Row,
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
@@ -3005,7 +2969,7 @@ fn build_document(
         .map(|_| ids.fresh())
         .collect();
     {
-        // An instance is named by its place in `Model::instances`, which
+        // An instance is named by its place in `RawModel::instances`, which
         // lists the runs' placements in run order.
         let mut first = 0usize;
         for (r, run) in model.geometry.iter().enumerate() {
@@ -3278,14 +3242,7 @@ fn build_document(
     // ---- fonts
     let mut fonts = model.fonts.clone();
     if fonts.is_empty() {
-        fonts.push(crate::Font {
-            family: "Tahoma".into(),
-            bold: false,
-            italic: false,
-            size_pt: 12,
-            model_height: false,
-            height_m: crate::Font::DEFAULT_HEIGHT_M,
-        });
+        fonts.push(crate::Font::default());
     }
     let font_records: Vec<Record> = fonts
         .iter()
@@ -3301,7 +3258,7 @@ fn build_document(
                     Record::u8(0x5017, f.italic as u8),
                     Record::u32(0x5018, f.size_pt),
                     Record::u8(0x5019, f.model_height as u8),
-                    Record::f64(0x501A, inch(f.height_m)),
+                    Record::f64(0x501A, f.height_in()),
                 ],
             )
         })
@@ -4240,18 +4197,21 @@ fn build_document(
     );
 
     // ---- defaults for texts and dimensions
-    let td = model.text_defaults.clone().unwrap_or(crate::TextDefaults {
-        font: None,
-        screen_font: None,
-        arrow: 3,
-        leader_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
-        screen_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
-        leader: 2,
-    });
+    let td = model
+        .text_defaults
+        .clone()
+        .unwrap_or(crate::settings::TextDefaults {
+            font: None,
+            screen_font: None,
+            arrow: 3,
+            leader_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
+            screen_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
+            leader: 2,
+        });
     let dd = model
         .dimension_defaults
         .clone()
-        .unwrap_or(crate::DimensionDefaults {
+        .unwrap_or(crate::settings::DimensionDefaults {
             font: None,
             aligned: false,
             arrow: 1,
@@ -4322,7 +4282,7 @@ fn build_document(
             Record::kids(
                 0x01FA,
                 vec![camera_record(
-                    model.camera.as_ref().unwrap_or(&default_camera()),
+                    model.camera.as_ref().unwrap_or(&Default::default()),
                     carried.camera_byte(Site::View),
                 )],
             ),
@@ -4715,6 +4675,7 @@ fn behavior_record(b: &crate::Behavior) -> Record {
 /// is stored.
 fn thumbnail_camera() -> Camera {
     Camera {
+        twins: Default::default(),
         eye_m: [0.0, 1.0 * M_PER_INCH, 0.0],
         target_m: [0.0, 187.42544670603 * M_PER_INCH, 0.0],
         up: [0.0, 0.0, 1.0],
@@ -4734,7 +4695,7 @@ fn thumbnail_camera() -> Camera {
 /// The `GeoReference` dictionary the model's settings give (§16.8): the
 /// geo-location keys among its attributes, with the flag; none for a
 /// model without any.
-fn geo_reference(model: &Model) -> Option<crate::Dictionary> {
+pub(crate) fn geo_reference(model: &RawModel) -> Option<crate::Dictionary> {
     let keys = [
         "GeoReferenceNorthAngle",
         "Latitude",

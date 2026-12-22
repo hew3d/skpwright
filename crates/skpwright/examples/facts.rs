@@ -12,8 +12,9 @@
 //! writer's build table depends on, and the (parent, tag) pairs of
 //! `model.dat` with their payload lengths and short values.
 use serde_json::{json, Map, Value};
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, Body, Record};
-use skpwright::{Model, Owner};
+use skpwright::Owner;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 

@@ -7,8 +7,8 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::Model;
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")

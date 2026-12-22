@@ -2,7 +2,7 @@
 fn main() {
     let path = std::env::args().nth(1).expect("file");
     let d = std::fs::read(&path).expect("read");
-    let model = skpwright::Model::parse(&d).expect("parse");
+    let model = skpwright::unstable::raw::RawModel::parse(&d).expect("parse");
     for want in [
         "2x6 Stud",
         "4x8 15/32\" Radiant Barrier OSB",

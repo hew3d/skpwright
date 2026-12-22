@@ -5,8 +5,9 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::{Features, RawModel as Model};
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{Features, HatchLine, HatchPattern, Model, WriteEnv};
+use skpwright::{HatchLine, HatchPattern, WriteEnv};
 
 const FILES: [&str; 10] = [
     "f-hatch-pattern",
@@ -136,7 +137,7 @@ fn material_section_and_instance_links() {
     };
     assert_eq!(h, 0);
     match &m.materials[mat] {
-        skpwright::Material::Solid { name, .. } => assert_eq!(name, "HatchMat"),
+        skpwright::unstable::raw::Material::Solid { name, .. } => assert_eq!(name, "HatchMat"),
         other => panic!("{other:?}"),
     }
 

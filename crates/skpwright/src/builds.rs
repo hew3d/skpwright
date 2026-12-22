@@ -7,7 +7,7 @@
 //! empty.
 
 use crate::ctx::Container;
-use crate::model::Model;
+use crate::model::RawModel;
 use crate::release::Release;
 
 /// The option set (`0x61aa`) that some builds do not write.
@@ -116,7 +116,7 @@ pub(crate) const STYLE_CONSTANTS_BEFORE_26: [(u32, u32, &str); 4] = [
 
 /// Whether the model was last saved by the web app, by the last entry of
 /// its save history.
-pub(crate) fn saved_on_web(model: &Model) -> bool {
+pub(crate) fn saved_on_web(model: &RawModel) -> bool {
     model
         .save_history()
         .last()
@@ -144,6 +144,11 @@ pub(crate) struct Row {
 impl Row {
     pub(crate) fn has(&self, rule: u32) -> bool {
         self.rules & rule != 0
+    }
+
+    /// Whether this build holds the feature.
+    pub(crate) fn holds(&self, what: crate::Feature) -> bool {
+        what.first() <= self.major_minor()
     }
 
     /// How this build holds style item `id`. Rows of 26 and later keep
@@ -406,7 +411,7 @@ impl Build {
 
     /// The row a model was read from: its label, revision and line, the
     /// last entry of its save history. `None` when they name no row.
-    pub fn of_model(model: &Model) -> Option<Build> {
+    pub fn of_model(model: &RawModel) -> Option<Build> {
         if model.container != Container::Archive {
             return None;
         }

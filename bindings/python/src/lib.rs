@@ -190,15 +190,15 @@ impl FileInfo {
     fn of_model(model: &skpwright::Model) -> Result<Self, Failure> {
         // A model of a revision newer than the library knows is read as
         // the newest known; the diagnostic keeps the file's own number.
-        let newer = model.diagnostics.iter().find_map(|d| match d {
+        let newer = model.diagnostics().iter().find_map(|d| match d {
             skpwright::Diagnostic::NewerRevision { revision, .. } => Some(*revision),
             _ => None,
         });
         FileInfo::new(
-            model.container,
+            model.container(),
             model.release(),
-            model.version.clone(),
-            newer.or(model.revision),
+            model.version().to_string(),
+            newer.or(model.revision()),
         )
     }
 }
@@ -268,7 +268,7 @@ impl Model {
     /// The stored thumbnail, else the stored preview image.
     fn thumbnail<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
         let model = &self.model;
-        let image = model.thumbnail.as_ref().or(model.preview.as_ref());
+        let image = model.thumbnail().or_else(|| model.preview());
         image.map(|bytes| PyBytes::new(py, bytes))
     }
 

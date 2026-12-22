@@ -25,13 +25,11 @@ mod thumbs;
 mod written;
 
 use common::{corpus_bytes, model};
+use skpwright::unstable::raw::{Attributes, Material, RawModel as Model};
 use skpwright::unstable::{
     ArchiveDocument as Document, ArchiveTarget, Build, Revision, StreamDocument,
 };
-use skpwright::{
-    Attributes, Dictionary, HatchPattern, HatchTexture, Material, Model, Owner, PbrMaterial,
-    Release, Value,
-};
+use skpwright::{Dictionary, HatchPattern, HatchTexture, Owner, PbrMaterial, Release, Value};
 use thumbs::*;
 use written::{all_below, env, kids, root, written_at_24_web};
 

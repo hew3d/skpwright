@@ -62,6 +62,17 @@ can do (`docs/SDK.md`, "Writing"). The two inner types are in
 describes the layer by their names. `Document::as_archive` and
 `Document::as_stream`, with the same feature, return the inner document.
 
+The model layer has two types as well. The readers produce and the
+writers take a `RawModel`: structs with public fields, meters beside
+inches, and the file's own linkage by slot and index. The stable
+`Model` wraps one and reaches it through handles, views and mutators
+(`docs/SDK.md`, "Handles, views and values"). No call of `Model`
+changes what a writer does with a given `RawModel`, so a model read
+and not changed writes the bytes it wrote before `Model` had calls.
+This document describes the writers, and where it names a field of
+the model (`Model::features`, `Definition::point_m`, `GeometryRun`),
+the field is `RawModel`'s, in `skpwright::unstable::raw`.
+
 ## The 2026 container
 
 ### What the file is
@@ -487,8 +498,9 @@ reads them back to an equal `Features`, for every file of `corpus/2027`
 ### Values carried from a read file
 
 A file holds values the public model has no field for. A model read
-from an archive file carries them in a hidden field, `Model::carried`,
-which is in no JSON, comparison or C structure. One rule governs every
+from an archive file carries them in a hidden field, `RawModel::carried`,
+which is in no JSON, comparison or C structure, and which no stable
+call returns. One rule governs every
 value: the reader stores it beside the position and name of the thing
 that owns it and a fingerprint of that owner's fields, and the writer
 uses it only while an owner with the same name is at that position and
@@ -498,6 +510,20 @@ it. A face's plane is the exception: its fingerprint alone finds it, a
 stream file gives it too and both containers are written with it. A
 stream-container target uses no other carried value. A model built in
 code carries nothing, and one read from a stream file only the planes.
+
+The calls of `Model` keep each value with its owner. A value is keyed
+by its owner's position, and adding, removing or moving an entity
+changes positions, so each such call moves the keys with the owners:
+removing one material leaves every other material its preview, and a
+moved instance keeps the stored blocks of its dictionaries. A setter
+given the value its getter returns changes nothing, so it costs no
+carried value. A removed owner's values go with it. Three cases follow
+from the fingerprints. A material's preview shows its hatch pattern,
+so changing or removing the pattern drops the preview. The current
+settings' text and old colors belong to the active style, and removing
+that style drops both. `set_attributes` keeps the stored block of a
+dictionary given back unchanged in its place and drops the blocks past
+the new number of dictionaries.
 
 | value | owner whose state it follows | written when not carried |
 |---|---|---|
@@ -980,16 +1006,17 @@ let mut ad = ArchiveDocument::open(&bytes)?;
 let mut root = ad.tree()?;                           // the record tree of model.dat
 ad.set_tree(&root);
 let out = ad.write()?;
-let ad = ArchiveDocument::from_model(&model)?;       // by content
-let ad = ArchiveDocument::from_model_for(&model, ArchiveTarget::Revision(Revision::R17))?;
-let (bytes, notes) = model.to_archive(ArchiveTarget::ByContent)?;
+let raw = model.as_raw();                            // unstable::raw::RawModel
+let ad = ArchiveDocument::from_model(raw)?;          // by content
+let ad = ArchiveDocument::from_model_for(raw, ArchiveTarget::Revision(Revision::R17))?;
+let (bytes, notes) = raw.to_archive(ArchiveTarget::ByContent)?;
 
 // Stream container, a file of any release 3 to 2020
 let mut sd = StreamDocument::open(&bytes)?;
 sd.set_vertex(pid, [x, y, z])?;                      // same-length edit
 sd.verify()?;                                        // the whole-file grammar
 let out = sd.write();
-let sd = StreamDocument::from_model_with(&model, Release::R2017, env)?;
+let sd = StreamDocument::from_model_with(raw, Release::R2017, env)?;
 for note in sd.notes() { /* what the file could not take */ }
 ```
 
@@ -1013,9 +1040,11 @@ path, name)` and `skpwright_write_release(model, path, release)` (any
 release 3 to 8 or 2013 to 2027, by name or by number) and
 `skpwright_write_buffer` (the same bytes in memory).
 
-A model built by another program starts from `Model::default()`; ids
-may be left 0 and are assigned. `validate` refuses a model whose
-indices do not fit together before either writer runs.
+A model built by another program starts from `Model::new()` and is
+filled through its calls, which assign persistent ids and keep every
+reference valid. A `RawModel` built field by field may leave ids 0,
+which the writers assign, and `validate` refuses one whose indices do
+not fit together before either writer runs.
 
 ## What SketchUp accepts
 

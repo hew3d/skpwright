@@ -9,8 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, Body, Record};
-use skpwright::{Model, Owner};
+use skpwright::Owner;
 
 pub use crate::build_table::{Row, Rules, CONTENT_NAMES, PAIRS, ROWS};
 use crate::common;

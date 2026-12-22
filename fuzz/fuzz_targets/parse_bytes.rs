@@ -4,7 +4,7 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    if let Ok(m) = skpwright::Model::parse(data) {
+    if let Ok(m) = skpwright::unstable::raw::RawModel::parse(data) {
         let _ = m.to_json();
         let _ = m.mesh_json();
     }

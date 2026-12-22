@@ -4,6 +4,125 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
+## [0.10.0]
+
+`Model` has a new Rust API: no public field, a typed handle for every entity, one unit, and calls to add, remove and change everything the reader produces. A handle stays valid until its entity is removed, and no call leaves a reference to something that is gone. This release breaks every Rust caller that reads a field of `Model`; the tables under **Migrating from 0.9.0** give the call for each field. The struct of 0.9.0 is kept, unchanged, as `unstable::raw::RawModel`. A file read and written back at a named release is byte for byte what 0.9.0 writes. The command-line tool, the C ABI, the JSON output, the npm package and the Python package behave as in 0.9.0.
+
+### Added
+
+- Rust: Handles, one type per kind of entity: `MaterialId`, `LayerId`, `LayerFolderId`, `DefinitionId`, `InstanceId`, `ImageId`, `VertexId`, `EdgeId`, `FaceId`, `CurveId`, `SectionPlaneId`, `GuidePointId`, `PolylineId`, `GuideId`, `TextId`, `DimensionId`, `RadialDimensionId`, `SceneId`, `StyleId`, `FontId`, `WatermarkId`, `ClassificationId`, `HatchPatternId`, `EnvironmentId`, `SnapId` and `ProcedureId`. `EntityId` covers the handles of an entity list and `OwnerId` everything that can own attribute dictionaries. `Entities::Root` and `Entities::Definition(id)` name the two kinds of entity list.
+- Rust: For each kind, an iterator of handles in file order (`materials()`, `faces(within)`), a view by handle with one accessor per property (`material(id)` gives a `MaterialRef`), an `add_` call, a mutator with one setter per property (`material_mut(id)` gives a `MaterialMut`) and a `remove_` call.
+- Rust: `Model::new()` makes an empty model. `add_face` and `add_edge` take points in inches, weld them to the vertices at the same place and create the missing edges; `add_curve` joins edges into a curve or an arc. `FaceMut::reverse`, `recompute_normal` and `Model::set_point` change geometry that exists.
+- Rust: Removal clears or removes whatever referred to the removed entity; the table is in `docs/SDK.md`, "Remove and move". `retain_faces` and `retain_edges` remove many in one pass. `clear`, `move_instance`, `remove_unused_materials`, `remove_unused_layers`, `remove_unplaced_groups` and `make_persistent_ids_unique` complete the set.
+- Rust: `Model::walk(limit)` visits the placement tree without recursion and gives each placement's path and transform to the root. `placement_count`, `effective_material`, `layers_visible` and `uv_map` answer the questions the tree raises. They work on a model built or changed in code, which `scene()` of 0.9.0 did not.
+- Rust: `Color` and `Transform`, and value structs in inches: `Camera`, `Axes`, `CurveArc`, `TextDefaults`, `DimensionDefaults`, `GuideData`, `TextData`, `DimensionData`, `RadialDimensionData`, `FontData`, `SnapData`, `ProcedureData`, `ProcedureResult`, `PageExtras` and `GeoLocation`. `Anchor` says what a text or a dimension is attached to. `METERS_PER_INCH` joins `INCHES_PER_METER`.
+- Rust: `Capability`, `Release::holds(capability)` and `Release::holds_feature(feature)` say whether a file written for a release keeps a kind of content. Each answer comes from the rule the writer consults.
+- Rust: `Model::set_thumbnail` and `set_preview`.
+- Rust, with `unstable`: the module `unstable::raw` holds `RawModel` and the structs it is made of. `Model::from_raw`, `as_raw` and `into_raw` convert, and `RawModel::check_coherent` says whether every index, slot and id in a raw model names something.
+
+### Changed
+
+- **Breaking:** `Model` has no public field. Read with the accessors and views, change with the mutators.
+- **Breaking:** Every length is `f64` inches, the unit the file stores. The fields ending in `_m` are gone from the stable API, and `Document::set_vertex` is the one stable call that still takes meters. A coordinate set through the API is written with exactly the bits given. Four values are not inches and say so on their items: the fog distances (meters), a text's leader offset, `Units::length_snap_length`, and the coordinate reference's numbers.
+- **Breaking:** References are handles, not indices, slots or names. A layer of an instance is a `LayerId` and not a slot number; a scene's hidden entities are `EntityId`s and not persistent ids; a style of a scene is a `StyleId`.
+- **Breaking:** The value structs the stable API keeps from 0.9.0 are `#[non_exhaustive]`: `RenderingOptions`, `ShadowInfo`, `Units`, `Animation`, `Behavior`, `Dictionary`, `FaceTexture`, `PbrMaterial`, `Watermark`, `HatchPattern`, `Environment`, `Classification`, `Crs` and the structs inside them. Make one with `Default::default()` or its constructor and assign its fields. `Color` and `Transform` take a literal.
+- **Breaking:** `Document::model()` and `Document::from_model` give and take the new `Model`.
+- `Model::to_json` and `mesh_json` of a model that was read and not changed are as in 0.9.0. Of a model changed through the API or built in code, they are the JSON of that model written as release 2027 and read back.
+- Names of layers, materials, definitions, scenes, styles, hatch patterns and environments are made unique when added or set, by a `#n` suffix, and an empty name is replaced.
+- An unset camera, shadow or display setting of a model built in code is written as the default document of the container written. The two containers' defaults differ in a few values.
+
+### Removed
+
+- **Breaking:** From the stable API, to `unstable::raw`: the structs with file-shaped fields (`Definition`, `Instance`, `PlacedInstance`, `GeometryRun`, `Topology`, `Mesh`, `MeshFace`, `MeshEdge`, `Layer`, `Material`, `Scene`, `Style`, `Font`, `Text`, `Dimension`, `RadialDimension`, `Guide`, `GuidePoint`, `Polyline`, `SectionPlane`, `Curve`, `Arc`, `ImagePlacement`, `Image`, `Attributes`, `Attribute`, `Features`, `LayerFolder`, `Snap`, `Procedure`, `Node`) and `Model::scene()`, which is `RawModel::scene()`.
+- **Breaking:** `Model::default()` followed by field assignment. `Model::default()` is `Model::new()`.
+
+### Known limits
+
+- A length that is not a vertex coordinate (a camera's eye, a guide's point, an arc's center) reads back from a written file to within 8 units in the last place, not always to the bit: the readers keep such lengths in another unit.
+- A snap's position can change in its last place when a file is read and written without setting it.
+- A text attached where two edges meet reads from a stream file with one of its two edges.
+- A named style's default section fill style is not kept by the archive container, and `add_style` and `StyleMut::set_settings` refuse a style that has it on.
+- `add_curve` takes a circular arc only. An arc whose axes are not of equal length reads and writes back, and cannot be built.
+- A file read by the byte-scan fallback writes its definitions empty, as in 0.9.0.
+- `Anchor::OnFace` and `Anchor::EdgesMeet` hold points as stored, in a unit and frame that are not decoded.
+
+### Migrating from 0.9.0
+
+`within` is `Entities::Root` or `Entities::Definition(id)`. A name that starts with `unstable::` needs the feature `unstable`.
+
+The model:
+
+| 0.9.0 | 0.10.0 |
+|---|---|
+| `Model::default()`, then fields | `Model::new()`, then `add_` calls and setters |
+| `model.version`, `model.container`, `model.model_guid` | `version()`, `container()`, `guid()` |
+| `model.revision`, `model.save_history`, `model.diagnostics` | `revision()`, `save_history()`, `diagnostics()` |
+| `model.thumbnail`, `model.preview` | `thumbnail()`, `preview()`; `set_thumbnail`, `set_preview` |
+| `model.camera`, `rendering`, `shadows`, `units`, `axes`, `animation` | `camera()`, `rendering()`, `shadows()`, `units()`, `axes()`, `animation()`; `set_camera` and the like |
+| `model.text_defaults`, `dimension_defaults`, `anti_aliased_textures` | the methods of those names, with `set_` forms |
+| `model.active_layer`, `current_material`, `selected_scene`, `active_style` (indices) | `active_layer()`, `current_material()`, `selected_scene()`, `active_style()` (handles), with `set_` forms |
+| `model.geo_located` and the six location entries of `attributes` | `geo_location()`, `set_geo_location` |
+| `model.dictionaries` (`Attributes { owner, dictionaries }`) | `attributes(owner)` with an `OwnerId`; `set_attributes(owner, dictionaries)` |
+| `model.materials`, `layers`, `definitions`, `scenes`, `styles`, `fonts`, `watermarks`, `classifications` | `materials()`, `material(id)`, `add_material`, `material_mut(id)`, `remove_material(id)`, and the same five for each kind |
+| `model.features.hatch_patterns`, `environments`, `snaps`, `procedures`, `layer_folders` | `hatch_patterns()`, `environments()`, `snaps()`, `procedures()`, `layer_folders()`, each with its view, `add_`, mutator and `remove_` |
+| `model.features.crs`, `render_hatch`, `current_environment`, `current_style`, `procedure_kinds` | `coordinate_reference()`, `render_hatch()`, `current_environment()`, `current_style()`, `procedure_kinds()` |
+| `model.features.layer_line_styles`, `layer_page_behaviors` | `LayerRef::line_style()`, `page_behavior()`; `LayerMut::set_line_style`, `set_page_behavior` |
+| `model.features.pbr_materials`, `material_hatches`, `instance_hatches`, `section_hatches` | `MaterialRef::pbr()` and `hatch()`, `InstanceRef::hatch()`, `SectionPlaneRef::hatch()`, with setters on the mutators |
+| `model.features.page_extras`, `page_environments` | `SceneRef::page_extras()`, `environment()`, `saves_environment()`; `SceneMut::set_display_name`, `set_transition_s`, `set_delay_s`, `set_hidden_folders`, `set_environment` |
+| `model.features.min_revision()` | `min_revision()` |
+| `model.definitions.len()`, `model.geometry.len()` | `definition_count()`, `geometry_run_count()` |
+| `model.scene()` (a `Vec<Node>`) | `walk(limit)`, with `Visit::path()`, `instance()` and `transform()`; `effective_material`, `layers_visible` |
+
+Geometry and entity lists:
+
+| 0.9.0 | 0.10.0 |
+|---|---|
+| `model.geometry` (a `GeometryRun` per list), `run.def_index` | `Entities::Root`, `Entities::Definition(id)`; `DefinitionRef::entities()`, `entities_of(entity)` |
+| `run.topology.vertices`, `edges`, `faces` | `vertices(within).count()`, `edges(within).count()`, `faces(within).count()` |
+| `run.mesh.vertices_m[i]` | `point(vertex)` or `VertexRef::point()`, inches; `set_point` |
+| `run.mesh.vertex_pids[i]` | `VertexRef::persistent_id()` |
+| `run.mesh.faces[i]` (`outer`, `holes` as vertex indices, `normal`, `front`, `back`, `texture`) | `FaceRef::outer()`, `holes()` (each a `Loop` of `VertexId`s), `normal()`, `front_material()`, `back_material()`, `texture()`; `FaceMut` |
+| `run.mesh.edges[i]` | `EdgeRef::ends()`, `soft()`, `smooth()`, `curve()`; `EdgeMut` |
+| pushing to `run.mesh` | `add_face(within, outer, holes)`, `add_edge(within, a, b)` |
+| `run.curves`, `run.curve_members`, `Arc` | `curves(within)`, `CurveRef::edges()`, `arc()` (a `CurveArc`); `add_curve` |
+| `run.placed` (`PlacedInstance`), `model.instances` (`Instance`) | `instances(within)`, `InstanceRef`; `add_instance`, `add_group`, `InstanceMut`, `move_instance` |
+| `placed.defref`, `instance.definition` (a slot, a name) | `InstanceRef::definition()`, `InstanceMut::set_definition` |
+| `placed.transform`, `instance.translation_m` | `InstanceRef::transform()`, a `Transform`; `Transform::apply` |
+| `placed.material`, `placed.layer` (slots) | `InstanceRef::material()`, `layer()` (handles) |
+| `placed.pid`, `instance.name` | `InstanceRef::persistent_id()`, `name()` |
+| `run.sections`, `run.active_section` | `section_planes(within)`, `active_section_plane(within)`; `add_section_plane`, `set_active_section_plane` |
+| `run.guide_points`, `run.polylines`, `run.images` | `guide_points(within)`, `polylines(within)`, `images(within)`, with `add_` calls and mutators |
+| `model.guides`, `texts`, `dimensions`, `radial_dimensions` (each naming its list by `def_index`) | `guides(within)`, `texts(within)`, `dimensions(within)`, `radial_dimensions(within)`; `add_guide` and the like, with `GuideData`, `TextData`, `DimensionData`, `RadialDimensionData` |
+| a text's or dimension's attachment (pids and paths) | `Anchor` |
+| `UvXform`, `Mesh::uv` | `uv_map(face, side, material)`, `UvMap::apply(point)` |
+
+Values and units:
+
+| 0.9.0 | 0.10.0 |
+|---|---|
+| `Camera::eye_m`, `target_m` and the other `_m` fields | `Camera::eye`, `target`, inches |
+| `[f64; 13]` transforms | `Transform`, with the array as its public field |
+| `[u8; 4]` colors of materials and layers | `Color` |
+| `Material::Solid { .. }`, `Material::Textured { .. }` | `MaterialRef::color()`, `opacity()`, `texture()` (a `TextureRef`); `add_material`, `add_textured_material` |
+| `Layer { name, visible, rgba }` | `LayerRef::name()`, `visible()`, `color()` |
+| `Scene::hidden_entities`, `hidden_layers`, `active_sections` (ids and slots) | `SceneRef::hidden_entities()`, `hidden_layers()`, `active_section_planes()` (handles); the `SceneMut` setters take `Option`, and set or clear the saved bit with the part |
+| `Scene::style` (an index) | `SceneRef::style()`, `style_name()` |
+| `Font` | `FontRef`, `FontData`, `add_font` |
+| a struct literal of a value struct | `Default::default()` or the constructor, then assignment |
+
+Fields with no stable call. Each is kept as read and written as before, and is reachable through `Model::as_raw()` under `unstable::raw`:
+
+| field of `RawModel` | why it has no call |
+|---|---|
+| `Definition::flag`, `GuidePoint::flag`, `Dimension::undecoded`, `PageEnvironment::flag_a` and `flag_b` | the specification gives them no meaning |
+| `Definition::point_m`, `RadialDimension::arc` | one container holds them and the other drops them; they are read with `DefinitionRef::point()` and `RadialDimensionRef::arc()` and have no setter |
+| `images` | a summary of the embedded images, not content |
+| `attributes` | the option sets' entries; `units()`, `animation()` and `geo_location()` cover what they mean |
+| `app_session_count` | a counter the application keeps |
+| `definition_links`, `layer_links`, `material_links` | the file's slot numbers, which handles replace |
+| `carried` | the values kept for an unchanged round trip (`docs/WRITING.md`) |
+| `GeometryRun::start`, `end`, `top_level`, `frame`, `resolved`, `relationships`, `container_flags`, `Instance::offset` and `slot` | positions and statistics of the file as read |
+
 ## [0.9.0]
 
 The Rust API of the core crate is smaller and typed, ahead of 1.0. Errors carry a kind, `Release` is the one way to name a target, one `Document` serves both kinds of file, and everything no outside caller needs moves behind an `unstable` feature. This release breaks Rust callers and has no deprecated aliases; the table under **Migrating from 0.8.0** gives the replacement for each removed name. The command-line tool, the C ABI, the npm package and the Python package behave as in 0.8.0.
@@ -478,7 +597,8 @@ The first release: a clean-room specification and reader for the SketchUp 2017 `
 - **Tools:** The Python instruments the format was decoded with, standard library only, including the frozen reference parser that serves as the differential oracle.
 - **Docs:** The SDK guide and the development retrospective and roadmap.
 
-[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/hew3d/skpwright/compare/v0.9.0...v0.10.0
 [0.8.0]: https://github.com/hew3d/skpwright/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/hew3d/skpwright/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/hew3d/skpwright/compare/v0.6.1...v0.7.0

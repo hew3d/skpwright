@@ -92,9 +92,9 @@
 //! let _ = skpwright::Release::R2017.number();
 //! ```
 //!
-//! `Model::to_archive` is crate-private.
+//! `Model` has no `to_archive`; it belongs to the unstable `RawModel`.
 //!
-//! ```compile_fail,E0624
+//! ```compile_fail,E0599
 //! let _ = skpwright::Model::to_archive;
 //! ```
 //!

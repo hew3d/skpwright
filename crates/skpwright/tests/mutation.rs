@@ -39,8 +39,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 use skpwright::unstable::mutation::{self, Rule};
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
-use skpwright::{Diagnostic, Model, Release, WriteEnv};
+use skpwright::{Diagnostic, Release, WriteEnv};
 
 /// The cells no committed file can kill, by rule, release and reason.
 /// Each is checked to be asked and to survive (below), so an entry cannot

@@ -61,15 +61,15 @@ pub fn open(bytes: &[u8]) -> Result<(Info, Model), String> {
     let model = Model::parse(bytes).map_err(|e| e.to_string())?;
     // A model of a revision newer than the library knows is read as the
     // newest known; the diagnostic keeps the file's own number.
-    let newer = model.diagnostics.iter().find_map(|d| match d {
+    let newer = model.diagnostics().iter().find_map(|d| match d {
         skpwright::Diagnostic::NewerRevision { revision, .. } => Some(*revision),
         _ => None,
     });
     let info = info(
-        model.container,
+        model.container(),
         model.release(),
-        model.version.clone(),
-        newer.or(model.revision),
+        model.version().to_string(),
+        newer.or(model.revision()),
     );
     Ok((info, model))
 }
@@ -104,7 +104,7 @@ pub fn unix_time(seconds: f64) -> Result<u32, String> {
 
 /// The stored thumbnail, else the preview; the bytes as the file holds them.
 pub fn thumbnail(model: &Model) -> Option<&[u8]> {
-    model.thumbnail.as_deref().or(model.preview.as_deref())
+    model.thumbnail().or_else(|| model.preview())
 }
 
 /// Write `model` for `release`: the bytes and the notes.
@@ -276,12 +276,12 @@ mod tests {
     #[test]
     fn the_thumbnail_comes_before_the_preview() {
         let (_, mut model) = open(&corpus("2017/box.skp")).unwrap();
-        model.thumbnail = Some(vec![1]);
-        model.preview = Some(vec![2]);
+        model.set_thumbnail(Some(vec![1])).unwrap();
+        model.set_preview(Some(vec![2])).unwrap();
         assert_eq!(thumbnail(&model), Some(&[1][..]));
-        model.thumbnail = None;
+        model.set_thumbnail(None).unwrap();
         assert_eq!(thumbnail(&model), Some(&[2][..]));
-        model.preview = None;
+        model.set_preview(None).unwrap();
         assert_eq!(thumbnail(&model), None);
     }
 

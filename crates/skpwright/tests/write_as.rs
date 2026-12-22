@@ -6,7 +6,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use skpwright::{Model, Release};
+use skpwright::unstable::raw::RawModel as Model;
+use skpwright::Release;
 
 fn corpus(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

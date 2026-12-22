@@ -4,8 +4,9 @@
 //! by SketchUp 2026, pin the flag bits; and the flags reach both public
 //! surfaces and both writers.
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
-use skpwright::{Container, Model};
+use skpwright::Container;
 
 fn corpus(name: &str) -> Vec<u8> {
     let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

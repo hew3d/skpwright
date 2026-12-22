@@ -8,8 +8,9 @@ mod common;
 mod written;
 
 use common::model;
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveTarget, Build};
-use skpwright::{Model, Release, RenderingOptions};
+use skpwright::{Release, RenderingOptions};
 use written::*;
 
 /// The byte of `0x697c` in a written file.

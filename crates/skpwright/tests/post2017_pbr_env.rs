@@ -4,8 +4,9 @@
 
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::{Features, PageEnvironment, RawModel as Model};
 use skpwright::unstable::ArchiveDocument as Document;
-use skpwright::{Environment, Features, Model, PageEnvironment, PbrMaterial, PbrTexture, WriteEnv};
+use skpwright::{Environment, PbrMaterial, PbrTexture, WriteEnv};
 
 const FILES: [&str; 20] = [
     "f-material-pbr",
@@ -64,9 +65,8 @@ fn pbr(m: &Model) -> &PbrMaterial {
 
 fn material_name(m: &Model, i: usize) -> &str {
     match &m.materials[i] {
-        skpwright::Material::Solid { name, .. } | skpwright::Material::Textured { name, .. } => {
-            name
-        }
+        skpwright::unstable::raw::Material::Solid { name, .. }
+        | skpwright::unstable::raw::Material::Textured { name, .. } => name,
     }
 }
 
@@ -177,7 +177,7 @@ fn a_full_material() {
     // Not a texture of the material itself.
     assert!(matches!(
         m.materials[m.features.material_pbr[0].0],
-        skpwright::Material::Solid { .. }
+        skpwright::unstable::raw::Material::Solid { .. }
     ));
 }
 
@@ -211,7 +211,7 @@ fn opacity_is_not_a_physically_based_property() {
         }
     );
     let i = m.features.material_pbr[0].0;
-    let skpwright::Material::Solid { opacity, .. } = &m.materials[i] else {
+    let skpwright::unstable::raw::Material::Solid { opacity, .. } = &m.materials[i] else {
         panic!("solid")
     };
     assert_eq!(*opacity, 0.4);
@@ -792,7 +792,7 @@ fn a_slot_in_another_folder_is_written_only_with_its_image() {
         let mut m = model("g-pbr-full");
         assert!(m.materials.iter().any(|x| matches!(
             x,
-            skpwright::Material::Solid { name, .. } if name == "Default"
+            skpwright::unstable::raw::Material::Solid { name, .. } if name == "Default"
         )));
         set_metallic_path(&mut m, path.into());
         if !image {
@@ -842,7 +842,7 @@ fn two_pbr_materials() -> Model {
     let first = material_at(&m, "PbrFull");
     let mut second = m.materials[first].clone();
     match &mut second {
-        skpwright::Material::Solid { name, .. } => *name = "PbrTwo".into(),
+        skpwright::unstable::raw::Material::Solid { name, .. } => *name = "PbrTwo".into(),
         _ => panic!("a solid material"),
     }
     let mut p = pbr(&m).clone();
@@ -951,7 +951,7 @@ fn a_slot_image_shared_with_another_materials_texture_is_read_and_rewritten() {
     let mut m = two_pbr_materials();
     let image = pbr_named(&m, "PbrTwo").normal.clone().unwrap().png;
     let first = material_at(&m, "PbrFull");
-    m.materials[first] = skpwright::Material::Textured {
+    m.materials[first] = skpwright::unstable::raw::Material::Textured {
         name: "PbrFull".into(),
         texture: Some("own.png".into()),
         applied_size_in: Some((1.0, 1.0)),
@@ -1002,7 +1002,7 @@ fn textured_pbr(keep: &[(usize, u32)]) -> Model {
     let mut m = model("g-pbr-full");
     let first = material_at(&m, "PbrFull");
     let image = slots(pbr(&m))[0].png.clone();
-    m.materials[first] = skpwright::Material::Textured {
+    m.materials[first] = skpwright::unstable::raw::Material::Textured {
         name: "PbrFull".into(),
         texture: Some("own.png".into()),
         applied_size_in: Some((1.0, 1.0)),
@@ -1145,7 +1145,7 @@ fn the_texture_given_as_a_whole_entry_name_is_refused() {
     let write = |m: &Model| Document::from_model_with(m, env());
     let mut m = model("g-pbr-full");
     let index = m.features.material_pbr[0].0;
-    m.materials[index] = skpwright::Material::Textured {
+    m.materials[index] = skpwright::unstable::raw::Material::Textured {
         name: "PbrFull".into(),
         texture: Some("own.png".into()),
         applied_size_in: Some((10.0, 10.0)),
@@ -1192,7 +1192,7 @@ fn an_environment_entry_named_in_another_case_is_refused() {
 fn a_slot_named_like_the_texture_in_another_case_is_refused() {
     let mut m = model("g-pbr-full");
     let index = m.features.material_pbr[0].0;
-    m.materials[index] = skpwright::Material::Textured {
+    m.materials[index] = skpwright::unstable::raw::Material::Textured {
         name: "PbrFull".into(),
         texture: Some("own.png".into()),
         applied_size_in: Some((10.0, 10.0)),
@@ -1786,7 +1786,7 @@ fn a_slot_at_another_materials_preview_leaves_the_preview() {
         assert_no_diagnostics("box-mat-alu", &m);
         let mut material = donor.materials[material_at(&donor, "PbrFull")].clone();
         match &mut material {
-            skpwright::Material::Solid { name, .. } => *name = "PbrTwo".into(),
+            skpwright::unstable::raw::Material::Solid { name, .. } => *name = "PbrTwo".into(),
             _ => panic!("a solid material"),
         }
         let mut p = pbr(&donor).clone();
@@ -1980,9 +1980,8 @@ fn a_slot_in_another_materials_folder_as_the_file_names_it_is_read_and_rewritten
 fn set_name(m: &mut Model, from: &str, to: &str) {
     let at = material_at(m, from);
     match &mut m.materials[at] {
-        skpwright::Material::Solid { name, .. } | skpwright::Material::Textured { name, .. } => {
-            *name = to.into()
-        }
+        skpwright::unstable::raw::Material::Solid { name, .. }
+        | skpwright::unstable::raw::Material::Textured { name, .. } => *name = to.into(),
     }
 }
 
@@ -2072,7 +2071,7 @@ fn read_sharing_a_texture() -> Model {
     let mut m = two_pbr_materials();
     let image = pbr_named(&m, "PbrTwo").normal.clone().unwrap().png;
     let first = material_at(&m, "PbrFull");
-    m.materials[first] = skpwright::Material::Textured {
+    m.materials[first] = skpwright::unstable::raw::Material::Textured {
         name: "PbrFull".into(),
         texture: Some("own.png".into()),
         applied_size_in: Some((1.0, 1.0)),
@@ -2135,7 +2134,7 @@ fn removing_the_owner_of_a_shared_image_before_its_namesake_keeps_each_image() {
     let mut m = two_pbr_materials();
     let mut namesake = m.materials[material_at(&m, "PbrTwo")].clone();
     match &mut namesake {
-        skpwright::Material::Solid { name, .. } => *name = "a:b".into(),
+        skpwright::unstable::raw::Material::Solid { name, .. } => *name = "a:b".into(),
         _ => panic!("a solid material"),
     }
     let mut p = pbr_named(&m, "PbrTwo").clone();
@@ -2244,7 +2243,7 @@ fn replacing_the_texture_image_that_a_slot_shares_leaves_the_model_writable() {
     let mut m = two_pbr_materials();
     let old = pbr_named(&m, "PbrTwo").normal.clone().unwrap().png;
     let first = material_at(&m, "PbrFull");
-    m.materials[first] = skpwright::Material::Textured {
+    m.materials[first] = skpwright::unstable::raw::Material::Textured {
         name: "PbrFull".into(),
         texture: Some("own.png".into()),
         applied_size_in: Some((1.0, 1.0)),
@@ -2264,13 +2263,15 @@ fn replacing_the_texture_image_that_a_slot_shares_leaves_the_model_writable() {
     let new = [&old[..], &[0]].concat();
     let at = material_at(&m, "PbrFull");
     match &mut m.materials[at] {
-        skpwright::Material::Textured { image_bytes, .. } => *image_bytes = Some(new.clone()),
+        skpwright::unstable::raw::Material::Textured { image_bytes, .. } => {
+            *image_bytes = Some(new.clone())
+        }
         _ => panic!("a textured material"),
     }
 
     for back in old_image_moves_off(&m, "PbrTwo", target, &old) {
         match &back.materials[material_at(&back, "PbrFull")] {
-            skpwright::Material::Textured { image_bytes, .. } => {
+            skpwright::unstable::raw::Material::Textured { image_bytes, .. } => {
                 assert_eq!(image_bytes.as_ref(), Some(&new))
             }
             _ => panic!("a textured material"),

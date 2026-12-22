@@ -1,0 +1,855 @@
+//! Geometry input: edges, faces and curves from points, and changing them.
+
+use std::collections::{HashMap, HashSet};
+use std::f64::consts::TAU;
+
+use crate::edit::gone;
+use crate::edit_draw::{drawn_mut, in_run, painted_mut};
+use crate::handles::Container;
+use crate::mesh::dot;
+use crate::tables::Elem;
+use crate::twin::Length;
+use crate::weld::{pair, Weld};
+use crate::{
+    Arc, Curve, CurveArc, CurveId, EdgeId, Entities, EntityId, Error, FaceId, FaceTexture,
+    Material, MaterialId, MeshEdge, MeshFace, Model, Owner, OwnerId, VertexId, METERS_PER_INCH,
+};
+
+/// How far an arc's start may be from the end of its chain, in inches.
+const ARC_START: f64 = 1e-6;
+/// How far an arc's radius may be from the length of its x axis, relative.
+const ARC_SHAPE: f64 = 1e-9;
+/// The Newell sum of a loop in units of its extent below which its
+/// direction is only rounding.
+const NO_AREA: f64 = 4.0 * f64::EPSILON;
+
+fn finite(points: &[[f64; 3]]) -> Result<(), Error> {
+    if points.iter().flatten().all(|x| x.is_finite()) {
+        return Ok(());
+    }
+    Err(Error::invalid_input("a coordinate is not finite".into()))
+}
+
+/// The points of a loop without repeats, the closing one included.
+fn cleaned(points: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, Error> {
+    finite(points)?;
+    let mut ring = points.to_vec();
+    ring.dedup();
+    while ring.len() > 1 && ring.first() == ring.last() {
+        ring.pop();
+    }
+    if ring.len() < 3 {
+        return Err(Error::invalid_input(
+            "a loop has fewer than three points".into(),
+        ));
+    }
+    Ok(ring)
+}
+
+/// The Newell sum of a loop, taken from its first point and in units of its
+/// extent.
+fn newell(ring: &[[f64; 3]]) -> [f64; 3] {
+    let Some(&o) = ring.first() else {
+        return [0.0; 3];
+    };
+    let from = |p: [f64; 3]| [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+    let extent = (ring.iter().flat_map(|&p| from(p))).fold(0.0f64, |e, x| e.max(x.abs()));
+    let mut n = [0.0; 3];
+    if extent == 0.0 {
+        return n;
+    }
+    for (k, &p) in ring.iter().enumerate() {
+        let a = from(p).map(|x| x / extent);
+        let b = from(ring[(k + 1) % ring.len()]).map(|x| x / extent);
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    n
+}
+
+/// The unit normal about which a loop runs counter-clockwise.
+fn unit_normal(ring: &[[f64; 3]]) -> Result<[f64; 3], Error> {
+    let n = newell(ring);
+    let length = dot(n, n).sqrt();
+    if length > NO_AREA && length.is_finite() {
+        return Ok(n.map(|x| x / length));
+    }
+    Err(Error::invalid_input("the loop bounds no area".into()))
+}
+
+/// Which way a loop runs about a normal: positive counter-clockwise, 0 for
+/// neither.
+fn turn(ring: &[[f64; 3]], normal: [f64; 3]) -> f64 {
+    let about = dot(newell(ring), normal);
+    if about.abs() > NO_AREA {
+        about
+    } else {
+        0.0
+    }
+}
+
+/// A chain through member edges: each edge's place in the list of members
+/// and whether it runs against the chain.
+type Chain = Vec<(usize, bool)>;
+
+/// The one open or closed chain edges form, given by their ends, and run
+/// through from where `start` says, of the vertices it may start at. At the
+/// start of a closed chain it goes to the neighbor `ahead` puts first.
+fn chain(
+    ends: &[[u32; 2]],
+    start: impl FnOnce(&[u32]) -> Result<u32, Error>,
+    ahead: impl Fn(u32) -> f64,
+) -> Result<Chain, Error> {
+    let broken = || Error::invalid_input("the edges do not form one chain".into());
+    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, &[a, b]) in ends.iter().enumerate() {
+        if a == b {
+            return Err(broken());
+        }
+        at.entry(a).or_default().push(i);
+        at.entry(b).or_default().push(i);
+    }
+    if ends.is_empty() || at.values().any(|e| e.len() > 2) {
+        return Err(broken());
+    }
+    let mut starts: Vec<u32> = at.iter().filter(|x| x.1.len() == 1).map(|x| *x.0).collect();
+    if starts.is_empty() {
+        starts.extend(at.keys());
+    } else if starts.len() != 2 {
+        return Err(broken());
+    }
+    starts.sort_unstable();
+    let mut vertex = start(&starts)?;
+    let beyond = |i: usize, v: u32| {
+        if ends[i][0] == v {
+            ends[i][1]
+        } else {
+            ends[i][0]
+        }
+    };
+    let mut next = (at[&vertex].iter().copied())
+        .min_by(|&i, &j| ahead(beyond(i, vertex)).total_cmp(&ahead(beyond(j, vertex))));
+    let mut out = Vec::with_capacity(ends.len());
+    while let Some(i) = next.filter(|_| out.len() < ends.len()) {
+        out.push((i, ends[i][0] != vertex));
+        vertex = beyond(i, vertex);
+        next = at[&vertex].iter().copied().find(|&j| j != i);
+    }
+    // Several closed chains, or an open one beside closed ones.
+    let mut met = vec![false; ends.len()];
+    let once = |&(i, _): &(usize, bool)| !std::mem::replace(&mut met[i], true);
+    if out.len() != ends.len() || !out.iter().all(once) {
+        return Err(broken());
+    }
+    Ok(out)
+}
+
+/// The chain of a plain curve's edges, which are at `members` in the edge
+/// list: it runs the way most of them do, a closed one from the start of
+/// the first in the list.
+fn plain_chain(ends: &[[u32; 2]], members: &[usize]) -> Result<Chain, Error> {
+    let first = (0..ends.len()).min_by_key(|&i| members[i]).map(|i| ends[i]);
+    let start = |starts: &[u32]| {
+        let [a, _] = first.unwrap_or_default();
+        Ok(if starts.contains(&a) { a } else { starts[0] })
+    };
+    let mut chain = chain(ends, start, |_| 0.0)?;
+    let against = chain.iter().filter(|x| x.1).count();
+    if 2 * against > chain.len() {
+        chain.reverse();
+        chain.iter_mut().for_each(|x| x.1 = !x.1);
+    }
+    Ok(chain)
+}
+
+/// The arc as the raw structs hold it, when both writers would store the
+/// one meant.
+fn raw_arc(arc: &CurveArc) -> Result<Arc, Error> {
+    finite(&[
+        arc.center,
+        arc.normal,
+        arc.x_axis,
+        arc.y_axis,
+        [arc.radius, arc.start_rad, arc.end_rad],
+    ])?;
+    // The stream container holds the radius as the length of the x axis,
+    // the archive container as a number beside it.
+    let length = |a: [f64; 3]| dot(a, a).sqrt();
+    let (n, x, y) = (length(arc.normal), length(arc.x_axis), length(arc.y_axis));
+    let is_radius = |l: f64| (l - arc.radius).abs() <= ARC_SHAPE * l.max(arc.radius.abs());
+    if !is_radius(x) {
+        return Err(Error::invalid_input(
+            "the arc's radius is not the length of its x axis".into(),
+        ));
+    }
+    // A sheared or elliptical arc is not put into order by the writers.
+    let square = |a, b, scale: f64| dot(a, b).abs() <= ARC_SHAPE * scale;
+    if (n - 1.0).abs() > ARC_SHAPE
+        || !is_radius(y)
+        || !square(arc.x_axis, arc.y_axis, x * y)
+        || !square(arc.x_axis, arc.normal, x * n)
+        || !square(arc.y_axis, arc.normal, y * n)
+    {
+        return Err(Error::invalid_input("the arc is not circular".into()));
+    }
+    let mut raw = Arc {
+        normal: arc.normal,
+        start_rad: arc.start_rad,
+        end_rad: arc.end_rad,
+        ..Default::default()
+    };
+    raw.set_center_in(arc.center);
+    raw.set_x_axis_in(arc.x_axis);
+    raw.set_y_axis_in(arc.y_axis);
+    raw.set_radius_in(arc.radius);
+    Ok(raw)
+}
+
+/// Points of a container's mesh: loops as its vertices, and the edge drawn
+/// last.
+struct Laid {
+    run: usize,
+    rings: Vec<Vec<u32>>,
+    edge: u32,
+}
+
+impl Model {
+    /// The lookups of a container's mesh, which is that of the run at `run`.
+    fn weld(&mut self, within: Entities, run: usize) -> &mut Weld {
+        let mesh = &self.raw.geometry[run].mesh;
+        (self.tables.welds.entry(Container::of(within))).or_insert_with(|| Weld::of(mesh))
+    }
+
+    /// Drop what is kept of where a container's vertices and edges are.
+    /// Every removal from its vertex or edge list calls this.
+    pub(crate) fn forget_weld(&mut self, within: Entities) {
+        self.tables.welds.remove(&Container::of(within));
+    }
+
+    /// Put chains of points into a mesh, using the vertices and edges it
+    /// has at those places and adding the others; closed ones get the edge
+    /// back to their first point too.
+    fn lay(
+        &mut self,
+        within: Entities,
+        chains: &[Vec<[f64; 3]>],
+        closed: bool,
+    ) -> Result<Laid, Error> {
+        let run = self.run_of_container(within)?;
+        let mut weld = std::mem::take(self.weld(within, run));
+        let laid = self.carry(|m| m.lay_with(within, run, &mut weld, chains, closed));
+        self.tables.welds.insert(Container::of(within), weld);
+        laid
+    }
+
+    fn lay_with(
+        &mut self,
+        within: Entities,
+        run: usize,
+        weld: &mut Weld,
+        chains: &[Vec<[f64; 3]>],
+        closed: bool,
+    ) -> Result<Laid, Error> {
+        // What is to be added is found before anything is.
+        let mesh = &self.raw.geometry[run].mesh;
+        let (vertices, edges) = (mesh.vertices.len(), mesh.edges.len());
+        let points: usize = chains.iter().map(Vec::len).sum();
+        if vertices.max(edges) + points > u32::MAX as usize {
+            return Err(Error::limit("the mesh has no room left".into()));
+        }
+        let mut added = Weld::default();
+        let mut new_points = Vec::new();
+        let mut rings = Vec::with_capacity(chains.len());
+        for chain in chains {
+            let ring = chain.iter().map(|&p| {
+                let held = weld.vertex(p).or_else(|| added.vertex(p));
+                held.unwrap_or_else(|| {
+                    let v = (vertices + new_points.len()) as u32;
+                    added.put(p, v);
+                    new_points.push(p);
+                    v
+                })
+            });
+            rings.push(ring.collect::<Vec<u32>>());
+        }
+        let held = weld.edges(mesh);
+        let mut new_edges: Vec<(u32, u32)> = Vec::new();
+        let mut added = HashMap::new();
+        let mut edge = 0;
+        for ring in &rings {
+            let last = ring.len() - usize::from(!closed);
+            for k in 0..last {
+                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                let known = held.get(&pair(a, b)).or_else(|| added.get(&pair(a, b)));
+                edge = known.copied().unwrap_or_else(|| {
+                    let at = (edges + new_edges.len()) as u32;
+                    added.insert(pair(a, b), at);
+                    new_edges.push((a, b));
+                    at
+                });
+            }
+        }
+        let laid = Laid { run, rings, edge };
+        if new_edges.is_empty() {
+            return Ok(laid);
+        }
+        let pids = (0..new_points.len() + new_edges.len())
+            .map(|_| self.next_pid())
+            .collect::<Result<Vec<u32>, Error>>()?;
+        let (point_pids, edge_pids) = pids.split_at(new_points.len());
+        self.changed = true;
+        let c = Container::of(within);
+        let run = &mut self.raw.geometry[run];
+        weld.complete(run);
+        let mesh = &mut run.mesh;
+        for (&p, &pid) in new_points.iter().zip(point_pids) {
+            let at = mesh.vertices.len();
+            mesh.vertices.push(p.map(|x| x * METERS_PER_INCH));
+            mesh.vertices_in.push(p);
+            mesh.vertex_pids.push(pid);
+            self.tables.elements.push(c, Elem::Vertex, at);
+            weld.put(p, at as u32);
+        }
+        for (&(v0, v1), &pid) in new_edges.iter().zip(edge_pids) {
+            let at = mesh.edges.len();
+            mesh.edges.push(MeshEdge {
+                pid,
+                v0,
+                v1,
+                ..Default::default()
+            });
+            self.tables.elements.push(c, Elem::Edge, at);
+        }
+        weld.edges(mesh).extend(added);
+        Ok(laid)
+    }
+
+    /// Draw an edge between two points, in inches. A vertex already at
+    /// exactly one of them is used, and an edge that joins them already is
+    /// returned. Two equal points are
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind).
+    pub fn add_edge(
+        &mut self,
+        within: Entities,
+        a: [f64; 3],
+        b: [f64; 3],
+    ) -> Result<EdgeId, Error> {
+        finite(&[a, b])?;
+        if a == b {
+            return Err(Error::invalid_input("the edge has no length".into()));
+        }
+        let laid = self.lay(within, &[vec![a, b]], false)?;
+        Ok(self.edge_at(Container::of(within), laid.edge as usize))
+    }
+
+    /// Draw a face from its outer loop and the loops of its holes, in
+    /// inches, with the edges that are not there yet. Points weld to the
+    /// vertices at exactly the same place.
+    ///
+    /// The front of the face is the side from which the outer loop runs
+    /// counter-clockwise; a hole may run either way. Repeated and closing
+    /// points are dropped. A loop of fewer than three points or of no area
+    /// is [`ErrorKind::InvalidInput`](crate::ErrorKind). Nothing else is
+    /// checked: not that the points are in one plane, that a loop does not
+    /// cross itself, or that a hole lies in the outer loop.
+    pub fn add_face(
+        &mut self,
+        within: Entities,
+        outer: &[[f64; 3]],
+        holes: &[&[[f64; 3]]],
+    ) -> Result<FaceId, Error> {
+        self.check_container(within)?;
+        let outer = cleaned(outer)?;
+        let normal = unit_normal(&outer)?;
+        let mut loops = vec![outer];
+        for hole in holes {
+            let mut hole = cleaned(hole)?;
+            match turn(&hole, normal) {
+                t if t > 0.0 => {}
+                t if t < 0.0 => hole.reverse(),
+                _ => {
+                    return Err(Error::invalid_input(
+                        "a hole bounds no area of the face".into(),
+                    ))
+                }
+            }
+            loops.push(hole);
+        }
+        let pid = self.next_pid()?;
+        let laid = self.lay(within, &loops, true)?;
+        let mut rings = laid.rings.into_iter();
+        let face = MeshFace {
+            pid,
+            outer: rings.next().unwrap_or_default(),
+            holes: rings.collect(),
+            normal,
+            ..Default::default()
+        };
+        let (within, n) =
+            self.push_element(within, Elem::Face, laid.run, |r| &mut r.mesh.faces, face);
+        Ok(FaceId { within, n })
+    }
+
+    /// Make a curve of edges that form one open or closed chain, given in
+    /// any order; with `arc`, an arc or a circle, whose start has to be an
+    /// end of the chain (any vertex of a closed one), to within 1e-6 inch.
+    ///
+    /// Edges that do not form one chain, an edge that is in a curve
+    /// already, and an arc that is not circular (a normal of unit length,
+    /// two axes of the radius's length square to it and to each other) are
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind). So is an arc that
+    /// starts elsewhere than at an end: some files hold such arcs, which
+    /// pass through a read and a write untouched, and whose edges can be
+    /// added here as a plain curve.
+    ///
+    /// The edges are put in the order of the chain within the places they
+    /// have among the container's edges, and turned to run along it: from
+    /// the arc's start towards its end, and for a plain curve the way most of
+    /// them run.
+    pub fn add_curve(
+        &mut self,
+        within: Entities,
+        edges: &[EdgeId],
+        arc: Option<CurveArc>,
+    ) -> Result<CurveId, Error> {
+        self.check_container(within)?;
+        let raw = arc.as_ref().map(raw_arc).transpose()?;
+        let mut members = Vec::with_capacity(edges.len());
+        let mut ends = Vec::with_capacity(edges.len());
+        let mut given = HashSet::new();
+        for &id in edges {
+            let edge = self.edge(id).ok_or_else(|| gone("edge"))?;
+            if id.within != Container::of(within) {
+                return Err(Error::invalid_input(
+                    "an edge is in another container".into(),
+                ));
+            }
+            if edge.curve().is_some() {
+                return Err(Error::invalid_input("an edge is in a curve already".into()));
+            }
+            if !given.insert(id) {
+                return Err(Error::invalid_input("an edge is given twice".into()));
+            }
+            let Some(Owner::Edge(_, at)) = self.raw_owner(id.into()) else {
+                return Err(gone("edge"));
+            };
+            members.push(at);
+            ends.push(edge.ends().map(|v| self.vertex_position(v)));
+        }
+        let run = self.tables.run(within);
+        let run = run.ok_or_else(|| Error::invalid_input("the curve has no edge".into()))?;
+        let order = match &arc {
+            None => plain_chain(&ends, &members)?,
+            Some(arc) => self.arc_chain(run, &ends, arc)?,
+        };
+        let pid = self.next_pid()?;
+        self.carry(|m| m.make_curve(within, run, edges, &members, &order, raw, pid))
+    }
+
+    /// Put a curve of member edges in order into the run at `run`.
+    #[allow(clippy::too_many_arguments)]
+    fn make_curve(
+        &mut self,
+        within: Entities,
+        run: usize,
+        edges: &[EdgeId],
+        members: &[usize],
+        order: &Chain,
+        raw: Option<Arc>,
+        pid: u32,
+    ) -> Result<CurveId, Error> {
+        self.order_members(within, run, edges, members, order)?;
+        self.weld(within, run);
+        let held = &mut self.raw.geometry[run];
+        let index = held.curves.len() as u32;
+        // An edge may name a curve the run does not hold, and keeps doing so;
+        // one that names this place would become a member of the new curve.
+        if let Some(weld) = self.tables.welds.get_mut(&Container::of(within)) {
+            weld.free_curve(&mut held.mesh, index);
+        }
+        for &at in members {
+            held.mesh.edges[at].curve = Some(index);
+        }
+        let count = members.len() as u32;
+        // The list of the plain curves' counts, unless the model has some
+        // and no list. The curves are gone through for the first plain one
+        // alone.
+        let listed =
+            || !held.curve_members.is_empty() || held.curves.iter().all(|c| c.arc.is_some());
+        if raw.is_none() && listed() {
+            held.curve_members.push(count);
+        }
+        let curve = Curve {
+            pid,
+            members: count,
+            arc: raw,
+        };
+        let (within, n) = self.push_element(within, Elem::Curve, run, |r| &mut r.curves, curve);
+        Ok(CurveId { within, n })
+    }
+
+    fn vertex_position(&self, v: VertexId) -> u32 {
+        let elements = &self.tables.elements;
+        let at = elements.position(v.within, Elem::Vertex, v.n, usize::MAX);
+        at.map_or(u32::MAX, |p| p as u32)
+    }
+
+    /// The chain of an arc's edges, from the vertex at its start on.
+    fn arc_chain(&self, run: usize, ends: &[[u32; 2]], arc: &CurveArc) -> Result<Chain, Error> {
+        let mesh = &self.raw.geometry[run].mesh;
+        let from_center = |v: u32| -> [f64; 3] {
+            let p = mesh.inches_of(v as usize, crate::stream_build::inch_v);
+            std::array::from_fn(|k| p[k] - arc.center[k])
+        };
+        let (sin, cos) = arc.start_rad.sin_cos();
+        let first: [f64; 3] = std::array::from_fn(|k| arc.x_axis[k] * cos + arc.y_axis[k] * sin);
+        let off = |v: u32| {
+            let d = from_center(v);
+            let d: [f64; 3] = std::array::from_fn(|k| d[k] - first[k]);
+            dot(d, d).sqrt()
+        };
+        let start = |starts: &[u32]| {
+            let near = starts.iter().map(|&v| (off(v), v));
+            near.min_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|x| x.0 <= ARC_START)
+                .map(|x| x.1)
+                .ok_or_else(|| {
+                    Error::invalid_input("the arc does not start at an end of the edges".into())
+                })
+        };
+        let ahead = |v: u32| {
+            let d = from_center(v);
+            let angle = dot(d, arc.y_axis).atan2(dot(d, arc.x_axis));
+            (angle - arc.start_rad).rem_euclid(TAU)
+        };
+        chain(ends, start, ahead)
+    }
+
+    /// Put member edges (`ids`, at the positions `members`) into the order
+    /// of their chain, within the places they have, and turn those that run
+    /// against it. Whatever names an edge by its position, or a point on it
+    /// by a parameter, follows.
+    fn order_members(
+        &mut self,
+        within: Entities,
+        run: usize,
+        ids: &[EdgeId],
+        members: &[usize],
+        order: &Chain,
+    ) -> Result<(), Error> {
+        let mut places = members.to_vec();
+        places.sort_unstable();
+        // By place, the position of the edge that takes it.
+        let from: Vec<usize> = order.iter().map(|&(i, _)| members[i]).collect();
+        let moved = places != from;
+        if moved {
+            // Of two edges with one id the first is the one it names, and
+            // which that is must not change.
+            for &id in ids {
+                if self.edge(id).is_some_and(|e| e.persistent_id() != 0) {
+                    self.ensure_own_pid(id.into())?;
+                }
+            }
+        }
+        let turned: Vec<EdgeId> = (order.iter().filter(|x| x.1)).map(|x| ids[x.0]).collect();
+        self.turn_parameters(&turned);
+
+        self.weld(within, run);
+        self.changed = true;
+        let held = &mut self.raw.geometry[run];
+        let c = Container::of(within);
+        if let Some(weld) = self.tables.welds.get_mut(&c) {
+            weld.complete(held);
+        }
+        let edges = &mut held.mesh.edges;
+        for &(i, against) in order {
+            if against {
+                let e = &mut edges[members[i]];
+                std::mem::swap(&mut e.v0, &mut e.v1);
+            }
+        }
+        if !moved {
+            return Ok(());
+        }
+        let len = edges.len();
+        let taken: Vec<MeshEdge> = from.iter().map(|&at| edges[at]).collect();
+        for (&place, edge) in places.iter().zip(taken) {
+            edges[place] = edge;
+        }
+        let to: HashMap<usize, usize> = from.iter().copied().zip(places.iter().copied()).collect();
+        if let Some(known) = self.tables.welds.get_mut(&c).and_then(Weld::known_edges) {
+            for &place in &places {
+                let e = &edges[place];
+                if let Some(at) = known.get_mut(&pair(e.v0, e.v1)) {
+                    // Of the edges between two vertices, any will do.
+                    *at = place as u32;
+                }
+            }
+        }
+        let table = self.tables.elements.table(c, Elem::Edge, len);
+        table.rearrange(&places, &from);
+        let to = |owner| match owner {
+            Owner::Edge(r, at) if r == run => Owner::Edge(r, to.get(&at).copied().unwrap_or(at)),
+            _ => owner,
+        };
+        for held in &mut self.raw.dictionaries {
+            held.owner = to(held.owner);
+        }
+        self.raw.carried.move_nested(|owner| Some(to(owner)));
+        Ok(())
+    }
+
+    /// Edges are about to swap their ends: a parameter along one, which an
+    /// anchor holds, counts from the other end.
+    fn turn_parameters(&mut self, turned: &[EdgeId]) {
+        const ON_EDGE: u32 = 5;
+        if turned.is_empty() {
+            return;
+        }
+        let names = |def_index, a: &crate::settings::Anchor| {
+            if a.kind != ON_EDGE {
+                return false;
+            }
+            let from = self.entities_of_map(def_index);
+            let entity = from.and_then(|f| self.anchored(f, a.entity, &a.path, false));
+            matches!(entity, Some((EntityId::Edge(e), _)) if turned.contains(&e))
+        };
+        let texts: Vec<bool> = (self.raw.texts.iter())
+            .map(|t| names(t.def_index, &t.anchor))
+            .collect();
+        let dimensions: Vec<[bool; 2]> = (self.raw.dimensions.iter())
+            .map(|d| [&d.start, &d.end].map(|a| names(d.def_index, a)))
+            .collect();
+        let turn = |a: &mut crate::settings::Anchor| a.point_m[0] = 1.0 - a.point_m[0];
+        if texts.contains(&true) {
+            let held = self.raw.texts.iter_mut().zip(&texts);
+            held.filter(|x| *x.1).for_each(|x| turn(&mut x.0.anchor));
+        }
+        if dimensions.iter().flatten().any(|&x| x) {
+            for (d, [start, end]) in self.raw.dimensions.iter_mut().zip(dimensions) {
+                if start {
+                    turn(&mut d.start);
+                }
+                if end {
+                    turn(&mut d.end);
+                }
+            }
+        }
+    }
+
+    /// Move a vertex, in inches. The normals of the faces that use it stay:
+    /// [`recompute_normal`](Self::recompute_normal) takes a face's anew.
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind) when another vertex of
+    /// the container is there already.
+    pub fn set_point(&mut self, v: VertexId, to: [f64; 3]) -> Result<(), Error> {
+        let was = self.point(v).ok_or_else(|| gone("vertex"))?;
+        if was.same_bits(&to) {
+            return Ok(());
+        }
+        finite(&[to])?;
+        let Some(Owner::Vertex(run, at)) = self.raw_owner(v.into()) else {
+            return Err(gone("vertex"));
+        };
+        let weld = self.weld(v.within.entities(), run);
+        if weld.taken(to, at as u32) {
+            return Err(Error::invalid_input(
+                "another vertex is at that point".into(),
+            ));
+        }
+        weld.take(was, at as u32);
+        weld.put(to, at as u32);
+        self.changed = true;
+        self.carry_but(Owner::Vertex(run, at), |m| {
+            if let Some(weld) = m.tables.welds.get_mut(&v.within) {
+                weld.complete(&mut m.raw.geometry[run]);
+            }
+        });
+        let run = &mut self.raw.geometry[run];
+        run.mesh.vertices[at] = to.map(|x| x * METERS_PER_INCH);
+        run.mesh.vertices_in[at] = to;
+        Ok(())
+    }
+
+    /// Take a face's normal anew from its outer loop, after its vertices
+    /// moved. [`ErrorKind::InvalidInput`](crate::ErrorKind) when that loop
+    /// bounds no area any more.
+    pub fn recompute_normal(&mut self, face: FaceId) -> Result<(), Error> {
+        let mut face = self.face_mut(face).ok_or_else(|| gone("face"))?;
+        face.recompute_normal()
+    }
+}
+
+in_run!(
+    /// An edge, to change it.
+    EdgeMut,
+    EdgeId,
+    edge,
+    edge_mut,
+    MeshEdge,
+    Edge,
+    mesh.edges
+);
+in_run!(
+    /// A face, to change it.
+    FaceMut,
+    FaceId,
+    face,
+    face_mut,
+    MeshFace,
+    Face,
+    mesh.faces
+);
+drawn_mut!(EdgeMut);
+painted_mut!(EdgeMut);
+drawn_mut!(FaceMut);
+
+impl EdgeMut<'_> {
+    /// Set whether the edge is soft.
+    pub fn set_soft(&mut self, soft: bool) -> Result<(), Error> {
+        if self.held().soft != soft {
+            self.raw().soft = soft;
+        }
+        Ok(())
+    }
+
+    /// Set whether the edge is smooth.
+    pub fn set_smooth(&mut self, smooth: bool) -> Result<(), Error> {
+        if self.held().smooth != smooth {
+            self.raw().smooth = smooth;
+        }
+        Ok(())
+    }
+}
+
+/// Whether two placements hold the same bits.
+fn same_texture(a: &FaceTexture, b: &FaceTexture) -> bool {
+    let bits = |t: &FaceTexture| -> Vec<u64> {
+        let sides = t.front.iter().chain(&t.back);
+        let extra = t.front_extra.iter().chain(&t.back_extra);
+        let pins = t.front_pins.iter().chain(&t.back_pins).flatten();
+        let all = sides.chain(extra).chain(pins);
+        all.map(|x| x.to_bits()).collect()
+    };
+    a.flags == b.flags && a.front_pins.len() == b.front_pins.len() && bits(a) == bits(b)
+}
+
+impl FaceMut<'_> {
+    /// The slot of the material to store in place of `was`; `None` when
+    /// that names it already.
+    fn repaint(
+        &mut self,
+        was: Option<u16>,
+        material: Option<MaterialId>,
+    ) -> Result<Option<Option<u16>>, Error> {
+        if let Some(m) = material {
+            self.model.material(m).ok_or_else(|| gone("material"))?;
+        }
+        if self.model.material_of_slot(was.unwrap_or(0)) == material {
+            return Ok(None);
+        }
+        let slot = material.map(|m| self.model.material_slot(m)).transpose()?;
+        Ok(Some(slot))
+    }
+
+    /// Set the material of the front side, or take it off.
+    pub fn set_front_material(&mut self, material: Option<MaterialId>) -> Result<(), Error> {
+        if let Some(slot) = self.repaint(self.held().front_material, material)? {
+            self.raw().front_material = slot;
+        }
+        Ok(())
+    }
+
+    /// Set the material of the back side, or take it off.
+    pub fn set_back_material(&mut self, material: Option<MaterialId>) -> Result<(), Error> {
+        if let Some(slot) = self.repaint(self.held().back_material, material)? {
+            self.raw().back_material = slot;
+        }
+        Ok(())
+    }
+
+    /// Set how the textures of both sides are placed, stored as given;
+    /// `None` for an unpositioned face. [`FaceTexture::fit`] gives the
+    /// matrix of a side.
+    pub fn set_texture(&mut self, texture: Option<FaceTexture>) -> Result<(), Error> {
+        let same = match (&self.held().texture, &texture) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same_texture(a, b),
+            _ => false,
+        };
+        if !same {
+            self.raw().texture = texture.map(Box::new);
+        }
+        Ok(())
+    }
+
+    /// Whether a side of the face is painted with a textured material.
+    fn textured(&self) -> bool {
+        let slots = [self.held().front_material, self.held().back_material];
+        slots.iter().any(|&slot| {
+            let id = self.model.material_of_slot(slot.unwrap_or(0));
+            let at = id.and_then(|m| self.model.tables.materials.position(m.0));
+            let held = at.and_then(|at| self.model.raw.materials.get(at));
+            matches!(held, Some(Material::Textured { .. }))
+        })
+    }
+
+    /// Turn the face over: its front becomes its back, with the materials
+    /// and the texture placements, so that each physical side looks as it
+    /// did. This is not what SketchUp's own reverse does, which keeps each
+    /// material on its side of the face.
+    pub fn reverse(&mut self) -> Result<(), Error> {
+        let textured = self.textured();
+        let face = self.raw();
+        if textured && face.texture.is_none() {
+            face.texture = Some(Box::new(FaceTexture::identity()));
+        }
+        face.normal = face.normal.map(|x| -x);
+        face.outer.reverse();
+        face.holes.iter_mut().for_each(|h| h.reverse());
+        std::mem::swap(&mut face.front_material, &mut face.back_material);
+        // Both sides are placed in one frame, taken from the front normal,
+        // and turning the normal turns its u axis alone.
+        // A placement belongs to its physical side, painted or not.
+        if let Some(t) = &mut face.texture {
+            for matrix in [&mut t.front, &mut t.back] {
+                for k in [0, 3, 6] {
+                    matrix[k] = -matrix[k];
+                }
+            }
+            for pin in t.front_pins.iter_mut().chain(&mut t.back_pins) {
+                pin[2] = -pin[2];
+            }
+            std::mem::swap(&mut t.front, &mut t.back);
+            std::mem::swap(&mut t.front_extra, &mut t.back_extra);
+            std::mem::swap(&mut t.front_pins, &mut t.back_pins);
+            t.flags.swap(0, 1);
+        }
+        Ok(())
+    }
+
+    /// See [`Model::recompute_normal`].
+    pub fn recompute_normal(&mut self) -> Result<(), Error> {
+        let mesh = &self.model.raw.geometry[self.run].mesh;
+        let points = |ring: &[u32]| -> Vec<[f64; 3]> {
+            let at = ring.iter().map(|&v| v as usize);
+            at.filter(|&v| v < mesh.vertices.len())
+                .map(|v| mesh.inches_of(v, crate::stream_build::inch_v))
+                .collect()
+        };
+        let normal = unit_normal(&points(&self.held().outer))?;
+        let holes = self.held().holes.iter();
+        let against: Vec<bool> = holes.map(|h| turn(&points(h), normal) < 0.0).collect();
+        if self.held().normal.same_bits(&normal) && !against.contains(&true) {
+            return Ok(());
+        }
+        let face = self.raw();
+        face.normal = normal;
+        for (hole, against) in face.holes.iter_mut().zip(against) {
+            if against {
+                hole.reverse();
+            }
+        }
+        Ok(())
+    }
+}

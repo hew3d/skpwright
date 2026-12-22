@@ -164,7 +164,7 @@ impl ArchiveDocument {
     /// from what the reader sees in the file are rewritten, so a camera
     /// read from the document and set back leaves every record as it was
     /// (the meter ↔ inch conversion is not exact in binary).
-    pub fn set_camera(&mut self, camera: &crate::Camera) -> Result<(), Error> {
+    pub fn set_camera(&mut self, camera: &crate::settings::Camera) -> Result<(), Error> {
         self.edit_tree(|root| {
             let c = root
                 .path_mut(&[0x01FA, 0x34BC])

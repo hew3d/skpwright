@@ -23,8 +23,9 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 
 use common::{corpus_bytes, model, sha256};
+use skpwright::unstable::raw::{Attributes, RawModel as Model};
 use skpwright::unstable::{ArchiveTarget, Build, Record, StreamDocument};
-use skpwright::{Attributes, Diagnostic, Dictionary, Model, Owner, Release, Value};
+use skpwright::{Diagnostic, Dictionary, Owner, Release, Value};
 use written::*;
 
 const BOX: &str = "2026/box.skp";
@@ -681,9 +682,8 @@ fn renaming_the_owner_keeps_its_blocks() {
 fn renaming_a_material_keeps_its_children() {
     let mut m = model(TWIN);
     match &mut m.materials[1] {
-        skpwright::Material::Solid { name, .. } | skpwright::Material::Textured { name, .. } => {
-            name.push('x')
-        }
+        skpwright::unstable::raw::Material::Solid { name, .. }
+        | skpwright::unstable::raw::Material::Textured { name, .. } => name.push('x'),
     }
     assert_eq!(trees(&parse(&to(&m, own_row(&m))), "outer"), corpus_trees());
 }
@@ -1686,7 +1686,7 @@ fn a_textured_material_keeps_its_dictionaries_through_a_stream_write() {
         let at = m
             .materials
             .iter()
-            .position(|x| matches!(x, skpwright::Material::Textured { .. }))
+            .position(|x| matches!(x, skpwright::unstable::raw::Material::Textured { .. }))
             .expect("a textured material");
         let owner = Owner::Material(at);
         m.dictionaries.retain(|a| a.owner != owner);
@@ -1698,7 +1698,7 @@ fn a_textured_material_keeps_its_dictionaries_through_a_stream_write() {
         let back = parse(&stream(&m, Release::R2017).0);
         assert!(matches!(
             back.materials[at],
-            skpwright::Material::Textured { .. }
+            skpwright::unstable::raw::Material::Textured { .. }
         ));
         assert_eq!(trees(&back, "textured"), [(owner, added[0].clone())]);
     }

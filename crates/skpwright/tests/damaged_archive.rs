@@ -6,7 +6,8 @@
 
 use std::path::PathBuf;
 
-use skpwright::{Diagnostic, Model};
+use skpwright::unstable::raw::RawModel as Model;
+use skpwright::Diagnostic;
 
 fn corpus(rel: &str) -> Vec<u8> {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

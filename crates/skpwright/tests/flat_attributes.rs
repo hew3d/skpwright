@@ -13,11 +13,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use common::{corpus_bytes, model};
+use skpwright::unstable::raw::{AttrValue, Attribute, Attributes, RawModel as Model};
 use skpwright::unstable::{Record, StreamDocument};
-use skpwright::{
-    AttrValue, Attribute, Attributes, Container, Diagnostic, Dictionary, Model, Owner, Release,
-    Value,
-};
+use skpwright::{Container, Diagnostic, Dictionary, Owner, Release, Value};
 use written::*;
 
 /// The keys an option set holds, other than the `Print.*` ones.

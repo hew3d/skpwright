@@ -5,18 +5,18 @@
 
 use std::path::PathBuf;
 
-fn model(name: &str) -> skpwright::Model {
+fn model(name: &str) -> skpwright::unstable::raw::RawModel {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../../corpus/2017");
     p.push(name);
-    skpwright::Model::parse(&std::fs::read(p).unwrap()).unwrap()
+    skpwright::unstable::raw::RawModel::parse(&std::fs::read(p).unwrap()).unwrap()
 }
 
-fn textured_bytes(m: &skpwright::Model) -> Vec<u8> {
+fn textured_bytes(m: &skpwright::unstable::raw::RawModel) -> Vec<u8> {
     m.materials
         .iter()
         .find_map(|mat| match mat {
-            skpwright::Material::Textured { image_bytes, .. } => image_bytes.clone(),
+            skpwright::unstable::raw::Material::Textured { image_bytes, .. } => image_bytes.clone(),
             _ => None,
         })
         .expect("a textured material with image bytes")
@@ -59,7 +59,7 @@ fn shared_texture_material_resolves_the_owners_bytes() {
         m.materials
             .iter()
             .find_map(|mat| match mat {
-                skpwright::Material::Textured {
+                skpwright::unstable::raw::Material::Textured {
                     name, image_bytes, ..
                 } if name == want => Some(image_bytes.clone()),
                 _ => None,
@@ -80,5 +80,5 @@ fn solid_materials_have_no_image() {
     assert!(m
         .materials
         .iter()
-        .all(|mat| matches!(mat, skpwright::Material::Solid { .. })));
+        .all(|mat| matches!(mat, skpwright::unstable::raw::Material::Solid { .. })));
 }

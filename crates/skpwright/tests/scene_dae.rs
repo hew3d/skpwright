@@ -251,9 +251,13 @@ fn dae_leaf_sets(name: &str) -> Vec<BTreeSet<[i64; 3]>> {
 
 /// Our side: every scene leaf's world-transformed mesh vertex set.
 fn our_leaf_sets(name: &str) -> Vec<BTreeSet<[i64; 3]>> {
-    let m = skpwright::Model::parse(&corpus(name)).unwrap();
+    let m = skpwright::unstable::raw::RawModel::parse(&corpus(name)).unwrap();
     let mut out = Vec::new();
-    fn rec(m: &skpwright::Model, n: &skpwright::Node, out: &mut Vec<BTreeSet<[i64; 3]>>) {
+    fn rec(
+        m: &skpwright::unstable::raw::RawModel,
+        n: &skpwright::unstable::raw::Node,
+        out: &mut Vec<BTreeSet<[i64; 3]>>,
+    ) {
         if let Some(ri) = n.run {
             let mesh = &m.geometry[ri].mesh;
             if !mesh.vertices.is_empty() {

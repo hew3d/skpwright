@@ -8,8 +8,9 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build};
-use skpwright::{Model, Release, WriteEnv};
+use skpwright::{Release, WriteEnv};
 
 fn corpus(name: &str) -> Vec<u8> {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

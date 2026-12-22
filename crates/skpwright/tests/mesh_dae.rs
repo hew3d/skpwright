@@ -40,9 +40,9 @@ fn twin_2026(skp_name: &str) -> Option<PathBuf> {
 /// surfaces it, precedes it — same convention `layer_hidden.rs` and
 /// `feature_pack.rs` use). Lets the 2026 twin be checked directly against
 /// the same COLLADA oracle as the 2017 file, through the public reader.
-fn user_mesh(path: &std::path::Path) -> skpwright::Mesh {
+fn user_mesh(path: &std::path::Path) -> skpwright::unstable::raw::Mesh {
     let d = std::fs::read(path).unwrap();
-    let m = skpwright::Model::parse(&d).expect("parse");
+    let m = skpwright::unstable::raw::RawModel::parse(&d).expect("parse");
     m.geometry
         .iter()
         .rev()
@@ -240,10 +240,10 @@ fn canon_full(ring: &[[i64; 3]]) -> Vec<[i64; 3]> {
     fwd.min(canon_rot(&rev))
 }
 
-fn mesh_union(name: &str) -> skpwright::Mesh {
+fn mesh_union(name: &str) -> skpwright::unstable::raw::Mesh {
     let runs = skpwright::unstable::geometry_runs(&corpus(name));
     assert!(!runs.is_empty(), "{name}: no surviving runs");
-    let mut all = skpwright::Mesh::default();
+    let mut all = skpwright::unstable::raw::Mesh::default();
     for r in runs {
         let off = all.vertices.len() as u32;
         all.vertices.extend_from_slice(&r.mesh.vertices);
@@ -256,7 +256,7 @@ fn mesh_union(name: &str) -> skpwright::Mesh {
             all.faces.push(f);
         }
         for e in &r.mesh.edges {
-            all.edges.push(skpwright::MeshEdge {
+            all.edges.push(skpwright::unstable::raw::MeshEdge {
                 v0: e.v0 + off,
                 v1: e.v1 + off,
                 ..*e
@@ -268,7 +268,12 @@ fn mesh_union(name: &str) -> skpwright::Mesh {
 
 /// The full equivalence check for one file, against the mesh materialized
 /// under `label` (used only in assertion messages).
-fn check_mesh(label: &str, mesh: skpwright::Mesh, name_dae: &str, expect_faces: usize) {
+fn check_mesh(
+    label: &str,
+    mesh: skpwright::unstable::raw::Mesh,
+    name_dae: &str,
+    expect_faces: usize,
+) {
     let name_skp = label;
     let dae = dae_faces(name_dae);
     assert_eq!(

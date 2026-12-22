@@ -27,27 +27,35 @@ fn main() -> Result<(), skpwright::Error> {
 
     let bytes = std::fs::read("model.skp").expect("the file is read");
     let same = Model::parse(&bytes)?;               // from memory
-    assert_eq!(model.version, same.version);
+    assert_eq!(model.version(), same.version());
 
     println!(
         "{} ({} definitions, {} materials)",
-        model.version,
-        model.definitions.len(),
-        model.materials.len()
+        model.version(),
+        model.definitions().count(),
+        model.materials().count()
     );
+    for id in model.faces(skpwright::Entities::Root) {
+        let face = model.face(id).expect("a listed handle resolves");
+        let corners: Vec<[f64; 3]> = face.outer().points().collect();
+        println!("{} corners, normal {:?}", corners.len(), face.normal());
+    }
     Ok(())
 }
 ```
 
-`Model` exposes the document as plain data: `definitions`, `instances`,
-per-definition `geometry` runs with materialized meshes, `materials`,
-`layers`, `scenes` (typed `Scene`s), `guides`, `attributes`, the
-document's `camera`, `rendering` options, `shadows` and `units`, its
-`styles` and `watermarks`, `fonts`/`texts`/`dimensions`, and
-`diagnostics` (an empty desync set is the clean-parse signal). `scene()`
-composes the instance tree into `Node`s carrying world transforms,
-inherited materials, and visibility. Coordinates are exposed in meters
-(`skpwright::INCH` converts from the file's f64 inches). `inspect`
+`Model` has no public field. Each entity (material, layer, definition,
+instance, face, edge, vertex, scene, style and the rest) has a handle
+that stays valid until the entity is removed, a view with one accessor
+per property, and a mutator with one setter per property. The root's
+entities and each definition's are separate lists
+(`Entities::Root`, `Entities::Definition(id)`). The camera, rendering
+options, shadows and units are plain values. `walk` visits the
+placement tree with composed transforms, `effective_material` and
+`uv_map` give the inherited material and the UV pair of a point of a
+face, and `diagnostics()` lists what the read could not take (an empty
+desync set is the clean-parse signal). Every length is `f64` inches,
+as the file stores it; `skpwright::METERS_PER_INCH` converts. `inspect`
 identifies a file (container, version, release, revision) without
 building its model.
 
@@ -64,6 +72,28 @@ tests run on both containers. Production-scale models read on both paths
 repository); a process too small to hold a model gets a named
 out-of-memory error instead of aborting, and a damaged record is skipped
 and reported rather than failing the file.
+
+## Building and changing a model
+
+```rust,no_run
+use skpwright::{Color, Entities, Model, WriteOptions};
+
+fn main() -> Result<(), skpwright::Error> {
+    let mut model = Model::new();
+    let m = skpwright::INCHES_PER_METER;
+    let square = [[0.0, 0.0, 0.0], [m, 0.0, 0.0], [m, m, 0.0], [0.0, m, 0.0]];
+    let face = model.add_face(Entities::Root, &square, &[])?;
+    let red = model.add_material("Red", Color::new(200, 30, 30, 255))?;
+    model.face_mut(face).expect("it was just added").set_front_material(Some(red))?;
+    model.write("square.skp", &WriteOptions::default())?;
+    Ok(())
+}
+```
+
+`add_face` welds its points to the vertices already there and creates
+the missing edges. Removing an entity removes or clears everything
+that referred to it, so no call leaves a model the writers refuse for
+a dangling reference.
 
 ## Writing a model
 

@@ -61,7 +61,7 @@ impl Document {
     /// before its bytes are taken. [`notes`](Self::notes) lists what the
     /// release could not hold.
     pub fn from_model(model: &Model, options: &WriteOptions) -> Result<Document, Error> {
-        let built = crate::write::document_from_model(model, options)?;
+        let built = crate::write::document_from_model(model.as_raw(), options)?;
         let version = match &built.inner {
             Inner::Stream(d) => crate::header_info(&d.write())
                 .map(|(v, _)| v)
@@ -113,6 +113,7 @@ impl Document {
             Inner::Stream(d) => d.model(),
             Inner::Archive(d) => d.model(),
         }
+        .map(Model::from_raw)
     }
 
     /// Check the document against `original`, the bytes it was parsed
@@ -182,7 +183,7 @@ impl Document {
     }
 
     /// Replace an instance's 13-value transform (translation in inches, as
-    /// [`Instance::transform`](crate::Instance::transform) carries it).
+    /// `unstable::raw::Instance::transform` carries it).
     pub fn set_transform(&mut self, pid: u32, transform: [f64; 13]) -> Result<(), Error> {
         match &mut self.built.inner {
             Inner::Stream(d) => d.set_transform(pid, transform),

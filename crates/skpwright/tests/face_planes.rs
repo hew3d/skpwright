@@ -10,8 +10,9 @@ mod written;
 use std::collections::{BTreeMap, HashSet};
 
 use common::{corpus_bytes, model};
-use skpwright::unstable::{Record, StreamDocument};
-use skpwright::{Model, Release, INCH};
+use skpwright::unstable::raw::RawModel as Model;
+use skpwright::unstable::{Record, StreamDocument, INCH};
+use skpwright::Release;
 use written::*;
 
 type Plane = [u64; 4];
@@ -155,7 +156,7 @@ fn an_edit_recomputes_the_planes_of_the_edited_faces_alone() {
             mesh.vertices[i as usize][axis] += 0.5 * face.normal[axis];
         }
     }
-    let ring = |f: &skpwright::Mesh, i: usize| -> Vec<u32> {
+    let ring = |f: &skpwright::unstable::raw::Mesh, i: usize| -> Vec<u32> {
         let f = &f.faces[i];
         f.outer
             .iter()

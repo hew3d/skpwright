@@ -7,8 +7,9 @@
 
 mod common;
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
-use skpwright::{Container, Diagnostic, Model};
+use skpwright::{Container, Diagnostic};
 
 #[test]
 fn sketchup_2017_resaves_read_equivalent_to_what_skpwright_wrote() {

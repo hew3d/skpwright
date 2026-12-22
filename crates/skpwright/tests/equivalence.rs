@@ -45,7 +45,7 @@ fn corpus_at(dir: &str, name: &str) -> Vec<u8> {
     std::fs::read(p).unwrap()
 }
 
-// ---- shared linear algebra (row layout matches skpwright::Node::world) ----
+// ---- shared linear algebra (row layout matches skpwright::unstable::raw::Node::world) ----
 
 type M4 = [f64; 16];
 const ID4: M4 = [
@@ -431,9 +431,9 @@ fn parse_dae(name: &str) -> Dae {
 
 /// (world matrix, run index, inherited material slot) for every
 /// geometry-bearing placement: the scene tree's nodes plus the root run.
-fn our_leaves(m: &skpwright::Model) -> Vec<(M4, usize, u16)> {
+fn our_leaves(m: &skpwright::unstable::raw::RawModel) -> Vec<(M4, usize, u16)> {
     let mut out = Vec::new();
-    fn rec(n: &skpwright::Node, out: &mut Vec<(M4, usize, u16)>) {
+    fn rec(n: &skpwright::unstable::raw::Node, out: &mut Vec<(M4, usize, u16)>) {
         if let Some(ri) = n.run {
             out.push((n.world, ri, n.material));
         }
@@ -496,7 +496,7 @@ impl Snap {
 }
 
 /// Raw (unsnapped) quantized world vertex set — input to [`Snap::of`].
-fn our_raw_verts(m: &skpwright::Model) -> BTreeSet<[i64; 3]> {
+fn our_raw_verts(m: &skpwright::unstable::raw::RawModel) -> BTreeSet<[i64; 3]> {
     let mut verts = BTreeSet::new();
     for (world, ri, _) in our_leaves(m) {
         for &p in &m.geometry[ri].mesh.vertices {
@@ -506,7 +506,7 @@ fn our_raw_verts(m: &skpwright::Model) -> BTreeSet<[i64; 3]> {
     verts
 }
 
-fn our_world_mesh(m: &skpwright::Model, snap: &Snap) -> WorldMesh {
+fn our_world_mesh(m: &skpwright::unstable::raw::RawModel, snap: &Snap) -> WorldMesh {
     let mut verts = BTreeSet::new();
     let mut rings = BTreeSet::new();
     for (world, ri, _) in our_leaves(m) {
@@ -566,7 +566,7 @@ fn dae_world_mesh(d: &Dae, snap: &Snap) -> WorldMesh {
 #[test]
 fn house_world_mesh_matches_dae() {
     for dir in twin_dirs("house.skp") {
-        let m = skpwright::Model::parse(&corpus_at(dir, "house.skp")).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "house.skp")).unwrap();
         // The continuous walk is the 2017 path; a 2026 file has no such diagnostic.
         if dir == "2017" {
             assert!(
@@ -600,14 +600,16 @@ fn house_world_mesh_matches_dae() {
 #[test]
 fn house_materials_cover_dae_diffuse() {
     for dir in twin_dirs("house.skp") {
-        let m = skpwright::Model::parse(&corpus_at(dir, "house.skp")).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "house.skp")).unwrap();
         let dae = parse_dae("house.dae");
         let ours: BTreeSet<[u8; 3]> = m
             .materials
             .iter()
             .filter_map(|mat| match mat {
-                skpwright::Material::Solid { rgba, .. } => Some([rgba[0], rgba[1], rgba[2]]),
-                skpwright::Material::Textured {
+                skpwright::unstable::raw::Material::Solid { rgba, .. } => {
+                    Some([rgba[0], rgba[1], rgba[2]])
+                }
+                skpwright::unstable::raw::Material::Textured {
                     avg_rgba: Some(c), ..
                 } => Some([c[0], c[1], c[2]]),
                 _ => None,
@@ -625,7 +627,7 @@ fn house_materials_cover_dae_diffuse() {
 #[test]
 fn house_scene_roots_match_dae_nodes() {
     for dir in twin_dirs("house.skp") {
-        let m = skpwright::Model::parse(&corpus_at(dir, "house.skp")).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "house.skp")).unwrap();
         let dae = parse_dae("house.dae");
         let scene = m.scene();
         assert_eq!(scene.len(), dae.root_names.len(), "scene root count");
@@ -651,7 +653,7 @@ fn house_scene_roots_match_dae_nodes() {
 #[test]
 fn house_uvs_match_dae_texcoords() {
     for dir in twin_dirs("house.skp") {
-        let m = skpwright::Model::parse(&corpus_at(dir, "house.skp")).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "house.skp")).unwrap();
         let dae = parse_dae("house.dae");
 
         let mut union = our_raw_verts(&m);
@@ -746,8 +748,9 @@ fn house_uvs_match_dae_texcoords() {
 #[test]
 fn house_plus_geometry_equals_house() {
     for dir in twin_dirs("house.skp") {
-        let plus = skpwright::Model::parse(&corpus_at(dir, "house-plus.skp")).unwrap();
-        let base = skpwright::Model::parse(&corpus_at(dir, "house.skp")).unwrap();
+        let plus =
+            skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "house-plus.skp")).unwrap();
+        let base = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "house.skp")).unwrap();
         for (m, name) in [(&plus, "house-plus"), (&base, "house")] {
             // The continuous walk is the 2017 path; a 2026 file has no such diagnostic.
             if dir == "2017" {
@@ -782,9 +785,9 @@ fn house_plus_geometry_equals_house() {
         );
 
         // The extras are all VISIBLE, and only as non-geometry surfaces.
-        let count = |m: &skpwright::Model, f: fn(&skpwright::Topology) -> usize| -> usize {
-            m.geometry.iter().map(|r| f(&r.topology)).sum()
-        };
+        let count = |m: &skpwright::unstable::raw::RawModel,
+                     f: fn(&skpwright::unstable::raw::Topology) -> usize|
+         -> usize { m.geometry.iter().map(|r| f(&r.topology)).sum() };
         assert_eq!(count(&base, |t| t.dimensions), 0);
         assert_eq!(count(&base, |t| t.texts), 0);
         assert_eq!(count(&base, |t| t.images_placed), 0);

@@ -33,14 +33,14 @@ fn corpus_at(dir: &str, name: &str) -> Vec<u8> {
     std::fs::read(p).unwrap()
 }
 
-fn linkage(m: &skpwright::Model) -> Vec<(Option<String>, [f64; 3])> {
+fn linkage(m: &skpwright::unstable::raw::RawModel) -> Vec<(Option<String>, [f64; 3])> {
     m.instances
         .iter()
         .map(|i| (i.definition.clone(), i.translation_m))
         .collect()
 }
 
-fn fell_back(m: &skpwright::Model) -> bool {
+fn fell_back(m: &skpwright::unstable::raw::RawModel) -> bool {
     m.diagnostics
         .iter()
         .any(|d| matches!(d, skpwright::Diagnostic::HeuristicLinkage { .. }))
@@ -88,7 +88,7 @@ fn component_files_link_structurally() {
     ];
     for (file, expected) in cases {
         for dir in twin_dirs(file) {
-            let m = skpwright::Model::parse(&corpus_at(dir, file)).unwrap();
+            let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, file)).unwrap();
             let want: Vec<(Option<String>, [f64; 3])> = expected
                 .iter()
                 .map(|(n, t)| (Some(n.to_string()), *t))
@@ -136,7 +136,8 @@ fn declared_def_indexes_are_exposed() {
 #[test]
 fn mixed_definition_links_structurally_with_the_inner_cube() {
     for dir in twin_dirs("mixed-definition.skp") {
-        let m = skpwright::Model::parse(&corpus_at(dir, "mixed-definition.skp")).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "mixed-definition.skp"))
+            .unwrap();
         assert!(
             !fell_back(&m),
             "mixed-definition: expected the STRUCTURAL link; diagnostics: {:?}",
@@ -191,7 +192,8 @@ fn mixed_definition_links_structurally_with_the_inner_cube() {
 #[test]
 fn long_name_links_exactly_on_the_continuous_path() {
     for dir in twin_dirs("long-name.skp") {
-        let m = skpwright::Model::parse(&corpus_at(dir, "long-name.skp")).unwrap();
+        let m =
+            skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "long-name.skp")).unwrap();
         // The continuous walk is the 2017 path; a 2026 file has no such diagnostic.
         if dir == "2017" {
             assert!(

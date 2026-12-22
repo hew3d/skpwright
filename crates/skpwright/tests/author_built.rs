@@ -2,11 +2,12 @@
 //! containers (`docs/WRITING.md`): the case of a program exporting its
 //! own geometry.
 
-use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
-use skpwright::{
-    Container, Definition, DefinitionKind, Diagnostic, GeometryRun, Layer, Material, Mesh,
-    MeshEdge, MeshFace, Model, PlacedInstance,
+use skpwright::unstable::raw::{
+    Definition, GeometryRun, Layer, Material, Mesh, MeshEdge, MeshFace, PlacedInstance,
+    RawModel as Model,
 };
+use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
+use skpwright::{Container, DefinitionKind, Diagnostic};
 
 /// A box of `size` meters with its corner at the origin: 8 vertices, 12
 /// edges, 6 faces wound counter-clockwise seen from outside.
@@ -123,7 +124,7 @@ fn built() -> Model {
             0.0,
             0.0,
             1.0,
-            x * skpwright::INCH,
+            x * skpwright::unstable::INCH,
             0.0,
             0.0,
             1.0,
@@ -559,14 +560,14 @@ fn a_dimension_anchored_on_a_curve_is_written() {
     let curve = m.geometry[ri].curves[0].pid;
     let vertex = m.geometry[ri].mesh.vertex_pids[0];
     assert!(curve != 0 && vertex != 0);
-    m.dimensions.push(skpwright::Dimension {
+    m.dimensions.push(skpwright::unstable::raw::Dimension {
         pid: 0,
-        start: skpwright::Anchor {
+        start: skpwright::unstable::raw::Anchor {
             kind: 10,
             entity: Some(curve),
             ..Default::default()
         },
-        end: skpwright::Anchor {
+        end: skpwright::unstable::raw::Anchor {
             kind: 2,
             entity: Some(vertex),
             ..Default::default()
@@ -669,14 +670,14 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
         .expect("an edge sharing a vertex with the first");
     let (e1, e2) = (first.pid, other.pid);
     let vertex = m.geometry[ri].mesh.vertex_pids[first.v0 as usize];
-    let crossing = |second| skpwright::Anchor {
+    let crossing = |second| skpwright::unstable::raw::Anchor {
         kind: 9,
         entity: Some(e1),
         second,
         ..Default::default()
     };
-    let dim = |end| skpwright::Dimension {
-        start: skpwright::Anchor {
+    let dim = |end| skpwright::unstable::raw::Dimension {
+        start: skpwright::unstable::raw::Anchor {
             kind: 2,
             entity: Some(vertex),
             ..Default::default()

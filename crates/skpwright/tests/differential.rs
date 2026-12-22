@@ -79,7 +79,7 @@ fn matches_python_reference() {
     let mut checked = 0;
     for (file, expected) in oracle {
         let d = std::fs::read(root.join("corpus/2017").join(file)).unwrap();
-        let model = skpwright::Model::parse(&d).expect("parse");
+        let model = skpwright::unstable::raw::RawModel::parse(&d).expect("parse");
         let got: Value = serde_json::from_str(&model.to_json()).unwrap();
 
         // Compare every top-level field except geometry_runs (topology differs by

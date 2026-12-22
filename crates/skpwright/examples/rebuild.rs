@@ -6,8 +6,8 @@
 //! cargo run --release -p skpwright --features unstable --example rebuild -- IN OUT
 //! ```
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveTarget, Build};
-use skpwright::Model;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

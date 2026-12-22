@@ -31,7 +31,7 @@ fn corpus_at(dir: &str, name: &str) -> Vec<u8> {
 #[test]
 fn guide_skp_parses_continuously_with_the_authored_guide() {
     for dir in twin_dirs("guide.skp") {
-        let m = skpwright::Model::parse(&corpus_at(dir, "guide.skp")).unwrap();
+        let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "guide.skp")).unwrap();
         // The continuous walk is the 2017 path; a 2026 file has no such diagnostic.
         if dir == "2017" {
             assert!(

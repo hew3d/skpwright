@@ -77,7 +77,7 @@ fn exercise(d: &[u8], with_records: bool) -> Result<(), String> {
         .map_err(|_| format!("panic in {name}"))
     }
     run("Model::parse", || {
-        if let Ok(m) = skpwright::Model::parse(d) {
+        if let Ok(m) = skpwright::unstable::raw::RawModel::parse(d) {
             let _ = m.to_json();
             let _ = m.mesh_json();
         }

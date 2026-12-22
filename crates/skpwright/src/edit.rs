@@ -1,0 +1,836 @@
+//! Adding and changing materials, layers and layer folders, and the name
+//! and slot rules every `add_` call and `set_name` shares.
+
+use std::collections::HashSet;
+
+use crate::features::{LayerFolder, FOLDER_DEPTH};
+use crate::stream_build::alpha_byte;
+use crate::tables::folders;
+use crate::views::default_layer;
+use crate::{
+    Color, Error, HatchPatternId, LayerFolderId, LayerId, Material, MaterialId, Model, Owner,
+    PbrMaterial, RawModel,
+};
+
+/// The error of a handle whose entity is not there.
+pub(crate) fn gone(what: &str) -> Error {
+    Error::no_such_entity(format!("the {what} is not in the model"))
+}
+
+/// Whether two values hold the same, floats by their bits: what `Debug`
+/// shows of them tells -0.0 from 0.0 and takes a NaN for itself.
+pub(crate) fn same<T: std::fmt::Debug + ?Sized>(a: &T, b: &T) -> bool {
+    format!("{a:?}") == format!("{b:?}")
+}
+
+/// `name`, or `word` for an empty one, made unlike every name `taken`
+/// gives by the first free suffix `#1`, `#2`, ….
+pub(crate) fn unique_name<'a, I>(name: &str, word: &str, taken: impl Fn() -> I) -> String
+where
+    I: Iterator<Item = &'a str>,
+{
+    let base = if name.is_empty() { word } else { name };
+    if taken().all(|t| t != base) {
+        return base.into();
+    }
+    let taken: HashSet<&str> = taken().collect();
+    let mut n = 1u64;
+    loop {
+        let candidate = format!("{base}#{n}");
+        if !taken.contains(candidate.as_str()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// `InvalidInput` for a size in inches that no image is applied at.
+pub(crate) fn check_size(size: [f64; 2]) -> Result<(), Error> {
+    if size.iter().all(|x| x.is_finite() && *x > 0.0) {
+        return Ok(());
+    }
+    Err(Error::invalid_input(
+        "an image's width and height are finite and above zero".into(),
+    ))
+}
+
+/// The lowest slot from 1 to 65,535 that no link uses and nothing names.
+fn free_slot(links: &[(u16, usize)], named: &HashSet<u16>) -> Result<u16, Error> {
+    let mut used = vec![false; links.len() + named.len() + 2];
+    for &slot in links.iter().map(|l| &l.0).chain(named) {
+        if let Some(held) = used.get_mut(usize::from(slot)) {
+            *held = true;
+        }
+    }
+    (used.iter().enumerate().skip(1))
+        .find(|x| !*x.1)
+        .and_then(|x| u16::try_from(x.0).ok())
+        .ok_or_else(|| Error::limit("no slot is free".into()))
+}
+
+/// The material slots, then the layer slots, that anything names, a row of
+/// `instances` that is joined to no placement included; 0 too.
+pub(crate) fn named_slots(m: &RawModel) -> [HashSet<u16>; 2] {
+    let mut materials = HashSet::new();
+    let mut layers = HashSet::new();
+    let mut name = |material: Option<u16>, layer: u16| {
+        materials.extend(material);
+        layers.insert(layer);
+    };
+    for run in &m.geometry {
+        for f in &run.mesh.faces {
+            name(f.front_material, f.layer);
+            name(f.back_material, 0);
+        }
+        (run.mesh.edges.iter()).for_each(|x| name(x.material, x.layer));
+        (run.placed.iter()).for_each(|x| name(Some(x.material), x.layer));
+        (run.images.iter()).for_each(|x| name(None, x.layer));
+        (run.sections.iter()).for_each(|x| name(x.material, x.layer));
+        (run.guide_points.iter()).for_each(|x| name(x.material, x.layer));
+        (run.polylines.iter()).for_each(|x| name(x.material, x.layer));
+    }
+    (m.guides.iter()).for_each(|x| name(x.material, x.layer));
+    (m.texts.iter()).for_each(|x| name(x.material, x.layer));
+    (m.dimensions.iter()).for_each(|x| name(x.material, x.layer));
+    (m.radial_dimensions.iter()).for_each(|x| name(x.material, x.layer));
+    let results = m.features.procedures.iter().flat_map(|p| &p.results);
+    results.for_each(|x| name(Some(x.material), x.layer));
+    (m.instances.iter()).for_each(|x| name(x.material, x.layer.unwrap_or(0)));
+    [materials, layers]
+}
+
+/// Of the named slots, those no link holds: only a model that is not
+/// coherent has any, and no call makes one.
+pub(crate) fn unlinked(m: &RawModel) -> [HashSet<u16>; 2] {
+    let [mut materials, mut layers] = named_slots(m);
+    for &(slot, _) in &m.material_links {
+        materials.remove(&slot);
+    }
+    for &(slot, _) in &m.layer_links {
+        layers.remove(&slot);
+    }
+    materials.remove(&0);
+    layers.remove(&0);
+    [materials, layers]
+}
+
+/// The file name extension of an image, by its first bytes.
+pub(crate) fn image_extension(image: &[u8]) -> Result<&'static str, Error> {
+    let starts: [(&[u8], &str); 5] = [
+        (b"\x89PNG\r\n\x1a\n", "png"),
+        (b"\xff\xd8\xff", "jpg"),
+        (b"BM", "bmp"),
+        (b"II*\0", "tif"),
+        (b"MM\0*", "tif"),
+    ];
+    let found = starts.iter().find(|s| image.starts_with(s.0));
+    found
+        .map(|s| s.1)
+        .ok_or_else(|| Error::invalid_input("the image is no PNG, JPEG, BMP or TIFF".into()))
+}
+
+pub(crate) fn material_name(m: &Material) -> &str {
+    match m {
+        Material::Solid { name, .. } | Material::Textured { name, .. } => name,
+    }
+}
+
+impl Model {
+    fn unique_material_name(&self, name: &str, but: Option<usize>) -> String {
+        unique_name(name, "Material", || {
+            let all = self.raw.materials.iter().enumerate();
+            all.filter(move |x| Some(x.0) != but)
+                .map(|x| material_name(x.1))
+        })
+    }
+
+    /// The names of the layers, the default layer of a model that lists
+    /// none included.
+    fn unique_layer_name(&self, name: &str, but: Option<usize>) -> String {
+        unique_name(name, "Tag", || {
+            let unlisted = self.raw.layers.is_empty() && but != Some(0);
+            let all = self.raw.layers.iter().enumerate();
+            all.filter(move |x| Some(x.0) != but)
+                .map(|x| x.1.name.as_str())
+                .chain(unlisted.then_some("Layer0"))
+        })
+    }
+
+    fn new_material_slot(&mut self) -> Result<u16, Error> {
+        let raw = &self.raw;
+        let named = self.tables.unlinked.get_or_insert_with(|| unlinked(raw));
+        free_slot(&self.raw.material_links, &named[0])
+    }
+
+    fn new_layer_slot(&mut self) -> Result<u16, Error> {
+        let raw = &self.raw;
+        let named = self.tables.unlinked.get_or_insert_with(|| unlinked(raw));
+        free_slot(&self.raw.layer_links, &named[1])
+    }
+
+    /// `Limit` when no material slot is free.
+    pub(crate) fn check_material_slot(&mut self) -> Result<(), Error> {
+        self.new_material_slot().map(|_| ())
+    }
+
+    fn push_material(&mut self, material: Material) -> Result<MaterialId, Error> {
+        let slot = self.new_material_slot()?;
+        let at = self.raw.materials.len();
+        self.raw.materials.push(material);
+        self.raw.material_links.push((slot, at));
+        self.changed = true;
+        Ok(MaterialId(self.tables.materials.insert(at)))
+    }
+
+    /// Add a solid material. Its opacity is `color.a / 255`; a name in use
+    /// gets a suffix, and an empty one is `Material`.
+    pub fn add_material(&mut self, name: &str, color: Color) -> Result<MaterialId, Error> {
+        let name = self.unique_material_name(name, None);
+        self.push_material(Material::Solid {
+            name,
+            rgba: [color.r, color.g, color.b, color.a],
+            opacity: f64::from(color.a) / 255.0,
+            colorize_type: 0,
+        })
+    }
+
+    /// Add a textured material: a PNG, JPEG, BMP or TIFF image applied at
+    /// `size` inches. The file name it stores is the material's name with
+    /// the format's extension, and its color is the writers' default until
+    /// [`MaterialMut::set_color`]. A width or a height that is not finite and
+    /// above zero is [`ErrorKind::InvalidInput`](crate::ErrorKind).
+    pub fn add_textured_material(
+        &mut self,
+        name: &str,
+        image: Vec<u8>,
+        size: [f64; 2],
+    ) -> Result<MaterialId, Error> {
+        let extension = image_extension(&image)?;
+        check_size(size)?;
+        let name = self.unique_material_name(name, None);
+        self.push_material(Material::Textured {
+            texture: Some(format!("{name}.{extension}")),
+            name,
+            applied_size_in: Some((size[0], size[1])),
+            jpeg_quality: None,
+            image_bytes: Some(image),
+            avg_rgba: None,
+            colorized: false,
+            texture_avg_rgba: None,
+            colorize_type: 0,
+            opacity: 1.0,
+        })
+    }
+
+    /// The material of a handle, to change it.
+    pub fn material_mut(&mut self, id: MaterialId) -> Option<MaterialMut<'_>> {
+        let position = self.tables.materials.position(id.0)?;
+        (position < self.raw.materials.len()).then_some(MaterialMut {
+            model: self,
+            id,
+            position,
+        })
+    }
+
+    /// The archive slot that names a material, linking it if nothing does.
+    pub(crate) fn material_slot(&mut self, id: MaterialId) -> Result<u16, Error> {
+        let at = (self.tables.materials.position(id.0)).ok_or_else(|| gone("material"))?;
+        let link = self.raw.material_links.iter().find(|l| l.1 == at);
+        if let Some(&(slot, _)) = link {
+            return Ok(slot);
+        }
+        let slot = self.new_material_slot()?;
+        self.raw.material_links.push((slot, at));
+        Ok(slot)
+    }
+
+    /// List the default layer of a model that lists none.
+    pub(crate) fn list_default_layer(&mut self) {
+        if self.raw.layers.is_empty() {
+            self.raw.layers.push(default_layer());
+            if self.raw.layer_links.iter().all(|l| l.0 != 0) {
+                self.raw.layer_links.push((0, 0));
+            }
+        }
+    }
+
+    /// The archive slot that names a layer: 0 for the default layer.
+    pub(crate) fn layer_slot(&mut self, id: LayerId) -> Result<u16, Error> {
+        let at = (self.tables.layers.position(id.0)).ok_or_else(|| gone("layer"))?;
+        if at == 0 {
+            return Ok(0);
+        }
+        let link = self.raw.layer_links.iter().find(|l| l.1 == at && l.0 != 0);
+        if let Some(&(slot, _)) = link {
+            return Ok(slot);
+        }
+        let slot = self.new_layer_slot()?;
+        self.raw.layer_links.push((slot, at));
+        Ok(slot)
+    }
+
+    /// Add a visible layer (tag). A name in use gets a suffix, and an empty
+    /// one is `Tag`.
+    pub fn add_layer(&mut self, name: &str) -> Result<LayerId, Error> {
+        let name = self.unique_layer_name(name, None);
+        let slot = self.new_layer_slot()?;
+        self.list_default_layer();
+        let at = self.raw.layers.len();
+        let mut layer = default_layer();
+        layer.name = name;
+        self.raw.layers.push(layer);
+        self.raw.layer_links.push((slot, at));
+        self.changed = true;
+        Ok(LayerId(self.tables.layers.insert(at)))
+    }
+
+    /// The layer of a handle, to change it.
+    pub fn layer_mut(&mut self, id: LayerId) -> Option<LayerMut<'_>> {
+        let position = self.tables.layers.position(id.0)?;
+        self.layer(id)?;
+        Some(LayerMut {
+            model: self,
+            id,
+            position,
+        })
+    }
+
+    /// Add a layer folder, last in `parent` or at the top level. Its name
+    /// is stored as given. Folders nest 64 deep at most.
+    pub fn add_layer_folder(
+        &mut self,
+        name: &str,
+        parent: Option<LayerFolderId>,
+    ) -> Result<LayerFolderId, Error> {
+        let at = self.carry(|m| m.push_folder(name, parent))?;
+        self.changed = true;
+        Ok(LayerFolderId(self.tables.folders.insert(at)))
+    }
+
+    /// Put an empty folder last in `parent`; its position.
+    fn push_folder(&mut self, name: &str, parent: Option<LayerFolderId>) -> Result<usize, Error> {
+        let tree = &mut self.raw.features.layer_folders;
+        let count = folders(tree).len();
+        let folder = LayerFolder {
+            name: name.into(),
+            ..Default::default()
+        };
+        // The position of the new folder in the tree's pre-order.
+        let at = match parent {
+            None => {
+                tree.push(folder);
+                count
+            }
+            Some(parent) => {
+                let p =
+                    (self.tables.folders.position(parent.0)).ok_or_else(|| gone("layer folder"))?;
+                let mut open = p;
+                let (held, depth) =
+                    folder_at(tree, &mut open, 1).ok_or_else(|| gone("layer folder"))?;
+                if depth >= FOLDER_DEPTH {
+                    return Err(Error::invalid_input("folders nest 64 deep at most".into()));
+                }
+                let at = p + 1 + folders(&held.folders).len();
+                held.folders.push(folder);
+                at
+            }
+        };
+        // What names a folder by its position in the pre-order moves along.
+        for (_, page) in &mut self.raw.features.scene_pages {
+            for i in page.hidden_layer_folders.iter_mut().filter(|i| **i >= at) {
+                *i += 1;
+            }
+        }
+        for a in &mut self.raw.dictionaries {
+            if let Owner::LayerFolder(i) = &mut a.owner {
+                *i += usize::from(*i >= at);
+            }
+        }
+        self.raw.carried.move_nested(|owner| {
+            Some(match owner {
+                Owner::LayerFolder(i) => Owner::LayerFolder(i + usize::from(i >= at)),
+                _ => owner,
+            })
+        });
+        Ok(at)
+    }
+
+    /// The layer folder of a handle, to change it.
+    pub fn layer_folder_mut(&mut self, id: LayerFolderId) -> Option<LayerFolderMut<'_>> {
+        let position = self.tables.folders.position(id.0)?;
+        self.layer_folder(id)?;
+        Some(LayerFolderMut {
+            model: self,
+            id,
+            position,
+        })
+    }
+}
+
+/// The folder at a position of the pre-order, with its depth, 1 at the top.
+fn folder_at<'a>(
+    list: &'a mut [LayerFolder],
+    position: &mut usize,
+    depth: usize,
+) -> Option<(&'a mut LayerFolder, usize)> {
+    for folder in list {
+        if *position == 0 {
+            return Some((folder, depth));
+        }
+        *position -= 1;
+        if let Some(found) = folder_at(&mut folder.folders, position, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// A material, to change it.
+#[derive(Debug)]
+pub struct MaterialMut<'a> {
+    model: &'a mut Model,
+    id: MaterialId,
+    position: usize,
+}
+
+impl MaterialMut<'_> {
+    fn raw(&mut self) -> &mut Material {
+        self.model.changed = true;
+        &mut self.model.raw.materials[self.position]
+    }
+
+    fn held(&self) -> &Material {
+        &self.model.raw.materials[self.position]
+    }
+
+    /// Rename the material; a name in use gets a suffix.
+    pub fn set_name(&mut self, name: &str) -> Result<(), Error> {
+        if material_name(self.held()) == name {
+            return Ok(());
+        }
+        let new = self.model.unique_material_name(name, Some(self.position));
+        let (at, old) = (self.position, material_name(self.held()).to_owned());
+        self.model.edit_carried(|carried, m| {
+            carried.rename_material(&m.materials, at, &old, &new);
+        });
+        let (Material::Solid { name, .. } | Material::Textured { name, .. }) = self.raw();
+        *name = new;
+        Ok(())
+    }
+
+    /// Set a solid material's color, or a textured material's average
+    /// color. The alpha is not taken: see [`set_opacity`](Self::set_opacity).
+    pub fn set_color(&mut self, color: Color) -> Result<(), Error> {
+        let held = self.model.material(self.id).map(|m| m.color());
+        if held.is_some_and(|c| (c.r, c.g, c.b) == (color.r, color.g, color.b)) {
+            return Ok(());
+        }
+        let Color { r, g, b, .. } = color;
+        match self.raw() {
+            Material::Solid { rgba, .. } => *rgba = [r, g, b, rgba[3]],
+            Material::Textured { avg_rgba, .. } => {
+                *avg_rgba = Some([r, g, b, avg_rgba.map_or(255, |x| x[3])]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Set the opacity, 0 to 1.
+    pub fn set_opacity(&mut self, opacity: f64) -> Result<(), Error> {
+        let (Material::Solid { opacity: held, .. } | Material::Textured { opacity: held, .. }) =
+            self.held();
+        if held.to_bits() == opacity.to_bits() {
+            return Ok(());
+        }
+        match self.raw() {
+            Material::Solid {
+                opacity: o, rgba, ..
+            } => {
+                *o = opacity;
+                rgba[3] = alpha_byte(opacity);
+            }
+            Material::Textured { opacity: o, .. } => *o = opacity,
+        }
+        Ok(())
+    }
+
+    /// Set the colorize type.
+    pub fn set_colorize_type(&mut self, colorize_type: u32) -> Result<(), Error> {
+        let (Material::Solid {
+            colorize_type: held,
+            ..
+        }
+        | Material::Textured {
+            colorize_type: held,
+            ..
+        }) = self.held();
+        if *held != colorize_type {
+            let (Material::Solid {
+                colorize_type: held,
+                ..
+            }
+            | Material::Textured {
+                colorize_type: held,
+                ..
+            }) = self.raw();
+            *held = colorize_type;
+        }
+        Ok(())
+    }
+
+    /// Give the material an image applied at a size in inches, or take its
+    /// image away. Name and opacity stay; without an image the material is
+    /// a solid one of the average color. A new image clears the stored
+    /// average of the old one. A width or a height that is not finite and
+    /// above zero is [`ErrorKind::InvalidInput`](crate::ErrorKind), unless
+    /// both the image and the size are those the material has.
+    pub fn set_texture(&mut self, texture: Option<(Vec<u8>, [f64; 2])>) -> Result<(), Error> {
+        let held = self.model.material(self.id).and_then(|m| m.texture());
+        let same = match (&held, &texture) {
+            (None, None) => true,
+            (Some(t), Some((image, size))) => {
+                t.image() == &image[..] && t.size().map(f64::to_bits) == size.map(f64::to_bits)
+            }
+            _ => false,
+        };
+        if same {
+            return Ok(());
+        }
+        let new = match texture {
+            None => match self.held().clone() {
+                Material::Solid { .. } => return Ok(()),
+                Material::Textured {
+                    name,
+                    avg_rgba,
+                    opacity,
+                    colorize_type,
+                    ..
+                } => {
+                    let [r, g, b, _] = avg_rgba.unwrap_or([128, 128, 128, 255]);
+                    Material::Solid {
+                        name,
+                        rgba: [r, g, b, alpha_byte(opacity)],
+                        opacity,
+                        colorize_type,
+                    }
+                }
+            },
+            Some((image, size)) => {
+                let extension = image_extension(&image)?;
+                check_size(size)?;
+                let (name, file, avg_rgba, colorized, colorize_type, opacity) =
+                    match self.held().clone() {
+                        Material::Solid {
+                            name,
+                            rgba: [r, g, b, _],
+                            opacity,
+                            colorize_type,
+                        } => {
+                            let color = Some([r, g, b, 255]);
+                            (name, None, color, false, colorize_type, opacity)
+                        }
+                        Material::Textured {
+                            name,
+                            texture,
+                            avg_rgba,
+                            colorized,
+                            colorize_type,
+                            opacity,
+                            ..
+                        } => (name, texture, avg_rgba, colorized, colorize_type, opacity),
+                    };
+                // The file name stays unless it names another format.
+                let file = match file {
+                    Some(file) => match file.rsplit_once('.') {
+                        Some((_, e)) if image_extension_is(e, extension) => file,
+                        Some((stem, _)) => format!("{stem}.{extension}"),
+                        None => format!("{file}.{extension}"),
+                    },
+                    None => format!("{name}.{extension}"),
+                };
+                Material::Textured {
+                    name,
+                    texture: Some(file),
+                    applied_size_in: Some((size[0], size[1])),
+                    jpeg_quality: None,
+                    image_bytes: Some(image),
+                    avg_rgba,
+                    colorized,
+                    texture_avg_rgba: None,
+                    colorize_type,
+                    opacity,
+                }
+            }
+        };
+        *self.raw() = new;
+        Ok(())
+    }
+
+    fn textured(&self) -> Result<(), Error> {
+        match self.held() {
+            Material::Textured { .. } => Ok(()),
+            Material::Solid { .. } => Err(Error::invalid_input(
+                "a solid material has no texture".into(),
+            )),
+        }
+    }
+
+    /// Set the width and height in inches the texture is applied at;
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid material, and
+    /// for a width or a height that is not finite and above zero, unless it
+    /// is the size the material has.
+    pub fn set_size(&mut self, size: [f64; 2]) -> Result<(), Error> {
+        self.textured()?;
+        let held = self.model.material(self.id).and_then(|m| m.texture());
+        if held.is_some_and(|t| t.size().map(f64::to_bits) == size.map(f64::to_bits)) {
+            return Ok(());
+        }
+        check_size(size)?;
+        if let Material::Textured {
+            applied_size_in, ..
+        } = self.raw()
+        {
+            *applied_size_in = Some((size[0], size[1]));
+        }
+        Ok(())
+    }
+
+    /// Set the file name of the texture's image, empty for none;
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid material.
+    pub fn set_file_name(&mut self, file_name: &str) -> Result<(), Error> {
+        self.textured()?;
+        let held = self.model.material(self.id).and_then(|m| m.texture());
+        if held.is_some_and(|t| t.file_name() == file_name) {
+            return Ok(());
+        }
+        if let Material::Textured { texture, .. } = self.raw() {
+            *texture = (!file_name.is_empty()).then(|| file_name.into());
+        }
+        Ok(())
+    }
+
+    /// Set or remove the physically based properties.
+    ///
+    /// A texture whose [`path`](crate::PbrTexture::path) is empty or leaves
+    /// the material's folder is
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind), and the material stays
+    /// as it was.
+    ///
+    /// Three more paths are refused when the model is written, because they
+    /// depend on the other materials: a path into another material's folder
+    /// that cannot be shared, a path that names another entry of the
+    /// archive, and two images at one path.
+    pub fn set_pbr(&mut self, pbr: Option<PbrMaterial>) -> Result<(), Error> {
+        if self.model.material(self.id).and_then(|m| m.pbr()) == pbr.as_ref() {
+            return Ok(());
+        }
+        let textures = pbr.iter().flat_map(|p| {
+            [&p.metallic, &p.roughness, &p.normal, &p.occlusion]
+                .into_iter()
+                .flatten()
+        });
+        for t in textures {
+            if !crate::archive_build_features::inside(&t.path) {
+                return Err(Error::invalid_input(format!(
+                    "the texture path {:?} is empty or leaves its material's folder",
+                    t.path
+                )));
+            }
+        }
+        let position = self.position;
+        let list = &mut self.model.raw.features.material_pbr;
+        list.retain(|p| p.0 != position);
+        if let Some(pbr) = pbr {
+            let at = list.partition_point(|p| p.0 < position);
+            list.insert(at, (position, pbr));
+        }
+        self.model.changed = true;
+        Ok(())
+    }
+
+    /// Set or remove the hatch pattern the material uses.
+    pub fn set_hatch(&mut self, hatch: Option<HatchPatternId>) -> Result<(), Error> {
+        let pattern = match hatch {
+            None => None,
+            Some(h) => Some(
+                (self.model.tables.hatch_patterns.position(h.0))
+                    .ok_or_else(|| gone("hatch pattern"))?,
+            ),
+        };
+        if self.model.material(self.id).and_then(|m| m.hatch()) == hatch {
+            return Ok(());
+        }
+        let position = self.position;
+        let list = &mut self.model.raw.features.material_hatch;
+        list.retain(|p| p.0 != position);
+        if let Some(pattern) = pattern {
+            let at = list.partition_point(|p| p.0 < position);
+            list.insert(at, (position, pattern));
+        }
+        self.model.changed = true;
+        Ok(())
+    }
+}
+
+/// Whether a file name extension names the format `extension` is of.
+fn image_extension_is(named: &str, extension: &str) -> bool {
+    let named = named.to_ascii_lowercase();
+    named == extension
+        || (extension == "jpg" && named == "jpeg")
+        || (extension == "tif" && named == "tiff")
+}
+
+/// A layer, to change it.
+#[derive(Debug)]
+pub struct LayerMut<'a> {
+    model: &'a mut Model,
+    id: LayerId,
+    position: usize,
+}
+
+impl LayerMut<'_> {
+    fn raw(&mut self) -> &mut crate::Layer {
+        self.model.list_default_layer();
+        self.model.changed = true;
+        &mut self.model.raw.layers[self.position]
+    }
+
+    /// Rename the layer; a name in use gets a suffix.
+    pub fn set_name(&mut self, name: &str) -> Result<(), Error> {
+        if self.model.layer(self.id).is_some_and(|l| l.name() == name) {
+            return Ok(());
+        }
+        let new = self.model.unique_layer_name(name, Some(self.position));
+        self.raw().name = new;
+        Ok(())
+    }
+
+    /// Show or hide the layer.
+    pub fn set_visible(&mut self, visible: bool) -> Result<(), Error> {
+        if (self.model.layer(self.id)).is_some_and(|l| l.visible() != visible) {
+            self.raw().visible = visible;
+        }
+        Ok(())
+    }
+
+    /// Set the layer's color.
+    pub fn set_color(&mut self, color: Color) -> Result<(), Error> {
+        if (self.model.layer(self.id)).is_some_and(|l| l.color() != color) {
+            self.raw().rgba = [color.r, color.g, color.b, color.a];
+        }
+        Ok(())
+    }
+
+    /// Set the line style, by its place among the twelve stock styles.
+    pub fn set_line_style(&mut self, line_style: Option<u32>) -> Result<(), Error> {
+        if line_style.is_some_and(|s| s >= 12) {
+            return Err(Error::invalid_input("there are twelve line styles".into()));
+        }
+        if (self.model.layer(self.id)).is_some_and(|l| l.line_style() == line_style) {
+            return Ok(());
+        }
+        self.model.list_default_layer();
+        let position = self.position;
+        let list = &mut self.model.raw.features.layer_line_styles;
+        list.retain(|p| p.0 != position);
+        if let Some(style) = line_style {
+            let at = list.partition_point(|p| p.0 < position);
+            list.insert(at, (position, style as usize));
+        }
+        self.model.changed = true;
+        Ok(())
+    }
+
+    /// Set the page behavior, 0 by default.
+    pub fn set_page_behavior(&mut self, behavior: u32) -> Result<(), Error> {
+        if (self.model.layer(self.id)).is_some_and(|l| l.page_behavior() == behavior) {
+            return Ok(());
+        }
+        self.model.list_default_layer();
+        let position = self.position;
+        let list = &mut self.model.raw.features.layer_page_behavior;
+        list.retain(|p| p.0 != position);
+        if behavior != 0 {
+            let at = list.partition_point(|p| p.0 < position);
+            list.insert(at, (position, behavior));
+        }
+        self.model.changed = true;
+        Ok(())
+    }
+
+    /// Put the layer in a folder, or at the top level.
+    pub fn set_folder(&mut self, folder: Option<LayerFolderId>) -> Result<(), Error> {
+        let to = match folder {
+            None => None,
+            Some(f) => Some(
+                (self.model.tables.folders.position(f.0)).ok_or_else(|| gone("layer folder"))?,
+            ),
+        };
+        if (self.model.layer(self.id)).is_some_and(|l| l.folder() == folder) {
+            return Ok(());
+        }
+        self.model.list_default_layer();
+        let position = self.position;
+        self.model.carry(|m| {
+            let tree = &mut m.raw.features.layer_folders;
+            let mut open: Vec<&mut LayerFolder> = tree.iter_mut().collect();
+            while let Some(f) = open.pop() {
+                f.layers.retain(|&l| l != position);
+                open.extend(f.folders.iter_mut());
+            }
+            if let Some(mut to) = to {
+                let (held, _) = folder_at(tree, &mut to, 1).ok_or_else(|| gone("layer folder"))?;
+                held.layers.push(position);
+            }
+            Ok(())
+        })?;
+        self.model.changed = true;
+        Ok(())
+    }
+}
+
+/// A layer folder, to change it.
+#[derive(Debug)]
+pub struct LayerFolderMut<'a> {
+    model: &'a mut Model,
+    id: LayerFolderId,
+    position: usize,
+}
+
+impl LayerFolderMut<'_> {
+    /// The folders around it, which hold it, go on as they were read.
+    fn edit(&mut self, change: impl FnOnce(&mut LayerFolder)) -> Result<(), Error> {
+        let mut at = self.position;
+        self.model.changed = true;
+        self.model.carry_but(Owner::LayerFolder(at), |m| {
+            let found = folder_at(&mut m.raw.features.layer_folders, &mut at, 1);
+            found
+                .map(|x| change(x.0))
+                .ok_or_else(|| gone("layer folder"))
+        })
+    }
+
+    /// Rename the folder; the name is stored as given.
+    pub fn set_name(&mut self, name: &str) -> Result<(), Error> {
+        if (self.model.layer_folder(self.id)).is_some_and(|f| f.name() != name) {
+            self.edit(|f| f.name = name.into())?;
+        }
+        Ok(())
+    }
+
+    /// Show or hide the folder; its layers keep their visibility.
+    pub fn set_hidden(&mut self, hidden: bool) -> Result<(), Error> {
+        if (self.model.layer_folder(self.id)).is_some_and(|f| f.hidden() != hidden) {
+            self.edit(|f| f.hidden = hidden)?;
+        }
+        Ok(())
+    }
+
+    /// Set whether the folder is hidden on new scenes (a candidate).
+    pub fn set_hidden_on_new_pages(&mut self, hidden: bool) -> Result<(), Error> {
+        if (self.model.layer_folder(self.id)).is_some_and(|f| f.hidden_on_new_pages() != hidden) {
+            self.edit(|f| f.hidden_on_new_pages = hidden)?;
+        }
+        Ok(())
+    }
+}

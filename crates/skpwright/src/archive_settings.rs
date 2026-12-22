@@ -52,6 +52,7 @@ pub(crate) fn ids_checked(r: Option<Rec<'_>>) -> (Vec<u32>, bool) {
 /// A `0x34bc` camera record (§16.9).
 pub(crate) fn camera(n: &Node<'_>) -> Result<Camera, Error> {
     Ok(Camera {
+        twins: Default::default(),
         eye_m: m3(f64s::<3>(n.get(0x34BD), n.at)?),
         target_m: m3(f64s::<3>(n.get(0x34BE), n.at)?),
         up: f64s::<3>(n.get(0x34BF), n.at)?,
@@ -579,6 +580,7 @@ pub(crate) fn styles(
 
 pub(crate) fn axes(n: &Node<'_>) -> Result<Axes, Error> {
     Ok(Axes {
+        twin: Default::default(),
         origin_m: m3(f64s::<3>(n.get(0x4651), n.at)?),
         x: f64s::<3>(n.get(0x4652), n.at)?,
         y: f64s::<3>(n.get(0x4653), n.at)?,
@@ -725,6 +727,7 @@ pub(crate) fn fonts(top: &Node<'_>) -> Result<(Vec<Font>, HashMap<u32, usize>), 
     for f in sec.need(0x4E20)?.need(0x4E21)?.nodes(0x5014)? {
         by_id.insert(entity_id(&f)?, out.len());
         out.push(Font {
+            twin: Default::default(),
             family: text(f.get(0x5015)),
             bold: flag(f.get(0x5016)),
             italic: flag(f.get(0x5017)),
@@ -757,6 +760,7 @@ fn anchor(n: Option<Node<'_>>, at: usize) -> Result<Anchor, Error> {
     let (entity, path) = target(0x520B)?;
     let (second, second_path) = target(0x520C)?;
     Ok(Anchor {
+        twin: Default::default(),
         kind,
         point_m: if kind == 5 {
             [p[0], p[1] / INCH, p[2] / INCH]
@@ -794,6 +798,7 @@ pub(crate) fn texts(
             crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&t));
         out.push((
             Text {
+                twin: Default::default(),
                 layer,
                 material,
                 hidden,
@@ -843,6 +848,7 @@ pub(crate) fn dimensions(
             crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&base));
         out.push((
             Dimension {
+                twin: Default::default(),
                 layer,
                 material,
                 hidden,

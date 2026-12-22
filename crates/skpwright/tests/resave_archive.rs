@@ -8,7 +8,7 @@
 
 mod common;
 
-use skpwright::Model;
+use skpwright::unstable::raw::RawModel as Model;
 
 #[test]
 fn sketchup_resaves_read_equivalent_to_what_skpwright_wrote() {

@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use conformance::{
     assert_rebuilt, assert_written, identical, is_web, row, row_of, rule_values, Row, ROWS,
 };
+use skpwright::unstable::raw::{PageEnvironment, RawModel as Model};
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build, StreamDocument};
-use skpwright::{Feature, Model, Owner, PageEnvironment, PbrMaterial, Release, Value, WriteEnv};
+use skpwright::{Feature, Owner, PbrMaterial, Release, Value, WriteEnv};
 
 fn env() -> WriteEnv {
     WriteEnv::new(1_800_000_000, 11)

@@ -15,7 +15,7 @@ fn bytes() -> Vec<u8> {
 fn a_style_with_float_items_is_read_whole() {
     let d = bytes();
     skpwright::verify(&d).expect("every record reads and reproduces");
-    let m = skpwright::Model::parse(&d).unwrap();
+    let m = skpwright::unstable::raw::RawModel::parse(&d).unwrap();
     assert!(
         matches!(
             m.diagnostics.first(),

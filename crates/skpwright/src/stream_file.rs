@@ -3502,7 +3502,7 @@ mod tests {
     /// as SketchUp's saves do, though the edges of a curve are stored in
     /// another order than along its chain. The number of curves written.
     fn assert_release_3_curve_ends(p: &std::path::Path) -> usize {
-        let m = crate::Model::read(p).unwrap();
+        let m = crate::RawModel::read(p).unwrap();
         let built = crate::stream_build::from_model_for(&m, Release::R3).unwrap();
         let mut f = File17::read(&built.file.write().unwrap()).unwrap();
         let table = flatten(&mut f);
@@ -3530,7 +3530,7 @@ mod tests {
         // A curve of SketchUp's own release 3 save whose edges run both
         // ways, written again: the pair it stores, in its order.
         let p = root.join("3/render-aa-off.skp");
-        let m = crate::Model::read(&p).unwrap();
+        let m = crate::RawModel::read(&p).unwrap();
         let built = crate::stream_build::from_model_for(&m, Release::R3).unwrap();
         let written = File17::read(&built.file.write().unwrap()).unwrap();
         let native = File17::read(&std::fs::read(&p).unwrap()).unwrap();
@@ -3733,7 +3733,7 @@ mod tests {
         assert_eq!(f.slack, remnant(pad));
         assert_eq!(f.write().unwrap(), padded);
         // The model reads whole and says where the slack starts.
-        let m = crate::Model::parse(&padded).unwrap();
+        let m = crate::RawModel::parse(&padded).unwrap();
         assert!(
             m.diagnostics
                 .contains(&crate::Diagnostic::SlackAfterLastRecord {
@@ -4119,7 +4119,7 @@ mod tests {
                 if p.extension().and_then(|e| e.to_str()) != Some("skp") {
                     continue;
                 }
-                let m = crate::Model::read(&p).unwrap();
+                let m = crate::RawModel::read(&p).unwrap();
                 let written = |r: Release| {
                     let built =
                         crate::env::with_env(env, || crate::stream_build::from_model_for(&m, r))
@@ -4210,7 +4210,7 @@ mod tests {
                 File17::read(&bytes).unwrap().write().unwrap() == bytes,
                 "{name}"
             );
-            let m = crate::Model::parse(&bytes).unwrap();
+            let m = crate::RawModel::parse(&bytes).unwrap();
             assert!(m.diagnostics.iter().all(|d| !d.is_desync()), "{name}");
             std::fs::write(dir.join(name), bytes).unwrap();
         };
@@ -4291,7 +4291,7 @@ mod tests {
             ("b3-from-2026-house-plus.skp", "2026/house-plus.skp"),
             ("b4-from-2026-theater.skp", "third-party/theater-2026.skp"),
         ] {
-            let m = crate::Model::read(root.join(source)).unwrap();
+            let m = crate::RawModel::read(root.join(source)).unwrap();
             let built = crate::stream_build::from_model_for(&m, Release::R2017).unwrap();
             save(name, &built.file);
         }

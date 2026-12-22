@@ -2,8 +2,9 @@
 //! of `model.dat`, style documents, members and `meta/meta.dat`.
 #![allow(dead_code)]
 
+use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Body, Build, Record};
-use skpwright::{Model, Release, WriteEnv};
+use skpwright::{Release, WriteEnv};
 
 pub fn env() -> WriteEnv {
     WriteEnv::new(1_800_000_000, 11)
