@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/lockup-dark.svg">
+  <img src="brand/lockup.svg" alt="Skpwright" width="360">
+</picture>
+
 # Skpwright
 
 **An open, clean-room reader, writer and specification for the SketchUp `.skp`
@@ -353,6 +358,9 @@ scripts/    ci.sh (the CI pipeline), ci-local.sh (runs it on a clean copy),
 GPL-3.0-only — see [`LICENSE`](LICENSE). Alternative commercial licensing
 may be offered in the future; contributions are accepted under the terms
 in [`CONTRIBUTING.md`](CONTRIBUTING.md), which keep that possible.
+
+The brand assets in [`brand/`](brand/) (the logo, the mark and the
+icons) are licensed separately under [CC BY 4.0](brand/LICENSE).
 
 SketchUp is a trademark of Trimble Inc. This project is independent of
 and unaffiliated with Trimble; it interoperates with the `.skp` format

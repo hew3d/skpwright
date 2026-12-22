@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/hew3d/skpwright/main/brand/banner.png" alt="Skpwright" width="560">
+
 # skpwright-cli
 
 Command-line tool for SketchUp `.skp` files, built on

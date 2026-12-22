@@ -10,6 +10,10 @@
 //! container in place. See `docs/SKP_FORMAT.md` for
 //! the format and `docs/SDK.md` for how to use this crate.
 
+#![doc(
+    html_logo_url = "https://raw.githubusercontent.com/hew3d/skpwright/main/brand/icon.png",
+    html_favicon_url = "https://raw.githubusercontent.com/hew3d/skpwright/main/brand/icon-small.png"
+)]
 #![forbid(unsafe_code)]
 // Without the `unstable` feature the tier's items are crate-private and
 // some have no caller.

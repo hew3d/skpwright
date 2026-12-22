@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/hew3d/skpwright/main/brand/banner.png" alt="Skpwright" width="560">
+
 # skpwright
 
 Clean-room reader and writer for the SketchUp `.skp` format, every

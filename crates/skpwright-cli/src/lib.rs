@@ -12,6 +12,10 @@
 //! may stand; after a file it is an option out of place.
 
 #![doc(hidden)]
+#![doc(
+    html_logo_url = "https://raw.githubusercontent.com/hew3d/skpwright/main/brand/icon.png",
+    html_favicon_url = "https://raw.githubusercontent.com/hew3d/skpwright/main/brand/icon-small.png"
+)]
 
 mod help;
 mod report;

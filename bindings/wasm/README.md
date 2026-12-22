@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/hew3d/skpwright/main/brand/banner.png" alt="Skpwright" width="560">
+
 # skpwright
 
 Reads SketchUp `.skp` files and writes them for any release: 3 to 8 and

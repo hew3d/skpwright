@@ -78,6 +78,10 @@ terms, which you agree to by submitting a contribution:
 If you cannot agree to the relicensing grant, please open an issue to
 discuss instead of submitting code.
 
+The one exception is `brand/`, whose assets are licensed
+[CC BY 4.0](brand/LICENSE); contributions there are accepted under
+that license.
+
 ## Commit conventions
 
 - Conventional Commits titles with an optional scope: `feat(sdk): …`,
