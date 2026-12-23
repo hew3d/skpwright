@@ -838,3 +838,49 @@ fn new_definitions_are_named_and_keyed_as_by_a_look_at_all() {
         assert_eq!(name(&m, was), name(&fresh, now));
     }
 }
+
+/// A quarter circle about `center` in the root, its arc's radius `by`
+/// times the length of its x axis.
+fn quarter(m: &mut Model, center: [f64; 3], by: f64) {
+    const R: f64 = 39.37;
+    let on = |k: usize| {
+        let (s, c) = (std::f64::consts::FRAC_PI_2 * k as f64 / 12.0).sin_cos();
+        [center[0] + R * c, center[1] + R * s, center[2]]
+    };
+    let edges: Vec<EdgeId> = (0..12)
+        .map(|k| m.add_edge(Entities::Root, on(k), on(k + 1)).unwrap())
+        .collect();
+    let mut arc = CurveArc::default();
+    arc.center = center;
+    arc.normal = [0.0, 0.0, 1.0];
+    arc.x_axis = [R, 0.0, 0.0];
+    arc.y_axis = [0.0, R, 0.0];
+    arc.radius = by * R;
+    arc.end_rad = std::f64::consts::FRAC_PI_2;
+    m.add_curve(Entities::Root, &edges, Some(arc)).unwrap();
+}
+
+/// The stream container stores no arc radius, so a radius that is not the
+/// length of the arc's x axis is left out, with one note that counts the
+/// arcs.
+#[test]
+fn a_stream_write_notes_the_arc_radii_it_leaves_out() {
+    let mut m = Model::new();
+    quarter(&mut m, [0.0, 0.0, 0.0], 1.1);
+    quarter(&mut m, [0.0, 0.0, 100.0], 0.9);
+    quarter(&mut m, [0.0, 0.0, 200.0], 1.0);
+    let want = "2 arcs have a radius that is not the length of their x axis; a \
+                stream-container file stores no radius, and it is left out";
+    let count = |release: Release| {
+        let options = WriteOptions::new()
+            .release(release)
+            .env(WriteEnv::new(0, 0));
+        let written = m.to_bytes(&options).unwrap();
+        let notes: Vec<String> = written.notes.iter().map(|n| n.to_string()).collect();
+        (notes.iter().filter(|n| *n == want).count(), notes)
+    };
+    let (found, notes) = count(Release::R2017);
+    assert_eq!(found, 1, "{notes:?}");
+    let (found, notes) = count(Release::LATEST);
+    assert_eq!(found, 0, "the archive stores the radius: {notes:?}");
+}

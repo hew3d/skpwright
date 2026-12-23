@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib"]
 doc = false
 
 [dependencies]
-skpwright = { path = "../skpwright", version = "0.10.0" }
+skpwright = { path = "../skpwright", version = "0.11.0" }
 
 [dev-dependencies]
-skpwright = { path = "../skpwright", version = "0.10.0", features = ["unstable"] }
+skpwright = { path = "../skpwright", version = "0.11.0", features = ["unstable"] }

@@ -41,6 +41,9 @@ fn below(state: &mut u64, n: usize) -> usize {
     (*state % n as u64) as usize
 }
 
+#[path = "common/arcs.rs"]
+mod arcs;
+
 type Point = [i64; 3];
 
 /// One curve of a run: its member edges in the order of the edge list.
@@ -49,8 +52,8 @@ struct Held {
     arc: Option<String>,
     /// Whether the first member starts at the arc's start.
     at_start: bool,
-    /// Whether the axes of its arc are not square to each other.
-    skewed: bool,
+    /// What is wrong with the order of the members of its arc.
+    fault: Option<String>,
 }
 
 fn curves(run: &GeometryRun) -> Vec<Held> {
@@ -77,9 +80,15 @@ fn curves(run: &GeometryRun) -> Vec<Held> {
                 (p[k] - a.center_m[k] - x).abs() < 1e-7
             })
         });
-        let skewed = c.arc.as_ref().is_some_and(|a| {
-            let along: f64 = (0..3).map(|k| a.x_axis_m[k] * a.y_axis_m[k]).sum();
-            along.abs() > 1e-6 * a.radius_m * a.radius_m
+        let fault = c.arc.as_ref().and_then(|a| {
+            arcs::fault(
+                &edges,
+                point,
+                a.center_m,
+                a.x_axis_m,
+                a.y_axis_m,
+                a.start_rad,
+            )
         });
         Held {
             edges: (edges.iter())
@@ -87,7 +96,7 @@ fn curves(run: &GeometryRun) -> Vec<Held> {
                 .collect(),
             arc,
             at_start,
-            skewed,
+            fault,
         }
     };
     run.curves.iter().zip(edges).map(of).collect()
@@ -103,15 +112,15 @@ fn shape(c: &Held) -> (Vec<[Point; 2]>, Option<String>) {
 
 /// Every curve of the committed files, made again from its edges shuffled
 /// and turned about: the same edges and arc come back from both containers,
-/// one after the other along the chain, an arc from its start. An arc that
-/// starts at no end of its edges is refused.
+/// one after the other along the chain, an arc from the chain end nearest
+/// its start. No curve is refused.
 #[test]
 fn the_curves_of_the_files_are_made_again_in_order() {
     let mut files = Vec::new();
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     skp_files(&corpus, &mut files);
     files.sort();
-    let (mut made, mut refused, mut own_order) = (0, 0, 0);
+    let (mut made, mut own_order) = (0, 0);
     let mut state = 0x1234_5678;
     for path in files {
         let Ok(original) = RawModel::read(&path) else {
@@ -165,21 +174,15 @@ fn the_curves_of_the_files_are_made_again_in_order() {
                     out.end_rad = a.end_rad;
                     out
                 });
-                match m.add_curve(ROOT, &edges, arc) {
-                    Ok(id) => {
-                        let mut given = edges.clone();
-                        given.sort();
-                        let mut held = m.curve(id).unwrap().edges();
-                        held.sort();
-                        assert_eq!(held, given, "{name}");
-                        kept.push(c);
-                    }
-                    Err(e) => {
-                        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{name}");
-                        assert!(c.arc.is_some(), "{name}: {e}");
-                        refused += 1;
-                    }
-                }
+                let id = m
+                    .add_curve(ROOT, &edges, arc)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let mut given = edges.clone();
+                given.sort();
+                let mut held = m.curve(id).unwrap().edges();
+                held.sort();
+                assert_eq!(held, given, "{name}");
+                kept.push(c);
             }
             coherent(&m);
             let mut want: Vec<_> = kept.iter().map(shape).collect();
@@ -188,14 +191,9 @@ fn the_curves_of_the_files_are_made_again_in_order() {
             for m in std::iter::once(m.as_raw()).chain(&files) {
                 let held = curves(&m.geometry[0]);
                 for c in &held {
-                    // The stream writer sorts an arc's edges by an angle that
-                    // a skewed frame, of two arcs of one file, does not give.
                     let run_on = c.edges.windows(2).all(|w| w[0][1] == w[1][0]);
-                    assert!(run_on || c.skewed, "{name}");
-                    if !run_on {
-                        continue;
-                    }
-                    assert!(c.arc.is_none() || c.at_start, "{name}");
+                    assert!(run_on, "{name}: {:?}", c.arc);
+                    assert_eq!(c.fault, None, "{name}: {:?}", c.arc);
                 }
                 let mut got: Vec<_> = held.iter().map(shape).collect();
                 got.sort();
@@ -219,8 +217,8 @@ fn the_curves_of_the_files_are_made_again_in_order() {
             made += kept.len();
         }
     }
-    eprintln!("{made} made, {refused} refused, {own_order} arcs in the file's own order");
-    assert!(made > 80_000 && refused < 250 && own_order > 400);
+    eprintln!("{made} made, {own_order} arcs in the file's own order");
+    assert!(made > 80_000 && own_order > 400);
 }
 
 /// What names an edge, or a point on it, follows when a curve puts its

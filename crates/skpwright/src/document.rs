@@ -59,9 +59,12 @@ impl Document {
 
     /// A document of the file [`Model::to_bytes`] writes for `options`,
     /// before its bytes are taken. [`notes`](Self::notes) lists what the
-    /// release could not hold.
+    /// release could not hold. The model is checked as `to_bytes` checks
+    /// it.
     pub fn from_model(model: &Model, options: &WriteOptions) -> Result<Document, Error> {
-        let built = crate::write::document_from_model(model.as_raw(), options)?;
+        let found = crate::validate::gate(model, options)?;
+        let mut built = crate::write::document_from_model(model.as_raw(), options)?;
+        built.late_notes = found;
         let version = match &built.inner {
             Inner::Stream(d) => crate::header_info(&d.write())
                 .map(|(v, _)| v)

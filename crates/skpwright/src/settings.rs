@@ -20,6 +20,9 @@ pub(crate) struct WorkingStyle {
     pub(crate) as_read: Option<RenderingOptions>,
     /// `Features::render_hatch` as read.
     pub(crate) hatch_as_read: Option<RenderHatch>,
+    /// `Features::current_style` as read: a record apart from it was
+    /// given, and its modified flag is written as given.
+    pub(crate) record_as_read: Option<crate::CurrentStyle>,
 }
 
 impl WorkingStyle {
@@ -458,9 +461,9 @@ rendering_options! {
     /// Default section fill style enabled (candidate name: the fill takes
     /// the style's own color and pattern instead of the section plane's);
     /// 2027 and later only. It belongs to the model's display settings: a
-    /// named style does not hold it, and
-    /// [`add_style`](crate::Model::add_style) and a style's `set_settings`
-    /// refuse `Some(true)`.
+    /// 2027 file holds it off in every named style, and the archive writer
+    /// writes it off there with a note. A named style accepts `Some(true)`,
+    /// which a stream file keeps.
     default_section_fill_style: Option<bool> = Bool, 0x738c, None, Some(7020);
     /// Ambient occlusion on; 2026 and later only.
     ambient_occlusion: Option<bool> = Bool, 0x7383, None, Some(8100);
@@ -936,8 +939,9 @@ impl Axes {
     }
 }
 
-/// Which properties a scene saves (§16.15 `0x7149`); the bits a stream-container file
-/// carries are 1–64.
+/// Which properties a scene saves (§16.15 `0x7149`). A stream-container file
+/// also holds bits past 64, which have no constant here; its writer writes them
+/// only for a model read from a stream file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SceneProperties(pub u32);
 

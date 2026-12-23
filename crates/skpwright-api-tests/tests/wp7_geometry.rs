@@ -736,42 +736,104 @@ fn add_curve_refuses_what_is_not_one_chain() {
     assert_eq!(err.kind(), ErrorKind::InvalidInput, "an edge in a curve");
 }
 
-#[test]
-fn an_arc_that_starts_at_neither_end_of_its_chain_is_refused() {
-    let (points, mut arc) = quarter();
-    let mut m = Model::new();
-    let edges = chain(&mut m, &points);
-    arc.start_rad = 0.3;
-    let err = m.add_curve(Entities::Root, &edges, Some(arc)).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::InvalidInput);
-    assert_eq!(m.curves(Entities::Root).count(), 0);
+/// The first end of the first member of the model's one curve.
+fn curve_start(m: &Model) -> [f64; 3] {
+    let c = m.curves(Entities::Root).next().unwrap();
+    let first = m.curve(c).unwrap().edges()[0];
+    m.point(m.edge(first).unwrap().ends()[0]).unwrap()
 }
 
-/// The stream writer takes an arc's radius from `x_axis` and the archive
-/// writer from `radius`, so the two have to agree.
-#[test]
-fn an_arc_whose_radius_is_not_the_length_of_its_x_axis_is_refused() {
-    let (points, arc) = quarter();
+/// The members of the model's one curve run from one to the next.
+fn runs_on(m: &Model) -> bool {
+    let c = m.curves(Entities::Root).next().unwrap();
+    let ends: Vec<_> = (m.curve(c).unwrap().edges().into_iter())
+        .map(|e| m.edge(e).unwrap().ends())
+        .collect();
+    ends.windows(2).all(|w| w[0][1] == w[1][0])
+}
+
+fn near(a: [f64; 3], b: [f64; 3], within: f64) -> bool {
+    (0..3).all(|k| (a[k] - b[k]).abs() <= within)
+}
+
+/// The one arc of a written file is the arc given. The stream container
+/// stores no radius: it is read as the length of the x axis.
+fn read_back(m: &Model, release: Release, arc: &CurveArc) {
+    let back = reread(m, release);
+    let c = back.curves(Entities::Root).next().unwrap();
+    let got = back.curve(c).unwrap().arc().unwrap();
+    let radius = if release == Release::R2017 {
+        arc.x_axis.iter().map(|v| v * v).sum::<f64>().sqrt()
+    } else {
+        arc.radius
+    };
+    assert!(near(got.center, arc.center, 1e-9), "{release}: {got:?}");
+    assert!(near(got.normal, arc.normal, 1e-12), "{release}: {got:?}");
+    assert!(near(got.x_axis, arc.x_axis, 1e-9), "{release}: {got:?}");
+    assert!(near(got.y_axis, arc.y_axis, 1e-9), "{release}: {got:?}");
+    assert!((got.radius - radius).abs() <= 1e-9, "{release}: {got:?}");
+    assert!((got.start_rad - arc.start_rad).abs() <= 1e-12, "{release}");
+    assert!((got.end_rad - arc.end_rad).abs() <= 1e-12, "{release}");
+}
+
+fn add_arc(points: &[[f64; 3]], arc: &CurveArc) -> Model {
     let mut m = Model::new();
-    let edges = chain(&mut m, &points);
-    for radius in [10.001, 9.999, 10.0 * (1.0 + 1e-8)] {
-        let mut bad = arc.clone();
-        bad.radius = radius;
-        let err = m.add_curve(Entities::Root, &edges, Some(bad)).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::InvalidInput, "{radius}");
+    let edges = chain(&mut m, points);
+    let c = m
+        .add_curve(Entities::Root, &edges, Some(arc.clone()))
+        .unwrap_or_else(|e| panic!("{arc:?}: {e}"));
+    assert_eq!(m.curve(c).unwrap().arc().as_ref(), Some(arc));
+    assert_eq!(m.curve(c).unwrap().edges().len(), edges.len());
+    m
+}
+
+#[test]
+fn an_arc_that_starts_at_neither_end_of_its_chain_is_accepted() {
+    let (points, arc) = quarter();
+    // Before the chain and just inside it: run from the first point.
+    for start in [-0.3, 0.1] {
+        let mut arc = arc.clone();
+        arc.start_rad = start;
+        let m = add_arc(&points, &arc);
+        assert!(runs_on(&m), "{start}");
+        assert!(near(curve_start(&m), points[0], 1e-9), "{start}");
+        for release in BOTH {
+            read_back(&m, release, &arc);
+            let back = reread(&m, release);
+            assert!(runs_on(&back), "{start} {release}");
+            assert!(
+                near(curve_start(&back), points[0], 1e-9),
+                "{start} {release}"
+            );
+        }
     }
-    assert_eq!(m.curves(Entities::Root).count(), 0);
-    assert!(edges.iter().all(|&e| m.edge(e).unwrap().curve().is_none()));
-    let mut close = arc;
-    close.radius = 10.0 * (1.0 + 1e-11);
-    m.add_curve(Entities::Root, &edges, Some(close)).unwrap();
+    // Nearer the last point: run from there.
+    let mut far = arc;
+    far.start_rad = 1.4;
+    let m = add_arc(&points, &far);
+    assert!(runs_on(&m));
+    assert!(near(curve_start(&m), points[6], 1e-9));
+    for release in BOTH {
+        read_back(&m, release, &far);
+    }
 }
 
 #[test]
-fn an_arc_that_is_not_circular_is_refused() {
+fn an_arc_whose_radius_is_not_the_length_of_its_x_axis_is_accepted() {
     let (points, arc) = quarter();
-    let mut m = Model::new();
-    let edges = chain(&mut m, &points);
+    for radius in [10.001, 9.999, 10.0 * (1.0 + 1e-8), 11.0] {
+        let mut two = arc.clone();
+        two.radius = radius;
+        let m = add_arc(&points, &two);
+        for release in BOTH {
+            read_back(&m, release, &two);
+        }
+    }
+}
+
+#[test]
+fn an_arc_that_is_not_circular_is_accepted() {
+    let (points, arc) = quarter();
     let (sin, cos) = 1e-4f64.sin_cos();
     let mut long_normal = arc.clone();
     long_normal.normal = [0.0, 0.0, 1.001];
@@ -780,24 +842,46 @@ fn an_arc_that_is_not_circular_is_refused() {
     let mut y_off_normal = arc.clone();
     y_off_normal.normal = [0.0, sin, cos];
     let mut sheared = arc.clone();
-    sheared.y_axis = [10.0 * sin, 10.0 * cos, 0.0];
+    sheared.y_axis = [5.0, 10.0 * 0.75f64.sqrt(), 0.0];
     let mut elliptical = arc.clone();
-    elliptical.y_axis = [0.0, 10.001, 0.0];
-    for (what, bad) in [
-        ("normal not of unit length", long_normal),
-        ("x axis not square to the normal", x_off_normal),
-        ("y axis not square to the normal", y_off_normal),
-        ("axes not square to each other", sheared),
-        ("y axis not the radius long", elliptical),
-    ] {
+    elliptical.y_axis = [0.0, 6.0, 0.0];
+    for bad in [long_normal, x_off_normal, y_off_normal, sheared, elliptical] {
+        // The points of the arc itself.
+        let points: Vec<[f64; 3]> = (0..points.len())
+            .map(|i| {
+                let (sin, cos) = (arc.end_rad * i as f64 / (points.len() - 1) as f64).sin_cos();
+                std::array::from_fn(|k| bad.x_axis[k] * cos + bad.y_axis[k] * sin)
+            })
+            .collect();
+        let m = add_arc(&points, &bad);
+        assert!(runs_on(&m), "{bad:?}");
+        assert!(near(curve_start(&m), points[0], 1e-9), "{bad:?}");
+        for release in BOTH {
+            read_back(&m, release, &bad);
+            let back = reread(&m, release);
+            assert!(runs_on(&back), "{release}: {bad:?}");
+            assert!(
+                near(curve_start(&back), points[0], 1e-9),
+                "{release}: {bad:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_arc_with_a_number_that_is_not_finite_is_refused() {
+    let (points, arc) = quarter();
+    let mut m = Model::new();
+    let edges = chain(&mut m, &points);
+    let mut nan = arc.clone();
+    nan.radius = f64::NAN;
+    let mut infinite = arc;
+    infinite.x_axis[1] = f64::INFINITY;
+    for bad in [nan, infinite] {
         let err = m.add_curve(Entities::Root, &edges, Some(bad)).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::InvalidInput, "{what}");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
     assert_eq!(m.curves(Entities::Root).count(), 0);
-    let mut close = arc;
-    close.normal = [0.0, 0.0, 1.0 + 1e-11];
-    close.y_axis = [0.0, 10.0 * (1.0 + 1e-11), 0.0];
-    m.add_curve(Entities::Root, &edges, Some(close)).unwrap();
 }
 
 /// A curve as its arc and its edges' point pairs, each pair and the list

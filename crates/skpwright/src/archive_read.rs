@@ -2196,6 +2196,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             thumbnail_camera: preview.1.as_ref().map(|(camera, _)| camera.clone()),
             flag: *flag,
             point_m: [0.0; 3],
+            twin: Default::default(),
         });
         // Annotations and geometry of a damaged container are skipped and
         // recorded, as a 2017 desync is.
@@ -2529,6 +2530,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             strokes,
             as_read: rendering.clone(),
             hatch_as_read: features.render_hatch.clone(),
+            record_as_read: features.current_style.clone(),
         });
     carried.read_styles(st.documented, working);
     carried.read_option_sets(option_sets(top.get(0x0200)), &attrs, &units, &animation);

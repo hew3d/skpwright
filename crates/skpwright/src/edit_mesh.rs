@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 use crate::edit::gone;
 use crate::edit_draw::{drawn_mut, in_run, painted_mut};
 use crate::handles::Container;
-use crate::mesh::dot;
+use crate::mesh::{arc_parameter, dot};
 use crate::tables::Elem;
 use crate::twin::Length;
 use crate::weld::{pair, Weld};
@@ -15,13 +15,9 @@ use crate::{
     Material, MaterialId, MeshEdge, MeshFace, Model, Owner, OwnerId, VertexId, METERS_PER_INCH,
 };
 
-/// How far an arc's start may be from the end of its chain, in inches.
-const ARC_START: f64 = 1e-6;
-/// How far an arc's radius may be from the length of its x axis, relative.
-const ARC_SHAPE: f64 = 1e-9;
 /// The Newell sum of a loop in units of its extent below which its
 /// direction is only rounding.
-const NO_AREA: f64 = 4.0 * f64::EPSILON;
+pub(crate) const NO_AREA: f64 = 4.0 * f64::EPSILON;
 
 fn finite(points: &[[f64; 3]]) -> Result<(), Error> {
     if points.iter().flatten().all(|x| x.is_finite()) {
@@ -48,7 +44,7 @@ fn cleaned(points: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, Error> {
 
 /// The Newell sum of a loop, taken from its first point and in units of its
 /// extent.
-fn newell(ring: &[[f64; 3]]) -> [f64; 3] {
+pub(crate) fn newell(ring: &[[f64; 3]]) -> [f64; 3] {
     let Some(&o) = ring.first() else {
         return [0.0; 3];
     };
@@ -163,8 +159,30 @@ fn plain_chain(ends: &[[u32; 2]], members: &[usize]) -> Result<Chain, Error> {
     Ok(chain)
 }
 
-/// The arc as the raw structs hold it, when both writers would store the
-/// one meant.
+/// How many edges an open chain passes from its free end `end` before it
+/// reaches the first edge in `ends`.
+pub(crate) fn edges_to_first(ends: &[[u32; 2]], end: u32) -> usize {
+    let (mut vertex, mut from) = (end, usize::MAX);
+    for passed in 0..ends.len() {
+        let next = (0..ends.len()).find(|&i| i != from && ends[i].contains(&vertex));
+        match next {
+            Some(0) | None => return passed,
+            Some(i) => {
+                vertex = if ends[i][0] == vertex {
+                    ends[i][1]
+                } else {
+                    ends[i][0]
+                };
+                from = i;
+            }
+        }
+    }
+    ends.len()
+}
+
+/// The arc as the raw structs hold it, stored as given: only a number
+/// that is not finite is refused, since a point on the arc could then not
+/// be placed.
 fn raw_arc(arc: &CurveArc) -> Result<Arc, Error> {
     finite(&[
         arc.center,
@@ -173,26 +191,6 @@ fn raw_arc(arc: &CurveArc) -> Result<Arc, Error> {
         arc.y_axis,
         [arc.radius, arc.start_rad, arc.end_rad],
     ])?;
-    // The stream container holds the radius as the length of the x axis,
-    // the archive container as a number beside it.
-    let length = |a: [f64; 3]| dot(a, a).sqrt();
-    let (n, x, y) = (length(arc.normal), length(arc.x_axis), length(arc.y_axis));
-    let is_radius = |l: f64| (l - arc.radius).abs() <= ARC_SHAPE * l.max(arc.radius.abs());
-    if !is_radius(x) {
-        return Err(Error::invalid_input(
-            "the arc's radius is not the length of its x axis".into(),
-        ));
-    }
-    // A sheared or elliptical arc is not put into order by the writers.
-    let square = |a, b, scale: f64| dot(a, b).abs() <= ARC_SHAPE * scale;
-    if (n - 1.0).abs() > ARC_SHAPE
-        || !is_radius(y)
-        || !square(arc.x_axis, arc.y_axis, x * y)
-        || !square(arc.x_axis, arc.normal, x * n)
-        || !square(arc.y_axis, arc.normal, y * n)
-    {
-        return Err(Error::invalid_input("the arc is not circular".into()));
-    }
     let mut raw = Arc {
         normal: arc.normal,
         start_rad: arc.start_rad,
@@ -392,21 +390,20 @@ impl Model {
     }
 
     /// Make a curve of edges that form one open or closed chain, given in
-    /// any order; with `arc`, an arc or a circle, whose start has to be an
-    /// end of the chain (any vertex of a closed one), to within 1e-6 inch.
+    /// any order; with `arc`, an arc or a circle, stored as given.
     ///
     /// Edges that do not form one chain, an edge that is in a curve
-    /// already, and an arc that is not circular (a normal of unit length,
-    /// two axes of the radius's length square to it and to each other) are
-    /// [`ErrorKind::InvalidInput`](crate::ErrorKind). So is an arc that
-    /// starts elsewhere than at an end: some files hold such arcs, which
-    /// pass through a read and a write untouched, and whose edges can be
-    /// added here as a plain curve.
+    /// already, and an arc with a number that is not finite are
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind). An arc need not be
+    /// circular, its radius need not be the length of its x axis, and its
+    /// start need not lie on the chain; `Model::validate` reports each.
     ///
     /// The edges are put in the order of the chain within the places they
-    /// have among the container's edges, and turned to run along it: from
-    /// the arc's start towards its end, and for a plain curve the way most of
-    /// them run.
+    /// have among the container's edges, and turned to run along it. An
+    /// arc's open chain runs from the end whose parameter on the arc is
+    /// nearer its start angle, a closed one from the vertex nearest it
+    /// toward increasing parameter; a plain curve runs the way most of its
+    /// edges do.
     pub fn add_curve(
         &mut self,
         within: Entities,
@@ -495,34 +492,44 @@ impl Model {
         at.map_or(u32::MAX, |p| p as u32)
     }
 
-    /// The chain of an arc's edges, from the vertex at its start on.
+    /// The chain of an arc's edges. An open one runs from the free end
+    /// whose parameter is nearer the arc's start angle, the shorter way
+    /// round, and on a tie from the end nearer the first edge listed; a
+    /// closed one from the vertex nearest the start angle toward
+    /// increasing parameter.
     fn arc_chain(&self, run: usize, ends: &[[u32; 2]], arc: &CurveArc) -> Result<Chain, Error> {
         let mesh = &self.raw.geometry[run].mesh;
-        let from_center = |v: u32| -> [f64; 3] {
+        let parameter = |v: u32| {
             let p = mesh.inches_of(v as usize, crate::stream_build::inch_v);
-            std::array::from_fn(|k| p[k] - arc.center[k])
+            arc_parameter(arc.center, arc.x_axis, arc.y_axis, p)
         };
-        let (sin, cos) = arc.start_rad.sin_cos();
-        let first: [f64; 3] = std::array::from_fn(|k| arc.x_axis[k] * cos + arc.y_axis[k] * sin);
         let off = |v: u32| {
-            let d = from_center(v);
-            let d: [f64; 3] = std::array::from_fn(|k| d[k] - first[k]);
-            dot(d, d).sqrt()
+            let d = (parameter(v) - arc.start_rad).rem_euclid(TAU);
+            d.min(TAU - d)
         };
+        let mut uses: HashMap<u32, usize> = HashMap::new();
+        for &v in ends.iter().flatten() {
+            *uses.entry(v).or_default() += 1;
+        }
+        let open = uses.values().any(|&n| n == 1);
         let start = |starts: &[u32]| {
-            let near = starts.iter().map(|&v| (off(v), v));
-            near.min_by(|a, b| a.0.total_cmp(&b.0))
-                .filter(|x| x.0 <= ARC_START)
-                .map(|x| x.1)
-                .ok_or_else(|| {
-                    Error::invalid_input("the arc does not start at an end of the edges".into())
+            let near = |a: &u32, b: &u32| {
+                let by_parameter = off(*a).total_cmp(&off(*b));
+                by_parameter.then_with(|| {
+                    if open {
+                        edges_to_first(ends, *a).cmp(&edges_to_first(ends, *b))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
                 })
+            };
+            starts
+                .iter()
+                .copied()
+                .min_by(near)
+                .ok_or_else(|| Error::invalid_input("the edges do not form one chain".into()))
         };
-        let ahead = |v: u32| {
-            let d = from_center(v);
-            let angle = dot(d, arc.y_axis).atan2(dot(d, arc.x_axis));
-            (angle - arc.start_rad).rem_euclid(TAU)
-        };
+        let ahead = |v: u32| (parameter(v) - arc.start_rad).rem_euclid(TAU);
         chain(ends, start, ahead)
     }
 

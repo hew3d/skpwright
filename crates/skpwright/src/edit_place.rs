@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::edit::{gone, unique_name};
+use crate::twin::Length;
 use crate::{
     Behavior, Camera, Definition, DefinitionId, DefinitionKind, Entities, EntityId, Error,
     GeometryRun, HatchPatternId, Instance, InstanceId, LayerId, MaterialId, Model, PlacedInstance,
@@ -392,6 +393,16 @@ impl DefinitionMut<'_> {
     pub fn set_source_path(&mut self, source_path: &str) -> Result<(), Error> {
         if self.held().source_path != source_path {
             self.raw().source_path = source_path.into();
+        }
+        Ok(())
+    }
+
+    /// Set the point a stream-container file stores with a definition, in
+    /// inches ([`DefinitionRef::point`](crate::DefinitionRef::point)). An
+    /// archive-container file holds none, and it is left out there.
+    pub fn set_point(&mut self, point: [f64; 3]) -> Result<(), Error> {
+        if !self.held().point_in().same_bits(&point) {
+            self.raw().set_point_in(point);
         }
         Ok(())
     }

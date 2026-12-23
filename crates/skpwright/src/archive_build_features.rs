@@ -1404,11 +1404,14 @@ pub(crate) fn strip_to_row(
             .filter(|s| s.settings.default_section_fill_style == Some(true))
     };
     // Nor a scene's: `features_used` counts the view's alone.
-    let held_by_a_style = row.style_item(DEFAULT_SECTION_FILL_STYLE_ITEM) == Held::No
-        && styles_with_fill().next().is_some();
-    let held_by_a_scene = !holds(Feature::DefaultSectionFillStyle)
-        && renderings().any(|r| r.default_section_fill_style == Some(true));
-    if (held_by_a_style || held_by_a_scene) && !newer.contains(&Feature::DefaultSectionFillStyle) {
+    // A named style is written with it off at every row.
+    let fill_styles = styles_with_fill().count();
+    let on_in_a_display =
+        || renderings().any(|r| r.default_section_fill_style == Some(true)) || fill_styles > 0;
+    if !holds(Feature::DefaultSectionFillStyle)
+        && on_in_a_display()
+        && !newer.contains(&Feature::DefaultSectionFillStyle)
+    {
         newer.push(Feature::DefaultSectionFillStyle);
         newer.sort_unstable();
     }
@@ -1454,7 +1457,10 @@ pub(crate) fn strip_to_row(
         .iter()
         .filter(|a| feature_owned(a.owner))
         .count();
+    // A row that holds the setting holds it for the displays only.
+    let styles_off = holds(Feature::DefaultSectionFillStyle) && fill_styles > 0;
     if newer.is_empty()
+        && !styles_off
         && dictionaries == 0
         && !fill_style
         && !plain_pbr
@@ -1532,6 +1538,12 @@ pub(crate) fn strip_to_row(
             )
         })
         .collect();
+    if styles_off {
+        notes.push(format!(
+            "a named style does not hold {}; {fill_styles} left out",
+            Feature::DefaultSectionFillStyle.describe()
+        ));
+    }
     if dictionaries > 0 {
         notes.push(format!(
             "{target} does not hold the dictionaries of hatch patterns, layer folders and environments; {dictionaries} sets left out"

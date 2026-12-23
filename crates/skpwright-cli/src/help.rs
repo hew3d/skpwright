@@ -28,6 +28,7 @@ COMMANDS
     json       Print the whole model as JSON
     mesh       Print the meshes and the composed scene as JSON
     verify     Check a file record by record
+    validate   List what SketchUp refuses or changes in a model
     copy       Rewrite a file, byte for byte
 
 EXAMPLES
@@ -56,6 +57,7 @@ EXIT STATUS
     0    The command ran
     1    A file could not be read, converted, verified or written
     2    The command line was not understood
+    3    validate found something SketchUp refuses or changes
 
 LEARN MORE
     skpwright <command> --help  what each command takes, and an example
@@ -66,8 +68,8 @@ LEARN MORE
 pub(crate) const CONVERT: &str = r#"skpwright convert — write a file for another release.
 
 USAGE
-    skpwright convert [--to <release>] [--force] [--dry-run] <in.skp> [<out.skp>]
-    skpwright convert [--to <release>] [--force] [--dry-run] <dir> [<outdir>]
+    skpwright convert [options] <in.skp> [<out.skp>]
+    skpwright convert [options] <dir> [<outdir>]
 
 Every file is written as release 2027, the latest, unless --to names
 another release: 3, 4, 5, 6, 7, 8, or a year from 2013 to 2027. No other
@@ -87,6 +89,11 @@ one note per item: persistent ids that a release before 2017 does not
 store, a feature that the chosen release does not hold, an annotation
 anchored to something the model does not hold, a watermark without its
 image.
+
+The model is checked before it is written, as `skpwright validate` checks
+it. A file holding something that the SketchUp of the release does not
+open fails and nothing is written; what that SketchUp changes on opening
+is noted, one note per kind. --unchecked writes without the check.
 
 With --dry-run the file is converted in memory: the line that names the
 output is printed first, then the notes, and nothing is written. A dry
@@ -124,6 +131,8 @@ OPTIONS
     -f, --force         Replace <out.skp> if it exists.
     -n, --dry-run       Convert in memory and print the name of the
                         output, then the notes; write nothing.
+    --unchecked         Write without checking the model for what
+                        SketchUp refuses or changes.
     -h, --help          Print this page
 "#;
 
@@ -216,6 +225,27 @@ EXAMPLES
 
 OPTIONS
     --records           Print every record of the file, in stream order
+    -h, --help          Print this page
+"#;
+
+pub(crate) const VALIDATE: &str = r#"skpwright validate — list what SketchUp refuses or changes in a model.
+
+USAGE
+    skpwright validate <file.skp>
+
+Prints one line per finding, its fields separated by tabs: the kind, what
+holds it, the effect in a file of the stream container, the effect in one
+of the 2026 container, and a sentence with the measure. A last line
+counts the findings. An effect is Kept, Altered, Refused or NotObserved;
+a finding that is Kept is unusual and SketchUp keeps it.
+
+The exit status is 3 when a finding is Altered or Refused in either
+container, 0 when none is, and 1 when the file cannot be read.
+
+EXAMPLE
+    skpwright validate house.skp
+
+OPTIONS
     -h, --help          Print this page
 "#;
 

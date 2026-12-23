@@ -450,6 +450,22 @@ impl Model {
         held
     }
 
+    /// The entity a persistent id in a list names, whatever its kind: the
+    /// last of the model's own in the order they are written, else the first
+    /// of the definitions'. The writers resolve the id so.
+    fn named(&self, pid: u32) -> Option<EntityId> {
+        let mut held = self.sharers(pid);
+        if let Some(own) = held.iter().rev().find(|s| s.0 == 0) {
+            return Some(own.3);
+        }
+        if held.len() > 1 {
+            let order = crate::ids::written_places(&self.raw);
+            // A definition's rank is one past its position.
+            held.sort_by_key(|s| order.get(s.0 - 1).copied());
+        }
+        held.first().map(|s| s.3)
+    }
+
     /// The current view.
     ///
     /// An unset setting is written as the target container's default, so it
@@ -663,26 +679,28 @@ impl<'a> SceneRef<'a> {
         self.scene.style.as_deref().unwrap_or_default()
     }
 
-    /// The entities the scene hides: every entity that is not a vertex with
-    /// each stored persistent id, in the stored order. An id that only a
+    /// The entities the scene hides: one for each stored persistent id, in
+    /// the stored order. Where entities other than vertices share an id, it
+    /// names one of the model's own entities if it has any, else one of a
+    /// definition's: the one a write keeps the id on. An id that only a
     /// vertex has names nothing.
     pub fn hidden_entities(&self) -> Vec<EntityId> {
         let pids = self.scene.hidden_entities.iter();
-        pids.flat_map(|&pid| self.model.sharers(pid))
-            .map(|s| s.3)
-            .collect()
+        pids.filter_map(|&pid| self.model.named(pid)).collect()
     }
 
-    /// The section planes that are active on the scene: every section plane
-    /// with each stored persistent id.
+    /// The section planes that are active on the scene: for each stored
+    /// persistent id, the entity it names as in
+    /// [`hidden_entities`](Self::hidden_entities), where that is a section
+    /// plane. An id that names an entity of another kind names no plane, as
+    /// a write keeps it on that entity.
     pub fn active_section_planes(&self) -> Vec<SectionPlaneId> {
         let pids = self.scene.active_section_planes.iter();
-        pids.flat_map(|&pid| self.model.sharers(pid))
-            .filter_map(|s| match s.3 {
-                EntityId::SectionPlane(id) => Some(id),
-                _ => None,
-            })
-            .collect()
+        pids.filter_map(|&pid| match self.model.named(pid)? {
+            EntityId::SectionPlane(id) => Some(id),
+            _ => None,
+        })
+        .collect()
     }
 
     /// The layers the scene hides.

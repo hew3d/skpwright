@@ -22,17 +22,6 @@ pub(crate) const NOT_SAVED: PageEnvironment = PageEnvironment {
     flag_b: false,
 };
 
-/// A named style does not hold the default section fill style: no file has
-/// one with it on, and the archive writer would write it off without a note.
-fn check_style_settings(settings: &RenderingOptions) -> Result<(), Error> {
-    if settings.default_section_fill_style == Some(true) {
-        return Err(Error::invalid_input(
-            "a style does not hold the default section fill style".into(),
-        ));
-    }
-    Ok(())
-}
-
 /// The raw form of axes, over those they replace.
 pub(crate) fn axes_to_raw(
     axes: &Axes,
@@ -94,10 +83,10 @@ impl Model {
     ///
     /// [`default_section_fill_style`](RenderingOptions::default_section_fill_style)
     /// belongs to the model's display settings, which
-    /// [`set_rendering`](Model::set_rendering) sets; a style does not hold
-    /// it, and `Some(true)` here is [`ErrorKind::InvalidInput`](crate::ErrorKind).
+    /// [`set_rendering`](Model::set_rendering) sets. A style in an
+    /// archive-container file does not hold it on: it is written off there,
+    /// with a note.
     pub fn add_style(&mut self, name: &str, rendering: RenderingOptions) -> Result<StyleId, Error> {
-        check_style_settings(&rendering)?;
         let style = crate::settings::Style {
             name: self.unique_style_name(name, None),
             description: String::new(),
@@ -183,6 +172,102 @@ impl SceneMut<'_> {
             self.raw().description = description.into();
         }
         Ok(())
+    }
+
+    /// Set which properties the scene saves, the word
+    /// [`SceneRef::saved`](crate::SceneRef::saved) gives. Set the scene's
+    /// content first: this call only keeps or drops it.
+    ///
+    /// - Camera, style and fog, shadows and axes: off drops the scene's
+    ///   content, on for a property the scene holds no content for is not
+    ///   taken. Style and fog off keeps the style's name.
+    /// - The three hidden bits are each stored as given. The list of hidden
+    ///   entities is emptied when all three are off.
+    /// - Visible layers and active section planes: off empties the list.
+    /// - Environment: on with no environment named is a page that saves the
+    ///   property and names none; off takes the environment away.
+    /// - Every other bit is stored as given.
+    ///
+    /// A word with [`HIDDEN_GEOMETRY`](SceneProperties::HIDDEN_GEOMETRY) and
+    /// no bit above 64 other than
+    /// [`ENVIRONMENT`](SceneProperties::ENVIRONMENT) is a 2017 word, where
+    /// that is the one hidden property: a write to an archive-container file
+    /// gives it all three hidden bits. For that bit alone in such a file,
+    /// pass a word that also holds 2048, as the pages of SketchUp do.
+    pub fn set_saved(&mut self, saved: SceneProperties) -> Result<(), Error> {
+        let held = self.held();
+        // The environment is read from the page's entry, not from the
+        // word: the word's own bit is a detail of the file it came from.
+        let env = SceneProperties::ENVIRONMENT;
+        let mut word = (saved.0 & !env) | (held.saved.0 & env);
+        for (bit, content) in [
+            (SceneProperties::CAMERA, held.camera.is_some()),
+            (SceneProperties::STYLE_AND_FOG, held.rendering.is_some()),
+            (SceneProperties::SHADOWS, held.shadows.is_some()),
+            (SceneProperties::AXES, held.axes.is_some()),
+        ] {
+            if word & bit != 0 && !content {
+                word = (word & !bit) | (held.saved.0 & bit);
+            }
+        }
+        let off = |bits: u32| saved.0 & bits == 0;
+        if off(SceneProperties::CAMERA) && self.held().camera.is_some() {
+            self.raw().camera = None;
+        }
+        if off(SceneProperties::STYLE_AND_FOG) && self.held().rendering.is_some() {
+            self.raw().rendering = None;
+        }
+        if off(SceneProperties::SHADOWS) && self.held().shadows.is_some() {
+            self.raw().shadows = None;
+        }
+        if off(SceneProperties::AXES) && self.held().axes.is_some() {
+            self.raw().axes = None;
+        }
+        if off(HIDDEN) && !self.held().hidden_entities.is_empty() {
+            self.raw().hidden_entities.clear();
+        }
+        if off(SceneProperties::VISIBLE_LAYERS) {
+            if !self.held().hidden_layers.is_empty() {
+                self.raw().hidden_layers.clear();
+            }
+            self.edit_extras(|x| x.hidden_layer_folders.clear());
+        }
+        if off(SceneProperties::ACTIVE_SECTION_PLANES)
+            && !self.held().active_section_planes.is_empty()
+        {
+            self.raw().active_section_planes.clear();
+        }
+        self.save_environment(!off(SceneProperties::ENVIRONMENT));
+        if self.held().saved.0 != word {
+            self.raw().saved.0 = word;
+        }
+        Ok(())
+    }
+
+    /// Bring the page's environment entry in step with whether it saves the
+    /// property.
+    fn save_environment(&mut self, on: bool) {
+        let at = self.at;
+        let list = &mut self.model.raw.features.scene_environment;
+        let Some(i) = list.iter().position(|p| p.0 == at) else {
+            // No entry is a page that saves the property and names none.
+            if !on {
+                list.push((at, NOT_SAVED));
+                list.sort_by_key(|p| p.0);
+                self.model.changed = true;
+            }
+            return;
+        };
+        let entry = &mut list[i].1;
+        match (on, entry.environment) {
+            (true, Some(_)) if !entry.saved => entry.saved = true,
+            (true, None) if !entry.saved => {
+                list.remove(i);
+            }
+            (false, environment) if entry.saved || environment.is_some() => *entry = NOT_SAVED,
+            _ => return,
+        }
+        self.model.changed = true;
     }
 
     /// Save a camera with the scene, or none.
@@ -562,12 +647,10 @@ impl StyleMut<'_> {
 
     /// Set the display settings the style holds.
     ///
-    /// A style does not hold the default section fill style: settings with
-    /// it `Some(true)` are [`ErrorKind::InvalidInput`](crate::ErrorKind),
-    /// unless they are the ones the style already holds.
+    /// A style in an archive-container file does not hold the default
+    /// section fill style on: it is written off there, with a note.
     pub fn set_settings(&mut self, settings: RenderingOptions) -> Result<(), Error> {
         if !same(&self.held().settings, &settings) {
-            check_style_settings(&settings)?;
             self.raw().settings = settings;
         }
         Ok(())

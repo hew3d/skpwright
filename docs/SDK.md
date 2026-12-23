@@ -382,8 +382,9 @@ The options added after 2017 are `Option` fields: the horizon color
 a file of a release that has no record for one, and an option left
 `None` is written as the target container's default. The default
 section fill style belongs to the model's display settings: a scene's
-value is left out at 2027 with a note, and `add_style` and
-`StyleMut::set_settings` refuse a style that has it on.
+value is left out at 2027 with a note. A named style accepts it on; an
+archive-container file writes it off in a named style, with a note,
+and a stream-container file keeps it.
 
 A **scene** holds its name, description, which parts it saves
 (`SceneRef::saved`, a `SceneProperties`) and the parts themselves:
@@ -397,6 +398,30 @@ than the environment property reads as saving it with no environment,
 which is what a build that has the property stores;
 `set_environment(None)` means the page does not save it, so do not
 call it to keep such a page.
+
+`Model::set_current_style(record)` sets or removes the current-settings
+style record of an archive-container file: a name, a description and
+the modified flag. The name and the description are stored as given.
+The flag is written set when the record says so, and also whenever a
+setting the active style holds differs from the model's display
+settings, whatever the record says: the flag states that difference,
+and a file that held it clear beside differing settings would
+contradict itself. One gap is known: a model built in code that holds
+no record is written with the flag clear even where its display
+settings differ from its active style. The record's name is the name of its folder in the
+archive, so a name that the active style's folder already has, or that
+holds a character a folder name cannot, is changed when the file is
+written, with a note (`Look` becomes `Look1`).
+
+`SceneMut::set_saved(properties)` sets the word `saved()` returns, for
+what the part setters cannot say: one of the three hidden bits without
+the others, a page that saves the environment and names none, a style
+name on a page that does not save style and fog, and the bits no part
+belongs to. Set the parts first. A bit given off drops its part; a bit
+given on for a camera, display settings, shadows or axes the scene
+does not hold is not taken. A word with the hidden-geometry bit and no
+bit above 64 other than the environment bit is a 2017 word: a write to
+an archive-container file gives it all three hidden bits.
 
 `model.text_defaults()` and `model.dimension_defaults()` are the
 defaults of new texts and dimensions: fonts as `Option<FontId>`, an
@@ -517,24 +542,30 @@ The rules every `add_` call and setter follows:
   removed one. An unusable argument is `InvalidInput`. A change that
   would make the model unwritable is `InvalidModel`: a cycle of
   definitions through placements, images or procedure results. A
-  definition placed directly in itself is accepted.
+  definition placed directly in itself is accepted and reported by
+  `validate`; both SketchUps crash on such a file, so a checked write
+  refuses it ("Check a model against SketchUp").
 - **Limits** are reported, not published: a model with no free
   material or layer slot, or no free persistent id, returns
   `ErrorKind::Limit`. A call refused for want of ids may have used
   some.
 - **Nothing is validated beyond what each call states.** `add_face`
   accepts a loop that is not planar or crosses itself. Welding is by
-  exact equality of the three coordinates.
+  exact equality of the three coordinates. `Model::validate` reports
+  what SketchUp will do with the result.
 
 `add_curve(within, edges, arc)` joins edges that form one chain into a
-curve. It puts the member edges in one directed chain, an arc's
-starting at the arc's start, and may turn an edge end for end to do
-so; no face changes. With an arc, the arc must be circular (unit
-normal, axes square to each other and to the normal, both of the
-radius's length) and must start within 1e-6 inch of an end of the
-chain, else `InvalidInput`. A curve SketchUp stored that fails these,
-such as a sheared arc, reads and writes back untouched, and its edges
-can be added as a plain curve.
+curve. It puts the member edges in one directed chain and may turn an
+edge end for end to do so; no face changes. An arc is stored as given:
+center, normal, both axes, radius and both angles. The only arc it
+refuses, with `InvalidInput`, is one holding a number that is not
+finite. An open chain starts at the free end whose parameter on the
+arc is nearer the start angle, the shorter way round; a closed chain
+starts at the vertex nearest the start angle and runs toward
+increasing parameter. `validate` reports an arc whose angles are not
+those of its chain's ends (`ArcOffChain`), whose axes are not square
+and equal (`ArcNotCircular`), or whose radius is not the length of its
+x axis (`ArcRadiusMismatch`).
 
 `FaceMut::reverse()` flips a face so that it looks the same from each
 physical side: the normal is negated, the loops reversed, the two
@@ -551,7 +582,15 @@ copied; it is not computed.
 Materials: `add_material(name, color)` makes a solid one, with the
 color's alpha as its opacity. `add_textured_material(name, image,
 size)` takes a PNG, JPEG, BMP or TIFF and the size in inches one
-repeat covers. `set_pbr` refuses a texture whose `path` leaves the
+repeat covers. A textured material holds a color, the average color of
+its image and a colorized flag, each stored on its own: `set_color`
+sets the color's three channels, `set_color_alpha` its alpha,
+`set_texture_average` the average's four channels and `set_colorized`
+the flag. No one of them moves another's value, and the last three
+return `InvalidInput` on a solid material. An archive-container file
+stores one color for a texture that is not colorized, so the average
+is lost there when the two differ ("What a write keeps"). `set_pbr`
+refuses a texture whose `path` leaves the
 material's folder; `PbrTexture::default()` has an empty path, which is
 not valid, so give one such as `ao.png`. A path that collides with
 another material's is refused when the model is written ("What a write
@@ -840,7 +879,7 @@ fn main() -> Result<(), skpwright::Error> {
 | `Truncated` | the data ends before a field or structure is complete, or a stored count or string length reaches past the end of the file. A file cut short and a file with a damaged count both give this kind |
 | `Damaged` | the data is there and cannot be read: a malformed header, an archive without `model.dat`, a ZIP, CRC-32 or DEFLATE failure. `Document::verify` returns it for a document that reads and does not reproduce the given bytes |
 | `Limit` | a length or count exceeds what the format can store |
-| `InvalidModel` | the model cannot be written: an index out of range, a face ring that names two vertices with no edge between them, a character the release's string form cannot hold |
+| `InvalidModel` | the model cannot be written: an index out of range, a face ring that names two vertices with no edge between them, a character the release's string form cannot hold; or a checked write of a model that holds something the target's SketchUp does not open ("Write a model") |
 | `NoSuchEntity` | a `Document` setter was given an id or a material name the document does not hold |
 | `InvalidInput` | an argument is not usable: an id that is not a vertex given to `set_vertex`, an id that names more than one entity in a stream document, an opacity that is not a number |
 | `Io` | a file could not be read or written; `io_kind()` is `Some` for this kind and `None` for every other |
@@ -898,6 +937,118 @@ container (9 to 12, or 21 and later) still reads, through the continuous
 walk, with `Model::release()` `None`; only `verify`, `repack` and
 writing refuse it by its release.
 
+### Check a model against SketchUp
+
+`Model::validate()` lists what a model holds that SketchUp refuses,
+changes, or keeps although SketchUp would not create it. It changes
+nothing and returns no error.
+
+```rust,no_run
+use skpwright::{Effect, Model, Release};
+
+fn main() -> Result<(), skpwright::Error> {
+    let model = Model::read("model.skp")?;
+    for finding in model.validate() {
+        // What SketchUp Make 2017 does with it in a release 2017 file.
+        if finding.effect(Release::R2017) != Effect::Kept {
+            println!("{:?} {:?}: {}", finding.kind, finding.subject, finding.message);
+        }
+    }
+    Ok(())
+}
+```
+
+A `Finding` has five public fields:
+
+| field | |
+|---|---|
+| `kind` | a `FindingKind`, one per condition |
+| `subject` | what holds it: `Subject::Owner(OwnerId)` for a definition, material, layer, style, scene, face, vertex, edge or curve; `Subject::Entity { within, id }` for anything else in an entity list; `Subject::Model` for a value of the model, such as its camera |
+| `in_stream` | the `Effect` in a stream-container file: what SketchUp Make 2017 did with the condition in a release 2017 file |
+| `in_archive` | the `Effect` in an archive-container file: what the SketchUp web app did with it in a file of the latest release |
+| `message` | one sentence with the measure |
+
+`Finding::effect(release)` picks `in_stream` or `in_archive` by the
+release's container. Each effect was observed at one release of its
+container; applying it to the container's other releases is an
+extrapolation.
+
+| `Effect` | SketchUp |
+|---|---|
+| `Kept` | opens the file, and its own save still holds the condition |
+| `Altered` | opens the file and changes or drops what holds the condition |
+| `Refused` | does not open the file, or crashes |
+| `NotObserved` | was not shown a file with the condition |
+
+The kinds, with the effect in a stream-container file and then in an
+archive-container file:
+
+| `FindingKind` | reported when | stream | archive |
+|---|---|---|---|
+| `NonPlanarFace` | a vertex lies more than 2e-3 in from the plane of the face's outer loop | `Altered` | `Altered` |
+| `SelfCrossingLoop` | two edges of a loop cross | `Kept` | `Kept` |
+| `HoleOutsideFace` | a hole vertex lies outside the outer loop, or a hole edge crosses it | `Kept` | `Kept` |
+| `DuplicateFace` | a face has the outer-loop vertices of an earlier face | `Kept` | `Kept` |
+| `ShortEdge` | an edge is shorter than 1.0056e-3 in | `Altered` | `Kept` |
+| `ZeroLengthEdge` | an edge's two ends are one vertex | `Altered` | `Altered` |
+| `CoincidentVertices` | two vertices of an entity list have bit-equal points | `Kept` | `Kept` |
+| `FaceWithoutArea` | a loop bounds no area | `Altered` | `Kept` |
+| `NormalDisagrees` | the stored normal leans more than 2e-3 in from the outer loop's across the face | `Altered` | `Altered` |
+| `NonFiniteValue` | a number is NaN or infinite | by value, below | |
+| `SingularTransform` | an instance's transform has an axis of no length or a determinant near zero | `Kept` | `Kept` |
+| | an image's transform is singular in the same way | `NotObserved` | `NotObserved` |
+| `SelfPlacement` | a definition places itself | `Refused` | `Refused` |
+| `NameCharacters` | the name of a definition, a layer or a material holds a character below U+0020 | `Kept` | `Kept` |
+| | another name does | `NotObserved` | `NotObserved` |
+| `DuplicateName` | two things of a kind have one name | by kind, below | |
+| `TextureWithoutSize` | a texture's applied size is not above zero | `Kept` | `Altered` |
+| `ZeroDirection` | a guide's direction is zero | `Altered` | `Altered` |
+| | a section plane's normal is zero | `Kept` | `Kept` |
+| `ArcOffChain` | an arc's start or end angle is more than 8e-4 rad from that of its chain's end | `Altered` | `Altered` |
+| `ArcNotCircular` | an arc's axes are not square and equal in length | `Kept` | `Kept` |
+| `ArcRadiusMismatch` | an arc's radius is not the length of its x axis | `NotObserved` | `Altered` |
+| `Unwritable` | the model fails the check both writers make before they write | `Refused` | `Refused` |
+
+| `NonFiniteValue` in | stream | archive |
+|---|---|---|
+| a vertex an edge uses | `Refused` | `Refused` |
+| an instance's transform | `Altered` | `Altered` |
+| a guide's point | `Altered` | `Altered` |
+| the camera's eye | `Altered` | `Kept` |
+| a texture's applied size | `Kept` | `Altered` |
+| a dimension's or a text's point | `Kept` | `Kept` |
+| anything else | `NotObserved` | `NotObserved` |
+
+| `DuplicateName` of | stream | archive |
+|---|---|---|
+| definitions | `Altered` | `Altered` |
+| materials | `Kept` | `Altered` |
+| layers | `Altered` | `Kept` |
+| anything else | `NotObserved` | `NotObserved` |
+
+One case is not reported: a hole edge that leaves a concave outer loop
+between two hole vertices that both lie on the loop. No vertex is
+outside and no edge crosses, so `HoleOutsideFace` does not see it.
+
+A kind that is `Kept` in both containers is still reported: the model
+is unusual, and the caller may want to know. A measured kind reports
+only past its threshold. Each threshold is the greatest value SketchUp
+was seen to keep, in a probe or in a committed file it saved.
+`FindingKind::ALL` lists the kinds and `describe()` gives each as a
+plural phrase ("faces that are not planar").
+
+Findings come in a fixed order: the model's own entity list, then each
+definition's in the order of `definitions()`, then what belongs to no
+entity list. A model that fails the check both writers make before
+they write gives the single finding `Unwritable` with that check's
+message, and nothing else is checked. A refusal a writer makes later,
+while it writes, is not reported: definitions that place each other
+through another definition, for one.
+
+Every effect rests on a file SketchUp was given. The files, their
+hashes and what each SketchUp did are in `probes/` and in
+`docs/SKP_FORMAT.md` §17.
+
 ## Writing
 
 A `Model` is written whole, as any release. A `Document` keeps a file's
@@ -949,6 +1100,43 @@ counter for the seed; pass an env there.
 `Model::to_bytes(&options)` returns a `Written` with the fields `bytes`
 and `notes`. A `Note` is one sentence: `message()` borrows it and
 `Display` prints it.
+
+**A write is checked.** `Model::write`, `Model::to_bytes` and
+`Document::from_model` run `validate` first and act on each finding's
+effect for the target release:
+
+- `Refused`: the write fails with `ErrorKind::InvalidModel` and the
+  message "SketchUp does not open a file with this: " followed by the
+  first such finding and, when there are more, their count. Nothing is
+  written.
+- `Altered`: the write succeeds and adds one note per kind, after the
+  writer's own: "3 very short edges: SketchUp changes or drops these
+  when it opens the file".
+- `Kept` and `NotObserved` add nothing.
+
+`WriteOptions::unchecked()` writes without the check: no finding stops
+the write and none adds a note. The writer still refuses what it
+cannot write. Use it for a model that holds a refused condition on
+purpose, or when you know more about the target SketchUp than the
+probes show.
+
+```rust,no_run
+use skpwright::{Model, Release, WriteOptions};
+
+fn main() -> Result<(), skpwright::Error> {
+    let model = Model::read("model.skp")?;
+    let options = WriteOptions::new().release(Release::R2017).unchecked();
+    model.write("for-2017.skp", &options)?;
+    Ok(())
+}
+```
+
+`Model::to_json`, `Model::mesh_json`, `Document::to_bytes`,
+`Document::write` and the `unstable` raw writes are not checked: a
+`Document` writes the file it holds, and only `Document::from_model`
+checks the model it is made from. The C ABI and the JavaScript
+and Python packages write through the checked path and offer no
+unchecked write.
 
 No stable call writes "by content". Before 0.9.0 `Model::write(path)`
 chose between the builds `{26.2.0}` and `{27.0.267}` by what the model
@@ -1063,11 +1251,11 @@ Python package are built without it.
 
 ```toml
 [dependencies]
-skpwright = { version = "0.10", features = ["unstable"] }
+skpwright = { version = "0.11", features = ["unstable"] }
 ```
 
 A program that depends on it should pin the exact version
-(`version = "=0.10.0"`).
+(`version = "=0.11.0"`).
 
 ```text
 skpwright::unstable
@@ -1122,8 +1310,13 @@ answers for both.
 What `Model::write` does not carry: the undecoded records of
 `docs/SKP_FORMAT.md` §16.16, which are written at the constant values
 every corpus file shares, and, in an archive-container file, a stream-container definition's
-point (`DefinitionRef::point`), for which the archive container has no
-record; that is why it has no setter.
+point (`DefinitionRef::point`, `DefinitionMut::set_point`), for which
+the archive container has no record. An archive-container file also
+stores one color for a textured material that is not colorized: the
+material's color is written and the average color of its image, which
+a stream-container file holds beside it, is not. The two differ by
+rounding in nine files of `corpus/2017`. SketchUp's own conversion
+drops the same value.
 A `Document` edit keeps all of them.
 
 A model read from an archive-container file also carries values the public
@@ -1208,6 +1401,11 @@ A write adds a note when it cannot keep something the model held:
 - a section hatch color that differs from `section_fill_color`, which
   is the value written;
 - a scene's own default section fill style, which no file holds;
+- a named style's default section fill style written to the archive
+  container, where a named style holds it off;
+- a camera's up vector that is not finite, which both writers replace;
+- an arc's radius that is not the length of its x axis, written to the
+  stream container, which stores none;
 - dictionaries nested more than 16 levels deep;
 - a source file whose dictionaries the reader cut at 16 levels: the note
   gives the number of owners, and the written file holds those levels
@@ -1263,12 +1461,13 @@ starts with a dash.
 
 | command | output |
 |---|---|
-| `skpwright convert [--to <release>] [--force] [--dry-run] <in> [<out>]` | the file as release 2027, the latest, unless `--to` names another: `3` … `8` or a year `2013` … `2027`; no other name is accepted. For a file that SketchUp 2017 opens, name `2017`. A year from 2021 to 2027 writes the file one build of that year saves; `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr; `--dry-run` (`-n`) converts in memory, prints the output's name and then the notes, and writes nothing |
-| `skpwright convert [--to <release>] [--force] [--dry-run] <dir> [<outdir>]` | every `.skp` file under `<dir>`, each at the same relative path under `<outdir>`, which defaults to `<dir>-<release>` beside `<dir>`; the rules follow the tables |
+| `skpwright convert [--to <release>] [--force] [--dry-run] [--unchecked] <in> [<out>]` | the file as release 2027, the latest, unless `--to` names another: `3` … `8` or a year `2013` … `2027`; no other name is accepted. For a file that SketchUp 2017 opens, name `2017`. A year from 2021 to 2027 writes the file one build of that year saves; `<out>` defaults to `<name>-<release>.skp` beside the input (`<name>-5.skp` for release 5, `<name>-2013.skp` for 2013); the notes of what the release cannot hold go to stderr; `--dry-run` (`-n`) converts in memory, prints the output's name and then the notes, and writes nothing |
+| `skpwright convert [--to <release>] [--force] [--dry-run] [--unchecked] <dir> [<outdir>]` | every `.skp` file under `<dir>`, each at the same relative path under `<outdir>`, which defaults to `<dir>-<release>` beside `<dir>`; the rules follow the tables |
 | `skpwright model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
 | `skpwright id <file>` | version and model GUID; for an archive-container or unrecognized file the container; the release and whether it is read and written |
 | `skpwright json <file>` | the full model as JSON on stdout |
 | `skpwright mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
+| `skpwright validate <file>` | what SketchUp refuses or changes in the model: one line per finding, tab-separated (the kind, what holds it, `stream=<effect>`, `archive=<effect>`, the message), then `<n> findings` |
 | `skpwright verify [--records] <file>` | hold a file of either container to everything known of its format; `--records` prints every record |
 | `skpwright copy [--repack] [--force] <in> <out>` | the same bytes back, for either container (a stream-container file is written as it stands); `--repack` writes the file anew from its content |
 
@@ -1282,6 +1481,14 @@ Results go to stdout, notes and errors to stderr. A help page that was
 asked for is output and exits 0; a command line that was not understood
 prints what was wrong and the page to stderr. `convert` and `copy`
 refuse to replace a file unless `--force` is given.
+
+`convert` checks the model before it writes, as a checked write does
+("Write a model"). A file that holds something the target's SketchUp
+does not open is not written and fails with "SketchUp does not open a
+file with this"; in a directory run it counts as one failed file. What
+SketchUp changes is printed with the notes. `--unchecked` writes
+without the check, in file mode, directory mode and under `--dry-run`.
+`copy` copies bytes and checks nothing.
 
 Given a directory, `convert` writes every file under
 it as the same release (2027 without `--to`), at any depth, whose extension is `skp` in any letter case. It does
@@ -1305,6 +1512,7 @@ output, and it does not test whether the output can be written.
 | 0 | the command ran |
 | 1 | a file could not be read, converted, verified or written |
 | 2 | the command line was not understood |
+| 3 | `validate` found a finding that is `Altered` or `Refused` in either container |
 
 The commands are the `skpwright_cli` library's (`skpwright_cli::run`),
 which the binary calls with its arguments. That library exists for the

@@ -76,6 +76,7 @@ mod stream_read;
 mod stream_settings;
 mod tables;
 mod twin;
+mod validate;
 mod values;
 mod views;
 mod views_doc;
@@ -156,6 +157,7 @@ pub use settings::{
 pub(crate) use settings::{Dimension, Font, RadialDimension, Scene, Style, Text};
 #[allow(unused_imports)]
 pub(crate) use stream_doc::StreamDocument;
+pub use validate::{Effect, Finding, FindingKind, Subject};
 pub use values::{
     Axes, Camera, Color, CurveArc, DimensionDefaults, TextDefaults, Transform, INCHES_PER_METER,
     METERS_PER_INCH,

@@ -424,8 +424,7 @@ fn an_all_zero_style_reads_back_equivalent() {
     // This one the stream container of 2017 holds.
     assert_eq!(stream.section_fill, set.section_fill);
 
-    // A named style refuses the option on; the model's display settings
-    // hold it.
+    // The model's display settings hold the option on.
     let mut shown = RenderingOptions::sketchup_default();
     shown.default_section_fill_style = Some(true);
     let mut m = Model::new();
@@ -546,6 +545,15 @@ fn hiding_one_more_entity_hides_them_all() {
     assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput);
     assert_eq!(format!("{:?}", m.as_raw()), unchanged);
 
+    // The face listed under 5209 has a twin id on an edge of a definition.
+    let edge = containers
+        .iter()
+        .flat_map(|&c| m.edges(c))
+        .map(EntityId::Edge)
+        .find(|&e| pid(&m, e) == 5209)
+        .unwrap();
+    assert!(!hidden.contains(&edge));
+    hidden.push(edge);
     let was: Vec<_> = hidden.iter().map(|&e| pid(&m, e)).collect();
     assert_eq!(was.iter().filter(|&&p| p == 5209).count(), 2, "{was:?}");
     let more = containers

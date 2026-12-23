@@ -4,7 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use skpwright::unstable::raw::{Material, RawModel as Model};
+use skpwright::unstable::raw::{
+    Anchor, Attribute, Features, LayerFolder, Material, RawModel as Model,
+};
+use skpwright::unstable::ArchiveDocument;
+use skpwright::{Container, SaveEntry};
 
 mod pinned;
 #[allow(unused_imports)]
@@ -276,8 +280,10 @@ pub fn same_anchor_entity(x: Option<u32>, y: Option<u32>, same_ids: bool, what: 
     }
 }
 
+/// Within `tol` of each other, or one value that is not finite with the
+/// same bits in both.
 pub fn close(a: f64, b: f64, tol: f64) -> bool {
-    (a - b).abs() <= tol
+    (a - b).abs() <= tol || (!a.is_finite() && a.to_bits() == b.to_bits())
 }
 
 pub fn close3(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
@@ -377,6 +383,23 @@ pub fn is_archive_label(version: &str) -> bool {
         && (21..=27).contains(&parts[0].parse().unwrap_or(0))
 }
 
+/// Set by the rebuild test, where the second model was made anew through
+/// the API from the first: identity values are not compared, vertices are
+/// compared as a multiset of points, references by the entity they name,
+/// and face normals by their tilt too. What else two such models may
+/// differ in is blanked beforehand by [`leave_out`].
+pub static REBUILT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn rebuilt() -> bool {
+    REBUILT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The threshold of `NormalDisagrees` (P09) in inches: how far the stored
+/// normals of a matched face of a model and its rebuild may lean apart
+/// across the face, the greatest `|(v - v0) . (s1 - s2)|` over its outer
+/// loop. It is `NORMAL_OFF` of `validate.rs`, and follows it.
+pub const NORMAL_TILT_TOLERANCE_IN: f64 = 2e-3;
+
 /// Set by a comparison of two files that may hold one model GUID (a file and
 /// a later save of it), where the check that a write makes a fresh one does
 /// not apply.
@@ -415,6 +438,19 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         )
     };
     check!(sigs(a) == sigs(b), "{what}: definition geometry differs");
+    face_normals(a, b, what);
+    if rebuilt() {
+        let points = |m: &Model| {
+            multiset(m.geometry.iter().flat_map(|r| {
+                let owner = definition_of_map(m, r.def_index);
+                r.mesh
+                    .vertices
+                    .iter()
+                    .map(move |&p| (owner.clone(), key(p)))
+            }))
+        };
+        check!(points(a) == points(b), "{what}: vertices differ");
+    }
 
     // 2. Topology counts per run, and curve member counts.
     let topo = |m: &Model| multiset(m.geometry.iter().map(|r| format!("{:?}", r.topology)));
@@ -1138,11 +1174,20 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     // Scenes: the conversion maps the 2017 property bits 1–64 onto the
     // same bits; every saved part reads the same.
     check_eq!(a.scenes.len(), b.scenes.len(), "{what}: scene count");
-    for (sa, sb) in a.scenes.iter().zip(&b.scenes) {
+    for (i, (sa, sb)) in a.scenes.iter().zip(&b.scenes).enumerate() {
         let what = format!("{what}: scene {:?}", sa.name);
         check_eq!(sa.name, sb.name, "{what}");
         check_eq!(sa.description, sb.description, "{what}: description");
-        if a_is_2017 {
+        if rebuilt() {
+            // The page's environment entry says whether it saves that
+            // property.
+            check_eq!(sa.saved.0, sb.saved.0, "{what}: saved");
+            let saves = |m: &Model| {
+                let mut entries = m.features.scene_environment.iter();
+                entries.find(|p| p.0 == i).is_none_or(|p| p.1.saved)
+            };
+            check_eq!(saves(a), saves(b), "{what}: saves environment");
+        } else if a_is_2017 {
             check_eq!(sa.saved.0 & 0x7F, sb.saved.0 & 0x7F, "{what}: saved");
         } else {
             check_eq!(sa.saved, sb.saved, "{what}: saved");
@@ -1180,16 +1225,31 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         check_eq!(sa.match_photo, sb.match_photo, "{what}: matched photo");
         // house-plus's hidden entities are among the ids the conversion
         // renumbers, so only the count is compared there.
-        check_eq!(
-            sa.hidden_entities.len(),
-            sb.hidden_entities.len(),
-            "{what}: hidden entities"
-        );
-        check_eq!(
-            sa.active_section_planes.len(),
-            sb.active_section_planes.len(),
-            "{what}: section planes"
-        );
+        if rebuilt() {
+            // Every entity with each id, by content: a source whose ids
+            // are not unique lists one id for several.
+            check_eq!(
+                listed_names(a, &sa.hidden_entities),
+                listed_names(b, &sb.hidden_entities),
+                "{what}: hidden entities"
+            );
+            check_eq!(
+                listed_names(a, &sa.active_section_planes),
+                listed_names(b, &sb.active_section_planes),
+                "{what}: section planes"
+            );
+        } else {
+            check_eq!(
+                sa.hidden_entities.len(),
+                sb.hidden_entities.len(),
+                "{what}: hidden entities"
+            );
+            check_eq!(
+                sa.active_section_planes.len(),
+                sb.active_section_planes.len(),
+                "{what}: section planes"
+            );
+        }
     }
 
     // Annotations, matched by content (house-plus's ids are renumbered).
@@ -1205,7 +1265,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         m.container == skpwright::Container::Archive
             || skpwright::Release::of_version(&m.version).is_none_or(|r| r.has_pids())
     };
-    let same_ids = instance_pids(a) == instance_pids(b) && stored(a) && stored(b);
+    let same_ids = !rebuilt() && instance_pids(a) == instance_pids(b) && stored(a) && stored(b);
     let texts = |m: &Model| -> BTreeMap<String, skpwright::unstable::raw::Text> {
         m.texts
             .iter()
@@ -1232,6 +1292,13 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         );
         check_eq!(x.anchor.kind, y.anchor.kind, "{what}: anchor kind");
         same_anchor_entity(x.anchor.entity, y.anchor.entity, same_ids, &what);
+        if rebuilt() {
+            check_eq!(
+                anchor_names(a, x.def_index, &x.anchor),
+                anchor_names(b, y.def_index, &y.anchor),
+                "{what}: anchored entity"
+            );
+        }
         check!(
             close3(x.anchor.point_m, y.anchor.point_m, 1e-6),
             "{what}: anchor point"
@@ -1292,6 +1359,16 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         let edges = |m: &Model| multiset(m.radial_dimensions.iter().map(|d| d.edge));
         check_eq!(edges(a), edges(b), "{what}: radial dimension edges");
     }
+    if rebuilt() {
+        let edges = |m: &Model| {
+            multiset(m.radial_dimensions.iter().map(|d| {
+                d.edge
+                    .map(|pid| named(m, d.def_index, pid, &[], false))
+                    .unwrap_or_default()
+            }))
+        };
+        check_eq!(edges(a), edges(b), "{what}: radial dimension edges");
+    }
     let dims = |m: &Model| -> BTreeMap<i64, skpwright::unstable::raw::Dimension> {
         m.dimensions
             .iter()
@@ -1311,6 +1388,13 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         for (p, q) in [(&x.start, &y.start), (&x.end, &y.end)] {
             check_eq!(p.kind, q.kind, "{what}: anchor kind");
             same_anchor_entity(p.entity, q.entity, same_ids, &what);
+            if rebuilt() {
+                check_eq!(
+                    anchor_names(a, x.def_index, p),
+                    anchor_names(b, y.def_index, q),
+                    "{what}: anchored entity"
+                );
+            }
             check!(close3(p.point_m, q.point_m, 1e-6), "{what}: anchor point");
         }
         check!(close3(x.normal, y.normal, 1e-9), "{what}: normal");
@@ -1535,4 +1619,923 @@ pub fn json_transforms(json: &str) -> Vec<Vec<f64>> {
         }
     }
     found
+}
+
+/// The name of the definition with a map index, empty for the model's own
+/// entities.
+fn definition_of_map(m: &Model, map: Option<usize>) -> String {
+    map.and_then(|_| m.definitions.iter().find(|d| d.map_index == map))
+        .map(|d| d.name.clone())
+        .unwrap_or_default()
+}
+
+/// The definition a def-ref places.
+fn definition_of_ref(m: &Model, defref: u32) -> Option<&skpwright::unstable::raw::Definition> {
+    m.definition_links
+        .iter()
+        .find(|l| l.0 == defref)
+        .and_then(|l| m.definitions.get(l.1))
+}
+
+fn placed_name(m: &Model, defref: u32, transform: [f64; 13]) -> String {
+    let name = definition_of_ref(m, defref).map(|d| d.name.as_str());
+    format!("instance {name:?} {:?}", transform.map(k6))
+}
+
+/// Every entity of the container with map index `map` that has the id
+/// `pid`, by its content; vertices are marked.
+fn entities_with(m: &Model, map: Option<usize>, pid: u32) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    if pid == 0 {
+        return out;
+    }
+    for r in m.geometry.iter().filter(|r| r.def_index == map) {
+        let v = |i: u32| r.mesh.vertices.get(i as usize).map(|&p| key(p));
+        let ends = |e: &skpwright::unstable::raw::MeshEdge| {
+            let mut ends = [v(e.v0), v(e.v1)];
+            ends.sort();
+            ends
+        };
+        for (&p, _) in r
+            .mesh
+            .vertices
+            .iter()
+            .zip(&r.mesh.vertex_pids)
+            .filter(|x| *x.1 == pid)
+        {
+            out.push((true, format!("vertex {:?}", key(p))));
+        }
+        for e in r.mesh.edges.iter().filter(|e| e.pid == pid) {
+            out.push((false, format!("edge {:?}", ends(e))));
+        }
+        for f in r.mesh.faces.iter().filter(|f| f.pid == pid) {
+            let mut outer: Vec<_> = f.outer.iter().map(|&i| v(i)).collect();
+            outer.sort();
+            out.push((false, format!("face {outer:?}")));
+        }
+        for p in r.placed.iter().filter(|p| p.pid == pid) {
+            out.push((false, placed_name(m, p.defref, p.transform)));
+        }
+        for i in r.images.iter().filter(|i| i.pid == pid) {
+            out.push((false, format!("image {:?}", i.transform.map(k6))));
+        }
+        for s in r.sections.iter().filter(|s| s.pid == pid) {
+            out.push((false, format!("section plane {:?}", s.plane.map(k6))));
+        }
+        for g in r.guide_points.iter().filter(|g| g.pid == pid) {
+            out.push((false, format!("guide point {:?}", key(g.point_m))));
+        }
+        for p in r.polylines.iter().filter(|p| p.pid == pid) {
+            let points: Vec<_> = p.points_m.iter().map(|&q| key(q)).collect();
+            out.push((false, format!("polyline {points:?}")));
+        }
+        for (at, _) in r.curves.iter().enumerate().filter(|c| c.1.pid == pid) {
+            let mut members: Vec<_> = r
+                .mesh
+                .edges
+                .iter()
+                .filter(|e| e.curve.map(|c| c as usize) == Some(at))
+                .map(ends)
+                .collect();
+            members.sort();
+            out.push((false, format!("curve {members:?}")));
+        }
+    }
+    for g in m
+        .guides
+        .iter()
+        .filter(|g| g.pid == pid && g.def_index == map)
+    {
+        out.push((false, format!("guide {:?}", g.point_m.map(k6))));
+    }
+    for t in m
+        .texts
+        .iter()
+        .filter(|t| t.pid == pid && t.def_index == map)
+    {
+        out.push((false, format!("text {:?}", t.content)));
+    }
+    for d in m
+        .dimensions
+        .iter()
+        .filter(|d| d.pid == pid && d.def_index == map)
+    {
+        out.push((false, format!("dimension {}", k6(d.offset_m))));
+    }
+    for d in m
+        .radial_dimensions
+        .iter()
+        .filter(|d| d.pid == pid && d.def_index == map)
+    {
+        out.push((false, format!("radial dimension {:?}", d.leader.map(k6))));
+    }
+    out
+}
+
+/// What the id `pid` names from the container `from` at the end of `path`,
+/// by content; `vertex`: a vertex comes before another entity of the id.
+pub fn named(m: &Model, from: Option<usize>, pid: u32, path: &[u32], vertex: bool) -> String {
+    let mut map = from;
+    let mut steps = Vec::new();
+    for &step in path {
+        let found = m
+            .geometry
+            .iter()
+            .filter(|r| r.def_index == map)
+            .flat_map(|r| &r.placed)
+            .find(|p| p.pid == step);
+        let Some(p) = found else {
+            return format!("{steps:?}: a step that is not found");
+        };
+        steps.push(placed_name(m, p.defref, p.transform));
+        map = definition_of_ref(m, p.defref).and_then(|d| d.map_index);
+    }
+    let mut found = entities_with(m, map, pid);
+    found.sort_by_key(|e| e.0 != vertex);
+    let entity = found.into_iter().next().map(|e| e.1);
+    format!("{steps:?}: {entity:?}")
+}
+
+/// The entities an anchor of an annotation of the container `from` names.
+fn anchor_names(m: &Model, from: Option<usize>, a: &Anchor) -> [Option<String>; 2] {
+    [
+        a.entity
+            .map(|pid| named(m, from, pid, &a.path, a.kind == 2)),
+        a.second
+            .map(|pid| named(m, from, pid, &a.second_path, false)),
+    ]
+}
+
+/// What a scene's list of ids names, as a multiset: for each id, one entity
+/// but a vertex with it, whatever its kind, which is what the writers and
+/// the views resolve it to: the last of the model's own by kind and then
+/// position, else the first of the definitions' by written order, kind and
+/// position.
+fn listed_names(m: &Model, pids: &[u32]) -> BTreeMap<String, usize> {
+    let mut containers: Vec<Option<usize>> = vec![None];
+    containers.extend(
+        written_order(m)
+            .into_iter()
+            .map(|i| m.definitions[i].map_index)
+            .filter(Option::is_some),
+    );
+    let mut out = Vec::new();
+    for &pid in pids {
+        for &map in &containers {
+            let mut held: Vec<String> = entities_with(m, map, pid)
+                .into_iter()
+                .filter(|e| !e.0)
+                .map(|e| e.1)
+                .collect();
+            held.sort_by_key(|name| kind_rank(name));
+            // The model's own container is the first.
+            let pick = if map.is_none() {
+                held.pop()
+            } else {
+                held.into_iter().next()
+            };
+            if let Some(name) = pick {
+                out.push(format!("{:?} {name}", definition_of_map(m, map)));
+                break;
+            }
+        }
+    }
+    multiset(out)
+}
+
+/// The place of an entity's kind, named as `entities_with` names it, in the
+/// order the views and the writers rank the kinds.
+fn kind_rank(name: &str) -> usize {
+    const KINDS: [&str; 12] = [
+        "curve ",
+        "edge ",
+        "face ",
+        "instance ",
+        "image ",
+        "guide ",
+        "guide point ",
+        "polyline ",
+        "section plane ",
+        "text ",
+        "dimension ",
+        "radial dimension ",
+    ];
+    // The longest prefix: "guide point " before "guide ".
+    (0..KINDS.len())
+        .filter(|&k| name.starts_with(KINDS[k]))
+        .max_by_key(|&k| KINDS[k].len())
+        .unwrap_or(KINDS.len())
+}
+
+/// The definitions in the order the writers write them: each after the
+/// definitions it places, depth first in list order.
+fn written_order(m: &Model) -> Vec<usize> {
+    let n = m.definitions.len();
+    let index_of_ref = |defref: u32| {
+        m.definition_links
+            .iter()
+            .find(|l| l.0 == defref)
+            .map(|l| l.1)
+    };
+    let mut needs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, d) in m.definitions.iter().enumerate() {
+        let Some(run) = d
+            .map_index
+            .and_then(|map| m.geometry.iter().find(|r| r.def_index == Some(map)))
+        else {
+            continue;
+        };
+        let refs = run.placed.iter().map(|p| p.defref);
+        for j in refs
+            .chain(run.images.iter().map(|im| im.defref))
+            .filter_map(index_of_ref)
+        {
+            if j != i {
+                needs[i].push(j);
+            }
+        }
+    }
+    for p in &m.features.procedures {
+        for r in &p.results {
+            if p.definition < n && r.definition < n && r.definition != p.definition {
+                needs[p.definition].push(r.definition);
+            }
+        }
+    }
+    let mut state = vec![0u8; n];
+    let mut order = Vec::with_capacity(n);
+    for root in 0..n {
+        if state[root] != 0 {
+            continue;
+        }
+        let mut stack = vec![(root, 0usize)];
+        state[root] = 1;
+        while let Some((i, k)) = stack.pop() {
+            match needs[i].get(k) {
+                Some(&j) => {
+                    stack.push((i, k + 1));
+                    if state[j] == 0 {
+                        state[j] = 1;
+                        stack.push((j, 0));
+                    }
+                }
+                None => {
+                    state[i] = 2;
+                    order.push(i);
+                }
+            }
+        }
+    }
+    order
+}
+
+/// The faces of a model: each one's stored normal and outer loop, meters,
+/// by the definition and the points of the loops, whichever way they run.
+type Normals = BTreeMap<(String, Vec<Vec<P>>), Vec<([f64; 3], Vec<[f64; 3]>)>>;
+
+fn normals_by_face(m: &Model) -> Normals {
+    let mut out = Normals::new();
+    for r in &m.geometry {
+        let owner = definition_of_map(m, r.def_index);
+        let points = |ring: &[u32]| -> Vec<[f64; 3]> {
+            ring.iter()
+                .filter_map(|&i| r.mesh.vertices.get(i as usize).copied())
+                .collect()
+        };
+        let sorted = |ring: &[u32]| {
+            let mut keys: Vec<P> = points(ring).into_iter().map(key).collect();
+            keys.sort();
+            keys
+        };
+        for f in &r.mesh.faces {
+            let mut holes: Vec<Vec<P>> = f.holes.iter().map(|h| sorted(h)).collect();
+            holes.sort();
+            let mut loops = vec![sorted(&f.outer)];
+            loops.extend(holes);
+            out.entry((owner.clone(), loops))
+                .or_default()
+                .push((f.normal, points(&f.outer)));
+        }
+    }
+    for faces in out.values_mut() {
+        faces.sort_by(|a, b| {
+            (0..3)
+                .map(|k| a.0[k].total_cmp(&b.0[k]))
+                .find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    out
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn unit(a: [f64; 3]) -> [f64; 3] {
+    let length = dot(a, a).sqrt();
+    if length > 0.0 {
+        a.map(|x| x / length)
+    } else {
+        a
+    }
+}
+
+/// The front of each matched face is on the same side and, between a model
+/// and its rebuild, the normals lean apart across the face by no more than
+/// [`NORMAL_TILT_TOLERANCE_IN`]. A file SketchUp saved is not held to the
+/// tilt: it computes the normal anew. A face that only one model holds is
+/// the geometry check's to report.
+fn face_normals(a: &Model, b: &Model, what: &str) {
+    let other = normals_by_face(b);
+    let (mut turned, mut tilted) = (0, 0);
+    for (face, x) in normals_by_face(a) {
+        let Some(y) = other.get(&face) else { continue };
+        for ((p, outer), (q, _)) in x.iter().zip(y) {
+            if p.map(f64::to_bits) == q.map(f64::to_bits) {
+                continue;
+            }
+            let side = dot(*p, *q);
+            if side.is_nan() || side <= 0.0 {
+                turned += 1;
+                continue;
+            }
+            if !rebuilt() {
+                continue;
+            }
+            let (s, t) = (unit(*p), unit(*q));
+            let apart = [s[0] - t[0], s[1] - t[1], s[2] - t[2]];
+            let Some(&v0) = outer.first() else { continue };
+            let lean = outer
+                .iter()
+                .map(|v| dot([v[0] - v0[0], v[1] - v0[1], v[2] - v0[2]], apart).abs())
+                .fold(0.0, f64::max);
+            // The points are meters.
+            if lean * skpwright::INCHES_PER_METER > NORMAL_TILT_TOLERANCE_IN {
+                tilted += 1;
+            }
+        }
+    }
+    check!(turned == 0, "{what}: {turned} faces turned over");
+    check!(tilted == 0, "{what}: {tilted} face normals tilted");
+}
+
+/// Blank in both models what each name of `fields` stands for. A name this
+/// does not know panics: every entry of a list must have its effect here.
+pub fn leave_out(a: &mut Model, b: &mut Model, fields: &[&str]) {
+    for &field in fields {
+        for m in [&mut *a, &mut *b] {
+            blank(m, field);
+        }
+    }
+}
+
+fn blank(m: &mut Model, field: &str) {
+    let mark = |b: &mut Option<Vec<u8>>| {
+        if let Some(b) = b {
+            *b = vec![0];
+        }
+    };
+    let runs = m.geometry.iter_mut();
+    match field {
+        // Compared by the entity they name, or not at all, under
+        // `REBUILT` and `SAME_GUID_ALLOWED`.
+        "persistent ids" | "entity ids" | "RawModel::model_guid" => {}
+        "the active style and the current-settings record" => {
+            if let Some(i) = m.active_style {
+                m.styles[i].settings = Default::default();
+            }
+            // With the record gone, so are the features `CurrentStyle` and
+            // `ModifiedStyle`.
+            m.features.current_style = None;
+        }
+        "Scene::saved bits past 0x7F" => {
+            if m.container == Container::Stream {
+                m.scenes.iter_mut().for_each(|s| s.saved.0 &= 0x7F);
+            }
+        }
+        "Definition::guid" => m.definitions.iter_mut().for_each(|d| d.guid.clear()),
+        "PlacedInstance::guid" => runs
+            .flat_map(|r| &mut r.placed)
+            .for_each(|p| p.guid.clear()),
+        "Instance::guid" => m.instances.iter_mut().for_each(|i| i.guid.clear()),
+        "Style::guid" => m.styles.iter_mut().for_each(|s| s.guid.clear()),
+        "ProcedureResult::guid" => m
+            .features
+            .procedures
+            .iter_mut()
+            .flat_map(|p| &mut p.results)
+            .for_each(|r| r.guid.clear()),
+        "ProcedureResult::pid" => m
+            .features
+            .procedures
+            .iter_mut()
+            .flat_map(|p| &mut p.results)
+            .for_each(|r| r.pid = 0),
+        "Snap::pid" => m.features.snaps.iter_mut().for_each(|s| s.pid = 0),
+        "RawModel::save_history" => m.save_history.clear(),
+        "RawModel::app_session_count" => m.app_session_count = None,
+        "RawModel::revision" => m.revision = None,
+        "thumbnails and previews" => {
+            mark(&mut m.thumbnail);
+            mark(&mut m.preview);
+            m.definitions
+                .iter_mut()
+                .for_each(|d| mark(&mut d.thumbnail));
+            m.scenes.iter_mut().for_each(|s| mark(&mut s.thumbnail));
+        }
+        "Definition::flag" => m.definitions.iter_mut().for_each(|d| d.flag = false),
+        "GuidePoint::flag" => runs
+            .flat_map(|r| &mut r.guide_points)
+            .for_each(|g| g.flag = 1),
+        "GeometryRun::relationships" => runs.for_each(|r| r.relationships.clear()),
+        "Dimension::undecoded" => m.dimensions.iter_mut().for_each(|d| d.undecoded = 0.0),
+        "PageEnvironment::flags" => m.features.scene_environment.iter_mut().for_each(|p| {
+            p.1.flag_a = false;
+            p.1.flag_b = false;
+        }),
+        _ => panic!("leave_out does not know {field:?}"),
+    }
+}
+
+/// Report the elements of two lists that differ, a struct's by field.
+pub fn list<T: PartialEq + std::fmt::Debug>(what: &str, name: &str, a: &[T], b: &[T]) {
+    if a.len() != b.len() {
+        report(format!(
+            "{what}: {name}: {} vs {} entries",
+            a.len(),
+            b.len()
+        ));
+    }
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        if x != y {
+            item(what, &format!("{name}[{i}]"), x, y);
+        }
+    }
+}
+
+/// Report two unequal values, a struct's by field.
+pub fn item<T: std::fmt::Debug>(what: &str, name: &str, x: &T, y: &T) {
+    let short = |s: &str| s.chars().take(200).collect::<String>();
+    let (x, y) = (format!("{x:?}"), format!("{y:?}"));
+    let (fx, fy) = (fields(&x), fields(&y));
+    if fx.len() != fy.len() {
+        report(format!("{what}: {name}: {} vs {}", short(&x), short(&y)));
+        return;
+    }
+    for (p, q) in fx.iter().zip(&fy).filter(|(p, q)| p != q) {
+        report(format!("{what}: {name}: {} vs {}", short(p), short(q)));
+    }
+}
+
+/// Features with each image reduced to its length, and no thumbnail.
+fn by_length(f: &Features) -> Features {
+    let length = |b: &mut Vec<u8>| *b = b.len().to_string().into_bytes();
+    let mut f = f.clone();
+    for (_, p) in &mut f.material_pbr {
+        for t in [
+            &mut p.metallic,
+            &mut p.roughness,
+            &mut p.normal,
+            &mut p.occlusion,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            length(&mut t.png);
+        }
+    }
+    for e in &mut f.environments {
+        length(&mut e.hdr);
+        e.thumbnail = None;
+    }
+    for h in &mut f.hatch_patterns {
+        if let Some(t) = &mut h.texture {
+            length(&mut t.png);
+        }
+        h.thumbnail = None;
+    }
+    f
+}
+
+fn features(a: &Features, b: &Features, what: &str) {
+    // Destructured so that a new field is compared or the build fails.
+    let Features {
+        hatch_patterns,
+        material_hatch,
+        instance_hatch,
+        render_hatch,
+        layer_folders,
+        current_style,
+        layer_line_styles,
+        layer_page_behavior,
+        crs,
+        material_pbr,
+        environments,
+        current_environment,
+        scene_environment,
+        scene_pages,
+        snaps,
+        procedures,
+        procedure_kinds,
+    } = by_length(a);
+    let b = by_length(b);
+    macro_rules! lists {
+        ($($f:ident),*) => {
+            $(list(what, concat!("features.", stringify!($f)), &$f, &b.$f);)*
+        };
+    }
+    lists!(
+        hatch_patterns,
+        material_hatch,
+        instance_hatch,
+        layer_folders,
+        layer_line_styles,
+        layer_page_behavior,
+        material_pbr,
+        environments,
+        scene_environment,
+        scene_pages,
+        snaps,
+        procedures,
+        procedure_kinds
+    );
+    macro_rules! values {
+        ($($f:ident),*) => {
+            $(if $f != b.$f {
+                item(what, concat!("features.", stringify!($f)), &$f, &b.$f);
+            })*
+        };
+    }
+    values!(render_hatch, current_style, crs, current_environment);
+}
+
+/// The features of a model with every position, slot and row in them
+/// replaced by the name or content of what it stands for.
+fn features_by_name(m: &Model) -> Vec<(&'static str, Vec<String>)> {
+    // Destructured so that a new field is compared or the build fails.
+    let Features {
+        hatch_patterns,
+        material_hatch,
+        instance_hatch,
+        render_hatch,
+        layer_folders,
+        current_style,
+        layer_line_styles,
+        layer_page_behavior,
+        crs,
+        material_pbr,
+        environments,
+        current_environment,
+        scene_environment,
+        scene_pages,
+        snaps,
+        procedures,
+        procedure_kinds,
+    } = by_length(&m.features);
+    let material = |i: usize| match m.materials.get(i) {
+        Some(Material::Solid { name, .. } | Material::Textured { name, .. }) => name.clone(),
+        None => format!("no material {i}"),
+    };
+    let layer = |i: usize| m.layers.get(i).map(|l| l.name.clone());
+    let hatch = |i: usize| hatch_patterns.get(i).map(|h| h.name.clone());
+    let definition = |i: usize| m.definitions.get(i).map(|d| d.name.clone());
+    let environment =
+        |i: Option<usize>| i.and_then(|i| environments.get(i)).map(|e| e.name.clone());
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    fn folder(f: &LayerFolder, layer: &dyn Fn(usize) -> Option<String>) -> String {
+        let layers: Vec<_> = f.layers.iter().map(|&i| layer(i)).collect();
+        let inner: Vec<_> = f.folders.iter().map(|f| folder(f, layer)).collect();
+        format!(
+            "{:?} {} {} {layers:?} {inner:?}",
+            f.name, f.hidden, f.hidden_on_new_pages
+        )
+    }
+    vec![
+        (
+            "hatch_patterns",
+            hatch_patterns.iter().map(|x| format!("{x:?}")).collect(),
+        ),
+        (
+            "material_hatch",
+            sorted(
+                material_hatch
+                    .iter()
+                    .map(|&(x, h)| format!("{} {:?}", material(x), hatch(h)))
+                    .collect(),
+            ),
+        ),
+        (
+            "instance_hatch",
+            sorted(
+                instance_hatch
+                    .iter()
+                    .map(|&(row, h)| {
+                        let at = m
+                            .instances
+                            .get(row)
+                            .map(|i| placed_name(m, i.defref, i.transform));
+                        format!("{at:?} {:?}", hatch(h))
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "layer_folders",
+            layer_folders.iter().map(|f| folder(f, &layer)).collect(),
+        ),
+        (
+            "layer_line_styles",
+            sorted(
+                layer_line_styles
+                    .iter()
+                    .map(|&(l, s)| format!("{:?} {s}", layer(l)))
+                    .collect(),
+            ),
+        ),
+        (
+            "layer_page_behavior",
+            sorted(
+                layer_page_behavior
+                    .iter()
+                    .map(|&(l, s)| format!("{:?} {s}", layer(l)))
+                    .collect(),
+            ),
+        ),
+        (
+            "material_pbr",
+            sorted(
+                material_pbr
+                    .iter()
+                    .map(|(x, p)| format!("{} {p:?}", material(*x)))
+                    .collect(),
+            ),
+        ),
+        (
+            "environments",
+            environments.iter().map(|x| format!("{x:?}")).collect(),
+        ),
+        (
+            "current_environment",
+            vec![format!("{:?}", environment(current_environment))],
+        ),
+        (
+            "scene_environment",
+            sorted(
+                scene_environment
+                    .iter()
+                    // A page with no entry saves the property and names
+                    // none, as does an entry that says only that.
+                    .filter(|(_, p)| !(p.saved && p.environment.is_none()))
+                    .map(|(s, p)| {
+                        format!(
+                            "{s} {} {:?} {} {}",
+                            p.saved,
+                            environment(p.environment),
+                            p.flag_a,
+                            p.flag_b
+                        )
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "scene_pages",
+            sorted(scene_pages.iter().map(|x| format!("{x:?}")).collect()),
+        ),
+        (
+            "snaps",
+            sorted(
+                snaps
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{:?} {:?} {:?} {:?} {:?} {}",
+                            s.definition.and_then(definition),
+                            s.position_m.map(k6),
+                            s.normal.map(k6),
+                            s.third_axis.map(k6),
+                            s.x_axis.map(k6),
+                            s.kind
+                        )
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "procedures",
+            sorted(
+                procedures
+                    .iter()
+                    .map(|p| {
+                        let results: Vec<_> = p
+                            .results
+                            .iter()
+                            .map(|r| {
+                                format!(
+                                    "{:?} {:?} {} {:?} {:?} {} {} {} {}",
+                                    definition(r.definition),
+                                    r.transform.map(k6),
+                                    r.is_group,
+                                    mat_name(m, Some(r.material)),
+                                    layer_name(m, r.layer),
+                                    r.hidden,
+                                    r.casts_shadows,
+                                    r.receives_shadows,
+                                    r.locked
+                                )
+                            })
+                            .collect();
+                        format!(
+                            "{:?} {:?} {} {} {:?} {results:?}",
+                            definition(p.definition),
+                            p.name,
+                            p.version,
+                            p.flags,
+                            p.parameters
+                        )
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "procedure_kinds",
+            procedure_kinds.iter().map(|x| format!("{x:?}")).collect(),
+        ),
+        ("render_hatch", vec![format!("{render_hatch:?}")]),
+        ("current_style", vec![format!("{current_style:?}")]),
+        ("crs", vec![format!("{crs:?}")]),
+    ]
+}
+
+/// The image members of an archive and their sizes, thumbnails and previews
+/// left out.
+pub fn images(doc: &ArchiveDocument) -> Vec<(String, usize)> {
+    let mut out: Vec<_> = doc
+        .entry_names()
+        .into_iter()
+        .filter(|n| {
+            let n = n.to_ascii_lowercase();
+            (n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg"))
+                && !n.contains("thumbnail")
+        })
+        .map(|n| (n.to_string(), doc.entry(n).map_or(0, <[u8]>::len)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Every entry but the last by application and time, the last by
+/// application. With `saved`, first the last entry of each is dropped, the
+/// one SketchUp appends among them, and then the last of a list that is
+/// longer than the other by one.
+fn history(a: &[SaveEntry], b: &[SaveEntry], what: &str, saved: bool) {
+    let (mut a, mut b) = (a, b);
+    if saved {
+        a = &a[..a.len().saturating_sub(1)];
+        b = &b[..b.len().saturating_sub(1)];
+        if a.len() == b.len() + 1 {
+            a = &a[..b.len()];
+        } else if b.len() == a.len() + 1 {
+            b = &b[..a.len()];
+        }
+    }
+    // The final entry both hold.
+    let last = a.len().min(b.len()).saturating_sub(1);
+    let entries = |h: &[SaveEntry]| -> Vec<(String, Option<u32>)> {
+        h.iter()
+            .enumerate()
+            .map(|(i, e)| (e.app.clone(), (i != last).then_some(e.time)))
+            .collect()
+    };
+    list(what, "save_history", &entries(a), &entries(b));
+}
+
+/// The entries of `a` that `b` lacks, counting repeats.
+fn only<T: std::fmt::Debug>(a: &[T], b: &[T]) -> Vec<String> {
+    let mut b: Vec<String> = b.iter().map(|x| format!("{x:?}")).collect();
+    a.iter()
+        .map(|x| format!("{x:?}"))
+        .filter(|x| match b.iter().position(|y| y == x) {
+            Some(i) => {
+                b.swap_remove(i);
+                false
+            }
+            None => true,
+        })
+        .collect()
+}
+
+/// What the checks above do not look at. `archives` holds the images of
+/// each file, empty for a file of the stream container.
+pub fn everything_else(
+    x: &Model,
+    y: &Model,
+    archives: [Vec<(String, usize)>; 2],
+    what: &str,
+    saved: bool,
+) {
+    if rebuilt() {
+        for ((name, a), (_, b)) in features_by_name(x).iter().zip(&features_by_name(y)) {
+            list(what, &format!("features.{name}"), a, b);
+        }
+    } else {
+        features(&x.features, &y.features, what);
+    }
+    if x.selected_scene != y.selected_scene {
+        report(format!(
+            "{what}: selected scene: {:?} vs {:?}",
+            x.selected_scene, y.selected_scene
+        ));
+    }
+    // The entries of the option sets: by content.
+    let attributes = |m: &Model| -> Vec<Attribute> {
+        m.attributes
+            .iter()
+            .filter(|a| !saved || a.key != "LengthSnapLength")
+            .cloned()
+            .collect()
+    };
+    let (ax, ay) = (attributes(x), attributes(y));
+    for a in only(&ax, &ay) {
+        report(format!("{what}: attributes: only in the first: {a}"));
+    }
+    for a in only(&ay, &ax) {
+        report(format!("{what}: attributes: only in the second: {a}"));
+    }
+    list(what, "fonts", &x.fonts, &y.fonts);
+    if x.container == Container::Archive {
+        let [mut a, mut b] = archives;
+        for v in [&mut a, &mut b] {
+            v.retain(|(name, _)| !saved || name != "watermarks/SketchUp.png");
+        }
+        for i in only(&a, &b) {
+            report(format!("{what}: images: only in the first: {i}"));
+        }
+        for i in only(&b, &a) {
+            report(format!("{what}: images: only in the second: {i}"));
+        }
+    }
+    // Slots and a history a rebuild cannot give: what names a layer or a
+    // material is compared by its name above.
+    if !rebuilt() {
+        list(what, "layer_links", &x.layer_links, &y.layer_links);
+        list(what, "material_links", &x.material_links, &y.material_links);
+        history(&x.save_history, &y.save_history, what, saved);
+    }
+}
+
+/// Run one group of checks. While listing, a check that cannot go on past a
+/// difference ends its group and is listed too.
+pub fn group(name: &str, check: impl FnOnce()) {
+    if !listing() {
+        return check();
+    }
+    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
+        let text = e
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        report(format!("{name}: stopped early: {text}"));
+    }
+}
+
+/// Every check the `compare` example makes of two models, `archives` as in
+/// [`everything_else`]. `saved`: `y` is SketchUp's own save of `x`.
+pub fn compare_models(
+    x: &Model,
+    y: &Model,
+    what: &str,
+    saved: bool,
+    archives: [Vec<(String, usize)>; 2],
+) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let every = x.container == y.container && (x.container == Container::Archive || saved);
+    EVERY_SETTING.store(every, Relaxed);
+    let both = x.container == Container::Archive && y.container == Container::Archive;
+    NO_PREVIEWS.store(both, Relaxed);
+    let stream = x.container == Container::Stream;
+    group("geometry", || {
+        assert_equivalent_geometry(x, y, what, stream)
+    });
+    group("settings", || {
+        assert_equivalent_settings(x, y, what, stream)
+    });
+    group("curves", || assert_equivalent_curves(x, y, what, stream));
+    if x.features_used() != y.features_used() {
+        report(format!(
+            "{what}: features: {:?} vs {:?}",
+            x.features_used(),
+            y.features_used()
+        ));
+    }
+    if every {
+        group("everything else", || {
+            everything_else(x, y, archives, what, saved)
+        });
+    }
 }

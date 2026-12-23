@@ -4,6 +4,44 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
+## [0.11.0] (2026-12-23)
+
+`Model::validate` reports what SketchUp does with a model's content, and a write is checked against it. The library accepts what SketchUp accepts: `add_curve` takes an arc of any finite shape, and a named style takes the default section fill. Each reported effect rests on a probe file opened in SketchUp Make 2017 or the SketchUp web app; the files' hashes and results are in `probes/`, and `docs/SKP_FORMAT.md` §17 states the findings. A write can now fail where 0.10.0 wrote a file: read **Changed** before upgrading.
+
+### Added
+
+- Rust: `Model::validate()` returns a `Vec<Finding>`, in a fixed order, and changes nothing. A `Finding` has a `kind` (`FindingKind`), a `subject` (`Subject`: the model, an `OwnerId`, or an entity of an entity list), the effect in each container (`in_stream`, `in_archive`) and a `message` with the measure. `Finding::effect(release)` picks the effect for a release.
+- Rust: `Effect` is `Kept`, `Altered`, `Refused` or `NotObserved`: SketchUp's save still holds the condition, SketchUp changed or dropped it, SketchUp did not open the file or crashed, or SketchUp was not shown it.
+- Rust: `FindingKind` has twenty kinds: `NonPlanarFace`, `SelfCrossingLoop`, `HoleOutsideFace`, `DuplicateFace`, `ShortEdge`, `ZeroLengthEdge`, `CoincidentVertices`, `FaceWithoutArea`, `NormalDisagrees`, `NonFiniteValue`, `SingularTransform`, `SelfPlacement`, `NameCharacters`, `DuplicateName`, `TextureWithoutSize`, `ZeroDirection`, `ArcOffChain`, `ArcNotCircular`, `ArcRadiusMismatch` and `Unwritable`. `FindingKind::ALL` lists them and `describe()` names each in the plural. The table of effects is in `docs/SDK.md`, "Check a model against SketchUp".
+- Rust: `WriteOptions::unchecked()` writes without the check.
+- Rust: setters for values that had a getter and no setter. `SceneMut::set_saved` sets the word `SceneRef::saved` returns. `Model::set_current_style` sets or removes the current-settings style record. `MaterialMut::set_colorized`, `set_texture_average` and `set_color_alpha` set a textured material's colorized flag, the average color of its image and the alpha of its color. `Model::set_procedure_kind_description` sets a procedure kind's description. `DefinitionMut::set_point` sets the point a stream-container file stores with a definition.
+- Command line: `skpwright validate <file>` prints one line per finding and exits 3 when a finding is `Altered` or `Refused` in either container. `convert` takes `--unchecked`.
+- `probes/`: a manifest of the 99 probe files, with what each SketchUp did, and the 39 saves of SketchUp's that show a change. `cargo run --release -p skpwright --features unstable --example probes -- write <dir>` writes the probe files.
+- Specification: §17, "What SketchUp does with an invalid model".
+
+### Changed
+
+- **Breaking:** a write is checked. `Model::write`, `Model::to_bytes` and `Document::from_model` run `validate` first. A finding that is `Refused` for the target release fails the write with `ErrorKind::InvalidModel` and the message "SketchUp does not open a file with this: ...". Two conditions are refused, in both containers: a NaN or infinite coordinate of a vertex an edge uses, and a definition that places itself. A finding that is `Altered` adds one note per kind after the writer's notes. `WriteOptions::unchecked()` skips this check and nothing else: the writer changes listed below still apply. `Model::to_json`, `Model::mesh_json`, `Document::to_bytes`, `Document::write`, `repack` and the `unstable` raw writes are not checked.
+- **Breaking:** the C ABI, the npm package, the Python package and `skpwright convert` write through the checked path. The C ABI and the two packages have no unchecked write; `convert` has `--unchecked`. A conversion can return an error, and can return notes, where 0.10.0 did neither.
+- **Breaking:** `add_curve` refuses an arc only for a number that is not finite. In 0.10.0 it returned `InvalidInput` for an arc that was not circular, whose radius was not the length of its x axis, or that started more than 1e-6 inch from an end of its chain. Such an arc is now stored as given and reported by `validate`.
+- `add_curve` chooses where an arc's chain starts: for an open chain, the free end whose parameter on the arc is nearer the start angle; for a closed chain, the vertex nearest the start angle. A circular arc that starts on its chain is built as before.
+- **Breaking:** `add_style` and `StyleMut::set_settings` accept a style with `default_section_fill_style` on. 0.10.0 returned `InvalidInput`. A stream-container file keeps the value; an archive-container file writes it off in a named style, with a note.
+- A definition that places itself is written to a stream-container file. 0.10.0 left the instance out with a note. Both SketchUps crash on such a file, so the checked write refuses the model in both containers.
+- A model built in code, or read from an archive-container file, has its active style written to an archive-container file with the style's own settings. 0.10.0 wrote the model's display settings into the active style of every model not read from an archive-container file. A model read from a stream-container file keeps that rule, which is what SketchUp's own conversion stores.
+- The archive writer turns a face's loop that is wound against the stored normal, as the stream writer does. The two containers now hold the same face for such a model; a model read from a file is not affected, because both readers wind a loop to its normal.
+- A scene whose saved word holds the hidden-geometry bit, the environment bit and no other bit above 64 is written to an archive-container file with all three hidden bits. 0.10.0 split the hidden bit only for a word below 128.
+- `SceneRef::hidden_entities` and `active_section_planes` name one entity for a persistent id that two entities share: the model's own, else a definition's. 0.10.0 listed both.
+- Both writers add a note when they replace a camera's up vector that is not finite.
+- A stream-container write adds a note counting the arcs whose radius is not the length of their x axis. The container stores no radius, and it is left out.
+- An archive-container write adds a note counting the colorized textures whose color has an alpha other than 255. `material.xml` does not hold that alpha, and it is left out.
+- An archive-container write adds a note when it changes the name of the current-settings record. The name is the record's folder in the archive, so one that the active style's folder already has, or that holds a character a folder name cannot, is written changed (`Look` as `Look1`).
+
+### Fixed
+
+- The stream writer writes an arc as one chain when its angles are not those of its edges: where ordering the member edges by parameter gives no directed chain and the model's own order is one, the model's order is kept.
+- A face loop that bounds no area, such as a hole on collinear points, is written as the model holds it and reads back with the same winding. The stream writer could turn such a ring on the sign of a sum that was rounding noise.
+- The flag that says the current settings differ from the active style no longer counts the active style's default section fill style, which an archive-container file never stores in a named style.
+
 ## [0.10.0] (2026-12-22)
 
 `Model` has a new Rust API: no public field, a typed handle for every entity, one unit, and calls to add, remove and change everything the reader produces. A handle stays valid until its entity is removed, and no call leaves a reference to something that is gone. This release breaks every Rust caller that reads a field of `Model`; the tables under **Migrating from 0.9.0** give the call for each field. The struct of 0.9.0 is kept, unchanged, as `unstable::raw::RawModel`. A file read and written back at a named release is byte for byte what 0.9.0 writes. The command-line tool, the C ABI, the JSON output, the npm package and the Python package behave as in 0.9.0.
@@ -601,7 +639,8 @@ The first release: a clean-room specification and reader for the SketchUp 2017 `
 - **Tools:** The Python instruments the format was decoded with, standard library only, including the frozen reference parser that serves as the differential oracle.
 - **Docs:** The SDK guide and the development retrospective and roadmap.
 
-[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/hew3d/skpwright/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/hew3d/skpwright/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hew3d/skpwright/compare/v0.8.0...v0.10.0
 [0.8.0]: https://github.com/hew3d/skpwright/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/hew3d/skpwright/compare/v0.7.0...v0.7.1

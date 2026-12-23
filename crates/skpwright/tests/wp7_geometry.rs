@@ -12,6 +12,9 @@ use skpwright::{
     WriteEnv, WriteOptions,
 };
 
+#[path = "common/arcs.rs"]
+mod arcs;
+
 fn coherent(m: &Model) {
     assert_eq!(m.as_raw().check_coherent(), Ok(()));
 }
@@ -419,18 +422,6 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     dot(d, d).sqrt()
 }
 
-/// E3: the arc is circular.
-fn circular(a: &CurveArc) -> bool {
-    let len = |v| dot(v, v).sqrt();
-    let (n, x, y) = (len(a.normal), len(a.x_axis), len(a.y_axis));
-    (n - 1.0).abs() <= 1e-9
-        && (x - a.radius).abs() <= 1e-9 * a.radius
-        && (y - a.radius).abs() <= 1e-9 * a.radius
-        && dot(a.x_axis, a.y_axis).abs() <= 1e-9 * x * y
-        && dot(a.x_axis, a.normal).abs() <= 1e-9 * x * n
-        && dot(a.y_axis, a.normal).abs() <= 1e-9 * y * n
-}
-
 /// E1.b: the arc starts at an end of the chain, or at any vertex of a
 /// closed one.
 fn starts_on_the_chain(a: &CurveArc, mesh: &Mesh, members: &[[u32; 2]]) -> bool {
@@ -450,12 +441,8 @@ fn in_order(a: &CurveArc, mesh: &Mesh, members: &[[u32; 2]]) -> bool {
     let Some(first) = members.first() else {
         return false;
     };
-    let from_center = |v| -> [f64; 3] {
-        let p = inches(mesh, v);
-        std::array::from_fn(|k| p[k] - a.center[k])
-    };
-    let d = from_center(first[1]);
-    let angle = dot(d, a.y_axis).atan2(dot(d, a.x_axis)) - a.start_rad;
+    let next = inches(mesh, first[1]);
+    let angle = arcs::parameter(a.center, a.x_axis, a.y_axis, next) - a.start_rad;
     members.windows(2).all(|w| w[0][1] == w[1][0])
         && distance(inches(mesh, first[0]), arc_start(a)) <= 1e-6
         && angle.rem_euclid(std::f64::consts::TAU) < std::f64::consts::PI
@@ -556,8 +543,6 @@ fn curves_rebuilt_from_shuffled_edges_read_back_the_same() {
     skp_files(&corpus, &mut files);
     files.sort();
     let (mut made, mut own_order) = (0, 0);
-    // Refused for a shape that is no circle, and for where it starts.
-    let (mut shape, mut start) = (0, 0);
     let mut rng = Rng(0x1234_5678);
     for path in files {
         let Ok(original) = RawModel::read(&path) else {
@@ -595,25 +580,14 @@ fn curves_rebuilt_from_shuffled_edges_read_back_the_same() {
                 }
                 let arc = curve.arc.as_ref().map(arc_of);
                 let ends = ends_of(&run.mesh, at);
-                let possible = arc
+                m.add_curve(Entities::Root, &edges, arc.clone())
+                    .unwrap_or_else(|e| panic!("{name}: {arc:?}: {e}"));
+                // An arc off its chain has no vertex at its start.
+                let on_chain = arc
                     .as_ref()
-                    .is_none_or(|a| circular(a) && starts_on_the_chain(a, &run.mesh, &ends));
-                match m.add_curve(Entities::Root, &edges, arc.clone()) {
-                    Ok(_) => {
-                        assert!(possible, "{name}: {arc:?} accepted");
-                        given.push((edge_set(&run.mesh, &ends), at.len(), arc));
-                        made += 1;
-                    }
-                    Err(e) => {
-                        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{name}");
-                        assert!(!possible, "{name}: {e}");
-                        if arc.as_ref().is_some_and(circular) {
-                            start += 1;
-                        } else {
-                            shape += 1;
-                        }
-                    }
-                }
+                    .is_some_and(|a| starts_on_the_chain(a, &run.mesh, &ends));
+                given.push((edge_set(&run.mesh, &ends), at.len(), arc, on_chain));
+                made += 1;
             }
             coherent(&m);
             for release in [Release::R2017, Release::LATEST] {
@@ -633,16 +607,22 @@ fn curves_rebuilt_from_shuffled_edges_read_back_the_same() {
                         );
                         let arc = c.arc.as_ref().map(arc_of);
                         if let Some(a) = &arc {
-                            assert!(
-                                distance(inches(mesh, ends[0][0]), arc_start(a)) <= 1e-6,
-                                "{name} {release:?}: {a:?} starts elsewhere"
+                            let fault = arcs::fault(
+                                &ends,
+                                |v| inches(mesh, v),
+                                a.center,
+                                a.x_axis,
+                                a.y_axis,
+                                a.start_rad,
                             );
+                            assert_eq!(fault, None, "{name} {release:?}: {a:?}");
                         }
-                        (edge_set(mesh, &ends), c.members as usize, arc)
+                        let first = inches(mesh, ends[0][0]);
+                        (edge_set(mesh, &ends), c.members as usize, arc, first)
                     })
                     .collect();
                 assert_eq!(got.len(), given.len(), "{name} {release:?}");
-                for (edges, count, arc) in &given {
+                for (edges, count, arc, on_chain) in &given {
                     let at = got.iter().position(|x| {
                         x.0 == *edges
                             && x.1 == *count
@@ -653,6 +633,13 @@ fn curves_rebuilt_from_shuffled_edges_read_back_the_same() {
                             }
                     });
                     let at = at.unwrap_or_else(|| panic!("{name} {release:?}: {arc:?} is gone"));
+                    if let (true, Some(a)) = (*on_chain, &got[at].2) {
+                        let first = got[at].3;
+                        assert!(
+                            distance(first, arc_start(a)) <= 1e-6,
+                            "{name} {release:?}: {a:?} starts elsewhere"
+                        );
+                    }
                     got.swap_remove(at);
                 }
             }
@@ -662,10 +649,10 @@ fn curves_rebuilt_from_shuffled_edges_read_back_the_same() {
             let kept: Vec<usize> = (0..run.curves.len())
                 .filter(|&c| {
                     let ends = ends_of(&run.mesh, &members[c]);
-                    run.curves[c].arc.as_ref().is_some_and(|a| {
-                        let a = arc_of(a);
-                        circular(&a) && in_order(&a, &run.mesh, &ends)
-                    })
+                    run.curves[c]
+                        .arc
+                        .as_ref()
+                        .is_some_and(|a| in_order(&arc_of(a), &run.mesh, &ends))
                 })
                 .collect();
             if kept.is_empty() {
@@ -710,11 +697,8 @@ fn curves_rebuilt_from_shuffled_edges_read_back_the_same() {
             own_order += kept.len();
         }
     }
-    eprintln!(
-        "{made} made, {shape} refused as no circle, {start} for their start, \
-         {own_order} arcs in the file's own order"
-    );
-    assert!(made > 80_000 && shape + start < 250 && own_order > 400);
+    eprintln!("{made} made, {own_order} arcs in the file's own order");
+    assert!(made > 80_000 && own_order > 400);
 }
 
 /// An arc of radius 10 about the origin from 0 to a half turn.
@@ -743,8 +727,56 @@ fn arc_edges(m: &mut Model, points: &[[f64; 3]]) -> Vec<skpwright::EdgeId> {
         .collect()
 }
 
+/// The curve's arc as given, its members run from the chain end nearest
+/// the arc's start.
+fn holds_as_given(m: &Model, curve: skpwright::CurveId, arc: &CurveArc) {
+    assert_eq!(m.curve(curve).unwrap().arc().as_ref(), Some(arc));
+    let run = &m.as_raw().geometry[0];
+    let ends: Vec<_> = (run.mesh.edges.iter())
+        .filter(|e| e.curve.is_some())
+        .map(|e| [e.v0, e.v1])
+        .collect();
+    let fault = arcs::fault(
+        &ends,
+        |v| inches(&run.mesh, v),
+        arc.center,
+        arc.x_axis,
+        arc.y_axis,
+        arc.start_rad,
+    );
+    assert_eq!(fault, None, "{arc:?}");
+}
+
+/// The one arc a written file holds. The stream container stores no
+/// radius: it is read as the length of the x axis.
+fn arc_read_back(m: &Model, release: Release, arc: &CurveArc) {
+    let read = write(m, release);
+    let got: Vec<_> = read.geometry[0]
+        .curves
+        .iter()
+        .filter_map(|c| c.arc.as_ref().map(arc_of))
+        .collect();
+    assert_eq!(got.len(), 1, "{release:?}");
+    let mut want = arc.clone();
+    if release == Release::R2017 {
+        want.radius = dot(arc.x_axis, arc.x_axis).sqrt();
+    }
+    let got = &got[0];
+    let near =
+        |a: [f64; 3], b: [f64; 3], within: f64| (0..3).all(|k| (a[k] - b[k]).abs() <= within);
+    assert!(
+        near(got.center, want.center, 1e-9)
+            && near(got.normal, want.normal, 0.0)
+            && near(got.x_axis, want.x_axis, 1e-9)
+            && near(got.y_axis, want.y_axis, 1e-9)
+            && (got.radius - want.radius).abs() <= 1e-9
+            && (got.start_rad, got.end_rad) == (want.start_rad, want.end_rad),
+        "{release:?}: {got:?} for {want:?}"
+    );
+}
+
 #[test]
-fn a_curve_is_one_chain_of_free_edges_with_an_arc_that_starts_at_an_end() {
+fn a_curve_is_one_chain_of_free_edges_with_any_finite_arc() {
     let mut m = Model::new();
     let (arc, points) = half();
     let e = arc_edges(&mut m, &points);
@@ -760,25 +792,40 @@ fn a_curve_is_one_chain_of_free_edges_with_an_arc_that_starts_at_an_end() {
         kind(m.add_curve(Entities::Root, &[e[0], e[1], branch], None)),
         ErrorKind::InvalidInput
     );
-    let mut off = arc.clone();
-    off.start_rad = 0.5;
+    let mut bad = arc.clone();
+    bad.start_rad = f64::NAN;
     assert_eq!(
-        kind(m.add_curve(Entities::Root, &e, Some(off))),
+        kind(m.add_curve(Entities::Root, &e, Some(bad))),
         ErrorKind::InvalidInput
     );
-    // R7.5: the writers take the radius from different fields, so the two
-    // agree to 1e-9 relative.
+    // A start off the chain, before its first vertex and just past it, and
+    // a radius that is not the length of the x axis.
+    let mut arcs_given = Vec::new();
+    for start in [-0.5, 0.3] {
+        let mut off = arc.clone();
+        off.start_rad = start;
+        arcs_given.push(off);
+    }
     for radius in [10.001, 10.0 * (1.0 + 1e-8), 10.0 * (1.0 - 1e-8)] {
         let mut two = arc.clone();
         two.radius = radius;
-        assert_eq!(
-            kind(m.add_curve(Entities::Root, &e, Some(two))),
-            ErrorKind::InvalidInput,
-            "{radius}"
-        );
+        arcs_given.push(two);
     }
-    let mut arc = arc;
-    arc.radius = 10.0 * (1.0 + 1e-12);
+    for given in arcs_given {
+        let mut m = m.clone();
+        let curve = m
+            .add_curve(
+                Entities::Root,
+                &[e[2], e[0], e[3], e[1]],
+                Some(given.clone()),
+            )
+            .unwrap_or_else(|e| panic!("{given:?}: {e}"));
+        coherent(&m);
+        holds_as_given(&m, curve, &given);
+        for release in [Release::R2017, Release::LATEST] {
+            arc_read_back(&m, release, &given);
+        }
+    }
     coherent(&m);
     let curve = m
         .add_curve(Entities::Root, &[e[2], e[0], e[3], e[1]], Some(arc))
@@ -789,6 +836,156 @@ fn a_curve_is_one_chain_of_free_edges_with_an_arc_that_starts_at_an_end() {
         kind(m.add_curve(Entities::Root, &e[..1], None)),
         ErrorKind::InvalidInput
     );
+}
+
+/// A sheared arc, one axis longer than the other and not square to it,
+/// runs from its start in both containers. The angle of a point's
+/// projections onto such axes does not order it.
+#[test]
+fn a_sheared_arc_is_one_chain_from_its_start() {
+    let mut arc = CurveArc::default();
+    arc.center = [0.0; 3];
+    arc.normal = [0.0, 0.0, 1.0];
+    arc.x_axis = [13.582, 0.0, 0.0];
+    let along = -6.889 * 10.0 / 13.582;
+    arc.y_axis = [along, (9.594f64 * 9.594 - along * along).sqrt(), 0.0];
+    arc.radius = 13.582;
+    arc.start_rad = 0.0;
+    arc.end_rad = 1.5 * std::f64::consts::PI;
+    let points: Vec<[f64; 3]> = (0..=12)
+        .map(|i| {
+            let (sin, cos) = (arc.end_rad * f64::from(i) / 12.0).sin_cos();
+            std::array::from_fn(|k| arc.x_axis[k] * cos + arc.y_axis[k] * sin)
+        })
+        .collect();
+    let mut m = Model::new();
+    let mut edges = arc_edges(&mut m, &points);
+    edges.reverse();
+    edges.swap(2, 7);
+    let curve = m
+        .add_curve(Entities::Root, &edges, Some(arc.clone()))
+        .unwrap();
+    coherent(&m);
+    holds_as_given(&m, curve, &arc);
+    for release in [Release::R2017, Release::LATEST] {
+        let read = write(&m, release);
+        let mesh = &read.geometry[0].mesh;
+        let ends: Vec<_> = (mesh.edges.iter())
+            .filter(|e| e.curve.is_some())
+            .map(|e| [e.v0, e.v1])
+            .collect();
+        assert_eq!(ends.len(), 12, "{release:?}");
+        let fault = arcs::fault(
+            &ends,
+            |v| inches(mesh, v),
+            arc.center,
+            arc.x_axis,
+            arc.y_axis,
+            arc.start_rad,
+        );
+        assert_eq!(fault, None, "{release:?}");
+        arc_read_back(&m, release, &arc);
+    }
+}
+
+/// A full circle whose start lies between two vertices is run from the
+/// nearer one toward increasing parameter.
+#[test]
+fn a_circle_starts_at_the_vertex_nearest_its_start() {
+    let (mut arc, _) = half();
+    arc.end_rad = std::f64::consts::TAU;
+    let step = std::f64::consts::TAU / 12.0;
+    let points: Vec<[f64; 3]> = (0..12)
+        .map(|i| {
+            let (sin, cos) = (step * f64::from(i)).sin_cos();
+            [10.0 * cos, 10.0 * sin, 0.0]
+        })
+        .collect();
+    for start in [0.1, 0.4, -0.1] {
+        let mut arc = arc.clone();
+        arc.start_rad = start;
+        arc.end_rad = start + std::f64::consts::TAU;
+        let mut m = Model::new();
+        let edges: Vec<_> = (0..12)
+            .rev()
+            .map(|i| {
+                m.add_edge(Entities::Root, points[(i + 1) % 12], points[i])
+                    .unwrap()
+            })
+            .collect();
+        let curve = m
+            .add_curve(Entities::Root, &edges, Some(arc.clone()))
+            .unwrap();
+        coherent(&m);
+        holds_as_given(&m, curve, &arc);
+        for release in [Release::R2017, Release::LATEST] {
+            let read = write(&m, release);
+            let mesh = &read.geometry[0].mesh;
+            let ends: Vec<_> = (mesh.edges.iter())
+                .filter(|e| e.curve.is_some())
+                .map(|e| [e.v0, e.v1])
+                .collect();
+            let fault = arcs::fault(
+                &ends,
+                |v| inches(mesh, v),
+                arc.center,
+                arc.x_axis,
+                arc.y_axis,
+                arc.start_rad,
+            );
+            assert_eq!(fault, None, "{start} {release:?}");
+        }
+    }
+}
+
+/// An arc whose start is nearer the far end of its chain than the near
+/// one: `add_curve` runs the chain from the far end, and a written file is
+/// to hold it that way.
+#[test]
+fn an_arc_nearer_the_far_end_of_its_chain_is_written_as_one_chain() {
+    let (mut arc, points) = half();
+    arc.start_rad = 2.9;
+    arc.end_rad = 2.9 + std::f64::consts::PI;
+    written_as_one_chain(&points, &arc);
+}
+
+/// An arc whose start lies inside its chain, more than half an edge past
+/// the first vertex: the middle of the first edge is behind the start, and
+/// by parameter it sorts last.
+#[test]
+fn an_arc_starting_past_the_middle_of_its_first_edge_is_written_as_one_chain() {
+    let (mut arc, points) = half();
+    arc.start_rad = 0.6;
+    arc.end_rad = 0.6 + std::f64::consts::PI;
+    written_as_one_chain(&points, &arc);
+}
+
+/// `add_curve` takes the arc over the points and both containers hold it
+/// as one chain from the end nearest its start.
+fn written_as_one_chain(points: &[[f64; 3]], arc: &CurveArc) {
+    let mut m = Model::new();
+    let edges = arc_edges(&mut m, points);
+    let curve = m
+        .add_curve(Entities::Root, &edges, Some(arc.clone()))
+        .unwrap();
+    holds_as_given(&m, curve, arc);
+    for release in [Release::R2017, Release::LATEST] {
+        let read = write(&m, release);
+        let mesh = &read.geometry[0].mesh;
+        let ends: Vec<_> = (mesh.edges.iter())
+            .filter(|e| e.curve.is_some())
+            .map(|e| [e.v0, e.v1])
+            .collect();
+        let fault = arcs::fault(
+            &ends,
+            |v| inches(mesh, v),
+            arc.center,
+            arc.x_axis,
+            arc.y_axis,
+            arc.start_rad,
+        );
+        assert_eq!(fault, None, "{release:?}");
+    }
 }
 
 /// R6.2.
@@ -864,10 +1061,10 @@ fn anchors_on_edges_and_vertices_keep_their_entity() {
     }
 }
 
-/// E3: each condition of a circular arc, missed by 1e-8, is refused; all
-/// of them missed by 1e-11 are not.
+/// Each condition of a circular arc, missed by 1e-8 and by 1e-11, is
+/// accepted, and the arc is read back as given.
 #[test]
-fn an_arc_that_is_not_circular_is_refused() {
+fn an_arc_that_is_not_circular_is_accepted() {
     let mut m = Model::new();
     let (arc, points) = half();
     let e = arc_edges(&mut m, &points);
@@ -894,21 +1091,16 @@ fn an_arc_that_is_not_circular_is_refused() {
         });
         out
     };
-    let before = format!("{:?}", m.as_raw());
-    for (what, a) in bent(1e-8) {
-        let refused = m.add_curve(Entities::Root, &e, Some(a));
-        assert_eq!(
-            refused.unwrap_err().kind(),
-            ErrorKind::InvalidInput,
-            "{what}"
-        );
-        assert_eq!(format!("{:?}", m.as_raw()), before, "{what}");
-    }
-    for (what, a) in bent(1e-11) {
+    for (what, a) in bent(1e-8).into_iter().chain(bent(1e-11)) {
         let mut m = m.clone();
-        m.add_curve(Entities::Root, &e, Some(a))
+        let curve = m
+            .add_curve(Entities::Root, &e, Some(a.clone()))
             .unwrap_or_else(|e| panic!("{what}: {e}"));
         coherent(&m);
+        assert_eq!(m.curve(curve).unwrap().arc(), Some(a.clone()), "{what}");
+        for release in [Release::R2017, Release::LATEST] {
+            arc_read_back(&m, release, &a);
+        }
     }
 }
 

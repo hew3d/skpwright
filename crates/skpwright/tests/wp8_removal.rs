@@ -998,6 +998,65 @@ fn persistent_ids_are_made_unique_keeping_the_first_holder() {
     assert_ne!(renewed, pid);
 }
 
+/// An id that a face of the model's own and a section plane of a definition
+/// share names the face, in a scene's list of active section planes as in
+/// its hidden entities: both writers resolve it so. The view then lists no
+/// plane for it, and making the plane active gives the plane an id of its
+/// own.
+#[test]
+fn an_id_shared_across_kinds_names_the_models_own_entity_for_the_section_planes() {
+    let mut m = Model::new();
+    let part = m.add_definition("Part", DefinitionKind::Component).unwrap();
+    m.add_section_plane(Entities::Definition(part), [0.0, 0.0, 1.0, -2.0])
+        .unwrap();
+    m.add_instance(Entities::Root, part, Transform::IDENTITY)
+        .unwrap();
+    let square = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ];
+    m.add_face(Entities::Root, &square, &[]).unwrap();
+    m.add_scene("S").unwrap();
+    let mut raw = m.into_raw();
+    let root = raw
+        .geometry
+        .iter()
+        .position(|r| r.def_index.is_none())
+        .unwrap();
+    let inner = raw
+        .geometry
+        .iter()
+        .position(|r| r.def_index.is_some() && !r.sections.is_empty())
+        .unwrap();
+    let pid = raw.geometry[root].mesh.faces[0].pid;
+    raw.geometry[inner].sections[0].pid = pid;
+    raw.scenes[0].active_section_planes = vec![pid];
+    raw.scenes[0].saved.0 |= skpwright::SceneProperties::ACTIVE_SECTION_PLANES;
+    let mut m = Model::from_raw(raw);
+    let scene = m.scenes().next().unwrap();
+    assert_eq!(m.scene(scene).unwrap().active_section_planes(), []);
+    for release in [Release::R2017, Release::LATEST] {
+        let back = Model::from_raw(write(&m, release));
+        let s = back.scenes().next().unwrap();
+        let listed = back.scene(s).unwrap().active_section_planes();
+        assert_eq!(listed, [], "{release:?}: the writer names the face");
+    }
+    let plane = m.section_planes(Entities::Definition(part)).next().unwrap();
+    m.scene_mut(scene)
+        .unwrap()
+        .set_active_section_planes(Some(&[plane]))
+        .unwrap();
+    assert_eq!(m.scene(scene).unwrap().active_section_planes(), [plane]);
+    for release in [Release::R2017, Release::LATEST] {
+        let back = Model::from_raw(write(&m, release));
+        let s = back.scenes().next().unwrap();
+        let listed = back.scene(s).unwrap().active_section_planes();
+        assert_eq!(listed.len(), 1, "{release:?}");
+    }
+}
+
 struct Rng(u64);
 
 impl Rng {

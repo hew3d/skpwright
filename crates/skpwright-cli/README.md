@@ -18,6 +18,7 @@ skpwright id      house.skp        # version and model identifier, from the head
 skpwright json    house.skp        # the whole model as JSON
 skpwright mesh    house.skp        # meshes and the composed scene as JSON
 skpwright verify  house.skp        # check a file record by record
+skpwright validate house.skp       # what SketchUp refuses or changes
 skpwright copy    in.skp out.skp   # rewrite a file byte for byte
 ```
 
@@ -29,8 +30,13 @@ Global options (`--quiet`, `--help`, `--version`) come before the
 command, a command's own options after it, and the files last.
 `skpwright --help` lists the commands; `skpwright <command> --help` says
 what each takes and shows it in use. The exit status is 0 when the
-command ran, 1 when a file could not be read or written, and 2 when the
-command line was not understood.
+command ran, 1 when a file could not be read or written, 2 when the
+command line was not understood, and 3 when `validate` found something
+SketchUp refuses or changes.
+
+`convert` checks a model before it writes it: a file holding something
+the SketchUp of the release does not open is not written, and
+`--unchecked` writes it all the same.
 
 `convert` also takes a directory and converts every `.skp`
 file under it into an output directory with the same layout, and

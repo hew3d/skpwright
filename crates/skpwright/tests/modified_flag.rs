@@ -183,3 +183,150 @@ fn a_style_that_is_not_the_one_read_keeps_the_stored_value() {
     m.styles[j].settings.edges = !m.styles[j].settings.edges;
     assert_flags(&m, 0, "moved in the list");
 }
+
+/// A named style's document holds the default section fill style off,
+/// whatever the style says (`corpus/2027/n-base.skp`), so the style's own
+/// value is never written and takes no part in the flag: with the view as
+/// read, and with the view's value off and on.
+#[test]
+fn the_styles_default_section_fill_style_takes_no_part() {
+    for view_fill in [None, Some(false), Some(true)] {
+        let base = || {
+            let mut m = model("2027/n-base.skp");
+            if let Some(on) = view_fill {
+                m.rendering.as_mut().unwrap().default_section_fill_style = Some(on);
+            }
+            m
+        };
+        let want = flags(&base());
+        if view_fill.is_none() {
+            assert_flags(&base(), 0, "unedited");
+        }
+        for style_fill in [None, Some(false), Some(true)] {
+            let mut m = base();
+            active(&mut m).default_section_fill_style = style_fill;
+            assert_eq!(flags(&m), want, "view {view_fill:?}, style {style_fill:?}");
+        }
+    }
+}
+
+/// The current settings of a model made through the API differ from the
+/// active style in a setting the style holds, so the written flag is 1.
+#[ignore = "open: the modified flag of a model built in code follows the current settings only once the reader takes them from the current-settings document"]
+#[test]
+fn an_api_model_whose_settings_differ_from_the_active_style_raises_the_flag() {
+    let mut own = RenderingOptions::sketchup_default();
+    own.edges = false;
+    let mut current = RenderingOptions::sketchup_default();
+    current.edges = true;
+    let mut m = skpwright::Model::new();
+    let style = m.add_style("A", own).unwrap();
+    m.set_active_style(Some(style)).unwrap();
+    m.set_rendering(Some(current)).unwrap();
+    let options = skpwright::WriteOptions::new()
+        .release(Release::LATEST)
+        .env(env());
+    assert_eq!(flag(&m.to_bytes(&options).unwrap().bytes), 1);
+}
+
+/// `2026/box.skp` with an edit to a setting of the view only, so that no
+/// style setting differs, and `record` set as its current-settings record,
+/// written and read back.
+fn box_with_record(record: impl FnOnce(&str) -> skpwright::CurrentStyle) -> skpwright::Written {
+    let mut m = skpwright::Model::parse(&common::corpus_bytes("2026/box.skp")).unwrap();
+    let active = m.active_style().expect("an active style");
+    let name = m.style(active).unwrap().name().to_string();
+    let mut rendering = m.rendering().cloned().expect("settings");
+    rendering.component_axes = !rendering.component_axes;
+    m.set_rendering(Some(rendering)).unwrap();
+    m.set_current_style(Some(record(&name))).unwrap();
+    let options = skpwright::WriteOptions::new()
+        .release(Release::LATEST)
+        .env(env());
+    m.to_bytes(&options).unwrap()
+}
+
+/// `set_current_style` stores the record as given.
+#[test]
+fn a_record_set_as_modified_is_written_as_modified() {
+    let written = box_with_record(|name| skpwright::CurrentStyle {
+        name: format!("{name}_1"),
+        description: "as given".into(),
+        modified: true,
+    });
+    assert_eq!(flag(&written.bytes), 1);
+}
+
+/// The record read back from `written` is named `name` with the
+/// description given, and the write says once that it renamed `held`.
+#[track_caller]
+fn assert_renamed(written: &skpwright::Written, held: &str, name: &str) {
+    let back = skpwright::Model::parse(&written.bytes).unwrap();
+    let record = back.current_style().expect("a record");
+    assert_eq!(record.name, name);
+    assert_eq!(record.description, "as given");
+    let want = format!(
+        "the current-settings record is written as {name}: its name {held} is a folder \
+         of the archive already, or holds a character a folder name cannot"
+    );
+    let notes: Vec<&str> = written.notes.iter().map(|n| n.message()).collect();
+    assert_eq!(
+        notes.iter().filter(|&&n| n == want).count(),
+        1,
+        "no note {want:?} in {notes:?}"
+    );
+}
+
+/// The record's name is its folder's in the archive, and the active style
+/// has the folder of that name: the record is written under another one,
+/// with a note.
+#[test]
+fn a_record_named_as_the_active_style_is_renamed_with_a_note() {
+    let mut given = String::new();
+    let written = box_with_record(|name| {
+        given = name.to_string();
+        skpwright::CurrentStyle {
+            name: given.clone(),
+            description: "as given".into(),
+            modified: true,
+        }
+    });
+    assert_renamed(&written, &given, &format!("{given}1"));
+}
+
+/// A folder name cannot hold `/`.
+#[test]
+fn a_record_name_no_folder_can_have_is_changed_with_a_note() {
+    let written = box_with_record(|_| skpwright::CurrentStyle {
+        name: "walls/roof".into(),
+        description: "as given".into(),
+        modified: true,
+    });
+    assert_renamed(&written, "walls/roof", "walls_roof");
+}
+
+/// The record read from the file is set as modified. A rename of the active
+/// style renames that record too, which is no word of the caller's: with the
+/// current settings set to the style's own values the flag is clear.
+#[test]
+fn a_renamed_style_leaves_a_record_as_read_to_the_settings() {
+    for rename in [None, Some("Renamed")] {
+        let mut m =
+            skpwright::Model::parse(&common::corpus_bytes("2027/j-sec-fillcolor.skp")).unwrap();
+        assert!(m.current_style().expect("a record").modified);
+        let active = m.active_style().expect("an active style");
+        if let Some(name) = rename {
+            m.style_mut(active).unwrap().set_name(name).unwrap();
+            let record = &m.current_style().expect("a record").name;
+            assert_eq!(record, &format!("{name}_1"));
+        }
+        let own = m.style(active).unwrap().settings().clone();
+        assert_ne!(m.rendering(), Some(&own));
+        m.set_rendering(Some(own)).unwrap();
+        let options = skpwright::WriteOptions::new()
+            .release(Release::LATEST)
+            .env(env());
+        let written = m.to_bytes(&options).unwrap();
+        assert_eq!(flag(&written.bytes), 0, "renamed to {rename:?}");
+    }
+}

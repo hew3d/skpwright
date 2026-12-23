@@ -882,6 +882,7 @@ impl RawModel {
                 thumbnail_camera,
                 flag: meta.flag,
                 point_m: meta.point_in.map(|x| x / INCH),
+                twin: Default::default(),
             });
         }
         definition_links.sort_unstable();
@@ -1886,6 +1887,28 @@ impl RawModel {
     }
 
     /// The note of a write of a model read from a doubled file.
+    /// The note of a write of a model with cameras whose up vector is not
+    /// finite: both writers store one upright to the line of sight instead
+    /// (`archive_build::upright`).
+    pub(crate) fn camera_up_note(&self) -> Option<String> {
+        let replaced = |c: &&crate::settings::Camera| !c.up.iter().all(|x| x.is_finite());
+        let count = (self.camera.iter())
+            .chain(self.scenes.iter().filter_map(|s| s.camera.as_ref()))
+            .chain(
+                self.definitions
+                    .iter()
+                    .filter_map(|d| d.thumbnail_camera.as_ref()),
+            )
+            .filter(replaced)
+            .count();
+        (count > 0).then(|| {
+            format!(
+                "{count} cameras have an up vector that is not finite; \
+                 the file holds one upright to the line of sight instead"
+            )
+        })
+    }
+
     pub(crate) fn earlier_copy_note(&self) -> Option<String> {
         self.diagnostics.iter().find_map(|d| match d {
             Diagnostic::EarlierCopy { len } => Some(crate::earlier_copy_note(*len)),

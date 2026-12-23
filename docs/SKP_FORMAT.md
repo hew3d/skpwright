@@ -14,6 +14,7 @@ scripted in its Ruby console), or public knowledge of Microsoft MFC
 `CArchive` serialization and the ZIP format — never from the Trimble SDK.
 Facts that rest on a single observed instance are marked **candidate**;
 unknown regions are listed in §15 (stream container) and §16.16 (2026).
+§17 records what SketchUp does with a file that holds invalid content.
 
 To read files current SketchUp saves, start at §16; it is self-contained
 apart from the entity semantics it shares with the stream-container
@@ -558,6 +559,15 @@ preamble + drawbase   (drawbase material = instance-painted material, §9.4)
 utf16                 instance name (often empty)
 16 bytes              GUID
 ```
+
+Candidate: a definition that places itself. An instance in the entity
+list of the definition it names refers to a definition whose body is
+still open. The archive gives an object its slot before its body
+(§3.1), so the reference is an ordinary back-reference to that slot.
+Skpwright writes such a file and its grammar reads it whole and writes
+it back byte for byte, but no committed stream file holds a
+self-placement, and SketchUp Make 2017 crashes on the one probe that
+does (§17.4), so no save of SketchUp's confirms the layout.
 
 ### 7.3 Transform semantics [§4e]
 
@@ -3603,8 +3613,15 @@ saves hold 8104 and others lack it (`{24.0.594}`, above), so the two
 items are taken to follow the style and not the build (**candidate**).
 
 Items 7015 and 7016 of the current-settings document equal the display
-settings' `0x7376` and `0x7373` in every `{26.x}` and `{27.x}` file with
-one view (`corpus/2026/box.skp`, `corpus/2027/j-sec-fillcolor.skp`).
+settings' `0x7376` and `0x7373` in the `{26.x}` and `{27.x}` corpus
+files with one view that were checked (`corpus/2026/box.skp`,
+`corpus/2027/j-sec-fillcolor.skp`). The equality is a **candidate** and
+is not a rule of the format: `corpus/2024/test_export.skp`, a save of
+SketchUp 2024 with no scene, holds `0x7376` = 0 and a black `0x7373`
+while item 7015 is 1 and item 7016 is (63, 63, 63) in both the style's
+document and the current-settings document. The web app's save of that
+file, at `{27.0.0}`, keeps all four values, so a `{27.x}` file can hold
+them unequal. Which of the two SketchUp draws from is not known.
 
 A stroke image (`<image>` under item 1013) and a watermark image carry
 `file_name` only in later saves, and a watermark's `<screenimage>`
@@ -4928,6 +4945,299 @@ not).
 A comparison of a file with the web app's save of it leaves out the snap
 length, bit `0x200` and the order of the option sets, and nothing else
 of the model.
+
+## 17. What SketchUp does with an invalid model
+
+A file can hold content SketchUp itself would not create: a face off its
+plane, an edge of no length, a number that is not finite. This section
+records what SketchUp Make 2017 and the SketchUp web app did with one
+such condition at a time. The evidence is a set of probe files written
+by Skpwright, listed with their hashes in `probes/manifest.json`, and
+SketchUp's own save of each.
+
+### 17.1 Method
+
+A probe is the plain square face of 39.37 in at the origin, or the box
+of that edge, with one condition added and nothing else. Each probe is
+written twice: as release 2017 (`<name>-2017.skp`), opened in SketchUp
+Make 2017, and as the latest release (`<name>-latest.skp`), opened in
+the web app from the device. `cargo run --release -p skpwright
+--features unstable --example probes -- write <dir>` writes them with a
+fixed save time and seed, so the same bytes come out each time; the
+probe files are not committed.
+
+SketchUp's copy is a Save A Copy As from Make 2017 and a Download from
+the web app, with nothing edited. Skpwright reads the copy and tests
+whether the condition is still there. One of four effects follows:
+
+| effect | observation |
+|---|---|
+| `Refused` | the file did not open, or SketchUp crashed |
+| `Altered` | the file opened and a dialog was shown, or SketchUp's copy no longer holds the condition |
+| `Kept` | the file opened with no dialog and SketchUp's copy holds the condition |
+| `NotObserved` | the probe was not written, or was not run in that SketchUp |
+
+The controls (`c1-square`, `c1-box`, `c2-mirrored`, `c3-down`) opened
+in both with no dialog, and each copy compares equal to its probe in
+content. No file that opened showed a dialog or a warning, in either
+SketchUp, so every `Altered` below is a silent change.
+
+Each observation is of one SketchUp at one release of its container.
+What another release of the same container does is not observed.
+
+A copy that shows a change is committed as `probes/<probe>-make2017.skp`
+or `probes/<probe>-web.skp`. A copy that keeps the condition is named in
+the manifest by hash.
+
+### 17.2 The probes
+
+| probe | holds | SHA-256 | opened in | effect | what SketchUp did | save |
+|---|---|---|---|---|---|---|
+| `p01-1e-6-2017` | a square face, one corner lifted 1e-6 in | `692cd882cafedaaf885933c64426572fd9d5c44b3507a3c114106adb32da10b3` | Make 2017 | `Kept` | No difference. |  |
+| `p01-1e-6-latest` | a square face, one corner lifted 1e-6 in | `55752907983875ee9546fe179144a96f46f0ae01c8f87861a87a3efc8faa38c8` | web app | `Kept` | No difference. |  |
+| `p01-1e-4-2017` | the same, lifted 1e-4 in | `28ce7d9d8a6eabb4d15d0b783801d8b606a31bcdf766927f8950d08ce47fd8d0` | Make 2017 | `Kept` | No difference. |  |
+| `p01-1e-4-latest` | the same, lifted 1e-4 in | `1e351c6d539078fd81a2b04a712736834bcf1fec4c604cd1d66e8f4e96527132` | web app | `Kept` | No difference. |  |
+| `p01-1e-3-2017` | the same, lifted 1e-3 in | `09f809606bb1038913ac6f26970bea85476e6a82fd64533e76fc842846b7cdb3` | Make 2017 | `Kept` | No difference. |  |
+| `p01-1e-3-latest` | the same, lifted 1e-3 in | `856cb9ca4a4567a4b53f091c5e56ce2b0972c93f2c2cad4d5ea601c2e5331957` | web app | `Kept` | No difference. |  |
+| `p01-1e-2-2017` | the same, lifted 1e-2 in | `1b567b8df6354b9a0471253a5c312af70bd2403aa529e32fe485ad465fd6222e` | Make 2017 | `Altered` | The square is split into two triangles (4 vertices, 5 edges, 2 faces). | `p01-1e-2-make2017.skp` |
+| `p01-1e-2-latest` | the same, lifted 1e-2 in | `7fcce323651173b9f066642c31abf123c6a149fc7a4c650e2295d9cae7896a61` | web app | `Altered` | The square is split into two triangles (4 vertices, 5 edges, 2 faces). | `p01-1e-2-web.skp` |
+| `p01-0.1-2017` | the same, lifted 0.1 in | `7cf46ca8cd23eb1e808d806293cfc791ed4b2503a011a9452e689ab58be1aa6c` | Make 2017 | `Altered` | The square is split into two triangles (4 vertices, 5 edges, 2 faces). | `p01-0.1-make2017.skp` |
+| `p01-0.1-latest` | the same, lifted 0.1 in | `eea7ca2ed6becce4d52db013c80f200fdd06aea1d53657ab5defde8ff5c60a56` | web app | `Altered` | The square is split into two triangles (4 vertices, 5 edges, 2 faces). | `p01-0.1-web.skp` |
+| `p01-1-2017` | the same, lifted 1 in | `9dd638c944349af3b8e492475d878f77301e9da26084ee9d1de7e0a8f50f21db` | Make 2017 | `Altered` | The square is split into two triangles (4 vertices, 5 edges, 2 faces). | `p01-1-make2017.skp` |
+| `p01-1-latest` | the same, lifted 1 in | `1e48243736f8577112bfecaeadcab11809112c42e779042be21b3544b060cef8` | web app | `Altered` | The square is split into two triangles (4 vertices, 5 edges, 2 faces). | `p01-1-web.skp` |
+| `p01-1e-3-far-2017` | the 1e-3 in case, the square moved 1e6 in along x | `8ebf882cf58aee0e3aa6a9c90ba05afd511a21181501087356e18fbf57a5cec8` | Make 2017 | `Kept` | No difference. |  |
+| `p01-1e-3-far-latest` | the 1e-3 in case, the square moved 1e6 in along x | `925ca4143da6a3af9806e205843cb248b18eb8553a42e9243ab98082b413f690` | web app | `Kept` | No difference. |  |
+| `p02-bowtie-2017` | a face whose outer loop crosses itself, lobes of unequal area | `822fa5f831dde1537e37b8b1fe27271ae4cacf863db486982215e4142b67099a` | Make 2017 | `Kept` | No difference. |  |
+| `p02-bowtie-latest` | a face whose outer loop crosses itself, lobes of unequal area | `278373a1a0bf47cb5968092401bf3433207ed90e2f5d08e4580524c35914c564` | web app | `Kept` | No difference. |  |
+| `p03-beside-2017` | a face with a hole beside it | `f9d1cf4e5efa5560cb703a151ff758106c3eaf3bd38b22b06c90f87b550dadf1` | Make 2017 | `Kept` | No difference. |  |
+| `p03-beside-latest` | a face with a hole beside it | `12d94e11baa3e7feff6709ef0e790ed65a8986c53534e25432ac203b4b535f61` | web app | `Kept` | No difference. |  |
+| `p03-across-2017` | a face with a hole across its boundary | `59f1b196f274c094bc1a788c5864423e8040105faba63a2aca4598eecd4735ac` | Make 2017 | `Kept` | No difference. |  |
+| `p03-across-latest` | a face with a hole across its boundary | `85bcb7dd803f7cb1834e0b843609a63eb2a5071de87ffc1b4e894c8f48833288` | web app | `Kept` | No difference. |  |
+| `p04-same-2017` | two faces on one loop | `318bca1316a1abde149b4ea79b3ccdcf6c9cadba06fd951fe0315b703cfbc477` | Make 2017 | `Kept` | No difference; both faces are kept. |  |
+| `p04-same-latest` | two faces on one loop | `aa60ae23380825b2980f4d2d9cdf53f309187b83b53c681dd82aa3aa8f1d3a38` | web app | `Kept` | No difference; both faces are kept. |  |
+| `p04-reversed-2017` | two faces on one loop, the second reversed | `6d3bac095c537d66281257a1e46fd1e64622c033c6a496d4fa8fca129aeb8193` | Make 2017 | `Kept` | No difference; both faces are kept. |  |
+| `p04-reversed-latest` | two faces on one loop, the second reversed | `fab390c97a9a8555e6690f9e8bcfd5c891ec86924facedbaaaa091701b385fd3` | web app | `Kept` | No difference; both faces are kept. |  |
+| `p05-1e-9-2017` | an edge of 1e-9 in on the end of a 39.37 in edge | `e648ed5cd342fc7070bd870a667793b5c7dbd0176ce350d87a2d92f46b545c13` | Make 2017 | `Altered` | The short edge is merged away (5 vertices and 5 edges to 4 and 4). | `p05-1e-9-make2017.skp` |
+| `p05-1e-9-latest` | an edge of 1e-9 in on the end of a 39.37 in edge | `eeeac8cb8c27aef4b0392a580c440e03bf472817b6348f49a5d563a5d5a13433` | web app | `Kept` | No difference; the short edge is kept. |  |
+| `p05-1e-6-2017` | the same, 1e-6 in | `51d44db4ac17515aa10eadb2bfe8947508730abde6fba79e59b553d081c016d7` | Make 2017 | `Altered` | The short edge is merged away (5 vertices and 5 edges to 4 and 4). | `p05-1e-6-make2017.skp` |
+| `p05-1e-6-latest` | the same, 1e-6 in | `7bbd589ed78845bdd7f246513569d5f721a43862f408477f7612d286e351e460` | web app | `Kept` | No difference; the short edge is kept. |  |
+| `p05-1e-4-2017` | the same, 1e-4 in | `b57856fac2c2894ac39e219c637770d91611e3f74743fce99ff580e78f1f4258` | Make 2017 | `Altered` | The short edge is merged away (5 vertices and 5 edges to 4 and 4). | `p05-1e-4-make2017.skp` |
+| `p05-1e-4-latest` | the same, 1e-4 in | `23b8fec10a9dd1ed95f9ad9d0b8b01e4839fa577e9f00e97869496a7047f3598` | web app | `Kept` | No difference; the short edge is kept. |  |
+| `p05-1e-3-2017` | the same, 1e-3 in | `6db3ce11e27cf266d3ae82c67fa591b3f3dbf3d7d531e806c8f371884e43b720` | Make 2017 | `Altered` | The short edge is merged away (5 vertices and 5 edges to 4 and 4). | `p05-1e-3-make2017.skp` |
+| `p05-1e-3-latest` | the same, 1e-3 in | `533c4252824746e41135f92b78aa69d114cecb4f1ff727a3bf75b79bc2f0ac3e` | web app | `Kept` | No difference; the short edge is kept. |  |
+| `p05-1e-2-2017` | the same, 1e-2 in | `436e0d973372e7ccdbd730a3ba5d996ac387764fe6352df64e652c99af6c7fd7` | Make 2017 | `Kept` | No difference; the short edge is kept. |  |
+| `p05-1e-2-latest` | the same, 1e-2 in | `229000bb8bf75f91b481a3603c88f2cbae920812a53ebcb1201c5a6be21cec7b` | web app | `Kept` | No difference; the short edge is kept. |  |
+| `p06-edge-2017` | an edge whose two ends are one vertex | `bce53c358b45d97ce7f5c744be20d0d580779397e35ab7355c8768d7969345fb` | Make 2017 | `Altered` | The zero-length edge is removed (5 edges to 4). | `p06-edge-make2017.skp` |
+| `p06-edge-latest` | an edge whose two ends are one vertex | `7d9eba5f203fe5d0eeff7e0c01c9c39c3b2d4fc9568898f789114503f228b443` | web app | `Altered` | The zero-length edge is removed (5 edges to 4). | `p06-edge-web.skp` |
+| `p07-vertices-2017` | two vertices with bit-equal points, each on its own edge | `06386e68fbb5a7a59d3c734eaddfa76a0e7b1516ff2cd2d8e82b78168b9dddd8` | Make 2017 | `Kept` | No difference. |  |
+| `p07-vertices-latest` | two vertices with bit-equal points, each on its own edge | `6b05bd70aca640baf9bcf93ecb81f3a9d82d167819a4a79264e45c64cf0fbbcd` | web app | `Kept` | No difference. |  |
+| `p08-collinear-2017` | a face on three collinear points | `b93eff53cb0013197f34f123201e94301317539a9b48fddb05b464328145ffc7` | Make 2017 | `Altered` | The face without area is removed (2 faces to 1). | `p08-collinear-make2017.skp` |
+| `p08-collinear-latest` | a face on three collinear points | `c3c7aa1add0bc8788d8cf49743d00e7b306ad00b90baf70efa378e34ab841ae4` | web app | `Kept` | No difference; both faces are kept. |  |
+| `p09-0.001deg-2017` | a square face whose stored normal is 0.001° off its loop | `95aac56b3fffd7eb037462ddd45e99161ab0569d7c21cb464a49b82cc6c89d3a` | Make 2017 | `Kept` | No difference; the stored normal is kept. |  |
+| `p09-0.001deg-latest` | a square face whose stored normal is 0.001° off its loop | `017351e0c865dda9ba1e5331592cab1513e7afeb3c44f650d6e7f32f736cf6ac` | web app | `Kept` | No difference; the stored normal is kept. |  |
+| `p09-0.1deg-2017` | the same, 0.1° | `5606462fe43f38c4e7e1a82ea7ab9f51ff8862d42044af436a1f295c6a003a0b` | Make 2017 | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-0.1deg-make2017.skp` |
+| `p09-0.1deg-latest` | the same, 0.1° | `c737236fb06907e21dabe7fa6c232e586979f63da152767266051a5b2ef283f1` | web app | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-0.1deg-web.skp` |
+| `p09-1deg-2017` | the same, 1° | `df5b21b55977373ed968057aaf7c5b00adddba0c7494703521adbcfcbd1f2af7` | Make 2017 | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-1deg-make2017.skp` |
+| `p09-1deg-latest` | the same, 1° | `b334906d9af98c658b06080ce19ee32a3aa9a031eecd0b4c364017140ef2cb44` | web app | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-1deg-web.skp` |
+| `p09-5deg-2017` | the same, 5° | `870b42d4402e532d83159fb8bd486abe1d7605f1352c0cab6cb43d1357791c64` | Make 2017 | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-5deg-make2017.skp` |
+| `p09-5deg-latest` | the same, 5° | `8e12fd640666dd5912141c4381c087b2948b6935eaa6ca924f64ad67c0ee09da` | web app | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-5deg-web.skp` |
+| `p09-30deg-2017` | the same, 30° | `6e551e33beb1b10d942cfc83b41745894555f25d02b58102513cb67830b5ad04` | Make 2017 | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-30deg-make2017.skp` |
+| `p09-30deg-latest` | the same, 30° | `1c8cdfe08598953bc659aa7822bbf245077f38a173fa7fbd079e7e8e731fba52` | web app | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-30deg-web.skp` |
+| `p09-opposite-2017` (withdrawn, §17.6) | a stored normal opposite the loop | `4b706558b4d67cfbc5c277149c784d4cb3a60d35bb8240275da4ec8fa833ab42` | Make 2017 | `Kept` | No difference; the normal [0, 0, -1] is kept. |  |
+| `p09-opposite-latest` (withdrawn, §17.6) | a stored normal opposite the loop | `116f418ebb734b55fc46c65aead689e15af361d1927025df7836d4abdc4b1520` | web app | `Altered` | The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference. | `p09-opposite-web.skp` |
+| `p10-vertex-2017` | NaN in a vertex | `4d23a43ee484e190f6d8a0815399da1f024d9b27e17164f5866c66e0662fcea0` | Make 2017 | `Refused` | SketchUp crashed; there is no save. Dialog: "SketchUp quit unexpectedly. Click Reopen to open the application again. Click Report to see more detailed information and send a report to Apple." |  |
+| `p10-vertex-latest` | NaN in a vertex | `f3c51fdfb83310f47b4a156cd38cfabea7f980ba696732abe2a441a5b216c5ba` | web app | `Refused` | SketchUp crashed; there is no save. Dialog: "It looks like we're having issues. Our team has been notified. If you'd like to help, tell us what happened below." |  |
+| `p10-instance-2017` | NaN in an instance transform | `ac1ed98dc8d73d245770241e1fe8271b8d7266c55d4d69750c03a56e09236e0e` | Make 2017 | `Altered` | The instance is removed and its definition kept. | `p10-instance-make2017.skp` |
+| `p10-instance-latest` | NaN in an instance transform | `e74dce2e7ef22605dd2ccf101b716b84df45c29b980f290a7d96be9e88969a31` | web app | `Altered` | The instance is removed and its definition kept; nothing is drawn. | `p10-instance-web.skp` |
+| `p10-guide-2017` | NaN in a guide point | `4349b6fad7b0fc589dd74ed0f887158dbee2e4b654431ef172ab2247ca63530c` | Make 2017 | `Altered` | The guide and the guide bounds are removed. | `p10-guide-make2017.skp` |
+| `p10-guide-latest` | NaN in a guide point | `19a01e938bd54e43f77d03053bbe035ab679e9a9ba67847b6e1b1b109a9c671c` | web app | `Altered` | The guide and the guide bounds are removed. | `p10-guide-web.skp` |
+| `p10-camera-2017` | infinity in the camera eye | `2cf84f51d9a1a3ff217a2c4f1453b4b5e4516db9ca9c4a921a1d4a214312f5c7` | Make 2017 | `Altered` | The eye [0, 0, 1] replaces the infinite eye, and the up vector changes. | `p10-camera-make2017.skp` |
+| `p10-camera-latest` | infinity in the camera eye | `4f80bbca9ed582667c1d92023b96627398db8cc3b416875d9a633f210f561d2f` | web app | `Kept` | The infinite eye is kept; the view shows no model (white and gray quadrants). The one reported difference compares identical infinite values. |  |
+| `p10-camera-up-2017` | NaN in the camera up vector | not written | | `NotObserved` | The writer's file does not hold the condition. | |
+| `p10-camera-up-latest` | NaN in the camera up vector | not written | | `NotObserved` | The writer's file does not hold the condition. | |
+| `p10-texture-size-2017` | NaN in a texture applied size | `0fc8e53a5f2f886b150214c0ba01eaae5e81d96e5fede3b4810c2559dd612a96` | Make 2017 | `Kept` | No difference; the NaN size is kept. The face draws dark gray. |  |
+| `p10-texture-size-latest` | NaN in a texture applied size | `49f2edc40e8ac68f7f7cf416df873c554a9f60d91153d5c0725dc67f7c004f70` | web app | `Altered` | The NaN applied size becomes 1 by 1 inch, and the physically based material entry is dropped. The face draws dark gray. | `p10-texture-size-web.skp` |
+| `p10-dimension-2017` | NaN in a dimension start point | `d71efea3839acbbc91c6351ddb39c16d3b7f28b4bb36437c16fe04e89203518a` | Make 2017 | `Kept` | The NaN anchor is kept and the dimension is not drawn. The one reported difference is NaN not comparing equal to NaN. |  |
+| `p10-dimension-latest` | NaN in a dimension start point | `19c375f593c56755ce20c75054de7f3697bcb2ebf268c5375f27729a8b4c9bed` | web app | `Kept` | The NaN anchor is kept and the dimension is not drawn. The one reported difference is NaN not comparing equal to NaN. |  |
+| `p10-text-2017` | NaN in a text anchor point | `5f99d210555bd91eddd1bdf6608c6f8eeff3594271a7c635798be82062cc8ea5` | Make 2017 | `Kept` | The NaN anchor is kept and the text is not drawn. The one reported difference is NaN not comparing equal to NaN. |  |
+| `p10-text-latest` | NaN in a text anchor point | `8231154ce10709498f367b18daf33c0e948cdd7bc50afb7d22940f16a0623410` | web app | `Kept` | The NaN anchor is kept and the text is not drawn. The one reported difference is NaN not comparing equal to NaN. |  |
+| `p11-one-axis-2017` | an instance scaled by zero on one axis | `bf58c4c6a98b193fc1af1aca49b58b4326de0cc151735a9c7c8855efadf3f2d6` | Make 2017 | `Kept` | No difference. |  |
+| `p11-one-axis-latest` | an instance scaled by zero on one axis | `3ce837ea3210d3f95194acc12d0b813ec0abcc75a804ef890f326ed9b021bf96` | web app | `Kept` | No difference. |  |
+| `p11-all-axes-2017` | an instance scaled by zero on all three axes | `710788698ed176e01cd739171fb4db34c45ae2527a73f353c2c37868166ac8e9` | Make 2017 | `Kept` | No difference. |  |
+| `p11-all-axes-latest` | an instance scaled by zero on all three axes | `c5af9ea2fb468e9ad1b5fdb32180af0e4177fdf5c09b9cc2e8a313a1a5dadccb` | web app | `Kept` | No difference; nothing is drawn. |  |
+| `p12-self-2017` | a definition that places itself once | `40268fbfedfa49e5b77b38161e02459e041be390a67d4251045a01e209ce59d8` | Make 2017 | `Refused` | SketchUp crashed (stack overflow while building the Outliner tree, the Outliner palette being open); there is no save. Dialog: "SketchUp quit unexpectedly. Click Reopen to open the application again. Click Report to see more detailed information and send a report to Apple." |  |
+| `p12-self-latest` | a definition that places itself once | `e6a42232bf2a28737df8fa6793ce814626b48249601befe035bcdb375153d28f` | web app | `Refused` | The web app reported a crash; there is no save. Dialog: "It looks like we're having issues. Our team has been notified. If you'd like to help, tell us what happened below." |  |
+| `p13-control-chars-2017` | a definition, a layer and a material named with a tab, a newline and U+0001 | `2bff64f1eee1a5ec8cc780d04524aaa57705c85840b56767ffa600a7db00ec1e` | Make 2017 | `Kept` | No difference; names keep tab, newline and U+0001 where the file holds them. |  |
+| `p13-control-chars-latest` | a definition, a layer and a material named with a tab, a newline and U+0001 | `78921c89e618987c82b4760a179d1a0b53ae8a0c15d65ccef23e9cb35cc9b707` | web app | `Kept` | No difference; names keep tab, newline and U+0001 where the file holds them. |  |
+| `p14-duplicate-2017` | two definitions, two layers and two materials of one name | `7e29364df2f6b9f8449f3d524049010b537a9224e111611992cce3b7c6929c83` | Make 2017 | `Altered` | The second definition is renamed 'TWIN DEFINITION#1' and the second layer 'Twin layer0'; both materials keep one name. | `p14-duplicate-make2017.skp` |
+| `p14-duplicate-latest` | two definitions, two layers and two materials of one name | `fe42881addd4604046674cb4a0c1b2f984fca1b1c23ce5bb4899b12dae65f2b2` | web app | `Altered` | The second definition and the second material take a '#1' suffix; both layers keep one name. | `p14-duplicate-web.skp` |
+| `p15-zero-size-2017` | a textured material with an applied size of zero | `63ef3f300c9e2c739cac77c5751dfe9d8645f1f18863345629859c64ca0749f3` | Make 2017 | `Kept` | No difference; the size [0, 0] is kept. |  |
+| `p15-zero-size-latest` | a textured material with an applied size of zero | `5903ac15741665255599f333360d35dcbbdf7daf648d17e73902906c84df9160` | web app | `Altered` | The size [0, 0] becomes 1 by 1 inch. The face draws dark gray. | `p15-zero-size-web.skp` |
+| `p16-guide-2017` | a guide of zero direction | `e246a3dccabc4ce4bde41c2fccc823590d9c85d175e8ccbc503dc9c9d4c5a536` | Make 2017 | `Altered` | The guide is removed. | `p16-guide-make2017.skp` |
+| `p16-guide-latest` | a guide of zero direction | `31c053c24424383fef328b12a8660b94b1f1cf6336cf06268b4a09fe9b90e28a` | web app | `Altered` | The guide is removed. | `p16-guide-web.skp` |
+| `p16-section-2017` | a section plane of zero normal | `74d5a3390e47d549de656e98506618f2f77837da4ffd1dee1be2aa88ba2415ae` | Make 2017 | `Kept` | No difference. |  |
+| `p16-section-latest` | a section plane of zero normal | `a101462780026cd75b3988b4f104cc91f611f2f2946262a6fab03ed93af854f8` | web app | `Kept` | No difference. |  |
+| `p17-offset-2017` | a quarter circle of 12 edges, the arc frame moved 1% of the radius along x | `4c943533aa967ca906d8941918c8233ed3be3190059b195d5a299919fa263f9d` | Make 2017 | `Altered` | The arc's center and axes, the vertices and the edges are kept; the start and end angles are taken again from the ends of the edge chain (0..1571 to 0..1581 mrad). | `p17-offset-make2017.skp` |
+| `p17-offset-latest` | a quarter circle of 12 edges, the arc frame moved 1% of the radius along x | `6c139c6c006cc9d6f8a5be7524c4fa0d35254b0223313a8e4ff3662724c7c78f` | web app | `Altered` | The curve is dropped and its edges kept. | `p17-offset-web.skp` |
+| `p17-far-end-2017` | a half circle of 4 edges, the arc from 2.9 to 6.04 rad over edges from 0 to π | `92f8dd46e8ae4e8d74fe341eee6cc17637f232dcffae7b77596e42e9c9cc91c1` | Make 2017 | `Altered` | The arc's center and axes, the vertices and the edges are kept; the start and end angles are taken again from the ends of the edge chain (2900..6042 to 0..3142 mrad). | `p17-far-end-make2017.skp` |
+| `p17-far-end-latest` | a half circle of 4 edges, the arc from 2.9 to 6.04 rad over edges from 0 to π | `f24efa3839d6261f516e2dfc247a88ad2d1d64f58ec86bb5b7bb6307e4286692` | web app | `Altered` | The curve is dropped and its edges kept. | `p17-far-end-web.skp` |
+| `p17-inside-2017` | the same edges, the arc from 0.6 to 3.74 rad | `197dacc383ca93da340bbc5bd6248b02b673656ebb5a13359a64cb856453e457` | Make 2017 | `Altered` | The arc's center and axes, the vertices and the edges are kept; the start and end angles are taken again from the ends of the edge chain (600..3742 to 0..3142 mrad). | `p17-inside-make2017.skp` |
+| `p17-inside-latest` | the same edges, the arc from 0.6 to 3.74 rad | `a16767802ad2922e73e9a3fd354fc5b83923f8f8f1db520dc1f01c1c8a29b30d` | web app | `Kept` | No difference; the arc is kept as written. |  |
+| `p18-elliptical-2017` | an elliptical arc, y axis 0.6 times the x axis | `e120d0d73b899932572aa3ace97ac51950e67da33c45fbbd9cdb0c142a0ce8ed` | Make 2017 | `Kept` | No difference beyond floating-point noise of about 1e-14. |  |
+| `p18-elliptical-latest` | an elliptical arc, y axis 0.6 times the x axis | `1ed36578af5eca822829e62d8611cc7a02a5eff6adfc99a04c261f4be8d828e4` | web app | `Kept` | No difference. |  |
+| `p18-sheared-2017` | a sheared arc, axes 60° apart | `5759c0d377aacf5f294a7af3a1f315b2d741dec56020fda1ab590bc9c8939623` | Make 2017 | `Kept` | No difference beyond floating-point noise of about 1e-14. |  |
+| `p18-sheared-latest` | a sheared arc, axes 60° apart | `09dba2ce6d35a9a3e49258728f23197f80c5bb0419673de75739e466ce906227` | web app | `Kept` | No difference. |  |
+| `p19-radius-2017` | an arc whose radius is 10% longer than its x axis | not written | | `NotObserved` | The stream container stores no arc radius, so a release 2017 file cannot hold the condition. | |
+| `p19-radius-latest` | an arc whose radius is 10% longer than its x axis | `40abd6cbefc747a273263cffe10d285ef35020128c849e72ce16e7bb0feb461d` | web app | `Altered` | The curve is dropped and its edges kept. | `p19-radius-web.skp` |
+| `c1-square-2017` | control: the plain square | `67b67d0b6c388885e5dc8374f6bc306fa1bcbe123f316950934b66ed4efbb032` | Make 2017 | `Kept` | No difference. |  |
+| `c1-square-latest` | control: the plain square | `d334fc89d083cbb2aafd88025c3783fc8f4bdca8fc6265db5931221cc8007136` | web app | `Kept` | No difference. |  |
+| `c1-box-2017` | control: the plain box | `932d78e70878fa5cea558cb8b07c113f3106d2fee4059813bae20eb47da4721f` | Make 2017 | `Kept` | No difference. |  |
+| `c1-box-latest` | control: the plain box | `06944cdef8bcb952c8fac6218256f5017fd0caeb7df0d937c6fd493a9364e30a` | web app | `Kept` | No difference. |  |
+| `c2-mirrored-2017` | control: a mirrored instance | `5ee62fa64197b5907c003c859f246b8e3059520456cf1a5b0b8bcf271cef6b96` | Make 2017 | `Kept` | No difference; the mirrored placement is kept. |  |
+| `c2-mirrored-latest` | control: a mirrored instance | `5f77b8e757a243ddb9f804c45e1bfae90c972c63af593c823b8481c15c4378e2` | web app | `Kept` | No difference; the mirrored placement is kept. |  |
+| `c3-down-2017` | control: the square with its normal down | `f72bd26098ed505b5fc5013045d59dd361f635aed5bed138c8668344c0dec8b2` | Make 2017 | `Kept` | No difference; the normal [0, 0, -1] is kept. |  |
+| `c3-down-latest` | control: the square with its normal down | `c69c39e951e0fbefcaa566c7a2bf0c0ba3c401609075e389b36b8be5c021bb44` | web app | `Kept` | No difference; the normal [0, 0, -1] is kept. |  |
+
+### 17.3 Faces, edges and vertices
+
+**A face off its plane** is kept while it is nearly flat and split into
+triangles past that. With one corner of the square lifted by *h*, the
+other vertices lie *h*/2 from the plane through the loop's first vertex
+with the loop's own normal. Both SketchUps kept *h* = 1e-3 in (5e-4 in
+by that measure) and split *h* = 1e-2 in (5e-3 in) into two triangles.
+The square moved 1e6 in from the origin behaves as the one at the
+origin, so the limit is a length and does not scale with the
+coordinates. `corpus/third-party/theater-2017.skp` holds a face that
+measures 1.94e-3 in (persistent id 21201), so the limit lies between
+1.94e-3 and 5e-3 in.
+
+**A short edge** is merged into its neighbor by Make 2017 and kept by
+the web app. Make 2017 merged the edges of 1e-3 in and shorter and kept
+the one of 1e-2 in. The shortest edge of a committed stream file is
+1.0056e-3 in (`corpus/third-party/theater-2017.skp`, persistent id
+54837), 0.56% longer than the longest edge Make 2017 merged. The web
+app kept every length down to 1e-9 in.
+
+**An edge whose two ends are one vertex** is removed by both. **Two
+vertices at one point**, each on its own edge, are kept by both and not
+merged.
+
+**A face that bounds no area**, here three collinear points, is removed
+by Make 2017 and kept by the web app.
+
+**A loop that crosses itself**, **a hole outside its face or across its
+boundary** and **two faces on one loop** are kept by both. The web app
+shades one lobe of the bow-tie as a back face.
+
+**A stored normal that leans from its loop** is kept when the lean is
+small and replaced by the loop's normal otherwise. Both SketchUps kept
+a normal 0.001° off and recomputed 0.1°, 1°, 5° and 30°. The angle is
+not what decides: `corpus/2021/tool_holder_4.skp` holds a triangle
+whose stored normal is 6.29° off its loop (persistent id 90660; its
+longest edge is 4.6e-3 in), and
+`corpus/third-party/theater-2017.skp` holds slivers 1.27° off. Measured
+as a length, the greatest |(*v* − *v*₀) · (*s* − *m*)| over the outer
+loop's vertices *v*, with *s* the stored normal and *m* the loop's, both
+unit, the kept probe is 6.9e-4 in, the recomputed 0.1° probe 0.069 in,
+and the greatest value in a committed file 1.25e-3 in
+(`theater-2017.skp`, persistent id 20134). That the length is the
+quantity SketchUp tests is a **candidate**: it fits the six probes and
+every committed file, and no probe varied the size of the face.
+
+### 17.4 Values, names and placements
+
+**A value that is not finite** has a different fate in each place it
+was put:
+
+| value | Make 2017 | web app |
+|---|---|---|
+| a vertex coordinate (NaN) | crashes, 2 runs of 2 | crashes, 2 runs of 2 |
+| an instance transform (NaN) | removes the instance, keeps the definition | the same |
+| a guide point (NaN) | removes the guide | removes the guide |
+| the camera eye (infinity) | replaces the eye and the up vector | keeps it, and draws no model |
+| a texture's applied size (NaN) | keeps it | makes the size 1 by 1 in and drops the material's physically based entry |
+| a dimension's start point, a text's anchor point (NaN) | keeps it, and draws neither | the same |
+
+A NaN in the camera's up vector was not probed: both writers replace
+one and no file Skpwright writes holds it.
+
+**An instance scaled by zero**, on one axis or on all three, is kept by
+both. **A mirrored instance** is kept by both.
+
+**A definition that places itself** crashes both, in 2 runs of 2 each.
+In Make 2017 the crash report shows unbounded recursion while the
+Outliner's tree is built, and the Outliner palette was open in both
+runs; the file was not tried with the palette closed. The web app shows
+its crash form ("It looks like we're having issues.") and offers no
+download. The stream layout of the probe is itself a candidate (§7.2).
+
+**A name with a tab, a newline and U+0001** is kept by both, on a
+definition, a layer and a material.
+
+**Two things of one name** are renamed by kind:
+
+| kind | Make 2017 | web app |
+|---|---|---|
+| definitions | renames the second | renames the second (`#1`) |
+| layers | renames the second | keeps both |
+| materials | keeps both | renames the second (`#1`) |
+
+**A texture with an applied size of zero** is kept by Make 2017. The
+web app makes the size 1 by 1 in, as it does for a NaN size.
+
+**A guide of zero direction** is removed by both. **A section plane of
+zero normal** is kept by both.
+
+### 17.5 Arcs
+
+An arc's start and end angle should be the parameters of the two ends
+of its chain of edges on the arc's own frame (§6.4). Three probes hold
+angles that are not.
+
+Make 2017 keeps the center, the axes, the vertices and the edges of all
+three, and takes the start and end angle again from the ends of the
+chain: 0..1.571 becomes 0..1.581 rad for the moved frame, and both
+ranges over the half circle become 0..π. The radius of the moved frame
+is not corrected, so its start point stays 0.39 in from the chain.
+Committed files agree with that: their arcs' angles lie within 7.95e-4
+rad of the chain's ends (the greatest is in
+`corpus/2021/tool_holder_4.skp`, persistent id 120573), while the
+start points of arcs in the two theater files lie up to 2.67 in from
+their chains.
+
+The web app drops the curve of `p17-offset` (an end angle 0.01 rad off)
+and of `p17-far-end` (2.9 rad off) and keeps the edges of both as plain
+edges. It keeps `p17-inside` (0.6 rad off) exactly as written. No rule
+in one number fits the three; what the web app tests is not known.
+
+**An arc that is not circular**, with a short y axis or with axes 60°
+apart, is kept by both, frame and angles as written.
+
+**A radius that is not the length of the x axis** exists in the 2026
+container only (§16.4); a stream file stores no radius. The web app
+drops the curve and keeps its edges.
+
+### 17.6 A loop wound against its normal
+
+Skpwright's reader turns a face's loop to agree with the stored normal,
+so a model never holds the two against each other. `p09-opposite` was
+meant to hold a normal opposite its loop and is withdrawn from the
+series, because the two files written for it did not hold the same
+face:
+
+- The release 2017 file held the loop turned to agree with the normal
+  (0, 0, −1): an ordinary face that looks down. Make 2017 kept it.
+- The latest-release file held the loop as given, wound against that
+  normal. The web app's copy holds the normal (0, 0, 1): it kept the
+  winding and took the normal from it.
+
+The control `c3-down`, the square with loop and normal both downward,
+is kept by both, so the web app does not turn a downward face up. One
+file shows the web app preferring the winding, which makes it a
+**candidate**. Skpwright's two writers now both turn a loop to agree
+with the stored normal, so the generator no longer makes either file;
+the manifest keeps their hashes and observations under `earlier_file`,
+and the web app's copy is `probes/p09-opposite-web.skp`.
 
 ## Appendix A. Class catalog
 

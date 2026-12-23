@@ -559,7 +559,7 @@ pub(crate) fn build_ranges(
         }
         let plane_n = normalize([plane[0], plane[1], plane[2]]);
         for ring in &mut rings {
-            if dot(newell(ring, &mesh.vertices), plane_n) < 0.0 {
+            if turned_on_read(ring, &mesh.vertices, plane) {
                 ring.reverse();
             }
         }
@@ -602,6 +602,30 @@ pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// The parameter of `point` on the arc of `center` and axes `x` and `y`,
+/// all four in one unit: the `t` of `center + x cos t + y sin t` nearest
+/// it. Axes square and equal in length within 1e-9 relative give the
+/// angle of the point's projections onto them; other axes are solved for
+/// the `a` and `b` of `point - center = a x + b y`, and axes in one line
+/// fall back to the projections.
+pub(crate) fn arc_parameter(center: [f64; 3], x: [f64; 3], y: [f64; 3], point: [f64; 3]) -> f64 {
+    const SHAPE: f64 = 1e-9;
+    let d = [
+        point[0] - center[0],
+        point[1] - center[1],
+        point[2] - center[2],
+    ];
+    let (p, q) = (dot(d, x), dot(d, y));
+    let (xx, xy, yy) = (dot(x, x), dot(x, y), dot(y, y));
+    let (lx, ly) = (xx.sqrt(), yy.sqrt());
+    let circular = (lx - ly).abs() <= SHAPE * lx.max(ly) && xy.abs() <= SHAPE * lx * ly;
+    let det = xx * yy - xy * xy;
+    if circular || det == 0.0 {
+        return q.atan2(p);
+    }
+    ((xx * q - xy * p) / det).atan2((yy * p - xy * q) / det)
+}
+
 fn normalize(v: [f64; 3]) -> [f64; 3] {
     let m = dot(v, v).sqrt();
     if m == 0.0 {
@@ -609,6 +633,15 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
     } else {
         [v[0] / m, v[1] / m, v[2] / m]
     }
+}
+
+/// Whether the stream reader turns `ring` of a face whose plane is
+/// `plane` (`[A, B, C, D]`) to run counter-clockwise about its normal: when
+/// its Newell sum points against that normal. The sign is taken as summed,
+/// so a ring that bounds no area may be turned either way, or not at all.
+pub(crate) fn turned_on_read(ring: &[u32], verts: &[[f64; 3]], plane: &[f64; 4]) -> bool {
+    let plane_n = normalize([plane[0], plane[1], plane[2]]);
+    dot(newell(ring, verts), plane_n) < 0.0
 }
 
 /// Newell's method: robust polygon normal from an ordered ring.

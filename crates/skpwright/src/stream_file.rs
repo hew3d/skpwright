@@ -2923,7 +2923,7 @@ fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
 /// The edges at an arc's start and end angle (as `archive_build`'s
 /// `arc_end_edges` finds them), from the 14 f64 of a `CArcCurve` (§6.4:
 /// center, normal, x axis, start and end angle, y axis): each edge is
-/// placed by the angle of its middle, counted from the middle of the
+/// placed by the parameter of its middle, counted from the middle of the
 /// sweep, so a full circle's seam still finds the nearest edge. An edge
 /// spanning more than half a turn is placed by its chord's middle, on
 /// the far side. `None`, and the chain rule instead, when a member's
@@ -2945,9 +2945,9 @@ fn arc_end_edges(
     let (x, y) = ([p[6], p[7], p[8]], [p[11], p[12], p[13]]);
     let place = |v: &[u32; 2]| -> Option<f64> {
         let (a, b) = (points.get(&v[0])?, points.get(&v[1])?);
-        let d: [f64; 3] = std::array::from_fn(|k| (a[k] + b[k]) / 2.0 - p[k]);
-        let dot = |u: [f64; 3]| d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
-        Some((dot(y).atan2(dot(x)) - half + PI).rem_euclid(TAU) - PI)
+        let middle: [f64; 3] = std::array::from_fn(|k| (a[k] + b[k]) / 2.0);
+        let angle = crate::mesh::arc_parameter([p[0], p[1], p[2]], x, y, middle);
+        Some((angle - half + PI).rem_euclid(TAU) - PI)
     };
     let places = members
         .iter()
@@ -3215,6 +3215,23 @@ mod tests {
         );
     }
 
+    /// The parameter of a point `d` from an arc's center, written from
+    /// the definition, apart from the writer's own: axes square and equal
+    /// in length within 1e-9 relative give the angle of the projections,
+    /// others are solved for the `a` and `b` of `d = a x + b y`.
+    fn parameter(d: [f64; 3], x: [f64; 3], y: [f64; 3]) -> f64 {
+        let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        let (xx, xy, yy) = (dot(x, x), dot(x, y), dot(y, y));
+        let (lx, ly) = (xx.sqrt(), yy.sqrt());
+        let (p, q) = (dot(d, x), dot(d, y));
+        let circular = (lx - ly).abs() <= 1e-9 * lx.max(ly) && xy.abs() <= 1e-9 * lx * ly;
+        let det = xx * yy - xy * xy;
+        if circular || det == 0.0 {
+            return q.atan2(p);
+        }
+        ((xx * q - xy * p) / det).atan2((yy * p - xy * q) / det)
+    }
+
     /// The curves of a release 3 table whose two end pointers break the
     /// rule SketchUp's release 3 saves keep (§14,
     /// [`Release::curve_has_ends`]), checked otherwise than
@@ -3277,8 +3294,7 @@ mod tests {
                 let angle = |v: u32| {
                     let q = point(v);
                     let d: [f64; 3] = std::array::from_fn(|k| q[k] - c[k]);
-                    let dot = |u: [f64; 3]| d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
-                    (dot(y).atan2(dot(x)) - half + PI).rem_euclid(TAU) - PI
+                    (parameter(d, x, y) - half + PI).rem_euclid(TAU) - PI
                 };
                 let vs: Vec<u32> = m.iter().flat_map(|(_, v)| *v).collect();
                 let lo = vs

@@ -315,7 +315,9 @@ reference, and instance paths resolve through instances only.
 An entity container is written from a `GeometryRun`: vertices from the
 mesh, edges with their flags and curve membership, faces with loops
 rebuilt from the rings (outer forward, holes reversed back to storage
-order) and their texture placement in the attribute set, then
+order; a ring wound against the face's stored normal is turned to
+agree with it, as the stream writer turns it) and their texture
+placement in the attribute set, then
 components, groups, images, guides, section planes, curves, texts and
 dimensions, the `0x138e` order list and the `0x13a0` bounding box.
 
@@ -327,6 +329,15 @@ empty `PrintOptions`. The 2027 row holds `NamedOptions`, `PageOptions`,
 among them, holds four: `PageOptions`, `NamedOptions`,
 `SlideshowOptions`, `UnitsOptions`. A row with one or two saves follows
 them, and a row with none takes the desktop five (a candidate).
+
+**The active style.** A style's document holds the style's own
+settings, the active style's included. A model read from a stream file
+is the exception: its active style is written with the model's display
+settings, which is what SketchUp's conversion of a 2017 file stores
+(`corpus/2017/match-photo.skp` and its twin in `corpus/2026`). A model
+built in code or read from an archive file can therefore hold an active
+style that differs from the display settings; seven committed saves
+hold that state with no current-settings record.
 
 **Style documents.** At 2026 and 2027 every style document holds items
 7015 and 7016: the style's own values, or the display settings' section
@@ -661,6 +672,14 @@ from a `Model` does not.
 | a sketchy style's items 6000 to 6004, 7006 and 7007, which one build of 2021 holds, at release 2021 | left out, with a note |
 | a file of two archives end to end (the reader reads the last) | that one archive |
 
+**Held by a `Model`, with no place in the container.**
+
+| what | written as |
+|---|---|
+| a definition's point (`DefinitionRef::point`), which a stream file stores | left out |
+| the average color of a texture that is not colorized, where it differs from the material's color | left out: `material.xml` has one `avgColor`, and the material's color is written there. A stream file holds both, and they differ by rounding in nine files of `corpus/2017` (`pin-one.skp`: color 203, 176, 126; average 204, 176, 127). SketchUp's conversion keeps one value too |
+| a named style's default section fill style, on | off, with a note |
+
 **Where a written file differs from a save of its release.**
 
 - At 2021 to 2025, `0x006f` is empty. Most saves hold the saved file's
@@ -914,8 +933,18 @@ One requirement was found. SketchUp takes the start vertex of the first
 member edge it reads for an arc's start: a circle whose first member
 lies elsewhere is opened with its frame turned to that edge (the same
 circle, another x axis). The writer therefore gives the member edges of
-an arc the places they hold in the order of their angle from the arc's
-start.
+an arc the places they hold in the order of their parameter from the
+arc's start. Where that order is no directed chain, because the arc's
+angles are not those of its edges, and the model's own order is a
+chain from the end nearest the arc's start, the model's order is kept.
+SketchUp Make 2017 opens an arc whose angles are not those of its
+edges and takes the two angles again from the ends of the chain. The
+web app dropped the curve in two probes of three (spec §17.5).
+
+A definition that places itself is written as a back-reference to the
+definition whose body is still open (spec §7.2). SketchUp Make 2017
+crashes on that file, so a checked write refuses the model
+("What SketchUp does with invalid content").
 
 Files written from corpus models of both containers — among them
 feature-pack, house, house-plus and the theater benchmark converted
@@ -1071,6 +1100,14 @@ oracle.
   match it. A plain curve's members run in the edges' own start-to-end
   direction from the edge whose start vertex is a chain end; an arc's
   first and last are the edges at its start and end angle.
+- An arc is also dropped, its edges kept, when its radius is not the
+  length of its x axis, and in two of three probes whose angles were
+  not those of the chain's ends (spec §17.5). An elliptical or a
+  sheared arc is kept.
+- A face's loop wound against its stored normal is opened with the
+  normal taken from the loop (one file, a candidate; spec §17.6). Both
+  writers turn the loop to agree with the normal, so no written file
+  holds one.
 - A style record's `0x6b70` lists the ids of its watermark records; the
   `<name>_1` style document carries the style's own name.
 - A texture image is stored under the basename of the texture's name
@@ -1090,6 +1127,47 @@ upload by content. They match apart from what the app changes when it
 re-saves an untouched save too: the snap length, bit `0x200` of a
 scene's saved-property flags, and a few settings of single files
 (§16.28).
+
+### What SketchUp does with invalid content
+
+A model can hold content SketchUp would not create, and each SketchUp
+does something different with it: keeps it, changes it without a word,
+or fails to open the file. Spec §17 records what SketchUp Make 2017 and
+the web app did with one condition at a time, from probe files whose
+hashes and results are in `probes/manifest.json`.
+
+No file that opened showed a dialog. The two SketchUps disagree on
+these conditions:
+
+| condition | Make 2017 | web app |
+|---|---|---|
+| an edge of 1e-3 in or shorter | merges it away | keeps it |
+| a face on three collinear points | removes it | keeps it |
+| an infinite camera eye | replaces it | keeps it, and draws nothing |
+| a texture size of zero or NaN | keeps it | makes it 1 by 1 in |
+| two materials of one name | keeps both | renames the second |
+| two layers of one name | renames the second | keeps both |
+| an arc whose angles are not those of its chain's ends | takes the angles again from the chain | drops the curve in two probes of three |
+
+Both split a face more than about 2e-3 in off its plane, recompute a
+normal that leans from its loop, remove an edge of no length, a guide
+of zero direction and an instance or guide holding NaN, and rename the
+second of two definitions with one name. Both crash on a NaN vertex
+and on a definition that places itself.
+
+`Model::validate` reports these conditions for a model, each with one
+effect per container. A write through `Model::write`,
+`Model::to_bytes` or `Document::from_model` is checked against them:
+it fails on a condition the target container's SketchUp does not open,
+and adds a note for each kind SketchUp changes.
+`WriteOptions::unchecked()` writes without the check (`docs/SDK.md`,
+"Check a model against SketchUp" and "Write a model"). The writers
+themselves refuse none of these conditions: a refusal in a writer
+stands only on something no file can encode.
+
+Each effect was seen at one release of its container, 2017 and the
+latest, and is applied to the container's other releases by
+extrapolation.
 
 ## Phases
 

@@ -286,10 +286,6 @@ pub(crate) fn inch(m: f64) -> f64 {
     unread(m, m * INCH, |x| x / INCH)
 }
 
-fn inches(m: [f64; 3]) -> [f64; 3] {
-    m.map(inch)
-}
-
 /// An arc as the 14 f64 of a `CArcCurve` (§6.4), inches: center,
 /// normal, x axis, start and end angle, y axis.
 fn arc_params(a: &crate::Arc) -> [f64; 14] {
@@ -782,8 +778,18 @@ fn run_of<'m>(
     runs.get(&map_index?).map(|&i| &model.geometry[i])
 }
 
+/// Whether a ring of vertices bounds no area, as `Model::validate` finds a
+/// face without area, or has a point that is not finite: no direction can
+/// be told for it.
+pub(crate) fn bounds_no_area(ring: &[u32], vertices: &[[f64; 3]]) -> bool {
+    let points: Vec<[f64; 3]> = ring.iter().map(|&v| vertices[v as usize]).collect();
+    let n = crate::edit_mesh::newell(&points);
+    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    !(length > crate::edit_mesh::NO_AREA && length.is_finite())
+}
+
 /// The Newell normal of a ring of vertices.
-fn newell(ring: &[u32], vertices: &[[f64; 3]]) -> [f64; 3] {
+pub(crate) fn newell(ring: &[u32], vertices: &[[f64; 3]]) -> [f64; 3] {
     let mut n = [0.0f64; 3];
     for k in 0..ring.len() {
         let a = vertices[ring[k] as usize];
@@ -797,7 +803,9 @@ fn newell(ring: &[u32], vertices: &[[f64; 3]]) -> [f64; 3] {
 
 /// The order the edges of a run are written in: the model's, except
 /// that the member edges of an arc take the places they hold in the
-/// order of their angle from the arc's start. SketchUp takes the start
+/// order of their parameter from the arc's start, unless that order is
+/// no directed chain and the model's is one from the end nearest the
+/// start. SketchUp takes the start
 /// vertex of the first member it reads for the arc's start and turns the
 /// frame of an arc whose first member lies elsewhere.
 fn arc_order(run: &GeometryRun) -> Vec<usize> {
@@ -813,13 +821,7 @@ fn arc_order(run: &GeometryRun) -> Vec<usize> {
         }
         let angle = |v: u32| -> f64 {
             let p = m.vertices[v as usize];
-            let d = [
-                p[0] - arc.center_m[0],
-                p[1] - arc.center_m[1],
-                p[2] - arc.center_m[2],
-            ];
-            let dot = |a: [f64; 3]| d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
-            dot(arc.y_axis_m).atan2(dot(arc.x_axis_m))
+            crate::mesh::arc_parameter(arc.center_m, arc.x_axis_m, arc.y_axis_m, p)
         };
         let turn = std::f64::consts::TAU;
         // An edge by the angle of its middle, counted from the start.
@@ -842,11 +844,52 @@ fn arc_order(run: &GeometryRun) -> Vec<usize> {
             continue;
         }
         members.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (place, (_, i)) in places.iter().zip(members) {
+        let sorted: Vec<usize> = members.into_iter().map(|(_, i)| i).collect();
+        // An arc whose start is not where the parameter order begins (its
+        // chain runs toward decreasing parameter, or starts more than half
+        // an edge inside) keeps the model's order when only that is one
+        // directed chain, and it starts at the end nearest the arc's
+        // start, as `add_curve` leaves it.
+        let directed = |at: &[usize]| at.windows(2).all(|w| m.edges[w[0]].v1 == m.edges[w[1]].v0);
+        if !directed(&sorted) && directed(&places) && starts_nearest(run, ci, &places) {
+            continue;
+        }
+        for (place, i) in places.iter().zip(sorted) {
             order[*place] = i;
         }
     }
     order
+}
+
+/// Whether the first of an arc's member edges, at `places` in the run's
+/// edge list, starts at the vertex whose parameter is nearest the arc's
+/// start angle, the shorter way round: of the free ends of an open chain,
+/// or of every vertex of a closed one.
+fn starts_nearest(run: &GeometryRun, curve: usize, places: &[usize]) -> bool {
+    let (m, turn) = (&run.mesh, std::f64::consts::TAU);
+    let Some(arc) = run.curves[curve].arc.as_ref() else {
+        return false;
+    };
+    let off = |v: u32| {
+        let p = m.vertices[v as usize];
+        let t = crate::mesh::arc_parameter(arc.center_m, arc.x_axis_m, arc.y_axis_m, p);
+        let d = (t - arc.start_rad).rem_euclid(turn);
+        d.min(turn - d)
+    };
+    let mut uses: HashMap<u32, usize> = HashMap::new();
+    for &i in places {
+        for v in [m.edges[i].v0, m.edges[i].v1] {
+            *uses.entry(v).or_default() += 1;
+        }
+    }
+    let open = uses.values().any(|&n| n == 1);
+    let nearest = (uses.iter())
+        .filter(|x| !open || *x.1 == 1)
+        .map(|x| off(*x.0))
+        .fold(f64::INFINITY, f64::min);
+    places
+        .first()
+        .is_some_and(|&i| off(m.edges[i].v0) <= nearest)
 }
 
 /// Whether a ring turns the same way at every corner, by a clear margin:
@@ -1650,9 +1693,24 @@ impl<'m> Builder<'m> {
             let mut loops = Vec::with_capacity(1 + f.holes.len());
             for (k, ring) in std::iter::once(&f.outer).chain(&f.holes).enumerate() {
                 let mut ring = ring.clone();
-                let w = newell(&ring, &m.vertices);
-                let ccw = w[0] * n[0] + w[1] * n[1] + w[2] * n[2] > 0.0;
-                if ccw != (k == 0) {
+                // A ring wound against the normal is turned: the file holds
+                // the outer loop counter-clockwise about it and a hole
+                // clockwise. A ring that bounds no area, or has a point that
+                // is not finite, is left as it is: stored so that the
+                // reader, which turns a ring by the sign of its sum alone,
+                // reads it back as held when it can. A ring whose sum is
+                // negative either way cannot be read back as held.
+                let turn = if bounds_no_area(&ring, &m.vertices) {
+                    let read = |r: &[u32]| crate::mesh::turned_on_read(r, &m.vertices, &plane);
+                    let mut back = ring.clone();
+                    back.reverse();
+                    read(&ring) && read(&back)
+                } else {
+                    let w = newell(&ring, &m.vertices);
+                    let ccw = w[0] * n[0] + w[1] * n[1] + w[2] * n[2] > 0.0;
+                    ccw != (k == 0)
+                };
+                if turn {
                     ring.reverse();
                 }
                 let loop_id = self.id();
@@ -2086,6 +2144,10 @@ impl<'m> Builder<'m> {
         let model = self.model;
         let d = &model.definitions[index];
         let id = self.id();
+        // The id is known before the entities are built: a definition
+        // that places itself refers to its own object, whose slot the
+        // archive assigns before its body (§3.1).
+        self.def_ids[index] = Some(id);
         let layer_id = self.id();
         let layer = self.layer(model.layers.first().unwrap_or(&default_layer()));
         let empty = empty_run(d.map_index);
@@ -2094,7 +2156,7 @@ impl<'m> Builder<'m> {
         let relationships = self.relationships(run);
         let mut mid = [0u8; 43];
         mid[0] = d.flag as u8;
-        for (k, v) in inches(d.point_m).iter().enumerate() {
+        for (k, v) in d.point_in().iter().enumerate() {
             put(&mut mid, 1 + 8 * k, &v.to_le_bytes());
         }
         let b = &d.behavior;
@@ -2152,7 +2214,6 @@ impl<'m> Builder<'m> {
                 }),
             ),
         };
-        self.def_ids[index] = Some(id);
         Ptr::new(id, Body::Def(Box::new(body)))
     }
 
@@ -2575,6 +2636,24 @@ impl<'m> Builder<'m> {
             self.notes.push(format!(
                 "instance identifiers are not stored by release {}; {guids} instances are written without theirs",
                 release.number()
+            ));
+        }
+        // The stream container stores no arc radius; the reader takes the
+        // length of the x axis (§6.4).
+        let radii = model
+            .geometry
+            .iter()
+            .flat_map(|r| &r.curves)
+            .filter_map(|c| c.arc.as_ref())
+            .filter(|a| {
+                let lx = a.x_axis_in().iter().map(|v| v * v).sum::<f64>().sqrt();
+                (a.radius_in() - lx).abs() > crate::validate::ARC_SHAPE * lx
+            })
+            .count();
+        if radii > 0 {
+            self.notes.push(format!(
+                "{radii} arcs have a radius that is not the length of their x axis; a \
+                 stream-container file stores no radius, and it is left out"
             ));
         }
         let stippled = model.guides.iter().filter(|g| g.stipple != 0xFFFF).count();

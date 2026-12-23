@@ -42,6 +42,11 @@ packages (`bindings/`), the website with its in-browser converter
 4. **Public writing style.** Docs, comments, and commit messages are
    concise, impersonal, and independent of dates. Conventional Commits
    titles; no AI attribution or co-author trailers in commits.
+5. **The guiding rule.** Skpwright must handle any file that SketchUp
+   handles, even if the file is technically not correct. It knows what
+   is invalid and accepts it the way SketchUp does. `Model::validate`
+   reports what is invalid; `probes/` holds what SketchUp was seen to
+   do with it.
 
 ## Layout
 
@@ -56,6 +61,7 @@ corpus/builds.sha256   hashes of five stream files of unusual builds, not commit
 corpus/model/        ground truth keyed by 2017 file name: .dae (COLLADA), .json (content dump)
 corpus/third-party/  the benchmark model in both containers (stream and 2026)
 corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
+probes/              what SketchUp did with invalid content: the manifest of probe files and SketchUp's saves that show a change (README; spec §17). Outside corpus/ so that nothing walking the corpus reads a broken file
 docs/                SKP_FORMAT.md (the spec — read first), SDK.md, DEVELOPMENT.md
 ksy/                 skp.ksy — Kaitai grammar (header + record catalogue)
 crates/              skpwright (core), skpwright-cli, skpwright-capi

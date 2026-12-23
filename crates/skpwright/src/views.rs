@@ -7,7 +7,6 @@
 use std::sync::LazyLock;
 
 use crate::handles::Container;
-use crate::stream_build::inch;
 use crate::tables::{folders, Elem};
 use crate::{
     Behavior, Camera, Color, Definition, DefinitionId, DefinitionKind, Entities, EntityId, FaceId,
@@ -563,7 +562,7 @@ impl<'a> DefinitionRef<'a> {
     /// Its meaning is not decoded, it is not the component's axes origin,
     /// and an archive-container file holds none.
     pub fn point(&self) -> [f64; 3] {
-        self.definition.point_m.map(inch)
+        self.definition.point_in()
     }
 
     /// The definition's own entities.

@@ -36,6 +36,8 @@ pub struct Definition {
     /// Axes leaves it); its meaning is not decoded. An archive-container file has no
     /// place for it.
     pub point_m: [f64; 3],
+    /// The inches given for `point_m`, when a caller set them.
+    pub twin: Twin<[f64; 3]>,
     /// A flag both containers store with a definition (§7.1, `0x1582`),
     /// set on some definitions and clear on others; its meaning is not
     /// decoded, and a new definition takes it set.
@@ -59,6 +61,22 @@ impl Default for Definition {
             thumbnail_camera: None,
             flag: true,
             point_m: [0.0; 3],
+            twin: Twin::default(),
+        }
+    }
+}
+
+impl Definition {
+    /// The stored point in inches: as set, else converted from the meters.
+    pub(crate) fn point_in(&self) -> [f64; 3] {
+        self.twin.inches_of(self.point_m, inch)
+    }
+
+    unstable_pub! {
+        /// Set the point in inches; a writer stores exactly these.
+        fn set_point_in(&mut self, inches: [f64; 3]) {
+            self.point_m = inches.convert(|x| x / INCH);
+            self.twin = Twin::new(inches, self.point_m);
         }
     }
 }

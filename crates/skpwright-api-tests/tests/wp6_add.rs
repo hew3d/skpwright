@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use skpwright::{
-    Anchor, Animation, Axes, Camera, Color, Crs, DefinitionKind, Dictionary, DimensionData,
+    repack, Anchor, Animation, Axes, Camera, Color, Crs, DefinitionKind, Dictionary, DimensionData,
     DimensionDefaults, Entities, EntityId, Environment, ErrorKind, FaceTexture, Feature, FontData,
     GeoLocation, GuideData, HatchPattern, InstanceId, LayerId, Leader, Model, OwnerId, PbrMaterial,
     ProcedureData, ProcedureResult, Release, RenderHatch, RenderingOptions, SceneProperties,
@@ -572,6 +572,48 @@ fn a_cycle_of_two_definitions_is_refused_and_a_self_placement_is_not() {
 }
 
 #[test]
+fn a_definitions_point_is_kept_by_a_stream_file() {
+    let mut m = Model::new();
+    let d = m.add_definition("A", DefinitionKind::Component).unwrap();
+    m.add_instance(Entities::Root, d, t(0.0)).unwrap();
+    let point = [1.0, -2.5, 39.37007874015748];
+    m.definition_mut(d).unwrap().set_point(point).unwrap();
+    assert_eq!(m.definition(d).unwrap().point(), point);
+    let back = reread(&m, Release::R2017);
+    let held = back.definitions().next().unwrap();
+    let read = back.definition(held).unwrap().point();
+    for k in 0..3 {
+        assert!((read[k] - point[k]).abs() < 1e-12, "{read:?}");
+    }
+    // An archive-container file has no place for it.
+    let back = reread(&m, Release::LATEST);
+    let held = back.definitions().next().unwrap();
+    assert_eq!(back.definition(held).unwrap().point(), [0.0; 3]);
+}
+
+#[test]
+fn a_self_placement_is_kept_by_a_stream_file() {
+    let mut m = Model::new();
+    let d = m.add_definition("A", DefinitionKind::Component).unwrap();
+    m.add_instance(Entities::Definition(d), d, t(1.0)).unwrap();
+    m.add_instance(Entities::Root, d, t(0.0)).unwrap();
+    let written = m.to_bytes(&options(Release::R2017).unchecked()).unwrap();
+    let notes: Vec<_> = written.notes.iter().map(|n| n.message()).collect();
+    assert!(
+        !notes
+            .iter()
+            .any(|n| n.contains("a definition that is not written")),
+        "{notes:?}"
+    );
+    let back = Model::parse(&written.bytes).unwrap();
+    let held = back.definitions().next().unwrap();
+    assert_eq!(back.definition(held).unwrap().instances().len(), 2);
+    let own: Vec<_> = back.walk(1000).filter(|v| v.recursive()).collect();
+    assert_eq!(own.len(), 1);
+    assert_eq!(repack(&written.bytes).unwrap(), written.bytes);
+}
+
+#[test]
 fn a_chain_of_200_definitions_walks_to_its_end() {
     let mut m = Model::new();
     let defs: Vec<_> = (0..200)
@@ -1036,11 +1078,17 @@ fn hidden_by(m: &Model, name: Option<&str>) -> Vec<EntityId> {
         .hidden_entities()
 }
 
-/// The two entities of `house-plus.skp` that a scene hides under the one
-/// id 5209.
+/// The two entities of `house-plus.skp` that hold the one id 5209: a face
+/// of the model's own, which a scene hides, and an edge of a definition.
 fn sharers(m: &Model) -> Vec<EntityId> {
-    let two: Vec<EntityId> = hidden_by(m, None)
-        .into_iter()
+    let two: Vec<EntityId> = std::iter::once(Entities::Root)
+        .chain(m.definitions().map(Entities::Definition))
+        .flat_map(|c| {
+            let edges = m.edges(c).map(EntityId::Edge);
+            edges
+                .chain(m.faces(c).map(EntityId::Face))
+                .collect::<Vec<_>>()
+        })
         .filter(|&e| pid_of(m, e) == 5209)
         .collect();
     assert_eq!(two.len(), 2, "{two:?}");
@@ -1060,15 +1108,13 @@ fn an_entity_referred_to_by_id_gets_one_first() {
             .set_hidden_entities(Some(&[x]))
             .unwrap();
         let listed = m.scene(s).unwrap().hidden_entities();
-        if pid_of(&m, x) == 5209 {
-            // the one the writers find by this id: the other still has it
-            assert_eq!(listed.len(), 2);
-            assert!(listed.contains(&x));
-        } else {
+        // The one the writers find by this id keeps it; the other is
+        // given its own.
+        if pid_of(&m, x) != 5209 {
             renewed += 1;
             assert_ne!(pid_of(&m, x), 0);
-            assert_eq!(listed, [x]);
         }
+        assert_eq!(listed, [x]);
         for release in BOTH {
             let back = reread(&m, release);
             let got = hidden_by(&back, Some("s"));
@@ -1092,6 +1138,8 @@ fn hiding_one_more_entity_hides_every_one_listed() {
         .unwrap();
     let mut hidden = m.scene(scene).unwrap().hidden_entities();
     let two = sharers(&m);
+    let other = two.iter().copied().find(|e| !hidden.contains(e)).unwrap();
+    hidden.push(other);
     let listed: Vec<u32> = hidden.iter().map(|&e| pid_of(&m, e)).collect();
     let more = std::iter::once(Entities::Root)
         .chain(m.definitions().map(Entities::Definition))
@@ -1561,27 +1609,56 @@ fn the_models_display_settings_hold_the_default_section_fill_style() {
     );
 }
 
+/// A named style takes the setting on. No 2027 file has a style that
+/// holds it on: the archive writer writes it off and says so. A stream
+/// file keeps it.
 #[test]
-fn a_named_style_refuses_the_default_section_fill_style_on() {
+fn a_named_style_accepts_the_default_section_fill_style_on() {
     let mut on = RenderingOptions::sketchup_default();
     on.default_section_fill_style = Some(true);
-    let mut m = Model::new();
-    let mut ids = Vec::new();
-    for (name, value) in [("unset", None), ("off", Some(false))] {
-        let mut ro = RenderingOptions::sketchup_default();
-        ro.default_section_fill_style = value;
-        ids.push(m.add_style(name, ro).unwrap());
+    let mut added = Model::new();
+    let id = added.add_style("on", on.clone()).unwrap();
+    assert_eq!(added.style(id).unwrap().settings(), &on);
+    let mut set = Model::new();
+    let off = set
+        .add_style("s", RenderingOptions::sketchup_default())
+        .unwrap();
+    set.style_mut(off)
+        .unwrap()
+        .set_settings(on.clone())
+        .unwrap();
+    assert_eq!(set.style(off).unwrap().settings(), &on);
+    for m in [&added, &set] {
+        let stream = m.to_bytes(&options(Release::R2017)).unwrap();
+        let back = Model::parse(&stream.bytes).unwrap();
+        let style = back.styles().next().unwrap();
+        assert_eq!(
+            back.style(style)
+                .unwrap()
+                .settings()
+                .default_section_fill_style,
+            Some(true)
+        );
+        assert_eq!(repack(&stream.bytes).unwrap(), stream.bytes);
+        let written = m.to_bytes(&options(Release::LATEST)).unwrap();
+        assert!(
+            written
+                .notes
+                .iter()
+                .any(|n| n.message().contains("default section fill")),
+            "{:?}",
+            written.notes
+        );
+        let back = Model::parse(&written.bytes).unwrap();
+        let style = back.styles().next().unwrap();
+        assert_ne!(
+            back.style(style)
+                .unwrap()
+                .settings()
+                .default_section_fill_style,
+            Some(true)
+        );
     }
-    let no = ErrorKind::InvalidInput;
-    refused(&mut m, no, |m| m.add_style("on", on.clone()));
-    for &id in &ids {
-        let held = m.style(id).unwrap().settings().clone();
-        refused(&mut m, no, |m| {
-            m.style_mut(id).unwrap().set_settings(on.clone())
-        });
-        assert_eq!(m.style(id).unwrap().settings(), &held);
-    }
-    assert_eq!(m.styles().count(), 2);
 }
 
 // scenes

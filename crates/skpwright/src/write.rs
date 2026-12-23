@@ -11,6 +11,7 @@ use crate::{Container, Error, RawModel, Release, WriteEnv};
 pub struct WriteOptions {
     release: Release,
     env: Option<WriteEnv>,
+    unchecked: bool,
 }
 
 impl WriteOptions {
@@ -23,6 +24,7 @@ impl WriteOptions {
         WriteOptions {
             release: Release::LATEST,
             env: None,
+            unchecked: false,
         }
     }
 
@@ -37,6 +39,19 @@ impl WriteOptions {
     pub fn env(mut self, env: WriteEnv) -> WriteOptions {
         self.env = Some(env);
         self
+    }
+
+    /// Write the model without the check of
+    /// [`Model::validate`](crate::Model::validate): no finding stops the
+    /// write and none adds a note. The writer still refuses what it cannot
+    /// write.
+    pub fn unchecked(mut self) -> WriteOptions {
+        self.unchecked = true;
+        self
+    }
+
+    pub(crate) fn is_unchecked(&self) -> bool {
+        self.unchecked
     }
 
     pub(crate) fn target(&self) -> Release {
@@ -96,6 +111,8 @@ pub struct Written {
 pub(crate) struct Built {
     pub(crate) inner: Inner,
     pub(crate) extra_notes: Vec<String>,
+    /// Notes that follow the inner document's: those of the findings.
+    pub(crate) late_notes: Vec<Note>,
     /// The env the document was built under; `None` for one that was
     /// opened from bytes.
     env: Option<WriteEnv>,
@@ -126,6 +143,7 @@ pub(crate) fn document_from_model(
         return Ok(Built {
             inner: Inner::Archive(doc),
             extra_notes: Vec::new(),
+            late_notes: Vec::new(),
             env: Some(env),
         });
     }
@@ -146,6 +164,7 @@ pub(crate) fn document_from_model(
     Ok(Built {
         inner: Inner::Stream(doc),
         extra_notes,
+        late_notes: Vec::new(),
         env: Some(env),
     })
 }
@@ -157,6 +176,7 @@ impl Built {
         Built {
             inner,
             extra_notes: Vec::new(),
+            late_notes: Vec::new(),
             env: None,
         }
     }
@@ -172,7 +192,7 @@ impl Built {
         }
     }
 
-    /// The extra notes first, then the inner document's.
+    /// The extra notes first, then the inner document's, then the late ones.
     pub(crate) fn notes(&self) -> Vec<Note> {
         let inner: &[String] = match &self.inner {
             Inner::Stream(d) => d.notes(),
@@ -182,6 +202,7 @@ impl Built {
             .iter()
             .chain(inner)
             .map(|n| Note::new(n.clone()))
+            .chain(self.late_notes.iter().cloned())
             .collect()
     }
 }

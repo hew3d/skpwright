@@ -1,0 +1,113 @@
+# Probes
+
+Evidence for what SketchUp does with a model that holds invalid
+content. A probe is a plain square or box with one condition added.
+Each was opened in SketchUp Make 2017 or the SketchUp web app and saved
+again with nothing edited. `docs/SKP_FORMAT.md` §17 states the findings;
+`Model::validate` reports them for a model.
+
+This directory is outside `corpus/` on purpose: no test or tool that
+walks the corpus reads a broken file.
+
+## What is here
+
+| file | content |
+|---|---|
+| `manifest.json` | one entry per probe file: what it holds, its SHA-256, and what each SketchUp did with it |
+| `<probe>-make2017.skp` | SketchUp Make 2017's save of `<probe>-2017.skp`, kept when the save shows a change |
+| `<probe>-web.skp` | the web app's download of `<probe>-latest.skp`, kept when the download shows a change |
+
+The probe files themselves are not committed. The generator writes them
+with a fixed save time and seed, so the same bytes come out each time:
+
+```sh
+cargo run --release -p skpwright --features unstable --example probes -- write <dir>
+```
+
+It writes each probe as release 2017 (`<probe>-2017.skp`, for Make
+2017) and as the latest release (`<probe>-latest.skp`, for the web
+app), and a `manifest.json` in `<dir>`. Observations already recorded
+in a manifest there are kept; a new probe's are empty. The generator
+writes unchecked, since a checked write refuses or annotates what the
+probes hold on purpose.
+
+To test whether a save still holds a probe's condition:
+
+```sh
+cargo run --release -p skpwright --features unstable --example probes -- check probes/manifest.json <probe> <save.skp>
+```
+
+It prints the save's counts and `present` or `absent`. A save that
+cannot be read prints `unreadable` and exits 1.
+
+## The manifest
+
+Each entry of `probes` has:
+
+| field | meaning |
+|---|---|
+| `name` | the probe file's name without `.skp` |
+| `kind` | the `FindingKind` the probe is for, or `Control` |
+| `release` | `2017` or `latest` |
+| `made` | `public API`, or `raw` when the stable API cannot build the condition |
+| `written` | false when the writer cannot produce the condition; `reason` says why |
+| `sha256`, `bytes`, `counts` | the probe file as the generator wrote it |
+| `detail_as_written` | the condition as read back from the probe file |
+| `observations.make2017`, `observations.web` | `run`, `opened`, `dialogs` (word for word), `effect`, `differences`, and SketchUp's save by `save_sha256` and, when committed, `save_file` |
+| `earlier_file` | on a withdrawn probe: the file that was run before the withdrawal, with its hash and observations |
+
+An effect is `Kept`, `Altered`, `Refused` or `NotObserved`, as §17.1 of
+the specification defines them. A release 2017 probe was run in Make
+2017 only and a latest-release probe in the web app only, so the other
+observation of each entry is `NotObserved`.
+
+## The probes
+
+Every name below exists as `-2017` and `-latest` unless it says
+otherwise.
+
+| kind | probes |
+|---|---|
+| `NonPlanarFace` | `p01-1e-6`, `p01-1e-4`, `p01-1e-3`, `p01-1e-2`, `p01-0.1`, `p01-1`: one corner of the square lifted by that many inches. `p01-1e-3-far`: the 1e-3 case moved 1e6 in along x |
+| `SelfCrossingLoop` | `p02-bowtie`: an outer loop that crosses itself |
+| `HoleOutsideFace` | `p03-beside`: a hole beside the face. `p03-across`: a hole across its boundary |
+| `DuplicateFace` | `p04-same`: one loop twice. `p04-reversed`: the second reversed |
+| `ShortEdge` | `p05-1e-9`, `p05-1e-6`, `p05-1e-4`, `p05-1e-3`, `p05-1e-2`: an edge of that many inches on the end of a 39.37 in edge |
+| `ZeroLengthEdge` | `p06-edge`: an edge whose two ends are one vertex |
+| `CoincidentVertices` | `p07-vertices`: two vertices at one point, each on its own edge |
+| `FaceWithoutArea` | `p08-collinear`: a face on three collinear points |
+| `NormalDisagrees` | `p09-0.001deg`, `p09-0.1deg`, `p09-1deg`, `p09-5deg`, `p09-30deg`: a stored normal that far off its loop. `p09-opposite`: withdrawn, see below |
+| `NonFiniteValue` | `p10-vertex`, `p10-instance`, `p10-guide`, `p10-texture-size`, `p10-dimension`, `p10-text`: NaN in that value. `p10-camera`: infinity in the camera eye. `p10-camera-up`: not written, because both writers replace a camera up vector that is not finite |
+| `SingularTransform` | `p11-one-axis`, `p11-all-axes`: an instance scaled by zero |
+| `SelfPlacement` | `p12-self`: a definition that places itself once |
+| `NameCharacters` | `p13-control-chars`: a definition, a layer and a material named with a tab, a newline and U+0001 |
+| `DuplicateName` | `p14-duplicate`: two definitions, two layers and two materials of one name |
+| `TextureWithoutSize` | `p15-zero-size`: a textured material with an applied size of zero |
+| `ZeroDirection` | `p16-guide`: a guide of zero direction. `p16-section`: a section plane of zero normal |
+| `ArcOffChain` | `p17-offset`: a quarter circle whose arc frame is moved 1% of the radius. `p17-far-end`, `p17-inside`: a half circle of four edges whose arc runs from 2.9 and from 0.6 rad |
+| `ArcNotCircular` | `p18-elliptical`: a y axis 0.6 times the x axis. `p18-sheared`: axes 60° apart |
+| `ArcRadiusMismatch` | `p19-radius`: a radius 10% longer than the x axis. Latest release only: a stream file stores no radius |
+| `Control` | `c1-square`, `c1-box`: the plain models. `c2-mirrored`: a mirrored instance. `c3-down`: the square with its normal down |
+
+The probes were run in two rounds. The second added `p09-0.001deg`,
+`p09-0.1deg`, `p10-texture-size`, `p10-dimension`, `p10-text`,
+`p10-camera-up`, `p12-self-2017`, the `p17`, `p18` and `p19` probes and
+`c3-down`, and ran `p12-self-latest` a second time.
+
+`p09-opposite`, a stored normal opposite its loop, is withdrawn. Both
+writers turn a loop to agree with its normal, so the file is an
+ordinary face that looks the other way. The two files run before the
+archive writer did so are recorded under `earlier_file`, and
+`p09-opposite-web.skp` is the web app's download of the one that held
+a loop wound against its normal (specification §17.6).
+
+`p12-self` and `p10-vertex` have no save: SketchUp crashed on each, in
+two runs of two.
+
+## Adding a probe
+
+Add the variant to `crates/skpwright/examples/probes.rs`, run `write`,
+open the two files, save each from SketchUp without editing, and run
+`check` on the saves. Record the observation in `manifest.json` and
+commit the save if it shows a change. Never save to Trimble Connect:
+use Open from device and Download in the web app.

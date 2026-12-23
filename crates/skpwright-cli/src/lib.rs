@@ -27,6 +27,8 @@ pub const OK: i32 = 0;
 pub const FAILED: i32 = 1;
 /// The command line was not understood.
 pub const USAGE: i32 = 2;
+/// `validate` found something SketchUp refuses or changes.
+pub const FOUND: i32 = 3;
 
 /// Where a command writes, and how much.
 struct Io<'a> {
@@ -78,6 +80,7 @@ const COMMANDS: &[Command] = &[
             ("to", None, true),
             ("force", Some('f'), false),
             ("dry-run", Some('n'), false),
+            ("unchecked", None, false),
         ],
         files: (1, 2),
         expects: "<in.skp|dir> [<out>]",
@@ -122,6 +125,14 @@ const COMMANDS: &[Command] = &[
         files: (1, 1),
         expects: "<file.skp>",
         run: verify,
+    },
+    Command {
+        name: "validate",
+        page: help::VALIDATE,
+        options: &[],
+        files: (1, 1),
+        expects: "<file.skp>",
+        run: validate,
     },
     Command {
         name: "copy",
@@ -539,11 +550,32 @@ fn convert(p: &Parsed, io: &mut Io) -> i32 {
     };
     let input = p.files[0].as_path();
     let output = p.files.get(1).map(PathBuf::as_path);
-    let (force, dry_run) = (p.has("force"), p.has("dry-run"));
+    let how = Conversion {
+        target: to,
+        force: p.has("force"),
+        dry_run: p.has("dry-run"),
+        unchecked: p.has("unchecked"),
+        make_dirs: false,
+    };
     if std::fs::metadata(input).is_ok_and(|m| m.is_dir()) {
-        return convert_dir(input, to, output, force, dry_run, io);
+        return convert_dir(input, output, how, io);
     }
-    convert_file(input, to, output, force, dry_run, false, io)
+    convert_file(input, output, how, io)
+}
+
+/// What `convert` does with each of its files.
+#[derive(Clone, Copy)]
+struct Conversion {
+    /// The release to write.
+    target: Target,
+    /// Replace an output that exists.
+    force: bool,
+    /// Convert in memory and report what would be written.
+    dry_run: bool,
+    /// Write past the check of the model's findings.
+    unchecked: bool,
+    /// Create the directories the output needs.
+    make_dirs: bool,
 }
 
 /// Where `path` leads: made absolute, with every part that exists
@@ -804,14 +836,14 @@ fn walk(root: &Path, rel: &Path, found: &mut Vec<Found>) -> std::io::Result<()> 
 /// goes into the input directory or onto an input. A failure is reported
 /// and the run goes on; a line of counts ends it. Returns
 /// `OK` when nothing failed, else `FAILED`.
-fn convert_dir(
-    input: &Path,
-    target: Target,
-    outdir: Option<&Path>,
-    force: bool,
-    dry_run: bool,
-    io: &mut Io,
-) -> i32 {
+fn convert_dir(input: &Path, outdir: Option<&Path>, how: Conversion, io: &mut Io) -> i32 {
+    let Conversion {
+        target, dry_run, ..
+    } = how;
+    let how = Conversion {
+        make_dirs: true,
+        ..how
+    };
     let source = match std::fs::canonicalize(input) {
         Ok(s) => s,
         Err(e) => {
@@ -863,7 +895,7 @@ fn convert_dir(
                         match inputs.check(&output, input) {
                             Ok(()) => {
                                 let out = Some(output.as_path());
-                                convert_file(&file, target, out, force, dry_run, true, io) == OK
+                                convert_file(&file, out, how, io) == OK
                             }
                             Err(message) => {
                                 io.error(&message);
@@ -894,20 +926,19 @@ fn convert_dir(
 }
 
 /// Convert one file: read it, decide where its output goes and check
-/// that, then convert and write, or with `dry_run` convert in memory and
-/// report what would be written. `target` is the release to write and
-/// `output` the file (`None`: `<stem>-<target>.skp` beside the input).
-/// With `make_dirs` the directories the output needs are created. A dry run creates nothing and skips the check for an
-/// existing output; every other check applies. Returns `OK` or `FAILED`.
-fn convert_file(
-    input: &Path,
-    target: Target,
-    output: Option<&Path>,
-    force: bool,
-    dry_run: bool,
-    make_dirs: bool,
-    io: &mut Io,
-) -> i32 {
+/// that, then convert and write, or with a dry run convert in memory and
+/// report what would be written. `output` is the file (`None`:
+/// `<stem>-<target>.skp` beside the input). A dry run creates nothing and
+/// skips the check for an existing output; every other check applies.
+/// Returns `OK` or `FAILED`.
+fn convert_file(input: &Path, output: Option<&Path>, how: Conversion, io: &mut Io) -> i32 {
+    let Conversion {
+        target,
+        force,
+        dry_run,
+        unchecked,
+        make_dirs,
+    } = how;
     let Some((_, model)) = read_model(input, io) else {
         return FAILED;
     };
@@ -971,7 +1002,11 @@ fn convert_file(
             }
         }
     }
-    let converted = model.to_bytes(&skpwright::WriteOptions::new().release(target.0));
+    let mut options = skpwright::WriteOptions::new().release(target.0);
+    if unchecked {
+        options = options.unchecked();
+    }
+    let converted = model.to_bytes(&options);
     let (bytes, notes) = match converted {
         Ok(done) => (done.bytes, done.notes),
         Err(e) => {
@@ -1064,6 +1099,32 @@ fn verify(p: &Parsed, io: &mut Io) -> i32 {
         input.display()
     ));
     OK
+}
+
+/// One line per finding, then their count.
+fn validate(p: &Parsed, io: &mut Io) -> i32 {
+    let Some((_, model)) = read_model(&p.files[0], io) else {
+        return FAILED;
+    };
+    let findings = model.validate();
+    for f in &findings {
+        let _ = writeln!(
+            io.out,
+            "{:?}\t{:?}\tstream={:?}\tarchive={:?}\t{}",
+            f.kind, f.subject, f.in_stream, f.in_archive, f.message
+        );
+    }
+    let _ = writeln!(io.out, "{} findings", findings.len());
+    let found = findings.iter().any(|f| {
+        [f.in_stream, f.in_archive]
+            .iter()
+            .any(|e| matches!(e, skpwright::Effect::Altered | skpwright::Effect::Refused))
+    });
+    if found {
+        FOUND
+    } else {
+        OK
+    }
 }
 
 /// The bytes `copy` writes for `data`, and what there is to say of them.

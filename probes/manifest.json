@@ -1,0 +1,3471 @@
+{
+ "probes": [
+  {
+   "name": "p01-1e-6-2017",
+   "kind": "NonPlanarFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "692cd882cafedaaf885933c64426572fd9d5c44b3507a3c114106adb32da10b3",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-6",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "8fda2a72e15ff70464037f3329c5aac0f7eda78c59ceda0312bb32f445a7e9ae",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p01-1e-6-latest",
+   "kind": "NonPlanarFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "55752907983875ee9546fe179144a96f46f0ae01c8f87861a87a3efc8faa38c8",
+   "bytes": 6483,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-6",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "042ebbf98f2d3703ad82659c83a40bf9ef236218c6b09e40dc8304080e238601",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p01-1e-4-2017",
+   "kind": "NonPlanarFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "28ce7d9d8a6eabb4d15d0b783801d8b606a31bcdf766927f8950d08ce47fd8d0",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-4",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "9c2b3f5d91fe9d594096e3c6576c316afa98f2e0b082906de3df8e325a358009",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p01-1e-4-latest",
+   "kind": "NonPlanarFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "1e351c6d539078fd81a2b04a712736834bcf1fec4c604cd1d66e8f4e96527132",
+   "bytes": 6489,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-4",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "27066a4289e03356ecbf8307986c40be09e5bfaad1efd9b3d08a7e0e60ca1447",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p01-1e-3-2017",
+   "kind": "NonPlanarFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "09f809606bb1038913ac6f26970bea85476e6a82fd64533e76fc842846b7cdb3",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-3",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "10fda3e5f07fcbdbe6c1835c28612326e6079946c3f3abe859b4763dae71373d",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p01-1e-3-latest",
+   "kind": "NonPlanarFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "856cb9ca4a4567a4b53f091c5e56ce2b0972c93f2c2cad4d5ea601c2e5331957",
+   "bytes": 6489,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-3",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "0b3317635c0ed2cde848966c819ff420aac8aba720d9fd5b38642497e2df4eeb",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p01-1e-2-2017",
+   "kind": "NonPlanarFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "1b567b8df6354b9a0471253a5c312af70bd2403aa529e32fe485ad465fd6222e",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-2",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The square is split into two triangles (4 vertices, 5 edges, 2 faces).",
+     "save_sha256": "c995670941d04d5b6f131f918fc42ffa3a39da914dcc63b60d902d30ef485353",
+     "save_file": "p01-1e-2-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p01-1e-2-latest",
+   "kind": "NonPlanarFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "7fcce323651173b9f066642c31abf123c6a149fc7a4c650e2295d9cae7896a61",
+   "bytes": 6491,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-2",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The square is split into two triangles (4 vertices, 5 edges, 2 faces).",
+     "save_sha256": "57f48b64b6b8b8a02b2ba87b0fb191d8074a8295fbe3c25765f13cecb543adec",
+     "save_file": "p01-1e-2-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p01-0.1-2017",
+   "kind": "NonPlanarFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "7cf46ca8cd23eb1e808d806293cfc791ed4b2503a011a9452e689ab58be1aa6c",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-1",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The square is split into two triangles (4 vertices, 5 edges, 2 faces).",
+     "save_sha256": "b1bdff2037304e4a37ad558da8c88cdd66712c66cd5692952072823793cd47a2",
+     "save_file": "p01-0.1-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p01-0.1-latest",
+   "kind": "NonPlanarFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "eea7ca2ed6becce4d52db013c80f200fdd06aea1d53657ab5defde8ff5c60a56",
+   "bytes": 6489,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-1",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The square is split into two triangles (4 vertices, 5 edges, 2 faces).",
+     "save_sha256": "cb261aae1747790f2a7821722ddc2fd81ca7a9a6859ee714ca2237b651bca930",
+     "save_file": "p01-0.1-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p01-1-2017",
+   "kind": "NonPlanarFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "9dd638c944349af3b8e492475d878f77301e9da26084ee9d1de7e0a8f50f21db",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e0",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The square is split into two triangles (4 vertices, 5 edges, 2 faces).",
+     "save_sha256": "4f1993c4576d1f5b5898de57a05f00a46728413f2cee6d5973df94cc0ff46ef6",
+     "save_file": "p01-1-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p01-1-latest",
+   "kind": "NonPlanarFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "1e48243736f8577112bfecaeadcab11809112c42e779042be21b3544b060cef8",
+   "bytes": 6480,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e0",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The square is split into two triangles (4 vertices, 5 edges, 2 faces).",
+     "save_sha256": "4abffabd9c0caf710624c40c80b905aa1b75bafc55b6f9b63a4da23ea8b6bc97",
+     "save_file": "p01-1-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p01-1e-3-far-2017",
+   "kind": "NonPlanarFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "8ebf882cf58aee0e3aa6a9c90ba05afd511a21181501087356e18fbf57a5cec8",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-3",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "0aa20011f2339451d014a1cfd0dfe8c7e07516a726ea2ebc6ba389839edfba43",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p01-1e-3-far-latest",
+   "kind": "NonPlanarFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "925ca4143da6a3af9806e205843cb248b18eb8553a42e9243ab98082b413f690",
+   "bytes": 6502,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "face of 4 vertices, greatest z 1e-3",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "737e001e3ae872157378f7552f6f05b707e4eb4e0c0f4c77fa920fc8faef7916",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p02-bowtie-2017",
+   "kind": "SelfCrossingLoop",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "822fa5f831dde1537e37b8b1fe27271ae4cacf863db486982215e4142b67099a",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "d025e4acbeb747ca608f065f0d821ecf630c07149cb29374cb201e2a75bb021e",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p02-bowtie-latest",
+   "kind": "SelfCrossingLoop",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "278373a1a0bf47cb5968092401bf3433207ed90e2f5d08e4580524c35914c564",
+   "bytes": 6463,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "287e824b75af8ca24144378768c6f3fb19e4e49cd9ea1159bfa55d01bfc9d2cd",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p03-beside-2017",
+   "kind": "HoleOutsideFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "f9d1cf4e5efa5560cb703a151ff758106c3eaf3bd38b22b06c90f87b550dadf1",
+   "bytes": 7073,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 8,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 8
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "c6de331bcc341616e5e13b9ee5c80fd448f5392a54dfa6dc48e188ea9cafa0ff",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p03-beside-latest",
+   "kind": "HoleOutsideFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "12d94e11baa3e7feff6709ef0e790ed65a8986c53534e25432ac203b4b535f61",
+   "bytes": 6553,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 8,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 8
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "be7dce016cfb349680e308a5be0760f758b980b86ed4f97fc19789d65e406878",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p03-across-2017",
+   "kind": "HoleOutsideFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "59f1b196f274c094bc1a788c5864423e8040105faba63a2aca4598eecd4735ac",
+   "bytes": 7073,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 8,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 8
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "c751be4cb51193d428b408e4263f63712b906fe2833b8a84e069e4e8f4b8ea69",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p03-across-latest",
+   "kind": "HoleOutsideFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "85bcb7dd803f7cb1834e0b843609a63eb2a5071de87ffc1b4e894c8f48833288",
+   "bytes": 6552,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 8,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 8
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "e0da773057318c16cc523141d59635b10776d10d4ed7c9e2ac3e43bad952f628",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p04-same-2017",
+   "kind": "DuplicateFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "318bca1316a1abde149b4ea79b3ccdcf6c9cadba06fd951fe0315b703cfbc477",
+   "bytes": 6927,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 2,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "2 faces on the square",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; both faces are kept.",
+     "save_sha256": "701fa18d51d4ee01ee73f0bd534a707dba1aad304f3f40ba8e430d094c32fd39",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p04-same-latest",
+   "kind": "DuplicateFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "aa60ae23380825b2980f4d2d9cdf53f309187b83b53c681dd82aa3aa8f1d3a38",
+   "bytes": 6468,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 2,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "2 faces on the square",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; both faces are kept.",
+     "save_sha256": "fe903f2810c1bcdbb7263614147e26d07aa52f47c68471a687957bfc3f079be6",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p04-reversed-2017",
+   "kind": "DuplicateFace",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "6d3bac095c537d66281257a1e46fd1e64622c033c6a496d4fa8fca129aeb8193",
+   "bytes": 6927,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 2,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "2 faces on the square",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; both faces are kept.",
+     "save_sha256": "3dc90b351baf9087f45b16f75ccb2329642cc08e1460227e0194f410ada401ca",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p04-reversed-latest",
+   "kind": "DuplicateFace",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "fab390c97a9a8555e6690f9e8bcfd5c891ec86924facedbaaaa091701b385fd3",
+   "bytes": 6486,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 2,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "2 faces on the square",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; both faces are kept.",
+     "save_sha256": "776b45b2f8fba8d95d67d4b13390cfde1019b92ae2047a5e3958fb125c0229e9",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p05-1e-9-2017",
+   "kind": "ShortEdge",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "e648ed5cd342fc7070bd870a667793b5c7dbd0176ce350d87a2d92f46b545c13",
+   "bytes": 6874,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 9.999965300266922e-10 in",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The short edge is merged away (5 vertices and 5 edges to 4 and 4).",
+     "save_sha256": "e8f46b2c0a39f73e9439ef655edf1cb5a3a29a22c43f577e80a8bb32465e9c7b",
+     "save_file": "p05-1e-9-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p05-1e-9-latest",
+   "kind": "ShortEdge",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "eeeac8cb8c27aef4b0392a580c440e03bf472817b6348f49a5d563a5d5a13433",
+   "bytes": 6475,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 9.999965300266922e-10 in",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the short edge is kept.",
+     "save_sha256": "7c4772a590dea8855432ce2443732da10c8982086bd13a903d3002094fa15bfa",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p05-1e-6-2017",
+   "kind": "ShortEdge",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "51d44db4ac17515aa10eadb2bfe8947508730abde6fba79e59b553d081c016d7",
+   "bytes": 6874,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 9.999999974752427e-7 in",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The short edge is merged away (5 vertices and 5 edges to 4 and 4).",
+     "save_sha256": "9d8cfd69ceab9c1be6681ec0eac9796827d4d51e2c62f4dc278700eb2322ae79",
+     "save_file": "p05-1e-6-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p05-1e-6-latest",
+   "kind": "ShortEdge",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "7bbd589ed78845bdd7f246513569d5f721a43862f408477f7612d286e351e460",
+   "bytes": 6477,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 9.999999974752427e-7 in",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the short edge is kept.",
+     "save_sha256": "597e0a437dc26e2f6ad5ff6ccee04ed7cf18cdf89aee939d6daf3f9aa911ac9e",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p05-1e-4-2017",
+   "kind": "ShortEdge",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "b57856fac2c2894ac39e219c637770d91611e3f74743fce99ff580e78f1f4258",
+   "bytes": 6874,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 1.0000000000331966e-4 in",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The short edge is merged away (5 vertices and 5 edges to 4 and 4).",
+     "save_sha256": "2ec40d7179e7028c5e54d21c5c323c475ebf0645077bf85629d7d6eb5f0df441",
+     "save_file": "p05-1e-4-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p05-1e-4-latest",
+   "kind": "ShortEdge",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "23b8fec10a9dd1ed95f9ad9d0b8b01e4839fa577e9f00e97869496a7047f3598",
+   "bytes": 6478,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 1.0000000000331966e-4 in",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the short edge is kept.",
+     "save_sha256": "ade453513fff5772f30524509132c82a0fe1fb1e01bed783ac69a3e8fbd6db4f",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p05-1e-3-2017",
+   "kind": "ShortEdge",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "6db3ce11e27cf266d3ae82c67fa591b3f3dbf3d7d531e806c8f371884e43b720",
+   "bytes": 6874,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 9.999999999976694e-4 in",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The short edge is merged away (5 vertices and 5 edges to 4 and 4).",
+     "save_sha256": "efa164a73acf82373c68d5c6af82b8f4347c0c8b4ac1edfb786d490d328c8796",
+     "save_file": "p05-1e-3-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p05-1e-3-latest",
+   "kind": "ShortEdge",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "533c4252824746e41135f92b78aa69d114cecb4f1ff727a3bf75b79bc2f0ac3e",
+   "bytes": 6479,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 9.999999999976694e-4 in",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the short edge is kept.",
+     "save_sha256": "a85bdf288fda5914b8dd17d17a7609b6a3f61a506fe67177aa0bb653f18155da",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p05-1e-2-2017",
+   "kind": "ShortEdge",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "436e0d973372e7ccdbd730a3ba5d996ac387764fe6352df64e652c99af6c7fd7",
+   "bytes": 6874,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 9.99999999999801e-3 in",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the short edge is kept.",
+     "save_sha256": "77982d19d0364da05969350c043b04eb10581b77aab69c96b1ae8796c0a67821",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p05-1e-2-latest",
+   "kind": "ShortEdge",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "229000bb8bf75f91b481a3603c88f2cbae920812a53ebcb1201c5a6be21cec7b",
+   "bytes": 6481,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "shortest edge 9.99999999999801e-3 in",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the short edge is kept.",
+     "save_sha256": "a63e2b5189a6b3803a1e075a972765e2a3894813ff38088457edb2ce9a4386d4",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p06-edge-2017",
+   "kind": "ZeroLengthEdge",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "bce53c358b45d97ce7f5c744be20d0d580779397e35ab7355c8768d7969345fb",
+   "bytes": 6847,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The zero-length edge is removed (5 edges to 4).",
+     "save_sha256": "cbf6bfd5b2b5f6d295a9ad4d9c96b1aeb70e8a4604d1b276be7a23e613ee2f2d",
+     "save_file": "p06-edge-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p06-edge-latest",
+   "kind": "ZeroLengthEdge",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "7d9eba5f203fe5d0eeff7e0c01c9c39c3b2d4fc9568898f789114503f228b443",
+   "bytes": 6497,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The zero-length edge is removed (5 edges to 4).",
+     "save_sha256": "01a92fd6d7ad846a4a1b46b772d7478bd838fa0e6c7fb9290178e8355ef14058",
+     "save_file": "p06-edge-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p07-vertices-2017",
+   "kind": "CoincidentVertices",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "06386e68fbb5a7a59d3c734eaddfa76a0e7b1516ff2cd2d8e82b78168b9dddd8",
+   "bytes": 6905,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 6
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "d028f14a6cb1ec93cb443399f09901d61516517bc2bc17319d84f67646a9a8a0",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p07-vertices-latest",
+   "kind": "CoincidentVertices",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "6b05bd70aca640baf9bcf93ecb81f3a9d82d167819a4a79264e45c64cf0fbbcd",
+   "bytes": 6523,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 5,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 6
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "76a5b1d1a142b961cff24c62232b0d0cc97659dc1b2c0df711708ac39c3aacc9",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p08-collinear-2017",
+   "kind": "FaceWithoutArea",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "b93eff53cb0013197f34f123201e94301317539a9b48fddb05b464328145ffc7",
+   "bytes": 7074,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 7,
+    "faces": 2,
+    "instances": 0,
+    "vertices": 7
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The face without area is removed (2 faces to 1).",
+     "save_sha256": "e8133faef46eea1eeb2201e18b1dfbe6c214ee2491a805b329fedd908fdde6b1",
+     "save_file": "p08-collinear-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p08-collinear-latest",
+   "kind": "FaceWithoutArea",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "c3c7aa1add0bc8788d8cf49743d00e7b306ad00b90baf70efa378e34ab841ae4",
+   "bytes": 6610,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 7,
+    "faces": 2,
+    "instances": 0,
+    "vertices": 7
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; both faces are kept.",
+     "save_sha256": "8e111b2edec3d16a07f8db9053fd931f01b20732773a0b5f81c355b62766e53f",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p09-1deg-2017",
+   "kind": "NormalDisagrees",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "df5b21b55977373ed968057aaf7c5b00adddba0c7494703521adbcfcbd1f2af7",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -0.01745240643728351, 0.9998476951563913]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+     "save_sha256": "faae18dd3116fbd5dfb2aa8a5644db8f997348b581cf54ec7559f5d442087b47",
+     "save_file": "p09-1deg-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p09-1deg-latest",
+   "kind": "NormalDisagrees",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "b334906d9af98c658b06080ce19ee32a3aa9a031eecd0b4c364017140ef2cb44",
+   "bytes": 6482,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -0.01745240643728351, 0.9998476951563913]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+     "save_sha256": "dfea32038688d943b0c117aa27949eedff36f8e6017fee44061d7b51e8a43e90",
+     "save_file": "p09-1deg-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p09-5deg-2017",
+   "kind": "NormalDisagrees",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "870b42d4402e532d83159fb8bd486abe1d7605f1352c0cab6cb43d1357791c64",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -0.08715574274765817, 0.9961946980917455]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+     "save_sha256": "542182f966a2f1f83740e9368212312c79201adf231958da82bfb32c15e95e59",
+     "save_file": "p09-5deg-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p09-5deg-latest",
+   "kind": "NormalDisagrees",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "8e12fd640666dd5912141c4381c087b2948b6935eaa6ca924f64ad67c0ee09da",
+   "bytes": 6482,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -0.08715574274765817, 0.9961946980917455]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+     "save_sha256": "b23aa43b9c084bf7aaf7b2d877f2dd301c5e44d8c84f2ce19c591074c447e7ba",
+     "save_file": "p09-5deg-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p09-30deg-2017",
+   "kind": "NormalDisagrees",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "6e551e33beb1b10d942cfc83b41745894555f25d02b58102513cb67830b5ad04",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -0.49999999999999994, 0.8660254037844387]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+     "save_sha256": "ac8340bcaf8bc67648697f288aeb663831920ff342064ce99e9a38a04fc11dde",
+     "save_file": "p09-30deg-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p09-30deg-latest",
+   "kind": "NormalDisagrees",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "1c8cdfe08598953bc659aa7822bbf245077f38a173fa7fbd079e7e8e731fba52",
+   "bytes": 6475,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -0.49999999999999994, 0.8660254037844387]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+     "save_sha256": "5bd8d64b4351ec350a178b537929da108e0abb0f9020c8fac957f9a805a077ac",
+     "save_file": "p09-30deg-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p09-opposite-2017",
+   "kind": "NormalDisagrees",
+   "release": "2017",
+   "made": "raw",
+   "written": false,
+   "reason": "a normal opposite its loop cannot express a disagreement: both writers and the reader wind a loop to agree with its normal, so it is the same face wound the other way",
+   "earlier_file": {
+    "note": "written and run before the probe was dropped from the series; the archive writer then kept the ring as given and has since been changed to wind it with the normal, so the generator no longer makes this file",
+    "sha256": "4b706558b4d67cfbc5c277149c784d4cb3a60d35bb8240275da4ec8fa833ab42",
+    "bytes": 6824,
+    "observations": {
+     "make2017": {
+      "run": true,
+      "opened": true,
+      "dialogs": [],
+      "effect": "Kept",
+      "differences": "No difference; the normal [0, 0, -1] is kept.",
+      "save_sha256": "a6ffd827bbc89172c6d229415049fa99b3641123062740214f7bba0eacb0934c",
+      "save_file": null
+     },
+     "web": {
+      "run": false,
+      "effect": "NotObserved",
+      "reason": "the web app was given the latest-release probes only"
+     }
+    }
+   }
+  },
+  {
+   "name": "p09-opposite-latest",
+   "kind": "NormalDisagrees",
+   "release": "latest",
+   "made": "raw",
+   "written": false,
+   "reason": "a normal opposite its loop cannot express a disagreement: both writers and the reader wind a loop to agree with its normal, so it is the same face wound the other way",
+   "earlier_file": {
+    "note": "written and run before the probe was dropped from the series; the archive writer then kept the ring as given and has since been changed to wind it with the normal, so the generator no longer makes this file",
+    "sha256": "116f418ebb734b55fc46c65aead689e15af361d1927025df7836d4abdc4b1520",
+    "bytes": 6460,
+    "observations": {
+     "make2017": {
+      "run": false,
+      "effect": "NotObserved",
+      "reason": "Make 2017 was given the release 2017 probes only"
+     },
+     "web": {
+      "run": true,
+      "opened": true,
+      "dialogs": [],
+      "effect": "Altered",
+      "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+      "save_sha256": "64390296425d59cc0087eadb2c69dbf4ff5c43728a5b38b689b302cbd9e0d08d",
+      "save_file": "p09-opposite-web.skp"
+     }
+    }
+   }
+  },
+  {
+   "name": "p09-0.1deg-2017",
+   "kind": "NormalDisagrees",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "5606462fe43f38c4e7e1a82ea7ab9f51ff8862d42044af436a1f295c6a003a0b",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -0.0017453283658983088, 0.9999984769132877]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+     "save_sha256": "dab6441438bbb31b59d3f84aa4bd9218311725fcfc6dd98ba2f43c4fdae01e10",
+     "save_file": "p09-0.1deg-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p09-0.1deg-latest",
+   "kind": "NormalDisagrees",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "c737236fb06907e21dabe7fa6c232e586979f63da152767266051a5b2ef283f1",
+   "bytes": 6482,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -0.0017453283658983088, 0.9999984769132877]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The stored normal is recomputed to [0, 0, 1]; the content comparison, which does not look at normals, reports no other difference.",
+     "save_sha256": "298109c15d7ae0ed28bc13f9e37278e8c680cd3c063014f21759bada046c0f63",
+     "save_file": "p09-0.1deg-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p09-0.001deg-2017",
+   "kind": "NormalDisagrees",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "95aac56b3fffd7eb037462ddd45e99161ab0569d7c21cb464a49b82cc6c89d3a",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -1.7453292519057202e-5, 0.9999999998476913]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the stored normal is kept.",
+     "save_sha256": "aa46f2105b1a817828163a086ac65f877f384a67b7b2ae349ca1c1d9052a4ef0",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p09-0.001deg-latest",
+   "kind": "NormalDisagrees",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "017351e0c865dda9ba1e5331592cab1513e7afeb3c44f650d6e7f32f736cf6ac",
+   "bytes": 6481,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, -1.7453292519057202e-5, 0.9999999998476913]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the stored normal is kept.",
+     "save_sha256": "9dca7e2c98a8358bdc76db4edd7d43fde1c2f61c0867fdf7d1529f92af9a1082",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p10-instance-2017",
+   "kind": "NonFiniteValue",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "ac1ed98dc8d73d245770241e1fe8271b8d7266c55d4d69750c03a56e09236e0e",
+   "bytes": 7427,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 1,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The instance is removed and its definition kept.",
+     "save_sha256": "60561a5a21da881033e009d760677cff47fd43621ede4dc9dad554e93fecd410",
+     "save_file": "p10-instance-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p10-instance-latest",
+   "kind": "NonFiniteValue",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "e74dce2e7ef22605dd2ccf101b716b84df45c29b980f290a7d96be9e88969a31",
+   "bytes": 6662,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 1,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The instance is removed and its definition kept; nothing is drawn.",
+     "save_sha256": "e3f693212d5f86aabea83eaa1167731afc8040fdb83a8268713ca9387f8d8dd9",
+     "save_file": "p10-instance-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p10-guide-2017",
+   "kind": "NonFiniteValue",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "4349b6fad7b0fc589dd74ed0f887158dbee2e4b654431ef172ab2247ca63530c",
+   "bytes": 6929,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The guide and the guide bounds are removed.",
+     "save_sha256": "3d5c4346115eb4c38bfb8b7530fb30ac447f19fc2ea8565351dba82bb929df93",
+     "save_file": "p10-guide-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p10-guide-latest",
+   "kind": "NonFiniteValue",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "19a01e938bd54e43f77d03053bbe035ab679e9a9ba67847b6e1b1b109a9c671c",
+   "bytes": 6510,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The guide and the guide bounds are removed.",
+     "save_sha256": "85b1d71488e11e49cd3d963566ec4a0981f2b8cdd3e7d8c40fbfe06104c98df0",
+     "save_file": "p10-guide-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p10-camera-2017",
+   "kind": "NonFiniteValue",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "2cf84f51d9a1a3ff217a2c4f1453b4b5e4516db9ca9c4a921a1d4a214312f5c7",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "eye Some([inf, -100.0, 100.0])",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The eye [0, 0, 1] replaces the infinite eye, and the up vector changes.",
+     "save_sha256": "2df3ddd29307ee29151ad21f75c90daa9ba3a128eb57e1e401a6bd30eada3cf7",
+     "save_file": "p10-camera-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p10-camera-latest",
+   "kind": "NonFiniteValue",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "4f80bbca9ed582667c1d92023b96627398db8cc3b416875d9a633f210f561d2f",
+   "bytes": 6420,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "eye Some([inf, -100.0, 100.0])",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "The infinite eye is kept; the view shows no model (white and grey quadrants). The one reported difference compares identical infinite values.",
+     "save_sha256": "2a7ab28e906f0816db17e67a6466943504f813690b3da196fe22ce29810a45d3",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p10-vertex-2017",
+   "kind": "NonFiniteValue",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "4d23a43ee484e190f6d8a0815399da1f024d9b27e17164f5866c66e0662fcea0",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": false,
+     "dialogs": [
+      "SketchUp quit unexpectedly. Click Reopen to open the application again. Click Report to see more detailed information and send a report to Apple. [Reopen] [Ignore] [Report...]"
+     ],
+     "effect": "Refused",
+     "differences": "SketchUp crashed; there is no save.",
+     "save_sha256": null,
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p10-vertex-latest",
+   "kind": "NonFiniteValue",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "f3c51fdfb83310f47b4a156cd38cfabea7f980ba696732abe2a441a5b216c5ba",
+   "bytes": 6462,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": false,
+     "dialogs": [
+      "It looks like we're having issues. Our team has been notified. If you'd like to help, tell us what happened below. [Submit Crash Report] [Close]"
+     ],
+     "effect": "Refused",
+     "differences": "SketchUp crashed; there is no save.",
+     "save_sha256": null,
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p11-one-axis-2017",
+   "kind": "SingularTransform",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "bf58c4c6a98b193fc1af1aca49b58b4326de0cc151735a9c7c8855efadf3f2d6",
+   "bytes": 7427,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 1,
+    "vertices": 4
+   },
+   "detail_as_written": "transforms [[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 80.0, 0.0, 0.0, 1.0]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "6083585c15792cdd99edca6d045550d0768d599c6f54682834acf3e8dce95557",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p11-one-axis-latest",
+   "kind": "SingularTransform",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "3ce837ea3210d3f95194acc12d0b813ec0abcc75a804ef890f326ed9b021bf96",
+   "bytes": 6670,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 1,
+    "vertices": 4
+   },
+   "detail_as_written": "transforms [[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 80.0, 0.0, 0.0, 1.0]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "eebbe076dbf0d7e743f7ee9b193b634475a29532cc496b423d664b9e36c0c139",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p11-all-axes-2017",
+   "kind": "SingularTransform",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "710788698ed176e01cd739171fb4db34c45ae2527a73f353c2c37868166ac8e9",
+   "bytes": 7427,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 1,
+    "vertices": 4
+   },
+   "detail_as_written": "transforms [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 80.0, 0.0, 0.0, 1.0]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "441a7497bd04e30e1a4132d5c0312c64888af97210e07ae52aa27001c118293c",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p11-all-axes-latest",
+   "kind": "SingularTransform",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "c5af9ea2fb468e9ad1b5fdb32180af0e4177fdf5c09b9cc2e8a313a1a5dadccb",
+   "bytes": 6652,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 1,
+    "vertices": 4
+   },
+   "detail_as_written": "transforms [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 80.0, 0.0, 0.0, 1.0]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; nothing is drawn.",
+     "save_sha256": "95bda4ba8ebb8342fb7dd5862b5bb995695fa6c3c724f8d1134cbe95a648025c",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p12-self-2017",
+   "kind": "SelfPlacement",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "40268fbfedfa49e5b77b38161e02459e041be390a67d4251045a01e209ce59d8",
+   "bytes": 7569,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 2,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": false,
+     "dialogs": [
+      "SketchUp quit unexpectedly. Click Reopen to open the application again. Click Report to see more detailed information and send a report to Apple. [Reopen] [Ignore] [Report...]"
+     ],
+     "effect": "Refused",
+     "differences": "SketchUp crashed (stack overflow while building the Outliner tree, the Outliner palette being open); there is no save.",
+     "save_sha256": null,
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p12-self-latest",
+   "kind": "SelfPlacement",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "e6a42232bf2a28737df8fa6793ce814626b48249601befe035bcdb375153d28f",
+   "bytes": 6690,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 2,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": false,
+     "dialogs": [
+      "It looks like we're having issues. Our team has been notified. If you'd like to help, tell us what happened below. [Submit Crash Report] [Close]"
+     ],
+     "effect": "Refused",
+     "differences": "The web app reported a crash; there is no save.",
+     "save_sha256": null,
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p13-control-chars-2017",
+   "kind": "NameCharacters",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "2bff64f1eee1a5ec8cc780d04524aaa57705c85840b56767ffa600a7db00ec1e",
+   "bytes": 7616,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 1,
+    "vertices": 4
+   },
+   "detail_as_written": "names [[\"Def\\ta\\nb\\u{1}c\"], [\"Layer0\", \"Layer\\ta\\nb\\u{1}c\"], [\"Material\\ta\\nb\\u{1}c\"]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; names keep tab, newline and U+0001 where the file holds them.",
+     "save_sha256": "d9843c0407e58df4ea2fb8af2d637640d265eddd74256189f6725608b96c197e",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p13-control-chars-latest",
+   "kind": "NameCharacters",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "78921c89e618987c82b4760a179d1a0b53ae8a0c15d65ccef23e9cb35cc9b707",
+   "bytes": 7929,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 4,
+    "faces": 1,
+    "instances": 1,
+    "vertices": 4
+   },
+   "writer_notes": [
+    "2 characters XML 1.0 cannot carry are left out of the file's XML"
+   ],
+   "detail_as_written": "names [[\"Def\\ta\\nb\\u{1}c\"], [\"Layer0\", \"Layer\\ta\\nb\\u{1}c\"], [\"Material\\ta\\nbc\"]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; names keep tab, newline and U+0001 where the file holds them.",
+     "save_sha256": "3e6581605eb50c4baf6e773fd09371a6c8e7f5b5abb600218489c2e3f6dfd6cf",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p14-duplicate-2017",
+   "kind": "DuplicateName",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "7e29364df2f6b9f8449f3d524049010b537a9224e111611992cce3b7c6929c83",
+   "bytes": 8650,
+   "counts": {
+    "curves": 0,
+    "definitions": 2,
+    "edges": 8,
+    "faces": 2,
+    "instances": 2,
+    "vertices": 8
+   },
+   "detail_as_written": "names [[\"Twin definition\", \"Twin definition\"], [\"Layer0\", \"Twin layer\", \"Twin layer\"], [\"Twin material\", \"Twin material\"]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The second definition is renamed 'TWIN DEFINITION#1' and the second layer 'Twin layer0'; both materials keep one name.",
+     "save_sha256": "71de24a9a126abb17a904f339a24a11d08e50f10d185517b760e3e47a5534129",
+     "save_file": "p14-duplicate-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p14-duplicate-latest",
+   "kind": "DuplicateName",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "fe42881addd4604046674cb4a0c1b2f984fca1b1c23ce5bb4899b12dae65f2b2",
+   "bytes": 9357,
+   "counts": {
+    "curves": 0,
+    "definitions": 2,
+    "edges": 8,
+    "faces": 2,
+    "instances": 2,
+    "vertices": 8
+   },
+   "detail_as_written": "names [[\"Twin definition\", \"Twin definition\"], [\"Layer0\", \"Twin layer\", \"Twin layer\"], [\"Twin material\", \"Twin material\"]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The second definition and the second material take a '#1' suffix; both layers keep one name.",
+     "save_sha256": "079a074b6d57254ed634e00d662f2cf5e619ee552cf32dbfdcdf8e6ad8c47751",
+     "save_file": "p14-duplicate-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p15-zero-size-2017",
+   "kind": "TextureWithoutSize",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "63ef3f300c9e2c739cac77c5751dfe9d8645f1f18863345629859c64ca0749f3",
+   "bytes": 7028,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "texture sizes [[0.0, 0.0]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the size [0, 0] is kept.",
+     "save_sha256": "cf26357d1004c2a881af4014b760b5580c00ce28f309b6a8749b29d131b18228",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p15-zero-size-latest",
+   "kind": "TextureWithoutSize",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "5903ac15741665255599f333360d35dcbbdf7daf648d17e73902906c84df9160",
+   "bytes": 7385,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "texture sizes [[0.0, 0.0]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The size [0, 0] becomes 1 by 1 inch. The face draws dark grey.",
+     "save_sha256": "09da026356a8149c7879e3851d0888aa0cf2aeb75e206349113b617b2acdc8bd",
+     "save_file": "p15-zero-size-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p16-guide-2017",
+   "kind": "ZeroDirection",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "e246a3dccabc4ce4bde41c2fccc823590d9c85d175e8ccbc503dc9c9d4c5a536",
+   "bytes": 6929,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The guide is removed.",
+     "save_sha256": "7d05f6239cb430906545cdb01d5a335720dc81a4214f8163b3c06d9626ea93ab",
+     "save_file": "p16-guide-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p16-guide-latest",
+   "kind": "ZeroDirection",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "31c053c24424383fef328b12a8660b94b1f1cf6336cf06268b4a09fe9b90e28a",
+   "bytes": 6507,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The guide is removed.",
+     "save_sha256": "5baa6d84eb5d74df075c728756c3ec2ad56798f24777e248f4ea1e1bfb445458",
+     "save_file": "p16-guide-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p16-section-2017",
+   "kind": "ZeroDirection",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "74d5a3390e47d549de656e98506618f2f77837da4ffd1dee1be2aa88ba2415ae",
+   "bytes": 6889,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "05154b1e1df522a367cd512d0a1cbdf951cf001ceecd16abe2076a6fdce957fe",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p16-section-latest",
+   "kind": "ZeroDirection",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "a101462780026cd75b3988b4f104cc91f611f2f2946262a6fab03ed93af854f8",
+   "bytes": 6497,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "ec5a569f74af60b4c42f395496acb1de34f9582e2ed7a21f43b79b3796f92f2b",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p17-offset-2017",
+   "kind": "ArcOffChain",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "4c943533aa967ca906d8941918c8233ed3be3190059b195d5a299919fa263f9d",
+   "bytes": 7253,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 13
+   },
+   "detail_as_written": "arc of 12 edges, center [0.39370000000000005, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], radius 39.37, start 3.937000000000026e-1 in off the chain",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The arc's center and axes, the vertices and the edges are kept; the start and end angles are taken again from the ends of the edge chain (0..1571 to 0..1581 mrad).",
+     "save_sha256": "b6f066f8efd6f1ad76e11de87f3f95b9f2e376a29a83a75475635725bac696f0",
+     "save_file": "p17-offset-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p17-offset-latest",
+   "kind": "ArcOffChain",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "6c139c6c006cc9d6f8a5be7524c4fa0d35254b0223313a8e4ff3662724c7c78f",
+   "bytes": 6737,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 13
+   },
+   "detail_as_written": "arc of 12 edges, center [0.39369999999999994, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], radius 39.37, start 3.937000000000026e-1 in off the chain",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The curve is dropped and its edges kept.",
+     "save_sha256": "8d5707a3aee71bcf48b1bb819808076e088cd1f4a9ed295855ed9e7c0da92f05",
+     "save_file": "p17-offset-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p18-elliptical-2017",
+   "kind": "ArcNotCircular",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "e120d0d73b899932572aa3ace97ac51950e67da33c45fbbd9cdb0c142a0ce8ed",
+   "bytes": 7253,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 13
+   },
+   "detail_as_written": "arc of 12 edges, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 23.622, 0.0], radius 39.37, start 0e0 in off the chain",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference beyond floating-point noise of about 1e-14.",
+     "save_sha256": "c069918ac2a4dc6b98a409551fe576660392749d71a0d0b4a32b76a88b21adb2",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p18-elliptical-latest",
+   "kind": "ArcNotCircular",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "1ed36578af5eca822829e62d8611cc7a02a5eff6adfc99a04c261f4be8d828e4",
+   "bytes": 6783,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 13
+   },
+   "detail_as_written": "arc of 12 edges, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 23.621999999999993, 0.0], radius 39.37, start 0e0 in off the chain",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "9a4224cbd72366d4f2c9044b4d16c5f92b3f5ecb1802b230c02590943e4e7c54",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p18-sheared-2017",
+   "kind": "ArcNotCircular",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "5759c0d377aacf5f294a7af3a1f315b2d741dec56020fda1ab590bc9c8939623",
+   "bytes": 7253,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 13
+   },
+   "detail_as_written": "arc of 12 edges, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [19.684999999999995, 34.09542014699335, 0.0], radius 39.37, start 0e0 in off the chain",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference beyond floating-point noise of about 1e-14.",
+     "save_sha256": "300c94e31af206153d2ce23c46aa4e8cd5293ee4048a02f08a48fef732254512",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p18-sheared-latest",
+   "kind": "ArcNotCircular",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "09dba2ce6d35a9a3e49258728f23197f80c5bb0419673de75739e466ce906227",
+   "bytes": 6783,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 13
+   },
+   "detail_as_written": "arc of 12 edges, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [19.684999999999995, 34.09542014699335, 0.0], radius 39.37, start 0e0 in off the chain",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "af4af48c435438a369767701852a970c8ea4c4cdf4bede4af82a092d6e2c1fd4",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p19-radius-latest",
+   "kind": "ArcRadiusMismatch",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "40abd6cbefc747a273263cffe10d285ef35020128c849e72ce16e7bb0feb461d",
+   "bytes": 6733,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 13
+   },
+   "detail_as_written": "arc of 12 edges, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], radius 43.306999999999995, start 0e0 in off the chain",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The curve is dropped and its edges kept.",
+     "save_sha256": "7e4ec000c4a71becd2b5eb367a4a6fb04450650dc5ea95fd27cb520c2e2661ca",
+     "save_file": "p19-radius-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p17-far-end-2017",
+   "kind": "ArcOffChain",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "92f8dd46e8ae4e8d74fe341eee6cc17637f232dcffae7b77596e42e9c9cc91c1",
+   "bytes": 6853,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "arc from 2.9 to 6.0415926535897935, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], edges [[[-39.37, 4.821434448243129e-15, 0.0], [-27.83879397531437, 27.838793975314378, 0.0]], [[-27.83879397531437, 27.838793975314378, 0.0], [2.4107172241215647e-15, 39.37, 0.0]], [[2.4107172241215647e-15, 39.37, 0.0], [27.838793975314378, 27.83879397531437, 0.0]], [[27.838793975314378, 27.83879397531437, 0.0], [39.37, 0.0, 0.0]]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The arc's center and axes, the vertices and the edges are kept; the start and end angles are taken again from the ends of the edge chain (2900..6042 to 0..3142 mrad).",
+     "save_sha256": "05f03212cc13d43f6621da79dcbfdf64674250ba61e3ba34661a70db3fe791e4",
+     "save_file": "p17-far-end-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p17-far-end-latest",
+   "kind": "ArcOffChain",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "f24efa3839d6261f516e2dfc247a88ad2d1d64f58ec86bb5b7bb6307e4286692",
+   "bytes": 6507,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "arc from 2.9 to 6.0415926535897935, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], edges [[[-39.37, 4.821434448243129e-15, 0.0], [-27.83879397531437, 27.838793975314378, 0.0]], [[-27.83879397531437, 27.838793975314378, 0.0], [2.4107172241215647e-15, 39.37, 0.0]], [[2.4107172241215647e-15, 39.37, 0.0], [27.838793975314378, 27.83879397531437, 0.0]], [[27.838793975314378, 27.83879397531437, 0.0], [39.37, 0.0, 0.0]]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The curve is dropped and its edges kept.",
+     "save_sha256": "1f6be2a30ffeb5807b3bab6cd27185569fe3a886586f99ec04df8d6645149f19",
+     "save_file": "p17-far-end-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p17-inside-2017",
+   "kind": "ArcOffChain",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "197dacc383ca93da340bbc5bd6248b02b673656ebb5a13359a64cb856453e457",
+   "bytes": 6853,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "arc from 0.6 to 3.741592653589793, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], edges [[[39.37, 0.0, 0.0], [27.838793975314378, 27.83879397531437, 0.0]], [[27.838793975314378, 27.83879397531437, 0.0], [2.4107172241215647e-15, 39.37, 0.0]], [[2.4107172241215647e-15, 39.37, 0.0], [-27.83879397531437, 27.838793975314378, 0.0]], [[-27.83879397531437, 27.838793975314378, 0.0], [-39.37, 4.821434448243129e-15, 0.0]]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The arc's center and axes, the vertices and the edges are kept; the start and end angles are taken again from the ends of the edge chain (600..3742 to 0..3142 mrad).",
+     "save_sha256": "83b8d7d2dd5d434e1b3bb65861cd411186a98af88b1b833a2bf984a5765eaac7",
+     "save_file": "p17-inside-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p17-inside-latest",
+   "kind": "ArcOffChain",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "a16767802ad2922e73e9a3fd354fc5b83923f8f8f1db520dc1f01c1c8a29b30d",
+   "bytes": 6503,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "arc from 0.6 to 3.741592653589793, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], edges [[[39.37, 0.0, 0.0], [27.838793975314378, 27.83879397531437, 0.0]], [[27.838793975314378, 27.83879397531437, 0.0], [2.4107172241215647e-15, 39.37, 0.0]], [[2.4107172241215647e-15, 39.37, 0.0], [-27.83879397531437, 27.838793975314378, 0.0]], [[-27.83879397531437, 27.838793975314378, 0.0], [-39.37, 4.821434448243129e-15, 0.0]]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the arc is kept as written.",
+     "save_sha256": "de63e311afacf40171ab2b610824de273aa494e9536f063331394e86e55d73da",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p10-camera-up-2017",
+   "kind": "NonFiniteValue",
+   "release": "2017",
+   "made": "public API",
+   "written": false,
+   "reason": "the writer's file does not hold the condition",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the probe was not written"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the probe was not written"
+    }
+   }
+  },
+  {
+   "name": "p10-camera-up-latest",
+   "kind": "NonFiniteValue",
+   "release": "latest",
+   "made": "public API",
+   "written": false,
+   "reason": "the writer's file does not hold the condition",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the probe was not written"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the probe was not written"
+    }
+   }
+  },
+  {
+   "name": "p10-texture-size-2017",
+   "kind": "NonFiniteValue",
+   "release": "2017",
+   "made": "raw",
+   "written": true,
+   "sha256": "0fc8e53a5f2f886b150214c0ba01eaae5e81d96e5fede3b4810c2559dd612a96",
+   "bytes": 7028,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "texture sizes [[NaN, NaN]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the NaN size is kept. The face draws dark grey.",
+     "save_sha256": "350cdf395e32a6f19490e5142da458ccb19c2b731bea6ecac954002f19bfcdc4",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p10-texture-size-latest",
+   "kind": "NonFiniteValue",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "49f2edc40e8ac68f7f7cf416df873c554a9f60d91153d5c0725dc67f7c004f70",
+   "bytes": 7387,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "texture sizes [[NaN, NaN]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The NaN applied size becomes 1 by 1 inch, and the physically based material entry is dropped. The face draws dark grey.",
+     "save_sha256": "20aadf04ee04bd881b4b8ea1227c53bd07a27abacf339d36249958e4f17bb142",
+     "save_file": "p10-texture-size-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p10-dimension-2017",
+   "kind": "NonFiniteValue",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "d71efea3839acbbc91c6351ddb39c16d3b7f28b4bb36437c16fe04e89203518a",
+   "bytes": 7031,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "dimension anchors [Point([NaN, 0.0, 0.0]), Point([39.37, 0.0, 0.0])]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "The NaN anchor is kept and the dimension is not drawn. The one reported difference is NaN not comparing equal to NaN.",
+     "save_sha256": "9f94ff86fd888c4be5269c4f59f54002a725014d6ecc617a368e8188e04a4289",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p10-dimension-latest",
+   "kind": "NonFiniteValue",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "19c375f593c56755ce20c75054de7f3697bcb2ebf268c5375f27729a8b4c9bed",
+   "bytes": 6577,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "dimension anchors [Point([NaN, 0.0, 0.0]), Point([39.37, 0.0, 0.0])]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "The NaN anchor is kept and the dimension is not drawn. The one reported difference is NaN not comparing equal to NaN.",
+     "save_sha256": "1ee10586a3d7925f481c175b8cc3ff259893878e52e8f9e9fde3ebe629280c1e",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p10-text-2017",
+   "kind": "NonFiniteValue",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "5f99d210555bd91eddd1bdf6608c6f8eeff3594271a7c635798be82062cc8ea5",
+   "bytes": 6993,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "text anchors [Point([NaN, 0.0, 0.0])]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "The NaN anchor is kept and the text is not drawn. The one reported difference is NaN not comparing equal to NaN.",
+     "save_sha256": "85a5e082ea693913306d3324ac5eca2b88f8d8e3725c85fe62eb0895bbda9e91",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "p10-text-latest",
+   "kind": "NonFiniteValue",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "8231154ce10709498f367b18daf33c0e948cdd7bc50afb7d22940f16a0623410",
+   "bytes": 6574,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "text anchors [Point([NaN, 0.0, 0.0])]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "The NaN anchor is kept and the text is not drawn. The one reported difference is NaN not comparing equal to NaN.",
+     "save_sha256": "4a60c62f4273617ff631ac993fcfb0ff99f4da8e4d1793f6958944379d767c1d",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "c3-down-2017",
+   "kind": "Control",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "f72bd26098ed505b5fc5013045d59dd361f635aed5bed138c8668344c0dec8b2",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, 0.0, -1.0]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the normal [0, 0, -1] is kept.",
+     "save_sha256": "a1f1d8d10a7ef5d29ec51f18941e8c2526595b3bf0f0959191e80cceccc12662",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "c3-down-latest",
+   "kind": "Control",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "c69c39e951e0fbefcaa566c7a2bf0c0ba3c401609075e389b36b8be5c021bb44",
+   "bytes": 6467,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "detail_as_written": "normal [0.0, 0.0, -1.0]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the normal [0, 0, -1] is kept.",
+     "save_sha256": "0cca5cab3a3b2f2214a0607b84daf0881bad8d53c74ce30c3487adf51cfe201b",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "c1-square-2017",
+   "kind": "Control",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "67b67d0b6c388885e5dc8374f6bc306fa1bcbe123f316950934b66ed4efbb032",
+   "bytes": 6824,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "08dfdd4f5a660527fa3eb11e6357e9090cfb5890d7bb706084b1dfc10f71bd9b",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "c1-square-latest",
+   "kind": "Control",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "d334fc89d083cbb2aafd88025c3783fc8f4bdca8fc6265db5931221cc8007136",
+   "bytes": 6459,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 1,
+    "instances": 0,
+    "vertices": 4
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "faf1bb7209ff537add060686bf5d99b1badaba27ed3351adc79e428cb555ff2c",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "c1-box-2017",
+   "kind": "Control",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "932d78e70878fa5cea558cb8b07c113f3106d2fee4059813bae20eb47da4721f",
+   "bytes": 7627,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 6,
+    "instances": 0,
+    "vertices": 8
+   },
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "6665cf2990592eb0904f19b4473518721f621a53d541ca9c0c75c94c19486f6e",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "c1-box-latest",
+   "kind": "Control",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "06944cdef8bcb952c8fac6218256f5017fd0caeb7df0d937c6fd493a9364e30a",
+   "bytes": 6725,
+   "counts": {
+    "curves": 0,
+    "definitions": 0,
+    "edges": 12,
+    "faces": 6,
+    "instances": 0,
+    "vertices": 8
+   },
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "4bd6851f8224f1a46389b2d6d8f59e53fd8a3cf7702015bee720c5146deb02a3",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "c2-mirrored-2017",
+   "kind": "Control",
+   "release": "2017",
+   "made": "public API",
+   "written": true,
+   "sha256": "5ee62fa64197b5907c003c859f246b8e3059520456cf1a5b0b8bcf271cef6b96",
+   "bytes": 8230,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 12,
+    "faces": 6,
+    "instances": 1,
+    "vertices": 8
+   },
+   "detail_as_written": "transforms [[-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 80.0, 0.0, 0.0, 1.0]]",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the mirrored placement is kept.",
+     "save_sha256": "f50753c61c25b3b7587d948cb123db4c67cecf40b4b36461947255422aef4da4",
+     "save_file": null
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the web app was given the latest-release probes only"
+    }
+   }
+  },
+  {
+   "name": "c2-mirrored-latest",
+   "kind": "Control",
+   "release": "latest",
+   "made": "public API",
+   "written": true,
+   "sha256": "5f77b8e757a243ddb9f804c45e1bfae90c972c63af593c823b8481c15c4378e2",
+   "bytes": 6947,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 12,
+    "faces": 6,
+    "instances": 1,
+    "vertices": 8
+   },
+   "detail_as_written": "transforms [[-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 80.0, 0.0, 0.0, 1.0]]",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "Make 2017 was given the release 2017 probes only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference; the mirrored placement is kept.",
+     "save_sha256": "e76e7e2db534d405cd6334dc85277603bd094e7c4be75fce41ac3298c02bf974",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "p19-radius-2017",
+   "kind": "ArcRadiusMismatch",
+   "release": "2017",
+   "made": null,
+   "written": false,
+   "reason": "the stream container stores no arc radius, so a release 2017 file cannot hold the condition",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the probe was not written"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the probe was not written"
+    }
+   }
+  }
+ ]
+}

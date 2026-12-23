@@ -2124,7 +2124,7 @@ fn bounds_in(
 
 /// The edges at an arc's start and end angle, which its curve record
 /// names first and last (§16.4) whichever way the edges run and wherever
-/// their storage starts. Each edge is placed by the angle of its middle,
+/// their storage starts. Each edge is placed by the parameter of its middle,
 /// counted from the middle of the sweep, so a frame a few degrees off its
 /// edges, or a full circle's seam, still finds the nearest edge.
 fn arc_end_edges(members: &[usize], arc: &crate::Arc, m: &crate::Mesh) -> Option<(usize, usize)> {
@@ -2140,9 +2140,8 @@ fn arc_end_edges(members: &[usize], arc: &crate::Arc, m: &crate::Mesh) -> Option
     let place = |i: usize| -> f64 {
         let e = &m.edges[i];
         let (a, b) = (m.vertices[e.v0 as usize], m.vertices[e.v1 as usize]);
-        let d: [f64; 3] = std::array::from_fn(|k| (a[k] + b[k]) / 2.0 - arc.center_m[k]);
-        let dot = |v: [f64; 3]| d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
-        let angle = dot(arc.y_axis_m).atan2(dot(arc.x_axis_m));
+        let middle: [f64; 3] = std::array::from_fn(|k| (a[k] + b[k]) / 2.0);
+        let angle = crate::mesh::arc_parameter(arc.center_m, arc.x_axis_m, arc.y_axis_m, middle);
         (angle - half + PI).rem_euclid(TAU) - PI
     };
     let places = || members.iter().map(|&i| (place(i), i));
@@ -2324,12 +2323,32 @@ fn face_record(
             .collect();
         Record::kids(0x1194, vec![Record::kids(0x1195, uses)])
     };
-    let mut loops = vec![loop_of(&f.outer)];
+    // A ring wound against the stored normal is turned, as the stream
+    // writer turns it, so that both containers hold the same face. A ring
+    // that bounds no area, or has a point that is not finite, is left as
+    // it is: the reader keeps the outer loop as stored and turns every
+    // hole, whatever its sum.
+    let along = |ring: &[u32]| {
+        if crate::stream_build::bounds_no_area(ring, &m.vertices) {
+            return true;
+        }
+        let w = crate::stream_build::newell(ring, &m.vertices);
+        let n = f.normal;
+        let d = w[0] * n[0] + w[1] * n[1] + w[2] * n[2];
+        d >= 0.0 || d.is_nan()
+    };
+    let mut outer = f.outer.clone();
+    if !along(&outer) {
+        outer.reverse();
+    }
+    let mut loops = vec![loop_of(&outer)];
     for h in &f.holes {
         // The reader reverses inner loops into its hole convention;
         // storage order is the opposite.
         let mut r = h.clone();
-        r.reverse();
+        if along(&r) {
+            r.reverse();
+        }
         loops.push(loop_of(&r));
     }
     kids.push(Record::kids(0x0DAE, loops));
@@ -2991,6 +3010,9 @@ fn build_document(
     let image_materials = crate::stream_build::image_materials(model);
     let (mut lost_unread, mut lost_material, mut lost_chars) = (0, 0, 0);
     let mut lost_flags = 0;
+    // Colorized textures whose color has an alpha: material.xml holds the
+    // color's red, green and blue only (§16.6).
+    let mut lost_alpha = 0;
     // Dictionaries whose carried block held records the model does not and
     // is not written.
     let mut lost_unknown = model.carried.unknown_dropped(carried);
@@ -3114,6 +3136,7 @@ fn build_document(
                     }
                 }
                 let avg = avg_rgba.unwrap_or([128, 128, 128, 255]);
+                lost_alpha += usize::from(*colorized && avg[3] != 255);
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
                     with_block(archive_xml::textured_material_xml(
@@ -3615,25 +3638,26 @@ fn build_document(
             })
             .collect();
         let folder = folder_name(&s.name, &mut style_folders);
-        // A model read from the 2026 container holds each style's stored
-        // settings, the active one's too, which may differ from the
-        // current ones (§16.14). From a stream source the active style
-        // carries the document's current settings, as SketchUp's own
-        // conversion writes it. A style read without its style document
-        // holds no settings of its own; one whose document holds only
-        // zeros looks the same, so the reader's list tells them apart.
+        // A style's settings are written as the model holds them, the
+        // active style's too, which may differ from the current ones
+        // (§16.14). From a stream source the active style carries the
+        // document's current settings, as SketchUp's own conversion writes
+        // it. A style read without its style document holds no settings of
+        // its own; one whose document holds only zeros looks the same, so
+        // the reader's list tells them apart.
         let no_document = !carried.has_document(&s.name)
             && s.settings == crate::RenderingOptions::default()
             && s.items.is_empty()
             && s.strokes.is_none();
         let settings = if i == active_style
-            && (model.container != crate::ctx::Container::Archive || no_document)
+            && (model.container == crate::ctx::Container::Stream || no_document)
         {
             model.rendering.as_ref().unwrap_or(&s.settings)
         } else {
             &s.settings
         };
-        let document = |view: Option<archive_xml::ViewSettings<'_>>| {
+        let document = |settings: &RenderingOptions,
+                        view: Option<archive_xml::ViewSettings<'_>>| {
             archive_xml::style_xml(
                 row,
                 &s.name,
@@ -3646,11 +3670,14 @@ fn build_document(
                 carried.old_colours(Some(i)),
             )
         };
-        let xml = document(Some(named_view));
-        // The modified flag compares the style's own settings. This document
-        // is not written, so what it drops is not counted.
+        let xml = document(settings, Some(named_view));
+        // The modified flag compares the style's own settings as they are
+        // written: the default fill style off, as `named_view` writes it.
+        // This document is not written, so what it drops is not counted.
         if i == active_style {
-            active_xml = archive_xml::counting(|| document(None)).0;
+            let mut written = settings.clone();
+            written.default_section_fill_style = Some(false);
+            active_xml = archive_xml::counting(|| document(&written, None)).0;
         }
         doc.set_entry(&format!("styles/{folder}/style.xml"), xml.into_bytes());
         stroke_entries(&mut doc, &folder, s.strokes.as_ref());
@@ -3682,6 +3709,15 @@ fn build_document(
     let current_style = model.features.current_style.as_ref();
     let current_name = current_style.map_or(current_name, |c| c.name.clone());
     let current_folder = folder_name(&current_name, &mut style_folders);
+    // The record's name is its folder's: a name another folder has, or
+    // one a folder name cannot hold, is written changed.
+    if let Some(c) = current_style.filter(|c| c.name != current_folder) {
+        doc.notes.push(format!(
+            "the current-settings record is written as {current_folder}: its name {} is a \
+             folder of the archive already, or holds a character a folder name cannot",
+            c.name
+        ));
+    }
     // The current-settings document carries the style's own name; only
     // its folder ends in `_1`. Its settings and items may differ from the
     // active style's (§16.14), so a model read from the 2026 container
@@ -3729,10 +3765,16 @@ fn build_document(
         )
     };
     let written = current_xml(current_settings, &current_items, current_strokes);
-    // The modified flag (§16.14) compares settings: the source's while the
-    // current settings are as read, and after an edit whether a style
-    // setting is apart from the active style.
+    // The modified flag (§16.14): set where the record says so, and
+    // otherwise by comparing settings: the source's while the current
+    // settings are as read, and after an edit whether a style setting is
+    // apart from the active style. After an edit the caller's flag forces
+    // it only when the caller raised it: a record as read that already
+    // had the flag set is no word of the caller's, so the flag follows
+    // the settings and an edit back clears it.
+    let given = current_style.is_some_and(|c| c.modified);
     let modified = match carried.edited(view) {
+        Some(w) if given && !w.record_as_read.as_ref().is_some_and(|r| r.modified) => true,
         Some(w) => {
             // Compared alone, never written: not counted.
             let (before, _) = archive_xml::counting(|| match &w.as_read {
@@ -3742,12 +3784,15 @@ fn build_document(
             crate::archive_settings::style_setting_differs(&written, &active_xml, &before)
         }
         None => {
-            // The active style's own settings, apart from those read.
-            current_style.is_some_and(|c| c.modified)
+            // The active style's own settings, apart from those read. Its
+            // default fill style is never written, so it takes no part.
+            given
                 || carried.active_style(active_style).is_some_and(|read| {
-                    styles
-                        .get(active_style)
-                        .is_some_and(|s| !s.settings.same_bits(read))
+                    styles.get(active_style).is_some_and(|s| {
+                        let mut own = s.settings.clone();
+                        own.default_section_fill_style = read.default_section_fill_style;
+                        !own.same_bits(read)
+                    })
                 })
         }
     };
@@ -3938,7 +3983,8 @@ fn build_document(
             // A 2017 page saves one hidden-geometry property; 2026 splits
             // it in two. A page that already holds a bit past the 2017 ones
             // (a page read from a 2026 file) has its own.
-            if s.saved.has(SceneProperties::HIDDEN_GEOMETRY) && s.saved.0 < 128 {
+            // Bit 512 says nothing of that: a stream page may hold it.
+            if s.saved.has(SceneProperties::HIDDEN_GEOMETRY) && (s.saved.0 & !512) < 128 {
                 bits |= SceneProperties::HIDDEN_GEOMETRY_2 | SceneProperties::HIDDEN_OBJECTS;
             }
             let mut kids = vec![
@@ -4587,6 +4633,11 @@ fn build_document(
             "{lost_chars} characters XML 1.0 cannot carry are left out of material dictionaries"
         ));
     }
+    if lost_alpha > 0 {
+        doc.notes.push(format!(
+            "{lost_alpha} colorized textured materials have a color alpha, which material.xml does not hold, and it is left out"
+        ));
+    }
     if lost_flags > 0 {
         doc.notes.push(format!(
             "{lost_flags} dictionaries of materials have a flag, which material.xml does not hold, and it is left out"
@@ -4602,6 +4653,7 @@ fn build_document(
         doc.notes.push(deep_note(tables.lost.deep));
     }
     doc.notes.extend(model.dictionary_cut_note());
+    doc.notes.extend(model.camera_up_note());
     doc.notes.extend(model.earlier_copy_note());
     doc.reorder_entries();
     Ok(doc)

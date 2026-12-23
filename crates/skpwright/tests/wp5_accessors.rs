@@ -609,7 +609,7 @@ fn scenes_styles_and_model_level_values_agree() {
             assert_eq!(r.style(), style.map(|i| styles[i]), "{name}");
             let hidden: Vec<_> = s.hidden_layers.iter().map(|&i| ids.layers[i]).collect();
             assert_eq!(r.hidden_layers(), hidden, "{name}");
-            // B1: every entity that is not a vertex with each id.
+            // B1: one entity, not a vertex, for each id that one holds.
             let listed = r.hidden_entities();
             assert!(
                 !listed.iter().any(|e| matches!(e, EntityId::Vertex(_))),
@@ -622,8 +622,8 @@ fn scenes_styles_and_model_level_values_agree() {
             wanted.sort_unstable();
             wanted.dedup();
             let want: Vec<u32> = wanted
-                .iter()
-                .flat_map(|&p| others.iter().copied().filter(move |&x| x == p && p != 0))
+                .into_iter()
+                .filter(|&p| p != 0 && others.contains(&p))
                 .collect();
             assert_eq!(got, want, "{name}");
             // R5.2: every section plane with each id, and no other.

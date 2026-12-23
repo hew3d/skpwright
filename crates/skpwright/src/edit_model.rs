@@ -13,11 +13,11 @@ use crate::model::geo_located_in;
 use crate::twin::Length;
 use crate::{
     Animation, AttrValue, Attribute, Attributes, Axes, Camera, Classification, ClassificationId,
-    Crs, DefinitionId, Dictionary, DimensionDefaults, Entities, Environment, EnvironmentId, Error,
-    GeoLocation, HatchPattern, HatchPatternId, LayerId, MaterialId, Model, Owner, Procedure,
-    ProcedureData, ProcedureId, ProcedureKind, ProcedureResult, RenderHatch, RenderingOptions,
-    SceneId, ShadowInfo, Snap, SnapData, SnapId, StyleId, TextDefaults, Units, Value, Watermark,
-    WatermarkId,
+    Crs, CurrentStyle, DefinitionId, Dictionary, DimensionDefaults, Entities, Environment,
+    EnvironmentId, Error, GeoLocation, HatchPattern, HatchPatternId, LayerId, MaterialId, Model,
+    Owner, Procedure, ProcedureData, ProcedureId, ProcedureKind, ProcedureResult, RenderHatch,
+    RenderingOptions, SceneId, ShadowInfo, Snap, SnapData, SnapId, StyleId, TextDefaults, Units,
+    Value, Watermark, WatermarkId,
 };
 
 /// The names of the geo-location entries.
@@ -174,6 +174,26 @@ impl Model {
     pub fn set_render_hatch(&mut self, hatch: Option<RenderHatch>) -> Result<(), Error> {
         if !same(&self.raw.features.render_hatch, &hatch) {
             self.raw.features.render_hatch = hatch;
+            self.changed = true;
+        }
+        Ok(())
+    }
+
+    /// Set or remove the current-settings style record. The name and the
+    /// description are stored as given. The modified flag is written set
+    /// when the record says so, and also whenever a setting the active
+    /// style holds differs from the display settings, whatever the record
+    /// says. A model built in code that holds no record is written with the
+    /// flag clear even where its display settings differ from its active
+    /// style. The record's name is its folder's name in the archive: a name
+    /// the active style's folder already has, or one holding a character a
+    /// folder name cannot, is changed when the file is written, with a
+    /// note. [`set_active_style`](Self::set_active_style) renames a held
+    /// record, so set the active style first. A stream-container file does
+    /// not hold the record.
+    pub fn set_current_style(&mut self, current: Option<CurrentStyle>) -> Result<(), Error> {
+        if self.raw.features.current_style != current {
+            self.raw.features.current_style = current;
             self.changed = true;
         }
         Ok(())
@@ -480,6 +500,28 @@ impl Model {
                 description: String::new(),
             });
         }
+    }
+
+    /// Set the description of the procedure kind of a name in
+    /// [`procedure_kinds`](Self::procedure_kinds). A name the registry does
+    /// not hold is added with it: a registry can hold a kind that no
+    /// procedure uses.
+    pub fn set_procedure_kind_description(
+        &mut self,
+        name: &str,
+        description: &str,
+    ) -> Result<(), Error> {
+        let kinds = &mut self.raw.features.procedure_kinds;
+        match kinds.iter_mut().find(|k| k.name == name) {
+            Some(kind) if kind.description == description => return Ok(()),
+            Some(kind) => kind.description = description.into(),
+            None => kinds.push(ProcedureKind {
+                name: name.into(),
+                description: description.into(),
+            }),
+        }
+        self.changed = true;
+        Ok(())
     }
 
     /// Add the procedure that made a definition's content, one at most for

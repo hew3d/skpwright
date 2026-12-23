@@ -720,6 +720,7 @@ pub fn component_tree(
             thumbnail_camera: None,
             flag: true,
             point_m: [0.0; 3],
+            twin: Default::default(),
         })
         .collect();
     let instances = insts

@@ -464,8 +464,9 @@ fn the_table_has_the_target_rows() {
     assert!(ROWS.len() >= 7);
 }
 
-/// Decision 18: a default section fill style that is on only in a style is
-/// noted by the rows that do not hold it, once, also when the view has it on.
+/// A named style is written with the default section fill style off by every
+/// row, those of 2027 too, and that is noted once, also when the view has it
+/// on. The view alone on is held by 2027 without a note.
 #[test]
 fn default_section_fill_style_of_a_style_is_noted_once() {
     let on = common::model("2027/j-sec-defaultfill.skp");
@@ -491,14 +492,13 @@ fn default_section_fill_style_of_a_style_is_noted_once() {
             .cloned()
             .collect::<Vec<_>>()
     };
+    assert!(noted(&on, Release::R2027).is_empty());
     for (release, label, ..) in TARGETS {
         let notes = noted(&style_only, release);
-        let lacks = release != Release::R2027;
-        assert_eq!(notes.len(), usize::from(lacks), "{label}: {notes:?}");
+        assert_eq!(notes.len(), 1, "{label}: {notes:?}");
         assert!(notes.iter().all(|n| n.contains("1 left out")), "{notes:?}");
         let notes = noted(&both, release);
-        let expected = usize::from(release != Release::R2027);
-        assert_eq!(notes.len(), expected, "{label}: {notes:?}");
+        assert_eq!(notes.len(), 1, "{label}: {notes:?}");
     }
 }
 

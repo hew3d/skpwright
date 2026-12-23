@@ -98,8 +98,17 @@ impl Model {
     /// the writer leaves out; a release of 2021 to 2027 writes the archive
     /// container. The same model and options (an env set with
     /// [`WriteOptions::env`]) give the same bytes.
+    ///
+    /// The model is checked first, as [`validate`](Self::validate) checks
+    /// it. A finding that the SketchUp of the release's container does not
+    /// open is an [`ErrorKind::InvalidModel`](crate::ErrorKind::InvalidModel);
+    /// one it changes is noted, one note per kind, after the writer's notes.
+    /// [`WriteOptions::unchecked`] writes without the check.
     pub fn to_bytes(&self, options: &WriteOptions) -> Result<Written, Error> {
-        self.raw.to_bytes(options)
+        let found = crate::validate::gate(self, options)?;
+        let mut written = self.raw.to_bytes(options)?;
+        written.notes.extend(found);
+        Ok(written)
     }
 
     /// Write the model to `path` as [`to_bytes`](Self::to_bytes) gives it,
@@ -109,7 +118,9 @@ impl Model {
         path: impl AsRef<Path>,
         options: &WriteOptions,
     ) -> Result<Vec<Note>, Error> {
-        self.raw.write(path, options)
+        let written = self.to_bytes(options)?;
+        std::fs::write(path, &written.bytes).map_err(|e| Error::io(&e))?;
+        Ok(written.notes)
     }
 
     /// The model as JSON text.

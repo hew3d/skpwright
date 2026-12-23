@@ -188,6 +188,7 @@ impl StreamDocument {
             .map_err(|e| Error::internal(format!("the written file does not read back: {e}")))?;
         doc.notes = built.notes;
         doc.notes.extend(model.dictionary_cut_note());
+        doc.notes.extend(model.camera_up_note());
         doc.notes.extend(model.earlier_copy_note());
         Ok(doc)
     }

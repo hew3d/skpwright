@@ -123,7 +123,7 @@ fn named_ids(m: &RawModel) -> HashSet<u32> {
 }
 
 /// By definition, its place in the order the definitions are written.
-fn written_places(m: &RawModel) -> Vec<usize> {
+pub(crate) fn written_places(m: &RawModel) -> Vec<usize> {
     let mut places = vec![usize::MAX; m.definitions.len()];
     if let Ok(written) = definition_order(m) {
         for (place, at) in written.into_iter().enumerate() {
