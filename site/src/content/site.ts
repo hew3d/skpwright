@@ -109,12 +109,12 @@ export const libraries: readonly LibraryText[] = [
     about:
       'The library itself: a pure-Rust crate whose only dependency is a DEFLATE decoder.',
     exampleCaption: 'Convert chair.skp for SketchUp 2017 and print what that release cannot hold. Every release has a constant, Release::R3 to Release::R2027.',
-    example: `use skpwright::{Model, Release};
+    example: `use skpwright::{Model, Release, WriteOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model = Model::read("chair.skp")?;
-    let (bytes, notes) = model.to_release(Release::R2017)?;
-    std::fs::write("chair-2017.skp", bytes)?;
+    let options = WriteOptions::new().release(Release::R2017);
+    let notes = model.write("chair-2017.skp", &options)?;
     for note in notes {
         eprintln!("{note}");
     }

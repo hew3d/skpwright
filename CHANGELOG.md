@@ -4,9 +4,11 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
-## [0.10.0]
+## [0.10.0] (2026-12-22)
 
 `Model` has a new Rust API: no public field, a typed handle for every entity, one unit, and calls to add, remove and change everything the reader produces. A handle stays valid until its entity is removed, and no call leaves a reference to something that is gone. This release breaks every Rust caller that reads a field of `Model`; the tables under **Migrating from 0.9.0** give the call for each field. The struct of 0.9.0 is kept, unchanged, as `unstable::raw::RawModel`. A file read and written back at a named release is byte for byte what 0.9.0 writes. The command-line tool, the C ABI, the JSON output, the npm package and the Python package behave as in 0.9.0.
+
+0.9.0 was not published, so this release also carries its changes, listed under 0.9.0 below. A caller moving from 0.8.0 applies **Migrating from 0.8.0** first, then **Migrating from 0.9.0**. The command-line tool, the C ABI, the npm package and the Python package behave as in 0.8.0, and every file of the corpus converts to the same content as with 0.8.0.
 
 ### Added
 
@@ -123,7 +125,9 @@ Fields with no stable call. Each is kept as read and written as before, and is r
 | `carried` | the values kept for an unchanged round trip (`docs/WRITING.md`) |
 | `GeometryRun::start`, `end`, `top_level`, `frame`, `resolved`, `relationships`, `container_flags`, `Instance::offset` and `slot` | positions and statistics of the file as read |
 
-## [0.9.0]
+## 0.9.0 (not published)
+
+This version was not published. Its changes ship in 0.10.0.
 
 The Rust API of the core crate is smaller and typed, ahead of 1.0. Errors carry a kind, `Release` is the one way to name a target, one `Document` serves both kinds of file, and everything no outside caller needs moves behind an `unstable` feature. This release breaks Rust callers and has no deprecated aliases; the table under **Migrating from 0.8.0** gives the replacement for each removed name. The command-line tool, the C ABI, the npm package and the Python package behave as in 0.8.0.
 
@@ -598,7 +602,7 @@ The first release: a clean-room specification and reader for the SketchUp 2017 `
 - **Docs:** The SDK guide and the development retrospective and roadmap.
 
 [Unreleased]: https://github.com/hew3d/skpwright/compare/v0.10.0...HEAD
-[0.10.0]: https://github.com/hew3d/skpwright/compare/v0.9.0...v0.10.0
+[0.10.0]: https://github.com/hew3d/skpwright/compare/v0.8.0...v0.10.0
 [0.8.0]: https://github.com/hew3d/skpwright/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/hew3d/skpwright/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/hew3d/skpwright/compare/v0.6.1...v0.7.0
