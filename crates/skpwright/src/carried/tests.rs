@@ -608,7 +608,7 @@ fn a_removal_of_entities_leaves_the_others_their_blocks() {
 
 #[test]
 fn a_moved_placement_gives_up_its_blocks_alone() {
-    let mut moved = 0;
+    let (mut moved, mut images) = (0, 0);
     for name in FILES {
         for bare in [false, true] {
             let m = filled(name, bare);
@@ -623,9 +623,20 @@ fn a_moved_placement_gives_up_its_blocks_alone() {
                 assert_eq!(gone, own);
                 moved += 1;
             }
+            let ids: Vec<_> = m.images(Entities::Root).take(2).collect();
+            for (i, id) in ids.into_iter().enumerate() {
+                let mut m = m.clone();
+                let d = m.add_definition("to", DefinitionKind::Component).unwrap();
+                let root = m.raw.geometry.iter().position(|r| r.def_index.is_none());
+                let own = blocks(&m, Owner::Image(root.unwrap(), i));
+                let to = Entities::Definition(d);
+                let gone = lost(&mut m, |m| m.move_image(id, to).unwrap());
+                assert_eq!(gone, own);
+                images += 1;
+            }
         }
     }
-    assert!(moved > 0);
+    assert!(moved > 0 && images > 0);
 }
 
 #[test]

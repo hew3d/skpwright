@@ -78,6 +78,13 @@ pub fn parse_header(d: &[u8]) -> Option<Header> {
     })
 }
 
+/// The two leading string records: document type and version.
+pub(crate) fn strings(d: &[u8]) -> Option<(String, String)> {
+    let (first, off) = read_str_record(d, 0)?;
+    let (version, _) = read_str_record(d, off)?;
+    Some((first, version))
+}
+
 /// Offset just past the two leading string records (document type and
 /// version) — where the archive container's ZIP archive follows.
 pub(crate) fn strings_end(d: &[u8]) -> Option<usize> {

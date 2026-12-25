@@ -77,6 +77,9 @@ impl Model {
     ///
     /// Each anomaly of the read is recorded in
     /// [`diagnostics`](Self::diagnostics).
+    ///
+    /// Bytes of neither container give the error [`inspect`](crate::inspect)
+    /// gives for them.
     pub fn parse(bytes: &[u8]) -> Result<Model, Error> {
         RawModel::parse(bytes).map(Model::from_raw)
     }
@@ -164,6 +167,25 @@ impl Model {
     /// `{17.3.116}`; empty for a model not read from a file.
     pub fn version(&self) -> &str {
         &self.raw.version
+    }
+
+    /// Whether the whole-file read of a stream-container file ran out of
+    /// data, which is what a file that ends before its records do gives.
+    /// The model is then what the reader that followed could build.
+    ///
+    /// `true` is not proof of a cut: a whole file with a damaged count or
+    /// string length that reaches past the end of the data gives it too.
+    /// `false` is not proof of a complete file: a cut file that the
+    /// whole-file read refuses for another reason before it reaches the
+    /// cut, or whose version names no release it holds, gives `false`.
+    ///
+    /// Always `false` for a model read from the 2021+ container, since
+    /// such a file with its end missing does not read and
+    /// [`parse`](Self::parse) returns
+    /// [`ErrorKind::Damaged`](crate::ErrorKind::Damaged), and for a model
+    /// built in code.
+    pub fn is_cut_short(&self) -> bool {
+        self.raw.cut_short
     }
 
     /// The release of the file the model was read from, by the major

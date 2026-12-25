@@ -1,8 +1,9 @@
-//! `detect_container`, `inspect` and `FileInfo` (design D4).
+//! `detect_container`, `inspect`, `FileInfo` and `header_version` (design
+//! D4), and `Model::is_cut_short` on a stream file cut short.
 
 use std::path::PathBuf;
 
-use skpwright::{detect_container, inspect, Container, ErrorKind, Release};
+use skpwright::{detect_container, header_version, inspect, Container, ErrorKind, Model, Release};
 
 fn corpus(rel: &str) -> Vec<u8> {
     std::fs::read(
@@ -140,4 +141,65 @@ fn a_loop_that_does_not_close_has_a_finding_kind() {
     use skpwright::FindingKind;
     assert!(FindingKind::ALL.contains(&FindingKind::OpenLoop));
     assert_eq!(FindingKind::OpenLoop.describe(), "loops that do not close");
+}
+
+#[test]
+fn header_version_is_the_version_text_of_inspect() {
+    for rel in ["2017/box.skp", "2026/box.skp", "3/annotation-order.skp"] {
+        let d = corpus(rel);
+        let version = inspect(&d).unwrap().version;
+        assert_eq!(
+            header_version(&d).as_deref(),
+            Some(version.as_str()),
+            "{rel}"
+        );
+    }
+}
+
+#[test]
+fn header_version_reads_a_header_whatever_follows_it() {
+    let d = corpus("2017/box.skp");
+    let mut cut = d[..0x50].to_vec();
+    cut.extend([0u8; 4096]);
+    assert_eq!(header_version(&cut).as_deref(), Some("{17.3.116}"));
+}
+
+#[test]
+fn header_version_is_none_without_a_header() {
+    assert_eq!(header_version(&[]), None);
+    assert_eq!(header_version(&[0u8; 4096]), None);
+    assert_eq!(header_version(&corpus("README.md")), None);
+}
+
+#[test]
+fn a_whole_file_is_not_cut_short() {
+    for rel in ["2017/box.skp", "2026/box.skp"] {
+        let m = Model::parse(&corpus(rel)).unwrap();
+        assert!(!m.is_cut_short(), "{rel}");
+    }
+    assert!(!Model::new().is_cut_short());
+}
+
+#[test]
+fn a_stream_file_cut_short_reads_flagged_or_not_at_all() {
+    let d = corpus("2017/box.skp");
+    let mut flagged = 0;
+    for percent in [25, 50, 75] {
+        let cut = &d[..d.len() * percent / 100];
+        match Model::parse(cut) {
+            Err(_) => {}
+            Ok(m) => {
+                assert!(m.is_cut_short(), "{percent} percent read unflagged");
+                flagged += 1;
+            }
+        }
+    }
+    assert!(flagged > 0, "no cut of the file read");
+}
+
+#[test]
+fn an_archive_file_cut_short_is_damaged_not_flagged() {
+    let d = corpus("2026/box.skp");
+    let err = Model::parse(&d[..d.len() / 2]).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Damaged);
 }

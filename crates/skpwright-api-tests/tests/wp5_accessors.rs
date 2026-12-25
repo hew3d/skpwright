@@ -799,6 +799,66 @@ fn a_material_with_no_texture_has_no_uv_map() {
     assert!(empty.uv_map(f, Side::Front, mat).is_none());
 }
 
+// uv_map_sized
+
+#[test]
+fn uv_map_sized_at_the_material_size_is_uv_map_and_halves_at_double() {
+    let m = read("2017/uv-quad.skp");
+    let mut checked = 0;
+    for c in containers(&m) {
+        for f in m.faces(c) {
+            let face = m.face(f).unwrap();
+            // the quad is painted on its back; either side is checked where painted
+            for (side, painted) in [
+                (Side::Front, face.front_material()),
+                (Side::Back, face.back_material()),
+            ] {
+                let Some(mat) = painted else {
+                    continue;
+                };
+                let Some(texture) = m.material(mat).unwrap().texture() else {
+                    continue;
+                };
+                let size = texture.size();
+                let base = m.uv_map(f, side, mat).unwrap();
+                let sized = m.uv_map_sized(f, side, size).unwrap();
+                let double = m
+                    .uv_map_sized(f, side, [size[0] * 2.0, size[1] * 2.0])
+                    .unwrap();
+                for p in face.outer().points() {
+                    let (a, b, d) = (base.apply(p), sized.apply(p), double.apply(p));
+                    assert!(near(a[0], b[0]) && near(a[1], b[1]), "{a:?} {b:?}");
+                    assert!(near(d[0] * 2.0, a[0]) && near(d[1] * 2.0, a[1]), "{d:?}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn uv_map_sized_refuses_a_size_that_is_not_finite_or_not_above_zero() {
+    let m = read("2017/uv-quad.skp");
+    let f = containers(&m)
+        .into_iter()
+        .flat_map(|c| m.faces(c))
+        .next()
+        .unwrap();
+    for size in [
+        [0.0, 1.0],
+        [1.0, 0.0],
+        [-1.0, 1.0],
+        [f64::NAN, 1.0],
+        [1.0, f64::INFINITY],
+    ] {
+        assert!(m.uv_map_sized(f, Side::Front, size).is_none(), "{size:?}");
+    }
+    assert!(Model::new()
+        .uv_map_sized(f, Side::Front, [1.0, 1.0])
+        .is_none());
+}
+
 // effective_material
 
 #[test]

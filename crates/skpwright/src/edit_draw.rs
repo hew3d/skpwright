@@ -620,8 +620,7 @@ impl Model {
             casts_shadows: false,
             receives_shadows: true,
         };
-        let (within, n) = self.push_element(within, Elem::Image, run, |r| &mut r.images, placement);
-        Ok((definition, ImageId { within, n }))
+        Ok((definition, self.push_image(run, placement)))
     }
 }
 
@@ -630,6 +629,9 @@ impl Model {
     /// file ties together. What a relationship means is not decoded. A
     /// stored pair whose identifier names no entity, or more than one, is
     /// left out.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn relationships(&self, within: Entities) -> Vec<(EntityId, EntityId)> {
         let Some(run) = self.run(within) else {
             return Vec::new();

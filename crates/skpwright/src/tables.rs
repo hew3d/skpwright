@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::handles::Container;
 use crate::weld::Weld;
-use crate::{DefinitionId, Entities, InstanceId, LayerFolder, PlacedInstance, RawModel};
+use crate::{DefinitionId, Entities, ImageId, InstanceId, LayerFolder, PlacedInstance, RawModel};
 
 /// Position to handle number and back, for one list.
 #[derive(Debug, Clone, Default)]
@@ -107,10 +107,9 @@ impl Table {
     }
 }
 
-/// The kinds of list a container holds.
+/// The kinds of list a container holds whose entries never leave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Elem {
-    Image,
     Vertex,
     Edge,
     Face,
@@ -170,9 +169,9 @@ impl Elements {
     }
 }
 
-/// The number of placements in each run, as a Fenwick tree: the place where
-/// a run starts, and a change to one run's number, cost the logarithm of the
-/// number of runs, however many runs follow.
+/// The number of placements, or of images, in each run, as a Fenwick tree:
+/// the place where a run starts, and a change to one run's number, cost the
+/// logarithm of the number of runs, however many runs follow.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RunStarts {
     /// Entry `i - 1` is the sum over the runs from `i - (i & -i)` up to
@@ -258,7 +257,8 @@ impl RunStarts {
 /// Every table of a model.
 ///
 /// Placements are numbered over the runs in order: that number is a
-/// placement's place, and `instances` maps it to the handle.
+/// placement's place, and `instances` maps it to the handle. Images are
+/// numbered the same way, in `images`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tables {
     pub(crate) materials: Table,
@@ -297,6 +297,8 @@ pub(crate) struct Tables {
     pub(crate) welds: HashMap<Container, Weld>,
     /// The handles of the placements of every run, in run order.
     pub(crate) instances: Table,
+    /// The handles of the images of every run, in run order.
+    pub(crate) images: Table,
     /// By raw run position, the container that owns the run.
     run_owner: Vec<Option<Entities>>,
     /// The position in `RawModel::geometry` of the model's own run.
@@ -305,6 +307,8 @@ pub(crate) struct Tables {
     definition_runs: Vec<Option<usize>>,
     /// By raw run position, the number of placements in the runs before it.
     pub(crate) run_first: RunStarts,
+    /// As `run_first`, for the images.
+    pub(crate) image_first: RunStarts,
     /// `None` once row `k` of `RawModel::instances` is the row of placement
     /// `k`, for every placement, rows of none following; a new or a changed
     /// list of placements requires that. Else, by placement, the position
@@ -346,10 +350,12 @@ impl Tables {
             greatest_key: None,
             welds: HashMap::new(),
             instances: Table::default(),
+            images: Table::new(m.geometry.iter().map(|r| r.images.len()).sum()),
             root_run: None,
             definition_runs: Vec::new(),
             run_owner: Vec::new(),
             run_first: RunStarts::default(),
+            image_first: RunStarts::new(m.geometry.iter().map(|r| r.images.len())),
             rows: None,
             carrying: false,
             holding_loops: false,
@@ -462,10 +468,26 @@ impl Tables {
     /// the container that owns the run. `None` for a removed placement and
     /// for one in a run no container owns.
     pub(crate) fn placement(&self, id: InstanceId) -> Option<(usize, usize, Entities)> {
-        let at = self.instances.position(id.0)?;
-        let run = self.run_first.run_at(at);
-        let within = (*self.run_owner.get(run)?)?;
-        Some((run, at - self.run_first.first(run), within))
+        self.held(&self.run_first, self.instances.position(id.0)?)
+    }
+
+    /// The handle of the image at `position` of the run at `run`, which
+    /// holds it.
+    pub(crate) fn image_at(&self, run: usize, position: usize) -> ImageId {
+        let first = self.image_first.get(run).unwrap_or(0);
+        ImageId(self.images.id(first + position).unwrap_or(u32::MAX))
+    }
+
+    /// As [`placement`](Self::placement), for an image.
+    pub(crate) fn image(&self, id: ImageId) -> Option<(usize, usize, Entities)> {
+        self.held(&self.image_first, self.images.position(id.0)?)
+    }
+
+    /// The run of a place, the position in it and the container that owns
+    /// the run, if one does.
+    fn held(&self, starts: &RunStarts, at: usize) -> Option<(usize, usize, Entities)> {
+        let run = starts.run_at(at);
+        Some((run, at - starts.first(run), self.owner(run)?))
     }
 
     /// The container that owns the run at `run`.

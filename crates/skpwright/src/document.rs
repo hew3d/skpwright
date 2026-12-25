@@ -23,8 +23,8 @@ pub struct Document {
 }
 
 impl Document {
-    /// Open the bytes of a file of either container. A file of neither is
-    /// [`ErrorKind::NotSketchUp`](crate::ErrorKind::NotSketchUp). A file of
+    /// Open the bytes of a file of either container. Bytes of neither give
+    /// the error [`inspect`] gives for them. A file of
     /// the stream container must read exactly, since the setters need
     /// every entity site, so this refuses some files that [`verify`](crate::verify)
     /// accepts.
@@ -47,7 +47,7 @@ impl Document {
                     version,
                 })
             }
-            _ => Err(Error::not_sketchup("not a SketchUp .skp file".into())),
+            _ => Err(no_container(bytes, "not a SketchUp .skp file")),
         }
     }
 
@@ -274,7 +274,12 @@ pub struct FileInfo {
 /// Identify a file of either container without building its model. A
 /// stream file is read by its header alone. An archive file is opened as
 /// a [`Document`] is, and the error of that open is returned when it
-/// fails. Bytes of neither container are
+/// fails. Bytes of neither container that begin with a SketchUp header (see
+/// [`header_version`]) are
+/// [`ErrorKind::Damaged`](crate::ErrorKind::Damaged) when the header's
+/// version names a release, and
+/// [`ErrorKind::UnsupportedRelease`](crate::ErrorKind::UnsupportedRelease)
+/// otherwise. Bytes with no header are
 /// [`ErrorKind::NotSketchUp`](crate::ErrorKind::NotSketchUp).
 pub fn inspect(bytes: &[u8]) -> Result<FileInfo, Error> {
     let of = |container: Container, version: String| {
@@ -306,6 +311,30 @@ pub fn inspect(bytes: &[u8]) -> Result<FileInfo, Error> {
                 guid: None,
             })
         }
-        _ => Err(Error::not_sketchup("not a SketchUp .skp file".into())),
+        _ => Err(no_container(bytes, "not a SketchUp .skp file")),
+    }
+}
+
+/// The version text of a SketchUp header at the start of `bytes`,
+/// whatever follows it. `None` when the bytes do not begin with one.
+pub fn header_version(bytes: &[u8]) -> Option<String> {
+    // A header opens with the string `SketchUp Model` and the version (§2),
+    // in the copy that `header_info` reads.
+    let d = &bytes[crate::ctx::last_copy(bytes)..];
+    let (first, version) = crate::header::strings(d)?;
+    (first == "SketchUp Model").then_some(version)
+}
+
+/// The error for bytes that are of neither container; `not_sketchup` is
+/// the message when they have no SketchUp header either.
+pub(crate) fn no_container(bytes: &[u8], not_sketchup: &str) -> Error {
+    match header_version(bytes) {
+        None => Error::not_sketchup(not_sketchup.into()),
+        Some(v) if Release::of_version(&v).is_some() => Error::damaged(format!(
+            "damaged SketchUp file of version {v}: the body is of neither container"
+        )),
+        Some(v) => Error::unsupported_release(format!(
+            "unsupported SketchUp version {v}: the body is of neither container"
+        )),
     }
 }

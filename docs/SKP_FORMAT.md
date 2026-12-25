@@ -3979,11 +3979,28 @@ The keys are self-describing: `PageOptions` (`ShowTransition`,
 | `LengthFormat` | 0 decimal, 1 architectural, 3 fractional |
 | `LengthUnit` | 0 inches, 1 feet, 2 millimeters, 3 centimeters, 4 meters |
 | `LengthPrecision`, `AreaPrecision`, `VolumePrecision`, `AnglePrecision` | decimal places (fractions: 1/2^n) |
-| `LengthSnapEnabled` / `LengthSnapLength` | bool / f64 in the display unit |
+| `LengthSnapEnabled` / `LengthSnapLength` | bool / f64 inches, whatever `LengthUnit` says |
 | `AngleSnapEnabled` / `SnapAngle` | bool / f64 degrees |
 | `AreaUnit` | 0 in², 1 ft², 2 mm², 3 cm², 4 m², 5 yd² |
 | `VolumeUnit` | 0 in³, 1 ft³, 2 mm³, 3 cm³, 4 m³, 5 yd³, 6 liters, 7 US gallons |
 | `SuppressUnitsDisplay`, `ForceInchDisplay` | bool |
+
+The snap length is stored in inches. Files with other display units
+hold round lengths of those units, converted:
+
+| file | display | stored f64 | length | offset |
+|---|---|---|---|---|
+| `corpus/2017/single-line.skp` | meters | 0.003937007874015748 | 0.1 mm (1/254 in) | 0xd3d |
+| `corpus/2017/units-engineering.skp` | engineering (decimal feet) | 0.0012 | 0.0001 ft | 0x10cf |
+| `corpus/2021/SpacerConnector.skp` | millimeters | 0.03937007874015748 | 1 mm | 0x1c0 of `model.dat` |
+| `corpus/2022/minecraft_torch.skp` | meters | 0.3937007874015748 | 1 cm | 0x2b3 of `model.dat` |
+
+A change of display unit in the web app leaves the number as it was: the
+`unit-decin`, `-decft`, `-mm`, `-cm` and `-m` files of
+`corpus/pairs/webapp` all hold 1.0. The web app sets the length from a
+list of presets and takes no typed value. Its 1 mm preset, chosen in a
+model that displays millimeters, stored 0.03937007874015748, the number
+`SpacerConnector.skp` holds. That model is not in the corpus.
 
 2017 files carry `UnitsOptions` too. Those SketchUp 2017 saved lack
 the area and volume keys, and the conversion fills those in
@@ -3993,7 +4010,8 @@ this order after `ForceInchDisplay` (third-party components saved as
 drops them on save (a box written with them and re-saved). `LengthFormat` 2
 (engineering, feet with decimals) exists only in 2017 files: the
 conversion writes format 0 with `LengthUnit` 1 and keeps the precision
-and snap length.
+and, to one unit in the last place, the snap length (`corpus/2026`'s twin
+holds 0.0012000000000000001).
 
 The animation keys are Model Info ▸ Animation: `ShowTransition` (bool),
 `TransitionTime` (seconds), `SlideTime` (seconds each scene is shown),

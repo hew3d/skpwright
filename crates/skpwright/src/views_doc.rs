@@ -215,6 +215,10 @@ impl GeoLocation {
 
 impl Model {
     /// The scenes, in order.
+    ///
+    /// For a model as read, the order is that of the file's lists, the same
+    /// bytes give the same order on every read, and that order is part of the
+    /// API.
     pub fn scenes(&self) -> impl Iterator<Item = SceneId> + '_ {
         self.tables.scenes.ids().map(SceneId)
     }
@@ -230,6 +234,10 @@ impl Model {
     }
 
     /// The styles, in order.
+    ///
+    /// For a model as read, the order is that of the file's lists, the same
+    /// bytes give the same order on every read, and that order is part of the
+    /// API.
     pub fn styles(&self) -> impl Iterator<Item = StyleId> + '_ {
         self.tables.styles.ids().map(StyleId)
     }
@@ -243,6 +251,9 @@ impl Model {
     }
 
     /// The fonts of texts and dimensions, in order.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn fonts(&self) -> impl Iterator<Item = FontId> + '_ {
         self.tables.fonts.ids().map(FontId)
     }
@@ -256,6 +267,9 @@ impl Model {
     }
 
     /// The watermarks of the current view, in order.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn watermarks(&self) -> impl Iterator<Item = WatermarkId> + '_ {
         self.tables.watermarks.ids().map(WatermarkId)
     }
@@ -269,6 +283,9 @@ impl Model {
     }
 
     /// The classification schemas, in order.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn classifications(&self) -> impl Iterator<Item = ClassificationId> + '_ {
         self.tables.classifications.ids().map(ClassificationId)
     }
@@ -282,6 +299,9 @@ impl Model {
     }
 
     /// The hatch patterns, in order.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn hatch_patterns(&self) -> impl Iterator<Item = HatchPatternId> + '_ {
         self.tables.hatch_patterns.ids().map(HatchPatternId)
     }
@@ -295,6 +315,9 @@ impl Model {
     }
 
     /// The environments, in order.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn environments(&self) -> impl Iterator<Item = EnvironmentId> + '_ {
         self.tables.environments.ids().map(EnvironmentId)
     }
@@ -308,6 +331,11 @@ impl Model {
     }
 
     /// The snaps of the model and of its definitions, in order.
+    ///
+    /// For a model as read, the model's own snaps come first, then those of
+    /// each definition, the definitions in the order of
+    /// [`definitions`](Self::definitions). The order is the same on every
+    /// read of the same bytes, and that order is part of the API.
     pub fn snaps(&self) -> impl Iterator<Item = SnapId> + '_ {
         self.tables.snaps.ids().map(SnapId)
     }
@@ -322,6 +350,9 @@ impl Model {
     }
 
     /// The procedures, in order.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn procedures(&self) -> impl Iterator<Item = ProcedureId> + '_ {
         self.tables.procedures.ids().map(ProcedureId)
     }
@@ -360,11 +391,11 @@ impl Model {
                 EntityId::Edge(i) => (i.within, Elem::Edge, i.n),
                 EntityId::Face(i) => (i.within, Elem::Face, i.n),
                 EntityId::Curve(i) => (i.within, Elem::Curve, i.n),
-                EntityId::Image(i) => (i.within, Elem::Image, i.n),
                 EntityId::SectionPlane(i) => (i.within, Elem::SectionPlane, i.n),
                 EntityId::GuidePoint(i) => (i.within, Elem::GuidePoint, i.n),
                 EntityId::Polyline(i) => (i.within, Elem::Polyline, i.n),
                 EntityId::Instance(i) => return t.placement(i).map(|p| (p.0, p.1)),
+                EntityId::Image(i) => return t.image(i).map(|p| (p.0, p.1)),
                 _ => return None,
             };
             // `entities_of` found the handle, so the length does not matter.
@@ -453,7 +484,7 @@ impl Model {
     /// The entity a persistent id in a list names, whatever its kind: the
     /// last of the model's own in the order they are written, else the first
     /// of the definitions'. The writers resolve the id so.
-    fn named(&self, pid: u32) -> Option<EntityId> {
+    pub(crate) fn named(&self, pid: u32) -> Option<EntityId> {
         let mut held = self.sharers(pid);
         if let Some(own) = held.iter().rev().find(|s| s.0 == 0) {
             return Some(own.3);

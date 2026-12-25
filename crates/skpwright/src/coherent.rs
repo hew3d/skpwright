@@ -575,6 +575,12 @@ impl<'a> Checker<'a> {
                 a.owner
             );
         }
+        for &(r, i) in self.m.image_own.keys() {
+            ensure!(
+                owner_exists(self.m, Owner::Image(r, i)),
+                "image_own of run {r} image {i}, which is not there"
+            );
+        }
         for &owner in self.m.edge_textures.keys() {
             ensure!(
                 matches!(owner, Owner::Edge(..)) && owner_exists(self.m, owner),

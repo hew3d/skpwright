@@ -1110,8 +1110,8 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
             ua.length_unit = 1;
         }
     }
-    // The conversion recomputes the snap length in the display unit
-    // (0.003937 m stored by 2017 versus 1/254 exactly).
+    // The conversion recomputes the snap length, in inches: the
+    // engineering file's moves by one unit in the last place.
     check!(
         close(ua.length_snap_length, ub.length_snap_length, 1e-6),
         "{what}: snap length {} vs {}",

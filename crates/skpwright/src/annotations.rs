@@ -320,7 +320,10 @@ impl Model {
         held.iter().filter_map(move |&at| table.id(at))
     }
 
-    /// The construction lines of a container, in file order.
+    /// The construction lines of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn guides(&self, within: Entities) -> impl Iterator<Item = GuideId> + '_ {
         self.listed(Kind::Guide, &self.tables.guides, within)
             .map(GuideId)
@@ -332,7 +335,10 @@ impl Model {
         Some(GuideRef { model: self, guide })
     }
 
-    /// The texts of a container, in file order.
+    /// The texts of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn texts(&self, within: Entities) -> impl Iterator<Item = TextId> + '_ {
         self.listed(Kind::Text, &self.tables.texts, within)
             .map(TextId)
@@ -344,7 +350,10 @@ impl Model {
         Some(TextRef { model: self, text })
     }
 
-    /// The linear dimensions of a container, in file order.
+    /// The linear dimensions of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn dimensions(&self, within: Entities) -> impl Iterator<Item = DimensionId> + '_ {
         self.listed(Kind::Dimension, &self.tables.dimensions, within)
             .map(DimensionId)
@@ -360,7 +369,10 @@ impl Model {
         })
     }
 
-    /// The radius and diameter dimensions of a container, in file order.
+    /// The radius and diameter dimensions of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn radial_dimensions(
         &self,
         within: Entities,
@@ -411,11 +423,11 @@ impl Model {
             Kind::Edge => element!(Edge, EdgeId),
             Kind::Face => element!(Face, FaceId),
             Kind::Curve => element!(Curve, CurveId),
-            Kind::Image => element!(Image, ImageId),
             Kind::SectionPlane => element!(SectionPlane, SectionPlaneId),
             Kind::GuidePoint => element!(GuidePoint, GuidePointId),
             Kind::Polyline => element!(Polyline, PolylineId),
             Kind::Instance => EntityId::Instance(t.instance_at(t.run(within)?, position)),
+            Kind::Image => EntityId::Image(t.image_at(t.run(within)?, position)),
             Kind::Guide => EntityId::Guide(GuideId(t.guides.id(position)?)),
             Kind::Text => EntityId::Text(TextId(t.texts.id(position)?)),
             Kind::Dimension => EntityId::Dimension(DimensionId(t.dimensions.id(position)?)),

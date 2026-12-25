@@ -89,7 +89,10 @@ impl Model {
         EdgeId { within, n }
     }
 
-    /// The vertices of a container, in file order.
+    /// The vertices of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn vertices(&self, within: Entities) -> impl Iterator<Item = VertexId> + '_ {
         self.list(within, Elem::Vertex, |r| &r.mesh.vertices)
             .map(|(within, n)| VertexId { within, n })
@@ -109,7 +112,10 @@ impl Model {
         self.vertex(v).map(|v| v.point())
     }
 
-    /// The edges of a container, in file order.
+    /// The edges of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn edges(&self, within: Entities) -> impl Iterator<Item = EdgeId> + '_ {
         self.list(within, Elem::Edge, |r| &r.mesh.edges)
             .map(|(within, n)| EdgeId { within, n })
@@ -138,7 +144,10 @@ impl Model {
         })
     }
 
-    /// The curves and arcs of a container, in file order.
+    /// The curves and arcs of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn curves(&self, within: Entities) -> impl Iterator<Item = CurveId> + '_ {
         self.list(within, Elem::Curve, |r| &r.curves)
             .map(|(within, n)| CurveId { within, n })
@@ -155,7 +164,10 @@ impl Model {
         })
     }
 
-    /// The section planes of a container, in file order.
+    /// The section planes of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn section_planes(&self, within: Entities) -> impl Iterator<Item = SectionPlaneId> + '_ {
         self.list(within, Elem::SectionPlane, |r| &r.sections)
             .map(|(within, n)| SectionPlaneId { within, n })
@@ -178,7 +190,10 @@ impl Model {
         Some(SectionPlaneId { within, n })
     }
 
-    /// The guide points of a container, in file order.
+    /// The guide points of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn guide_points(&self, within: Entities) -> impl Iterator<Item = GuidePointId> + '_ {
         self.list(within, Elem::GuidePoint, |r| &r.guide_points)
             .map(|(within, n)| GuidePointId { within, n })
@@ -190,7 +205,10 @@ impl Model {
         Some(GuidePointRef { model: self, point })
     }
 
-    /// The 3D polylines of a container, in file order.
+    /// The 3D polylines of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn polylines(&self, within: Entities) -> impl Iterator<Item = PolylineId> + '_ {
         self.list(within, Elem::Polyline, |r| &r.polylines)
             .map(|(within, n)| PolylineId { within, n })
@@ -207,7 +225,6 @@ impl Model {
     /// or no applied size, for a removed face or material, and for a
     /// placement that cannot be inverted.
     pub fn uv_map(&self, face: FaceId, side: Side, material: MaterialId) -> Option<UvMap> {
-        let face = self.face(face)?.face;
         let at = self.tables.materials.position(material.0)?;
         let Material::Textured {
             applied_size_in: Some((w, h)),
@@ -216,10 +233,28 @@ impl Model {
         else {
             return None;
         };
-        if !(*w > 0.0 && *h > 0.0) {
+        self.uv_map_at(face, side, (*w, *h))
+    }
+
+    /// As [`uv_map`](Self::uv_map), with the texture's size given instead
+    /// of taken from a material. `size` is width and height in inches; a
+    /// size that is not finite or not above zero gives `None`.
+    pub fn uv_map_sized(&self, face: FaceId, side: Side, size: [f64; 2]) -> Option<UvMap> {
+        if !size.iter().all(|s| s.is_finite()) {
             return None;
         }
-        face.uv_xform(side, (*w, *h)).map(UvMap)
+        self.uv_map_at(face, side, (size[0], size[1]))
+    }
+
+    /// The map at a size above zero, `None` for any other. An infinite size
+    /// is not refused here: `uv_map` gives a map for a material whose stored
+    /// size is infinite, and `uv_map_sized` refuses one before it calls.
+    fn uv_map_at(&self, face: FaceId, side: Side, (w, h): (f64, f64)) -> Option<UvMap> {
+        if !(w > 0.0 && h > 0.0) {
+            return None;
+        }
+        let face = self.face(face)?.face;
+        face.uv_xform(side, (w, h)).map(UvMap)
     }
 }
 
@@ -314,6 +349,9 @@ impl<'a> EdgeRef<'a> {
 
     /// The texture placements the edge holds, in file order. SketchUp
     /// stores some on edges; what it does with them is not established.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn textures(&self) -> &'a [FaceTexture] {
         let all = &self.model.raw.edge_textures;
         if all.is_empty() {
@@ -355,6 +393,9 @@ impl<'a> FaceRef<'a> {
 
     /// The loops of the holes, each clockwise about the normal, as the file
     /// stores them and SketchUp gives them.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn holes(&self) -> impl Iterator<Item = Loop<'a>> + 'a {
         let face = *self;
         face.face.holes.iter().map(move |h| face.ring(h))
@@ -386,6 +427,9 @@ impl<'a> FaceRef<'a> {
     /// Every texture placement the face holds, in file order. Most faces
     /// hold one or none; which of several SketchUp applies is not
     /// established.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn textures(&self) -> &'a [FaceTexture] {
         &self.face.textures
     }
@@ -412,6 +456,9 @@ impl<'a> Loop<'a> {
     }
 
     /// The vertices, in order.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn vertices(&self) -> impl Iterator<Item = VertexId> + 'a {
         let (model, within) = (self.model, self.within);
         self.ring
@@ -420,6 +467,9 @@ impl<'a> Loop<'a> {
     }
 
     /// Where the vertices are, in inches.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn points(&self) -> impl Iterator<Item = [f64; 3]> + 'a {
         let mesh = self.mesh;
         self.ring.iter().map(move |&v| point_of(mesh, v as usize))

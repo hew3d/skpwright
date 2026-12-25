@@ -3360,6 +3360,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     );
     crate::archive_settings::watermark_ids(&top, zip, &mut object_ids);
     let mut model = RawModel {
+        cut_short: false,
         carried,
         object_ids,
         image_own,

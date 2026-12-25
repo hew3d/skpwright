@@ -451,6 +451,48 @@ impl Model {
         self.renew_pid(id)
     }
 
+    /// Whether more than one of the entities that are not vertices, snaps
+    /// and procedure results included, has an id.
+    pub(crate) fn pid_shared(&mut self, pid: u32) -> bool {
+        self.pids().held[0].get(&pid).is_some_and(|&n| n > 1)
+    }
+
+    /// Give an entity an id of its own, out of one it shares, and leave
+    /// every scene hiding what it hid: a list that names the entity by the
+    /// old id names the new one instead, and one that names another by it
+    /// is not given the new one. A relationship by the old id stays only if
+    /// something else in the entity's container has it.
+    pub(crate) fn part_hidden_pid(&mut self, id: EntityId) -> Result<(), Error> {
+        let old = self.pid_of(id)?;
+        let found = self.named(old) == Some(id);
+        let within = self.entities_of(id).ok_or_else(missing)?;
+        self.carry(|m| {
+            let lists = m.raw.scenes.iter().enumerate();
+            let lists: Vec<usize> = lists
+                .filter(|(_, s)| s.hidden_entities.contains(&old))
+                .map(|(at, _)| at)
+                .collect();
+            let new = m.ensure_own_pid(id)?;
+            let kept = [false, true].map(|vertex| m.holds_pid(within, old, vertex));
+            if kept == [false; 2] {
+                if let Some(run) = m.tables.run(within) {
+                    let pairs = &mut m.raw.geometry[run].relationships;
+                    pairs.retain(|pair| !pair.contains(&old));
+                }
+            }
+            for at in lists {
+                let list = &mut m.raw.scenes[at].hidden_entities;
+                list.retain(|&x| x != new);
+                if found {
+                    list.iter_mut()
+                        .filter(|x| **x == old)
+                        .for_each(|x| *x = new);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// An id by which an anchor in the container of `id` finds `id`: its
     /// own, or a new one where an entity of the other space shadows it.
     pub(crate) fn anchor_pid(&mut self, id: EntityId, vertex: bool) -> Result<u32, Error> {
@@ -1273,6 +1315,7 @@ mod tests {
             layer_links: _,
             material_links: _,
             diagnostics: _,
+            cut_short: _,
         } = m.into_raw();
         let second = |first: u32| vec![(0, first + 1)];
         let expected = ObjectIds {

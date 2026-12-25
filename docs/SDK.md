@@ -44,7 +44,7 @@ takes edits that change one field (see "Writing" below and
 
 ```toml
 [dependencies]
-skpwright = "0.10"
+skpwright = "0.11"
 ```
 
 The core crate's only runtime dependency is a pure-Rust DEFLATE decoder.
@@ -98,6 +98,22 @@ fn main() -> Result<(), skpwright::Error> {
 }
 ```
 
+A stream file that ends before its records do can still read: the
+reader that follows the whole-file read builds what it can, and
+`model.is_cut_short()` is `true`. The flag reports that the whole-file
+read ran out of data, which is not the same as the file being cut:
+
+- `true` also comes from a whole file with a damaged count or string
+  length that reaches past the end of the data.
+- `false` also comes from a cut file that the whole-file read refuses
+  for another reason before it reaches the cut, and from one whose
+  version names no release that read holds.
+
+A cut archive file does not read: `Model::parse` returns
+`ErrorKind::Damaged`, and the flag is always `false` for a model read
+from that container. `Diagnostic::WholeFileRefused` carries the
+reader's own wording of why the whole-file read stopped.
+
 To identify a file without building its model, call `inspect`:
 
 ```rust,no_run
@@ -124,10 +140,29 @@ string, the release that string names (`None` when it names no release
 of the file's container), the model revision of an archive file and the
 model GUID of a stream file. A stream file is identified from its
 header alone. An archive file is opened as a `Document` opens it, and
-`inspect` returns that error when the open fails. Bytes of neither
-container give `ErrorKind::NotSketchUp`. `detect_container(bytes)`
-answers the container question alone and never fails: it returns
-`Container::Unknown` for anything else.
+`inspect` returns that error when the open fails.
+`detect_container(bytes)` answers the container question alone and
+never fails: it returns `Container::Unknown` for anything else.
+
+Bytes of neither container give one of three kinds, chosen by the
+header alone. `inspect`, `Model::parse`, `Model::read` and
+`Document::parse` agree on the kind:
+
+| the bytes begin with | kind |
+|---|---|
+| no SketchUp header | `ErrorKind::NotSketchUp` |
+| a SketchUp header whose version names a release | `ErrorKind::Damaged` |
+| a SketchUp header whose version names no release | `ErrorKind::UnsupportedRelease` |
+
+The second and third messages hold the version. A file whose body was
+overwritten, or that was cut off just after its header, is the usual
+`Damaged` case. `verify` and `repack` do not make the distinction and
+return `NotSketchUp` for all three.
+
+`header_version(bytes)` returns the version string of a SketchUp
+header, such as `{17.3.116}`, whatever follows the header, and `None`
+for bytes that do not begin with one. A program can use it to say
+which SketchUp wrote a file that does not open.
 
 ### Handles, views and values
 
@@ -136,8 +171,9 @@ answers the container question alone and never fails: it returns
 An **entity** has a handle: a small `Copy` value such as `MaterialId`,
 `FaceId` or `InstanceId`. A handle stays valid until its entity is
 removed, whatever else is added, removed or reordered, and the model
-never issues a removed entity's handle again. Handles are allocated in
-file order, so the same bytes and the same calls give the same handles.
+never issues a removed entity's handle again. Handles are allocated as
+the file is read, so the same bytes and the same calls give the same
+handles.
 A handle belongs to the model that issued it and to that model's
 clones; used on another model it is not detected, and the call returns
 `None`, `ErrorKind::NoSuchEntity` or some entity of that model.
@@ -176,6 +212,17 @@ which one holds an entity.
 `EntityId` is an enum over the handles of an entity list, and
 `OwnerId` over everything that can own attribute dictionaries.
 
+Iteration order is part of the API. Every iterator gives its entities
+in the same order on every read of the same bytes, so a position in
+that order found in one read names the same entity in the next. Seven
+iterators promise more for a model as read: `definitions()`,
+`materials()`, `layers()`, `scenes()` and `styles()`, and
+`instances(within)` and `images(within)` for each entity list, give
+the order of the file's own lists, so the nth material is the nth
+material the file stores. The other iterators keep one order across
+reads and do not say which. Both promises hold for a model as read
+and not changed.
+
 Model-wide accessors:
 
 | method | contents |
@@ -184,6 +231,7 @@ Model-wide accessors:
 | `container()` | the layout the model was read from: `Container::Stream` or `Container::Archive`; `Container::Unknown` for a model built in code |
 | `release()`, `revision()`, `min_revision()` | the release the version names; the model revision of an archive file; the lowest revision that holds every feature the model uses |
 | `diagnostics()`, `read_in_part()` | every anomaly the read recorded, and whether any of them means part of the file was not read |
+| `is_cut_short()` | whether the read of a stream file ran out of data, as it does for a file that ends before its records do ("Reading a model" has the caveats); `false` for an archive file and a model built in code |
 | `save_history()`, `features_used()` | an archive file's save entries; the post-2017 features in use |
 | `thumbnail()`, `preview()` | the model's two images, `Option<&[u8]>`, with `set_thumbnail` and `set_preview` |
 | `camera()`, `rendering()`, `shadows()`, `units()`, `axes()`, `animation()` | the current view and the document settings, each with a setter |
@@ -353,7 +401,10 @@ the path is not a placement path that ends at the entity's list.
 `uv_map(face, side, material)` returns the projection from a point of
 the face, in inches in the face's own list, to the UV pair, matching
 SketchUp's own COLLADA export per corner. It is `None` for a material
-with no texture.
+with no texture. `uv_map_sized(face, side, [width, height])` is the
+same projection for a texture size the caller gives, in inches, in
+place of a material's applied size. At twice the size every UV is
+half. A size that is zero, negative or not finite gives `None`.
 
 `Transform` is the stored thirteen numbers: a 3x3 block in row-major
 order, a translation in inches and a weight. `to_matrix`, `then` and
@@ -365,11 +416,10 @@ transform whose weight is 1.
 The current view and the display settings are values: `Camera`,
 `RenderingOptions`, `ShadowInfo`, `Units`, `Axes`, `Animation`,
 `TextDefaults` and `DimensionDefaults`. Lengths are inches and angles
-degrees. Four things are not inches, and each is documented on its
+degrees. Three things are not inches, and each is documented on its
 item: `RenderingOptions::fog_start_m` and `fog_end_m` are meters, a
-text's leader offset is screen space unless its leader is a pushpin,
-`Units::length_snap_length` is in the unit the file stores, and the
-coordinate reference's eastings, northings and height pass through as
+text's leader offset is screen space unless its leader is a pushpin, and
+the coordinate reference's eastings, northings and height pass through as
 stored. The `Units` of a stream file come from its `UnitsOptions` set
 alone: a few real files repeat a unit key in `NamedOptions` with
 another value, and which of the two SketchUp obeys is not established.
@@ -739,17 +789,51 @@ midpoint, the arc's center, the crossing of the two edges, or for a
 point on a face the average of the face's corners, which is a point of
 the face and not the point the text was attached at). The same
 happens to anchors through an instance that `move_instance` moves or
-`set_definition` repoints.
+`set_definition` repoints, and to anchors on an image that
+`move_image` moves.
 
 `retain_faces` and `retain_edges` cost time proportional to the list,
 however many go; removing the same faces one at a time is quadratic.
 `clear(within)` empties an entity list and keeps the definition, its
-name, GUID, placements and dictionaries. `move_instance(id, to)` moves
-a placement to another list and keeps its handle; nothing else moves
-between lists. `remove_unused_layers` and `remove_unplaced_groups`
+name, GUID, placements and dictionaries. `remove_unused_layers` and
+`remove_unplaced_groups`
 complete the set, and `make_persistent_ids_unique` gives every entity
 its own id, vertices apart from the rest, and returns how many it
 changed.
+
+`move_instance(id, to)` moves a placement to another list, and
+`move_image(id, to)` a placed image; nothing else moves between lists.
+What moves keeps its handle, its dictionaries and its persistent id.
+An instance keeps its name. An image keeps its definition, and with it
+the picture and the material on the definition's face, and its own
+name, paint (`ImageRef::material`), lock and identifier string. A scene
+that hides it goes on hiding it.
+
+A persistent id that something else has too is the exception, since a
+scene names what it hides by id. An instance gets a new id when an
+entity of the destination list that is not a vertex has its id; every
+hidden list that holds the old id then holds the new one beside it. An
+image gets a new id when anything that is not a vertex has its id, in
+any list, a snap or a procedure's result included; a scene that hid the
+image then names the new id, and a scene that hid the other holder
+keeps the old one. Read `persistent_id()` after a move instead of
+assuming it.
+
+The repair covers the moved entity's own id in the hidden lists and
+nothing else. A move can change the order in which definitions are
+written, and an id that entities of two definitions share names the
+first of them in that order, so a scene can come to hide the other. A
+scene's active section planes can gain a plane that shared the moved
+image's id. `make_persistent_ids_unique` before the move rules both
+out.
+
+Both calls return `ErrorKind::NoSuchEntity` for a handle or a
+destination the model does not hold, and `ErrorKind::InvalidModel` for
+a destination that would come to hold itself: for an image, its own
+definition or a definition nested in it. The definition of another
+image as destination is `ErrorKind::InvalidInput`, since nothing is
+added to an image's definition. A move to the list that already holds
+the entity does nothing.
 
 Values the file held that the model has no field for (`docs/WRITING.md`,
 "Values carried from a read file") follow their owner through
@@ -974,10 +1058,10 @@ fn main() -> Result<(), skpwright::Error> {
 
 | `ErrorKind` | the call failed because |
 |---|---|
-| `NotSketchUp` | the bytes are not a `.skp` file of either container |
-| `UnsupportedRelease` | the file or the target is of a release or form the library does not handle: a stream file of the 8-bit string form that the grammar refuses, a file `verify` or `repack` refuses by its release, a string given to `str::parse::<Release>` that is not one of the 21 names |
+| `NotSketchUp` | the bytes do not begin with a SketchUp header. `verify` and `repack` also return it for a header over a body of neither container |
+| `UnsupportedRelease` | the file or the target is of a release or form the library does not handle: a stream file of the 8-bit string form that the grammar refuses, a file `verify` or `repack` refuses by its release, a header whose version names no release over a body of neither container, a string given to `str::parse::<Release>` that is not one of the 21 names |
 | `Truncated` | the data ends before a field or structure is complete, or a stored count or string length reaches past the end of the file. A file cut short and a file with a damaged count both give this kind |
-| `Damaged` | the data is there and cannot be read: a malformed header, an archive without `model.dat`, a ZIP, CRC-32 or DEFLATE failure. `Document::verify` returns it for a document that reads and does not reproduce the given bytes |
+| `Damaged` | the data is there and cannot be read: a malformed header, a header of a known release over a body of neither container, an archive without `model.dat`, a ZIP, CRC-32 or DEFLATE failure. `Document::verify` returns it for a document that reads and does not reproduce the given bytes |
 | `Limit` | a length or count exceeds what the format can store |
 | `InvalidModel` | the model cannot be written: an index out of range, a face ring that names two vertices with no edge between them, a character the release's string form cannot hold; or a checked write of a model that holds something the target's SketchUp does not open ("Write a model") |
 | `NoSuchEntity` | a `Document` setter was given an id or a material name the document does not hold |

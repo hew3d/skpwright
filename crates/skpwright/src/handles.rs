@@ -4,8 +4,14 @@
 //! removed or reordered, and the model never issues a removed entity's
 //! handle again. It belongs to the model that issued it and to that model's
 //! clones; on another model a call answers as for a removed entity, or
-//! names some entity of that model, and never panics. Handles are given in
-//! file order, so the same bytes give the same handles; no file holds them.
+//! names some entity of that model, and never panics. Handles are given as
+//! the file is read, so the same bytes give the same handles; no file holds
+//! them.
+//!
+//! Iteration gives entities in the same order on every read of the same
+//! bytes, and that order is part of the API. For a model as read, the
+//! definitions, materials, layers, scenes and styles, and the instances and
+//! images of each container, come in the order of the file's lists.
 
 /// A handle to a material of a [`Model`](crate::Model).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -80,13 +86,10 @@ pub struct ProcedureId(pub(crate) u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct InstanceId(pub(crate) u32);
 
-/// A handle to a placed image of a [`Model`](crate::Model), in one of its
-/// containers.
+/// A handle to a placed image of a [`Model`](crate::Model). It names the
+/// image in whichever container holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ImageId {
-    pub(crate) within: Container,
-    pub(crate) n: u32,
-}
+pub struct ImageId(pub(crate) u32);
 
 /// A handle to a vertex of a [`Model`](crate::Model), in one of its
 /// containers.

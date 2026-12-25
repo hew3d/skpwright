@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use skpwright::unstable::raw::{
-    Definition, GeometryRun, Instance, Material, PlacedInstance, RawModel,
+    Definition, GeometryRun, GuidePoint, Instance, Material, PlacedInstance, RawModel,
 };
 use skpwright::{
     Anchor, CurveArc, DefinitionKind, Dictionary, DimensionData, EdgeId, Entities, EntityId,
@@ -906,6 +906,66 @@ fn move_instance_keeps_the_handle() {
     // A definition placed directly in itself is accepted.
     assert!(refused.is_ok());
     coherent(&m);
+}
+
+/// What found the image in its old container: a text on it stays as a point
+/// where the image was, a text on something else stays on it, and a
+/// relationship of the image goes. An id in use where the image goes is
+/// not shared.
+#[test]
+fn a_moved_image_leaves_what_found_it_where_it_was() {
+    let house = Model::parse(&common::corpus_bytes("2017/house-plus.skp")).unwrap();
+    let held = house.images(Entities::Root).next().unwrap();
+    let bytes = house.image(held).unwrap().image().to_vec();
+    let mut m = Model::new();
+    let at = Transform::translation([5.0, 6.0, 7.0]);
+    let (_, image) = m.add_image(Entities::Root, bytes, [2.0, 1.0], at).unwrap();
+    let (group, instance) = m
+        .add_group(Entities::Root, "g", Transform::IDENTITY)
+        .unwrap();
+    let mut text = |entity: EntityId| {
+        let anchor = Anchor::Vertex {
+            entity,
+            path: Vec::new(),
+        };
+        m.add_text(Entities::Root, "t", anchor, TextData::default())
+            .unwrap()
+    };
+    let (on_image, on_group) = (text(image.into()), text(instance.into()));
+    let pid = m.image(image).unwrap().persistent_id();
+    let other = m.instance(instance).unwrap().persistent_id();
+
+    let mut raw = m.into_raw();
+    let root = raw.geometry.iter().position(|r| r.def_index.is_none());
+    let root = root.unwrap();
+    raw.geometry[root].relationships = vec![[pid, other], [other, other]];
+    let mut m = Model::from_raw(raw);
+    let to = Entities::Definition(group);
+    m.move_image(image, to).unwrap();
+    coherent(&m);
+    assert_eq!(m.image(image).unwrap().persistent_id(), pid);
+    assert_eq!(
+        m.text(on_image).unwrap().anchor(),
+        Anchor::Point([5.0, 6.0, 7.0])
+    );
+    assert!(matches!(
+        m.text(on_group).unwrap().anchor(),
+        Anchor::Vertex { entity, .. } if entity == instance.into()
+    ));
+    assert_eq!(m.as_raw().geometry[root].relationships, [[other, other]]);
+
+    // Back to where a guide point has its id by now.
+    let mut raw = m.into_raw();
+    raw.geometry[root].guide_points = vec![GuidePoint {
+        pid,
+        ..Default::default()
+    }];
+    let mut m = Model::from_raw(raw);
+    let image = m.images(to).next().unwrap();
+    m.move_image(image, Entities::Root).unwrap();
+    coherent(&m);
+    let new = m.image(image).unwrap().persistent_id();
+    assert!(new != pid && new != 0);
 }
 
 #[test]

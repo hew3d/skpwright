@@ -566,7 +566,7 @@ impl Model {
         }
         self.check_guides(out, within);
         if let Some((at, run)) = run {
-            self.check_run_lists(out, within, run);
+            self.check_run_lists(out, within, at, run);
             self.check_instances(out, within, at, run);
         }
         self.check_annotations(out, within);
@@ -994,7 +994,13 @@ impl Model {
 
     /// The findings of the guide points, polylines, section planes and
     /// images of a run.
-    fn check_run_lists(&self, out: &mut Vec<Finding>, within: Entities, run: &GeometryRun) {
+    fn check_run_lists(
+        &self,
+        out: &mut Vec<Finding>,
+        within: Entities,
+        at: usize,
+        run: &GeometryRun,
+    ) {
         let entity = |id| Subject::Entity { within, id };
         for (position, g) in run.guide_points.iter().enumerate() {
             if !finite(&g.point_m) || !finite(&g.anchor_m) {
@@ -1025,8 +1031,7 @@ impl Model {
             }
         }
         for (position, image) in run.images.iter().enumerate() {
-            let (c, n) = self.element(within, Elem::Image, position);
-            let id = EntityId::Image(crate::ImageId { within: c, n });
+            let id = EntityId::Image(self.tables.image_at(at, position));
             check_transform(out, Case::Other, entity(id), "an image", &image.transform);
         }
     }
@@ -1390,8 +1395,11 @@ impl Model {
             O::Curve(run, at) => element(run, Elem::Curve, at)
                 .map(|(within, n)| OwnerId::Curve(crate::CurveId { within, n })),
             O::Instance(run, at) => Some(OwnerId::Instance(t.instance_at(run, at))),
-            O::Image(run, at) => element(run, Elem::Image, at)
-                .map(|(within, n)| OwnerId::Image(crate::ImageId { within, n })),
+            O::Image(run, at) => {
+                let held = self.raw.geometry.get(run);
+                let held = held.is_some_and(|r| at < r.images.len());
+                (held && t.owner(run).is_some()).then(|| OwnerId::Image(t.image_at(run, at)))
+            }
             O::SectionPlane(run, at) => element(run, Elem::SectionPlane, at)
                 .map(|(within, n)| OwnerId::SectionPlane(crate::SectionPlaneId { within, n })),
             O::GuidePoint(run, at) => element(run, Elem::GuidePoint, at)

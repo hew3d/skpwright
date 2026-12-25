@@ -499,7 +499,7 @@ impl InstanceMut<'_> {
         let group = kind == DefinitionKind::Group;
         let id = self.id;
         self.model.tables.greatest_key = None;
-        self.model.carry(|m| m.detach_anchors_through(id, false));
+        self.model.carry(|m| m.detach_anchors_through(id));
         self.edit(|placed, row| {
             (placed.defref, row.defref) = (defref, defref);
             (placed.is_group, row.is_group) = (group, Some(group));

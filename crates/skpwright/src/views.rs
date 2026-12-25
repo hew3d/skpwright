@@ -119,6 +119,10 @@ impl Model {
     }
 
     /// The component and group placements of a container, in file order.
+    ///
+    /// For a model as read, the order is that of the file's lists, the same
+    /// bytes give the same order on every read, and that order is part of the
+    /// API.
     pub fn instances(&self, within: Entities) -> impl Iterator<Item = InstanceId> + '_ {
         let run = self.tables.run(within);
         let len = self.run(within).map_or(0, |r| r.placed.len());
@@ -140,31 +144,31 @@ impl Model {
     }
 
     /// The placed images of a container, in file order.
+    ///
+    /// For a model as read, the order is that of the file's lists, the same
+    /// bytes give the same order on every read, and that order is part of the
+    /// API.
     pub fn images(&self, within: Entities) -> impl Iterator<Item = ImageId> + '_ {
+        let run = self.tables.run(within);
         let len = self.run(within).map_or(0, |r| r.images.len());
-        let within = Container::of(within);
-        self.numbers(within, Elem::Image, len)
-            .map(move |n| ImageId { within, n })
+        run.into_iter()
+            .flat_map(move |r| (0..len).map(move |at| self.tables.image_at(r, at)))
     }
 
     /// The placed image of a handle.
     pub fn image(&self, id: ImageId) -> Option<ImageRef<'_>> {
-        let images = &self.run(id.within.entities())?.images;
-        let position = self
-            .tables
-            .elements
-            .position(id.within, Elem::Image, id.n, images.len())?;
-        let run = self.tables.run(id.within.entities());
+        let (run, position, _) = self.tables.image(id)?;
         Some(ImageRef {
             model: self,
-            image: images.get(position)?,
-            own: run.map_or(crate::ImageOwn::NONE, |r| {
-                self.raw.image_own_or_none(r, position)
-            }),
+            image: self.raw.geometry.get(run)?.images.get(position)?,
+            own: self.raw.image_own_or_none(run, position),
         })
     }
 
-    /// The faces of a container, in file order.
+    /// The faces of a container.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn faces(&self, within: Entities) -> impl Iterator<Item = FaceId> + '_ {
         let len = self.run(within).map_or(0, |r| r.mesh.faces.len());
         let within = Container::of(within);
@@ -182,7 +186,7 @@ impl Model {
             EntityId::Face(i) => (i.within, Elem::Face, i.n),
             EntityId::Curve(i) => (i.within, Elem::Curve, i.n),
             EntityId::Instance(i) => return self.tables.placement(i).map(|p| p.2),
-            EntityId::Image(i) => (i.within, Elem::Image, i.n),
+            EntityId::Image(i) => return self.tables.image(i).map(|p| p.2),
             EntityId::SectionPlane(i) => (i.within, Elem::SectionPlane, i.n),
             EntityId::GuidePoint(i) => (i.within, Elem::GuidePoint, i.n),
             EntityId::Polyline(i) => (i.within, Elem::Polyline, i.n),
@@ -208,7 +212,6 @@ impl Model {
             Elem::Edge => run.mesh.edges.len(),
             Elem::Face => run.mesh.faces.len(),
             Elem::Curve => run.curves.len(),
-            Elem::Image => run.images.len(),
             Elem::SectionPlane => run.sections.len(),
             Elem::GuidePoint => run.guide_points.len(),
             Elem::Polyline => run.polylines.len(),
@@ -218,6 +221,10 @@ impl Model {
     }
 
     /// The materials, in file order.
+    ///
+    /// For a model as read, the order is that of the file's lists, the same
+    /// bytes give the same order on every read, and that order is part of the
+    /// API.
     pub fn materials(&self) -> impl Iterator<Item = MaterialId> + '_ {
         self.tables.materials.ids().map(MaterialId)
     }
@@ -233,6 +240,10 @@ impl Model {
     }
 
     /// The layers (tags), in file order, the default layer first.
+    ///
+    /// For a model as read, the order is that of the file's lists, the same
+    /// bytes give the same order on every read, and that order is part of the
+    /// API.
     pub fn layers(&self) -> impl Iterator<Item = LayerId> + '_ {
         self.tables.layers.ids().map(LayerId)
     }
@@ -269,6 +280,9 @@ impl Model {
     }
 
     /// The layer folders, a folder before the folders it holds.
+    ///
+    /// The order is the same on every read of the same bytes, and that order
+    /// is part of the API.
     pub fn layer_folders(&self) -> impl Iterator<Item = LayerFolderId> + '_ {
         self.tables.folders.ids().map(LayerFolderId)
     }
@@ -286,6 +300,10 @@ impl Model {
     }
 
     /// The component, group and image definitions, in file order.
+    ///
+    /// For a model as read, the order is that of the file's lists, the same
+    /// bytes give the same order on every read, and that order is part of the
+    /// API.
     pub fn definitions(&self) -> impl Iterator<Item = DefinitionId> + '_ {
         self.tables.definitions.ids().map(DefinitionId)
     }

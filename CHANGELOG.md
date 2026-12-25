@@ -4,6 +4,26 @@ Every version is published to crates.io as the `skpwright`, `skpwright-cli` and 
 
 A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON output; the entry says so under **Changed** or **Removed**.
 
+## [Unreleased]
+
+### Added
+
+- Rust: iteration order is part of the API and is held by a test over every corpus file. Every iterator gives its entities in the same order on every read of the same bytes. For a model as read, `definitions()`, `materials()`, `layers()`, `scenes()`, `styles()`, `instances(within)` and `images(within)` give the order of the file's own lists.
+- Rust: `Model::is_cut_short()` is `true` when the whole-file read of a stream-container file ran out of data, as it does for a file that ends before its records do. A whole file with a damaged count or string length that reaches past the end of the data also gives `true`, and a cut file refused for another reason first gives `false`. It is always `false` for an archive-container file, which does not read when cut.
+- Rust: `Model::uv_map_sized(face, side, [width, height])` is `uv_map` for a texture size the caller gives, in inches. A size that is zero, negative or not finite gives `None`.
+- Rust: `header_version(bytes)` returns the version string of a SketchUp header, whatever follows it, and `None` for bytes that do not begin with one.
+- Rust: `Model::move_image(id, to)` moves a placed image to another entity list. The image keeps its handle, its definition, its own name, paint, lock and identifier string, and its dictionaries, and a scene that hides it goes on hiding it. It keeps its persistent id unless something else that is not a vertex, in any list, has it too.
+
+### Changed
+
+- **Breaking:** bytes that begin with a SketchUp header over a body of neither container no longer give `ErrorKind::NotSketchUp` from `inspect`, `Model::parse`, `Model::read` and `Document::parse`. They give `ErrorKind::Damaged` when the header's version names a release and `ErrorKind::UnsupportedRelease` when it names none, and the message holds the version. A stream-container file cut just after its header is such a file. Bytes with no header give `NotSketchUp` as before, and `verify` and `repack` return `NotSketchUp` for all three. The command-line tool's commands that read a model show the new messages; `verify` and `copy` say the file is not a SketchUp file, as before.
+- An `ImageId` is a number over the whole model, as an `InstanceId` is, so that it survives `move_image`. The same bytes still give the same handles and `images(within)` gives the same order. The `Debug` text of an `ImageId` and the `Ord` of two in different entity lists differ from 0.11.0.
+
+### Fixed
+
+- Documentation: `move_instance` gives the placement a new persistent id where an entity of the destination list that is not a vertex already has its id. The documentation said the id was always kept. Every scene's hidden list that holds the old id then holds the new one beside it.
+- Documentation: `Units::length_snap_length` is in inches, whatever the display unit. The reference documentation and the list of values that are not inches in `docs/SDK.md` said it was in the display unit, as the 0.10.0 entry below still does. No code converts the number, so no value changes. The specification (§16.12) lists the stored values of files in four display units, and the SketchUp web app's 1 mm preset stores 0.03937007874015748.
+
 ## [0.11.0] (2026-12-23)
 
 `Model::validate` reports what SketchUp does with a model's content, and a write is checked against it. The library accepts what SketchUp accepts: `add_curve` takes an arc of any finite shape, and a named style takes the default section fill. Each reported effect rests on a probe file opened in SketchUp Make 2017 or the SketchUp web app; the files' hashes and results are in `probes/`, and `docs/SKP_FORMAT.md` §17 states the findings. A write can now fail where 0.10.0 wrote a file: read **Changed** before upgrading.

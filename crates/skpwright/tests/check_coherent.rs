@@ -475,6 +475,9 @@ const BREAKS: &[Break] = &[
     ("curve_members", |m| root(m).curve_members = vec![2, 1]),
     ("active section", |m| root(m).active_section = Some(99)),
     ("relationship", |m| root(m).relationships[0][1] = 99),
+    ("image own key", |m| {
+        m.image_own.insert((0, 99), Default::default());
+    }),
     ("section layer", |m| root(m).sections[0].layer = 9),
     ("section material", |m| {
         root(m).sections[0].material = Some(9)

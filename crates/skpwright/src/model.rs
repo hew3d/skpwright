@@ -171,6 +171,11 @@ pub struct RawModel {
     /// clean file of releases 2013 to 2020 except for informational
     /// `RunFiltered` entries on files with known false-positive/fragment runs.
     pub diagnostics: Vec<Diagnostic>,
+    /// The grammar ran out of data and the reader that followed built the
+    /// model: the file ended before its records did, or a damaged count
+    /// or string length reached past its end. Always `false` for a model
+    /// read from the archive container, or built in code.
+    pub cut_short: bool,
     /// Carried state from reading, not API: what the file held that the
     /// model has no field for, written again while its owner is as read.
     /// Replacing or editing [`rendering`](RawModel::rendering) makes the
@@ -241,6 +246,7 @@ impl Default for RawModel {
             layer_links: Vec::new(),
             material_links: Vec::new(),
             diagnostics: Vec::new(),
+            cut_short: false,
             carried: Default::default(),
             object_ids: Default::default(),
             image_own: Default::default(),
@@ -678,7 +684,7 @@ impl RawModel {
     pub fn parse(d: &[u8]) -> Result<RawModel, Error> {
         // Container gate (Phase 0.1): the 2026 container has its
         // own reader; anything unrecognized is refused cleanly instead of
-        // walked. `header_info` still identifies such files.
+        // walked. The header alone chooses the kind of that refusal.
         match crate::ctx::detect_container(d) {
             crate::ctx::Container::Stream => {}
             crate::ctx::Container::Archive => {
@@ -687,10 +693,10 @@ impl RawModel {
                 return crate::archive_read::parse(d, version);
             }
             crate::ctx::Container::Unknown => {
-                return Err(Error::not_sketchup(
+                return Err(crate::document::no_container(
+                    d,
                     "unsupported .skp container: neither the stream container (the MFC CArchive \
-                     layout of releases 3 to 2020) nor the 2026 container"
-                        .into(),
+                     layout of releases 3 to 2020) nor the 2026 container",
                 ))
             }
         }
@@ -713,12 +719,14 @@ impl RawModel {
         }
         match Self::parse_grammar(d, &hdr) {
             Ok(m) => Ok(m),
-            Err(detail) => {
+            Err(refusal) => {
+                let detail = refusal.message().to_string();
                 if let Some(e) = Self::refuse_8bit(d, Ok(&detail)) {
                     return Err(e);
                 }
                 // Which reader served the file is never silent.
                 let mut m = Self::parse_walk(d, hdr)?;
+                m.cut_short = refusal.kind() == ErrorKind::Truncated;
                 m.diagnostics
                     .insert(0, Diagnostic::WholeFileRefused { detail });
                 Ok(m)
@@ -750,8 +758,8 @@ impl RawModel {
     /// reader of a release 17 file. An error says why the grammar does
     /// not read the file — it holds a structure that is not decoded, or
     /// it is damaged — and the walk then serves it.
-    pub(crate) fn parse_grammar(d: &[u8], hdr: &header::Header) -> Result<RawModel, String> {
-        let mut r = crate::stream_read::read(d).map_err(|e| e.message().to_string())?;
+    pub(crate) fn parse_grammar(d: &[u8], hdr: &header::Header) -> Result<RawModel, Error> {
+        let mut r = crate::stream_read::read(d)?;
         let style_items = std::mem::take(&mut r.settings.style_items);
         let current_style = r.settings.current_style.take();
         let typed = Typed {
@@ -800,8 +808,10 @@ impl RawModel {
         let space_definitions = r.opaque.space_definitions;
         let eight_bit = r.eight_bit;
         let mut places = constants.asked();
-        let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed), &mut places)
-            .ok_or("an instance names a definition the file does not hold")?;
+        let mut m =
+            Self::from_continuous(d, hdr, r.walk, Some(typed), &mut places).ok_or_else(|| {
+                Error::damaged("an instance names a definition the file does not hold".into())
+            })?;
         for (at, d) in m.definitions.iter().enumerate() {
             if let Some(&pid) = d.map_index.and_then(|slot| definition_pids.get(&slot)) {
                 crate::ObjectIds::push(&mut object_ids.definitions, at, pid);
@@ -1114,6 +1124,7 @@ impl RawModel {
             carried,
             object_ids: Default::default(),
             image_own: Default::default(),
+            cut_short: false,
             container: Container::Stream,
             version: hdr.version,
             model_guid: Some(hdr.model_guid),
@@ -2136,6 +2147,7 @@ impl RawModel {
             carried.read_stream_places(index, material);
         }
         let mut model = RawModel {
+            cut_short: false,
             carried,
             object_ids: Default::default(),
             image_own: image_own17.into_inner(),
@@ -2597,6 +2609,7 @@ impl RawModel {
                 self,
                 dictionaries,
                 [
+                    cut_short,
                     version,
                     container,
                     model_guid,

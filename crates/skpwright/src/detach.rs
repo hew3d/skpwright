@@ -116,19 +116,24 @@ impl Model {
     }
 
     /// Before a placement stops leading to what is below it: every anchor
-    /// that leads through it, and with `moves` one on the placement itself,
-    /// becomes a point where it is; one that [`Anchor`] does not describe
-    /// becomes none. No annotation goes.
-    pub(crate) fn detach_anchors_through(&mut self, instance: InstanceId, moves: bool) {
+    /// that leads through it is detached.
+    pub(crate) fn detach_anchors_through(&mut self, instance: InstanceId) {
         let Some((run, position, _)) = self.tables.placement(instance) else {
             return;
         };
-        let taken = Removal::placement(run, position);
-        let ids = self.taken_ids(&taken);
-        let stays = (!moves).then_some(EntityId::Instance(instance));
+        let stays = Some(EntityId::Instance(instance));
+        self.detach_anchors(&Removal::placement(run, position), stays);
+    }
+
+    /// Before what `taken` names is no longer where it is: every anchor that
+    /// leads through it, or is on it and not on `stays`, becomes a point
+    /// where it is; one that [`Anchor`] does not describe becomes none. No
+    /// annotation goes.
+    pub(crate) fn detach_anchors(&mut self, taken: &Removal, stays: Option<EntityId>) {
+        let ids = self.taken_ids(taken);
         let mut changed = Vec::new();
-        for (at, from, anchor) in self.anchors(&taken) {
-            match self.fate(&taken, &ids, stays, from, anchor) {
+        for (at, from, anchor) in self.anchors(taken) {
+            match self.fate(taken, &ids, stays, from, anchor) {
                 Fate::Stays => {}
                 Fate::Now(now) | Fate::Lost { now, .. } => changed.push((at, now)),
             }

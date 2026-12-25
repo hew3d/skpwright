@@ -1005,6 +1005,49 @@ fn a_move_cannot_close_a_cycle_through_a_result_or_enter_an_image() {
     reread(&m, Release::LATEST);
 }
 
+// move_image
+
+#[test]
+fn a_moved_image_keeps_its_handle_and_its_definition() {
+    let mut m = Model::new();
+    let g = m.add_definition("G", DefinitionKind::Component).unwrap();
+    let (d, i) = m
+        .add_image(Entities::Root, PNG.to_vec(), [5.0, 5.0], t(0.0))
+        .unwrap();
+    m.move_image(i, Entities::Definition(g)).unwrap();
+    assert_eq!(
+        m.entities_of(EntityId::Image(i)),
+        Some(Entities::Definition(g))
+    );
+    assert!(m.image(i).is_some());
+    assert_eq!(m.images(Entities::Root).count(), 0);
+    assert_eq!(m.images(Entities::Definition(g)).collect::<Vec<_>>(), [i]);
+    // the image's own definition still exists and holds nothing else
+    assert!(m.definition(d).is_some());
+    for release in BOTH {
+        let back = reread(&m, release);
+        assert_eq!(back.images(Entities::Root).count(), 0);
+        assert!(back
+            .definitions()
+            .any(|x| back.images(Entities::Definition(x)).count() == 1));
+    }
+}
+
+#[test]
+fn a_move_of_an_image_refuses_a_removed_handle_or_its_own_definition() {
+    let mut m = Model::new();
+    let (d, i) = m
+        .add_image(Entities::Root, PNG.to_vec(), [5.0, 5.0], t(0.0))
+        .unwrap();
+    let err = m.move_image(i, Entities::Definition(d)).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidModel);
+    assert_eq!(m.entities_of(EntityId::Image(i)), Some(Entities::Root));
+
+    m.remove_image(i).unwrap();
+    let err = m.move_image(i, Entities::Root).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::NoSuchEntity);
+}
+
 // persistent ids
 
 /// The ids of the vertices and those of the other entities, which are

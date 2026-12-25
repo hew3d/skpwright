@@ -5,13 +5,17 @@
 //! Every call keeps row `k` the row of the `k`-th placement in run order,
 //! rows joined to no placement following. Dictionaries and carried values,
 //! which name a placement by its run and position, are the caller's.
+//!
+//! The images of the runs and their handles, which have no rows, are
+//! changed here too.
 
 use std::mem;
 
 use crate::remove::Cut;
 use crate::tables::RunStarts;
 use crate::{
-    DefinitionId, GeometryRun, Instance, InstanceId, Model, PlacedInstance, RawModel, INCH,
+    DefinitionId, GeometryRun, ImageId, ImagePlacement, Instance, InstanceId, Model,
+    PlacedInstance, RawModel, INCH,
 };
 
 /// A placement taken out of its run, with what goes with it.
@@ -201,9 +205,56 @@ impl Model {
         self.count_runs();
     }
 
-    /// Count each run's placements again, after a change in bulk.
+    /// Add an image to the run at `run`; its handle. For `add_image`.
+    pub(crate) fn push_image(&mut self, run: usize, image: ImagePlacement) -> ImageId {
+        let at = self.carry(|m| m.put_image(run, image));
+        self.changed = true;
+        ImageId(self.tables.images.insert(at))
+    }
+
+    /// Put an image at the end of the run at `run`; its place.
+    fn put_image(&mut self, run: usize, image: ImagePlacement) -> usize {
+        let images = &mut self.raw.geometry[run].images;
+        let at = self.tables.image_first.first(run) + images.len();
+        images.push(image);
+        self.tables.image_first.add_one(run);
+        at
+    }
+
+    /// Move an image to the end of the run at `to`. It keeps its handle.
+    /// `None`, with nothing moved, for an image the model does not hold.
+    pub(crate) fn move_image_entry(&mut self, id: ImageId, to: usize) -> Option<()> {
+        let (run, position, _) = self.tables.image(id)?;
+        let from = self.tables.image_first.first(run) + position;
+        let image = self.raw.geometry[run].images.remove(position);
+        self.tables.image_first.remove_one(run);
+        let at = self.put_image(to, image);
+        self.tables.images.relocate(from, at);
+        Some(())
+    }
+
+    /// Remove, in one pass, the images for which `keep` is false, with their
+    /// handles. `keep` is given the run and the position in it before any
+    /// removal. For every removal of images.
+    pub(crate) fn retain_images(&mut self, mut keep: impl FnMut(usize, usize) -> bool) {
+        let mut kept = Vec::new();
+        for (r, run) in self.raw.geometry.iter_mut().enumerate() {
+            let mut position = 0;
+            run.images.retain(|_| {
+                let k = keep(r, position);
+                position += 1;
+                kept.push(k);
+                k
+            });
+        }
+        self.tables.images.retain(|at| kept[at]);
+        self.count_runs();
+    }
+
+    /// Count each run's placements and images again, after a change in bulk.
     fn count_runs(&mut self) {
         let runs = self.raw.geometry.iter();
+        self.tables.image_first = RunStarts::new(runs.clone().map(|r| r.images.len()));
         self.tables.run_first = RunStarts::new(runs.map(|r| r.placed.len()));
     }
 
@@ -223,14 +274,15 @@ impl Model {
     }
 
     fn append_run(&mut self, run: GeometryRun) -> usize {
-        debug_assert!(run.placed.is_empty());
+        debug_assert!(run.placed.is_empty() && run.images.is_empty());
         self.order_rows();
         self.tables.run_first.push_empty();
+        self.tables.image_first.push_empty();
         self.raw.geometry.push(run);
         self.raw.geometry.len() - 1
     }
 
-    /// Remove runs whose placements were removed. For the removal of
+    /// Remove runs whose placements and images were removed. For the removal of
     /// definitions, after they are out of the list, the links and the
     /// definition table.
     pub(crate) fn cut_runs(&mut self, runs: &Cut) {
@@ -451,5 +503,99 @@ mod tests {
         remove_run(&mut m, run);
         assert!(m.instance(id).is_none());
         assert_eq!(all(&m).len(), 4);
+    }
+
+    fn image(pid: u32) -> ImagePlacement {
+        ImagePlacement {
+            pid,
+            defref: 9,
+            transform: Transform::IDENTITY.0,
+            hidden: false,
+            layer: 0,
+            casts_shadows: false,
+            receives_shadows: true,
+        }
+    }
+
+    /// The images of the model as the handles give them, by container.
+    fn images(m: &Model) -> Vec<Vec<(ImageId, u32)>> {
+        let definitions = m.definitions().map(Entities::Definition);
+        std::iter::once(Entities::Root)
+            .chain(definitions)
+            .map(|within| {
+                m.images(within)
+                    .map(|i| {
+                        assert_eq!(m.entities_of(i.into()), Some(within));
+                        (i, m.image(i).unwrap().persistent_id())
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Images added, moved and removed in several runs, one of which no
+    /// container owns, against plain lists of the handles.
+    #[test]
+    fn an_image_keeps_its_handle_whatever_happens_to_the_others() {
+        let mut raw = model().into_raw();
+        raw.geometry.insert(
+            1,
+            GeometryRun {
+                def_index: Some(77),
+                images: vec![image(700), image(701)],
+                ..Default::default()
+            },
+        );
+        for (run, pids) in [(0, &[100, 101][..]), (2, &[102]), (3, &[103, 104, 105])] {
+            raw.geometry[run].images = pids.iter().map(|&p| image(p)).collect();
+        }
+        let mut m = Model::from_raw(raw);
+        // The runs of the model, of D2 and of D1.
+        let runs = [3, 0, 2];
+        let mut want = images(&m);
+        assert_eq!(want.iter().map(Vec::len).collect::<Vec<_>>(), [3, 2, 1]);
+        let mut gone = Vec::new();
+        let mut state = 1u32;
+        let mut next = |n: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % n
+        };
+        for step in 0..600 {
+            let (at, to) = (next(3), next(3));
+            let held = want[at].len();
+            match next(3) {
+                0 => {
+                    let pid = 1000 + step;
+                    let id = m.push_image(runs[at], image(pid));
+                    want[at].push((id, pid));
+                }
+                1 if held > 0 => {
+                    let entry = want[at].remove(next(held));
+                    assert_eq!(m.move_image_entry(entry.0, runs[to]), Some(()));
+                    want[to].push(entry);
+                }
+                2 if held > 0 => {
+                    let entry = want[at].remove(next(held));
+                    m.remove_image(entry.0).unwrap();
+                    gone.push(entry.0);
+                }
+                _ => {}
+            }
+            assert_eq!(images(&m), want, "step {step}");
+        }
+        assert!(gone.len() > 50);
+        assert!(gone.iter().all(|&i| m.image(i).is_none()));
+        assert_eq!(m.raw.geometry[1].images.len(), 2);
+
+        // A definition goes with its images, and the others stay.
+        for at in 0..3 {
+            let id = m.push_image(runs[at], image(5000));
+            want[at].push((id, 5000));
+        }
+        let first = m.definitions().next().unwrap();
+        m.remove_definition(first).unwrap();
+        let lost = want.remove(1);
+        assert_eq!(images(&m), want);
+        assert!(lost.iter().all(|&(i, _)| m.image(i).is_none()));
     }
 }

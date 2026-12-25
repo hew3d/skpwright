@@ -161,6 +161,13 @@ impl Removal {
         gone
     }
 
+    /// The removal of one image.
+    pub(crate) fn image(run: usize, position: usize) -> Removal {
+        let mut gone = Removal::default();
+        gone.runs.entry(run).or_default().images = Cut::one(position);
+        gone
+    }
+
     /// Whether a component, a group or an image is no longer placed
     /// somewhere it was.
     pub(crate) fn unplaces(&self) -> bool {
@@ -664,7 +671,8 @@ impl Model {
         }
     }
 
-    /// Take out of the lists of a run that stays, its placements apart.
+    /// Take out of the lists of a run that stays, its placements and images
+    /// apart.
     fn cut_run(&mut self, r: usize, cut: &RunCut) {
         let run = &mut self.raw.geometry[r];
         let mesh = &mut run.mesh;
@@ -711,7 +719,6 @@ impl Model {
             mesh.edges, edges, Edge;
             mesh.faces, faces, Face;
             run.curves, curves, Curve;
-            run.images, images, Image;
             run.sections, sections, SectionPlane;
             run.guide_points, guide_points, GuidePoint;
             run.polylines, polylines, Polyline;
@@ -956,6 +963,9 @@ impl Model {
         };
         if !taken.gone_runs.is_empty() || taken.runs.values().any(|c| !c.placed.is_empty()) {
             self.retain_placements(|r, at, _| taken.owner(Owner::Instance(r, at)).is_some());
+        }
+        if !taken.gone_runs.is_empty() || taken.runs.values().any(|c| !c.images.is_empty()) {
+            self.retain_images(|r, at| taken.owner(Owner::Image(r, at)).is_some());
         }
         for (&r, cut) in &taken.runs {
             self.cut_run(r, cut);
@@ -1326,9 +1336,16 @@ impl Model {
     }
 
     /// Move a placement to another container; it keeps its handle, name,
-    /// persistent id and dictionaries. The cycle rule is
+    /// persistent id and dictionaries. Where an entity of the destination
+    /// that is not a vertex has the same persistent id, the placement gets
+    /// a new one, and every scene's hidden list that holds the old id holds
+    /// the new one beside it. The cycle rule is
     /// [`add_instance`](Self::add_instance)'s. An annotation attached
-    /// through the placement stays, as a point where it was.
+    /// through the placement stays, as a point where it was. The
+    /// relationships of the placement in its old container are dropped.
+    ///
+    /// Ids that other entities share are not looked at: see
+    /// [`move_image`](Self::move_image).
     pub fn move_instance(&mut self, id: InstanceId, to: Entities) -> Result<(), Error> {
         let held = self.instance(id).ok_or_else(|| gone("instance"))?;
         let (definition, pid) = (held.definition(), held.persistent_id());
@@ -1341,32 +1358,120 @@ impl Model {
             None => self.check_container(to)?,
         }
         let target = self.ensure_run(to)?;
-        // An anchor there that finds another entity by the same id goes on
-        // finding it.
-        if pid != 0 && self.holds_pid(to, pid, false) {
-            self.ensure_own_pid(EntityId::Instance(id))?;
-        }
+        self.keep_pid_apart(id.into(), pid, to)?;
         let (run, at, _) = (self.tables.placement(id)).ok_or_else(|| gone("instance"))?;
-        self.carry(|m| m.detach_anchors_through(id, true));
-        let taken = Removal::placement(run, at);
-        let ids = self.taken_ids(&taken);
-        let held = &self.raw.geometry[run].relationships;
-        let lost = Cut::of(held, |pair| {
-            let gone = |&pid: &u32| ids.all.contains(&pid);
-            (pair.iter()).any(|p| gone(p) && !self.stays_with_pid(&taken, Some(run), *p))
-        });
-        if !lost.is_empty() {
-            lost.list(&mut self.raw.geometry[run].relationships);
-        }
         let place = self.raw.geometry[target].placed.len();
-        let to = |owner| {
-            let stays = taken.owner(owner);
-            stays.unwrap_or(Owner::Instance(target, place))
-        };
-        self.carry_but(Owner::Instance(run, at), |m| {
-            (m.move_placement(id, target)).ok_or_else(|| gone("instance"))?;
+        self.move_entry(
+            Removal::placement(run, at),
+            [Owner::Instance(run, at), Owner::Instance(target, place)],
+            |m| (m.move_placement(id, target)).ok_or_else(|| gone("instance")),
+        )
+    }
+
+    /// Move an image to another container; it keeps its handle, persistent
+    /// id, definition and dictionaries, its own name, paint, lock and
+    /// identifier string, and a scene that hides it goes on hiding it. Where
+    /// something else that is not a vertex has the same persistent id, in
+    /// any container, the image gets a new one: a scene that hid the image
+    /// names the new id, and a scene that hid the other holder keeps the old
+    /// one. An annotation attached to the image stays, as a point where it
+    /// was. The relationships of the image in its old container are dropped.
+    ///
+    /// Only the image's own id in the hidden lists is repaired. A move can
+    /// change the order in which definitions are written, and an id that
+    /// entities of two definitions share then names the other of them; a
+    /// scene's active section planes can gain a plane that shared the
+    /// image's id.
+    /// [`make_persistent_ids_unique`](Self::make_persistent_ids_unique)
+    /// before the move rules both out.
+    ///
+    /// A handle that names no image is
+    /// [`ErrorKind::NoSuchEntity`](crate::ErrorKind::NoSuchEntity). A
+    /// container that is the image's own definition, or is nested in it, is
+    /// [`ErrorKind::InvalidModel`](crate::ErrorKind::InvalidModel), and the
+    /// definition of another image is
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind::InvalidInput).
+    pub fn move_image(&mut self, id: ImageId, to: Entities) -> Result<(), Error> {
+        let held = self.image(id).ok_or_else(|| gone("image"))?;
+        let (definition, pid) = (held.definition(), held.persistent_id());
+        self.held_run(to)?;
+        if self.entities_of(EntityId::Image(id)) == Some(to) {
+            return Ok(());
+        }
+        // Before the rule on image definitions, which has another kind.
+        if let (Some(d), Entities::Definition(holder)) = (definition, to) {
+            if holder == d || self.contains(d, holder) {
+                return Err(Error::invalid_model(
+                    "the image's definition would contain itself".into(),
+                ));
+            }
+        }
+        self.check_container(to)?;
+        // An id another entity has too, anywhere, can name the other once
+        // the image is elsewhere.
+        let shared = self.pid_shared(pid);
+        if shared {
+            self.check_pids(1)?;
+        }
+        let target = self.ensure_run(to)?;
+        if shared {
+            self.part_hidden_pid(id.into())?;
+        }
+        let (run, at, _) = (self.tables.image(id)).ok_or_else(|| gone("image"))?;
+        let place = self.raw.geometry[target].images.len();
+        self.move_entry(
+            Removal::image(run, at),
+            [Owner::Image(run, at), Owner::Image(target, place)],
+            |m| (m.move_image_entry(id, target)).ok_or_else(|| gone("image")),
+        )
+    }
+
+    /// Before an entity with the id `pid` goes to `to`: an anchor there that
+    /// finds another entity by the same id goes on finding it.
+    fn keep_pid_apart(&mut self, id: EntityId, pid: u32, to: Entities) -> Result<(), Error> {
+        if pid != 0 && self.holds_pid(to, pid, false) {
+            self.ensure_own_pid(id)?;
+        }
+        Ok(())
+    }
+
+    /// Move a placement or an image to another run by `change`. `taken` is
+    /// its removal from where it is; `from` names it before and `now` after.
+    /// What is held for it follows; what found it in its old container does
+    /// not.
+    fn move_entry(
+        &mut self,
+        taken: Removal,
+        [from, now]: [Owner; 2],
+        change: impl FnOnce(&mut Model) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.carry(|m| m.detach_anchors(&taken, None));
+        let ids = self.taken_ids(&taken);
+        for &run in taken.runs.keys() {
+            let held = &self.raw.geometry[run].relationships;
+            let lost = Cut::of(held, |pair| {
+                let gone = |&pid: &u32| ids.all.contains(&pid);
+                (pair.iter()).any(|p| gone(p) && !self.stays_with_pid(&taken, Some(run), *p))
+            });
+            if !lost.is_empty() {
+                lost.list(&mut self.raw.geometry[run].relationships);
+            }
+        }
+        let to = |owner| taken.owner(owner).unwrap_or(now);
+        self.carry_but(from, |m| {
+            change(m)?;
             for a in &mut m.raw.dictionaries {
                 a.owner = to(a.owner);
+            }
+            // What an image holds beside its placement is kept by place.
+            if !m.raw.image_own.is_empty() {
+                let held = std::mem::take(&mut m.raw.image_own);
+                m.raw.image_own = (held.into_iter())
+                    .map(|((r, i), o)| match to(Owner::Image(r, i)) {
+                        Owner::Image(to_r, to_i) => ((to_r, to_i), o),
+                        _ => ((r, i), o),
+                    })
+                    .collect();
             }
             m.raw.carried.move_nested(|owner| Some(to(owner)));
             m.raw.carried.move_listed(|owner| Some(to(owner)));

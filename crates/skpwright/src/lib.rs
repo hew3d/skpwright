@@ -120,7 +120,7 @@ pub(crate) use carried::Carried;
 #[allow(unused_imports)]
 pub(crate) use ctx::Ctx;
 pub use ctx::{detect_container, Container};
-pub use document::{inspect, Document, FileInfo};
+pub use document::{header_version, inspect, Document, FileInfo};
 pub use edit::{LayerFolderMut, LayerMut, MaterialMut};
 pub use edit_annot::{DimensionMut, FontMut, RadialDimensionMut, TextMut};
 pub use edit_draw::{GuideMut, GuidePointMut, ImageMut, PolylineMut, SectionPlaneMut};

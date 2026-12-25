@@ -746,7 +746,7 @@ pub struct Units {
     pub angle_precision: u32,
     /// Length snapping is on.
     pub length_snap: bool,
-    /// In the display unit.
+    /// Inches, whatever `length_unit` says.
     pub length_snap_length: f64,
     /// Angle snapping is on.
     pub angle_snap: bool,
