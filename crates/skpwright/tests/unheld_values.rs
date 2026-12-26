@@ -383,8 +383,8 @@ fn edit_styles(model: &mut Model, edit: Edit) {
     }
 }
 
-/// The `StyleSettings` notes about display settings a saved style does not
-/// hold (the kind also names items a release has no place for).
+/// The `StyleSettings` notes about display settings the writer does not
+/// write to a saved style (the kind also names items a release has no place for).
 fn display_notes(m: &Model, release: Release) -> (Vec<Note>, RawModel) {
     let (mut notes, back) = noted(m, release, NoteKind::StyleSettings);
     notes.retain(|n| n.message().contains("display settings"));
@@ -644,6 +644,35 @@ fn the_default_option_display_settings_give_no_note() {
     for release in [Release::R2027, Release::R2017] {
         let (notes, _) = display_notes(&m, release);
         assert!(notes.is_empty(), "{release:?}: {notes:?}");
+    }
+}
+
+/// The edges mode is the value of style item 1000, which both writers keep
+/// on a saved style: it is written and gets no note.
+#[test]
+fn the_edges_mode_of_a_saved_style_is_written_without_a_note() {
+    let witness = Model::parse(&common::corpus_bytes("2027/j-ro-edge-mode-2.skp"));
+    let witness = witness.expect("the file reads");
+    let mode = witness.rendering().expect("settings").edges_mode;
+    assert_eq!(mode, Some(2), "the premise");
+    for release in [Release::R2027, Release::R2017] {
+        let mut m = styled();
+        edit_styles(&mut m, |r| {
+            r.edges = true;
+            r.edges_mode = Some(2);
+        });
+        let (notes, _) = display_notes(&m, release);
+        assert!(notes.is_empty(), "{release:?}: {notes:?}");
+
+        let written = m.to_bytes(&options(release)).expect("a write");
+        let read = Model::parse(&written.bytes).expect("the file reads");
+        let held = |m: &Model| {
+            let id = m.styles().next().expect("a style");
+            m.style(id).expect("a style").settings().edges_mode
+        };
+        assert_eq!(held(&read), Some(2), "{release:?}: written");
+        let (notes, _) = display_notes(&read, release);
+        assert!(notes.is_empty(), "{release:?} unedited: {notes:?}");
     }
 }
 

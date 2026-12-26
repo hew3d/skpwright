@@ -250,7 +250,7 @@ note_kinds! {
     /// Dictionaries of hatch patterns, layer folders and environments.
     FeatureDictionaries: "dictionaries of hatch patterns, layer folders and environments",
     /// Style settings the release does not hold, and display settings that
-    /// a saved style holds in neither container.
+    /// the writer does not write to a saved style.
     StyleSettings: "style settings the release does not hold",
     /// Ambient occlusion settings.
     AmbientOcclusionSettings: "ambient occlusion settings",

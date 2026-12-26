@@ -284,10 +284,18 @@ entity preamble, u32 count, count × <pointer>   from 2019: the line-style
                             list's preamble and its CCustomLineStyle objects (§14.5)
 <pointer>                   the current view's matched photo (a CBackgroundImage,
                             §10.10; null in every file but a Match Photo view's)
-                            It refers to the object a scene holds. Candidate:
-                            every committed Match Photo file has one scene
-                            with a photo; the writer names that of the last
-                            scene that has one.
+                            It refers to the object a scene holds. Every
+                            committed Match Photo file has one scene with a
+                            photo, selected, and names that photo
+                            (`corpus/2017/match-photo.skp`, `4e 0a` at
+                            0x13125). Candidates, from SketchUp Make 2017
+                            saves that are not committed: with two photo
+                            scenes it is the selected one's, and it is null
+                            after the view is moved off the match. Also a
+                            candidate: null when the selected scene has no
+                            photo or no scene is selected. The writer names
+                            the selected scene's photo; it does not tell a
+                            moved view from the model.
 entity preamble             the style list's (§5.1, below)
 u32 count, count × <pointer>   the styles: CSkpStyle objects (§10.8)
 <pointer>                   the active style
@@ -5309,6 +5317,11 @@ web app makes the size 1 by 1 in, as it does for a NaN size.
 
 **A guide of zero direction** is removed by both. **A section plane of
 zero normal** is kept by both.
+
+**A classification schema whose archive is not a ZIP archive** (the
+three bytes `01 02 03`, under the name `IFC`) is gone from Make 2017's
+save (`probes/built-every-kind-make2017.skp`). The web app was not
+given it, and no probe shows what either does with a ZIP archive.
 
 ### 17.5 Arcs
 

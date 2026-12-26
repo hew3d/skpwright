@@ -2418,9 +2418,9 @@ impl RawModel {
         })
     }
 
-    /// The note of a write of saved styles holding a display setting that no
-    /// style item of either container stores (the fields of `RO_FIELDS`
-    /// without one): one, counting the styles with such a field equal neither
+    /// The note of a write of saved styles holding a display setting that the
+    /// writers do not write to a saved style (the fields of `RO_FIELDS`
+    /// without a style item, but for `edges_mode`): one, counting the styles with such a field equal neither
     /// to what a read gives a saved style nor to
     /// [`RenderingOptions::sketchup_default`](crate::RenderingOptions::sketchup_default).
     pub(crate) fn saved_style_display_note(&self) -> Option<Note> {
@@ -2431,7 +2431,10 @@ impl RawModel {
             .filter(|(_, style)| {
                 let mut lost = false;
                 for (at, (_, v)) in style.settings.values().into_iter().enumerate() {
-                    if crate::settings::RO_FIELDS[at].item.is_none()
+                    let f = &crate::settings::RO_FIELDS[at];
+                    // `edges_mode` is the value of item 1000, which is written.
+                    if f.item.is_none()
+                        && f.name != "edges_mode"
                         && v != read[at].1
                         && v != given[at].1
                     {
@@ -2451,7 +2454,7 @@ impl RawModel {
             NoteKind::StyleSettings,
             n,
             format!(
-                "a saved style does not hold the display settings {}; those of {n} saved styles are left out",
+                "the writer does not write the display settings {} to a saved style; those of {n} saved styles are left out",
                 fields.join(", ")
             ),
         );

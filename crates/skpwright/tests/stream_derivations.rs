@@ -171,3 +171,41 @@ fn a_release_3_camera_keeps_its_direction() {
         same(file, Release::R3, "Camera17.body.target");
     }
 }
+
+/// The photo of the current view as written, and the photo of each scene
+/// that holds one, by the leaf's ids.
+fn view_and_scene_photos(bytes: &[u8]) -> (String, Vec<String>) {
+    let view = under(bytes, "File17.view_photo");
+    let ids = |v: Vec<String>| {
+        v.into_iter()
+            .map(|s| s.split_once(' ').unwrap().1.to_string())
+            .collect::<Vec<_>>()
+    };
+    (ids(view).remove(0), ids(under(bytes, "Scene17.photo")))
+}
+
+#[test]
+fn the_view_photo_is_the_selected_scenes() {
+    // `2017/match-photo.skp` with a second Match Photo scene added. A Make
+    // 2017 save of such a model, the first scene selected, names the first
+    // scene's photo (spec §4).
+    let mut m = Model::parse(&corpus_bytes("2017/match-photo.skp")).unwrap();
+    let first = m.selected_scene().unwrap();
+    let photo = m.scene(first).unwrap().match_photo().cloned().unwrap();
+    let second = m.add_scene("Photo two").unwrap();
+    let mut scene = m.scene_mut(second).unwrap();
+    scene.set_match_photo(Some(photo)).unwrap();
+
+    m.set_selected_scene(Some(first)).unwrap();
+    let (view, photos) = view_and_scene_photos(&write(&m, Release::R2017));
+    assert_eq!(photos.len(), 2);
+    assert_eq!(view, photos[0], "the first scene is selected");
+
+    // Candidates: no save shows these.
+    m.set_selected_scene(Some(second)).unwrap();
+    let (view, photos) = view_and_scene_photos(&write(&m, Release::R2017));
+    assert_eq!(view, photos[1], "the second scene is selected");
+    m.set_selected_scene(None).unwrap();
+    let (view, _) = view_and_scene_photos(&write(&m, Release::R2017));
+    assert_eq!(view, "Ids([0])", "no scene is selected");
+}

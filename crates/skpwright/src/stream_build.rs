@@ -2943,6 +2943,12 @@ pub(crate) fn style_items(
             (StyleDefault::U32(x), None) => vec![StyleVal::U32(x)],
             (StyleDefault::F64(x), _) => vec![StyleVal::F64(x)],
         };
+        // A style that displays its edges another way holds that value in
+        // item 1000.
+        let values = match (*id, settings.edges_mode.filter(|_| settings.edges)) {
+            (1000, Some(m)) => vec![StyleVal::U32(m)],
+            _ => values,
+        };
         // An item every style holds that no setting names (1001,
         // 7010) takes the style's own value when it keeps one.
         let values = match (set, s.items.iter().find(|x| x.id == *id)) {
@@ -4188,7 +4194,10 @@ impl<'m> Builder<'m> {
             }
             f.scenes.push(scene);
         }
-        let shown = f.scenes.iter().rev().find_map(|p| match p {
+        // The view names the selected scene's photo. A selected scene
+        // without a photo, and no selected scene, give null: candidates.
+        let selected = model.selected_scene.and_then(|i| f.scenes.get(i));
+        let shown = selected.and_then(|p| match p {
             Ptr::New(o) => match &o.body {
                 Body::Scene(page) => page.photo.id(),
                 _ => None,

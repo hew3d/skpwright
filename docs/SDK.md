@@ -1161,11 +1161,11 @@ diagnostics behind it, and one `UnreadRecords` note that counts the
 records and archive entries the reader did not know.
 
 A saved style's `settings` share a type with the model's display
-settings, and some of its fields have no style item in either
-container: fog with its color, distances and background switch, the two
+settings, and the writer does not write some of its fields to a saved
+style: fog with its color, distances and background switch, the two
 component fades and hides, the component axes, and the optional edge
 type, text, dimensions, profiles-only and dashes switches. Set these
-with `Model::set_rendering`. On a saved style they are written nowhere, and a
+with `Model::set_rendering`. On a saved style they are not written, and a
 write gives one `StyleSettings` note counting the styles that hold a
 value there which is neither what a read gives nor that of
 `RenderingOptions::sketchup_default()`. The note names the fields, and

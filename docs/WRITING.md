@@ -896,6 +896,10 @@ was loaded; a stream-container definition's undecoded point (`Definition::point_
 which a 2026 file has no place for); a guide point's undecoded byte; the
 2026 top-level `0x020d` (`Model::app_session_count`).
 
+**The view's matched photo** is not held by the model. A stream write
+names the photo of the selected scene, or none; a 2021+ write names that
+of the last scene that has a photo (`0x0202`, a candidate).
+
 **In the format, read by the grammar, not carried by a `Model`.** A
 file written from a model leaves these out or writes the default; a
 lossless rewrite of a file (`File17`) keeps them. None changes what

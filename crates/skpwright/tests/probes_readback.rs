@@ -612,3 +612,39 @@ fn the_d8_meta_probe_is_regenerated_and_checked() {
     assert_eq!(check(&file), "present", "the probe file");
     assert_eq!(check(&committed.join("d8-meta-web.skp")), "absent");
 }
+
+/// The row recorded from the acceptance model outlasts `probes write`, and
+/// `probes check` finds no classification schema in Make 2017's save.
+#[test]
+fn the_acceptance_row_is_kept_and_checked() {
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probes");
+    let dir = scratch_dir("probes_acceptance");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the directory");
+    std::fs::copy(committed.join("manifest.json"), dir.join("manifest.json"))
+        .expect("the committed manifest");
+    let row = |path: &Path| -> serde_json::Value {
+        let text = std::fs::read_to_string(path).expect("a manifest");
+        let m: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let all = m["probes"].as_array().expect("a list");
+        let found = all.iter().find(|p| p["name"] == "built-every-kind-2017");
+        found.expect("the row").clone()
+    };
+    probes_example(&["write".as_ref(), dir.as_os_str()]);
+    let before = row(&committed.join("manifest.json"));
+    assert_eq!(row(&dir.join("manifest.json")), before);
+
+    let save = committed.join("built-every-kind-make2017.skp");
+    let bytes = std::fs::read(&save).expect("the save");
+    assert_eq!(
+        before["observations"]["make2017"]["save_sha256"],
+        sha256(&bytes).as_str()
+    );
+    let out = probes_example(&[
+        "check".as_ref(),
+        committed.join("manifest.json").as_os_str(),
+        "built-every-kind-2017".as_ref(),
+        save.as_os_str(),
+    ]);
+    assert_eq!(out.lines().last(), Some("absent"));
+}

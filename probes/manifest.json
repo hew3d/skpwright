@@ -3602,6 +3602,40 @@
      "save_file": "d8-meta-web.skp"
     }
    }
+  },
+  {
+   "name": "built-every-kind-2017",
+   "kind": "NoFinding",
+   "release": "2017",
+   "made": "examples/acceptance.rs",
+   "written": true,
+   "sha256": "29622aa195cf930fb5d5c81d926474b0e754abdc0312a3c1f4d39f7c9d978e6a",
+   "bytes": 10396,
+   "counts": {
+    "curves": 0,
+    "definitions": 3,
+    "edges": 4,
+    "faces": 1,
+    "instances": 2,
+    "vertices": 4
+   },
+   "detail_as_written": "one classification schema named IFC whose archive is the 3 bytes 01 02 03, not a ZIP archive",
+   "observations": {
+    "make2017": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The classification schema is gone from the save. The other differences are the layer list's slot numbers.",
+     "save_sha256": "b9919b934beb10b48cbba6dde4751f42a9bbb6cfe8f7c619ecb1cfad7b2dd8ae",
+     "save_file": "built-every-kind-make2017.skp"
+    },
+    "web": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "a release 2017 file was run in Make 2017 only"
+    }
+   }
   }
  ]
 }

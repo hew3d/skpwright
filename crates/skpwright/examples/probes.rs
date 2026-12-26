@@ -1426,11 +1426,20 @@ fn write(dir: &str) {
     let d8 = write_d8(dir, observed);
     refused += d8.iter().filter(|e| e["written"] != true).count();
     entries.extend(d8);
+    // Rows of the acceptance model's files are recorded by hand.
+    let recorded = earlier["probes"].as_array().cloned().unwrap_or_default();
+    let recorded = recorded.into_iter().filter(|p| p["made"] == ACCEPTANCE);
+    let generated = entries.len();
+    entries.extend(recorded);
+    let kept = entries.len() - generated;
     let total = entries.len();
     let manifest = serde_json::json!({ "probes": entries });
     let text = serde_json::to_string_pretty(&manifest).expect("json") + "\n";
     std::fs::write(dir.join("manifest.json"), text).expect("write the manifest");
-    println!("{} written, {refused} not written", total - refused);
+    println!(
+        "{} written, {refused} not written, {kept} kept",
+        total - refused - kept
+    );
 }
 
 fn check(manifest: &str, name: &str, file: &str) -> Result<(), String> {
@@ -1449,6 +1458,12 @@ fn check(manifest: &str, name: &str, file: &str) -> Result<(), String> {
                 .is_some_and(|n| n == name || n.rsplit_once('-').is_some_and(|x| x.0 == name))
         })
     });
+    if base == "built-every-kind" {
+        if !held {
+            return Err(format!("no probe {name} in {manifest}"));
+        }
+        return check_classification(file);
+    }
     if let Some((.., which, _)) = d8_probes().into_iter().find(|p| p.0 == base) {
         if !held {
             return Err(format!("no probe {name} in {manifest}"));
@@ -1479,6 +1494,33 @@ fn check(manifest: &str, name: &str, file: &str) -> Result<(), String> {
     if !detail.is_empty() {
         println!("{detail}");
     }
+    println!("{}", if yes { "present" } else { "absent" });
+    Ok(())
+}
+
+/// The `made` value of a row recorded from a file of the acceptance example.
+const ACCEPTANCE: &str = "examples/acceptance.rs";
+
+/// `check` of the acceptance model's row: the counts, and whether `file`
+/// holds a classification schema.
+fn check_classification(file: &str) -> Result<(), String> {
+    let m = match Model::read(file) {
+        Ok(m) if !m.read_in_part() => m,
+        Ok(_) => {
+            println!("unreadable");
+            return Err(format!("{file}: read in part only"));
+        }
+        Err(e) => {
+            println!("unreadable");
+            return Err(format!("{file}: {e}"));
+        }
+    };
+    let n = counts(&m);
+    println!(
+        "vertices {} edges {} faces {} curves {} instances {} definitions {}",
+        n.vertices, n.edges, n.faces, n.curves, n.instances, n.definitions
+    );
+    let yes = m.classifications().next().is_some();
     println!("{}", if yes { "present" } else { "absent" });
     Ok(())
 }

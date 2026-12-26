@@ -47,9 +47,9 @@ Each entry of `probes` has:
 | field | meaning |
 |---|---|
 | `name` | the probe file's name without `.skp` |
-| `kind` | the `FindingKind` the probe is for, or `Control` |
+| `kind` | the `FindingKind` the probe is for, `Control`, or `NoFinding` for a change `Model::validate` does not report |
 | `release` | `2017` or `latest` |
-| `made` | `public API`, or `raw` when the stable API cannot build the condition |
+| `made` | `public API`, `raw` when the stable API cannot build the condition, or `examples/acceptance.rs` for a file of that example, whose row `write` keeps |
 | `written` | false when the writer cannot produce the condition; `reason` says why |
 | `sha256`, `bytes`, `counts` | the probe file as the generator wrote it |
 | `detail_as_written` | the condition as read back from the probe file |
@@ -89,6 +89,7 @@ otherwise.
 | `ArcRadiusMismatch` | `p19-radius`: a radius 10% longer than the x axis. Latest release only: a stream file stores no radius |
 | `Unrecognized` | `d8-entry`: `corpus/2027/n-style-edge-colour-restored.skp` with an entry `extra/unknown.bin` of 16 bytes added. `d8-record`: the same file with a record `0x7fff` of 4 bytes added last under `0x01f4`. `d8-meta`: the same file with that record added last under the top record `0x0064` of `meta/meta.dat`. Latest release only: the 2021+ container holds them |
 | `Control` | `c1-square`, `c1-box`: the plain models. `c2-mirrored`: a mirrored instance. `c3-down`: the square with its normal down. `d8-control`: the source of the `d8` probes, unmodified; latest release only |
+| `NoFinding` | `built-every-kind-2017`: the acceptance model of that name, whose classification schema `IFC` holds three bytes that are not a ZIP archive. SketchUp Make 2017 saves it without the schema. No save shows what it does with a schema that is a ZIP archive |
 
 The probes were run in two rounds. The second added `p09-0.001deg`,
 `p09-0.1deg`, `p10-texture-size`, `p10-dimension`, `p10-text`,
