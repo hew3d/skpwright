@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The color of a textured material that stores none, as the writers give it.
-const NO_AVERAGE: [u8; 4] = [128, 128, 128, 255];
+pub(crate) const NO_AVERAGE: [u8; 4] = [128, 128, 128, 255];
 
 /// The default layer of a new model, and of a model that lists no layer.
 pub(crate) fn default_layer() -> Layer {
@@ -31,6 +31,27 @@ static DEFAULT_LAYER: LazyLock<Layer> = LazyLock::new(default_layer);
 
 fn color([r, g, b, a]: [u8; 4]) -> Color {
     Color { r, g, b, a }
+}
+
+/// The color and the average of a textured material as stored, each in the
+/// raw field that means it. The raw fields are positional: a colorized
+/// texture's color is the first and its average the second, any other's the
+/// other way round. A texture that is not colorized and holds no second
+/// color takes the first for its color. `None` for a solid material.
+pub(crate) fn color_and_average(material: &Material) -> Option<[Option<[u8; 4]>; 2]> {
+    match *material {
+        Material::Solid { .. } => None,
+        Material::Textured {
+            colorized,
+            avg_rgba,
+            texture_avg_rgba,
+            ..
+        } => Some(if colorized {
+            [avg_rgba, texture_avg_rgba]
+        } else {
+            [texture_avg_rgba.or(avg_rgba), avg_rgba]
+        }),
+    }
 }
 
 impl Model {
@@ -133,9 +154,13 @@ impl Model {
             .tables
             .elements
             .position(id.within, Elem::Image, id.n, images.len())?;
+        let run = self.tables.run(id.within.entities());
         Some(ImageRef {
             model: self,
             image: images.get(position)?,
+            own: run.map_or(crate::ImageOwn::NONE, |r| {
+                self.raw.image_own_or_none(r, position)
+            }),
         })
     }
 
@@ -292,12 +317,16 @@ impl<'a> MaterialRef<'a> {
         }
     }
 
-    /// The color of a solid material; the average color of a textured one,
-    /// or the tint of a colorized texture.
+    /// The material's color; the tint of a colorized texture. A texture
+    /// that is not colorized and stores no color of its own reads its
+    /// image's average here, which a write also stores as the color.
     pub fn color(&self) -> Color {
         match self.material {
             Material::Solid { rgba, .. } => color(*rgba),
-            Material::Textured { avg_rgba, .. } => color(avg_rgba.unwrap_or(NO_AVERAGE)),
+            Material::Textured { .. } => {
+                let held = color_and_average(self.material).and_then(|[c, _]| c);
+                color(held.unwrap_or(NO_AVERAGE))
+            }
         }
     }
 
@@ -354,14 +383,13 @@ impl<'a> MaterialRef<'a> {
         )
     }
 
-    /// The average color of the texture's image itself, as stored.
+    /// The average color of the texture's image, as stored; `None` for a
+    /// solid material and where none is held. It can differ from
+    /// [`color`](Self::color), also on a texture that is not colorized.
     pub fn texture_average(&self) -> Option<Color> {
-        match self.material {
-            Material::Solid { .. } => None,
-            Material::Textured {
-                texture_avg_rgba, ..
-            } => texture_avg_rgba.map(color),
-        }
+        color_and_average(self.material)
+            .and_then(|[_, average]| average)
+            .map(color)
     }
 
     /// The physically based properties, for a material that differs from a
@@ -688,6 +716,7 @@ impl<'a> InstanceRef<'a> {
 pub struct ImageRef<'a> {
     model: &'a Model,
     image: &'a ImagePlacement,
+    own: &'a crate::ImageOwn,
 }
 
 impl<'a> ImageRef<'a> {
@@ -747,6 +776,26 @@ impl<'a> ImageRef<'a> {
     /// Whether it receives shadows.
     pub fn receives_shadows(&self) -> bool {
         self.image.receives_shadows
+    }
+
+    /// The image's own name, empty when it has none.
+    pub fn name(&self) -> &'a str {
+        &self.own.name
+    }
+
+    /// The material painted on the image itself.
+    pub fn material(&self) -> Option<MaterialId> {
+        self.model.material_of_slot(self.own.material)
+    }
+
+    /// Whether it is locked.
+    pub fn locked(&self) -> bool {
+        self.own.locked
+    }
+
+    /// The image's identifier string, empty when it has none.
+    pub fn guid(&self) -> &'a str {
+        &self.own.guid
     }
 }
 

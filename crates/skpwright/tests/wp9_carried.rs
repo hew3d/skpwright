@@ -92,10 +92,13 @@ fn owner(m: &RawModel, map: &str, key: &str) -> String {
             .unwrap()
     };
     let of = |i: usize| match map {
-        "material_blocks" | "material_previews" | "material_sources" => {
-            name_of(&m.materials[i]).to_string()
-        }
-        "layer_previews" => m.layers[i].name.clone(),
+        "material_blocks"
+        | "material_previews"
+        | "material_sources"
+        | "material_folders"
+        | "material_transparency" => name_of(&m.materials[i]).to_string(),
+        "layer_previews" | "layer_folders" | "layer_colours" => m.layers[i].name.clone(),
+        "thumbnail_names" => m.definitions[i].name.clone(),
         "active_style" | "style_texts" => m.styles[i].name.clone(),
         _ => format!("{i}"),
     };

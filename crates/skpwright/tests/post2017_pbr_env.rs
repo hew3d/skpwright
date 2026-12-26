@@ -1606,14 +1606,19 @@ fn a_slot_path_into_another_folder_in_a_file_is_read_or_reported() {
         .entry(&format!("{FULL}tex.png"))
         .unwrap()
         .to_vec();
+    // The image the slot named before goes with the path, or it would be an
+    // entry nothing names.
     let with_path = |path: &str| {
-        patched(
+        let file = patched(
             &file,
             &entry,
             "path=\"./tex.png\"",
             &format!("path=\"{path}\""),
             &[(path, &image)],
-        )
+        );
+        let mut doc = Document::open(&file).unwrap();
+        assert!(doc.remove_entry(&format!("{FULL}tex.png")));
+        doc.write().unwrap()
     };
     let mut silent = Vec::new();
     for path in [

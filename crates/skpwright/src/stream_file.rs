@@ -252,7 +252,8 @@ pub(crate) struct Texture17 {
     pub embedded: Option<Dib>,
     pub size_in: [f64; 2],
     pub file_name: S16,
-    pub color: [u8; 4],
+    /// The image's average color, or the tint of a colorized texture.
+    pub avg_color: [u8; 4],
     pub c: u8,
 }
 
@@ -264,7 +265,7 @@ pub(crate) struct Material17 {
     pub texture: Option<Texture17>,
     /// The byte a solid material holds in place of the texture.
     pub solid_b: u8,
-    /// A solid material's color; a textured material's average color.
+    /// The material's color (for a colorized texture, the tint).
     pub rgba: [u8; 4],
     pub empty: S16,
     pub kind: u32,
@@ -915,7 +916,7 @@ pub(crate) enum Body {
 }
 
 /// Every class a layout exists for.
-const CLASSES: &[&str] = &[
+pub(crate) const CLASSES: &[&str] = &[
     "CVersionMap",
     "CDib",
     "CCamera",
@@ -1325,7 +1326,7 @@ fn material(ar: &mut Ar, v: &mut Material17) -> R {
             dib(ar, t.embedded.get_or_insert_with(Dib::default))?;
             ar.f64s(&mut t.size_in)?;
             ar.str(&mut t.file_name)?;
-            ar.bytes(&mut t.color)?;
+            ar.bytes(&mut t.avg_color)?;
             ar.u8(&mut t.c)?;
         }
         Some(t) => {
@@ -1336,7 +1337,7 @@ fn material(ar: &mut Ar, v: &mut Material17) -> R {
             ar.ptr_to(&mut t.image, DIB)?;
             ar.f64s(&mut t.size_in)?;
             ar.str(&mut t.file_name)?;
-            ar.bytes(&mut t.color)?;
+            ar.bytes(&mut t.avg_color)?;
             ar.u8(&mut t.c)?;
         }
     }
@@ -1497,11 +1498,15 @@ fn axes(ar: &mut Ar, v: &mut Axes17) -> R {
 
 /// The display settings: the preamble, then the file's block, the
 /// parts of the 2017 one its release holds ([`Release::rendering_parts`]),
-/// or its early build's ([`Release::early_build_in`]).
-fn rendering(ar: &mut Ar, v: &mut Rendering17) -> R {
+/// or its early build's ([`Release::early_build_in`]). `block` names whose
+/// settings they are, the view's or a scene's.
+fn rendering(ar: &mut Ar, v: &mut Rendering17, block: &'static str) -> R {
     pre(ar, &mut v.pre)?;
     let n = ar.release().rendering_len_in(ar.classes());
-    ar.vec(&mut v.fields.0, n)
+    let at = ar.pos();
+    ar.vec(&mut v.fields.0, n)?;
+    ar.rendering_constants(block, at);
+    Ok(())
 }
 
 fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
@@ -1514,7 +1519,7 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
         camera_ptr(ar, &mut v.camera)?;
     }
     if f & 2 != 0 {
-        rendering(ar, &mut v.rendering)?;
+        rendering(ar, &mut v.rendering, "scene")?;
         // A release without styles holds no scene style (§14, 5 → 6).
         if ar.release().has_styles() {
             ar.ptr_to(&mut v.style, &["CSkpStyle"])?;
@@ -2161,7 +2166,7 @@ impl Default for File17 {
             preview: Ptr::Null,
             camera: Ptr::Null,
             rendering: Rendering17::default(),
-            rendering_tail: [0, 0, 0, 0, 1, 0, 0, 0],
+            rendering_tail: crate::stream_build::RENDERING_TAIL,
             space: Space::default(),
             shadow: Shadow17::default(),
             scenes_pre: Pre::default(),
@@ -2243,9 +2248,11 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         )));
     }
     camera_ptr(ar, &mut f.camera)?;
-    rendering(ar, &mut f.rendering)?;
+    rendering(ar, &mut f.rendering, "view")?;
     let n = rel.rendering_tail_len();
+    let at = ar.pos();
     ar.bytes(&mut f.rendering_tail[..n])?;
+    ar.rendering_tail_constant(at, n);
     space(ar, &mut f.space)?;
     shadow(ar, &mut f.shadow, true)?;
     // The scene list's entity preamble (§4, §5.1).
@@ -2487,6 +2494,12 @@ impl File17 {
     /// declared where they are first used and every reference is written
     /// as the slot its object received.
     pub fn write(&self) -> R<Vec<u8>> {
+        self.write_slots().map(|(bytes, _)| bytes)
+    }
+
+    /// [`write`](Self::write), with the slot each object (by id) was
+    /// written at.
+    pub fn write_slots(&self) -> R<(Vec<u8>, std::collections::HashMap<u32, u32>)> {
         let mut f = self.clone();
         let mut ar = Ar::writer(self.release);
         ar.set_eight_bit(self.eight_bit);
@@ -2501,9 +2514,10 @@ impl File17 {
         ar.str(&mut f.doc_name)?;
         ar.u32(&mut f.seed)?;
         archive(&mut ar, &mut f)?;
+        let slots = ar.slots_of_objects();
         let mut bytes = ar.into_bytes();
         bytes.extend_from_slice(&self.slack);
-        Ok(bytes)
+        Ok((bytes, slots))
     }
 }
 
@@ -2762,19 +2776,31 @@ pub(crate) fn flatten(f: &mut File17) -> std::collections::HashMap<u32, Body> {
 
 /// The bytes of a flattened file ([`flatten`]): each object written
 /// where the first reference to it falls, as the file's release lays
-/// the file out.
-pub(crate) fn write_flat(f: &File17, table: std::collections::HashMap<u32, Body>) -> R<Vec<u8>> {
-    write_flat_keeping(f, table, true)
+/// the file out; and the slot each object (by id) is written at.
+pub(crate) fn write_flat_slots(
+    f: &File17,
+    table: std::collections::HashMap<u32, Body>,
+) -> R<(Vec<u8>, std::collections::HashMap<u32, u32>)> {
+    write_flat_inner(f, table, true)
 }
 
-/// [`write_flat`] where an object no pointer reaches is an error only if
-/// `all` is set; otherwise it is dropped (a file with pointers cut, to
-/// stand for a release that lacks what they named).
+/// [`write_flat_slots`]' bytes, where an object no pointer reaches is an
+/// error only if `all` is set; otherwise it is dropped (a file with
+/// pointers cut, to stand for a release that lacks what they named).
+#[cfg(test)]
 pub(crate) fn write_flat_keeping(
     f: &File17,
     table: std::collections::HashMap<u32, Body>,
     all: bool,
 ) -> R<Vec<u8>> {
+    Ok(write_flat_inner(f, table, all)?.0)
+}
+
+fn write_flat_inner(
+    f: &File17,
+    table: std::collections::HashMap<u32, Body>,
+    all: bool,
+) -> R<(Vec<u8>, std::collections::HashMap<u32, u32>)> {
     let mut f = f.clone();
     let Some(Body::VersionMap(map)) = f.version_map.id().and_then(|id| table.get(&id)) else {
         return Err(Error::invalid_model("the file has no version map".into()));
@@ -2801,9 +2827,10 @@ pub(crate) fn write_flat_keeping(
             ar.pending.len()
         )));
     }
+    let slots = ar.slots_of_objects();
     let mut bytes = ar.into_bytes();
     bytes.extend_from_slice(&f.slack);
-    Ok(bytes)
+    Ok((bytes, slots))
 }
 
 /// The curves of a flattened file given the two edges a release before
@@ -3900,6 +3927,23 @@ mod tests {
         }
         if older.curve_has_ends() && !newer.curve_has_ends() {
             link_curve_ends(&mut table);
+        }
+        // Releases 4 to 6 keep a container that holds nothing for an owner
+        // read with one (§10.5): no content.
+        let keeps_empty = matches!(older, Release::R4 | Release::R5 | Release::R6);
+        let empty: std::collections::HashSet<u32> = table
+            .iter()
+            .filter_map(|(id, b)| match b {
+                Body::AttrContainer(c) if keeps_empty && c.dictionaries.is_empty() => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for body in table.values_mut() {
+            if let Some(pre) = body.pre_mut() {
+                if pre.attrs.id().is_some_and(|id| empty.contains(&id)) {
+                    pre.attrs = Ptr::Null;
+                }
+            }
         }
         for body in table.values_mut() {
             if let Body::Camera(c) = body {

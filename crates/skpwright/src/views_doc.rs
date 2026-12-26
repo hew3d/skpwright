@@ -539,6 +539,12 @@ impl Model {
         self.raw.features.render_hatch.as_ref()
     }
 
+    /// Whether the current settings are marked as modified from the active
+    /// style's.
+    pub fn style_modified(&self) -> bool {
+        self.raw.modified_flag()
+    }
+
     /// The record of current settings that differ from the active style's.
     pub fn current_style(&self) -> Option<&CurrentStyle> {
         self.raw.features.current_style.as_ref()
@@ -635,6 +641,12 @@ impl<'a> SceneRef<'a> {
     /// The description.
     pub fn description(&self) -> &'a str {
         &self.scene.description
+    }
+
+    /// The flags of a scene of a stream-container file of 2017 or earlier
+    /// past the seven properties every release shares.
+    pub fn stream_flags(&self) -> u32 {
+        self.scene.stream_flags
     }
 
     /// Which properties the scene saves. The environment bit is

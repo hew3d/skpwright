@@ -152,20 +152,26 @@ pub enum Material {
         /// The material's embedded image, byte-for-byte (Phase 3.5): the
         /// inline CDib payload (PNG or JPEG).
         image_bytes: Option<Vec<u8>>,
-        /// The material's color (§8.1: the RGBA right after the texture
-        /// filename) — what `.dae` exports emit as the material's diffuse:
-        /// the image's average color, or the tint of a colorized
-        /// texture. API-level only, like `image_bytes` (the frozen-oracle
-        /// JSON predates it).
+        /// The image's average color, or the tint of a colorized texture:
+        /// the RGBA right after the texture filename in a stream file
+        /// (§8.1); in a 2021+ file `avgColor`, or for a colorized texture
+        /// `colorRed/Green/Blue`. API-level only, like `image_bytes` (the
+        /// frozen-oracle JSON predates it).
         avg_rgba: Option<[u8; 4]>,
         /// The texture is colorized (material type 2, §8.1): it is drawn
         /// tinted with `avg_rgba`, which then differs from the image's
         /// own average.
         colorized: bool,
-        /// The average color of the image itself, as the file stores it.
-        /// A release-2017 file has no place for it beside a tint: a
-        /// colorized texture holds the tint in both of its colors (§8.1)
-        /// and reads back with the tint here.
+        /// The second color of the material. For a texture that is not
+        /// colorized it is the material's color (`colorRed/Green/Blue` in
+        /// a 2021+ file), which can differ from the image's average by
+        /// rounding. For a colorized one it is the average color of the
+        /// image itself (`avgColor`); a release-2017 file has no place for
+        /// that beside a tint: it holds the tint in both of its colors
+        /// (§8.1) and reads back with the tint here. A 2021+ document
+        /// without the color attributes states no color: the material's
+        /// color reads `None` here, and the tint of a colorized one reads
+        /// `None` in `avg_rgba`.
         texture_avg_rgba: Option<[u8; 4]>,
         /// The colorize type (§8.1, `colorizeType`).
         colorize_type: u32,
@@ -472,6 +478,31 @@ pub struct ImagePlacement {
     /// image receives shadows and casts none.
     pub casts_shadows: bool,
     pub receives_shadows: bool,
+}
+
+/// What a placed image holds beside its [`ImagePlacement`], with the
+/// meanings [`PlacedInstance`] gives them: the image's own name, GUID,
+/// painted material and lock (§7.2, §10.4; §16.4 `0x1965`, `0x1968`,
+/// `0x07d3`). Both readers fill it and both writers keep it; not API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ImageOwn {
+    pub name: String,
+    /// 16 bytes, hex; empty when unknown, and a writer then makes one.
+    pub guid: String,
+    /// The material's archive slot (0 = none).
+    pub material: u16,
+    pub locked: bool,
+}
+
+impl ImageOwn {
+    /// The values of an image that holds none.
+    pub(crate) const NONE: &'static ImageOwn = &ImageOwn {
+        name: String::new(),
+        guid: String::new(),
+        material: 0,
+        locked: false,
+    };
 }
 
 /// A construction line (guide): a point + unit direction, point in meters.

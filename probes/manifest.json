@@ -3466,6 +3466,142 @@
      "reason": "the probe was not written"
     }
    }
+  },
+  {
+   "name": "d8-control-latest",
+   "kind": "Control",
+   "release": "latest",
+   "made": "corpus file, unmodified",
+   "written": true,
+   "sha256": "901107e1c56d32037a3498772392e6a44b50778221739123aa16e52dc0aa3281",
+   "bytes": 113475,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 12,
+    "faces": 6,
+    "instances": 0,
+    "vertices": 8
+   },
+   "detail_as_written": "corpus/2027/n-style-edge-colour-restored.skp, byte for byte",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the addition exists in the 2021+ container only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference.",
+     "save_sha256": "983e82394b187184705e230440bc952e32456be9b090972bdb3107adf200bbab",
+     "save_file": null
+    }
+   }
+  },
+  {
+   "name": "d8-entry-latest",
+   "kind": "Unrecognized",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "3ac9aecf2700a1e98361acd5c82bb151ea5b03ac489b952ec6bd42f6a5d2af5a",
+   "bytes": 113626,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 12,
+    "faces": 6,
+    "instances": 0,
+    "vertices": 8
+   },
+   "detail_as_written": "added entry extra/unknown.bin, 16 bytes 00..0f",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the addition exists in the 2021+ container only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "No difference in model content; the entry is not in the download.",
+     "save_sha256": "4fea71d93450f5dc4ec4a31ef7ec05f709dfb7afcce26cb21c7b112063c9f65e",
+     "save_file": "d8-entry-web.skp"
+    }
+   }
+  },
+  {
+   "name": "d8-record-latest",
+   "kind": "Unrecognized",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "2663c012c17c7e6e23fc3556a47ded975f031ee9407e161bd1965d33528626fc",
+   "bytes": 113483,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 12,
+    "faces": 6,
+    "instances": 0,
+    "vertices": 8
+   },
+   "detail_as_written": "added child 0x7fff, 4 bytes 01 02 03 04, last under 0x01f4",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the addition exists in the 2021+ container only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "No difference in model content; the record is not in the download.",
+     "save_sha256": "ed1a915730e62cb1de32fd30eabb6c88c5987489de93834c942f436e681fe572",
+     "save_file": "d8-record-web.skp"
+    }
+   }
+  },
+  {
+   "name": "d8-meta-latest",
+   "kind": "Unrecognized",
+   "release": "latest",
+   "made": "raw",
+   "written": true,
+   "sha256": "1cc4b8a3ef6bac722cf3f857c88fd9c394de6083fa4f2233040312e6fa035cfe",
+   "bytes": 113483,
+   "counts": {
+    "curves": 0,
+    "definitions": 1,
+    "edges": 12,
+    "faces": 6,
+    "instances": 0,
+    "vertices": 8
+   },
+   "detail_as_written": "added child 0x7fff, 4 bytes 01 02 03 04, last under the top record 0x0064 of meta/meta.dat",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the addition exists in the 2021+ container only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "No difference in model content; the record is not in the download.",
+     "save_sha256": "5b0a97e37b6ae0db33beeee2049427d1728f6a2b0a64c44f0abf2de425351fdd",
+     "save_file": "d8-meta-web.skp"
+    }
+   }
   }
  ]
 }

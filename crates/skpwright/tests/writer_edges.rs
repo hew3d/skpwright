@@ -75,13 +75,18 @@ fn scene_dictionaries_without_a_saved_property_are_counted() {
     m.scenes[0].saved = SceneProperties(m.scenes[0].saved.0 & !SceneProperties::SHADOWS);
     let doc = StreamDocument::from_model(&m, Release::R2020).unwrap();
     assert!(
-        doc.notes().iter().any(|n| n.contains("does not save")),
+        doc.notes()
+            .iter()
+            .any(|n| n.message().contains("does not save")),
         "{:?}",
         doc.notes()
     );
     m.scenes[0].saved = SceneProperties(m.scenes[0].saved.0 | SceneProperties::SHADOWS);
     let doc = StreamDocument::from_model(&m, Release::R2020).unwrap();
-    assert!(!doc.notes().iter().any(|n| n.contains("does not save")));
+    assert!(!doc
+        .notes()
+        .iter()
+        .any(|n| n.message().contains("does not save")));
     let back = Model::parse(&doc.write()).unwrap();
     assert!(back
         .dictionaries
@@ -102,10 +107,10 @@ fn list_owners_are_counted_once_even_in_a_release_without_attributes() {
         let note = doc
             .notes()
             .iter()
-            .find(|n| n.contains("dictionary sets"))
+            .find(|n| n.message().contains("dictionary sets"))
             .unwrap_or_else(|| panic!("{}: {:?}", r.number(), doc.notes()))
             .clone();
-        assert!(note.starts_with("1 dictionary sets"), "{note}");
+        assert!(note.message().starts_with("1 dictionary sets"), "{note}");
     }
 }
 
@@ -115,7 +120,9 @@ fn line_style_dictionaries_past_the_stock_twelve_are_counted() {
     m.dictionaries.push(dict(Owner::LineStyle(12)));
     let doc = StreamDocument::from_model(&m, Release::R2020).unwrap();
     assert!(
-        doc.notes().iter().any(|n| n.contains("are left out")),
+        doc.notes()
+            .iter()
+            .any(|n| n.message().contains("are left out")),
         "{:?}",
         doc.notes()
     );
@@ -131,7 +138,7 @@ fn styles_sharing_an_identifier_keep_their_own_dictionaries() {
     assert!(
         doc.notes()
             .iter()
-            .any(|n| n.contains("shared an identifier")),
+            .any(|n| n.message().contains("shared an identifier")),
         "{:?}",
         doc.notes()
     );

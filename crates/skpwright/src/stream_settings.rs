@@ -31,8 +31,28 @@ pub(crate) struct Settings17 {
     pub text_defaults: Option<TextDefaults>,
     pub dimension_defaults: Option<DimensionDefaults>,
     pub anti_aliased_textures: Option<bool>,
+    pub style_modified: bool,
+    /// Of each scene without a thumbnail whose release stores one: its
+    /// index in `scenes` and its first thumbnail byte (§10.10).
+    pub(crate) scene_flags: Vec<(usize, u8)>,
     /// Map slot → index into `fonts`, for resolving font references.
     pub(crate) font_index: std::collections::HashMap<usize, usize>,
+    /// The grammar's: each saved style's record items, by its place in
+    /// `styles`.
+    pub(crate) style_items: Vec<Vec<crate::stream_file::StyleItem>>,
+    /// The grammar's: the current style's record.
+    pub(crate) current_style: Option<CurrentStyle17>,
+}
+
+/// The current style's record (§10.8) as the grammar read it.
+pub(crate) struct CurrentStyle17 {
+    /// Its items as stored.
+    pub(crate) held: Vec<crate::stream_file::StyleItem>,
+    /// The display settings with the fields its items set.
+    pub(crate) settings: RenderingOptions,
+    /// Its items the settings do not name.
+    pub(crate) items: Vec<crate::StyleItem>,
+    pub(crate) strokes: Option<Strokes>,
 }
 
 pub(crate) fn read(d: &[u8], map: Option<&[Slot]>, layer_slots: &[usize]) -> Settings17 {
@@ -65,8 +85,11 @@ pub(crate) fn read(d: &[u8], map: Option<&[Slot]>, layer_slots: &[usize]) -> Set
         .and_then(|(_, end)| d.get(end + 4))
         .map(|&b| b != 0);
     let found = scenes(d, &style_recs, &s.styles, displayed, map, layer_slots);
-    let last_scene_end = found.last().map(|(_, end)| *end);
-    s.scenes = found.into_iter().map(|(sc, _)| sc).collect();
+    let last_scene_end = found.last().map(|(_, end, _)| *end);
+    for (k, (_, _, flag)) in found.iter().enumerate() {
+        s.scene_flags.extend(flag.map(|f| (k, f)));
+    }
+    s.scenes = found.into_iter().map(|(sc, _, _)| sc).collect();
     if let Some(map) = map {
         annotations(map, &mut s);
     }
@@ -650,7 +673,7 @@ fn scenes(
     displayed: bool,
     map: Option<&[Slot]>,
     layer_slots: &[usize],
-) -> Vec<(Scene, usize)> {
+) -> Vec<(Scene, usize, Option<u8>)> {
     let mut out = Vec::new();
     // The layer-list objects, list order, are `RawModel::layers` (model.rs);
     // each definition's inline Layer0 copy is a separate map object.
@@ -666,9 +689,10 @@ fn scenes(
             && d.get(i + 3 + k..i + 6 + k) == Some(&[0xff, 0xfe, 0xff][..])
             && viewpage_tag_before(d, i)
         {
-            if let Some((s, end)) = scene_at(d, i, style_recs, styles, displayed, map, layer_slots)
+            if let Some((s, end, flag)) =
+                scene_at(d, i, style_recs, styles, displayed, map, layer_slots)
             {
-                out.push((s, end));
+                out.push((s, end, flag));
                 i = end;
                 continue;
             }
@@ -686,7 +710,7 @@ fn scene_at(
     doc_displayed: bool,
     map: Option<&[Slot]>,
     layer_slots: &[usize],
-) -> Option<(Scene, usize)> {
+) -> Option<(Scene, usize, Option<u8>)> {
     let pre = i + 3 + (d.get(i + 2)? & 0x0f).count_ones() as usize;
     let name = mfc_str_at(d, pre)?;
     let j = mfc_str_end_at(d, pre)?;
@@ -790,11 +814,17 @@ fn scene_at(
     if d.get(a..a + 2)? == [1, 1] {
         end = a + 7 + u32le(d, a + 3)? as usize;
     }
+    // A header naming no release is read as the 2017 layout.
+    let release = crate::header::parse_header(d)
+        .and_then(|h| crate::Release::of_version(&h.version))
+        .unwrap_or(crate::Release::R2017);
+    let (saved, stream_flags) = SceneProperties::of_stream_word(saved.0, release);
     Some((
         Scene {
             name,
             description,
             saved,
+            stream_flags,
             camera,
             rendering,
             style,
@@ -808,6 +838,10 @@ fn scene_at(
             match_photo,
         },
         end,
+        // A scene with `01 01` holds its image.
+        d.get(a..a + 2)
+            .filter(|b| release.scene_has_thumbnail() && *b != [1, 1])
+            .map(|b| b[0]),
     ))
 }
 
@@ -947,12 +981,16 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     def_index: None, // set by the caller from the map slot
                     content: t.content.clone(),
                     screen_position: t.screen_position,
-                    anchor: anchor(
-                        t.anchor_kind,
-                        t.anchor_point,
-                        &t.anchor_entity,
-                        &t.anchor_path,
-                    ),
+                    anchor: Anchor {
+                        second: pid_of(&t.anchor_second),
+                        second_path: path_of(&t.anchor_second_path),
+                        ..anchor(
+                            t.anchor_kind,
+                            t.anchor_point,
+                            &t.anchor_entity,
+                            &t.anchor_path,
+                        )
+                    },
                     leader_offset: if leader_kind == Leader::Pushpin {
                         m3(t.leader_offset)
                     } else {

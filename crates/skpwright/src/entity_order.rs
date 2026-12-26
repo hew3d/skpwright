@@ -1,0 +1,409 @@
+//! A container's entity list in the order read, and the first and last edge
+//! each curve names: state both containers hold that the model has no field
+//! for. The stream's `entities` list and the 2021+ container's `0x138e` are
+//! the same list; the curve ends are `0x4a3b` and `0x4a3c` (§16.4).
+//!
+//! Both are keyed by places in the model's lists, never by persistent id, so
+//! they survive an id change and follow a removal. Neither has a
+//! fingerprint or a note: a writer lists the entities read in the order
+//! read, then the others in its own order, and names a curve's stored ends
+//! while both are its members.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+
+use crate::remove::Removal;
+use crate::{Owner, RawModel};
+
+/// An entity of a container's list, by its place in the model's lists: the
+/// run's own lists, or the model's for guides, texts, dimensions and snaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Listed {
+    Edge(usize),
+    Face(usize),
+    /// Into the run's `placed`: components and groups.
+    Instance(usize),
+    Image(usize),
+    Guide(usize),
+    GuidePoint(usize),
+    Polyline(usize),
+    Section(usize),
+    Text(usize),
+    Dimension(usize),
+    Radial(usize),
+    /// Into `features.snaps`.
+    Snap(usize),
+}
+
+impl Listed {
+    /// The entity `owner` names, when it is one a list of the run at `run`
+    /// can hold.
+    pub(crate) fn of(owner: Owner, run: usize) -> Option<Listed> {
+        let here = |r: usize, l: Listed| (r == run).then_some(l);
+        match owner {
+            Owner::Edge(r, i) => here(r, Listed::Edge(i)),
+            Owner::Face(r, i) => here(r, Listed::Face(i)),
+            Owner::Instance(r, i) => here(r, Listed::Instance(i)),
+            Owner::Image(r, i) => here(r, Listed::Image(i)),
+            Owner::GuidePoint(r, i) => here(r, Listed::GuidePoint(i)),
+            Owner::Polyline(r, i) => here(r, Listed::Polyline(i)),
+            Owner::SectionPlane(r, i) => here(r, Listed::Section(i)),
+            Owner::Guide(i) => Some(Listed::Guide(i)),
+            Owner::Text(i) => Some(Listed::Text(i)),
+            Owner::Dimension(i) => Some(Listed::Dimension(i)),
+            Owner::RadialDimension(i) => Some(Listed::Radial(i)),
+            _ => None,
+        }
+    }
+
+    /// The owner this names in a list of the run at `run`; `None` for a
+    /// snap, which no owner names.
+    fn owner(self, run: usize) -> Option<Owner> {
+        Some(match self {
+            Listed::Edge(i) => Owner::Edge(run, i),
+            Listed::Face(i) => Owner::Face(run, i),
+            Listed::Instance(i) => Owner::Instance(run, i),
+            Listed::Image(i) => Owner::Image(run, i),
+            Listed::GuidePoint(i) => Owner::GuidePoint(run, i),
+            Listed::Polyline(i) => Owner::Polyline(run, i),
+            Listed::Section(i) => Owner::SectionPlane(run, i),
+            Listed::Guide(i) => Owner::Guide(i),
+            Listed::Text(i) => Owner::Text(i),
+            Listed::Dimension(i) => Owner::Dimension(i),
+            Listed::Radial(i) => Owner::RadialDimension(i),
+            Listed::Snap(_) => return None,
+        })
+    }
+
+    /// Whether the model holds the entity, in the run at `run`.
+    fn held(self, model: &RawModel, run: &crate::GeometryRun) -> bool {
+        let within = |i: usize, len: usize| i < len;
+        match self {
+            Listed::Edge(i) => within(i, run.mesh.edges.len()),
+            Listed::Face(i) => within(i, run.mesh.faces.len()),
+            Listed::Instance(i) => within(i, run.placed.len()),
+            Listed::Image(i) => within(i, run.images.len()),
+            Listed::GuidePoint(i) => within(i, run.guide_points.len()),
+            Listed::Polyline(i) => within(i, run.polylines.len()),
+            Listed::Section(i) => within(i, run.sections.len()),
+            Listed::Guide(i) => within(i, model.guides.len()),
+            Listed::Text(i) => within(i, model.texts.len()),
+            Listed::Dimension(i) => within(i, model.dimensions.len()),
+            Listed::Radial(i) => within(i, model.radial_dimensions.len()),
+            Listed::Snap(i) => within(i, model.features.snaps.len()),
+        }
+    }
+}
+
+/// The entity lists and curve ends as read, shared by the copies a writer
+/// takes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EntityOrder {
+    /// Each run's list, by the run's place in `geometry`.
+    lists: Arc<BTreeMap<usize, Vec<Listed>>>,
+    /// The first and last edge of each curve, as places in its run's
+    /// edges, by the run's place and the curve's.
+    curve_ends: Arc<BTreeMap<(usize, usize), [usize; 2]>>,
+    /// The curves an edit made in a run with a list, by the run's place and
+    /// the curve's: the list names their members in an order of the file
+    /// read, not of the curve.
+    made: Arc<std::collections::BTreeSet<(usize, usize)>>,
+}
+
+impl EntityOrder {
+    /// The list of the run at `run`, as read.
+    pub(crate) fn read_list(&mut self, run: usize, list: Vec<Listed>) {
+        if !list.is_empty() {
+            Arc::make_mut(&mut self.lists).insert(run, list);
+        }
+    }
+
+    /// The first and last edge of the curve at `curve` of the run at `run`,
+    /// as read.
+    pub(crate) fn read_curve_ends(&mut self, run: usize, curve: usize, ends: [usize; 2]) {
+        Arc::make_mut(&mut self.curve_ends).insert((run, curve), ends);
+    }
+
+    /// An edit made the curve at `curve` of the run at `run`.
+    pub(crate) fn make_curve(&mut self, run: usize, curve: usize) {
+        if self.lists.contains_key(&run) {
+            Arc::make_mut(&mut self.made).insert((run, curve));
+        }
+    }
+
+    /// Whether an edit made the curve at `curve` of the run at `run` in a
+    /// run with a list.
+    pub(crate) fn made(&self, run: usize, curve: usize) -> bool {
+        self.made.contains(&(run, curve))
+    }
+
+    /// The list of the run at `run`; empty for none.
+    pub(crate) fn list(&self, run: Option<usize>) -> &[Listed] {
+        run.and_then(|r| self.lists.get(&r))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The stored first and last edge of the curve at `curve` of `run`,
+    /// while both are its members.
+    pub(crate) fn curve_ends(
+        &self,
+        run: Option<usize>,
+        curve: usize,
+        edges: &[crate::MeshEdge],
+    ) -> Option<[usize; 2]> {
+        let ends = *self.curve_ends.get(&(run?, curve))?;
+        let member = |k: usize| edges.get(k).is_some_and(|e| e.curve == Some(curve as u32));
+        ends.iter().all(|&k| member(k)).then_some(ends)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lists.is_empty() && self.curve_ends.is_empty() && self.made.is_empty()
+    }
+
+    /// Follow a removal: each run, entity and edge goes where `taken` puts
+    /// it, and what it takes leaves the lists. A curve whose stored ends
+    /// lose one keeps neither.
+    pub(crate) fn cut(&mut self, taken: &Removal) {
+        if self.is_empty() {
+            return;
+        }
+        self.follow(
+            |r| taken.lists_change(r),
+            |r| taken.run(r),
+            |owner| taken.owner(owner),
+            |i| taken.snap(i),
+        );
+    }
+
+    /// Give the entities the owners `to` says, within the runs they are in;
+    /// one `to` puts in another run, or drops, leaves its list.
+    pub(crate) fn move_owners(&mut self, to: impl Fn(Owner) -> Option<Owner>) {
+        if self.is_empty() {
+            return;
+        }
+        self.follow(|_| true, Some, to, Some);
+    }
+
+    /// Give the snaps the places `to` says in `features.snaps`; one `to`
+    /// drops leaves its list.
+    pub(crate) fn move_snaps(&mut self, to: impl Fn(usize) -> Option<usize>) {
+        if self.is_empty() {
+            return;
+        }
+        self.follow(|_| true, Some, Some, to);
+    }
+
+    fn follow(
+        &mut self,
+        changes: impl Fn(usize) -> bool,
+        run: impl Fn(usize) -> Option<usize>,
+        to: impl Fn(Owner) -> Option<Owner>,
+        snap: impl Fn(usize) -> Option<usize>,
+    ) {
+        if self.lists.keys().any(|&r| changes(r)) {
+            let held = std::mem::take(Arc::make_mut(&mut self.lists));
+            let lists = Arc::make_mut(&mut self.lists);
+            for (r, list) in held {
+                if !changes(r) {
+                    lists.insert(r, list);
+                    continue;
+                }
+                let Some(now) = run(r) else { continue };
+                let list: Vec<Listed> = (list.into_iter())
+                    .filter_map(|l| match l {
+                        Listed::Snap(i) => snap(i).map(Listed::Snap),
+                        _ => Listed::of(to(l.owner(r)?)?, now),
+                    })
+                    .collect();
+                if !list.is_empty() {
+                    lists.insert(now, list);
+                }
+            }
+        }
+        if self.curve_ends.keys().any(|&(r, _)| changes(r)) {
+            let held = std::mem::take(Arc::make_mut(&mut self.curve_ends));
+            let ends = Arc::make_mut(&mut self.curve_ends);
+            for ((r, c), [a, b]) in held {
+                if !changes(r) {
+                    ends.insert((r, c), [a, b]);
+                    continue;
+                }
+                let moved = |o: Owner| to(o);
+                let (Some(Owner::Curve(cr, c)), Some(Owner::Edge(ar, a)), Some(Owner::Edge(br, b))) = (
+                    moved(Owner::Curve(r, c)),
+                    moved(Owner::Edge(r, a)),
+                    moved(Owner::Edge(r, b)),
+                ) else {
+                    continue;
+                };
+                if cr == ar && cr == br {
+                    ends.insert((cr, c), [a, b]);
+                }
+            }
+        }
+        if self.made.iter().any(|&(r, _)| changes(r)) {
+            let held = std::mem::take(Arc::make_mut(&mut self.made));
+            let made = Arc::make_mut(&mut self.made);
+            for (r, c) in held {
+                if !changes(r) {
+                    made.insert((r, c));
+                } else if let Some(Owner::Curve(r, c)) = to(Owner::Curve(r, c)) {
+                    made.insert((r, c));
+                }
+            }
+        }
+    }
+
+    /// Whether every run and entity a list names is one the model holds.
+    pub(crate) fn check(&self, model: &RawModel) -> Result<(), String> {
+        for (&r, list) in self.lists.iter() {
+            let run = model
+                .geometry
+                .get(r)
+                .ok_or_else(|| format!("carried entity list of run {r}, past the runs"))?;
+            if let Some(l) = list.iter().find(|l| !l.held(model, run)) {
+                return Err(format!(
+                    "carried entity list of run {r} names {l:?}, not held"
+                ));
+            }
+        }
+        for (&(r, c), ends) in self.curve_ends.iter() {
+            let run = model.geometry.get(r);
+            let held = run.is_some_and(|run| {
+                c < run.curves.len() && ends.iter().all(|&e| e < run.mesh.edges.len())
+            });
+            if !held {
+                return Err(format!("carried ends of curve {c} of run {r}, not held"));
+            }
+        }
+        for &(r, c) in self.made.iter() {
+            if model
+                .geometry
+                .get(r)
+                .is_none_or(|run| c >= run.curves.len())
+            {
+                return Err(format!("carried made curve {c} of run {r}, not held"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The items a writer made for a run, each beside the entity it is, in the
+/// writer's own order, put in the order `listed` gives: the entities it
+/// names first, as it names them, then the others in the writer's order.
+/// The second value says whether that moved any.
+pub(crate) fn arrange<T>(items: Vec<(Listed, T)>, listed: &[Listed]) -> (Vec<T>, bool) {
+    if listed.is_empty() {
+        return (items.into_iter().map(|(_, t)| t).collect(), false);
+    }
+    let mut rank: HashMap<Listed, usize> = HashMap::with_capacity(listed.len());
+    for (k, &l) in listed.iter().enumerate() {
+        rank.entry(l).or_insert(k);
+    }
+    let after = listed.len();
+    let mut keyed: Vec<(usize, T)> = (items.into_iter().enumerate())
+        .map(|(w, (l, t))| (rank.remove(&l).unwrap_or(after + w), t))
+        .collect();
+    let moved = keyed.windows(2).any(|w| w[0].0 > w[1].0);
+    if moved {
+        keyed.sort_by_key(|x| x.0);
+    }
+    (keyed.into_iter().map(|x| x.1).collect(), moved)
+}
+
+/// The list of the run at `run` of `model` that names the entities with the
+/// persistent ids `ids`, in that order. An id two entities hold names them
+/// in the writer's order, one per mention; one no entity holds is left out.
+pub(crate) fn by_ids(model: &RawModel, run: usize, ids: &[u64]) -> Vec<Listed> {
+    let Some(r) = model.geometry.get(run) else {
+        return Vec::new();
+    };
+    let mut of: HashMap<u32, VecDeque<Listed>> = HashMap::new();
+    let mut add = |pid: u32, l: Listed| of.entry(pid).or_default().push_back(l);
+    for (i, e) in r.mesh.edges.iter().enumerate() {
+        add(e.pid, Listed::Edge(i));
+    }
+    for (i, f) in r.mesh.faces.iter().enumerate() {
+        add(f.pid, Listed::Face(i));
+    }
+    for (i, p) in r.placed.iter().enumerate() {
+        add(p.pid, Listed::Instance(i));
+    }
+    for (i, p) in r.images.iter().enumerate() {
+        add(p.pid, Listed::Image(i));
+    }
+    // Annotations belong to the run whose definition index they carry, as
+    // the writers place them.
+    let is_root = r.def_index.is_none()
+        && model.geometry.iter().position(|g| g.def_index.is_none()) == Some(run);
+    let owns = |d: Option<usize>| (is_root || r.def_index.is_some()) && d == r.def_index;
+    for (i, g) in model.guides.iter().enumerate() {
+        if owns(g.def_index) {
+            add(g.pid, Listed::Guide(i));
+        }
+    }
+    for (i, p) in r.guide_points.iter().enumerate() {
+        add(p.pid, Listed::GuidePoint(i));
+    }
+    for (i, p) in r.polylines.iter().enumerate() {
+        add(p.pid, Listed::Polyline(i));
+    }
+    for (i, s) in r.sections.iter().enumerate() {
+        add(s.pid, Listed::Section(i));
+    }
+    for (i, x) in model.texts.iter().enumerate() {
+        if owns(x.def_index) {
+            add(x.pid, Listed::Text(i));
+        }
+    }
+    for (i, d) in model.dimensions.iter().enumerate() {
+        if owns(d.def_index) {
+            add(d.pid, Listed::Dimension(i));
+        }
+    }
+    for (i, d) in model.radial_dimensions.iter().enumerate() {
+        if owns(d.def_index) {
+            add(d.pid, Listed::Radial(i));
+        }
+    }
+    let here = r
+        .def_index
+        .and_then(|m| (model.definitions.iter()).position(|d| d.map_index == Some(m)));
+    for (i, s) in model.features.snaps.iter().enumerate() {
+        let mine = match is_root {
+            true => s.definition.is_none(),
+            false => s.definition.is_some() && s.definition == here,
+        };
+        if mine {
+            add(s.pid, Listed::Snap(i));
+        }
+    }
+    (ids.iter())
+        .filter_map(|&id| of.get_mut(&u32::try_from(id).ok()?)?.pop_front())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrange_puts_the_listed_first_and_the_rest_after_in_order() {
+        let items = vec![
+            (Listed::Edge(0), 'a'),
+            (Listed::Edge(1), 'b'),
+            (Listed::Face(0), 'c'),
+            (Listed::Edge(2), 'd'),
+        ];
+        let listed = [
+            Listed::Face(0),
+            Listed::Edge(1),
+            Listed::Edge(9),
+            Listed::Face(0),
+        ];
+        assert_eq!(arrange(items, &listed), (vec!['c', 'b', 'a', 'd'], true));
+        let same = vec![(Listed::Edge(0), 'a'), (Listed::Edge(1), 'b')];
+        assert_eq!(arrange(same, &[Listed::Edge(0)]), (vec!['a', 'b'], false));
+    }
+}

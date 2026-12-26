@@ -560,6 +560,47 @@ owner, and the per-page rendering and shadow settings.
 (its 2026-container saves of the same models, `tests/twins27.rs`) name
 local evidence that is not committed.
 
+## The census
+
+The census compares a file with what Skpwright writes back from it,
+leaf by leaf. A leaf is a path, the entity that owns the value, and a
+number, a string, a list of entity ids or the length and hash of bytes.
+A stream file is walked from the grammar; an archive file from the
+record trees of `model.dat` and `meta/meta.dat` and from its XML
+entries. Each file is written at its own release, an archive file at
+its own build row.
+
+`cargo test --release -p skpwright --features unstable --test census_corpus`
+runs it over every `.skp` under `corpus/`. A difference fails the test
+unless it is identity (a GUID, a save time), rounding within `ROUNDING`,
+counted by a note of the write, or listed by name in `ALLOWED`
+(`tests/common/census.rs`). `ALLOWED` holds edited probes and saves
+that SketchUp itself refuses.
+
+`cargo run --release -p skpwright --features unstable --example census -- [--via] [--summary] PATH...`
+prints the comparison for any file or directory: one line per
+difference, then an aggregate by class, path and kind, then the kinds
+of the notes the writes returned. `--via` first writes each file
+through the other container and reads it again. That mode reports and
+is not a test.
+
+`census -- catalogue PATH...` prints the tables of
+`archive_catalogue.rs`: every (parent, tag) pair of `model.dat` and
+`meta/meta.dat`, and every entry-name pattern, that an archive file
+under the paths holds or that the writer writes from one at any build
+row. The reader carries or reports whatever lies outside them
+(`docs/WRITING.md`, "Values carried from a read file"), and a test
+fails when a committed file does. After adding corpus files, paste the
+command's output over the tables and keep the pair (0x7158, 0x2135) of
+`MODEL_PAIRS`: it is added by hand, because no committed file holds the
+inline scene preview.
+
+What is carried or dropped without being understood is listed in
+`docs/UNDECODED.md`, counted over `corpus/`. It is generated, and a test
+compares it with what the command prints:
+`cargo run --release -p skpwright --features unstable --example census -- undecoded >docs/UNDECODED.md`.
+`skpwright verify --undecoded <file>` prints the rows of one file.
+
 ## The mutation test
 
 The checkpoint sets must be enough to tell every release rule from a

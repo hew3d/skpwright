@@ -207,18 +207,7 @@ impl Model {
     /// dictionary tree, an unread value, a newer revision or an unresolved
     /// shared texture.
     pub fn read_in_part(&self) -> bool {
-        self.raw.diagnostics.iter().any(|d| {
-            matches!(
-                d,
-                Diagnostic::Resync { .. }
-                    | Diagnostic::Truncated { .. }
-                    | Diagnostic::Skipped { .. }
-                    | Diagnostic::DictionaryNesting { .. }
-                    | Diagnostic::UnreadValue { .. }
-                    | Diagnostic::NewerRevision { .. }
-                    | Diagnostic::UnresolvedSharedTexture { .. }
-            )
-        })
+        self.raw.read_in_part_diagnostics() > 0
     }
 
     /// The save history of an archive-container file, oldest first; empty

@@ -402,16 +402,29 @@ call it to keep such a page.
 `Model::set_current_style(record)` sets or removes the current-settings
 style record of an archive-container file: a name, a description and
 the modified flag. The name and the description are stored as given.
-The flag is written set when the record says so, and also whenever a
-setting the active style holds differs from the model's display
-settings, whatever the record says: the flag states that difference,
-and a file that held it clear beside differing settings would
-contradict itself. One gap is known: a model built in code that holds
-no record is written with the flag clear even where its display
-settings differ from its active style. The record's name is the name of its folder in the
+The flag is the model's own value: `Model::style_modified()` reads it,
+with a record or without, `Model::set_style_modified` sets it, and both
+readers and both writers hold it, in every release that has styles
+(6 and later). It is written as held and is not worked out from the
+settings, with one exception: on a model read from the archive
+container, an edit of the current settings can change it. The record's name is the name of its folder in the
 archive, so a name that the active style's folder already has, or that
 holds a character a folder name cannot, is changed when the file is
 written, with a note (`Look` becomes `Look1`).
+
+A scene of a stream-container file of 2017 or earlier holds flags past
+the seven properties every release shares, and they are not decoded.
+`SceneRef::stream_flags()` reads them and `SceneMut::set_stream_flags`
+sets them; `saved()` does not show them. A write for 2017 or earlier
+stores them. A newer scene word has no place for most of them, and a
+write for 2018 or later gives one `StreamSceneFlags` note counting the
+scenes that lose a set flag.
+
+`Model::relationships(within)` gives the pairs of entities that a
+container's file ties together, as handles, and `add_relationship` adds
+a pair. What a relationship means is not decoded. A stored pair whose
+id names no entity, or more than one, is not listed and stays in the
+file.
 
 `SceneMut::set_saved(properties)` sets the word `saved()` returns, for
 what the part setters cannot say: one of the three hidden bits without
@@ -587,9 +600,20 @@ its image and a colorized flag, each stored on its own: `set_color`
 sets the color's three channels, `set_color_alpha` its alpha,
 `set_texture_average` the average's four channels and `set_colorized`
 the flag. No one of them moves another's value, and the last three
-return `InvalidInput` on a solid material. An archive-container file
-stores one color for a texture that is not colorized, so the average
-is lost there when the two differ ("What a write keeps"). `set_pbr`
+return `InvalidInput` on a solid material. `color()` is the material's
+color, which is the tint when the texture is colorized, and
+`texture_average()` the average of the image; a file of either
+container holds both, and they can differ by rounding. A texture that
+stores no color of its own reads its image's average as `color()`, and
+a write stores that value as the color. A color set on a texture built
+through the API leaves the average to the writer, which puts the color
+there. The alpha of `color()` is the stored byte, not the opacity: a
+stream-container file holds it for a solid and for a textured material
+and SketchUp's files show it apart from the opacity (255 beside an
+opacity of 0.5 on a glass of `corpus/third-party/theater-2017.skp`). An
+archive-container file has no place for it: a solid read from one holds
+the byte its opacity gives, and a write to one notes an alpha the
+opacity does not give. `set_pbr`
 refuses a texture whose `path` leaves the
 material's folder; `PbrTexture::default()` has an empty path, which is
 not valid, so give one such as `ao.png`. A path that collides with
@@ -792,6 +816,17 @@ the last from 2025), and 18 for every other feature.
 `Model::min_revision()` is the highest `since` among the features a
 model uses, and 17 for a model that uses none. A file written for a
 release before a feature's first leaves the feature out with a note.
+The modified flag is the exception among these: every release that has
+styles holds it, the stream releases from 6 included, so
+`Release::holds_feature(Feature::ModifiedStyle)` is false for releases
+3 to 5 alone.
+
+A model read from a file of 2021 to 2027 and written at that file's
+release is written as the file's own build, with its label and layout,
+not as the row above. A file of `{24.0.553}` written with
+`Release::R2024` stays `{24.0.553}`. A model built in code, and a write
+at any other release, takes the release's row (`docs/WRITING.md`, "The
+revision").
 
 ```rust,no_run
 use skpwright::{inspect, Model, Release, WriteOptions};
@@ -908,12 +943,18 @@ size.
 A file that `Model::parse` accepts is read to the end, and anomalies
 are never silent: they land in `model.diagnostics()`. On an archive-container file a damaged entity container, material
 or settings section is skipped and recorded as `Diagnostic::Skipped`
-(geometry before the damage survives), and a record tag the reader does
-not know at the top level of `model.dat` or among an entity container's
-children — where a newer release's additions would appear — is recorded
-as `Skipped { class: "unknown … record 0x…" }` rather than dropped;
-records inside settings sections are read by tag and unknown ones there
-are not reported. A `material.xml` that is not UTF-8, an attribute value
+(geometry before the damage survives). A record the reader does not
+know is never dropped in silence. One at file level, which is where a
+newer release's additions would appear, is carried and written back
+with no diagnostic: a child of the top record of `model.dat` or of
+`meta/meta.dat`, a child of a settings section, or an archive entry
+whose name fits no known pattern. Any other unknown record is a
+`Skipped { class: "unknown … record 0x…" }`, and so are an entry in a
+known folder that nothing in the file names, and a display-settings
+constant that holds another value (`class` starts with `constant`).
+`Diagnostic::NewerRevision::unknown_records` counts the carried and the
+skipped records together. A write of a model with such a `Skipped`
+adds an `UnreadRecords` note with their count. A `material.xml` that is not UTF-8, an attribute value
 in it of a type the reader does not map, and a material preview whose
 entry cannot be read are each a `Skipped` too, and `verify` flags such a
 file. On a
@@ -1099,7 +1140,41 @@ counter for the seed; pass an env there.
 `Model::write(path, &options)` returns the notes as `Vec<Note>`.
 `Model::to_bytes(&options)` returns a `Written` with the fields `bytes`
 and `notes`. A `Note` is one sentence: `message()` borrows it and
-`Display` prints it.
+`Display` prints it. Match on `kind()`, not on the text. A `NoteKind`
+says what was lost: `ReleaseLacks(Capability)` and
+`ReleaseLacksFeature(Feature)` for content the release does not hold,
+`SketchUpAlters(FindingKind)` for a condition SketchUp changes on
+opening, `CarriedValueReplaced(CarriedFamily)` for values of the file
+read that are not in the written file as read, and 56 kinds without a
+payload, such as `ArcRadius`, `StyleSettings`, `ReadInPart` and
+`UnreadRecords`. `count()` is the number of things lost where the
+message gives one, and `subject()` the one material, layer, scene,
+style or definition the note is about, where there is exactly one.
+`NoteKind::ALL` and `CarriedFamily::ALL` list every kind and family,
+`describe()` names each as a noun phrase, and both enums are
+`#[non_exhaustive]`.
+
+A write gives at most one `CarriedValueReplaced` note per family, with
+the summed count. A write of a model whose read lost something
+(`Model::read_in_part()`) adds one `ReadInPart` note that counts the
+diagnostics behind it, and one `UnreadRecords` note that counts the
+records and archive entries the reader did not know.
+
+A saved style's `settings` share a type with the model's display
+settings, and some of its fields have no style item in either
+container: fog with its color, distances and background switch, the two
+component fades and hides, the component axes, and the optional edge
+type, text, dimensions, profiles-only and dashes switches. Set these
+with `Model::set_rendering`. On a saved style they are written nowhere, and a
+write gives one `StyleSettings` note counting the styles that hold a
+value there which is neither what a read gives nor that of
+`RenderingOptions::sketchup_default()`. The note names the fields, and
+the style when there is one.
+
+`docs/UNDECODED.md` is the ledger of what a file can hold that
+Skpwright carries or drops without understanding it, counted over the
+corpus; `skpwright verify --undecoded <file>` prints the rows one file
+contributes.
 
 **A write is checked.** `Model::write`, `Model::to_bytes` and
 `Document::from_model` run `validate` first and act on each finding's
@@ -1308,27 +1383,33 @@ answers for both.
 ### What a write keeps
 
 What `Model::write` does not carry: the undecoded records of
-`docs/SKP_FORMAT.md` §16.16, which are written at the constant values
+`docs/SKP_FORMAT.md` §16.16 that are written at the constant values
 every corpus file shares, and, in an archive-container file, a stream-container definition's
 point (`DefinitionRef::point`, `DefinitionMut::set_point`), for which
-the archive container has no record. An archive-container file also
-stores one color for a textured material that is not colorized: the
-material's color is written and the average color of its image, which
-a stream-container file holds beside it, is not. The two differ by
-rounding in nine files of `corpus/2017`. SketchUp's own conversion
-drops the same value.
+the archive container has no record; the write notes a point that is
+not zero. `docs/UNDECODED.md` lists each constant and each value
+carried or dropped without being understood, counted over the corpus.
+A file that holds another value in a constant's place loses it with no
+note, except in the display settings, where the reader reports it
+("Known limits" in `CHANGELOG.md`).
 A `Document` edit keeps all of them.
 
-A model read from an archive-container file also carries values the public
+A model read from a file also carries values the public
 model has no field for: previews of materials and layers, option-set
-order, a few bytes of the cameras and display settings, and the stored
-bytes of each dictionary's nested dictionaries. They sit in a hidden field that is in no JSON
-and no C structure. A write to the archive container puts each one back while the object
+order, a few bytes of the cameras and display settings, the stored
+bytes of each dictionary's nested dictionaries, the order of each
+container's entities, the persistent ids of materials, layers, styles,
+scenes and the other objects that have one, and the records and archive
+entries of an archive-container file that the reader does not know.
+They sit in hidden fields that are in no JSON
+and no C structure. A write puts each one back while the object
 it belongs to keeps its name, its place in its list and its content, and
 writes the release's default once that object is edited, renamed, moved
-or removed. A stream-container write uses none of them. A face's plane
-is carried the same way from a file of either container and written to
-both, bit for bit, while the face's vertices and normal are as read
+or removed. A value that is not written as read, because its owner
+changed or the target has no place for it, is counted in a
+`CarriedValueReplaced` note of its family. A model built in code
+carries nothing, so its writes hold the writer's defaults and give no
+such note
 (`docs/WRITING.md`, "Values carried from a read file").
 
 A `Dictionary` holds its nested dictionaries in `children`, each a

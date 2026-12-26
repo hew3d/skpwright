@@ -897,9 +897,7 @@ fn described(m: &Model, anchor: Anchor) -> String {
 }
 
 /// What the accessors give of the anchors of the annotations in `D`.
-/// Without `corner`, the text where two edges meet is given by its content
-/// alone: the stream reader does not read its second entity (F1).
-fn anchors_in_d(m: &Model, corner: bool) -> Vec<String> {
+fn anchors_in_d(m: &Model) -> Vec<String> {
     let d = m
         .definitions()
         .find(|&d| m.definition(d).unwrap().name() == "D")
@@ -907,12 +905,7 @@ fn anchors_in_d(m: &Model, corner: bool) -> Vec<String> {
     let within = Entities::Definition(d);
     let mut out = Vec::new();
     for id in m.texts(within) {
-        let text = m.text(id).unwrap();
-        if corner || text.content() != "corner" {
-            out.push(described(m, text.anchor()));
-        } else {
-            out.push(text.content().to_string());
-        }
+        out.push(described(m, m.text(id).unwrap().anchor()));
     }
     for id in m.dimensions(within) {
         let x = m.dimension(id).unwrap();
@@ -969,18 +962,17 @@ fn annotated_definition(placements: u32) -> Model {
     m
 }
 
-/// D2: the archive container stores such an anchor's path from the
-/// model's root; both containers read it back from the definition.
+/// D2: both containers read such an anchor back from the definition.
 #[test]
 fn an_anchor_inside_a_placed_definition_reads_back_from_both_containers() {
     for placements in [1, 2] {
         let m = annotated_definition(placements);
-        for (release, corner) in [(Release::R2017, false), (Release::LATEST, true)] {
-            let want = anchors_in_d(&m, corner);
+        for release in [Release::R2017, Release::LATEST] {
+            let want = anchors_in_d(&m);
             assert_eq!(want.len(), 6);
             let read = write(&m, release);
             assert_eq!(read.check_coherent(), Ok(()), "{release:?} {placements}");
-            let got = anchors_in_d(&Model::from_raw(read), corner);
+            let got = anchors_in_d(&Model::from_raw(read));
             assert_eq!(got, want, "{release:?} {placements}");
         }
     }
@@ -990,13 +982,35 @@ fn an_anchor_inside_a_placed_definition_reads_back_from_both_containers() {
 /// the definition detaches nothing: the entity is still in it.
 #[test]
 fn an_anchor_stored_from_the_root_stays_when_that_placement_is_redefined() {
-    let mut m = Model::from_raw(write(&annotated_definition(1), Release::LATEST));
-    let want = anchors_in_d(&m, true);
+    // SketchUp's archive files may store the path from the root.
+    let mut raw = write(&annotated_definition(1), Release::LATEST);
+    let step = raw
+        .geometry
+        .iter()
+        .find(|r| r.def_index.is_none())
+        .unwrap()
+        .placed[0]
+        .pid;
+    let anchors = raw.texts.iter_mut().map(|t| &mut t.anchor).chain(
+        raw.dimensions
+            .iter_mut()
+            .flat_map(|d| [&mut d.start, &mut d.end]),
+    );
+    for a in anchors {
+        if a.entity.is_some() {
+            a.path = vec![step];
+        }
+        if a.second.is_some() {
+            a.second_path = vec![step];
+        }
+    }
+    let mut m = Model::from_raw(raw);
+    let want = anchors_in_d(&m);
     let other = step!(m, m.add_definition("B", DefinitionKind::Component));
     let placement = m.instances(Entities::Root).next().unwrap();
     step!(m, m.instance_mut(placement).unwrap().set_definition(other));
     // Variants and empty paths are part of what is compared.
-    assert_eq!(anchors_in_d(&m, true), want);
+    assert_eq!(anchors_in_d(&m), want);
 }
 
 #[test]

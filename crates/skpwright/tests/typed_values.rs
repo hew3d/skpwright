@@ -280,7 +280,7 @@ fn a_stream_write_keeps_the_values_without_a_note() {
         let notes: Vec<_> = doc
             .notes()
             .iter()
-            .filter(|n| n.contains("dictionar"))
+            .filter(|n| n.message().contains("dictionar"))
             .collect();
         assert!(notes.is_empty(), "{release:?}: {notes:?}");
         let got = stage3_values(&parse(&doc.write()));
@@ -363,7 +363,10 @@ fn stream_values_are_written_as_their_records() {
     }
     for release in [Release::R2021, Release::R2027] {
         let (out, notes) = write(&read, release);
-        let notes: Vec<_> = notes.iter().filter(|n| n.contains("dictionar")).collect();
+        let notes: Vec<_> = notes
+            .iter()
+            .filter(|n| n.message().contains("dictionar"))
+            .collect();
         assert!(notes.is_empty(), "{release:?}: {notes:?}");
         let mut got = pairs(&out, "probe_model");
         got.sort();

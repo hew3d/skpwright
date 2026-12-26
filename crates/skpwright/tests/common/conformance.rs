@@ -776,6 +776,13 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
         out.push(format!("meta tag order {:x?}", meta.order));
     }
     let field = |t: u16| meta.fields.get(&t).cloned().unwrap_or_default();
+    let own_77 = match mode {
+        Mode::Rebuilt { input, source } if row_of(input).is_some_and(|r| std::ptr::eq(r, row)) => {
+            let doc = Document::open(source).map_err(|e| format!("source: {e}"))?;
+            meta_dat(&doc)?.fields.get(&0x77).cloned()
+        }
+        _ => None,
+    };
     let mut want = vec![
         (0x73, 1u16.to_le_bytes().to_vec()),
         (0x74, row.revision.to_le_bytes().to_vec()),
@@ -793,7 +800,9 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
         }
     }
     for (t, seen) in [(0x76, row.m76), (0x77, row.m77)] {
-        if !seen.iter().any(|v| field(t) == v.to_le_bytes()) {
+        // A rebuild at the source's own row keeps the source's `0x77`.
+        let kept = t == 0x77 && own_77.as_ref() == Some(&field(t));
+        if !kept && !seen.iter().any(|v| field(t) == v.to_le_bytes()) {
             out.push(format!(
                 "meta {t:#x} is {:x?}, not one of {seen:?}",
                 field(t)

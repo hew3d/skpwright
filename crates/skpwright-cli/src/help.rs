@@ -207,7 +207,7 @@ OPTIONS
 pub(crate) const VERIFY: &str = r#"skpwright verify — check a file record by record.
 
 USAGE
-    skpwright verify [--records] <file.skp>
+    skpwright verify [--records] [--undecoded] <file.skp>
 
 Reads everything the file holds, writes it back, and compares the result
 with the file. A file that passes is understood completely.
@@ -225,6 +225,8 @@ EXAMPLES
 
 OPTIONS
     --records           Print every record of the file, in stream order
+    --undecoded         Print a table of the values the file holds that are
+                        carried or dropped without being understood
     -h, --help          Print this page
 "#;
 

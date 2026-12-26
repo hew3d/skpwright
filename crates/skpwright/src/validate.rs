@@ -12,8 +12,8 @@ use crate::handles::Container as Within;
 use crate::mesh::{arc_parameter, dot};
 use crate::tables::Elem;
 use crate::{
-    CurveArc, DefinitionId, Entities, EntityId, Error, GeometryRun, Material, Model, Note, OwnerId,
-    Release, WriteOptions,
+    CurveArc, DefinitionId, Entities, EntityId, Error, GeometryRun, Material, Model, Note,
+    NoteKind, OwnerId, Release, WriteOptions,
 };
 
 /// An arc is off its chain when its start or end angle differs from the
@@ -378,10 +378,14 @@ pub(crate) fn gate_findings(
                 .filter(|f| f.kind == kind && f.effect(release) == Effect::Altered)
                 .count();
             (count > 0).then(|| {
-                Note::new(format!(
-                    "{count} {}: SketchUp changes or drops these when it opens the file",
-                    kind.describe()
-                ))
+                Note::counted(
+                    NoteKind::SketchUpAlters(kind),
+                    count,
+                    format!(
+                        "{count} {}: SketchUp changes or drops these when it opens the file",
+                        kind.describe()
+                    ),
+                )
             })
         })
         .collect())

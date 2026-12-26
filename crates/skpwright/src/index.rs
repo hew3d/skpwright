@@ -263,7 +263,9 @@ impl Held {
 }
 
 /// The entries of a run's lists but its vertices: kind, position and id.
-fn run_entries(run: &crate::GeometryRun) -> impl Iterator<Item = (Kind, usize, u32)> + '_ {
+pub(crate) fn run_entries(
+    run: &crate::GeometryRun,
+) -> impl Iterator<Item = (Kind, usize, u32)> + '_ {
     macro_rules! of {
         ($list:expr, $kind:ident) => {
             $list
@@ -283,7 +285,7 @@ fn run_entries(run: &crate::GeometryRun) -> impl Iterator<Item = (Kind, usize, u
 }
 
 /// The entries of the model-level annotation lists, with their ids.
-fn annotation_entries(m: &RawModel) -> impl Iterator<Item = (Place, u32)> + '_ {
+pub(crate) fn annotation_entries(m: &RawModel) -> impl Iterator<Item = (Place, u32)> + '_ {
     macro_rules! of {
         ($list:ident, $kind:ident) => {
             m.$list.iter().enumerate().map(|(position, x)| {

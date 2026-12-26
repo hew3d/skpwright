@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use common::{corpus_bytes, model};
 use skpwright::unstable::raw::{RawModel as Model, Scene};
 use skpwright::unstable::{ArchiveTarget, Record};
+use skpwright::Note;
 use skpwright::{Feature, Release};
 use written::*;
 
@@ -212,17 +213,20 @@ fn scene_with_default_fill_style() -> Model {
     m
 }
 
-fn fill_style_notes(notes: &[String]) -> Vec<&String> {
+fn fill_style_notes(notes: &[Note]) -> Vec<&Note> {
     notes
         .iter()
-        .filter(|n| n.contains("default section fill style"))
+        .filter(|n| n.message().contains("default section fill style"))
         .collect()
 }
 
-fn assert_one_left_out(notes: &[String], what: &str) {
+fn assert_one_left_out(notes: &[Note], what: &str) {
     let found = fill_style_notes(notes);
     assert_eq!(found.len(), 1, "{what}: {notes:?}");
-    assert!(found[0].ends_with("; 1 left out"), "{what}: {notes:?}");
+    assert!(
+        found[0].message().ends_with("; 1 left out"),
+        "{what}: {notes:?}"
+    );
 }
 
 #[test]
@@ -320,10 +324,10 @@ fn assert_fill_colour(bytes: &[u8], c: [u8; 4], what: &str) {
 }
 
 /// Notes that say the hatch gave way to the section fill color.
-fn hatch_colour_notes(notes: &[String]) -> usize {
+fn hatch_colour_notes(notes: &[Note]) -> usize {
     notes
         .iter()
-        .filter(|n| n.contains("hatch") && n.contains("fill color"))
+        .filter(|n| n.message().contains("hatch") && n.message().contains("fill color"))
         .count()
 }
 

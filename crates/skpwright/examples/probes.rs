@@ -8,7 +8,9 @@
 //! ```
 //!
 //! `write` writes every probe and `DIR/manifest.json`. The same bytes come
-//! out of every run. `check` reads `FILE` and prints its counts and
+//! out of every run. The probes of unrecognized content (design D8,
+//! `d8-*`) are made from a corpus file of the latest release, with an
+//! entry or a record no file holds added. `check` reads `FILE` and prints its counts and
 //! `present` or `absent` for the condition of the probe `NAME` (with or
 //! without the `-2017` or `-latest` ending). A file that is not read whole
 //! prints `unreadable` and the exit status is 1.
@@ -17,6 +19,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, PI};
 use std::fmt::Write as _;
 
 use skpwright::unstable::raw::{GeometryRun, Material, MeshEdge, MeshFace, RawModel};
+use skpwright::unstable::{ArchiveDocument, Record};
 use skpwright::{
     Anchor, Camera, Color, Container, CurveArc, DefinitionId, DefinitionKind, DimensionData,
     EdgeId, Entities, Error, GuideData, Model, Release, TextData, Transform, WriteEnv,
@@ -1160,6 +1163,172 @@ fn counts_json(n: &Counts) -> serde_json::Value {
     })
 }
 
+// ---- the probes of unrecognized content (design D8) ------------------
+
+/// The source of the D8 probes: the smallest file of `corpus/2027`.
+const D8_SOURCE: &str = "corpus/2027/n-style-edge-colour-restored.skp";
+/// The entry the `d8-entry` probe adds.
+const D8_ENTRY: &str = "extra/unknown.bin";
+/// The record the `d8-record` probe adds, last under `0x01f4`, and the
+/// `d8-meta` probe last under the top record of `meta/meta.dat`.
+const D8_RECORD: u16 = 0x7fff;
+/// The entry the `d8-meta` probe changes.
+const D8_META: &str = "meta/meta.dat";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum D8 {
+    Control,
+    Entry,
+    Record,
+    Meta,
+}
+
+/// The D8 probes: name, kind, how made, the condition as written.
+fn d8_probes() -> [(&'static str, &'static str, &'static str, D8, String); 4] {
+    [
+        (
+            "d8-control",
+            "Control",
+            "corpus file, unmodified",
+            D8::Control,
+            format!("{D8_SOURCE}, byte for byte"),
+        ),
+        (
+            "d8-entry",
+            "Unrecognized",
+            "raw",
+            D8::Entry,
+            format!("added entry {D8_ENTRY}, 16 bytes 00..0f"),
+        ),
+        (
+            "d8-record",
+            "Unrecognized",
+            "raw",
+            D8::Record,
+            format!("added child {D8_RECORD:#06x}, 4 bytes 01 02 03 04, last under 0x01f4"),
+        ),
+        (
+            "d8-meta",
+            "Unrecognized",
+            "raw",
+            D8::Meta,
+            format!("added child {D8_RECORD:#06x}, 4 bytes 01 02 03 04, last under the top record 0x0064 of {D8_META}"),
+        ),
+    ]
+}
+
+/// The bytes of a D8 probe.
+fn d8_bytes(which: D8) -> Result<Vec<u8>, String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(D8_SOURCE);
+    let source = std::fs::read(&path).map_err(|e| format!("{D8_SOURCE}: {e}"))?;
+    let mut doc = ArchiveDocument::open(&source).map_err(|e| e.to_string())?;
+    match which {
+        D8::Control => return Ok(source),
+        D8::Entry => doc.set_entry(D8_ENTRY, (0u8..16).collect()),
+        D8::Record => {
+            let mut top = doc.tree().map_err(|e| e.to_string())?;
+            if let Some(kids) = top.children_mut() {
+                kids.push(Record::leaf(D8_RECORD, vec![1, 2, 3, 4]));
+            }
+            doc.set_tree(&top);
+        }
+        D8::Meta => {
+            let mut meta = doc.entry(D8_META).ok_or("no meta.dat")?.to_vec();
+            let added = Record::leaf(D8_RECORD, vec![1, 2, 3, 4]).to_bytes();
+            // The top record is the whole entry; its length grows.
+            let length = (meta.len() - 6 + added.len()) as u32;
+            meta.extend(added);
+            meta[2..6].copy_from_slice(&length.to_le_bytes());
+            doc.set_entry(D8_META, meta);
+        }
+    }
+    doc.write().map_err(|e| e.to_string())
+}
+
+/// Whether `file` holds the addition of a D8 probe; a control's condition is
+/// that it reads whole.
+fn d8_present(which: D8, file: &[u8]) -> bool {
+    let Ok(mut doc) = ArchiveDocument::open(file) else {
+        return false;
+    };
+    match which {
+        D8::Control => Model::parse(file).is_ok_and(|m| !m.read_in_part()),
+        D8::Entry => doc.entry(D8_ENTRY).is_some(),
+        D8::Record => doc
+            .tree()
+            .is_ok_and(|top| top.children().iter().any(|r| r.tag == D8_RECORD)),
+        D8::Meta => doc.entry(D8_META).is_some_and(meta_holds_added),
+    }
+}
+
+/// Whether a child of the top record of `meta.dat` has the added tag.
+fn meta_holds_added(meta: &[u8]) -> bool {
+    let mut rest = meta.get(6..).unwrap_or_default();
+    while let [a, b, c, d, e, f, tail @ ..] = rest {
+        if u16::from_le_bytes([*a, *b]) == D8_RECORD {
+            return true;
+        }
+        let length = u32::from_le_bytes([*c, *d, *e, *f]) as usize;
+        rest = tail.get(length..).unwrap_or_default();
+    }
+    false
+}
+
+/// The manifest entries of the D8 probes, each written to `dir`; `observed`
+/// gives the observations an earlier manifest recorded.
+fn write_d8(
+    dir: &std::path::Path,
+    observed: impl Fn(&str) -> Option<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for (base, kind, made, which, detail) in d8_probes() {
+        let name = format!("{base}-latest");
+        let mut entry = serde_json::json!({
+            "name": name,
+            "kind": kind,
+            "round": "D8",
+            "release": "latest",
+            "made": made,
+            "written": false,
+            "file": null,
+            "sha256": null,
+            "bytes": null,
+            "counts": null,
+            "present_as_written": null,
+            "detail_as_written": null,
+            "notes": [],
+            "error": null,
+            "observations": { "make2017": null, "web": null },
+        });
+        if let Some(seen) = observed(&name) {
+            entry["observations"] = seen;
+        }
+        let made = d8_bytes(which).and_then(|b| match Model::parse(&b) {
+            Ok(m) => Ok((b, m)),
+            Err(e) => Err(e.to_string()),
+        });
+        match made {
+            Ok((bytes, m)) if d8_present(which, &bytes) => {
+                let file = format!("{name}.skp");
+                std::fs::write(dir.join(&file), &bytes).expect("write the probe");
+                entry["written"] = true.into();
+                entry["file"] = file.into();
+                entry["sha256"] = sha256(&bytes).into();
+                entry["bytes"] = bytes.len().into();
+                entry["counts"] = counts_json(&counts(&m));
+                entry["present_as_written"] = true.into();
+                entry["detail_as_written"] = detail.into();
+            }
+            Ok(_) => entry["error"] = "not written: the file does not hold the condition".into(),
+            Err(e) => entry["error"] = e.into(),
+        }
+        out.push(entry);
+    }
+    out
+}
+
 fn write(dir: &str) {
     let dir = std::path::Path::new(dir);
     std::fs::create_dir_all(dir).expect("the directory");
@@ -1254,6 +1423,9 @@ fn write(dir: &str) {
             entries.push(entry);
         }
     }
+    let d8 = write_d8(dir, observed);
+    refused += d8.iter().filter(|e| e["written"] != true).count();
+    entries.extend(d8);
     let total = entries.len();
     let manifest = serde_json::json!({ "probes": entries });
     let text = serde_json::to_string_pretty(&manifest).expect("json") + "\n";
@@ -1277,6 +1449,12 @@ fn check(manifest: &str, name: &str, file: &str) -> Result<(), String> {
                 .is_some_and(|n| n == name || n.rsplit_once('-').is_some_and(|x| x.0 == name))
         })
     });
+    if let Some((.., which, _)) = d8_probes().into_iter().find(|p| p.0 == base) {
+        if !held {
+            return Err(format!("no probe {name} in {manifest}"));
+        }
+        return check_d8(which, file);
+    }
     let probe = probes().into_iter().find(|p| p.name == base);
     let (true, Some(probe)) = (held, probe) else {
         return Err(format!("no probe {name} in {manifest}"));
@@ -1301,6 +1479,30 @@ fn check(manifest: &str, name: &str, file: &str) -> Result<(), String> {
     if !detail.is_empty() {
         println!("{detail}");
     }
+    println!("{}", if yes { "present" } else { "absent" });
+    Ok(())
+}
+
+/// `check` of a D8 probe: the counts, and whether `file` holds its addition.
+fn check_d8(which: D8, file: &str) -> Result<(), String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let m = match Model::parse(&bytes) {
+        Ok(m) if !m.read_in_part() => m,
+        Ok(_) => {
+            println!("unreadable");
+            return Err(format!("{file}: read in part only"));
+        }
+        Err(e) => {
+            println!("unreadable");
+            return Err(format!("{file}: {e}"));
+        }
+    };
+    let n = counts(&m);
+    println!(
+        "vertices {} edges {} faces {} curves {} instances {} definitions {}",
+        n.vertices, n.edges, n.faces, n.curves, n.instances, n.definitions
+    );
+    let yes = d8_present(which, &bytes);
     println!("{}", if yes { "present" } else { "absent" });
     Ok(())
 }

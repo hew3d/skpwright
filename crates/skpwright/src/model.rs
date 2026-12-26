@@ -3,6 +3,7 @@
 //!
 //! Port of `parse_model` in `tools/skpwalk.py`.
 
+use crate::{Note, NoteKind};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -94,9 +95,10 @@ pub struct RawModel {
     /// strokes and unnamed items; the active style does not follow, unless
     /// it was read without a style document.
     /// From a stream-container model, and one built in code, the 2026
-    /// writer takes the working style and the active style from this
-    /// field, so the active style's own [`Style::settings`](crate::Style::settings)
-    /// are not written where this field is set.
+    /// writer takes the working style from this field. The active style
+    /// keeps its own [`Style::settings`](crate::Style::settings), and takes
+    /// this field's only where it has no settings, items or strokes of its
+    /// own.
     pub rendering: Option<RenderingOptions>,
     pub shadows: Option<ShadowInfo>,
     pub units: Units,
@@ -116,6 +118,12 @@ pub struct RawModel {
     pub dimension_defaults: Option<DimensionDefaults>,
     /// Use anti-aliased textures (Model Info ▸ Rendering).
     pub anti_aliased_textures: Option<bool>,
+    /// Whether the current settings are marked as modified from the active
+    /// style's: the stream container's word after the current style, the
+    /// archive container's `0x697c` (§16.14). Held as read; the same value
+    /// as [`CurrentStyle::modified`](crate::CurrentStyle) where the model
+    /// holds that record.
+    pub style_modified: bool,
     /// The 2026 top-level `0x020d` (§16.16): 1 in a file the web app
     /// saved right after loading, 2 and 3 in files it saved later in the
     /// same session; `None` where the file has none (a stream-container file).
@@ -163,6 +171,16 @@ pub struct RawModel {
     /// writer use the rendering settings for the working style.
     #[doc(hidden)]
     pub carried: crate::Carried,
+    /// The persistent ids of the objects that are not entities, such as
+    /// materials, layers and definitions: not API. Both readers fill it and
+    /// both writers keep each id (K1); a model built in code has none.
+    #[doc(hidden)]
+    pub object_ids: crate::ObjectIds,
+    /// What a placed image holds beside its placement (its name, GUID,
+    /// material and lock), by its run and its place in the run's
+    /// `images`; an image with none of them has no entry. Not API.
+    #[doc(hidden)]
+    pub image_own: std::collections::BTreeMap<(usize, usize), crate::ImageOwn>,
 }
 
 impl Default for RawModel {
@@ -205,6 +223,7 @@ impl Default for RawModel {
             text_defaults: None,
             dimension_defaults: None,
             anti_aliased_textures: None,
+            style_modified: false,
             app_session_count: None,
             revision: None,
             save_history: Vec::new(),
@@ -216,6 +235,8 @@ impl Default for RawModel {
             material_links: Vec::new(),
             diagnostics: Vec::new(),
             carried: Default::default(),
+            object_ids: Default::default(),
+            image_own: Default::default(),
         }
     }
 }
@@ -330,12 +351,14 @@ pub(crate) fn arc_of(p: &[f64; 14]) -> crate::Arc {
 fn curves_of(
     map: &[crate::carchive::Slot],
     ranges: &[(usize, usize)],
-) -> (Vec<crate::Curve>, Vec<usize>) {
+) -> (Vec<crate::Curve>, Vec<usize>, Vec<usize>) {
     use crate::carchive::{Child, Slot};
     use crate::entity::Entity;
     let slots = || slots_of(map, ranges);
     let mut out = Vec::new();
     let mut slots_out = Vec::new();
+    // The arcs whose angles are stored equal.
+    let mut circles = Vec::new();
     let mut index_of_slot: std::collections::HashMap<usize, usize> = Default::default();
     for (i, s) in slots() {
         match s {
@@ -351,6 +374,9 @@ fn curves_of(
             Slot::Object(Entity::ArcCurve { pid, params: p }) => {
                 index_of_slot.insert(i, out.len());
                 slots_out.push(i);
+                if p[9] == p[10] {
+                    circles.push(out.len());
+                }
                 out.push(crate::Curve {
                     pid: *pid,
                     members: 0,
@@ -373,7 +399,7 @@ fn curves_of(
             }
         }
     }
-    (out, slots_out)
+    (out, slots_out, circles)
 }
 
 /// What the grammar read beside the entities ([`crate::stream_read`]): with
@@ -399,11 +425,18 @@ pub(crate) struct Typed {
     /// Where dictionaries were left out, by owner and by object slot.
     pub dictionary_cuts: Vec<(crate::Owner, usize)>,
     pub slot_cuts: Vec<(usize, usize)>,
+    pub empty_containers: Vec<usize>,
     pub thumbnail: Option<Vec<u8>>,
     pub preview: Option<Vec<u8>>,
     pub definition_thumbnails: std::collections::HashMap<usize, (Option<Vec<u8>>, Option<Camera>)>,
     pub classifications: Vec<crate::Classification>,
     pub features: crate::Features,
+    /// Each guide line's tail where it is not the writer's own, by slot
+    /// (D7).
+    pub guide_tails: std::collections::HashMap<usize, [u8; 4]>,
+    /// The convexity byte of each face's loops in stored order, by the face's
+    /// slot (D7).
+    pub loop_flags: std::collections::HashMap<usize, Vec<u8>>,
 }
 
 /// What kind of failure an [`Error`] reports.
@@ -517,6 +550,97 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl RawModel {
+    /// What the image at `at` of run `run` holds beside its placement.
+    pub(crate) fn image_own_or_none(&self, run: usize, at: usize) -> &crate::ImageOwn {
+        self.image_own
+            .get(&(run, at))
+            .unwrap_or(crate::ImageOwn::NONE)
+    }
+
+    /// What the image at `place` of the `images` of run `run` holds beside
+    /// its placement; `None` for an image that holds nothing. To change it,
+    /// use [`ImageMut`](crate::ImageMut).
+    #[cfg(feature = "unstable")]
+    #[doc(hidden)]
+    pub fn image_own(&self, run: usize, place: usize) -> Option<&crate::ImageOwn> {
+        self.image_own.get(&(run, place))
+    }
+
+    /// What each image that holds something beside its placement holds.
+    #[cfg(feature = "unstable")]
+    #[doc(hidden)]
+    pub fn image_owns(&self) -> impl Iterator<Item = &crate::ImageOwn> {
+        self.image_own.values()
+    }
+
+    /// The same, to change.
+    pub(crate) fn image_own_mut(&mut self, run: usize, at: usize) -> &mut crate::ImageOwn {
+        self.image_own.entry((run, at)).or_default()
+    }
+
+    /// The modified flag as the writers store it: the model's value, or the
+    /// flag of a current-settings record set on the raw model.
+    pub(crate) fn modified_flag(&self) -> bool {
+        self.style_modified
+            || self
+                .features
+                .current_style
+                .as_ref()
+                .is_some_and(|c| c.modified)
+    }
+
+    /// The saved word of scene `k` as a file of the archive container holds
+    /// it, and a stream file of 2018 to 2020 too (§16.15). `every_page`: the
+    /// writer saves the environment property on every page.
+    pub(crate) fn newer_scene_word(&self, k: usize, every_page: bool) -> u32 {
+        use crate::SceneProperties as P;
+        let s = &self.scenes[k];
+        let mut word = s.saved.0;
+        if every_page {
+            word |= P::ENVIRONMENT;
+        }
+        // A page that does not save the environment property.
+        if self
+            .features
+            .scene_environment
+            .iter()
+            .any(|(i, p)| *i == k && !p.saved)
+        {
+            word &= !P::ENVIRONMENT;
+        }
+        // A 2017 page saves one hidden-geometry property; 2026 splits it in
+        // two. A page that already holds a bit past the 2017 ones has its
+        // own. Bit 512 (environment) says nothing of that.
+        if s.saved.has(P::HIDDEN_GEOMETRY) && (s.saved.0 & !P::ENVIRONMENT) < 128 {
+            word |= P::HIDDEN_GEOMETRY_2 | P::HIDDEN_OBJECTS;
+        }
+        // The older flags SketchUp's conversion keeps; it replaces the rest.
+        word | (s.stream_flags & P::CARRIED)
+    }
+
+    /// The note of a write of [`newer_scene_word`](Self::newer_scene_word)
+    /// for the scenes that hold a stream flag the word does not: the
+    /// replaced bits, and any bit past `0xFFF`, which no word carries.
+    pub(crate) fn stream_flags_note(&self, every_page: bool) -> Option<Note> {
+        use crate::SceneProperties as P;
+        let lost = (0..self.scenes.len())
+            .filter(|&k| {
+                let older = self.scenes[k].stream_flags & !(P::SHARED | P::CARRIED);
+                older & !self.newer_scene_word(k, every_page) != 0
+            })
+            .count();
+        (lost > 0).then(|| {
+            Note::counted(
+                NoteKind::StreamSceneFlags,
+                lost,
+                format!(
+                    "scenes hold flags of releases up to 2017 that SketchUp replaces on \
+                     conversion; {lost} scenes are written without them"
+                ),
+            )
+        })
+    }
+
     /// Parse a `.skp` file's bytes into a [`RawModel`].
     ///
     /// The CONTINUOUS single-archive walk (SKP_FORMAT §4s) is tried first: it
@@ -545,6 +669,13 @@ impl RawModel {
                 ))
             }
         }
+        let mut m = Self::parse_stream(d)?;
+        m.carried.read_stream_definitions(m.definitions.len());
+        Ok(m)
+    }
+
+    /// A stream file, by whichever of its readers takes it.
+    fn parse_stream(d: &[u8]) -> Result<RawModel, Error> {
         let hdr = header::parse_header(d)
             .ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
         if crate::Release::of_stream_label(&hdr.version).is_none() {
@@ -592,7 +723,9 @@ impl RawModel {
     /// not read the file — it holds a structure that is not decoded, or
     /// it is damaged — and the walk then serves it.
     pub(crate) fn parse_grammar(d: &[u8], hdr: &header::Header) -> Result<RawModel, String> {
-        let r = crate::stream_read::read(d).map_err(|e| e.message().to_string())?;
+        let mut r = crate::stream_read::read(d).map_err(|e| e.message().to_string())?;
+        let style_items = std::mem::take(&mut r.settings.style_items);
+        let current_style = r.settings.current_style.take();
         let typed = Typed {
             materials: r.materials,
             material_links: r.material_links,
@@ -607,15 +740,56 @@ impl RawModel {
             settings_dictionaries: r.settings_dictionaries,
             dictionary_cuts: r.dictionary_cuts,
             slot_cuts: r.slot_cuts,
+            empty_containers: r.empty_containers,
             thumbnail: r.thumbnail,
             preview: r.preview,
             definition_thumbnails: r.definition_thumbnails,
             classifications: r.classifications,
             features: r.features,
+            guide_tails: r.opaque.guide_tails,
+            loop_flags: (r.opaque.face_loops.iter())
+                .filter_map(|(&face, loops)| {
+                    let flags = loops.iter().map(|id| r.opaque.loops.get(id).copied());
+                    Some((face, flags.collect::<Option<Vec<_>>>()?))
+                })
+                .collect(),
         };
         let slack = r.slack;
+        let constants = r.constants;
+        let mut object_ids = r.ids;
+        let definition_pids = r.definition_pids;
+        let hidden_aspect = r.hidden_aspect;
+        let layer_colours = r.layer_colours;
+        let print_options = r.print_options;
+        let material_transparency = r.material_transparency;
+        let definition_fields = r.opaque.definitions;
         let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed))
             .ok_or("an instance names a definition the file does not hold")?;
+        for (at, d) in m.definitions.iter().enumerate() {
+            if let Some(&pid) = d.map_index.and_then(|slot| definition_pids.get(&slot)) {
+                crate::ObjectIds::push(&mut object_ids.definitions, at, pid);
+            }
+        }
+        m.object_ids = object_ids;
+        m.keep_opaque(&definition_fields);
+        m.keep_styles(&style_items, current_style);
+        m.carried.read_hidden_aspect(hidden_aspect);
+        let mut values = std::mem::take(&mut m.carried.values);
+        values.settle_containers(&m);
+        m.carried.values = values;
+        m.carried
+            .read_print_options(print_options, &m.attributes, &m.units, &m.animation);
+        if material_transparency.len() == m.materials.len() {
+            for (k, stored) in material_transparency.into_iter().enumerate() {
+                m.carried.read_transparency(k, &m.materials[k], stored);
+            }
+        }
+        // The walk takes the layers of the list as the grammar does.
+        if layer_colours.len() == m.layers.len() {
+            for (k, stored) in layer_colours.into_iter().enumerate() {
+                m.carried.read_layer_colour(k, &m.layers[k], stored);
+            }
+        }
         // A release without instance identifiers reads none (§14, 2013).
         if crate::Release::of_stream_label(&hdr.version).is_some_and(|r| !r.instance_has_guid()) {
             for p in m.geometry.iter_mut().flat_map(|g| g.placed.iter_mut()) {
@@ -624,8 +798,13 @@ impl RawModel {
             for i in &mut m.instances {
                 i.guid.clear();
             }
+            for o in m.image_own.values_mut() {
+                o.guid.clear();
+            }
+            m.image_own.retain(|_, o| o != crate::ImageOwn::NONE);
         }
         m.diagnostics.insert(0, Diagnostic::WholeFile);
+        m.diagnostics.extend(constants);
         if r.high_bytes > 0 {
             m.diagnostics.push(Diagnostic::UnknownCodePage {
                 at: r.high_first,
@@ -637,6 +816,89 @@ impl RawModel {
                 .push(Diagnostic::SlackAfterLastRecord { at, len });
         }
         Ok(m)
+    }
+
+    /// Keep the undecoded fields of the definitions (D7) that differ from
+    /// what the writer writes for the model as read: `fields` holds each
+    /// definition's own layer record and middle by its slot.
+    fn keep_opaque(
+        &mut self,
+        fields: &std::collections::HashMap<usize, (Option<crate::stream_file::Layer17>, [u8; 43])>,
+    ) {
+        use crate::carried::{definition_print, OpaqueField, OpaqueValue};
+        use crate::stream_defaults as defaults;
+        if fields.is_empty() {
+            return;
+        }
+        let layer = defaults::definition_layer(self, self.release());
+        let mut carried = std::mem::take(&mut self.carried);
+        for (at, d) in self.definitions.iter().enumerate() {
+            let Some((copy, mid)) = d.map_index.and_then(|slot| fields.get(&slot)) else {
+                continue;
+            };
+            let print = definition_print(d);
+            if let Some(copy) = copy.as_ref().filter(|&c| *c != layer) {
+                let value = OpaqueValue::Layer(Box::new(copy.clone()));
+                carried.read_opaque(OpaqueField::DefinitionLayer, at, print, value);
+            }
+            if *mid != defaults::definition_middle(d) {
+                let value = OpaqueValue::Bytes(Box::new(*mid));
+                carried.read_opaque(OpaqueField::DefinitionMiddle, at, print, value);
+            }
+        }
+        self.carried = carried;
+    }
+
+    /// Keep the items of the style records (§10.8) that are not those the
+    /// writer writes for the model as read: of each saved style, by its
+    /// place in `styles` (rulings C3), and of the current style, in the
+    /// working style (rulings R2.6, R14.1).
+    fn keep_styles(
+        &mut self,
+        held: &[Vec<crate::stream_file::StyleItem>],
+        current: Option<crate::stream_settings::CurrentStyle17>,
+    ) {
+        use crate::carried::{active_print, style_items_print, OpaqueField, OpaqueValue};
+        use crate::stream_build::{follow_switches, style_items, StyleItems};
+        let Some(release) = self.release() else {
+            return;
+        };
+        let mut carried = std::mem::take(&mut self.carried);
+        if held.len() == self.styles.len() {
+            for (i, (s, held)) in self.styles.iter().zip(held).enumerate() {
+                let derived = style_items(release, Some(i), s, &s.settings, &mut Vec::new());
+                let items = StyleItems::of(release, held, derived);
+                if !items.is_derived() {
+                    let value = OpaqueValue::Items(Box::new(items));
+                    carried.read_opaque(OpaqueField::StyleItems, i, style_items_print(s), value);
+                }
+            }
+        }
+        let index = self.active_style.filter(|&i| i < self.styles.len());
+        if let (Some(cur), Some(s)) = (current, self.styles.get(index.unwrap_or(0))) {
+            let settings = self.rendering.as_ref().unwrap_or(&s.settings);
+            // A stream write gives the current style the settings' switches;
+            // a 2021+ write takes it from the working style, so that one is
+            // also kept where it differs from the active style's alone.
+            let mut derived = style_items(release, index, s, settings, &mut Vec::new());
+            let of_style = StyleItems::of(release, &cur.held, derived.clone());
+            follow_switches(release, &mut derived, self.rendering.as_ref());
+            let items = StyleItems::of(release, &cur.held, derived);
+            if !items.is_derived() || !of_style.is_derived() {
+                carried.read_stream_working(crate::WorkingStyle {
+                    settings: cur.settings,
+                    items: cur.items,
+                    strokes: cur.strokes,
+                    as_read: self.rendering.clone(),
+                    hatch_as_read: self.features.render_hatch.clone(),
+                    modified_as_read: self.style_modified,
+                    stream: Some(Box::new(items)),
+                    active_as_read: Some(active_print(&self.styles, self.active_style)),
+                    active_changed: false,
+                });
+            }
+        }
+        self.carried = carried;
     }
 
     /// The model by the continuous walk (§4s), and by the run-based path
@@ -737,8 +999,16 @@ impl RawModel {
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
         let s17 = crate::stream_settings::read(d, None, &[]);
+        let mut carried = crate::Carried::default();
+        for &(k, flag) in &s17.scene_flags {
+            if let Some(scene) = s17.scenes.get(k) {
+                carried.read_scene_flag(k, &scene.name, flag);
+            }
+        }
         Ok(RawModel {
-            carried: Default::default(),
+            carried,
+            object_ids: Default::default(),
+            image_own: Default::default(),
             container: Container::Stream,
             version: hdr.version,
             model_guid: Some(hdr.model_guid),
@@ -773,6 +1043,7 @@ impl RawModel {
             text_defaults: s17.text_defaults,
             dimension_defaults: s17.dimension_defaults,
             anti_aliased_textures: s17.anti_aliased_textures,
+            style_modified: s17.style_modified,
             app_session_count: None,
             revision: None,
             save_history: Vec::new(),
@@ -892,7 +1163,20 @@ impl RawModel {
         // Guides come from the map, run by run (the byte scan only finds
         // the first CConstructionLine, the one carrying the class name).
         let guides17 = std::cell::RefCell::new(Vec::new());
+        // The tail read for each guide (D7), by its place in the list.
+        let guide_tails = (typed.as_mut())
+            .map(|t| std::mem::take(&mut t.guide_tails))
+            .unwrap_or_default();
+        let guide_tails_read = std::cell::RefCell::new(Vec::new());
+        let loop_flags = (typed.as_mut())
+            .map(|t| std::mem::take(&mut t.loop_flags))
+            .unwrap_or_default();
+        // The loops whose convexity byte is not the writer's own (D7), by the
+        // face's fingerprint and the loop's place in the model.
+        let loop_flags_read = std::cell::RefCell::new(Vec::new());
+        let image_own17 = std::cell::RefCell::new(std::collections::BTreeMap::new());
         let planes = std::cell::RefCell::new(crate::carried::Planes::default());
+        let arcs = std::cell::RefCell::new(crate::carried::Arcs::default());
         // The owner each slot's dictionaries belong to (§10.5), as the
         // runs are built.
         let owners =
@@ -913,6 +1197,9 @@ impl RawModel {
             for (slot, s) in slots() {
                 if let Slot::Object(Entity::ConstructionLine { .. }) = s {
                     own.insert(slot, crate::Owner::Guide(guides.len()));
+                    if let Some(&tail) = guide_tails.get(&slot) {
+                        guide_tails_read.borrow_mut().push((guides.len(), tail));
+                    }
                 }
                 if let Slot::Object(Entity::ConstructionLine {
                     pid,
@@ -943,6 +1230,28 @@ impl RawModel {
                 let print = crate::carried::Planes::print(face, &mesh.vertices);
                 planes.borrow_mut().read(print, plane);
             }
+            for ((face, &slot), &outer_at) in
+                (mesh.faces.iter().zip(&mesh_slots.faces)).zip(&mesh_slots.outer_at)
+            {
+                let Some(stored) = loop_flags.get(&slot) else {
+                    continue;
+                };
+                let print = crate::carried::Planes::print(face, &mesh.vertices);
+                let rings = std::iter::once(&face.outer).chain(&face.holes);
+                for (k, ring) in rings.enumerate() {
+                    // Where the loop is stored: the outer one was taken out.
+                    let at = match k {
+                        0 => outer_at,
+                        _ if k <= outer_at => k - 1,
+                        _ => k,
+                    };
+                    let ours =
+                        crate::stream_defaults::loop_convex(ring, &mesh.vertices, face.normal);
+                    if let Some(&c) = stored.get(at).filter(|&&c| c != ours) {
+                        loop_flags_read.borrow_mut().push((print, k as u32, c));
+                    }
+                }
+            }
             for (k, &slot) in mesh_slots.faces.iter().enumerate() {
                 own.insert(slot, crate::Owner::Face(ri, k));
             }
@@ -952,7 +1261,12 @@ impl RawModel {
             for (k, &slot) in mesh_slots.vertices.iter().enumerate() {
                 own.insert(slot, crate::Owner::Vertex(ri, k));
             }
-            let (curves, curve_slots) = curves_of(map, ranges);
+            let (curves, curve_slots, circles) = curves_of(map, ranges);
+            for c in circles.iter().filter_map(|&k| curves.get(k)) {
+                if let Some(a) = &c.arc {
+                    arcs.borrow_mut().read_equal_angles(c.pid, a);
+                }
+            }
             for (k, &slot) in curve_slots.iter().enumerate() {
                 own.insert(slot, crate::Owner::Curve(ri, k));
             }
@@ -996,6 +1310,51 @@ impl RawModel {
                 let (sat, con) = crate::walk2::resolve_range(map, lo, hi);
                 (acc.0 + sat, acc.1 + con)
             });
+            // Placed images, with what each holds beside its placement.
+            let (images, image_own): (Vec<_>, Vec<_>) = slots()
+                .filter_map(|(_, s)| match s {
+                    Slot::Object(Entity::Image {
+                        pid,
+                        defref,
+                        transform,
+                        hidden,
+                        layer,
+                        flags,
+                        material,
+                        more,
+                    }) if matches!(
+                        map.get(*defref as usize),
+                        Some(Slot::Object(Entity::ComponentDef { .. }))
+                    ) =>
+                    {
+                        Some((
+                            crate::ImagePlacement {
+                                pid: *pid,
+                                defref: *defref,
+                                transform: **transform,
+                                hidden: *hidden,
+                                layer: *layer,
+                                casts_shadows: flags & 0x02 != 0,
+                                receives_shadows: flags & 0x04 != 0,
+                            },
+                            crate::ImageOwn {
+                                name: more.name.clone(),
+                                guid: hex16(&more.guid),
+                                material: *material,
+                                locked: more.locked,
+                            },
+                        ))
+                    }
+                    _ => None,
+                })
+                .unzip();
+            let mut kept = image_own17.borrow_mut();
+            for (k, o) in image_own.into_iter().enumerate() {
+                if o != *crate::ImageOwn::NONE {
+                    kept.insert((ri, k), o);
+                }
+            }
+            drop(kept);
             GeometryRun {
                 start,
                 end,
@@ -1139,33 +1498,7 @@ impl RawModel {
                         _ => None,
                     })
                     .collect(),
-                images: slots()
-                    .filter_map(|(_, s)| match s {
-                        Slot::Object(Entity::Image {
-                            pid,
-                            defref,
-                            transform,
-                            hidden,
-                            layer,
-                            flags,
-                        }) if matches!(
-                            map.get(*defref as usize),
-                            Some(Slot::Object(Entity::ComponentDef { .. }))
-                        ) =>
-                        {
-                            Some(crate::ImagePlacement {
-                                pid: *pid,
-                                defref: *defref,
-                                transform: **transform,
-                                hidden: *hidden,
-                                layer: *layer,
-                                casts_shadows: flags & 0x02 != 0,
-                                receives_shadows: flags & 0x04 != 0,
-                            })
-                        }
-                        _ => None,
-                    })
-                    .collect(),
+                images,
             }
         };
         let mut geometry = Vec::with_capacity(cw.defs.len() + 1);
@@ -1379,6 +1712,30 @@ impl RawModel {
             }
         }
         let owners = owners.into_inner();
+        crate::census::read_owners(&owners);
+        // Each run's entity list in the order read (C5), by the places the
+        // runs gave the objects of its slots: definitions first, the root
+        // last.
+        let mut entity_order = crate::entity_order::EntityOrder::default();
+        {
+            use crate::carchive::Child;
+            let list = |children: &[Child], run: usize| -> Vec<crate::entity_order::Listed> {
+                (children.iter())
+                    .filter_map(|c| match c {
+                        Child::Obj(i) | Child::Ref(i) => owners.get(i),
+                        Child::Null => None,
+                    })
+                    .filter_map(|&o| crate::entity_order::Listed::of(o, run))
+                    .collect()
+            };
+            for (run, ds) in cw.defs.iter().enumerate() {
+                if let Some(Slot::Object(Entity::ComponentDef { entities, .. })) = map.get(ds.slot)
+                {
+                    entity_order.read_list(run, list(entities, run));
+                }
+            }
+            entity_order.read_list(cw.defs.len(), list(&cw.roots, cw.defs.len()));
+        }
         let mut dictionaries: Vec<crate::Attributes> = Vec::new();
         if let Some(t) = typed.as_mut() {
             let model_own = std::mem::take(&mut t.model_dictionaries);
@@ -1482,8 +1839,39 @@ impl RawModel {
         };
         let mut carried = crate::Carried::default();
         carried.read_planes(planes.into_inner());
+        carried.read_arcs(arcs.into_inner());
+        let empty = typed.as_ref().map(|t| t.empty_containers.as_slice());
+        for slot in empty.into_iter().flatten() {
+            if let Some(&owner) = owners.get(slot) {
+                carried.values.read_empty_container(owner);
+            }
+        }
+        carried.read_entity_order(entity_order);
+        let guides = guides17.into_inner();
+        for (k, tail) in guide_tails_read.into_inner() {
+            if let Some(g) = guides.get(k) {
+                let print = crate::carried::guide_print(g);
+                let value = crate::carried::OpaqueValue::Bytes(tail.into());
+                carried.read_opaque_entity(crate::carried::OpaqueField::GuideTail, print, 0, value);
+            }
+        }
+        for (print, place, c) in loop_flags_read.into_inner() {
+            let value = crate::carried::OpaqueValue::Bytes([c].into());
+            let field = crate::carried::OpaqueField::LoopConvex;
+            carried.read_opaque_entity(field, print, place, value);
+        }
+        for &(k, flag) in &s17.scene_flags {
+            if let Some(scene) = s17.scenes.get(k) {
+                carried.read_scene_flag(k, &scene.name, flag);
+            }
+        }
+        for (index, material) in materials.iter().enumerate() {
+            carried.read_stream_places(index, material);
+        }
         Some(RawModel {
             carried,
+            object_ids: Default::default(),
+            image_own: image_own17.into_inner(),
             container: Container::Stream,
             version: hdr.version.clone(),
             model_guid: Some(hdr.model_guid.clone()),
@@ -1496,7 +1884,7 @@ impl RawModel {
             current_material,
             scenes: s17.scenes,
             selected_scene: s17.selected_scene,
-            guides: guides17.into_inner(),
+            guides,
             attributes,
             dictionaries,
             classifications: typed
@@ -1521,6 +1909,7 @@ impl RawModel {
             text_defaults: s17.text_defaults,
             dimension_defaults: s17.dimension_defaults,
             anti_aliased_textures: s17.anti_aliased_textures,
+            style_modified: s17.style_modified,
             app_session_count: None,
             revision: None,
             save_history: Vec::new(),
@@ -1677,6 +2066,27 @@ impl RawModel {
         crate::Release::of_version(&self.version).filter(|r| r.container() == self.container)
     }
 
+    /// The name and symbol a writer gives plane `i` of its run. A file
+    /// whose release holds no section plane names (a stream file before
+    /// 2018) holds neither; SketchUp names such planes, and this writer
+    /// numbers them by position. Anything else is written as held.
+    pub(crate) fn section_labels(&self, plane: &crate::SectionPlane, i: usize) -> (String, String) {
+        let unnamed = self
+            .release()
+            .is_some_and(|r| r.container() == crate::Container::Stream && !r.section_has_names());
+        let label = |held: &str, number: String| {
+            if unnamed && held.is_empty() {
+                number
+            } else {
+                held.to_owned()
+            }
+        };
+        (
+            label(&plane.name, format!("Section {}", i + 1)),
+            label(&plane.symbol, (i + 1).to_string()),
+        )
+    }
+
     /// The model as the bytes of a file of the release `options` name
     /// (2027 by default), with a note for each thing the release cannot
     /// hold. A release of 3 to 8 or 2013 to 2020 writes the stream
@@ -1720,11 +2130,15 @@ impl RawModel {
     }
 
     /// The kinds of post-2017 content in use: those of
-    /// [`Features::used`](crate::Features::used), the hatch patterns of
-    /// section planes and a default section fill style switched on in the
-    /// display settings, in the order of [`Feature`](crate::Feature).
+    /// [`Features::used`](crate::Features::used), the model's modified
+    /// flag, the hatch patterns of section planes and a default section
+    /// fill style switched on in the display settings, in the order of
+    /// [`Feature`](crate::Feature).
     pub fn features_used(&self) -> Vec<crate::Feature> {
         let mut out = self.features.used();
+        if self.modified_flag() && !out.contains(&crate::Feature::ModifiedStyle) {
+            out.push(crate::Feature::ModifiedStyle);
+        }
         if self
             .geometry
             .iter()
@@ -1765,7 +2179,7 @@ impl RawModel {
         fn to_archive(
             &self,
             target: crate::ArchiveTarget,
-        ) -> Result<(Vec<u8>, Vec<String>), Error> {
+        ) -> Result<(Vec<u8>, Vec<Note>), Error> {
             self.to_archive_with(target, crate::WriteEnv::system())
         }
     }
@@ -1778,7 +2192,7 @@ impl RawModel {
             &self,
             target: crate::ArchiveTarget,
             env: crate::WriteEnv,
-        ) -> Result<(Vec<u8>, Vec<String>), Error> {
+        ) -> Result<(Vec<u8>, Vec<Note>), Error> {
             crate::env::with_env(env, || {
                 let doc = crate::ArchiveDocument::from_model_for(self, target)?;
                 Ok((doc.write()?, doc.notes().to_vec()))
@@ -1786,10 +2200,61 @@ impl RawModel {
         }
     }
 
+    unstable_pub! {
+        /// [`to_archive_with`](Self::to_archive_with), with what the write
+        /// did to the model's ids.
+        fn to_archive_with_ids(
+            &self,
+            target: crate::ArchiveTarget,
+            env: crate::WriteEnv,
+        ) -> Result<(Vec<u8>, Vec<Note>, crate::census::WriteIds), Error> {
+            let (written, ids, _) =
+                crate::census::recording(|| self.to_archive_with(target, env));
+            let (bytes, notes) = written?;
+            Ok((bytes, notes, ids))
+        }
+    }
+
+    unstable_pub! {
+        /// The model as the bytes of a stream-container file of `release`,
+        /// as [`StreamDocument::from_model_with`](crate::StreamDocument::from_model_with)
+        /// writes it, with its notes and what the write did to the model's
+        /// ids.
+        fn to_stream_with_ids(
+            &self,
+            release: crate::Release,
+            env: crate::WriteEnv,
+        ) -> Result<(Vec<u8>, Vec<Note>, crate::census::WriteIds), Error> {
+            let (built, mut ids, composed) = crate::census::recording(|| {
+                crate::StreamDocument::from_model_keeping(self, release, env)
+            });
+            let (doc, file) = built?;
+            let bytes = doc.write();
+            // A file of a release without ids holds slots in their place;
+            // one the writer read back before it was done, the slots of
+            // both passes composed.
+            if !release.has_pids() {
+                ids.map = match composed {
+                    Some(map) => map,
+                    None => crate::census::slot_map(&file, &file.write_slots()?.1),
+                };
+            }
+            Ok((bytes, doc.notes().to_vec(), ids))
+        }
+    }
+
+    unstable_pub! {
+        /// Whether the read left something out: a diagnostic that
+        /// [`Model::read_in_part`](crate::Model::read_in_part) counts.
+        fn read_in_part(&self) -> bool {
+            self.read_in_part_diagnostics() > 0
+        }
+    }
+
     /// The note of a write of a model whose read left out dictionaries at
     /// the nesting limit. It does not tell which of them a replayed block
     /// still holds.
-    pub(crate) fn dictionary_cut_note(&self) -> Option<String> {
+    pub(crate) fn dictionary_cut_note(&self) -> Option<Note> {
         let owners: HashSet<crate::Owner> = self
             .diagnostics
             .iter()
@@ -1801,8 +2266,12 @@ impl RawModel {
         let count = owners.len();
         let plural = if count == 1 { "owner" } else { "owners" };
         (count > 0).then(|| {
-            format!(
-                "the file read held dictionaries nested past {MAX_NESTING} levels at {count} {plural}; those levels are in the written file only where an unedited block was replayed"
+            Note::counted(
+                NoteKind::DictionaryNestingCut,
+                count,
+                format!(
+                    "the file read held dictionaries nested past {MAX_NESTING} levels at {count} {plural}; those levels are in the written file only where an unedited block was replayed"
+                ),
             )
         })
     }
@@ -1869,6 +2338,7 @@ impl RawModel {
                     text_defaults,
                     dimension_defaults,
                     anti_aliased_textures,
+                    style_modified,
                     app_session_count,
                     revision,
                     save_history,
@@ -1880,6 +2350,8 @@ impl RawModel {
                     material_links,
                     diagnostics,
                     carried,
+                    object_ids,
+                    image_own,
                 ]
             ))
         };
@@ -1890,7 +2362,7 @@ impl RawModel {
     /// The note of a write of a model with cameras whose up vector is not
     /// finite: both writers store one upright to the line of sight instead
     /// (`archive_build::upright`).
-    pub(crate) fn camera_up_note(&self) -> Option<String> {
+    pub(crate) fn camera_up_note(&self) -> Option<Note> {
         let replaced = |c: &&crate::settings::Camera| !c.up.iter().all(|x| x.is_finite());
         let count = (self.camera.iter())
             .chain(self.scenes.iter().filter_map(|s| s.camera.as_ref()))
@@ -1902,43 +2374,153 @@ impl RawModel {
             .filter(replaced)
             .count();
         (count > 0).then(|| {
-            format!(
-                "{count} cameras have an up vector that is not finite; \
-                 the file holds one upright to the line of sight instead"
+            Note::counted(
+                NoteKind::CameraUpVector,
+                count,
+                format!(
+                    "{count} cameras have an up vector that is not finite; \
+                     the file holds one upright to the line of sight instead"
+                ),
             )
         })
     }
 
-    pub(crate) fn earlier_copy_note(&self) -> Option<String> {
+    /// The number of diagnostics that make the model read in part.
+    pub(crate) fn read_in_part_diagnostics(&self) -> usize {
+        self.diagnostics
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d,
+                    Diagnostic::Resync { .. }
+                        | Diagnostic::Truncated { .. }
+                        | Diagnostic::Skipped { .. }
+                        | Diagnostic::DictionaryNesting { .. }
+                        | Diagnostic::UnreadValue { .. }
+                        | Diagnostic::NewerRevision { .. }
+                        | Diagnostic::UnresolvedSharedTexture { .. }
+                )
+            })
+            .count()
+    }
+
+    /// The note of a write of a model read in part.
+    pub(crate) fn read_in_part_note(&self) -> Option<Note> {
+        let n = self.read_in_part_diagnostics();
+        (n > 0).then(|| {
+            Note::counted(
+                NoteKind::ReadInPart,
+                n,
+                format!(
+                    "the file was read in part ({n} diagnostics); what the read skipped is not in the written file"
+                ),
+            )
+        })
+    }
+
+    /// The note of a write of saved styles holding a display setting that no
+    /// style item of either container stores (the fields of `RO_FIELDS`
+    /// without one): one, counting the styles with such a field equal neither
+    /// to what a read gives a saved style nor to
+    /// [`RenderingOptions::sketchup_default`](crate::RenderingOptions::sketchup_default).
+    pub(crate) fn saved_style_display_note(&self) -> Option<Note> {
+        let read = crate::RenderingOptions::default().values();
+        let given = crate::RenderingOptions::sketchup_default().values();
+        let mut named = vec![false; crate::settings::RO_FIELDS.len()];
+        let styles: Vec<usize> = (self.styles.iter().enumerate())
+            .filter(|(_, style)| {
+                let mut lost = false;
+                for (at, (_, v)) in style.settings.values().into_iter().enumerate() {
+                    if crate::settings::RO_FIELDS[at].item.is_none()
+                        && v != read[at].1
+                        && v != given[at].1
+                    {
+                        named[at] = true;
+                        lost = true;
+                    }
+                }
+                lost
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let n = styles.len();
+        let fields: Vec<&str> = (crate::settings::RO_FIELDS.iter().zip(named))
+            .filter_map(|(f, named)| named.then_some(f.name))
+            .collect();
+        let note = Note::counted(
+            NoteKind::StyleSettings,
+            n,
+            format!(
+                "a saved style does not hold the display settings {}; those of {n} saved styles are left out",
+                fields.join(", ")
+            ),
+        );
+        match styles[..] {
+            [] => None,
+            [i] => Some(note.about(crate::Subject::Owner(crate::OwnerId::Style(
+                crate::StyleId(i as u32),
+            )))),
+            _ => Some(note),
+        }
+    }
+
+    /// The note of a write of a model whose read skipped records or archive
+    /// entries it did not know (design D8): one, with their count.
+    pub(crate) fn unread_records_note(&self) -> Option<Note> {
+        let n = (self.diagnostics.iter())
+            .filter(|d| {
+                matches!(d, Diagnostic::Skipped { class, .. }
+                    if class.starts_with("unknown ") || class.starts_with("constant "))
+            })
+            .count();
+        (n > 0).then(|| {
+            Note::counted(
+                NoteKind::UnreadRecords,
+                n,
+                format!("{n} records or entries of the file read, or their values, were not known to the reader and are not in the written file"),
+            )
+        })
+    }
+
+    pub(crate) fn earlier_copy_note(&self) -> Option<Note> {
         self.diagnostics.iter().find_map(|d| match d {
             Diagnostic::EarlierCopy { len } => Some(crate::earlier_copy_note(*len)),
             _ => None,
         })
     }
 
-    /// The largest persistent id any entity of the model holds, 0 for a
-    /// model without ids.
-    pub(crate) fn max_pid(&self) -> u32 {
-        self.geometry
-            .iter()
-            .flat_map(|r| {
-                r.mesh
-                    .vertex_pids
-                    .iter()
-                    .copied()
-                    .chain(r.mesh.edges.iter().map(|e| e.pid))
-                    .chain(r.mesh.faces.iter().map(|f| f.pid))
-                    .chain(r.placed.iter().map(|p| p.pid))
-                    .chain(r.sections.iter().map(|s| s.pid))
-                    .chain(r.curves.iter().map(|c| c.pid))
-                    .chain(r.guide_points.iter().map(|g| g.pid))
-                    .chain(r.polylines.iter().map(|g| g.pid))
-                    .chain(r.images.iter().map(|i| i.pid))
-            })
-            .chain(self.texts.iter().map(|x| x.pid))
+    /// The persistent ids the model's entities hold as their own, 0
+    /// included: vertices, the entities of every run, guides, texts,
+    /// dimensions, snaps and the results of procedures.
+    pub(crate) fn entity_pids(&self) -> impl Iterator<Item = u32> + '_ {
+        let runs = self.geometry.iter().flat_map(|r| {
+            r.mesh
+                .vertex_pids
+                .iter()
+                .copied()
+                .chain(r.mesh.edges.iter().map(|e| e.pid))
+                .chain(r.mesh.faces.iter().map(|f| f.pid))
+                .chain(r.placed.iter().map(|p| p.pid))
+                .chain(r.sections.iter().map(|s| s.pid))
+                .chain(r.curves.iter().map(|c| c.pid))
+                .chain(r.guide_points.iter().map(|g| g.pid))
+                .chain(r.polylines.iter().map(|g| g.pid))
+                .chain(r.images.iter().map(|i| i.pid))
+        });
+        let results = self.features.procedures.iter().flat_map(|p| &p.results);
+        runs.chain(self.texts.iter().map(|x| x.pid))
             .chain(self.dimensions.iter().map(|d| d.pid))
             .chain(self.radial_dimensions.iter().map(|d| d.pid))
             .chain(self.guides.iter().map(|g| g.pid))
+            .chain(self.features.snaps.iter().map(|s| s.pid))
+            .chain(results.map(|r| r.pid))
+    }
+
+    /// The largest persistent id the model holds, of an entity or of any
+    /// other object, 0 for a model without ids.
+    pub(crate) fn max_pid(&self) -> u32 {
+        self.entity_pids()
+            .chain(self.object_ids.all())
             .max()
             .unwrap_or(0)
     }

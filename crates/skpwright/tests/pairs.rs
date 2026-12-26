@@ -74,6 +74,7 @@ const UNCONVERTED: [&str; 16] = [
 /// `make2017/style-X.skp` and its conversion `make2017-web/d17-X.skp`.
 #[test]
 fn every_make_2017_pair_reads_equivalent_to_its_conversion() {
+    common::CONVERTED_BY_SKETCHUP.store(true, std::sync::atomic::Ordering::Relaxed);
     let web = files("make2017-web");
     let mut n = 0;
     for old in files("make2017") {

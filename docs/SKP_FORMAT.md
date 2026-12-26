@@ -284,6 +284,10 @@ entity preamble, u32 count, count × <pointer>   from 2019: the line-style
                             list's preamble and its CCustomLineStyle objects (§14.5)
 <pointer>                   the current view's matched photo (a CBackgroundImage,
                             §10.10; null in every file but a Match Photo view's)
+                            It refers to the object a scene holds. Candidate:
+                            every committed Match Photo file has one scene
+                            with a photo; the writer names that of the last
+                            scene that has one.
 entity preamble             the style list's (§5.1, below)
 u32 count, count × <pointer>   the styles: CSkpStyle objects (§10.8)
 <pointer>                   the active style
@@ -636,11 +640,10 @@ u8                         (0 observed; absent before 2017: §14 R3)
 f64 × 2                    applied texture size: width, height in inches
                            [texture xScale, yScale]
 utf16                      texture filename        [textureFilename]
-4 bytes                    color RGBA (what exporters emit as the
-                           material's diffuse color) [colorRed/Green/Blue]
+4 bytes                    the texture's average color RGBA [texture avgColor]
 1 byte                     1 on the material of a placed image (§10.4),
                            0 on every other
-4 bytes                    the texture's average color RGBA [texture avgColor]
+4 bytes                    the material's color RGBA [colorRed/Green/Blue]
 utf16                      empty in every observed file
 u32                        type: 1 textured, 2 a colorized texture,
                            whose two colors above both hold the tint
@@ -657,10 +660,15 @@ f64                        transparency 0..1, as for solids [trans]
 ```
 
 The eight theater materials with colorize type 1 are the only ones whose
-u32 is 1. The conversion recomputes some texture average colors. Three
-`house-plus` textures differ by one in a channel, and one `feature-pack`
-texture's average is re-derived from its image. Every other field
-matches exactly.
+u32 is 1. The two colors of a texture that is not colorized can differ by
+one in a channel: `corpus/2017/house.skp` holds 203, 176, 126 at 0x1742a
+and 204, 176, 127 at 0x1742f, and the `material.xml` of that material in
+`corpus/2026/house.skp` holds the first as `avgColor` and the second as
+`colorRed/Green/Blue`. For a colorized texture both places hold the tint,
+which the conversion writes as `colorRed/Green/Blue`; its `avgColor` is a
+value neither place holds (`feature-pack`'s `*1`: 204, 165, 165 at
+0x120c3 and 0x120c8 of the 2017 file, `avgColor` 192, 192, 192 in the
+2026 one). Every other field matches exactly.
 
 The record ends at the flag byte; the next record's tag follows
 directly. The material region's slot arithmetic is therefore exact on an
@@ -721,6 +729,15 @@ color (§8.1). The brackets name the 2026 layer record and its
 embedded material document (§16.6). The layers of `theater`,
 `feature-pack`, `house-plus` and `box` (99, 40 of them hidden) decode
 to their conversions field for field (891 checks).
+
+A definition's own copy of the default layer (§4) holds a transparency
+of its own. In the committed files of releases 2018 to 2020 every copy
+holds 0.5 with the flag clear, 504 copies in 57 files
+(`corpus/2018/instance-scaled.skp`: 0.0 in the model's `Layer0` at
+0x4f05, 0.5 in the definition's copy at 0x5005). The files of
+`corpus/2017/` are mixed, 526 copies at 0.5 and 113 at 0.0
+(`box-component.skp` 0.5 at 0x277e, `instance-scaled.skp` 0.0 at
+0x4dd3). The 2026 container holds no record for the copy.
 
 ### 8.4 Material and layer binding [§4n]
 
@@ -904,7 +921,7 @@ u32               arrow (3 closed in every file)                 [0x55fa] (candi
 u8                leader shown: 0 when hidden                    [0x55fc]
 utf16             the text content                               [0x55f1]
 u8                0
-u32               1 when the leader is hidden, else 0            [0x55fe]
+u32               1 in the leader-hidden pair, else 0 (candidate) [0x55fe]
 ```
 
 `text-leader-hidden` (Entity Info ▸ Leader ▸ Hidden on the leader text
@@ -931,8 +948,12 @@ there only swallows root-tail zeros.
 
 **CConstructionLine** (schema 1, guides): preamble + drawbase + 3 × f64
 anchor + 3 × f64 unit direction + 2 × f64 line-parameter bounds (±1.0e30
-exactly = the infinite-guide sentinel) + 4 zero bytes (feature-pack.skp:
-the guide point's new-class record follows directly).
+exactly = the infinite-guide sentinel) + 4 bytes, zero in every file up
+to 2017 (feature-pack.skp: the guide point's new-class record follows
+directly). In releases 2018 to 2020 the first two hold the guide's dash
+pattern, the u16 mask of §16.4's `0x426b`, and stay zero in a guide whose
+pattern was never set: `corpus/2018/guide-stipple.skp` holds `33 33 00 00`
+at 0x12575, `88 88` at 0x125ca, `f0 f0` at 0x1261f and `47 1c` at 0x12674.
 
 **CSectionPlane** (schema 2): preamble + drawbase + 4 × f64 plane
 (A, B, C, D), nothing after (releases 2018 to 2020 add a name and a
@@ -1075,7 +1096,7 @@ offsets from that point
 | offset | type | field | offset | type | field |
 |---|---|---|---|---|---|
 | +0 | u32 | face style [`0x733d`] | +109 | u32 | [`0x7364`] |
-| +4 | u8 | X-ray [`0x733e`] | +113 | 4 bytes | undecoded |
+| +4 | u8 | X-ray [`0x733e`] | +113 | u32 | edge type [`0x7342`] |
 | +5 | u8 | material transparency [`0x733f`] | +117 | u8 | model axes [`0x7343`] |
 | +6 | u8 | jitter [`0x734b`] | +118, +119 | u8 | [`0x7344`], [`0x7345`] |
 | +7 | u32 | edges [`0x7341`] | +120 | u8 | guides hidden [`0x7346`] |
@@ -1107,7 +1128,10 @@ offsets from that point
 | +93 / +101 | f64 | fog start / end [`0x7362` / `0x7363`] | | | |
 
 The f64 at +179 is 0.5 in 2015 and 2016 saves and 0.65 in 2017 saves
-of one model (§14).
+of one model (§14). The u32 at +113 is 1 under a sketchy-edge style and
+0 otherwise: `corpus/2017/style-sketchy.skp` holds 1 at 0x2a36 and
+`corpus/2017/box.skp` 0 at 0x2249, and their 2026 twins hold `0x7342` 1
+and 0 (the record at 0x54b in both).
 
 Evidence: each position was found by a one-change pair saved in
 SketchUp Make 2017 (Styles, Fog, View ▸ Component Edit, Model Info ▸
@@ -1174,6 +1198,15 @@ the others: 1016 (u8 1) after 1015, and 7015 (u8, section fill) and
 of two local production files. A `Model` keeps every item the
 rendering options do not name as `Style::items`, by id and typed value,
 and writes it back to either container.
+
+Every style of the committed 2018 to 2020 files holds items 4007, 7015
+and 7016, at `00 00 00 00`, `00` and `00 00 00 ff` while unset; the
+writer gives a style without the setting these values at those releases.
+No committed file of releases 3 to 2017 holds item 4007. The writer
+writes a set horizon color at those releases too, where they hold styles
+(**candidate**: no committed file shows what SketchUp of those releases
+does with the item).
+
 Item 5001 (the watermark list) holds object references instead of typed
 values: each non-null reference is a CWatermark, and a single null
 reference marks the model. The entries before it are background
@@ -1314,7 +1347,7 @@ f64              the page's own transition time, −1 for the   [0x7154]
 f64              the page's own delay, −1 for the model's      [0x7155]
 <pointer>        the scene's matched photo: null, or a CBackgroundImage
                  object (Match Photo, below)
-u8, u8           has a thumbnail; thumbnail inline  [0x7157]
+u8, u8           thumbnail flag; thumbnail inline   [0x7157]
 if 01 01:  u8 (1) | u32 length | PNG image          [0x7158]
 ```
 
@@ -1344,7 +1377,13 @@ fields, are not decoded.
 
 
 The flags `01 00` and `00 00` store no image: the five scenes of a
-production model carry `01 00` and nothing after it. (The reference
+production model carry `01 00` and nothing after it. The first byte is
+therefore a flag of its own and does not say whether an image follows.
+It equals the 2026 record `0x7157` in the three pairs read
+(**candidate**): `scene-no-camera.skp` holds `00 00` at 0x12937 and its
+twin `0x7157` 0 at 0x1c721, `match-photo.skp` and its twin hold 0 too,
+and `scene-properties.skp` holds `01 01` at 0x129f9 and its twin 1 at
+0x1c832. (The reference
 that follows the last scene is the document's selected scene, §4; an
 earlier reading took it for a shared thumbnail.)
 
@@ -2330,6 +2369,12 @@ numbers, and the files it writes open in SketchUp 2027.
   0x11f2e7, 0x11f2fd). The 2026 container stores the same two fields
   (§16.4); the grammar's reader puts them in `SectionPlane::name` and `symbol`
   (the continuous walk leaves them empty).
+  A file before 2018 holds neither, and the writers number the planes of
+  a model read from one (**candidate**). Four committed 2026 twins of a
+  2017 file hold one section plane: `section-plane.skp`,
+  `annotation-order.skp` and `feature-pack.skp` name it `Section 1`,
+  symbol `1`, and `house-plus.skp` names it `Section 2`, symbol `2`, so
+  SketchUp's number does not follow from the planes of the file alone.
 - **File end** (`has_tail_count`). A u32 follows the classification-schema
   list and ends the file: at 0x218ce in `box.skp` (value 1), at 0x221f9
   in `section-plane.skp` and at 0x132866 in `annotation-order.skp` (value
@@ -2639,7 +2684,13 @@ Unknown bytes inside otherwise-exact records:
 - CLayer: the two bytes after the internal name; the second pid field's
   role; the color transparency, which the flag never applies (§8.3).
 - CCurve's u8; what a CRelationship means (§6.4, §7.1).
-- CConstructionLine's 4-byte tail (§10.3).
+- The last two bytes of CConstructionLine's 4-byte tail (§10.3).
+- Which of the two places SketchUp displays the X-ray opacity from. The
+  web app's download of `corpus/2013/box.skp`
+  (`corpus/pairs/webapp/box-from-2013.skp`) holds 0.5 in `0x7378` and
+  0.65 in item 2008 of its current-settings document, so the display
+  settings (§10.7, +179) and the current style's item (§10.8) convert
+  separately.
 - CDimensionLinear and CText: the constant fields and single-valued
   candidates marked in §10.1 and §10.2; the anchor's u32 (4); anchor
   kinds other than 0, 2, 5 and 7; what the second entity of an anchor
@@ -2836,6 +2887,11 @@ length. Leaf payloads are not self-describing — an all-zero f64 triple
 also tiles as four empty tag-0 records — so a reader descends only into
 tags known to be containers.
 
+The web app opens a file that holds a record no build writes, added
+last under `0x01f4` or under the top record of `meta/meta.dat`, and one
+that holds an archive entry no build writes. Its download holds none of
+the three (§17.7).
+
 - **Ids**: an id is stored as a little-endian unsigned integer exactly
   as wide as its value needs (1–3 bytes observed; theater-2026 reaches
   3). This replaces every 2017 scale escalation (§11).
@@ -2910,7 +2966,10 @@ Material and layer refs are the ids of the material/layer records; an
 absent layer ref is the default layer. For a face, `0x07d1` is the
 **front** material. Flags `0x07d3`: `0x01` hidden, `0x02` casts
 shadows, `0x04` receives shadows, `0x08` soft, `0x10` smooth, `0x20`
-locked; the record is omitted when the byte would be 0. Hidden, soft and
+locked; the record is omitted when the byte would be 0. Bit `0x40` is
+undecoded: 36 faces in 18 files of `corpus/2027/` hold it
+(`g-def-thumbcam.skp`: `46` at 0x1b75e) and no file of another release
+does, so which builds write it is a **candidate**. Hidden, soft and
 smooth are pinned across 33,041 theater edges and 13,268 faces; casts,
 receives and locked by one-change pairs on a component instance (web-app
 edits of `box.skp`) and by the 2026 saves of the three `box-component`
@@ -3002,8 +3061,8 @@ A definition made by a procedure holds one more record, `0x1588`
 A material record `0x32c8`: entity base (the id faces refer to), name
 `0x32cc` — the archive folder name: the material name with `* < > :`
 and path separators replaced by `_` (2017's unnamed `*N` becomes `_N`,
-`<Beige>` `_Beige_`) and a numeric suffix on a collision (`[Wood Floor
-Light]1`); the texture image is stored under the basename of
+`<Beige>` `_Beige_`), then a suffix on a collision, compared without case;
+the texture image is stored under the basename of
 `textureFilename`, which keeps the path a 2017 file recorded — and:
 
 | tag | meaning |
@@ -3013,6 +3072,17 @@ Light]1`); the texture image is stored under the basename of
 | `0x32cd` | u32 JPEG quality (0–100), present only on JPEG-textured materials: 44, 53, 70, 80, 90, 92 and 99 observed, 70 the most common. Two library textures whose images use the standard scaled quantization tables store exactly those tables' quality (92); imported images with standard tables of quality 75–100 store 70, so the field is a quality setting rather than a measurement of the image. It is the "u32 after JPEG texture payloads" of 2017, value for value (§8.1) |
 | `0x32ce` | `0x2134`: archive path of the material's thumbnail, a `thumbnail.jpg` in the material's folder that follows `material.xml`. The web-app saves of `corpus/pairs/webapp/` hold it (`box-mat-alu.skp`: at model.dat 0xee5 and 0xf4b on listed materials, at 0xff3 and 0x1089 on layer color materials). Of the 267 confirmed saves outside the corpus, 13 of the 33 of 24.x and 9 of the 13 of 25.x hold one and none of 2021 to 2023; no rule for which files hold it is known (§16.16) |
 | `0x32cf` | id of a hatch pattern, present only on a material that uses one (§16.17) |
+
+The folder is not always what the name alone gives, so it is state of the
+record. `corpus/2025/material_folder_names_2025.skp` holds, by material
+name: `a/b` in `a_b`, `a_b` in `a_b_1`, `a:b` in `b_1`, `a*b` in `a_b_2`,
+`a?b` in `a_b_3`, `.` in `.`, and 200 `x` in 58 `x`; its layer color
+materials lie in `Layer_a_b`, `Layer_a_b_1` to `Layer_a_b_4`, `Layer_.`,
+and for the 200-`x` layer in `Layer_` and 54 `x`. Candidates from this one
+file: a collision is numbered `_1`, `_2`; a material's folder is cut at 58
+and a layer color material's at 60, `Layer_` included. The names that
+reach a cut are ASCII, so whether these count characters, UTF-16 units or
+bytes is not known.
 
 Its `material.xml` holds the rest, on one `<mat:material>` element:
 
@@ -3025,7 +3095,11 @@ Its `material.xml` holds the rest, on one `<mat:material>` element:
   avgColor>`: the applied size in inches is (`xScale`, `yScale`);
   `avgColor` packs the average color as `0xAABBGGRR`. For a colorized
   texture (`type="2"`) the color 2017 files store (and exporters emit)
-  is the tint `colorRed/Green/Blue` instead;
+  is the tint `colorRed/Green/Blue` instead. For any other,
+  `colorRed/Green/Blue` and `avgColor` are two values that can differ by
+  rounding (`corpus/2026/house.skp` at 0x17429: 204, 176, 127 and 203,
+  176, 126, as the two colors of the same material in
+  `corpus/2017/house.skp`);
 - `<mat:image path>`: `./<file>` relative to the material's folder, or
   archive-rooted (`materials/<other>/<file>`) when another material owns
   the bytes. Two materials with identical images can also each hold
@@ -3352,8 +3426,10 @@ this order:
 | `0x737e` / `0x737f` | u8 / f64 | Match Photo foreground photo / its opacity [8002 / 8003] |
 | `0x7382` | u8 | 1 when the paint tool was active at save time (no style item; not a setting). 1 in 8 of the 22 files of `corpus/2021/` to `corpus/2025/` that hold the record and in 103 of 182 among the 267 confirmed saves outside the corpus |
 | `0x7383` | u8 | ambient occlusion on [8100] |
+| `0x7384` | u8 | undecoded. One corpus file holds it: `corpus/2024/startup_seed.skp`, 1 at 0x83c. The value is that of the file's style item 8101 (**candidate** for the item's record; other saves of 2024 and 2025 hold the item and no record) |
 | `0x7385` | f32 | ambient occlusion distance [8102], 10.0 by default |
 | `0x7386` | f32 | ambient occlusion intensity [8103], 0 by default |
+| `0x7387` | u16 | undecoded. The same file alone holds it, 32 (`20 00`) at 0x857, the value of its style item 8104 (**candidate**, as for `0x7384`) |
 | `0x738b` | u8 | ambient occlusion color in use [8105] |
 | `0x7389` | f32 | ambient occlusion multiplier [8107], 1.0 by default |
 | `0x738a` | RGBA | ambient occlusion color [8106], opaque black by default |
@@ -3505,8 +3581,8 @@ A text `0x55f0`:
 | `0x55fa` | arrow: 0 none, 1 slash, 2 dot, 3 closed, 4 open |
 | `0x55fc` | u8: leader shown (0 when hidden) |
 | `0x55fd` | leader: 0 none (screen text), 1 view-based, 2 pushpin |
-| `0x55fe` | u32: 1 when the leader is hidden, else 0 (web-app pairs, and the twin of `text-leader-hidden`, §10.2) |
-| `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff` | u8 1, u8 0, u32 1, empty (undecoded) |
+| `0x55fe` | u32: 1 in the pairs that hide a leader (web-app pairs, and the twin of `text-leader-hidden`, §10.2). A **candidate**, and not `0x55fc` inverted: `corpus/2027/h-text-attached.skp` holds `0x55fc` 0 at 0x1c179 and `0x55fe` 0 at 0x1c18a, and the four texts of `corpus/2024/formulas.skp` hold the same two values (the first at 0xe490 and 0xe4a1) |
+| `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff` | u8 1, u8 0, u32 1, empty (undecoded). The four texts of `corpus/2024/formulas.skp` (`{24.0.553}`) hold no `0x55ff`; the other 78 texts of the corpus hold it. Whether the build decides that is a **candidate** |
 
 A dimension `0x5bcc`:
 
@@ -3612,16 +3688,30 @@ no 2017 conversion; what they set is undecoded. Within one build some
 saves hold 8104 and others lack it (`{24.0.594}`, above), so the two
 items are taken to follow the style and not the build (**candidate**).
 
-Items 7015 and 7016 of the current-settings document equal the display
-settings' `0x7376` and `0x7373` in the `{26.x}` and `{27.x}` corpus
-files with one view that were checked (`corpus/2026/box.skp`,
-`corpus/2027/j-sec-fillcolor.skp`). The equality is a **candidate** and
-is not a rule of the format: `corpus/2024/test_export.skp`, a save of
-SketchUp 2024 with no scene, holds `0x7376` = 0 and a black `0x7373`
-while item 7015 is 1 and item 7016 is (63, 63, 63) in both the style's
-document and the current-settings document. The web app's save of that
-file, at `{27.0.0}`, keeps all four values, so a `{27.x}` file can hold
-them unequal. Which of the two SketchUp draws from is not known.
+A current display setting with a style item is held twice: in the
+display settings of `model.dat` (`0x01fb > 0x733c`, §16.10) and as that
+item of the current-settings document (`<name>_1`). The two are equal in
+the `{26.x}` and `{27.x}` corpus files with one view that were checked
+(`corpus/2026/box.skp`, `corpus/2027/j-sec-fillcolor.skp`), but the
+equality is not a rule of the format: eight committed saves disagree.
+Records are at their offset in `model.dat`, items at the `<sty:item>`
+element of the `_1` document; a color item is the RGBA bytes as a signed
+integer.
+
+| saves | records | items |
+|---|---|---|
+| `corpus/2022/v_slot_RPI_mount.skp` | edge color `0x7358` 00 00 00 00 at 0x5c7, background `0x7357` 00 00 00 00 at 0x5bd | 1014 `-16777216` (opaque black) at 0x4f2, 4000 `-1` (white) at 0x895 |
+| `corpus/2023/test_axes.skp`, `corpus/2024/test_export.skp` | section fill `0x7376` 0 at 0x725, its color `0x7373` 00 00 00 ff at 0x707 | 7015 `1` at 0x107b, 7016 `-12632257` (3f 3f 3f) at 0x10cc |
+| `attribute_bool_time_2025`, `genuine_annotations_2025`, `genuine_count_2` and `material_folder_names_2025` in `corpus/2025` | `0x7373` 3f 3f 3f ff at 0x725 | 7016 `-16777216` (black) at 0x10c4 |
+| `corpus/2025/genuine_scenes_2025.skp` | `0x7373` 26 26 26 ff at 0x725 | 7016 `-16777216` at 0x10c4 |
+
+In `test_export.skp` the style's own document holds the items' values
+too. The web app's save of that file, at `{27.0.0}`, keeps all four
+values, so a `{27.x}` file can hold them unequal. SketchUp is taken to
+display the document's value (a candidate, below), so a reader takes,
+for each setting whose item the current-settings document holds, the
+item's value, and keeps the record's to write back while the settings
+are unchanged; a setting whose item the document lacks is the record's.
 
 A stroke image (`<image>` under item 1013) and a watermark image carry
 `file_name` only in later saves, and a watermark's `<screenimage>`
@@ -3653,8 +3743,8 @@ whose name holds a colon is stored under the part of the name after the
 last colon (**candidate**: 1 of 267 confirmed saves outside the
 corpus).
 
-The style documents and the current settings of `model.dat` may differ.
-Candidate (one file): `corpus/2025/genuine_scenes_2025.skp` holds section
+Which of the two places the application displays is a **candidate**
+from one file: `corpus/2025/genuine_scenes_2025.skp` holds section
 fill color 000000 (item 7016) in both style documents and 262626 in
 `model.dat`, and a web-app re-save gives its scenes 000000 and the current
 settings 262626. Written anew with 262626 in the `_1` document alone, its
@@ -3682,7 +3772,12 @@ fields matching by value the attributes of the style document's
 0x2328` image {type `0x2329`, path `0x232a`}, `0x2ee7` tiled, `0x2ee8`
 stretched, `0x2ee9` keep aspect ratio, `0x2eee` fitting type, `0x2eef`
 stretch type, `0x2eea` background, `0x2eeb` scale (f64), `0x2eec`
-intensity-as-alpha, `0x2eed` alpha scale (f64). `0x2cee` is a u32 (0).
+intensity-as-alpha, `0x2eed` alpha scale (f64). `0x2cee` is a u32: 1
+where a watermark of the view is a background one
+(`corpus/pairs/make2017-web/d17-wm-background.skp` at 0x1307 and
+`d17-wm-overlay-background.skp` at 0x13f5) and 0 in the other 424
+archive files of the corpus, `d17-wm-two-overlay.skp` among them
+(**candidate**, from the two files).
 The 2017 watermark pairs pin each field. Their meanings, the fitting
 and stretch types the conversion derives, and the 3×3 position grid
 are given in §10.8. The found flag is 0 in every file. Two watermarks
@@ -3722,8 +3817,8 @@ not in the corpus, and no corpus file shows the case. A scene
 | `0x7154` / `0x7155` | f64 seconds: the page's own transition time and delay, −1 = the model's (§16.24) |
 | `0x715a` | the id of the page's environment, present only with one (§16.24) |
 | `0x7156` | the id of the scene's matched photo `0x2904` |
-| `0x7157` | u8: 1 when the scene has a thumbnail (`0x7158` present) |
-| `0x7158` | `0x2134`: thumbnail archive path |
+| `0x7157` | u8: 1 when the scene has a thumbnail (`0x7158` present). **Incomplete**: it also holds 1 with no `0x7158` (`corpus/2023/Mesa.skp` at 0x493f of `model.dat`) |
+| `0x7158` | `0x2134`: thumbnail archive path. Or `0x2135`: the PNG inline, with no archive entry (**candidate**). The evidence is not in the corpus: a web-app download of a file with an empty-named scene holds the record at 0x1e213 of `model.dat`, 2189 bytes. That the empty name is what selects the form is an inference from that download |
 | `0x715b` | `0x7b0f`–`0x7b16`: u8, u8, u32, f32 1.0, f32 1.0, u8, u32, u32; present while bit 512 is set, in a file from `{25.0.571}` (`corpus/2025/genuine_scenes_2025.skp` at 0x2a84); `0x7b0f` and `0x7b10` are 1 on a page with an environment (§16.24), the rest undecoded |
 | `0x715c` | empty (undecoded); in every page of a `{26.2.0}` or `{27.0.267}` file (`corpus/2026/two-scenes.skp` at 0x1db71 and 0x1e187) and in no page of 2025 (`corpus/2025/genuine_scenes_2025.skp`) |
 
@@ -3822,6 +3917,9 @@ back as it was.
   in web-app saves, in some desktop saves of 2024 and 2025 and in none
   of 2021 to 2023, and no property of the file or the material separates
   those that hold it.
+- Material folders (§16.6): why `a:b` lies in `b_1` while the layer
+  color material of the layer `a:b` does not; why the two cuts differ;
+  their unit; and what a cut name that collides with another becomes.
 - Attributes: what the eight bytes of a `0x38af` value hold when they
   are not an f64 length, the record of an f32 value (stream type
   `0x05`), the codes `material.xml` gives the value types beyond the
@@ -3840,7 +3938,9 @@ back as it was.
   `0x7378` (X-ray opacity cannot be changed in SketchUp Make 2017). The unit of the ambient occlusion distance (7.5 is stored
   as 7.5, with no unit conversion), and the record that holds the
   draw-horizon flag (the horizon color file leaves it at its default).
-- Texts: `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff`, the `0x55f7` reading.
+- Texts: `0x55f6`, `0x55f8`, `0x55fb`, `0x55ff`, what `0x55fe` holds,
+  the `0x55f7` reading. Faces: bit `0x40` of `0x07d3` (§16.4). Display
+  settings: `0x7384` and `0x7387` (§16.10).
   Dimensions: `0x5bd3`, text position 2. Text defaults `0x57e8`,
   `0x57e9`, `0x57eb`; dimension defaults `0x5fb7`–`0x5fba`, `0x5fbc`,
   `0x5fc1` and `0x5fc3` (0.6 and 10.0, each after one of the hide
@@ -4321,7 +4421,12 @@ can hold its own hatch, color or flag is a **candidate**.
 
 **Hidden geometry and objects.** `0x7380` and `0x7381` (§16.10) are the
 only settings `g-render-hidden.skp` changes (0x5ad, 0x5b4; items 7017,
-7010 and 7018).
+7010 and 7018). Item 7010 of the current-settings document is 1 when
+either record is 1. `corpus/2021/Bloc_parebaignoire_TO_STL.skp` holds
+`0x7380` 1 (the record at 0x55f), `0x7381` 0 (0x566) and item 7010 `1`;
+`corpus/pairs/webapp/box-disp-hiddenobj.skp` holds 0 (0x589), 1 (0x590)
+and `1`. The item is 0 in the 348 archive files of the corpus where both
+records are 0 and 1 in the 74 where both are 1.
 
 **Style items.** Item 7019 (variant type 13) is
 `<n1:hatch_pattern_settings colorRed colorGreen colorBlue hasTexture
@@ -4652,6 +4757,12 @@ build and 2027 the build of `corpus/2027`.
 | 2026 | `{26.2.0}` | 17 | web | 26, 1 | 1 | `SketchUp Web` | `0x06ac60d8` | `corpus/2026/box.skp` |
 | 2027 | `{27.0.267}` | 18 | desktop | 26, 3 | 1 | `SketchUp Client (MacQt) 27.0.267` | `0xb46a5c8db7a41a4f` | `corpus/2027/f-hatch-pattern.skp` |
 
+The web app's saves of 2027 are a build of their own: `{27.0.0}`,
+revision 18, web line, `0x76`, `0x77` = 26, 4 and the application
+`SketchUp Web` (`corpus/2027/attr-nested.skp`, `0x77` at meta 0x1a, and
+`corpus/pairs/webapp/box-from-2013.skp`). A row for it is a
+**candidate** from these two saves.
+
 No file of `{25.0.634}` is in the corpus: none of the 7 confirmed saves
 of that build is under a license the corpus admits. All 7, and
 the one `{25.0.660}` save, agree with the six files of `corpus/2025/` on
@@ -4771,8 +4882,10 @@ no real file above 18 exists.
 **Writing.** A file is written as a release or by content. As a release
 it takes that release's row: the label, the revision in `0x74` and in
 the header, `0x76`, `0x77` and `0x70`, the rules, the history entry and
-the XML names and style items of the build. A release that does not
-hold something the model has leaves it out. By content a file is
+the XML names and style items of the build. A model read from a file of
+2021 to 2027 and written at that file's release takes the file's own
+build instead, with its label (`docs/WRITING.md`, "The revision"). A
+release that does not hold something the model has leaves it out. By content a file is
 `{26.2.0}` (revision 17) or, only when the model holds a feature first
 seen in 2027, `{27.0.267}` (revision 18); no other row is chosen by
 content, and a default section fill style set on a scene alone does not
@@ -4982,6 +5095,11 @@ in both with no dialog, and each copy compares equal to its probe in
 content. No file that opened showed a dialog or a warning, in either
 SketchUp, so every `Altered` below is a silent change.
 
+The `d8` probes are made another way: each is a committed file,
+`corpus/2027/n-style-edge-colour-restored.skp`, with one record or one
+archive entry added, and `d8-control` is that file unchanged. They exist
+for the latest release only (§17.7).
+
 Each observation is of one SketchUp at one release of its container.
 What another release of the same container does is not observed.
 
@@ -5097,6 +5215,10 @@ the manifest by hash.
 | `c2-mirrored-latest` | control: a mirrored instance | `5f77b8e757a243ddb9f804c45e1bfae90c972c63af593c823b8481c15c4378e2` | web app | `Kept` | No difference; the mirrored placement is kept. |  |
 | `c3-down-2017` | control: the square with its normal down | `f72bd26098ed505b5fc5013045d59dd361f635aed5bed138c8668344c0dec8b2` | Make 2017 | `Kept` | No difference; the normal [0, 0, -1] is kept. |  |
 | `c3-down-latest` | control: the square with its normal down | `c69c39e951e0fbefcaa566c7a2bf0c0ba3c401609075e389b36b8be5c021bb44` | web app | `Kept` | No difference; the normal [0, 0, -1] is kept. |  |
+| `d8-control-latest` | control: `corpus/2027/n-style-edge-colour-restored.skp`, byte for byte | `901107e1c56d32037a3498772392e6a44b50778221739123aa16e52dc0aa3281` | web app | `Kept` | No difference. |  |
+| `d8-entry-latest` | the same file with an entry `extra/unknown.bin` added, 16 bytes `00` to `0f` | `3ac9aecf2700a1e98361acd5c82bb151ea5b03ac489b952ec6bd42f6a5d2af5a` | web app | `Altered` | No difference in model content; the entry is not in the download. | `d8-entry-web.skp` |
+| `d8-record-latest` | the same file with a record `0x7fff` added last under `0x01f4`, 4 bytes `01 02 03 04` | `2663c012c17c7e6e23fc3556a47ded975f031ee9407e161bd1965d33528626fc` | web app | `Altered` | No difference in model content; the record is not in the download. | `d8-record-web.skp` |
+| `d8-meta-latest` | the same file with that record added last under the top record `0x0064` of `meta/meta.dat` | `1cc4b8a3ef6bac722cf3f857c88fd9c394de6083fa4f2233040312e6fa035cfe` | web app | `Altered` | No difference in model content; the record is not in the download. | `d8-meta-web.skp` |
 
 ### 17.3 Faces, edges and vertices
 
@@ -5238,6 +5360,21 @@ file shows the web app preferring the winding, which makes it a
 with the stored normal, so the generator no longer makes either file;
 the manifest keeps their hashes and observations under `earlier_file`,
 and the web app's copy is `probes/p09-opposite-web.skp`.
+
+### 17.7 Content no build writes
+
+Three probes add content to a SketchUp 2027 save that no build is known
+to write: an archive entry `extra/unknown.bin`, a record `0x7fff` last
+under `0x01f4` of `model.dat`, and the same record last under the top
+record `0x0064` of `meta/meta.dat`. The web app opened each with no
+dialog, and each download compares equal to the control's in model
+content. None of the three downloads holds what was added, so the web
+app reads past such content and does not write it back. The manifest
+lists the three under the kind `Unrecognized`, which is a kind of probe
+and not a finding `Model::validate` makes.
+
+Nothing was probed deeper in the tree, in an older release, or in Make
+2017, which does not read the container.
 
 ## Appendix A. Class catalog
 

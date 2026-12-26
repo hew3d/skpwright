@@ -17,6 +17,7 @@ use skpwright::unstable::raw::{Attributes, Material, RawModel as Model};
 use skpwright::unstable::{
     ArchiveDocument as Document, ArchiveTarget, Build, Record, StreamDocument,
 };
+use skpwright::Note;
 use skpwright::{Dictionary, Owner, Release, Value};
 use written::*;
 
@@ -527,7 +528,7 @@ fn single(name: &str, key: &str, value: Value) -> Vec<Dictionary> {
 
 /// The torch with `dictionaries` on `Ty_Red`, written as SketchUp 2027:
 /// the bytes and the notes.
-fn write_red(dictionaries: Vec<Dictionary>) -> (Vec<u8>, Vec<String>) {
+fn write_red(dictionaries: Vec<Dictionary>) -> (Vec<u8>, Vec<Note>) {
     let mut m = model(TORCH);
     set_dictionaries(&mut m, "Ty_Red", dictionaries);
     write(&m, Release::R2027)
@@ -975,4 +976,26 @@ fn a_renamed_block_regenerated_after_an_edit_declares_its_prefixes() {
         let back = Model::parse(&bytes).unwrap();
         assert_eq!(dictionaries(&back, "Ty_Red"), edited, "{release:?}");
     }
+}
+
+/// The kind and count of the note about values of a material's dictionaries
+/// the read left out, once the dictionaries have changed.
+#[test]
+fn note_kind_of_unread_material_values() {
+    let mut m = Model::parse(&torch_with(&[UNMAPPED, EVERY_CODE[0]])).unwrap();
+    set_dictionaries(&mut m, "Ty_Red", single("probe", "i", Value::Int(1)));
+    let options = skpwright::WriteOptions::new()
+        .release(Release::R2027)
+        .env(env());
+    let notes = m.to_bytes(&options).unwrap().notes;
+    let found: Vec<_> = notes
+        .iter()
+        .filter(|n| {
+            n.message()
+                .contains("values or elements of a material's dictionaries are not read")
+        })
+        .map(|n| (n.kind(), n.count(), n.subject()))
+        .collect();
+    let kind = skpwright::NoteKind::CarriedValueReplaced(skpwright::CarriedFamily::MaterialBlock);
+    assert_eq!(found, [(kind, Some(1), None)], "{notes:?}");
 }

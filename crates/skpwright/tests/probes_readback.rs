@@ -1,12 +1,19 @@
 //! Every probe the `probes` example writes holds its condition when
 //! Skpwright reads it back. The predicates are written here, apart from the
-//! generator's own, so that each checks the other.
+//! generator's own, so that each checks the other. The probes of unrecognized
+//! content (design D8), which exist for the latest release only, are checked
+//! against the manifest and the committed saves.
 #![cfg(feature = "unstable")]
 
-use std::path::Path;
-use std::process::Command;
+mod common;
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use common::sha256;
 use skpwright::unstable::raw::{Arc, GeometryRun, Material, MeshFace, RawModel};
+use skpwright::unstable::ArchiveDocument;
 use skpwright::INCHES_PER_METER;
 
 /// The edge of the square and the box, inches.
@@ -399,18 +406,62 @@ const VARIANTS: &str = "p01-1e-6 p01-1e-4 p01-1e-3 p01-1e-2 p01-0.1 p01-1 p01-1e
     p17-far-end p17-inside p10-texture-size p10-dimension p10-text \
     c1-square c1-box c2-mirrored c3-down";
 
+/// Build the `probes` example, once per process, and return the binary.
+/// The tests run it directly: `cargo run` in each would replace the binary
+/// while the other test executes it, which kills that run.
+fn probes_binary() -> &'static Path {
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY.get_or_init(|| {
+        let out = Command::new(env!("CARGO"))
+            .args(["build", "--release", "-p", "skpwright", "--features"])
+            .args(["unstable", "--example", "probes", "--message-format"])
+            .arg("json-render-diagnostics")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("run cargo");
+        assert!(
+            out.status.success(),
+            "building probes failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // Cargo names the binary; the target directory can be anywhere.
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|m| m["target"]["name"] == "probes")
+            .find_map(|m| m["executable"].as_str().map(PathBuf::from))
+            .expect("the probes binary")
+    })
+}
+
+/// A directory of this process's own under the target's scratch directory,
+/// so that two concurrent runs do not remove each other's files.
+fn scratch_dir(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()))
+}
+
+/// Run the `probes` example with `args` and return what it printed.
+fn probes_example(args: &[&std::ffi::OsStr]) -> String {
+    let out = Command::new(probes_binary())
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run probes");
+    assert!(
+        out.status.success(),
+        "probes {args:?} failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("text")
+}
+
 #[test]
 fn every_written_probe_holds_its_condition() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("probes_readback");
+    let dir = scratch_dir("probes_readback");
     let _ = std::fs::remove_dir_all(&dir);
-    let status = Command::new(env!("CARGO"))
-        .args(["run", "--release", "-p", "skpwright", "--features"])
-        .args(["unstable", "--example", "probes", "--", "write"])
-        .arg(&dir)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .status()
-        .expect("run cargo");
-    assert!(status.success(), "probes write failed");
+    probes_example(&["write".as_ref(), dir.as_os_str()]);
 
     let mut failed = Vec::new();
     let mut read = 0;
@@ -440,8 +491,124 @@ fn every_written_probe_holds_its_condition() {
         .expect("the probe directory")
         .filter(|f| {
             let path = f.as_ref().expect("an entry").path();
-            path.extension().is_some_and(|x| x == "skp")
+            // The D8 probes have a test of their own.
+            let d8 = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("d8-"));
+            !d8 && path.extension().is_some_and(|x| x == "skp")
         })
         .count();
     assert_eq!(written, read, "a written probe has no predicate here");
+}
+
+/// `probes write` over the committed manifest makes the D8 probes again and
+/// keeps their entries, and `probes check` finds each addition in the probe
+/// file and not in the web app's save of it.
+#[test]
+fn the_d8_probes_are_regenerated_and_checked() {
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probes");
+    let dir = scratch_dir("probes_d8");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the directory");
+    std::fs::copy(committed.join("manifest.json"), dir.join("manifest.json"))
+        .expect("the committed manifest");
+    let listed = |path: &Path, name: &str| -> serde_json::Value {
+        let text = std::fs::read_to_string(path).expect("a manifest");
+        let m: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let all = m["probes"].as_array().expect("a list");
+        let found = all.iter().find(|p| p["name"] == name);
+        found
+            .unwrap_or_else(|| panic!("no probe {name} in {}", path.display()))
+            .clone()
+    };
+    probes_example(&["write".as_ref(), dir.as_os_str()]);
+
+    for (name, kind, save) in [
+        ("d8-control-latest", "Control", None),
+        ("d8-entry-latest", "Unrecognized", Some("d8-entry-web.skp")),
+        (
+            "d8-record-latest",
+            "Unrecognized",
+            Some("d8-record-web.skp"),
+        ),
+    ] {
+        let before = listed(&committed.join("manifest.json"), name);
+        let after = listed(&dir.join("manifest.json"), name);
+        assert_eq!(after["kind"], kind, "{name}");
+        assert_eq!(after["written"], true, "{name}");
+        assert_eq!(after["observations"], before["observations"], "{name}");
+        let file = dir.join(format!("{name}.skp"));
+        let bytes = std::fs::read(&file).expect("the probe file");
+        assert_eq!(before["sha256"], sha256(&bytes).as_str(), "{name}");
+        assert_eq!(after["sha256"], before["sha256"], "{name}");
+
+        let check = |file: &Path| {
+            let manifest = committed.join("manifest.json");
+            let out = probes_example(&[
+                "check".as_ref(),
+                manifest.as_os_str(),
+                name.as_ref(),
+                file.as_os_str(),
+            ]);
+            out.lines().last().expect("a verdict").to_string()
+        };
+        assert_eq!(check(&file), "present", "{name}: the probe file");
+        let Some(save) = save else { continue };
+        assert_eq!(check(&committed.join(save)), "absent", "{name}: {save}");
+        // The same, read here.
+        let addition = |path: &Path| {
+            let mut d = ArchiveDocument::read(path).expect("an archive file");
+            let entry = d.entry("extra/unknown.bin").is_some();
+            let top = d.tree().expect("the record tree");
+            entry || top.children().iter().any(|r| r.tag == 0x7fff)
+        };
+        assert!(addition(&file), "{name}: not in the probe file");
+        assert!(!addition(&committed.join(save)), "{name}: in {save}");
+    }
+}
+
+/// The probe of an unknown record in `meta/meta.dat` (rulings R22.1) is made
+/// again by `probes write`, which keeps its entry, and `probes check` finds
+/// the record in the probe file and not in the web app's save of it.
+#[test]
+fn the_d8_meta_probe_is_regenerated_and_checked() {
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probes");
+    let dir = scratch_dir("probes_d8_meta");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the directory");
+    std::fs::copy(committed.join("manifest.json"), dir.join("manifest.json"))
+        .expect("the committed manifest");
+    let name = "d8-meta-latest";
+    let listed = |path: &Path| -> serde_json::Value {
+        let text = std::fs::read_to_string(path).expect("a manifest");
+        let m: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let all = m["probes"].as_array().expect("a list");
+        let found = all.iter().find(|p| p["name"] == name);
+        found
+            .unwrap_or_else(|| panic!("no probe {name} in {}", path.display()))
+            .clone()
+    };
+    probes_example(&["write".as_ref(), dir.as_os_str()]);
+
+    let before = listed(&committed.join("manifest.json"));
+    let after = listed(&dir.join("manifest.json"));
+    assert_eq!(after["kind"], "Unrecognized");
+    assert_eq!(after["written"], true);
+    assert_eq!(after["observations"], before["observations"]);
+    let file = dir.join(format!("{name}.skp"));
+    let bytes = std::fs::read(&file).expect("the probe file");
+    assert_eq!(before["sha256"], sha256(&bytes).as_str());
+    assert_eq!(after["sha256"], before["sha256"]);
+    let check = |file: &Path| {
+        let manifest = committed.join("manifest.json");
+        let out = probes_example(&[
+            "check".as_ref(),
+            manifest.as_os_str(),
+            name.as_ref(),
+            file.as_os_str(),
+        ]);
+        out.lines().last().expect("a verdict").to_string()
+    };
+    assert_eq!(check(&file), "present", "the probe file");
+    assert_eq!(check(&committed.join("d8-meta-web.skp")), "absent");
 }

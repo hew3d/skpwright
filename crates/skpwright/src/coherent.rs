@@ -302,6 +302,7 @@ impl<'a> Checker<'a> {
             for (i, p) in run.images.iter().enumerate() {
                 let what = || format!("run {r} image {i}");
                 self.defref(p.defref, what)?;
+                self.paint(self.m.image_own_or_none(r, i).material, what)?;
                 self.layer(p.layer, what)?;
             }
             for (i, s) in run.sections.iter().enumerate() {

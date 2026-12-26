@@ -526,9 +526,8 @@ fn use_feature(what: Feature, m: &mut RawModel) {
         name: "probe".into(),
         ..Default::default()
     };
-    let current = |modified| skpwright::CurrentStyle {
+    let current = || skpwright::CurrentStyle {
         name: "probe_1".into(),
-        modified,
         ..Default::default()
     };
     let environment = || skpwright::Environment {
@@ -563,8 +562,8 @@ fn use_feature(what: Feature, m: &mut RawModel) {
                 ..Default::default()
             }]
         }
-        F::CurrentStyle => m.features.current_style = Some(current(false)),
-        F::ModifiedStyle => m.features.current_style = Some(current(true)),
+        F::CurrentStyle => m.features.current_style = Some(current()),
+        F::ModifiedStyle => m.style_modified = true,
         F::LayerLineStyles => m.features.layer_line_styles = vec![(0, 2)],
         F::LayerPageBehavior => m.features.layer_page_behavior = vec![(0, 1)],
         F::Crs => {
@@ -1062,3 +1061,6 @@ fn layers_visible_follows_the_entity_and_the_path() {
         ErrorKind::NoSuchEntity
     );
 }
+
+#[path = "note_kinds/cases.rs"]
+mod note_kind_cases;

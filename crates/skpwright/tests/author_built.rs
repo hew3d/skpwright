@@ -223,7 +223,7 @@ fn check(read: &Model, what: &str) {
 #[test]
 fn a_built_model_writes_as_2017() {
     let doc = StreamDocument::from_model(&built(), skpwright::Release::R2017).unwrap();
-    assert_eq!(doc.notes(), Vec::<String>::new());
+    assert!(doc.notes().is_empty());
     doc.verify().unwrap();
     let read = Model::parse(&doc.write()).unwrap();
     assert_eq!(read.container, Container::Stream);
@@ -498,7 +498,7 @@ fn a_translucent_material_writes_its_transparency() {
     let mut m = built();
     m.materials = vec![Material::Solid {
         name: "Glass".into(),
-        rgba: [7, 201, 240, 255],
+        rgba: [7, 201, 240, 51],
         opacity: 0.2,
         colorize_type: 0,
     }];
@@ -538,7 +538,10 @@ fn a_translucent_material_writes_its_transparency() {
             })
             .expect(what);
         assert_eq!(glass.1, 0.2, "{what}");
-        assert_eq!(glass.0[3], 51, "{what}: the colour's alpha is the opacity");
+        assert_eq!(
+            glass.0[3], 51,
+            "{what}: the colour's alpha is the model's byte"
+        );
     }
 }
 
@@ -578,7 +581,9 @@ fn a_dimension_anchored_on_a_curve_is_written() {
     });
     let doc = StreamDocument::from_model(&m, skpwright::Release::R2017).unwrap();
     assert!(
-        doc.notes().iter().all(|n| !n.contains("left out")),
+        doc.notes()
+            .iter()
+            .all(|n| !n.message().contains("left out")),
         "{:?}",
         doc.notes()
     );
@@ -716,14 +721,16 @@ fn a_dimension_where_two_edges_meet_keeps_both_edges() {
     m.dimensions = vec![dim(crossing(None))];
     let d17 = StreamDocument::from_model(&m, skpwright::Release::R2017).unwrap();
     assert!(
-        d17.notes().iter().any(|n| n.contains("left out")),
+        d17.notes().iter().any(|n| n.message().contains("left out")),
         "{:?}",
         d17.notes()
     );
     assert!(Model::parse(&d17.write()).unwrap().dimensions.is_empty());
     let d26 = skpwright::unstable::ArchiveDocument::from_model(&m).unwrap();
     assert!(
-        d26.notes().iter().any(|n| n.contains("two edges meet")),
+        d26.notes()
+            .iter()
+            .any(|n| n.message().contains("two edges meet")),
         "{:?}",
         d26.notes()
     );

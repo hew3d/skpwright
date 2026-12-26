@@ -1,0 +1,211 @@
+//! The census (`docs/DEVELOPMENT.md`): each file compared with what
+//! Skpwright writes back from it, leaf by leaf.
+//!
+//! ```text
+//! cargo run --release -p skpwright --features unstable --example census -- [--via] [--summary] PATH...
+//! ```
+//!
+//! A `PATH` is a file or a directory, every `.skp` under which is read.
+//! Each file is written at its own release (an archive file at its build
+//! row) and compared with the source. With `--via` it is first written
+//! through the other container (a stream file at the latest release, an
+//! archive file at 2017) and read again; that mode reports and is not a
+//! test. One line per difference: file, class, kind, path, owner, source
+//! value and written value. Then an aggregate by class, path and kind:
+//! files, occurrences, a sample and two example files, then the kinds of
+//! the notes the writes returned with the number of files and an example.
+//! `--summary` prints the aggregate and the notes only.
+//!
+//! ```text
+//! cargo run --release -p skpwright --features unstable --example census -- catalogue PATH...
+//! ```
+//!
+//! `catalogue` prints the tables of `archive_catalogue.rs` (design D8):
+//! every (parent, tag) pair of `model.dat` and of `meta/meta.dat`, and every
+//! entry-name pattern, that an archive file under the paths holds or that
+//! the archive writer writes from any file under them at any build row.
+
+#[path = "../tests/common/census.rs"]
+mod census;
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+
+use census::{census, corpus_root, show, skp_files, Class, Skip, Tally};
+
+/// The tables of `archive_catalogue.rs` from `files` and their writes. The
+/// pair (0x7158, 0x2135) of `MODEL_PAIRS` is added there by hand and is not
+/// printed here: keep it when pasting.
+fn catalogue(files: &[PathBuf]) {
+    use skpwright::unstable::census::catalogue;
+    use skpwright::unstable::raw::RawModel;
+    use skpwright::unstable::{ArchiveTarget, Build};
+    let mut tables: [std::collections::BTreeSet<String>; 3] = Default::default();
+    let mut add = |bytes: &[u8]| {
+        if let Ok(found) = catalogue(bytes) {
+            for (table, lines) in tables.iter_mut().zip(found) {
+                table.extend(lines);
+            }
+        }
+    };
+    let env = skpwright::WriteEnv::new(0, 0);
+    let (mut read, mut written) = (0, 0);
+    for f in files {
+        let Ok(bytes) = std::fs::read(f) else {
+            continue;
+        };
+        add(&bytes);
+        read += 1;
+        let Ok(Ok(raw)) = catch_unwind(|| RawModel::parse(&bytes)) else {
+            continue;
+        };
+        let targets = std::iter::once(ArchiveTarget::ByContent)
+            .chain(Build::rows().iter().map(|b| ArchiveTarget::Build(*b)));
+        for target in targets {
+            let got = catch_unwind(AssertUnwindSafe(|| raw.to_archive_with(target, env)));
+            if let Ok(Ok((w, _))) = got {
+                add(&w);
+                written += 1;
+            }
+        }
+    }
+    let [model, meta, entries] = tables;
+    println!("// {read} files read, {written} written");
+    for (name, ty, lines) in [
+        ("MODEL_PAIRS", "(u16, u16)", model),
+        ("META_PAIRS", "(u16, u16)", meta),
+        ("ENTRY_PATTERNS", "&str", entries),
+    ] {
+        println!("pub(crate) const {name}: &[{ty}] = &[");
+        for l in lines {
+            println!("    {l},");
+        }
+        println!("];");
+    }
+}
+
+/// `docs/UNDECODED.md`, over the corpus.
+fn undecoded() {
+    let root = corpus_root();
+    let mut ledger = skpwright::unstable::undecoded::Ledger::default();
+    for f in skp_files(&root) {
+        let name = f.strip_prefix(&root).unwrap_or(&f).display().to_string();
+        let Ok(bytes) = std::fs::read(&f) else {
+            eprintln!("{name}: unreadable");
+            std::process::exit(1);
+        };
+        if let Err(e) = ledger.add(&name, &bytes) {
+            eprintln!("{name}: {e}");
+            std::process::exit(1);
+        }
+    }
+    print!("{}", ledger.document());
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("undecoded") {
+        undecoded();
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("catalogue") {
+        let files: Vec<PathBuf> = std::env::args()
+            .skip(2)
+            .map(PathBuf::from)
+            .flat_map(|p| if p.is_dir() { skp_files(&p) } else { vec![p] })
+            .collect();
+        catalogue(&files);
+        return;
+    }
+    let mut via = false;
+    let mut summary = false;
+    let mut paths = Vec::new();
+    for a in std::env::args().skip(1) {
+        match a.as_str() {
+            "--via" => via = true,
+            "--summary" => summary = true,
+            _ => paths.push(PathBuf::from(a)),
+        }
+    }
+    if paths.is_empty() {
+        eprintln!("usage: census [--via] [--summary] PATH...");
+        std::process::exit(2);
+    }
+    let files: Vec<PathBuf> = paths
+        .iter()
+        .flat_map(|p| {
+            if p.is_dir() {
+                skp_files(p)
+            } else {
+                vec![p.clone()]
+            }
+        })
+        .collect();
+    let mut tally = Tally::default();
+    let mut compared = 0;
+    let mut losses = 0;
+    let mut skipped: Vec<String> = Vec::new();
+    let mut notes: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+    for f in &files {
+        let name = f.display().to_string();
+        let bytes = match std::fs::read(f) {
+            Ok(b) => b,
+            Err(e) => {
+                skipped.push(format!("{name}\tunreadable: {e}"));
+                continue;
+            }
+        };
+        let got = catch_unwind(AssertUnwindSafe(|| census(&bytes, via, &name)));
+        let c = match got {
+            Ok(Ok(c)) => c,
+            Ok(Err(Skip::InPart)) => {
+                skipped.push(format!("{name}\tread in part"));
+                continue;
+            }
+            Ok(Err(s)) => {
+                skipped.push(format!("{name}\t{s:?}"));
+                continue;
+            }
+            Err(_) => {
+                skipped.push(format!("{name}\tpanicked"));
+                continue;
+            }
+        };
+        compared += 1;
+        let mut kinds: Vec<String> = c.notes.iter().map(|k| format!("{k:?}")).collect();
+        kinds.sort();
+        kinds.dedup();
+        for k in kinds {
+            let e = notes.entry(k).or_insert((0, name.clone()));
+            e.0 += 1;
+        }
+        if !summary {
+            for d in &c.diffs {
+                println!(
+                    "{name}\t{:?}\t{}\t{}\t{}\t{} -> {}",
+                    d.class,
+                    d.kind(),
+                    d.path,
+                    d.owner.map_or("-".to_string(), |o| format!("{o:#x}")),
+                    show(&d.source),
+                    show(&d.written)
+                );
+            }
+        }
+        losses += c.diffs.iter().filter(|d| d.class == Class::Loss).count();
+        tally.add(&name, &c.diffs);
+    }
+    println!("# aggregate: class, files, occurrences, kind, path, sample, examples");
+    for l in tally.lines() {
+        println!("{l}");
+    }
+    for (k, (n, example)) in &notes {
+        println!("# note\t{k}\t{n} files\t{example}");
+    }
+    for s in &skipped {
+        println!("# skipped\t{s}");
+    }
+    println!(
+        "# {compared} compared, {} skipped, {losses} losses",
+        skipped.len()
+    );
+}

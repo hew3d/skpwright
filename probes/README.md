@@ -87,7 +87,8 @@ otherwise.
 | `ArcOffChain` | `p17-offset`: a quarter circle whose arc frame is moved 1% of the radius. `p17-far-end`, `p17-inside`: a half circle of four edges whose arc runs from 2.9 and from 0.6 rad |
 | `ArcNotCircular` | `p18-elliptical`: a y axis 0.6 times the x axis. `p18-sheared`: axes 60° apart |
 | `ArcRadiusMismatch` | `p19-radius`: a radius 10% longer than the x axis. Latest release only: a stream file stores no radius |
-| `Control` | `c1-square`, `c1-box`: the plain models. `c2-mirrored`: a mirrored instance. `c3-down`: the square with its normal down |
+| `Unrecognized` | `d8-entry`: `corpus/2027/n-style-edge-colour-restored.skp` with an entry `extra/unknown.bin` of 16 bytes added. `d8-record`: the same file with a record `0x7fff` of 4 bytes added last under `0x01f4`. `d8-meta`: the same file with that record added last under the top record `0x0064` of `meta/meta.dat`. Latest release only: the 2021+ container holds them |
+| `Control` | `c1-square`, `c1-box`: the plain models. `c2-mirrored`: a mirrored instance. `c3-down`: the square with its normal down. `d8-control`: the source of the `d8` probes, unmodified; latest release only |
 
 The probes were run in two rounds. The second added `p09-0.001deg`,
 `p09-0.1deg`, `p10-texture-size`, `p10-dimension`, `p10-text`,

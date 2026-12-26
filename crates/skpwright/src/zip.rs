@@ -221,6 +221,14 @@ pub(crate) trait Entries {
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String>;
     /// Every entry's name and decoded size, in archive order.
     fn list(&self) -> Vec<(String, usize)>;
+    /// [`Entries::read`] for a search that may pass the entry over: a
+    /// source that records what the file names does not count it.
+    fn peek(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.read(name)
+    }
+    /// An owner under `folder` did not read: what it names there is not
+    /// known, so no entry of the folder counts as named by nothing.
+    fn leave_out(&self, _folder: &str) {}
 }
 
 impl Entries for Archive<'_> {

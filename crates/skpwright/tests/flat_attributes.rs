@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use common::{corpus_bytes, model};
 use skpwright::unstable::raw::{AttrValue, Attribute, Attributes, RawModel as Model};
 use skpwright::unstable::{Record, StreamDocument};
-use skpwright::{Container, Diagnostic, Dictionary, Owner, Release, Value};
+use skpwright::{Container, Diagnostic, Dictionary, Note, Owner, Release, Value};
 use written::*;
 
 /// The keys an option set holds, other than the `Print.*` ones.
@@ -699,7 +699,7 @@ fn a_flag_record_of_four_bytes_is_not_reported() {
 const CUT: &str = "nested past 16 levels";
 
 /// The notes of `m` written to every release of both containers.
-fn every_write(m: &Model) -> Vec<(String, Vec<String>)> {
+fn every_write(m: &Model) -> Vec<(String, Vec<Note>)> {
     let mut out = Vec::new();
     for r in Release::STREAM.iter().copied().filter(|r| r.grammar()) {
         let doc = StreamDocument::from_model_with(m, r, env()).unwrap();
@@ -737,9 +737,9 @@ fn every_write_of_a_model_with_a_cut_notes_it_once() {
         (&[Owner::Model, Owner::Layer(0)][..], "at 2 owner"),
     ] {
         for (what, notes) in every_write(&cut_model(owners)) {
-            let cut: Vec<_> = notes.iter().filter(|n| n.contains(CUT)).collect();
+            let cut: Vec<_> = notes.iter().filter(|n| n.message().contains(CUT)).collect();
             assert_eq!(cut.len(), 1, "{what}: {notes:?}");
-            assert!(cut[0].contains(count), "{what}: {}", cut[0]);
+            assert!(cut[0].message().contains(count), "{what}: {}", cut[0]);
         }
     }
 }
@@ -747,6 +747,9 @@ fn every_write_of_a_model_with_a_cut_notes_it_once() {
 #[test]
 fn a_write_of_a_model_without_a_cut_does_not_note_one() {
     for (what, notes) in every_write(&cut_model(&[])) {
-        assert!(!notes.iter().any(|n| n.contains(CUT)), "{what}: {notes:?}");
+        assert!(
+            !notes.iter().any(|n| n.message().contains(CUT)),
+            "{what}: {notes:?}"
+        );
     }
 }

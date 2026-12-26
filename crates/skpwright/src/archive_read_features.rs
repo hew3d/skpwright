@@ -128,7 +128,7 @@ impl NameIndex {
                 else {
                     continue;
                 };
-                let Some(bytes) = zip.read(&entry).ok().flatten() else {
+                let Some(bytes) = zip.peek(&entry).ok().flatten() else {
                     continue;
                 };
                 if let Some(n) = name_in(&String::from_utf8_lossy(&bytes)) {
@@ -165,6 +165,7 @@ pub(crate) fn hatch_patterns(
         patterns: Vec::new(),
         index: HashMap::new(),
     };
+    let before = diags.len();
     let Some(list) = pool(top, HATCH_LIST, diags) else {
         return table;
     };
@@ -176,6 +177,12 @@ pub(crate) fn hatch_patterns(
     let Some(items) = pool(&wrapper, HATCH_ITEMS, diags) else {
         return table;
     };
+    if diags[before..]
+        .iter()
+        .any(|d| matches!(d, Diagnostic::Skipped { class, .. } if class.starts_with("damaged ")))
+    {
+        zip.leave_out("hatchpatterns/");
+    }
     report_unknown(&items, &[HATCH_ITEM], "hatch list", diags);
     let mut names = NameIndex::default();
     for r in items.all(HATCH_ITEM) {
@@ -184,7 +191,10 @@ pub(crate) fn hatch_patterns(
                 table.index.insert(id, table.patterns.len());
                 table.patterns.push(pattern);
             }
-            Err(_) => skipped(diags, "hatch pattern", r.off - 6, r.data.len() + 6),
+            Err(_) => {
+                zip.leave_out("hatchpatterns/");
+                skipped(diags, "hatch pattern", r.off - 6, r.data.len() + 6)
+            }
         }
     }
     table
@@ -243,7 +253,7 @@ fn item(
                 .strip_suffix("_1/thumbnail.jpg")
                 .map(str::to_string)
         });
-    let sanitized = crate::archive_build::folder_name(&name, &mut HashSet::new());
+    let sanitized = crate::archive_build::entry_name(&name, &mut HashSet::new());
     let found = [Some(name.clone()), preview_folder, Some(sanitized)]
         .into_iter()
         .flatten()
@@ -379,10 +389,25 @@ pub(crate) fn features(
         }
     }
     f.render_hatch = render_hatch(top, diags);
-    layer_features(top, layers, &mut f, scanned.carried, diags);
+    crate::ObjectIds::places(
+        &mut scanned.object_ids.hatch_patterns,
+        hatches.index.iter().map(|(&id, &at)| (id, at)),
+    );
+    layer_features(
+        top,
+        layers,
+        &mut f,
+        scanned.carried,
+        scanned.object_ids,
+        diags,
+    );
     f.crs = crs(top, diags);
     pbr_materials(top, zip, materials, scanned.material_folders, &mut f, diags);
     let env_index = environments(top, zip, &mut f, diags);
+    crate::ObjectIds::places(
+        &mut scanned.object_ids.environments,
+        env_index.iter().map(|(&id, &at)| (id, at)),
+    );
     page_environments(top, &env_index, &mut f, diags);
     page_extras(top, &mut f, diags);
     f.snaps = scanned.snaps;
@@ -390,6 +415,7 @@ pub(crate) fn features(
         top,
         scanned.results,
         scanned.definition_links,
+        scanned.bare_procedures,
         &mut f,
         diags,
     );
@@ -406,8 +432,13 @@ pub(crate) struct Scanned<'a> {
     pub(crate) results: Vec<(usize, Vec<PlacedInstance>)>,
     /// `(definition container id, index into the definitions)`, sorted.
     pub(crate) definition_links: &'a [(u32, usize)],
+    /// The definitions whose procedure record holds no parameters, filled
+    /// by the read.
+    pub(crate) bare_procedures: &'a mut Vec<usize>,
     /// What the model carries for writing it again.
     pub(crate) carried: &'a mut Carried,
+    /// The ids of the objects that are not entities.
+    pub(crate) object_ids: &'a mut crate::ObjectIds,
     /// The folder a writer gives each material, which a PBR slot can share
     /// the image of.
     pub(crate) material_folders: &'a HashSet<String>,
@@ -425,19 +456,25 @@ fn layer_features(
     layers: &HashMap<u32, u16>,
     f: &mut Features,
     carried: &mut Carried,
+    object_ids: &mut crate::ObjectIds,
     diags: &mut Vec<Diagnostic>,
 ) {
     let line_styles: HashMap<u32, usize> = section(top, LINE_STYLES, &[0x4074, 0x4075], diags)
         .map(|list| {
-            // The colour of each, in list order.
+            // The colour of each, in list order; a style without one
+            // keeps its place.
             carried.read_line_colours(
                 list.all(LINE_STYLE)
-                    .map_while(|r| {
+                    .map(|r| {
                         let n = Node::of(r).ok()?;
                         n.get(LINE_STYLE_COLOUR)?.data.try_into().ok()
                     })
                     .collect(),
             );
+            for (at, r) in list.all(LINE_STYLE).enumerate() {
+                let id = Node::of(r).and_then(|n| entity_id(&n));
+                crate::ObjectIds::push(&mut object_ids.line_styles, at, id.unwrap_or(0));
+            }
             list.all(LINE_STYLE)
                 .filter_map(|r| entity_id(&Node::of(r).ok()?).ok())
                 .enumerate()
@@ -478,6 +515,11 @@ fn layer_features(
         return;
     };
     let (folders, plain) = folder_children(&root, layers, 0, diags);
+    let mut pids = Vec::new();
+    folder_ids(&root, 0, &mut pids);
+    for (at, id) in pids.into_iter().enumerate() {
+        crate::ObjectIds::push(&mut object_ids.layer_folders, at, id.unwrap_or(0));
+    }
     // The root holds the folders and nothing else: a loose layer is in
     // no list, and its own flags stay clear.
     if !plain
@@ -1138,7 +1180,12 @@ fn environments(
     diags: &mut Vec<Diagnostic>,
 ) -> HashMap<u32, usize> {
     let mut index = HashMap::new();
-    let Some(coll) = section(top, ENV_SECTION, &[ENV_COLLECTION], diags) else {
+    let before = diags.len();
+    let coll = section(top, ENV_SECTION, &[ENV_COLLECTION], diags);
+    if diags.len() > before {
+        zip.leave_out("environments/");
+    }
+    let Some(coll) = coll else {
         return index;
     };
     report_unknown(
@@ -1147,7 +1194,12 @@ fn environments(
         "environments",
         diags,
     );
-    if let Some(list) = pool(&coll, ENV_LIST, diags) {
+    let before = diags.len();
+    let list = pool(&coll, ENV_LIST, diags);
+    if diags.len() > before {
+        zip.leave_out("environments/");
+    }
+    if let Some(list) = list {
         report_unknown(&list, &[ENV_ITEM], "environment list", diags);
         let mut names = NameIndex::default();
         for r in list.all(ENV_ITEM) {
@@ -1156,7 +1208,10 @@ fn environments(
                     index.insert(id, f.environments.len());
                     f.environments.push(e);
                 }
-                Err(_) => skipped(diags, "environment", r.off - 6, r.data.len() + 6),
+                Err(_) => {
+                    zip.leave_out("environments/");
+                    skipped(diags, "environment", r.off - 6, r.data.len() + 6)
+                }
             }
         }
     }
@@ -1205,7 +1260,7 @@ fn environment(
                 .map(str::to_string);
         }
     }
-    let sanitized = crate::archive_build::folder_name(&name, &mut HashSet::new());
+    let sanitized = crate::archive_build::entry_name(&name, &mut HashSet::new());
     // A folder holds the environment only if its XML names it: two names
     // can give one folder name.
     let names_it = |bytes: &[u8]| {
@@ -1215,7 +1270,7 @@ fn environment(
         .into_iter()
         .flatten()
         .find_map(|f| {
-            let bytes = zip.read(&environment_entry(&f)).ok().flatten()?;
+            let bytes = zip.peek(&environment_entry(&f)).ok().flatten()?;
             names_it(&bytes).then_some((f, bytes))
         })
         .or_else(|| {
@@ -1233,6 +1288,8 @@ fn environment(
         skipped(diags, environment_entry(&name), r.off - 6, r.data.len() + 6);
         return Ok((id, e));
     };
+    // The candidates were only looked at; this one the environment names.
+    let _ = zip.read(&environment_entry(&folder));
     let xml = String::from_utf8_lossy(&bytes);
     let bad = |diags: &mut Vec<Diagnostic>, what: &str| {
         skipped(
@@ -1459,6 +1516,7 @@ fn procedures(
     top: &Node<'_>,
     mut results: Vec<(usize, Vec<PlacedInstance>)>,
     links: &[(u32, usize)],
+    bare: &mut Vec<usize>,
     f: &mut Features,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -1486,6 +1544,15 @@ fn procedures(
                 else {
                     continue;
                 };
+                let parameters = Node::of_lenient(rec)
+                    .0
+                    .node(PROCEDURE_RECORD)
+                    .ok()
+                    .flatten()
+                    .map(|r| r.get(PROCEDURE_PARAMETERS).is_some());
+                if parameters == Some(false) {
+                    bare.push(def);
+                }
                 match procedure(rec, def, &mut results, links, diags) {
                     Some(p) => f.procedures.push(p),
                     None => skipped(diags, "procedure", rec.off - 6, rec.data.len() + 6),

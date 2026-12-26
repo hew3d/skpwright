@@ -205,10 +205,10 @@ impl Row {
         const PAGE: &str = "PageOptions";
         const SLIDESHOW: &str = "SlideshowOptions";
         const NAMED: &str = "NamedOptions";
-        if self.major_minor().0 >= 27 {
-            &[NAMED, PAGE, PRINT_OPTIONS, SLIDESHOW, UNITS]
-        } else if self.web || self.major_minor().0 == 26 {
+        if self.web || self.major_minor().0 == 26 {
             &[PAGE, NAMED, SLIDESHOW, UNITS]
+        } else if self.major_minor().0 >= 27 {
+            &[NAMED, PAGE, PRINT_OPTIONS, SLIDESHOW, UNITS]
         } else if matches!(
             self.label,
             "21.0.392"
@@ -228,9 +228,7 @@ impl Row {
 
     /// Whether the label is `version` (major, minor, patch) or later.
     pub(crate) fn since(&self, version: (u32, u32, u32)) -> bool {
-        let mut n = self.label.split('.').map(|x| x.parse().unwrap_or(0));
-        let mut next = || n.next().unwrap_or(0);
-        (next(), next(), next()) >= version
+        numbers(self.label) >= version
     }
 
     /// The version label as the header holds it.
@@ -244,17 +242,25 @@ impl Row {
         (n.next().unwrap_or(0), n.next().unwrap_or(0))
     }
 
-    /// The application string of this build's history entry.
-    pub(crate) fn app(&self) -> String {
+    /// The application string of a build of this row's line labelled
+    /// `label`.
+    pub(crate) fn app_of(&self, label: &str) -> String {
         if self.web {
             "SketchUp Web".to_string()
         } else if self.label == "27.0.267" {
             // The one row whose saves are by the Qt application on macOS.
-            format!("SketchUp Client (MacQt) {}", self.label)
+            format!("SketchUp Client (MacQt) {label}")
         } else {
-            format!("SketchUp Client (Windows) {}", self.label)
+            format!("SketchUp Client (Windows) {label}")
         }
     }
+}
+
+/// The major, minor and patch numbers of a version label.
+fn numbers(label: &str) -> (u32, u32, u32) {
+    let mut n = label.split('.').map(|x| x.parse().unwrap_or(0));
+    let mut next = || n.next().unwrap_or(0);
+    (next(), next(), next())
 }
 
 const DESKTOP: bool = false;
@@ -363,6 +369,9 @@ static ROWS: &[Row] = &[
         Some(0x0000000006ac60d8),
         R26 | LAYER_PREVIEW,
     ),
+    // Candidate: the two saves `corpus/2027/attr-nested.skp` and
+    // `corpus/pairs/webapp/box-from-2013.skp`.
+    row("27.0.0", 18, WEB, 26, 4, 1, Some(0x0000000006ac60d8), R27),
     row(
         "27.0.267",
         18,
@@ -375,7 +384,7 @@ static ROWS: &[Row] = &[
     ),
 ];
 
-const COUNT: usize = 35;
+const COUNT: usize = 36;
 
 static BUILDS: [Build; COUNT] = {
     let mut all = [Build(0); COUNT];
@@ -410,12 +419,54 @@ impl Build {
     }
 
     /// The row a model was read from: its label, revision and line, the
-    /// last entry of its save history. `None` when they name no row.
+    /// last entry of its save history. A label the table lists at that
+    /// revision on one line only takes that row, whatever line the entry
+    /// suggests. `None` when they name no row.
     pub fn of_model(model: &RawModel) -> Option<Build> {
         if model.container != Container::Archive {
             return None;
         }
-        Build::find(&model.version, Some(model.revision()?), saved_on_web(model))
+        let revision = Some(model.revision()?);
+        let web = saved_on_web(model);
+        Build::find(&model.version, revision, web)
+            .or_else(|| Build::find(&model.version, revision, !web))
+    }
+
+    /// The row whose layout a model of a build the table does not list is
+    /// written with at its own release. Among the rows of its release that
+    /// have its model revision and stand on its side of every label gate:
+    /// those of its line where there are any, and of them the one with the
+    /// highest label not above the file's, else the lowest. `None` when its
+    /// build is listed ([`Build::of_model`]), it is of no release, or no row
+    /// qualifies, as for a label its revision contradicts
+    /// (`corpus/2027/rev-ver-25.skp`).
+    pub(crate) fn of_unlisted(model: &RawModel) -> Option<Build> {
+        use crate::archive_build::FACE_BITS_SINCE;
+        use crate::archive_xml::{FITTING_SINCE, PBR_SINCE, WORKFLOW_SINCE};
+        if Build::of_model(model).is_some() {
+            return None;
+        }
+        let release = model
+            .release()
+            .filter(|r| r.container() == Container::Archive)?;
+        let revision = model.revision()?;
+        let web = saved_on_web(model);
+        let label = numbers(model.version.strip_prefix('{')?.strip_suffix('}')?);
+        let gates = [WORKFLOW_SINCE, FITTING_SINCE, PBR_SINCE, FACE_BITS_SINCE];
+        // The rows stand oldest first.
+        let rows: Vec<(usize, &Row)> = (ROWS.iter().enumerate())
+            .filter(|(_, r)| {
+                r.major_minor().0 == release.number()
+                    && r.revision == revision
+                    && gates.iter().all(|&g| r.since(g) == (label >= g))
+            })
+            .collect();
+        let line = rows.iter().any(|(_, r)| r.web == web);
+        let of_line = || rows.iter().filter(|(_, r)| !line || r.web == web);
+        of_line()
+            .rfind(|(_, r)| numbers(r.label) <= label)
+            .or_else(|| of_line().next())
+            .map(|&(i, _)| Build(i as u8))
     }
 
     fn find(version: &str, revision: Option<u16>, web: bool) -> Option<Build> {
@@ -670,6 +721,46 @@ mod tests {
             let row = Build::of_release(r).unwrap().row();
             assert_eq!(row.version(), r.version_string());
             assert_eq!(row.major_minor().0, r.number());
+        }
+    }
+
+    /// The write chooses between a file's own row and its release's public
+    /// row by what each leaves out (`row_holds_more`), which sees only some
+    /// ways two rows differ. A difference not named here needs a decision
+    /// on whether that comparison sees it.
+    #[test]
+    fn rows_of_one_release_differ_only_in_the_named_ways() {
+        use crate::archive_build::FACE_BITS_SINCE;
+        use crate::archive_xml::{FITTING_SINCE, PBR_SINCE, WORKFLOW_SINCE};
+        const RULES: u32 = META_79
+            | IS_LIVE
+            | PAINT_FLAG
+            | CHILD_MARKER
+            | BOX_FLAG
+            | CONTAINER_FLAG
+            | LAYER_PREVIEW;
+        let items = |id: u32| matches!(id, 6000..=6004 | 7006 | 7007 | 8101 | 8104..=8107);
+        for a in ROWS {
+            for b in ROWS
+                .iter()
+                .filter(|b| b.major_minor().0 == a.major_minor().0)
+            {
+                let what = format!("{} and {}", a.label, b.label);
+                assert_eq!((a.rules ^ b.rules) & !RULES, 0, "{what}: rules");
+                for id in (1000..10000).filter(|&id| !items(id)) {
+                    assert_eq!(a.style_item(id), b.style_item(id), "{what}: item {id}");
+                }
+                // Each label gate, and whether it may split a release.
+                for (gate, splits) in [
+                    (WORKFLOW_SINCE, true),
+                    (FITTING_SINCE, true),
+                    (PBR_SINCE, false),
+                    (FACE_BITS_SINCE, false),
+                ] {
+                    let same = a.since(gate) == b.since(gate);
+                    assert!(splits || same, "{what}: {gate:?}");
+                }
+            }
         }
     }
 }

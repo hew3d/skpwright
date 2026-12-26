@@ -944,8 +944,9 @@ fn deleting_an_unrelated_earlier_pattern_keeps_the_preview() {
 
 // ------------------------------------------- a material called thumbnail
 
-/// `box-mat-alu.skp` with its textured material called `thumbnail`, with no
-/// texture name and no image; the preview it holds stays.
+/// `box-mat-alu.skp` with its textured material called `thumbnail`, in the
+/// folder of that name, with no texture name and no image; the preview it
+/// holds stays.
 fn nameless_texture_called_thumbnail() -> Vec<u8> {
     let mut doc = Document::open(&corpus_bytes(ALU)).unwrap();
     let mut xml = String::from_utf8(doc.entry(XML).unwrap().to_vec()).unwrap();
@@ -957,9 +958,37 @@ fn nameless_texture_called_thumbnail() -> Vec<u8> {
         assert!(xml.contains(from), "{from}: {xml}");
         xml = xml.replace(from, to);
     }
-    doc.set_entry(XML, xml.into_bytes());
     assert!(doc.remove_entry(IMAGE));
+    assert!(doc.remove_entry(XML));
+    doc.set_entry("materials/thumbnail/material.xml", xml.into_bytes());
+    let preview = format!("materials/{ALUMINUM}/thumbnail.jpg");
+    let moved = "materials/thumbnail/thumbnail.jpg";
+    let jpeg = doc.entry(&preview).expect("a preview").to_vec();
+    assert!(doc.remove_entry(&preview));
+    doc.set_entry(moved, jpeg);
+    let mut tree = doc.tree().unwrap();
+    assert!(repoint_preview(&mut tree, ALUMINUM, moved));
+    assert!(move_record(&mut tree, ALUMINUM, "thumbnail"));
+    doc.set_tree(&tree);
     doc.write().unwrap()
+}
+
+/// Name the folder `to` in the record of the material in `from`.
+fn move_record(r: &mut skpwright::unstable::Record, from: &str, to: &str) -> bool {
+    let is_it = r.tag == 0x32C8 && folder(r) == from;
+    let Some(children) = r.children_mut() else {
+        return false;
+    };
+    for k in children {
+        if is_it && k.tag == 0x32CC {
+            k.set_bytes(to.as_bytes().to_vec());
+            return true;
+        }
+        if move_record(k, from, to) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The image such a material names is `<folder>.jpg`, here the preview's own

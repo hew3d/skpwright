@@ -159,3 +159,25 @@ fn unwritable_is_left_to_the_writer() {
         assert!(gate_findings(&all, release, false).unwrap().is_empty());
     }
 }
+
+/// Every finding kind the gate notes has its note kind and count; the
+/// writers reach only the kinds some SketchUp was seen to change.
+#[test]
+fn every_finding_kind_has_its_note_kind() {
+    for &kind in FindingKind::ALL {
+        if kind == FindingKind::Unwritable {
+            continue;
+        }
+        let two = [
+            finding(kind, Altered, Altered, "one"),
+            finding(kind, Altered, Altered, "two"),
+        ];
+        for release in RELEASES {
+            let notes = gate_findings(&two, release, false).unwrap();
+            assert_eq!(texts(&notes), [note(2, kind)], "{kind:?}");
+            assert_eq!(notes[0].kind(), crate::NoteKind::SketchUpAlters(kind));
+            assert_eq!(notes[0].count(), Some(2), "{kind:?}");
+            assert_eq!(notes[0].subject(), None, "{kind:?}");
+        }
+    }
+}

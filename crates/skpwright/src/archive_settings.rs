@@ -1,10 +1,10 @@
 //! The 2026 settings records (SKP_FORMAT §16.9–§16.15) decoded into
 //! the typed structs of [`crate::settings`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::archive_read::{entity_id, f64s, text, uint, xml_attrs, Node, Rec};
-use crate::carried::{Carried, Document as CarriedDocument, Site, WatermarkImage};
+use crate::carried::{Carried, Document as CarriedDocument, Site, TextRecords, WatermarkImage};
 use crate::model::Error;
 use crate::settings::*;
 use crate::zip::Entries;
@@ -232,9 +232,12 @@ fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
 }
 
 /// The `<screenimage>` entries of a watermark list, in order, without the
-/// `<MODEL SPACE>` separator (§16.14).
+/// `<MODEL SPACE>` separator (§16.14). Entries that say the same are one:
+/// each is given its own copy of the image it names, and a few bytes of
+/// text repeat an entry.
 fn screen_images(xml: &str) -> Vec<ScreenImage> {
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     let mut rest = xml;
     let mut background = true;
     while let Some(i) = rest.find(":screenimage ") {
@@ -268,7 +271,7 @@ fn screen_images(xml: &str) -> Vec<ScreenImage> {
                 .then(|| xml_attrs(&entry[..entry_end], ":image "))
                 .flatten()
                 .unwrap_or_default();
-            out.push((
+            let held = (
                 Watermark {
                     name,
                     source_file: a.get("info_filename").cloned().unwrap_or_default(),
@@ -294,7 +297,10 @@ fn screen_images(xml: &str) -> Vec<ScreenImage> {
                     file_name: image.get("file_name").cloned(),
                     id: image.get("id").and_then(|v| v.parse().ok()),
                 },
-            ));
+            );
+            if seen.insert(format!("{held:?}")) {
+                out.push(held);
+            }
         }
         rest = &rest[i + 13..];
     }
@@ -321,6 +327,25 @@ pub(crate) fn style_setting_differs(current: &str, style: &str, before: &str) ->
     })
 }
 
+/// Whether writing the document `written` in place of `replay` loses an
+/// item: one `replay` holds otherwise than `before`, the document the
+/// writer makes of the settings as read, where `written` holds the item as
+/// `before` does or not at all. An item an edit changed is the edit's.
+pub(crate) fn style_item_lost(replay: &str, written: &str, before: &str) -> bool {
+    let items = |xml| -> HashMap<u32, (u32, String)> {
+        style_document(xml)
+            .0
+            .into_iter()
+            .map(|(id, ty, value)| (id, (ty, value)))
+            .collect()
+    };
+    let (written, before) = (items(written), items(before));
+    items(replay).into_iter().any(|(id, value)| {
+        let base = before.get(&id);
+        base != Some(&value) && written.get(&id).is_none_or(|w| Some(w) == base)
+    })
+}
+
 fn holds_document(zip: &dyn Entries, name: &str) -> bool {
     matches!(zip.read(&format!("styles/{name}/style.xml")), Ok(Some(_)))
 }
@@ -336,6 +361,8 @@ struct StyleSettings {
     images: Vec<WatermarkImage>,
     /// The ids of the items that hold a color as variant type 5.
     old_colours: BTreeSet<u32>,
+    /// The ids of the items that set a field of `settings`.
+    held: BTreeSet<u32>,
 }
 
 impl StyleSettings {
@@ -356,6 +383,7 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
     let mut ro = RenderingOptions::default();
     let mut extra = Vec::new();
     let mut old_colours = BTreeSet::new();
+    let mut held = BTreeSet::new();
     let Ok(Some(xml)) = zip.read(&format!("styles/{name}/style.xml")) else {
         return StyleSettings::default();
     };
@@ -418,6 +446,7 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
                 _ => v,
             };
             ro.set_item(id, v);
+            held.insert(id);
         }
     }
     StyleSettings {
@@ -427,6 +456,7 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
         strokes,
         images,
         old_colours,
+        held,
     }
 }
 
@@ -442,8 +472,14 @@ fn document_description(zip: &dyn Entries, name: &str) -> Option<String> {
     (j > 0).then(|| crate::archive_read::unescape(&tag[i..i + j]))
 }
 
-/// What a style document holds beside its watermarks.
-pub(crate) type CurrentDocument = (RenderingOptions, Vec<crate::StyleItem>, Option<Strokes>);
+/// What a style document holds beside its watermarks, and the ids of the
+/// items that set a field of its settings.
+pub(crate) type CurrentDocument = (
+    RenderingOptions,
+    Vec<crate::StyleItem>,
+    Option<Strokes>,
+    BTreeSet<u32>,
+);
 
 /// The styles of `0x0206` (§16.14): the saved styles, the active style's
 /// index, and the id → name map scenes refer to.
@@ -462,8 +498,14 @@ pub(crate) struct Styles26 {
     /// The current-settings record when it is not the active style's
     /// plain copy.
     pub current: Option<crate::CurrentStyle>,
+    /// The modified flag `0x697c`, with or without a `current` record.
+    pub modified: bool,
     /// The text `0x6b6e` of the current-settings record.
     pub current_text: String,
+    /// The GUID `0x6b6d` of the current-settings record.
+    pub current_guid: Option<[u8; 16]>,
+    /// The persistent id of each saved style, by its place in `styles`.
+    pub ids: Vec<(usize, u32)>,
 }
 
 pub(crate) fn styles(
@@ -480,6 +522,8 @@ pub(crate) fn styles(
     let mut current_rec: Option<(String, String)> = None;
     let mut current_doc = None;
     let mut current_text = String::new();
+    let mut current_guid = None;
+    let mut ids = Vec::new();
     let Some(sec) = top.node(0x0206)? else {
         return Ok(Styles26 {
             styles: out,
@@ -489,7 +533,10 @@ pub(crate) fn styles(
             current_document,
             documented,
             current: None,
+            modified: false,
             current_text,
+            current_guid,
+            ids: Vec::new(),
         });
     };
     let mgr = sec.need(0x6978)?;
@@ -504,6 +551,7 @@ pub(crate) fn styles(
                     std::mem::take(&mut doc.settings),
                     std::mem::take(&mut doc.items),
                     doc.strokes.take(),
+                    std::mem::take(&mut doc.held),
                 ));
             }
             current_doc = Some(doc);
@@ -511,6 +559,7 @@ pub(crate) fn styles(
                 document_description(zip, &name).unwrap_or_else(|| text(rec.get(0x6B6E)));
             current_rec = Some((name, description));
             current_text = text(rec.get(0x6B6E));
+            current_guid = rec.get(0x6B6D).and_then(|g| g.data.try_into().ok());
         }
     }
     let modified = uint(mgr.get(0x697C)).unwrap_or(0) != 0;
@@ -535,6 +584,7 @@ pub(crate) fn styles(
             // The image names are those of the watermarks as listed here.
             let watermarks = doc.watermarks.clone();
             doc.carry(carried, Some(out.len()), &guid);
+            crate::ObjectIds::push(&mut ids, out.len(), id);
             out.push(Style {
                 name,
                 description,
@@ -546,6 +596,9 @@ pub(crate) fn styles(
             });
             if let Some(style) = out.last() {
                 carried.read_style_text(out.len() - 1, style, text(st.get(0x6B6E)));
+                if st.get(0x6B70).is_none() {
+                    carried.values.read_bare_style(out.len() - 1);
+                }
             }
         }
     }
@@ -558,7 +611,7 @@ pub(crate) fn styles(
         (Some((name, description)), Some(a)) => {
             let own = document_description(zip, &a.name).unwrap_or_else(|| a.description.clone());
             let plain = name == format!("{}_1", a.name) && description == own;
-            (!plain || modified).then_some(crate::CurrentStyle {
+            (!plain).then_some(crate::CurrentStyle {
                 name,
                 description,
                 modified,
@@ -574,7 +627,10 @@ pub(crate) fn styles(
         current_document,
         documented,
         current,
+        modified,
         current_text,
+        current_guid,
+        ids,
     })
 }
 
@@ -588,6 +644,15 @@ pub(crate) fn axes(n: &Node<'_>) -> Result<Axes, Error> {
     })
 }
 
+/// The scenes, the selected one's index, and the persistent ids of each
+/// scene and of its matched photo by the scene's index.
+type Scenes26 = (
+    Vec<Scene>,
+    Option<usize>,
+    Vec<(usize, u32)>,
+    Vec<(usize, u32)>,
+);
+
 /// The scenes of `0x0207` (§16.15).
 pub(crate) fn scenes(
     top: &Node<'_>,
@@ -595,20 +660,25 @@ pub(crate) fn scenes(
     layer_index: &HashMap<u32, usize>,
     zip: &dyn crate::zip::Entries,
     carried: &mut Carried,
-) -> Result<(Vec<Scene>, Option<usize>), Error> {
+    diags: &mut Vec<crate::Diagnostic>,
+) -> Result<Scenes26, Error> {
     let mut out = Vec::new();
     let Some(sec) = top.node(0x0207)? else {
-        return Ok((out, None));
+        return Ok((out, None, Vec::new(), Vec::new()));
     };
     let photos = match_photos(top, zip)?;
     let list = sec.need(0x6D60)?;
     // The selected scene, by the id of its record (§16.10).
     let selected = uint(list.get(0x6D62));
     let mut scene_ids = Vec::new();
+    let mut photo_ids = Vec::new();
     for pg in list.need(0x6D61)?.nodes(0x7148)? {
         scene_ids.push(entity_id(&pg.need(0x6F54)?).ok());
         let base = pg.need(0x6F54)?;
         let name = text(base.get(0x6F55));
+        if pg.get(0x7153).is_some_and(|r| text(Some(r)).is_empty()) {
+            carried.read_blank_page_name(out.len(), &name);
+        }
         let saved = SceneProperties(uint(pg.get(0x7149)).unwrap_or(0));
         let site = Site::Scene(out.len());
         let camera = match pg.node(0x714A)? {
@@ -637,10 +707,35 @@ pub(crate) fn scenes(
             Some(a) => Some(axes(&a.need(0x4650)?)?),
             None => None,
         };
+        // The preview: an entry the record names, or the PNG inline
+        // (§16.15). An inline one beside a path is not read, and is
+        // reported as a record the reader does not know.
+        let thumbnail = pg.node(0x7158)?.and_then(|t| {
+            let path = text(t.get(0x2134));
+            let inline = t.get(0x2135);
+            if path.is_empty() {
+                inline.map(|r| r.data.to_vec()).filter(|b| !b.is_empty())
+            } else {
+                if let Some(r) = inline {
+                    diags.push(crate::Diagnostic::Skipped {
+                        class: "unknown 0x7158 child record 0x2135".into(),
+                        at: r.off - 6,
+                        bytes: r.data.len() + 6,
+                    });
+                }
+                zip.read(&path).ok().flatten()
+            }
+        });
+        if let (None, Some(flag)) = (&thumbnail, uint(pg.get(0x7157))) {
+            carried.read_scene_flag(out.len(), &name, flag as u8);
+        }
+        let photo_id = uint(pg.get(0x7156)).filter(|id| photos.contains_key(id));
+        crate::ObjectIds::push(&mut photo_ids, out.len(), photo_id.unwrap_or(0));
         out.push(Scene {
             name,
             description: text(base.get(0x6F56)),
             saved,
+            stream_flags: 0,
             camera,
             rendering,
             style: uint(pg.get(0x714C)).and_then(|id| style_names.get(&id).cloned()),
@@ -653,17 +748,88 @@ pub(crate) fn scenes(
                 .filter_map(|id| layer_index.get(id).copied())
                 .collect(),
             in_animation: flag(pg.get(0x7152)),
-            // The preview: an entry the record names (§16.10).
-            thumbnail: pg
-                .node(0x7158)?
-                .map(|t| text(t.get(0x2134)))
-                .filter(|p| !p.is_empty())
-                .and_then(|p| zip.read(&p).ok().flatten()),
+            thumbnail,
             match_photo: uint(pg.get(0x7156)).and_then(|id| photos.get(&id).cloned()),
         });
     }
     let selected = selected.and_then(|id| scene_ids.iter().position(|x| *x == Some(id)));
-    Ok((out, selected))
+    let mut ids = Vec::new();
+    for (k, id) in scene_ids.into_iter().enumerate() {
+        crate::ObjectIds::push(&mut ids, k, id.unwrap_or(0));
+    }
+    Ok((out, selected, ids, photo_ids))
+}
+
+/// The persistent ids of the watermark images of `0x0203` (§16.14), each
+/// by the name and image it records. The model's watermarks come from the
+/// style documents, so what cannot be read here gives no diagnostic: a
+/// record without an id is passed over.
+pub(crate) fn watermark_ids(
+    top: &Node<'_>,
+    zip: &dyn crate::zip::Entries,
+    object_ids: &mut crate::ObjectIds,
+) {
+    for (w, name, image) in watermark_records(top, zip) {
+        if let Ok(id) = entity_id(&w) {
+            let print = crate::carried::watermark_print_of(None, &name, image);
+            object_ids.push_watermark_print(print, id);
+        }
+    }
+}
+
+/// The length and CRC-32 of an image ([`crate::carried::image_print`]).
+type ImagePrint = (usize, u32);
+
+/// Each watermark record of `0x0203` that names an image, beside the name
+/// it records and the print of its image ([`crate::carried::image_print`]).
+/// Records commonly name one image, which is read once and not held: the
+/// image is as large as the file allows, the record a few bytes.
+fn watermark_records<'a>(
+    top: &Node<'a>,
+    zip: &dyn crate::zip::Entries,
+) -> Vec<(Node<'a>, String, Option<ImagePrint>)> {
+    let mut out = Vec::new();
+    let mut images: HashMap<String, Option<ImagePrint>> = HashMap::new();
+    let list = (top.node(0x0203).ok().flatten())
+        .and_then(|s| s.need(0x2CEC).and_then(|n| n.need(0x2CED)).ok());
+    let Some(list) = list else {
+        return out;
+    };
+    for w in list.all(0x2EE0).filter_map(|r| Node::of(r).ok()) {
+        let Ok(Some(image)) = w.node(0x2EE6) else {
+            continue;
+        };
+        // A member is named with its image type once, by its path alone
+        // after that.
+        let path = match image.node(0x2328) {
+            Ok(Some(named)) => text(named.get(0x232A)),
+            Ok(None) => text(image.get(0x232D)),
+            Err(_) => continue,
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let image = *images.entry(path).or_insert_with_key(|path| {
+            let bytes = zip.read(path).ok().flatten();
+            bytes.as_deref().map(crate::carried::image_print)
+        });
+        let name = text(w.get(0x2EE4));
+        out.push((w, name, image));
+    }
+    out
+}
+
+/// The name and image of each watermark record of `0x0203` (§16.14) that
+/// holds neither `0x2eee` nor `0x2eef`.
+pub(crate) fn watermarks_without_fitting(
+    top: &Node<'_>,
+    zip: &dyn crate::zip::Entries,
+) -> Vec<(String, Option<ImagePrint>)> {
+    watermark_records(top, zip)
+        .into_iter()
+        .filter(|(w, ..)| w.get(0x2EEE).is_none() && w.get(0x2EEF).is_none())
+        .map(|(_, name, image)| (name, image))
+        .collect()
 }
 
 /// The matched photos of `0x0201` (§16.15) by their ids: each image's
@@ -774,13 +940,17 @@ fn anchor(n: Option<Node<'_>>, at: usize) -> Result<Anchor, Error> {
     })
 }
 
+/// A text as read, its dictionaries, and its [`TextRecords`] where the
+/// writer would not write them so.
+pub(crate) type ReadText = (Text, crate::archive_read::Dicts, Option<TextRecords>);
+
 /// The texts of an entity container (§16.13).
 pub(crate) fn texts(
     container: &Node<'_>,
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
     slots: &crate::archive_read::Slots,
-) -> Result<Vec<(Text, crate::archive_read::Dicts)>, Error> {
+) -> Result<Vec<ReadText>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1398)? else {
         return Ok(out);
@@ -796,6 +966,14 @@ pub(crate) fn texts(
         let (casts_shadows, receives_shadows) = slots.shadows(&t)?;
         let dicts =
             crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&t));
+        let leader_hidden = uint(t.get(0x55FC)) == Some(0);
+        let pid = entity_id(&t.need(0x07D0)?)?;
+        let records = TextRecords {
+            pid,
+            word: uint(t.get(0x55FE)),
+            tail: t.get(0x55FF).is_some(),
+        };
+        let derived = records.tail && records.word == Some(leader_hidden as u32);
         out.push((
             Text {
                 twin: Default::default(),
@@ -805,7 +983,7 @@ pub(crate) fn texts(
                 casts_shadows,
                 receives_shadows,
                 def_index,
-                pid: entity_id(&t.need(0x07D0)?)?,
+                pid,
                 content: text(t.get(0x55F1)),
                 screen_position: [
                     f64_at(t.get(0x55F2)).unwrap_or(0.0),
@@ -821,9 +999,10 @@ pub(crate) fn texts(
                 view_direction: f64s::<3>(t.get(0x55F7), t.at).unwrap_or([0.0, 0.0, -1.0]),
                 arrow: uint(t.get(0x55FA)).unwrap_or(0),
                 font: uint(t.get(0x55F9)).and_then(|id| fonts.get(&id).copied()),
-                leader_hidden: uint(t.get(0x55FC)) == Some(0),
+                leader_hidden,
             },
             dicts,
+            (!derived).then_some(records),
         ));
     }
     Ok(out)

@@ -125,6 +125,37 @@ pub struct CameraTwins {
     pub(crate) eye: Twin<[f64; 3]>,
     pub(crate) target: Twin<[f64; 3]>,
     pub(crate) parallel_height: Twin<f64>,
+    pub(crate) direction: Direction,
+}
+
+/// The view direction a file of release 3 holds in place of the target,
+/// with the eye and target read from it. Like a [`Twin`] it counts while
+/// both keep their bits, and always compares equal.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Direction {
+    /// (direction, eye, target).
+    held: Option<([f64; 3], [f64; 3], [f64; 3])>,
+}
+
+impl PartialEq for Direction {
+    fn eq(&self, _: &Direction) -> bool {
+        true
+    }
+}
+
+impl Direction {
+    pub(crate) fn new(direction: [f64; 3], eye_m: [f64; 3], target_m: [f64; 3]) -> Direction {
+        Direction {
+            held: Some((direction, eye_m, target_m)),
+        }
+    }
+
+    /// The direction, when `eye_m` and `target_m` are those read with it.
+    pub(crate) fn current(&self, eye_m: &[f64; 3], target_m: &[f64; 3]) -> Option<[f64; 3]> {
+        self.held
+            .filter(|(_, e, t)| e.same_bits(eye_m) && t.same_bits(target_m))
+            .map(|(direction, _, _)| direction)
+    }
 }
 
 /// The twins of an [`Arc`](crate::raw_types::Arc).

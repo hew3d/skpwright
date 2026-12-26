@@ -48,9 +48,13 @@ struct Case {
     previews: thumbs::Previews,
 }
 
-/// The one committed file outside the year directories that stands in the
-/// matrix: none inside them holds a material preview.
-const PREVIEW_CASE: &str = "pairs/webapp/box-mat-alu.skp";
+/// The committed files outside the year directories that stand in the
+/// matrix: none inside them holds a material preview, and the second is one
+/// of the two web saves of `{27.0.0}`.
+const OUTSIDE_CASES: [&str; 2] = [
+    "pairs/webapp/box-mat-alu.skp",
+    "pairs/webapp/box-from-2013.skp",
+];
 
 fn cases() -> Vec<Case> {
     let mut all = Vec::new();
@@ -64,7 +68,7 @@ fn cases() -> Vec<Case> {
         names.sort();
         all.extend(names.into_iter().map(|n| format!("{year}/{n}")));
     }
-    all.push(PREVIEW_CASE.to_string());
+    all.extend(OUTSIDE_CASES.map(str::to_string));
     let mut out = Vec::new();
     for name in all {
         let bytes = common::corpus_bytes(&name);
@@ -187,8 +191,8 @@ fn cells(r: &Row) -> Vec<(String, Change)> {
     out
 }
 
-fn major(r: &Row) -> &str {
-    r.label.split('.').next().unwrap()
+fn version(r: &Row) -> Vec<u32> {
+    r.label.split('.').map(|n| n.parse().unwrap()).collect()
 }
 
 fn name_of(r: &Row) -> String {
@@ -221,10 +225,11 @@ fn every_row_value_is_killed_by_a_committed_file() {
                 for c in cases.iter().filter(|c| identical(c.own, r)) {
                     match rebuild(c, r, b) {
                         Ok(()) => files.push(c),
-                        // A row of an earlier release does not hold all
-                        // that a later one saves, though their rule values
-                        // are the same.
-                        Err(_) if major(c.own) > major(r) => {}
+                        // A later build of the other line saves more than
+                        // the row holds, though their rule values are the
+                        // same: a desktop 27.0.267 save rebuilt as the web
+                        // 27.0.0. Within one line a failure is a defect.
+                        Err(_) if c.own.web != r.web && version(c.own) > version(r) => {}
                         Err(why) => failing.push(format!("{} as {}: {why}", c.name, name_of(r))),
                     }
                 }
@@ -395,6 +400,7 @@ const UNREACHABLE: &[(&[&str], &[&str], &str)] = &[
             "25.0.575",
             "25.0.634",
             "25.0.660",
+            "27.0.0 web",
             "27.0.267",
         ],
         &["material-thumbnail"],
@@ -402,10 +408,10 @@ const UNREACHABLE: &[(&[&str], &[&str], &str)] = &[
          rebuild has none to leave out, and none to write where the rule is \
          wrongly on",
     ),
-    // 26.2.0 and 27.0.267 differ in `records-27`, so no save of one stands
-    // for the other.
+    // 27.0.267 is not among them: the web saves of 27.0.0, whose rules are
+    // its own, stand for it and are not by its application.
     (
-        &["25.0.571", "25.0.575", "26.2.0 web", "27.0.267"],
+        &["25.0.571", "25.0.575", "26.2.0 web"],
         &["build-word"],
         "every committed save of these rules was last saved by the row's own \
          application, so a rebuild updates that history entry and appends none",

@@ -2,8 +2,11 @@
 //! placements: construction lines and points, section planes, images and
 //! polylines.
 
+use std::collections::HashMap;
+
 use crate::edit::{check_size, gone, image_extension};
 use crate::handles::Container;
+use crate::index::{annotation_entries, run_entries, Kind};
 use crate::tables::Elem;
 use crate::twin::Length;
 use crate::{
@@ -312,6 +315,47 @@ impl ImageMut<'_> {
         }
         Ok(())
     }
+
+    fn own(&self) -> &crate::ImageOwn {
+        self.model.raw.image_own_or_none(self.run, self.at)
+    }
+
+    fn own_mut(&mut self) -> &mut crate::ImageOwn {
+        self.model.changed = true;
+        self.model.raw.image_own_mut(self.run, self.at)
+    }
+
+    /// Set the image's own name, empty for none; stored as given.
+    pub fn set_name(&mut self, name: &str) -> Result<(), Error> {
+        if self.own().name != name {
+            self.own_mut().name = name.into();
+        }
+        Ok(())
+    }
+
+    /// Paint the image, or take the paint off.
+    pub fn set_material(&mut self, material: Option<MaterialId>) -> Result<(), Error> {
+        if let Some(m) = material {
+            self.model.material(m).ok_or_else(|| gone("material"))?;
+        }
+        if self.model.material_of_slot(self.own().material) == material {
+            return Ok(());
+        }
+        let slot = match material {
+            None => 0,
+            Some(m) => self.model.material_slot(m)?,
+        };
+        self.own_mut().material = slot;
+        Ok(())
+    }
+
+    /// Lock or unlock the image.
+    pub fn set_locked(&mut self, locked: bool) -> Result<(), Error> {
+        if self.own().locked != locked {
+            self.own_mut().locked = locked;
+        }
+        Ok(())
+    }
 }
 
 impl Model {
@@ -431,26 +475,30 @@ impl Model {
     }
 
     /// Add a section plane, a unit normal and an offset in inches, named
-    /// `Section n` with the first free `n`.
+    /// `Section n` with the symbol `n`. `n` is one more than the larger of
+    /// the highest `Section k` the container holds and the number of planes
+    /// it holds.
     pub fn add_section_plane(
         &mut self,
         within: Entities,
         plane: [f64; 4],
     ) -> Result<SectionPlaneId, Error> {
         let run = self.run_of_container(within)?;
-        let taken: std::collections::HashSet<&str> = (self.raw.geometry.iter())
-            .flat_map(|r| &r.sections)
-            .map(|s| s.name.as_str())
-            .collect();
-        let mut n = 1u64;
-        while taken.contains(format!("Section {n}").as_str()) {
-            n += 1;
-        }
-        let name = format!("Section {n}");
+        let sections = &self.raw.geometry[run].sections;
+        let highest = sections
+            .iter()
+            .filter_map(|s| {
+                let k = s.name.strip_prefix("Section ")?.parse::<u64>().ok()?;
+                (s.name == format!("Section {k}")).then_some(k)
+            })
+            .max()
+            .unwrap_or(0);
+        let n = highest.max(sections.len() as u64) + 1;
         let held = SectionPlane {
             pid: self.next_pid()?,
             plane,
-            name,
+            name: format!("Section {n}"),
+            symbol: n.to_string(),
             ..Default::default()
         };
         let (within, n) =
@@ -571,5 +619,101 @@ impl Model {
         };
         let (within, n) = self.push_element(within, Elem::Image, run, |r| &mut r.images, placement);
         Ok((definition, ImageId { within, n }))
+    }
+}
+
+impl Model {
+    /// The relationships of one container: pairs of its entities that the
+    /// file ties together. What a relationship means is not decoded. A
+    /// stored pair whose identifier names no entity, or more than one, is
+    /// left out.
+    pub fn relationships(&self, within: Entities) -> Vec<(EntityId, EntityId)> {
+        let Some(run) = self.run(within) else {
+            return Vec::new();
+        };
+        // By the id a pair names: the first entity that has it, and whether
+        // it is the only one.
+        let mut named: HashMap<u32, Option<(EntityId, bool)>> = run
+            .relationships
+            .iter()
+            .flatten()
+            // Id 0 names nothing.
+            .filter(|&&pid| pid != 0)
+            .map(|&pid| (pid, None))
+            .collect();
+        if named.is_empty() {
+            return Vec::new();
+        }
+        let mut meet = |pid: u32, kind: Kind, at: usize| {
+            let Some(held) = named.get_mut(&pid) else {
+                return;
+            };
+            let Some(entity) = self.entity_at(within, kind, at) else {
+                return;
+            };
+            match held {
+                None => *held = Some((entity, true)),
+                // A vertex is named only by an id nothing else has: the
+                // vertices come last.
+                Some((first, _))
+                    if kind == Kind::Vertex && !matches!(first, EntityId::Vertex(_)) => {}
+                Some((_, only)) => *only = false,
+            }
+        };
+        for (kind, at, pid) in run_entries(run) {
+            meet(pid, kind, at);
+        }
+        for (place, pid) in annotation_entries(&self.raw) {
+            if self.entities_of_map(place.list) == Some(within) {
+                meet(pid, place.kind, place.position);
+            }
+        }
+        for (at, &pid) in run.mesh.vertex_pids.iter().enumerate() {
+            if at < run.mesh.vertices.len() {
+                meet(pid, Kind::Vertex, at);
+            }
+        }
+        let one = |pid: &u32| {
+            let (entity, only) = (*named.get(pid)?)?;
+            only.then_some(entity)
+        };
+        run.relationships
+            .iter()
+            .filter_map(|[a, b]| Some((one(a)?, one(b)?)))
+            .collect()
+    }
+
+    /// Tie two entities of one container together. What a relationship
+    /// means is not decoded. A pair already there is not added twice.
+    ///
+    /// [`NoSuchEntity`](crate::ErrorKind::NoSuchEntity) when either is not
+    /// in `within`, [`InvalidInput`](crate::ErrorKind::InvalidInput) when
+    /// both are one entity.
+    pub fn add_relationship(
+        &mut self,
+        within: Entities,
+        a: EntityId,
+        b: EntityId,
+    ) -> Result<(), Error> {
+        for id in [a, b] {
+            let held = self.raw_owner(OwnerId::from(id)).is_some();
+            if !held || self.entities_of(id) != Some(within) {
+                return Err(gone("entity of the container"));
+            }
+        }
+        if a == b {
+            return Err(Error::invalid_input(
+                "a relationship ties two entities, not one to itself".into(),
+            ));
+        }
+        if self.relationships(within).contains(&(a, b)) {
+            return Ok(());
+        }
+        self.check_pids(2)?;
+        let pair = [self.anchor_pid(a, false)?, self.anchor_pid(b, false)?];
+        let run = self.run_of_container(within)?;
+        self.carry(|m| m.raw.geometry[run].relationships.push(pair));
+        self.changed = true;
+        Ok(())
     }
 }

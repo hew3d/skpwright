@@ -12,7 +12,7 @@ mod written;
 use common::model;
 use skpwright::unstable::raw::{Attributes, RawModel as Model};
 use skpwright::unstable::StreamDocument;
-use skpwright::{Dictionary, Owner, Release, Value};
+use skpwright::{Dictionary, Note, Owner, Release, Value};
 use written::*;
 
 /// Cloning or dropping the model needs this much.
@@ -86,10 +86,10 @@ fn on_small_stack(build: impl FnOnce() -> Model + Send, write: impl FnOnce(&Mode
     });
 }
 
-fn assert_noted(what: &str, notes: &[String], count: usize) {
+fn assert_noted(what: &str, notes: &[Note], count: usize) {
     let want = deep_note(count);
     assert_eq!(
-        notes.iter().filter(|n| **n == want).count(),
+        notes.iter().filter(|n| n.message() == want).count(),
         1,
         "{what}: {notes:?}"
     );
@@ -161,7 +161,9 @@ fn a_deep_chain_is_written_to_the_older_releases() {
         |m| {
             let r6 = StreamDocument::from_model_with(m, Release::R6, env()).unwrap();
             assert!(
-                r6.notes().iter().any(|n| n.contains("dictionary flags")),
+                r6.notes()
+                    .iter()
+                    .any(|n| n.message().contains("dictionary flags")),
                 "{:?}",
                 r6.notes()
             );
@@ -170,9 +172,13 @@ fn a_deep_chain_is_written_to_the_older_releases() {
             let note = r3
                 .notes()
                 .iter()
-                .find(|n| n.starts_with("attribute dictionaries are not stored"))
+                .find(|n| {
+                    n.message()
+                        .starts_with("attribute dictionaries are not stored")
+                })
                 .unwrap_or_else(|| panic!("{:?}", r3.notes()))
-                .clone();
+                .message()
+                .to_string();
             let count: usize = note
                 .rsplit("; ")
                 .next()

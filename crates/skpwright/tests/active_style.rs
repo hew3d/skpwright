@@ -58,22 +58,22 @@ fn equal_settings_write_the_same_bytes() {
         (
             "2026/box.skp",
             Release::R2026,
-            "06f8fd82b2a69fa808a886b96ab3643acfdffdc2934fb9ac8e6f0eda68d19a7d",
+            "2c5dbbec4c7aa10dd5a28d6e224b48e8a4ab21ed2c39d429a217fb38a04f8fc0",
         ),
         (
             "2026/box.skp",
             Release::R2027,
-            "8cd1bd60ea90c6121b29acbc8658104a9f9f81439cb111b3f2a20a1335ad633a",
+            "9fcea430a683eefde14b4228c34c505899b9d2673f40171ac4a0219dcb601679",
         ),
         (
             "2027/n-base.skp",
             Release::R2026,
-            "7fe3c370fc59b8a7f86ee69e100d6eaa6c8da1b2c132c69b39f5f96465007698",
+            "5b39612f80ec9337f1dace6e4c7468b030f56478411a15303be8ad7d2bb4decc",
         ),
         (
             "2027/n-base.skp",
             Release::R2027,
-            "c41d6c02a8fd86a1e04b9a9406ef890c8e01e1bd0fbe79099b33a01f2b52916a",
+            "4a34c1217a05ec54b02dbd49ec9e4f42afee5a7e98dc888684195b2d855a8ba3",
         ),
     ] {
         let m = Model::parse(&corpus(name)).unwrap();
@@ -99,12 +99,17 @@ fn an_edited_style_stays_apart_from_the_current_settings() {
     }
 }
 
-/// A file whose current section fill color (item 7016) is not the one
-/// its active style stores: the style keeps all of its stored settings,
-/// and the current color goes to the current settings only.
+/// A file whose current section fill color (item 7016 of the `_1`
+/// document) is not the one its active style stores: the style keeps all
+/// of its stored settings, and the current color goes to the current
+/// settings only.
 #[test]
 fn the_active_style_keeps_its_stored_settings() {
     let data = corpus("2025/genuine_scenes_2025.skp");
+    let name = active_name(&data);
+    let data = with_style_xml(&data, &format!("{name}_1"), |x| {
+        with_item(x, 7016, "-11111111")
+    });
     let [style, _] = documents(&data);
     let m = Model::parse(&data).unwrap();
     let active = m.active_style.unwrap();
@@ -194,10 +199,7 @@ fn the_current_document_keeps_its_stored_values() {
 }
 
 fn modified(m: &Model) -> bool {
-    m.features
-        .current_style
-        .as_ref()
-        .is_some_and(|c| c.modified)
+    m.style_modified
 }
 
 /// Editing the display settings of a model read from the 2026 container
@@ -424,5 +426,58 @@ fn a_document_of_zero_settings_is_not_a_missing_document() {
     for target in [row(Release::R2027), ArchiveTarget::ByContent] {
         let [s, _] = documents(&write(&m, target));
         assert_eq!(s[&2001], "0", "{target:?}");
+    }
+}
+
+/// A file of the stream container keeps the saved style and the current
+/// settings apart (`2017/match-photo.skp`: the active style shows the sky,
+/// the current settings do not). Written as an archive file, the style is
+/// written as held and the current-settings document comes from the display
+/// settings.
+#[test]
+fn a_stream_files_active_style_is_written_as_held() {
+    let m = Model::parse(&corpus("2017/match-photo.skp")).unwrap();
+    let active = m.active_style.unwrap();
+    let style = &m.styles[active].settings;
+    let current = m.rendering.as_ref().unwrap();
+    assert!(style.sky && !current.sky, "the witness holds them apart");
+
+    for target in [row(Release::R2027), ArchiveTarget::ByContent] {
+        let written = write(&m, target);
+        let [s, c] = documents(&written);
+        assert!(
+            s.iter()
+                .any(|(id, value)| c.get(id).is_some_and(|v| v != value)),
+            "the two documents differ, {target:?}"
+        );
+        let back = Model::parse(&written).unwrap();
+        let held = &back.styles[back.active_style.unwrap()].settings;
+        assert_eq!(held.sky, style.sky, "{target:?}");
+        assert_eq!(
+            back.rendering.as_ref().unwrap().sky,
+            current.sky,
+            "{target:?}"
+        );
+    }
+}
+
+/// An active style with no settings, items or strokes of its own takes the
+/// display settings, whatever the origin of the model.
+#[test]
+fn a_stream_models_empty_active_style_takes_the_current_settings() {
+    let mut m = Model::parse(&corpus("2017/match-photo.skp")).unwrap();
+    let active = m.active_style.unwrap();
+    let style = &mut m.styles[active];
+    style.settings = Default::default();
+    style.items.clear();
+    style.strokes = None;
+    let current = m.rendering.clone().unwrap();
+
+    for target in [row(Release::R2027), ArchiveTarget::ByContent] {
+        let back = Model::parse(&write(&m, target)).unwrap();
+        let held = &back.styles[back.active_style.unwrap()].settings;
+        assert_eq!(held.sky, current.sky, "{target:?}");
+        assert_eq!(held.face_style, current.face_style, "{target:?}");
+        assert_eq!(held.edges, current.edges, "{target:?}");
     }
 }

@@ -13,13 +13,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::archive_tree::Record;
-use crate::carried::{Carried, ImageSource, MaterialSource, Planes, Site};
+use crate::carried::{Arcs, AsRead, Transparency};
+use crate::carried::{Carried, ImageSource, LayerColour, MaterialSource, Planes, Site};
 use crate::model::{Error, RawModel};
 use crate::zip::{Archive, Entries};
 use crate::{
     AttrValue, Attribute, Definition, Diagnostic, FaceTexture, GeometryRun, Guide, Image, Instance,
-    Layer, Material, Mesh, MeshEdge, MeshFace, PlacedInstance, SectionPlane, Topology, INCH,
-    MAX_NESTING,
+    Layer, Material, Mesh, MeshEdge, MeshFace, ObjectIds, PlacedInstance, SectionPlane, Topology,
+    INCH, MAX_NESTING,
 };
 
 const M_PER_INCH: f64 = 0.0254;
@@ -59,14 +60,6 @@ pub(crate) fn records(data: &[u8], base: usize) -> Result<Vec<Rec<'_>>, Error> {
     }
     Ok(out)
 }
-
-/// Every top-level record tag observed (§16.3). A record outside this
-/// list — a newer release's addition — is reported, never dropped silently.
-const KNOWN_TOP: &[u16] = &[
-    0x0063, 0x01F5, 0x01F6, 0x01F7, 0x01F8, 0x01F9, 0x01FA, 0x01FB, 0x01FC, 0x01FD, 0x01FE, 0x01FF,
-    0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0209, 0x020A, 0x020C,
-    0x020D, 0x020E, 0x020F, 0x0210, 0x0211, 0x0213, 0x0214, 0x0215, 0x0218,
-];
 
 /// Every child tag of an entity container observed (§16.4).
 const KNOWN_CONTAINER: &[u16] = &[
@@ -268,6 +261,8 @@ const EDGE_USE_FORWARD: u16 = 0x0FA2;
 const EDGE_CURVE: u16 = 0x0BBB; // the owning curve, when a member
 const CURVE: u16 = 0x4A38;
 const CURVE_MEMBERS: u16 = 0x4A39;
+const CURVE_FIRST: u16 = 0x4A3B; // the curve's first edge
+const CURVE_LAST: u16 = 0x4A3C; // the curve's last edge
 const ARC_CURVE: u16 = 0x4C2C; // wraps a curve + the arc frame
 const ARC_FRAME: u16 = 0x4C2D; // 16 f64: centre, normal, offset, x, y, radius, start, end
 const GUIDE_BASE: u16 = 0x4268; // guide line / point base: a drawing element
@@ -396,6 +391,26 @@ fn drawing<'a>(n: &Node<'a>) -> Result<Drawing<'a>, Error> {
 }
 
 /// A packed id list: repeated `<width:u8> <id: width bytes LE>`.
+/// The ids of a packed id list: each a length byte, then that many bytes,
+/// little-endian.
+fn packed_ids(b: &[u8]) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut o = 0;
+    while let Some(&w) = b.get(o) {
+        let Some(v) = b.get(o + 1..o + 1 + w as usize) else {
+            break;
+        };
+        out.push(v.iter().rev().fold(0u64, |a, &x| (a << 8) | x as u64));
+        o += 1 + w as usize;
+    }
+    out
+}
+
+/// The first and last edge a curve record names, by id.
+fn stored_ends(c: &Node<'_>) -> Option<[u32; 2]> {
+    Some([uint(c.get(CURVE_FIRST))?, uint(c.get(CURVE_LAST))?])
+}
+
 pub(crate) fn id_list(b: &[u8]) -> usize {
     let (mut n, mut o) = (0, 0);
     while o < b.len() {
@@ -472,6 +487,16 @@ pub(crate) fn unescape(s: &str) -> String {
     out.push_str(rest);
     out
 }
+
+/// A layer as read: its id and its color material's, the layer, and the
+/// color material's preview, folder and what it stores beside its color.
+type ReadLayer = (
+    [u32; 2],
+    Layer,
+    Option<Vec<u8>>,
+    Option<String>,
+    Option<LayerColour>,
+);
 
 /// A material record (0x32c8) plus its `materials/<folder>/material.xml`.
 /// The record's name is the archive folder; the XML keeps the original
@@ -579,25 +604,42 @@ fn material(
     let rgb = [byte("colorRed"), byte("colorGreen"), byte("colorBlue")];
     let has_texture = a.get("hasTexture").map(String::as_str) == Some("1");
     let t = xml_attrs(&xml, "<mat:texture");
-    // A `trans` of 1 is the value written without one.
-    let trans = (a.get("useTrans").map(String::as_str) != Some("1"))
-        .then(|| num("trans"))
-        .flatten()
-        .filter(|t| t.is_finite() && *t != 1.0);
-    let mut source = MaterialSource { trans, image: None };
+    let transparency = num("trans")
+        .filter(|t| t.is_finite())
+        .map(|value| Transparency {
+            value,
+            flag: a
+                .get("useTrans")
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(0),
+        });
+    let mut source = MaterialSource {
+        stored: transparency,
+        image: None,
+        stream_places: None,
+    };
     let m = match (has_texture, t) {
         (true, Some(t)) => {
-            // The displayed colour: the texture's average (avgColor, packed
-            // 0xAABBGGRR), or the tint for a colourised texture (type 2).
+            // A colourised texture (type 2) holds its tint in the colour
+            // attributes and the image's average in `avgColor` (packed
+            // 0xAABBGGRR). For any other, `avgColor` is the average and
+            // the attributes are the material's colour, as the two places
+            // of a stream file's record are.
             let colorized = a.get("type").map(String::as_str) == Some("2");
-            let texture_avg_rgba = t
+            let image_average = t
                 .get("avgColor")
                 .and_then(|v| v.parse::<u32>().ok())
                 .map(|c| c.to_le_bytes());
-            let avg_rgba = if colorized {
-                Some([rgb[0], rgb[1], rgb[2], 255])
+            let color = [rgb[0], rgb[1], rgb[2], 255];
+            // A document without the attributes states no color.
+            let stated = ["colorRed", "colorGreen", "colorBlue"]
+                .iter()
+                .any(|&k| a.contains_key(k));
+            let color = stated.then_some(color);
+            let (avg_rgba, texture_avg_rgba) = if colorized {
+                (color, image_average)
             } else {
-                texture_avg_rgba
+                (image_average, color)
             };
             // The image path is folder-relative ("./x.jpg"), or rooted
             // ("materials/<other>/x.jpg") when another material owns it.
@@ -644,12 +686,30 @@ fn material(
             colorize_type: num("colorizeType").unwrap_or(0.0) as u32,
         },
     };
-    Ok((id, m, block, source))
+    // What a layer color's material stores beside its color (§16.6).
+    let stored = num("trans")
+        .filter(|t| t.is_finite())
+        .map(|opacity| LayerColour {
+            opacity,
+            flag: a
+                .get("useTrans")
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(0),
+            promo: a.get("pbrPromoState").and_then(|v| v.parse::<u32>().ok()),
+        });
+    Ok((id, m, block, source, stored))
 }
 
 /// A material record as read: its id, the material, the dictionaries of
-/// its document and what else is kept for writing it again.
-type ReadMaterial = (u32, Material, Option<MaterialDictionaries>, MaterialSource);
+/// its document, what else is kept for writing it again, and what a layer
+/// color's material keeps.
+type ReadMaterial = (
+    u32,
+    Material,
+    Option<MaterialDictionaries>,
+    MaterialSource,
+    Option<LayerColour>,
+);
 
 /// The member a material record's preview (`0x32ce > 0x2134`) names.
 /// One that cannot be had is recorded in `diags`.
@@ -881,21 +941,41 @@ pub(crate) fn container_id(n: &Node<'_>) -> Option<u32> {
 /// Everything the model needs from one entity container.
 struct Built {
     run: GeometryRun,
+    /// What each of the run's images holds beside its placement.
+    image_own: Vec<crate::ImageOwn>,
     /// (defref, instance record offset, name, placement) per instance.
     instances: Vec<(PlacedInstance, usize, String)>,
     /// The hatch pattern id of each of `instances` (`0x1969`), by position.
     instance_hatch: Vec<Option<u32>>,
     /// The snaps (`0x139d`), without the definition they belong to.
     snaps: Vec<crate::Snap>,
+    /// The ids the entity list (`0x138e`) names, in order.
+    order: Vec<u64>,
+    /// The first and last edge each curve names (`0x4a3b`, `0x4a3c`), as
+    /// places in the run's edges, by the curve's place.
+    curve_ends: Vec<(usize, [usize; 2])>,
     /// The placements in the wrapper of a procedure's result (`0x13a4`).
     results: Vec<PlacedInstance>,
     guides: Vec<Guide>,
     /// The plane of each face, under its [`Planes::print`].
     planes: Vec<(u64, [f64; 4])>,
+    /// The unnamed flag bits of each face that has any, under its
+    /// [`Planes::print`].
+    face_bits: Vec<(u64, u8)>,
+    /// The box (`0x13a0`), inches.
+    bounds: Option<[f64; 6]>,
+    /// The payload of a box that is not six f64 values (R19.6).
+    odd_box: OddBox,
+    /// Of each arc curve: its place, the plane offset of its frame and
+    /// whether its angles are stored equal.
+    arcs: Vec<(usize, f64, bool)>,
     /// The dictionaries of the container's objects, by the owner they
     /// get once the run has its index.
     dictionaries: Vec<(RunOwner, Dicts)>,
 }
+
+/// The payload of a box `0x13a0` that is not six f64 values.
+type OddBox = Option<Vec<u8>>;
 
 /// An owner inside one run, before the run's index is known.
 #[derive(Clone, Copy)]
@@ -1215,16 +1295,20 @@ fn container(
             vertices_in.push(p);
         }
     }
+    let mut arcs = Vec::new();
     // Curves: the plain pool, then the arc pool (§16.4), indexed by id so
     // edges can name theirs.
     let mut curves = Vec::new();
     let mut curve_index: HashMap<u32, u32> = HashMap::new();
     let mut curve_members = Vec::new();
+    // The edge ids each curve names first and last (C6).
+    let mut end_ids: Vec<Option<[u32; 2]>> = Vec::new();
     if let Some(pool) = pool(n, PLAIN_CURVES, diags) {
         for c in pool.nodes(CURVE)? {
             let members = uint(c.get(CURVE_MEMBERS)).unwrap_or(0);
             own(RunOwner::Curve(curves.len()), attrs_of(&c));
             curve_index.insert(entity_id(&c)?, curves.len() as u32);
+            end_ids.push(stored_ends(&c));
             curve_members.push(members);
             curves.push(crate::Curve {
                 pid: entity_id(&c)?,
@@ -1240,6 +1324,8 @@ fn container(
             let m = |v: [f64; 3]| v.map(|x| x * M_PER_INCH);
             own(RunOwner::Curve(curves.len()), attrs_of(&c));
             curve_index.insert(entity_id(&c)?, curves.len() as u32);
+            end_ids.push(stored_ends(&c));
+            arcs.push((curves.len(), p[6], p[14] == p[15]));
             curves.push(crate::Curve {
                 pid: entity_id(&c)?,
                 members: uint(c.get(CURVE_MEMBERS)).unwrap_or(0),
@@ -1294,6 +1380,18 @@ fn container(
             });
         }
     }
+    // The curve ends as places among the edges read: the first edge an id
+    // names.
+    let mut edge_at: HashMap<u32, usize> = HashMap::new();
+    for (k, e) in edges.iter().enumerate() {
+        edge_at.entry(e.pid).or_insert(k);
+    }
+    let curve_ends: Vec<(usize, [usize; 2])> = (end_ids.iter().enumerate())
+        .filter_map(|(k, ids)| {
+            let [a, b] = (*ids)?;
+            Some((k, [*edge_at.get(&a)?, *edge_at.get(&b)?]))
+        })
+        .collect();
     let active_section = uint(n.get(ACTIVE_SECTION_PLANE));
     let mut sections = Vec::new();
     if let Some(pool) = pool(n, SECTION_PLANES, diags) {
@@ -1318,6 +1416,7 @@ fn container(
     let (mut loops, mut uses) = (0usize, 0usize);
     let mut faces = Vec::new();
     let mut planes = Vec::new();
+    let mut face_bits = Vec::new();
     if let Some(pool) = pool(n, FACES, diags) {
         for f in pool.nodes(FACE)? {
             let h = drawing(&f)?;
@@ -1387,7 +1486,12 @@ fn container(
                     }
                 },
             };
-            planes.push((Planes::print(&face, &vertices), plane));
+            let print = Planes::print(&face, &vertices);
+            planes.push((print, plane));
+            // The bits of hidden and shadows are the model's own.
+            if h.flags & !0x07 != 0 {
+                face_bits.push((print, h.flags & !0x07));
+            }
             faces.push(face);
         }
     }
@@ -1497,6 +1601,7 @@ fn container(
             });
         }
     }
+    let mut image_own = Vec::new();
     let mut images = Vec::new();
     if let Some(pool) = pool(n, IMAGES, diags) {
         for im in pool.nodes(IMAGE_PLACEMENT)? {
@@ -1512,6 +1617,16 @@ fn container(
                 layer: s.layer(h.layer),
                 casts_shadows: h.flags & 0x02 != 0,
                 receives_shadows: h.flags & 0x04 != 0,
+            });
+            // The name, GUID, paint and lock, as a placement's.
+            image_own.push(crate::ImageOwn {
+                name: text(x.get(INSTANCE_NAME)),
+                guid: x
+                    .get(0x1968)
+                    .map(|g| g.data.iter().map(|b| format!("{b:02x}")).collect())
+                    .unwrap_or_default(),
+                material: s.material(h.material).unwrap_or(0),
+                locked: h.flags & 0x20 != 0,
             });
         }
     }
@@ -1535,7 +1650,13 @@ fn container(
     };
     let top = n.get(ORDER).map(|r| id_list(r.data)).unwrap_or(0);
     Ok(Built {
+        face_bits,
+        bounds: (n.get(0x13A0)).and_then(|r| f64s::<6>(Some(r), r.off).ok()),
+        odd_box: (n.get(0x13A0))
+            .filter(|r| r.data.len() != 48)
+            .map(|r| r.data.to_vec()),
         planes,
+        arcs,
         run: GeometryRun {
             start,
             end,
@@ -1576,9 +1697,12 @@ fn container(
             polylines,
             images,
         },
+        image_own,
         instances,
         instance_hatch,
         snaps: snaps(n, diags)?,
+        order: n.get(ORDER).map(|r| packed_ids(r.data)).unwrap_or_default(),
+        curve_ends,
         results: match n.get(PROCEDURE_RESULT) {
             Some(w) => procedure_results(w, s, diags)?,
             None => Vec::new(),
@@ -1721,7 +1845,14 @@ pub(crate) fn parse_entries(
     version: String,
     header_revision: Option<u8>,
 ) -> Result<RawModel, Error> {
-    let mut m = parse_tree(zip, version)?;
+    let recorded = Recorded {
+        zip,
+        read: Default::default(),
+        left_out: Default::default(),
+    };
+    let mut m = parse_tree(&recorded, version)?;
+    let unnamed = recorded.unnamed();
+    m.diagnostics.extend(unnamed);
     let (meta, problems) = match zip.read("meta/meta.dat").ok().flatten() {
         Some(b) => crate::revision::read_meta(&b),
         None => (
@@ -1736,6 +1867,7 @@ pub(crate) fn parse_entries(
     );
     m.save_history = meta.history;
     m.carried.read_meta_strings(meta.strings);
+    m.carried.values.read_meta_77(meta.m77);
     for &i in &meta.unnumbered {
         m.carried.read_unnumbered(i, &m.save_history[i]);
     }
@@ -1752,21 +1884,142 @@ pub(crate) fn parse_entries(
     if let Some(r) = m.revision.filter(|r| *r > crate::Revision::NEWEST.number()) {
         // The tree describes itself: what the newer revision added is
         // skipped as unknown records, and everything known is read.
+        // The records skipped, and the records and entries carried.
+        let (records, entries) = m.carried.unrecognized.counts();
         let unknown_records = m
             .diagnostics
             .iter()
             .filter(
                 |d| matches!(d, Diagnostic::Skipped { class, .. } if class.starts_with("unknown ")),
             )
-            .count();
+            .count()
+            + records
+            + entries;
         m.diagnostics.push(Diagnostic::NewerRevision {
             revision: r,
             read_as: crate::Revision::NEWEST.number(),
             unknown_records,
         });
+        m.carried.unrecognized.read_newer(r);
         m.revision = Some(crate::Revision::NEWEST.number());
     }
     Ok(m)
+}
+
+/// The entries of `zip`, the names asked of them and the folders of owners
+/// that did not read. The readers ask only for `model.dat`, `meta/meta.dat`,
+/// the previews and what a record or a document of the file names; a search
+/// of a folder reads through [`Entries::peek`].
+struct Recorded<'a> {
+    zip: &'a dyn Entries,
+    read: std::cell::RefCell<HashSet<String>>,
+    left_out: std::cell::RefCell<HashSet<String>>,
+}
+
+/// Each folder whose entries the records name, with the top-level sections
+/// that hold those records.
+const FOLDER_SECTIONS: [(&str, &[u16]); 9] = [
+    ("classifications/", &[0x0205]),
+    ("environments/", &[0x0210]),
+    ("hatchpatterns/", &[0x0211]),
+    ("matched_photos/", &[0x0201, 0x0207]),
+    ("materials/", &[MATERIALS, LAYERS]),
+    ("scene_thumbnails/", &[0x0207]),
+    ("styles/", &[0x0206]),
+    ("thumbnails/", &[DEFINITIONS]),
+    ("watermarks/", &[0x0203, 0x0206]),
+];
+
+/// Leave out `materials/<folder>/` for a material record that did not read,
+/// or all of `materials/` when the record does not say which.
+fn leave_out_material(zip: &dyn Entries, rec: Option<&Node<'_>>) {
+    match rec.map(|r| text(r.get(0x32CC))).filter(|f| !f.is_empty()) {
+        Some(folder) => zip.leave_out(&format!("materials/{folder}/")),
+        None => zip.leave_out("materials/"),
+    }
+}
+
+impl Recorded<'_> {
+    /// One `Skipped` for each entry of a known folder that was never asked
+    /// for and lies in no left-out folder: nothing in the file names it
+    /// (design D8). An entry no pattern matches is carried instead. An entry
+    /// left out is covered by the diagnostic of its owner's failure.
+    fn unnamed(&self) -> Vec<Diagnostic> {
+        let read = self.read.borrow();
+        let left_out = self.left_out.borrow();
+        (self.zip.list().into_iter())
+            .filter(|(name, _)| {
+                name.contains('/')
+                    && !name.ends_with('/')
+                    && crate::archive_catalogue::is_known_entry(name)
+                    && !read.contains(name)
+                    && !left_out.iter().any(|f| name.starts_with(f.as_str()))
+            })
+            .map(|(name, size)| Diagnostic::Skipped {
+                class: format!("unknown archive entry {name}"),
+                at: 0,
+                bytes: size,
+            })
+            .collect()
+    }
+}
+
+impl Entries for Recorded<'_> {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.read.borrow_mut().insert(name.to_string());
+        self.zip.read(name)
+    }
+    fn list(&self) -> Vec<(String, usize)> {
+        self.zip.list()
+    }
+    fn peek(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.zip.read(name)
+    }
+    fn leave_out(&self, folder: &str) {
+        self.left_out.borrow_mut().insert(folder.to_string());
+    }
+}
+
+/// The content of each entry the catalogue does not hold, to be carried
+/// (design D8). Entries of equal content share one copy: a directory may
+/// list any number of names over the same stored bytes. An entry that does
+/// not read is reported, not carried.
+fn unrecognized_entries(
+    zip: &dyn Entries,
+    listed: &[(String, usize)],
+    names: Vec<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<(String, std::sync::Arc<[u8]>)> {
+    let mut out: Vec<(String, std::sync::Arc<[u8]>)> = Vec::new();
+    let mut by_print: HashMap<(usize, u32), Vec<usize>> = HashMap::new();
+    for name in names {
+        let content = match zip.read(&name) {
+            Ok(Some(content)) => content,
+            Ok(None) => continue,
+            Err(e) => {
+                let bytes = listed.iter().find(|(n, _)| *n == name).map_or(0, |x| x.1);
+                diagnostics.push(Diagnostic::Skipped {
+                    class: format!("unreadable archive entry {name}: {e}"),
+                    at: 0,
+                    bytes,
+                });
+                continue;
+            }
+        };
+        let print = (content.len(), crate::zip::crc32(&content));
+        let same = by_print.entry(print).or_default();
+        let shared = same
+            .iter()
+            .map(|&i| &out[i].1)
+            .find(|held| ***held == *content)
+            .cloned();
+        let content = shared.unwrap_or_else(|| {
+            same.push(out.len());
+            content.into()
+        });
+        out.push((name, content));
+    }
+    out
 }
 
 /// The model of `model.dat` and the entries it names.
@@ -1788,15 +2041,26 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             at,
             bytes: top_rec.off + top_rec.data.len() - at,
         });
+        // The sections past the damage name entries all the same.
+        for (folder, sections) in FOLDER_SECTIONS {
+            if sections.iter().any(|&tag| top.get(tag).is_none()) {
+                zip.leave_out(folder);
+            }
+        }
     }
-    report_unknown(&top, KNOWN_TOP, "top-level", &mut diagnostics);
     // `meta/meta.dat` shares the record format; its `0x66` record is the
     // model GUID (§16.1), new on every conversion.
-    let model_guid = zip
-        .read("meta/meta.dat")
-        .ok()
-        .flatten()
-        .and_then(|m| meta_guid(&m));
+    let meta = zip.read("meta/meta.dat").ok().flatten();
+    let model_guid = meta.as_deref().and_then(meta_guid);
+    // What the catalogue does not hold (design D8): carried at file level,
+    // skipped elsewhere.
+    let listed = zip.list();
+    let names: Vec<String> = listed.iter().map(|(n, _)| n.clone()).collect();
+    let outside = crate::archive_catalogue::scan(&dat, meta.as_deref(), &names);
+    diagnostics.extend(outside.skipped);
+    let unrecognized_entries =
+        unrecognized_entries(zip, &listed, outside.entries, &mut diagnostics);
+    let unrecognized_records = outside.records;
 
     // The hatch patterns that section planes, materials, instances and the
     // rendering options name (`archive_read_features`).
@@ -1818,12 +2082,22 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     // default material. Both are recorded.
     let mut dictionaries: Vec<(crate::Owner, Dicts)> = Vec::new();
     let mut carried = Carried::default();
+    carried
+        .unrecognized
+        .read(unrecognized_records, unrecognized_entries);
     // Carried once the features, which a preview also shows, are read.
     let mut previews: Vec<(usize, Vec<u8>)> = Vec::new();
-    if let Some(list) = section(&top, MATERIALS, &[0x30D4, 0x30D5], &mut diagnostics) {
+    // The ids of the materials, layers, styles and scenes (K1).
+    let mut object_ids = ObjectIds::default();
+    let before = diagnostics.len();
+    let list = section(&top, MATERIALS, &[0x30D4, 0x30D5], &mut diagnostics);
+    if diagnostics.len() > before {
+        zip.leave_out("materials/");
+    }
+    if let Some(list) = list {
         for r in list.all(0x32C8) {
             let node = Node::of(r);
-            let Ok((id, m, block, source)) = node
+            let Ok((id, m, block, source, _)) = node
                 .as_ref()
                 .map_err(|e| e.clone())
                 .and_then(|rec| material(zip, rec, &mut diagnostics))
@@ -1833,6 +2107,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     at: r.off - 6,
                     bytes: r.data.len() + 6,
                 });
+                leave_out_material(zip, node.as_ref().ok());
                 continue;
             };
             let Some(slot) = slot_of(materials.len()) else {
@@ -1848,6 +2123,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 folder_materials
                     .entry(text(rec.get(0x32CC)))
                     .or_insert(materials.len());
+                carried.read_material_folder(materials.len(), &m, text(rec.get(0x32CC)));
                 // Those of the document, then any the record holds under
                 // another name.
                 let mut d = Dicts::new();
@@ -1896,6 +2172,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 }
             }
             slots.material.insert(id, slot);
+            ObjectIds::push(&mut object_ids.materials, materials.len(), id);
             materials.push(m);
         }
     }
@@ -1910,20 +2187,31 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     // The current layer, by its id (§16.6).
     let current_layer =
         section(&top, LAYERS, &[0x3A98], &mut diagnostics).and_then(|n| uint(n.get(0x3A9A)));
-    if let Some(list) = section(&top, LAYERS, &[0x3A98, 0x3A99], &mut diagnostics) {
+    let before = diagnostics.len();
+    let list = section(&top, LAYERS, &[0x3A98, 0x3A99], &mut diagnostics);
+    if diagnostics.len() > before {
+        zip.leave_out("materials/");
+    }
+    if let Some(list) = list {
         for r in list.all(0x3C8C) {
             // A damaged layer is skipped and recorded; entities on it fall
             // back to the default layer.
-            let layer = (|| -> Result<(u32, Layer, Option<Vec<u8>>), Error> {
+            let layer = (|| -> Result<ReadLayer, Error> {
                 let l = Node::of(r)?;
                 let id = entity_id(&l)?;
                 // 0x3c8f embeds the layer's colour material, Layer_<name>.
                 let mut preview = None;
+                let mut folder = None;
+                let mut colour_id = 0;
+                let mut stored = None;
                 let rgba = match l.get(0x3C8F) {
                     Some(r) => match Node::of(r)?.node(0x32C8)? {
                         Some(m) => {
-                            let colour = material(zip, &m, &mut diagnostics)?.1;
+                            let (cid, colour, _, _, kept) = material(zip, &m, &mut diagnostics)?;
+                            colour_id = cid;
+                            stored = kept;
                             preview = material_preview(zip, &m, &mut diagnostics);
+                            folder = Some(text(m.get(0x32CC)));
                             match colour {
                                 Material::Solid { rgba, .. } => [rgba[0], rgba[1], rgba[2], 255],
                                 Material::Textured { .. } => [0, 0, 0, 255],
@@ -1934,21 +2222,33 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     None => [0, 0, 0, 255],
                 };
                 Ok((
-                    id,
+                    [id, colour_id],
                     Layer {
                         name: text(l.get(0x3C8D)),
                         visible: uint(l.get(0x3C8E)).unwrap_or(0) == 0,
                         rgba,
                     },
                     preview,
+                    folder,
+                    stored,
                 ))
             })();
-            let Ok((id, layer, preview)) = layer else {
+            let Ok(([id, colour_id], layer, preview, folder, stored)) = layer else {
                 diagnostics.push(Diagnostic::Skipped {
                     class: "layer".into(),
                     at: r.off - 6,
                     bytes: r.data.len() + 6,
                 });
+                // The folder of its colour material, where it has one.
+                let colour = Node::of(r).and_then(|l| match l.get(0x3C8F) {
+                    Some(c) => Node::of(c)?.node(0x32C8),
+                    None => Ok(None),
+                });
+                match colour {
+                    Ok(Some(m)) => leave_out_material(zip, Some(&m)),
+                    Ok(None) => {}
+                    Err(_) => leave_out_material(zip, None),
+                }
                 continue;
             };
             let Some(slot) = slot_of(layers.len()) else {
@@ -1968,8 +2268,17 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             if let Some(jpeg) = preview {
                 carried.read_layer_preview(layers.len(), &layer, jpeg);
             }
+            if let Some(folder) = folder {
+                carried.read_layer_folder(layers.len(), &layer, folder);
+            }
+            if let Some(stored) = stored {
+                carried.read_layer_colour(layers.len(), &layer, stored);
+            }
             slots.layer.insert(id, slot);
             layer_ids.push(id);
+            if id != 0 || colour_id != 0 {
+                object_ids.layers.push((layers.len(), [id, colour_id]));
+            }
             layers.push(layer);
         }
     }
@@ -1986,6 +2295,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     // definitions in file order, so a name a later definition shares
     // with an earlier one gets a suffix (§16.5).
     let mut thumbnail_names_taken = crate::archive_build::FolderNames::default();
+    let before = diagnostics.len();
     if let Some(sec) = pool(&top, DEFINITIONS, &mut diagnostics) {
         for lrec in sec.all(0x1770) {
             let Some(list) = pool(&Node::of_lenient(lrec).0, 0x1771, &mut diagnostics) else {
@@ -2064,12 +2374,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     .map(|i| text(i.get(0x232A)))
                     .filter(|p| !p.is_empty());
                 let def_name = text(d.get(DEFINITION_NAME));
-                let safe = crate::archive_build::folder_name(&def_name, &mut thumbnail_names_taken);
+                let safe = crate::archive_build::entry_name(&def_name, &mut thumbnail_names_taken);
                 // A file from elsewhere names the entry after the
                 // definition as it is; a suffixed name says an earlier
                 // definition owns the plain entry.
                 let first =
-                    safe == crate::archive_build::folder_name(&def_name, &mut HashSet::new());
+                    safe == crate::archive_build::entry_name(&def_name, &mut HashSet::new());
+                let named_entry = named.clone().filter(|p| matches!(zip.read(p), Ok(Some(_))));
                 let thumbnail = named
                     .and_then(|p| zip.read(&p).ok().flatten())
                     .or_else(|| zip.read(&format!("thumbnails/{safe}.png")).ok().flatten())
@@ -2098,10 +2409,15 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     timestamp,
                     provenance,
                     (thumbnail, thumbnail_camera),
+                    named_entry,
                     uint(d.get(0x1582)).unwrap_or(1) != 0,
                 ));
             }
         }
+    }
+    // A definition lost or cut short took the name of its preview with it.
+    if diagnostics.len() > before {
+        zip.leave_out("thumbnails/");
     }
     let mut definitions = Vec::with_capacity(defs.len());
     let mut definition_links = Vec::with_capacity(defs.len());
@@ -2115,11 +2431,34 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     let mut snap_list: Vec<crate::Snap> = Vec::new();
     let mut result_list: Vec<(usize, Vec<PlacedInstance>)> = Vec::new();
     let mut planes = Planes::default();
+    let mut as_read = AsRead::default();
+    // The box of each run, by its place in `geometry`.
+    let mut bounds_read: Vec<(usize, Option<[f64; 6]>, OddBox)> = Vec::new();
+    let mut arc_values = Arcs::default();
+    let mut image_own = std::collections::BTreeMap::new();
+    // The entity lists by id, resolved once the model holds every entity
+    // they can name (C5), and the curve ends (C6).
+    let mut order_ids: Vec<(usize, Vec<u64>)> = Vec::new();
+    let mut entity_order = crate::entity_order::EntityOrder::default();
     let mut take = |b: Built,
                     geometry: &mut Vec<GeometryRun>,
                     dictionaries: &mut Vec<(crate::Owner, Dicts)>| {
         for &(print, plane) in &b.planes {
             planes.read(print, plane);
+        }
+        for &(print, bits) in &b.face_bits {
+            as_read.read_face_bits(print, bits);
+        }
+        bounds_read.push((geometry.len(), b.bounds, b.odd_box.clone()));
+        for &(at, offset, equal) in &b.arcs {
+            let Some(c) = b.run.curves.get(at) else {
+                continue;
+            };
+            let Some(a) = &c.arc else { continue };
+            arc_values.read_offset(c.pid, a, offset);
+            if equal {
+                arc_values.read_equal_angles(c.pid, a);
+            }
         }
         for (k, (p, at, name)) in b.instances.into_iter().enumerate() {
             if let Some(Some(h)) = b.instance_hatch.get(k) {
@@ -2156,6 +2495,17 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 .into_iter()
                 .map(|(o, d)| (o.owner(run, first_guide), d)),
         );
+        for (k, o) in b.image_own.into_iter().enumerate() {
+            if o != *crate::ImageOwn::NONE {
+                image_own.insert((run, k), o);
+            }
+        }
+        for (k, ends) in b.curve_ends {
+            entity_order.read_curve_ends(run, k, ends);
+        }
+        if !b.order.is_empty() {
+            order_ids.push((run, b.order));
+        }
         geometry.push(b.run);
     };
     let (fonts, font_ids) = match crate::archive_settings::fonts(&top) {
@@ -2170,9 +2520,16 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         }
     };
     let mut texts = Vec::new();
+    // The records of a text that the writer would not write, by its place.
+    let mut text_records = Vec::new();
     let mut dimensions = Vec::new();
     let mut radial_dimensions = Vec::new();
-    for (id, name, guid, ents, rec, behavior, timestamp, provenance, preview, flag) in &defs {
+    let mut thumbnail_paths = Vec::new();
+    for (id, name, guid, ents, rec, behavior, timestamp, provenance, preview, named, flag) in &defs
+    {
+        if let Some(path) = named {
+            thumbnail_paths.push((definitions.len(), path.clone()));
+        }
         definition_links.push((*id, definitions.len()));
         if let Ok(h) = drawing(ents) {
             let d = read_dictionaries(h.attrs);
@@ -2213,10 +2570,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             crate::archive_settings::radial_dimensions(ents, &font_ids, Some(*id as usize), &slots),
         ) {
             (Ok(t), Ok(dm), Ok(rd)) => {
-                for (x, d) in t {
+                for (x, d, records) in t {
                     if !d.is_empty() {
                         dictionaries.push((crate::Owner::Text(texts.len()), d));
                     }
+                    text_records.extend(records.map(|r| (texts.len(), r)));
                     texts.push(x);
                 }
                 for (x, d) in dm {
@@ -2303,10 +2661,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             crate::archive_settings::radial_dimensions(&root, &font_ids, None, &slots),
         ) {
             (Ok(t), Ok(dm), Ok(rd)) => {
-                for (x, d) in t {
+                for (x, d, records) in t {
                     if !d.is_empty() {
                         dictionaries.push((crate::Owner::Text(texts.len()), d));
                     }
+                    text_records.extend(records.map(|r| (texts.len(), r)));
                     texts.push(x);
                 }
                 for (x, d) in dm {
@@ -2341,6 +2700,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     // geometry does not depend on it.
     let mut lenient = |section: &str, tag: u16, ok: bool| {
         if !ok {
+            for (folder, sections) in FOLDER_SECTIONS {
+                if sections.contains(&tag) {
+                    zip.leave_out(folder);
+                }
+            }
             let r = top.get(tag);
             diagnostics.push(Diagnostic::Skipped {
                 class: format!("{section} section"),
@@ -2380,12 +2744,15 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             }
         }
     }
-    let rendering = match top.node(0x01FB).and_then(|n| {
+    // The display settings with their paint-tool flag and their records,
+    // which the current-settings document may override (§16.14).
+    let view = match top.node(0x01FB).and_then(|n| {
         n.map(|r| {
             let n = r.need(0x733C)?;
+            let records: Vec<(u16, Vec<u8>)> =
+                n.kids.iter().map(|k| (k.tag, k.data.to_vec())).collect();
             let ro = crate::archive_settings::rendering(&n);
-            carried.read_paint_flag(Site::View, "", &ro, crate::archive_settings::paint_flag(&n));
-            Ok(ro)
+            Ok((ro, crate::archive_settings::paint_flag(&n), records))
         })
         .transpose()
     }) {
@@ -2412,19 +2779,44 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             Default::default()
         }
     };
+    // A setting the current-settings document holds is its value, which
+    // SketchUp shows; the records' own values are carried (§16.14). The
+    // fingerprints below are taken of the settings so read.
+    let mut own_row_display = Vec::new();
+    let rendering = view.map(|(mut ro, paint, records)| {
+        own_row_display = records
+            .iter()
+            .filter(|r| matches!(r.0, 0x7384 | 0x7387))
+            .cloned()
+            .collect();
+        if let Some((document, _, _, held)) = &st.current_document {
+            let read = ro.clone();
+            crate::settings::overlay_items(&mut ro, document, held);
+            carried.read_display_records(&ro, &read, records);
+        }
+        carried.read_paint_flag(Site::View, "", &ro, paint);
+        ro
+    });
     let layer_index: HashMap<u32, usize> = slots
         .layer
         .iter()
         .map(|(id, i)| (*id, *i as usize - 1))
         .collect();
-    let (scenes, selected_scene) =
-        match crate::archive_settings::scenes(&top, &st.names, &layer_index, zip, &mut carried) {
-            Ok(s) => s,
-            Err(_) => {
-                lenient("scenes", 0x0207, false);
-                (Vec::new(), None)
-            }
-        };
+    let mut unread_previews = Vec::new();
+    let (scenes, selected_scene, scene_ids, photo_ids) = match crate::archive_settings::scenes(
+        &top,
+        &st.names,
+        &layer_index,
+        zip,
+        &mut carried,
+        &mut unread_previews,
+    ) {
+        Ok(s) => s,
+        Err(_) => {
+            lenient("scenes", 0x0207, false);
+            (Vec::new(), None, Vec::new(), Vec::new())
+        }
+    };
     let axes = match top.node(0x01FC).and_then(|n| {
         n.map(|a| crate::archive_settings::axes(&a.need(0x4650)?))
             .transpose()
@@ -2458,6 +2850,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             lenient("attributes", k.tag, false);
         }
     }
+    diagnostics.extend(unread_previews);
     // The model's properties (§16.8), a dictionary of the model's own.
     let own = read_dictionaries(top.get(0x0209));
     if !own.is_empty() {
@@ -2490,6 +2883,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     }
 
     let material_folders = folder_materials.keys().cloned().collect();
+    let mut bare_procedures = Vec::new();
     let mut features = crate::archive_read_features::features(
         &top,
         zip,
@@ -2501,8 +2895,10 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             snaps: snap_list,
             results: result_list,
             definition_links: &definition_links,
+            bare_procedures: &mut bare_procedures,
             carried: &mut carried,
             material_folders: &material_folders,
+            object_ids: &mut object_ids,
         },
         &mut diagnostics,
     );
@@ -2519,18 +2915,24 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         carried.read_material_preview(i, &materials[i], &d, &features, jpeg);
     }
     carried.read_current_text(&st.styles, st.active, &features, st.current_text);
+    carried.read_current_guid(&st.styles, st.active, &features, st.current_guid);
     if let Some((i, s)) = st.active.and_then(|i| Some((i, st.styles.get(i)?))) {
         carried.read_active_style(i, &s.guid, s.settings.clone());
     }
+    let active = st.active.and_then(|i| st.styles.get(i));
+    carried.read_own_row_display(rendering.as_ref(), active, own_row_display);
     let working = st
         .current_document
-        .map(|(settings, items, strokes)| crate::WorkingStyle {
+        .map(|(settings, items, strokes, _)| crate::WorkingStyle {
             settings,
             items,
             strokes,
             as_read: rendering.clone(),
             hatch_as_read: features.render_hatch.clone(),
-            record_as_read: features.current_style.clone(),
+            modified_as_read: st.modified,
+            stream: None,
+            active_as_read: None,
+            active_changed: false,
         });
     carried.read_styles(st.documented, working);
     carried.read_option_sets(option_sets(top.get(0x0200)), &attrs, &units, &animation);
@@ -2575,8 +2977,22 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         })
         .collect();
     let geo_located = crate::model::geo_located_in(&dictionaries);
+    object_ids.styles = st.ids;
+    object_ids.scenes = scene_ids;
+    object_ids.photos = photo_ids;
+    crate::ObjectIds::places(
+        &mut object_ids.definitions,
+        definition_links.iter().copied(),
+    );
+    crate::ObjectIds::places(
+        &mut object_ids.fonts,
+        font_ids.iter().map(|(&id, &at)| (id, at)),
+    );
+    crate::archive_settings::watermark_ids(&top, zip, &mut object_ids);
     let mut model = RawModel {
         carried,
+        object_ids,
+        image_own,
         container: crate::ctx::Container::Archive,
         version,
         model_guid,
@@ -2596,9 +3012,16 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             // `0x0205 > 0x6784`: path, name, and the entry that holds the
             // schema (§16.1).
             let mut out = Vec::new();
-            if let Some(sec) = top.get(0x0205).and_then(|r| Node::of(r).ok()) {
+            let section = top.get(0x0205).map(Node::of);
+            if matches!(section, Some(Err(_))) {
+                zip.leave_out("classifications/");
+            }
+            if let Some(Ok(sec)) = section {
                 for c in sec.kids.iter().filter(|k| k.tag == 0x6784) {
-                    let Ok(c) = Node::of(*c) else { continue };
+                    let Ok(c) = Node::of(*c) else {
+                        zip.leave_out("classifications/");
+                        continue;
+                    };
                     let entry = text(c.get(0x6787));
                     let Some(data) = zip.read(&entry).ok().flatten() else {
                         continue;
@@ -2630,6 +3053,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         text_defaults,
         dimension_defaults,
         anti_aliased_textures,
+        style_modified: st.modified,
         app_session_count,
         revision: None,
         save_history: Vec::new(),
@@ -2643,7 +3067,41 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     };
     let mut carried = std::mem::take(&mut model.carried);
     carried.read_planes(planes);
+    carried.read_arcs(arc_values);
+    for (at, records) in text_records {
+        as_read.read_text(&model.texts[at], records);
+    }
+    let prints = crate::archive_build::container_prints(&model);
+    for (run, bounds, odd) in bounds_read {
+        if let Some(&print) = prints.get(run) {
+            as_read.read_container(print, bounds, odd);
+        }
+    }
+    carried.read_as_read(as_read);
     carried.read_dictionaries(&model, nested);
+    let word = (top.node(0x01FF).ok().flatten())
+        .and_then(|s| s.node(0x5FB4).ok().flatten())
+        .and_then(|r| <[u8; 4]>::try_from(r.get(0x5FC5)?.data).ok());
+    if let Some(word) = word {
+        carried
+            .values
+            .read_dimension_word(model.dimension_defaults.as_ref(), word);
+    }
+    for procedure in &model.features.procedures {
+        if bare_procedures.contains(&procedure.definition) {
+            carried.values.read_bare_procedure(procedure);
+        }
+    }
+    for (index, path) in &thumbnail_paths {
+        carried.read_thumbnail_name(&model, *index, path);
+    }
+    carried.values.settle_styles(&model);
+    let bare = crate::archive_settings::watermarks_without_fitting(&top, zip);
+    carried.values.read_bare_watermarks(&model, &bare);
+    for (run, ids) in order_ids {
+        entity_order.read_list(run, crate::entity_order::by_ids(&model, run, &ids));
+    }
+    carried.read_entity_order(entity_order);
     model.carried = carried;
     Ok(model)
 }

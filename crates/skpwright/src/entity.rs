@@ -189,6 +189,10 @@ pub enum Entity {
         layer: u16,
         /// 0x02 casts shadows, 0x04 receives shadows (§16.4).
         flags: u8,
+        /// The material painted on the image (0 = none).
+        material: u16,
+        /// The name, GUID and lock, as a placement's.
+        more: Box<InstanceMore>,
     },
     VersionMap {
         entries: Vec<(String, u32)>,
@@ -404,6 +408,9 @@ pub struct TextBody {
     pub anchor_entity: Child,
     /// The instances leading to the anchor's entity.
     pub anchor_path: Vec<Child>,
+    /// The second entity, of an anchor where two edges meet.
+    pub anchor_second: Child,
+    pub anchor_second_path: Vec<Child>,
     /// Inches for a pushpin leader, screen space otherwise.
     pub leader_offset: [f64; 3],
     pub view_direction: [f64; 3],
@@ -884,8 +891,9 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
     ar.take(4)?;
     let anchor_point = [ar.f8()?, ar.f8()?, ar.f8()?];
     let anchor_entity = ar.read_object()?;
-    ar.read_object()?; // a second entity (null on every corpus text)
+    let anchor_second = ar.read_object()?;
     let mut anchor_path = Vec::new();
+    let mut anchor_second_path = Vec::new();
     for k in 0..2 {
         let n = ar.u4()? as usize;
         if n > 64 {
@@ -895,6 +903,8 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
             let step = ar.read_object()?; // instance path
             if k == 0 {
                 anchor_path.push(step);
+            } else {
+                anchor_second_path.push(step);
             }
         }
     }
@@ -922,6 +932,8 @@ fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
             anchor_point,
             anchor_entity,
             anchor_path,
+            anchor_second,
+            anchor_second_path,
             leader_offset,
             view_direction,
             leader,
@@ -1060,6 +1072,10 @@ fn r_cimage(ar: &mut CArchive) -> Result<Entity, Stall> {
     let hidden = drawbase[2] != 0;
     let flags = drawing_flags(drawbase);
     let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
+    let (material, locked) = (
+        u16::from_le_bytes([drawbase[0], drawbase[1]]),
+        drawbase[7] != 0,
+    );
     // The image definition's object pointer, as an instance's (§4o).
     let defref = match ar.read_object()? {
         Child::Obj(i) | Child::Ref(i) => u32::try_from(i).unwrap_or(u32::MAX),
@@ -1069,8 +1085,8 @@ fn r_cimage(ar: &mut CArchive) -> Result<Entity, Stall> {
     for slot in transform.iter_mut() {
         *slot = ar.f8()?;
     }
-    let _name = ar.utf16()?;
-    ar.take(16)?; // GUID
+    let name = ar.utf16()?;
+    let guid: [u8; 16] = ar.take(16)?.try_into().unwrap_or([0; 16]);
     Ok(Entity::Image {
         pid,
         defref,
@@ -1078,6 +1094,14 @@ fn r_cimage(ar: &mut CArchive) -> Result<Entity, Stall> {
         hidden,
         layer,
         flags,
+        material,
+        more: Box::new(InstanceMore {
+            name,
+            guid,
+            casts_shadows: flags & 0x02 != 0,
+            receives_shadows: flags & 0x04 != 0,
+            locked,
+        }),
     })
 }
 
@@ -1600,7 +1624,7 @@ fn r_cmaterial(ar: &mut CArchive) -> Result<Entity, Stall> {
         }
         _ => return Err(Stall::new("<material texture flag>", ar.pos, ar.map.len())),
     }
-    ar.take(4)?; // RGBA (solid color; textured: second average color)
+    ar.take(4)?; // RGBA (the material's color)
     let empty = ar.utf16()?;
     if !empty.is_empty() {
         return Err(Stall::new("<material tail>", ar.pos, ar.map.len()));

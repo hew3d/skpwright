@@ -253,6 +253,21 @@ records, and `material.xml` and `style.xml` names. The rows are
 `{24.0.594}` (14), `{25.0.634}` (17), `{26.2.0}` (17) and `{27.0.267}`
 (18).
 
+A model read from a file of 2021 to 2027 and written at that file's
+release is the exception: it takes the file's own build row, with the
+file's label and layout, so the values kept at the own row alone
+survive. A label and revision the table lists on one line only is that
+row, whatever line the last history entry suggests. A build the table
+does not list takes a stand-in: a row of its release with its model
+revision, on its side of every label gate, of its own line where there
+is one, and of those the highest label not above the file's. The file
+keeps its own label and its save history as read. With no stand-in, as
+for a label its revision contradicts (`corpus/2027/rev-ver-25.skp`),
+the release's public row is written and keeps what it has a place for.
+The public row is also taken where it holds something of the model that
+the own row cannot, and loses nothing the own row keeps: a model set
+live, read from a build without that setting.
+
 Inside the crate, and for a caller with the `unstable` feature, an
 archive write names its target in one of three ways
 (`unstable::ArchiveTarget`, taken by `Model::to_archive` and
@@ -303,7 +318,7 @@ reference, and instance paths resolve through instances only.
 | camera `0x01fa`, rendering `0x01fb`, shadows `0x0204`, axes `0x01fc` | the typed settings; undecoded records at their constant values |
 | line styles `0x0208` | the twelve stock patterns of every file |
 | hatch patterns `0x0211`, environments `0x0210`, procedure registry `0x0215`, coordinate reference system `0x0218` | `Model::features`. A row of 2027 writes `0x0211`, `0x0215` and `0x0218` for every model, empty without the feature; no other row writes them |
-| materials `0x01f7` | one `0x32c8` per material plus its `materials/<folder>/material.xml` and image entry; folder names as SketchUp derives them (`*N` → `_N`), shared images referenced by archive path |
+| materials `0x01f7` | one `0x32c8` per material plus its `materials/<folder>/material.xml` and image entry; a folder as read while the owner's name is as read, else derived from the name (`SKP_FORMAT.md` §16.6), shared images referenced by archive path |
 | layers `0x01f8` | one `0x3c8c` per layer with its embedded `Layer_<name>` color material and XML |
 | fonts, text and dimension defaults | `Model::fonts`, `text_defaults`, `dimension_defaults` |
 | definitions `0x01f9` | one `0x157c` per definition: its entity container, GUID, name, kind, timestamp, behavior; no thumbnail (`0x1585` omitted) |
@@ -475,8 +490,9 @@ reads them back to an equal `Features`, for every file of `corpus/2027`
 - **Archive entries.** A pattern's definition and preview go in
   `hatchpatterns/<name>/` and `<name>_1/`, an environment's settings,
   image and preview in `environments/<name>/`, a physically based
-  material's maps beside its `material.xml`; folder names are made as for
-  materials (`SKP_FORMAT.md` §16.6) and de-duplicated. Images are written
+  material's maps beside its `material.xml`; pattern and environment folder
+  names replace the characters a material's does (`SKP_FORMAT.md` §16.6)
+  and are de-duplicated with a number. Images are written
   as held. A pattern or environment that holds no preview gets no preview
   entry and no preview record (SketchUp's own files always have one; the
   list item reads without it). The XML documents are written in the order
@@ -509,18 +525,34 @@ reads them back to an equal `Features`, for every file of `corpus/2027`
 ### Values carried from a read file
 
 A file holds values the public model has no field for. A model read
-from an archive file carries them in a hidden field, `RawModel::carried`,
+from a file carries them in a hidden field, `RawModel::carried`,
 which is in no JSON, comparison or C structure, and which no stable
 call returns. One rule governs every
 value: the reader stores it beside the position and name of the thing
 that owns it and a fingerprint of that owner's fields, and the writer
 uses it only while an owner with the same name is at that position and
 its fingerprint is unchanged. Otherwise the writer writes the row's
-default and says nothing. A row that has no record for a value drops
-it. A face's plane is the exception: its fingerprint alone finds it, a
-stream file gives it too and both containers are written with it. A
-stream-container target uses no other carried value. A model built in
-code carries nothing, and one read from a stream file only the planes.
+default, and a row or a container that has no place for a value leaves
+it out. A face's plane is the exception to the key: its fingerprint
+alone finds it.
+
+A value that is not written as read is counted. Each write gives one
+note per family of values, of kind `CarriedValueReplaced` with the
+`CarriedFamily` and the summed count: "2 display records of the file
+read are not in the written file as read: their owners changed, or the
+target has no place for them". Three cases give no count: the value
+written in its place is equal to the one read, the value is the one the
+writer gives an owner that carries nothing, or the value is a
+definition's own layer record at an archive write. That record is
+content SketchUp does not use and its own conversion drops (2,589 of
+them are carried, from 30 files of the corpus); a stream write puts it
+back byte for byte.
+
+Both readers fill the field. A stream file gives the face planes, the
+entity order, a scene's thumbnail flag, a material's stored transparency
+and a layer color's stored values, which the archive writer uses too,
+and the stream-only values of the table's last rows. A model built in
+code carries nothing.
 
 The calls of `Model` keep each value with its owner. A value is keyed
 by its owner's position, and adding, removing or moving an entity
@@ -552,8 +584,22 @@ the new number of dictionaries.
 | the stored current-settings document | the display settings and the section hatch | generated |
 | the stored bytes of a dictionary's nested block `0x36b0` | the owner, that dictionary and its children | generated from `Dictionary::children` |
 | a face's plane `0x0dad` | the face's persistent id, vertices and normal | the offset midway between the face's vertices |
+| a scene's thumbnail flag: `0x7157`, or the first thumbnail byte of a stream scene | the scene's name, while it holds no thumbnail | 1 |
+| the display records `0x7384` and `0x7387` | the view's display settings and the active style's items 8101 and 8104 | nothing; they are written at the file's own row alone |
+| the display records whose values the current-settings document overrides | the view's display settings | the settings' values |
+| the GUID `0x6b6d` of the current-settings record | the active style and the record | the active style's |
+| the folder `0x32cc` of a material and of a layer color material | the owner's name | derived from the name (`SKP_FORMAT.md` §16.6) |
+| a material's stored transparency and flag | the material's name, colors and opacity | derived from the opacity |
+| a layer color's opacity, flag and promo state | the layer's name and color | opacity 0 for `Layer0` and 0.5 for any other layer, flag clear; the promo state where the row holds the attribute |
+| the order of a container's entities (`0x138e`; the `entities` list of a stream file) | the entities, by their places in the model's lists | edges, faces, instances, then the annotations; an entity the list does not name follows in that order |
+| a curve's first and last edge `0x4a3b`, `0x4a3c` | the curve, while both edges are its members | derived |
+| a full circle's end angle equal to its start, and an arc's stored plane offset | the arc | 2π; the computed offset |
+| a container's flags and box, a face's flag bit `0x40`, a text's `0x55fe`, a text without `0x55ff` | the container's content; the face; the text | worked out again; the bit clear, and written at rows of 2027 alone; the writer's `0x55fe`; `0x55ff` present at every row but the file's own |
+| meta `0x77`, the dimension word `0x5fc5`, a procedure without `0x7ec6`, a style without `0x6b70`, a watermark without `0x2eee` and `0x2eef`, the entry name of a definition thumbnail | the model; the dimension defaults; the procedure; the style; the watermark; the definition's name and image | the row's value or record. Kept at the file's own build row alone |
+| stream files: a definition's own layer record and the 43 bytes after its timestamp, a guide line's four tail bytes, a loop's convexity byte, a saved style's items, the pairs of `PrintOptions`, an empty attribute container of releases 4 to 6 | the definition; the guide line; the face and the loop's place; the style; the model's options; the owner | the writer's encoding of the model (`stream_defaults.rs`). The reader keeps a field only where the file differs from that |
+| records and archive entries the catalogue does not hold | none: they belong to the file | left out |
 
-Six of these have conditions of their own.
+Seven of these have conditions of their own.
 
 - **Option sets.** The row decides which sets exist: a five-set row adds
   an empty `PrintOptions` to a source that held four, and a four-set row
@@ -602,6 +648,24 @@ Six of these have conditions of their own.
   not by the face's place in its list: removing a face leaves the planes
   of the others. A face that is built in code, or whose vertices or
   normal changed, has no carried plane.
+- **Records and entries the reader does not know.** A catalogue
+  (`archive_catalogue.rs`) lists every (parent, tag) pair of `model.dat`
+  and `meta/meta.dat` and every entry-name pattern that a committed file
+  holds or the writer writes. Three kinds of content outside it are
+  carried: a child of `0x01f4`, or of a settings section directly under
+  it (the camera, rendering options, axes, option sets, shadow info and
+  the model's behavior); a child of the top record `0x0064` of
+  `meta.dat`; and an archive entry whose name matches no pattern. A
+  carried record is written after every known child of its parent and a
+  carried entry last before `model.dat`, each in the order read. They go
+  back at the file's own row and at a row of a higher model revision.
+  Any other row and every stream release leaves them out, and so does a
+  write in which a persistent id read from the file has a new value,
+  since a record might name it. The web app opens a file with such
+  content and its download holds none of it (`SKP_FORMAT.md` §17.7). An
+  unknown record anywhere else is not carried: it is one
+  `Diagnostic::Skipped`, and so is an entry in a known folder that
+  nothing in the file names.
 
 Dictionary values of the time, eight-byte, vector and direction types
 (`0x38ac`, `0x38af`, `0x38b4`, `0x38b5`; `SKP_FORMAT.md` §16.8) are
@@ -663,7 +727,7 @@ from a `Model` does not.
 
 | what | written as |
 |---|---|
-| the box corner values in `0x34bc` | the constants |
+| the camera's `0x34c6`, `0x34c7` and `0x34c8` in `0x34bc`, and the other records `UNDECODED.md` lists as constants | the constants. A file that holds another value loses it with no note |
 | an option set other than the five the rows hold | left out |
 | images attached to a style beyond its strokes and watermarks | left out |
 | a scene thumbnail that is not a PNG | left out |
@@ -677,7 +741,6 @@ from a `Model` does not.
 | what | written as |
 |---|---|
 | a definition's point (`DefinitionRef::point`), which a stream file stores | left out |
-| the average color of a texture that is not colorized, where it differs from the material's color | left out: `material.xml` has one `avgColor`, and the material's color is written there. A stream file holds both, and they differ by rounding in nine files of `corpus/2017` (`pin-one.skp`: color 203, 176, 126; average 204, 176, 127). SketchUp's conversion keeps one value too |
 | a named style's default section fill style, on | off, with a note |
 
 **Where a written file differs from a save of its release.**
@@ -837,36 +900,43 @@ which a 2026 file has no place for); a guide point's undecoded byte; the
 file written from a model leaves these out or writes the default; a
 lossless rewrite of a file (`File17`) keeps them. None changes what
 SketchUp shows or what it writes back when it re-saves the file, which
-is why a `Model` does not carry them:
+is why the public model has no field for them. Where a row says "as
+read", the hidden field carries the value ("Values carried from a read
+file"):
 
 | what | written as |
 |---|---|
-| a transparency the flag does not apply; a solid's color alpha | the effective transparency; the opacity × 255, truncated |
+| a transparency the flag does not apply | as read while the material's name, colors and opacity are as read; else the effective transparency |
 | an image's GUID | fresh |
 | the stored plane offset of a built or edited face | the offset midway between the face's vertices |
-| the loop flag SketchUp clears on some loops of curves | whether the ring is convex |
-| a definition's own copy of the default layer: its color and transparency field | the model's default layer's |
+| the loop flag SketchUp clears on some loops of curves | as read while the face is as read; else whether the ring is convex |
+| a definition's own copy of the default layer: its color and transparency field | as read while the definition is as read; else the model's default layer's, with the transparency 0.5 at releases 2018 to 2020 |
 | the persistent id counter | one past the highest id written |
-| a full circle's end angle, 0 in some files | 2π |
+| a full circle's end angle, equal to its start in some files | as read while the arc is as read; else 2π |
 | the template a document was started from (`doc_name`) | empty |
-| the option-set format version | 2, a default document's |
+| the option-set format version | 2, a default document's; 3 with an empty `PrintOptions` at releases 2018 to 2020, as every save of those releases holds |
 | the flag set when the current settings differ from the active style | the source's; after an edit of `Model::rendering`, set only where a style setting differs from the active style. An edit of the active style's own scalar settings sets it; an edit of a watermark, a stroke or the section hatch alone does not (for the hatch a candidate, `corpus/2027/g-render-hatch.skp`) |
-| a scene with neither a thumbnail nor its flag | the flag set, no thumbnail |
+| a scene with neither a thumbnail nor its flag | the flag as read while the scene's name is as read; else the flag set, no thumbnail |
 | whether the paint tool was active at save time (2026 `0x7382`) | not active; as read for a model read from an archive file |
-| the order of a list's top-level entities: SketchUp interleaves edges, faces and back-references in the order they were made (`0x138e` in 2026) | edges, then faces, then instances, images, guides, polylines, sections and annotations |
+| the order of a list's top-level entities: SketchUp interleaves edges, faces and back-references in the order they were made (`0x138e` in 2026) | the order read; an entity the list read does not name follows as edges, then faces, then instances, images, guides, polylines, sections and annotations |
 
 Every length is written as the inch value its reader turns back into
 the very meters, and a vertex as the inches the file stored while they
 still give its meters (`Mesh::vertices_in`), so vertices keep their
-bits. Two precision limits remain from a model read from a file: a
+bits. One precision limit remains for a model read from a file: a
 camera, arc, guide, anchor or offset length can come back as the
 neighboring f64 of the one stored, where two stored values share a
-meter value, and a solid material's color alpha is derived from its
-opacity. SketchUp reads both the same way.
+meter value. SketchUp reads both the same way. A solid material's color
+alpha is written as the model holds it; a file of 2021 or later has no
+place for one, and a write there notes an alpha the opacity does not
+give.
 
 **Releases 2018 to 2020.** The grammar writes the layouts of
 `SKP_FORMAT.md` §14.5: a section plane's name and symbol from the model
 (a note counts the planes whose names an earlier release cannot hold),
+the planes of a model read from a file before 2018 numbered, every style
+holding items 4007, 7015 and 7016 (at their unset values where it has no
+setting),
 the tail count as one plus the number of section planes, the twelve
 built-in dash patterns for 2019 and 2020 (a layer's line-style pointer
 written null unless the layer names a style, in which case the object is

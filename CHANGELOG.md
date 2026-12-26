@@ -8,6 +8,8 @@ A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON ou
 
 `Model::validate` reports what SketchUp does with a model's content, and a write is checked against it. The library accepts what SketchUp accepts: `add_curve` takes an arc of any finite shape, and a named style takes the default section fill. Each reported effect rests on a probe file opened in SketchUp Make 2017 or the SketchUp web app; the files' hashes and results are in `probes/`, and `docs/SKP_FORMAT.md` §17 states the findings. A write can now fail where 0.10.0 wrote a file: read **Changed** before upgrading.
 
+A file read and written at its own release keeps the values listed under **Fixed**, and what a write cannot keep is counted in a typed note. A census of the corpus compares every file with its rewrite, leaf by leaf, and fails on a difference that no note counts (`docs/DEVELOPMENT.md`, "The census"). **Known limits** lists what is still lost without a note.
+
 ### Added
 
 - Rust: `Model::validate()` returns a `Vec<Finding>`, in a fixed order, and changes nothing. A `Finding` has a `kind` (`FindingKind`), a `subject` (`Subject`: the model, an `OwnerId`, or an entity of an entity list), the effect in each container (`in_stream`, `in_archive`) and a `message` with the measure. `Finding::effect(release)` picks the effect for a release.
@@ -16,8 +18,17 @@ A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON ou
 - Rust: `WriteOptions::unchecked()` writes without the check.
 - Rust: setters for values that had a getter and no setter. `SceneMut::set_saved` sets the word `SceneRef::saved` returns. `Model::set_current_style` sets or removes the current-settings style record. `MaterialMut::set_colorized`, `set_texture_average` and `set_color_alpha` set a textured material's colorized flag, the average color of its image and the alpha of its color. `Model::set_procedure_kind_description` sets a procedure kind's description. `DefinitionMut::set_point` sets the point a stream-container file stores with a definition.
 - Command line: `skpwright validate <file>` prints one line per finding and exits 3 when a finding is `Altered` or `Refused` in either container. `convert` takes `--unchecked`.
-- `probes/`: a manifest of the 99 probe files, with what each SketchUp did, and the 39 saves of SketchUp's that show a change. `cargo run --release -p skpwright --features unstable --example probes -- write <dir>` writes the probe files.
+- `probes/`: a manifest of the 103 probe files, with what each SketchUp did, and the 42 saves of SketchUp's that show a change. `cargo run --release -p skpwright --features unstable --example probes -- write <dir>` writes the probe files.
 - Specification: §17, "What SketchUp does with an invalid model".
+- Rust: a `Note` has a kind, a count and a subject. `Note::kind()` returns a `NoteKind`: `ReleaseLacks(Capability)`, `ReleaseLacksFeature(Feature)`, `SketchUpAlters(FindingKind)`, `CarriedValueReplaced(CarriedFamily)` or one of 56 kinds without a payload. `count()` is the number of things lost where the message gives one, and `subject()` the one owner the note is about. `NoteKind::ALL`, `CarriedFamily::ALL` and `describe()` list and name them. The message text of the existing notes is unchanged.
+- Rust: `CarriedFamily` names the 17 families of values a model carries from the file it was read from. A write gives one `CarriedValueReplaced` note per family whose values are not in the written file as read, with the count. `NoteKind::StyleSettings` also covers the display settings a saved style holds in neither container, such as the fog distances: set on a saved style they are written nowhere, and the note counts the styles.
+- Rust: `NoteKind::ReadInPart` and `UnreadRecords`. A write of a model whose read lost something adds one `ReadInPart` note with the number of diagnostics behind `Model::read_in_part()`, and one `UnreadRecords` note with the number of records and archive entries the reader did not know.
+- Rust: `Model::relationships(within)` gives the pairs of entities a container ties together and `Model::add_relationship` adds one. What a relationship means is not decoded.
+- Rust: `SceneRef::stream_flags()` and `SceneMut::set_stream_flags`, the flags of a scene of a stream-container file of 2017 or earlier past the seven shared properties. `Model::style_modified()` and `set_style_modified`, the flag that says the current settings differ from the active style, held by every release that has styles.
+- Rust: `ImageRef::name`, `material`, `locked` and `guid`, with `ImageMut::set_name`, `set_material` and `set_locked`. Both readers dropped the four values of a placed image and both writers gave every image a new identifier.
+- An archive-container file can hold records and archive entries the reader does not know. A record at file level (a child of the top record of `model.dat` or of `meta/meta.dat`, or of a settings section) and an entry whose name fits no known pattern are carried and written back, after the known content of their parent, at the file's own build and at a build of a higher model revision. Another target leaves them out with a note. The web app opened a file with each kind and dropped it on download (`probes/`, kind `Unrecognized`; specification §17.7).
+- `docs/UNDECODED.md`: a generated ledger of every value Skpwright carries or drops without understanding it, with the number of corpus files and occurrences and two example files per row. Command line: `skpwright verify --undecoded <file>` prints the rows one file contributes.
+- The reader takes a scene preview stored inline in its record (`0x2135`), a form the web app writes.
 
 ### Changed
 
@@ -35,12 +46,49 @@ A minor version (0.x.0) may change the public Rust API, the C ABI or the JSON ou
 - A stream-container write adds a note counting the arcs whose radius is not the length of their x axis. The container stores no radius, and it is left out.
 - An archive-container write adds a note counting the colorized textures whose color has an alpha other than 255. `material.xml` does not hold that alpha, and it is left out.
 - An archive-container write adds a note when it changes the name of the current-settings record. The name is the record's folder in the archive, so one that the active style's folder already has, or that holds a character a folder name cannot, is written changed (`Look` as `Look1`).
+- **Breaking:** a model read from a file of 2021 to 2027 and written at that file's release is written as the file's own build, with its version label and layout, not as the build the release names. A file of `{24.0.553}` written with `Release::R2024` was `{24.0.594}` and is now `{24.0.553}`. This changes the bytes of such a write of every third-party save, and the values a file holds at its own build alone are kept instead of left out with a note. A build the table does not list takes the layout of the nearest listed build of its release and keeps its label and save history. A model built in code, and a write at any other release, is unchanged.
+- **Breaking:** `MaterialRef::color()` of a textured material that is not colorized is the material's color, and `texture_average()` the average of its image. Each reported the other's value, and `MaterialMut::set_color` and `set_texture_average` wrote the other's place. Solid materials and colorized textures are unchanged. A texture that stores no color of its own reads its average as `color()`.
+- **Breaking:** `SceneRef::saved()` holds the seven properties both containers share and the archive container's bits above them. The flags a stream scene of 2017 or earlier holds above the seven moved to `stream_flags()`. An archive-container write leaves them out with one note.
+- **Breaking:** a read of an archive-container file takes each current display setting that has a style item from the current-settings document, which is the value SketchUp displays, where the document and the display record disagree. Eight committed saves hold the two apart (specification §16.14). The record's value is written back while the settings are as read.
+- A write gives notes it did not give: one `CarriedValueReplaced` note per family of carried values that the target has no place for or whose owner changed. Converting `corpus/2024/startup_seed.skp` to 2026 reports two display records. Code that compares the list of notes with a fixed one must allow for them.
+- Both writers keep the order of a container's entities as read. They wrote edges, then faces, then instances, then annotations, so every rewrite reordered the list.
+- Both readers and both writers keep the persistent ids of materials, layers, saved styles, scenes, definitions, fonts, layer folders, line styles, matched photos, watermark images, environments and hatch patterns. An id two objects share goes to one owner by a fixed rule, in both containers.
+- A stream write for releases 2018 to 2020 holds what every save of those releases holds: option sets of version 3 with an empty `PrintOptions`, a definition's own layer record with the opacity 0.5, items 4007, 7015 and 7016 in every style, and numbered section planes for a model read from an earlier release.
+- Both writers derive the unused opacity of a layer's color the same way where none is stored: 0 for `Layer0` and 0.5 for any other layer. The archive writer wrote 0 for every layer.
+- The archive writer derives a material's folder as SketchUp's saves hold it: a collision is numbered `_1`, `_2`, and the name is cut at 58 characters, or 60 for a layer's color material. A folder read from a file is kept while the owner's name is as read.
+- A solid material's color alpha is written to a stream-container file as the model holds it, not worked out from the opacity.
+- Both writers give a textured material without an applied size one inch by one, and refuse a model when a write needs a persistent id past the last one.
+- `Diagnostic::NewerRevision::unknown_records` counts carried and skipped records together. A display-settings constant that holds another value, and an archive entry in a known folder that nothing names, are each a `Diagnostic::Skipped`.
 
 ### Fixed
 
+- A read and a write at the file's own release no longer lose, in either container: a scene's thumbnail flag; a material's stored transparency and a layer color's opacity, flag and promo state; a full circle stored with equal angles and an arc's plane offset. A stream-container file keeps its loops' convexity bytes, a definition's own layer record and undecoded body bytes, a guide line's tail, a saved style's items and the current style's. An archive-container file keeps a curve's first and last edge, the color of a texture that is not colorized beside its average, its container flags and boxes, a face's undecoded flag bit, a text's `0x55fe`, the display records `0x7384` and `0x7387`, meta `0x77`, the dimension word `0x5fc5`, the GUID of the current-settings record and the entry name of a definition thumbnail.
+- A stream-container write of a Match Photo model names the current view's photo. It wrote a null pointer.
+- A text attached where two edges meet keeps its second edge when read from a stream-container file.
+- The archive writer resolves an annotation's anchor within the annotation's own container. A persistent id used in several containers could name the wrong entity.
+- A scene thumbnail that is not a PNG is left out of an archive-container file with the scene's flag at 1. The flag was written 0.
+- A set modified flag written for releases 3 to 5, which hold no style, is noted. A stream scene flag above `0xFFF` that a newer scene word cannot hold is counted in the note.
+- Rust: `current_style()` of a model read from the 2021+ container is `None` when the file's record is the plain copy of the active style, whether the modified flag is set or not. `style_modified()` holds the flag, `features_used()` lists it and every release with styles holds it.
 - The stream writer writes an arc as one chain when its angles are not those of its edges: where ordering the member edges by parameter gives no directed chain and the model's own order is one, the model's order is kept.
 - A face loop that bounds no area, such as a hole on collinear points, is written as the model holds it and reads back with the same winding. The stream writer could turn such a ring on the sign of a sum that was rounding noise.
 - The flag that says the current settings differ from the active style no longer counts the active style's default section fill style, which an archive-container file never stores in a named style.
+
+### Known limits
+
+- The archive writer writes 64 records as constants, the values every corpus file shares. A file that holds another value in one of them loses it on a write with no diagnostic and no note. Among them are a text's `0x55f6`, `0x55f8` and `0x55fb`, the camera's `0x34c6` to `0x34c8`, the dimension defaults `0x5fb7` to `0x5fc3`, the text defaults `0x57e8` to `0x57eb` and meta `0x69`; `docs/UNDECODED.md` has a row for each, marked "constant". Two sets are compared on read and reported: four records of the archive display settings (`0x7364`, `0x7379`, `0x737a`, `0x737b`) and the undecoded bytes of the stream display settings. The 64 are the first gap to close.
+- A record of fixed length is read with no check of its length.
+- A carried record that the reader does not know may name an object by its id. A write that gives an id read from the file a new value leaves such records out and counts them; removing the object they name cannot be detected.
+- When an owner or a section of an archive-container file fails to read, its whole folder is left out of the check for unknown entries.
+- A saved style's `settings` hold display settings that no style item stores. They are noted and not written. `fog_uses_background` set on a saved style is never noted: both of its values are a default.
+- A layer whose stored opacity is not a number loses its flag and promo state with no note.
+- Two entities that cannot be told apart share one carried value: two faces with the same vertices, normal and persistent id, circles that share a persistent id, and, in a release without persistent ids, circles with the same center, radius and normal. A watermark is identified by its name and image, so two with the same of both share their carried values, and a renamed watermark loses its.
+- A definition that places itself, or definitions nested more than 64 deep, are not walked alike by the two writers. `validate` reports the first.
+- A scene thumbnail that is not a PNG can be set and is written to a stream-container file only. `validate` has no finding for it.
+- Turning `set_colorized` on and off on a texture that had no second color stores the color in both places. The accessors report the same values; the alpha byte of the second place in a stream-container file can differ.
+- Reading `corpus/third-party/theater-2026.skp` takes about 9.9% longer than before the values of faces, texts and containers were kept.
+- Writing a file whose uncatalogued ZIP entries share their data copies the data once per name.
+- Opening a file whose uncatalogued ZIP entries share their data takes time proportional to the number of names times the number of entries.
+- Watermark elements of a style document that say the same are read as one, and a write holds one, with no note.
 
 ## [0.10.0] (2026-12-22)
 

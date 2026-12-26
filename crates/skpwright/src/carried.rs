@@ -18,7 +18,11 @@
 //! gives it too, and the writers of both containers use it. Its key is the
 //! fingerprint itself, so that a face keeps its plane wherever an edit of the
 //! model moves it, and it is compared where the face is written.
-//! The stream-container writer uses no other value.
+//! What a layer color's material stores beside its color ([`LayerColour`])
+//! is also read from both containers and written to both; the
+//! stream-container writer compares it where the layer is written. A scene's
+//! thumbnail flag is shared in the same way. The stream-container writer uses
+//! no other value.
 //!
 //! A call that changes a [`Model`] brings the keys up to date with it: a
 //! value whose owner moved, or whose fingerprint takes in something that
@@ -27,7 +31,12 @@
 //! ([`Carried::cut`], [`Model::carry`]). A material's hatch pattern counts
 //! as its own content, since its preview shows it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+pub(crate) mod file_values;
+pub(crate) mod lost;
+
+use crate::stream_file::Entry;
+use crate::{CarriedFamily, Note, NoteKind};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{self, Debug, Write};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hasher};
 use std::sync::Arc;
@@ -41,12 +50,15 @@ use crate::remove::Removal;
 use crate::settings::{Camera, RoValue};
 use crate::{
     bounded_dictionaries, Animation, Attribute, Cut, Dictionary, GeometryRun, Layer, Material,
-    MeshFace, Model, Owner, RawModel, RenderingOptions, SaveEntry, Style, Units, Watermark,
+    MeshFace, Model, Owner, RawModel, RenderingOptions, SaveEntry, Scene, Style, Units, Watermark,
     WorkingStyle,
 };
 
+/// Records `(tag, bytes)` as read.
+type Records = Vec<(u16, Vec<u8>)>;
+
 /// A hash of an owner's fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Print(u64);
 
 impl Print {
@@ -65,6 +77,11 @@ impl Print {
         // The sink takes every write.
         let _ = write!(sink, "{fields:?}");
         Print(sink.0.finish())
+    }
+
+    /// The hash itself, to key a map by.
+    pub(crate) fn value(self) -> u64 {
+        self.0
     }
 
     /// Of a camera and the name of its owner, empty for the view's.
@@ -141,6 +158,234 @@ impl Planes {
     }
 }
 
+/// Two values of an arc that the writers work out (§6.4, §16.4): the plane
+/// offset of a 2021+ arc frame as read, and whether the end angle is
+/// stored equal to the start, a full circle's other spelling.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Arcs {
+    offsets: HashMap<u64, f64, BuildHasherDefault<DefaultHasher>>,
+    circles: HashSet<u64, BuildHasherDefault<DefaultHasher>>,
+}
+
+impl Arcs {
+    /// What the plane offset belongs to: the center and normal.
+    fn offset_print(pid: u32, arc: &crate::Arc) -> u64 {
+        let bits = |v: [f64; 3]| v.map(f64::to_bits);
+        Print::of(&(pid, bits(arc.center_m), bits(arc.normal))).0
+    }
+
+    /// What the spelling of a full circle belongs to: the angles. Releases
+    /// without persistent ids tell arcs apart by their circles: center,
+    /// radius and normal.
+    fn circle_print(pid: u32, arc: &crate::Arc) -> u64 {
+        let bits = |v: [f64; 3]| v.map(f64::to_bits);
+        let circle =
+            (pid == 0).then(|| (bits(arc.center_m), arc.radius_m.to_bits(), bits(arc.normal)));
+        Print::of(&(pid, arc.start_rad.to_bits(), arc.end_rad.to_bits(), circle)).0
+    }
+
+    /// The offset read for the arc, while its center and normal are.
+    pub(crate) fn offset(&self, pid: u32, arc: &crate::Arc) -> Option<f64> {
+        if self.offsets.is_empty() {
+            return None;
+        }
+        self.offsets.get(&Arcs::offset_print(pid, arc)).copied()
+    }
+
+    /// The end angle to write: the start where the circle was stored so and
+    /// its angles are as read.
+    pub(crate) fn end(&self, pid: u32, arc: &crate::Arc) -> f64 {
+        if !self.circles.is_empty() && self.circles.contains(&Arcs::circle_print(pid, arc)) {
+            arc.start_rad
+        } else {
+            arc.end_rad
+        }
+    }
+
+    /// Every offset read is kept, not only one that differs from the
+    /// computed one: that is computed from inches derived again from
+    /// meters, which need not give the same bits.
+    pub(crate) fn read_offset(&mut self, pid: u32, arc: &crate::Arc, offset: f64) {
+        self.offsets
+            .entry(Arcs::offset_print(pid, arc))
+            .or_insert(offset);
+    }
+
+    pub(crate) fn read_equal_angles(&mut self, pid: u32, arc: &crate::Arc) {
+        self.circles.insert(Arcs::circle_print(pid, arc));
+    }
+
+    /// How many circles read with equal angles no arc of `model` is.
+    pub(crate) fn circles_lost(&self, model: &RawModel) -> usize {
+        if self.circles.is_empty() {
+            return 0;
+        }
+        let held: HashSet<u64> = (model.geometry.iter())
+            .flat_map(|run| &run.curves)
+            .filter_map(|c| c.arc.as_ref().map(|a| Arcs::circle_print(c.pid, a)))
+            .collect();
+        self.circles.iter().filter(|c| !held.contains(c)).count()
+    }
+
+    /// The arc of the id `was` has the id `now`.
+    fn follow(&mut self, was: u32, now: u32, arc: &crate::Arc) {
+        if let Some(&v) = self.offsets.get(&Arcs::offset_print(was, arc)) {
+            self.offsets.insert(Arcs::offset_print(now, arc), v);
+        }
+        if self.circles.remove(&Arcs::circle_print(was, arc)) {
+            self.circles.insert(Arcs::circle_print(now, arc));
+        }
+    }
+}
+
+/// The records of a 2021+ text that the writer works out (§16.13): the word
+/// `0x55fe` and the presence of the empty record `0x55ff`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextRecords {
+    /// The persistent id of the text read.
+    pub(crate) pid: u32,
+    pub(crate) word: Option<u32>,
+    pub(crate) tail: bool,
+}
+
+/// The fingerprint of a text for its [`TextRecords`]: its own fields, its
+/// content included, and not what it shares with other drawing elements.
+pub(crate) fn text_print(x: &crate::Text) -> u64 {
+    Print::of(&(
+        (x.pid, x.def_index, &x.content, &x.anchor, x.arrow),
+        (x.screen_position, x.leader_offset, x.view_direction),
+        (x.leader, x.leader_hidden),
+    ))
+    .0
+}
+
+/// Values of the 2021+ container that the model has no field for and the
+/// writer works out, each under the fingerprint of its owner as read.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AsRead {
+    /// The bits of a face's flags `0x07d3` that the reader does not name,
+    /// under its [`Planes::print`].
+    faces: HashMap<u64, u8, BuildHasherDefault<DefaultHasher>>,
+    /// Under [`text_print`].
+    texts: HashMap<u64, TextRecords, BuildHasherDefault<DefaultHasher>>,
+    /// The box `0x13a0` of each entity container, `None` where it has none,
+    /// under the container's print (`archive_build::container_prints`), which
+    /// covers its flags `0x139f` too.
+    containers: HashMap<u64, Option<[f64; 6]>, BuildHasherDefault<DefaultHasher>>,
+    /// The payload of a box that is not six f64 values, under the same
+    /// print: a known record of an unexpected length, written back as read
+    /// while the container is (R19.6).
+    odd_boxes: HashMap<u64, Vec<u8>, BuildHasherDefault<DefaultHasher>>,
+}
+
+impl AsRead {
+    /// The unnamed flag bits read for `face`, while it is as read.
+    pub(crate) fn face_bits(&self, face: &MeshFace, vertices: &[[f64; 3]]) -> u8 {
+        if self.faces.is_empty() {
+            return 0;
+        }
+        let print = Planes::print(face, vertices);
+        self.faces.get(&print).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn text(&self, x: &crate::Text) -> Option<TextRecords> {
+        if self.texts.is_empty() {
+            return None;
+        }
+        self.texts.get(&text_print(x)).copied()
+    }
+
+    /// How many faces of `model` hold unnamed flag bits read here.
+    pub(crate) fn faces_with_bits(&self, model: &RawModel) -> usize {
+        if self.faces.is_empty() {
+            return 0;
+        }
+        (model.geometry.iter())
+            .flat_map(|run| {
+                let vertices = &run.mesh.vertices;
+                (run.mesh.faces.iter()).map(move |f| self.face_bits(f, vertices))
+            })
+            .filter(|&bits| bits != 0)
+            .count()
+    }
+
+    /// How many texts of `model` hold records read here.
+    pub(crate) fn texts_held(&self, model: &RawModel) -> usize {
+        model.texts.iter().filter_map(|x| self.text(x)).count()
+    }
+
+    pub(crate) fn has_containers(&self) -> bool {
+        !self.containers.is_empty()
+    }
+
+    /// The box read for the container of `print`: `Some(None)` where it had
+    /// none.
+    pub(crate) fn container(&self, print: u64) -> Option<Option<[f64; 6]>> {
+        self.containers.get(&print).copied()
+    }
+
+    pub(crate) fn read_face_bits(&mut self, print: u64, bits: u8) {
+        self.faces.entry(print).or_insert(bits);
+    }
+
+    pub(crate) fn read_text(&mut self, x: &crate::Text, records: TextRecords) {
+        self.texts.entry(text_print(x)).or_insert(records);
+    }
+
+    pub(crate) fn read_container(
+        &mut self,
+        print: u64,
+        bounds: Option<[f64; 6]>,
+        odd: Option<Vec<u8>>,
+    ) {
+        self.containers.insert(print, bounds);
+        if let Some(odd) = odd {
+            self.odd_boxes.insert(print, odd);
+        }
+    }
+
+    /// The payload of the box read for the container of `print` where it is
+    /// not six f64 values.
+    pub(crate) fn odd_box(&self, print: u64) -> Option<&[u8]> {
+        self.odd_boxes.get(&print).map(Vec::as_slice)
+    }
+
+    /// Whether the records the writer gives the text of `model` with the
+    /// id of `read` are those read.
+    fn written_alike(&self, model: &RawModel, read: &TextRecords) -> bool {
+        let now = (model.texts.iter()).find(|x| read.pid != 0 && x.pid == read.pid);
+        now.is_some_and(|x| {
+            let (word, tail) = self
+                .text(x)
+                .map_or((Some(x.leader_hidden as u32), true), |r| (r.word, r.tail));
+            (word, tail) == (read.word, read.tail)
+        })
+    }
+
+    /// How many faces and texts with a value read here are no longer in
+    /// `model` as read, or for a text are written other than read. A container's values are worked out again and not
+    /// counted.
+    pub(crate) fn lost(&self, model: &RawModel) -> usize {
+        let mut lost = 0;
+        if !self.faces.is_empty() {
+            let held: HashSet<u64> = (model.geometry.iter())
+                .flat_map(|run| {
+                    let vertices = &run.mesh.vertices;
+                    (run.mesh.faces.iter()).map(move |f| Planes::print(f, vertices))
+                })
+                .collect();
+            lost += self.faces.keys().filter(|k| !held.contains(k)).count();
+        }
+        if !self.texts.is_empty() {
+            let held: HashSet<u64> = model.texts.iter().map(text_print).collect();
+            lost += (self.texts.iter())
+                .filter(|(k, read)| !held.contains(k) && !self.written_alike(model, read))
+                .count();
+        }
+        lost
+    }
+}
+
 /// A value beside the fingerprint of its owner as read.
 #[derive(Debug, Clone)]
 struct Kept<T> {
@@ -150,10 +395,43 @@ struct Kept<T> {
 
 /// The note for `count` dictionaries whose nested blocks hold records that
 /// the model does not read and that a write leaves out.
-pub(crate) fn unknown_note(count: usize) -> String {
-    format!(
-        "records the model does not read in the nested blocks of {count} dictionaries are left out, the blocks not being written as read"
+pub(crate) fn unknown_note(count: usize) -> Note {
+    Note::counted(
+        NoteKind::CarriedValueReplaced(CarriedFamily::NestedBlock),
+        count,
+        format!(
+            "records the model does not read in the nested blocks of {count} dictionaries are left out, the blocks not being written as read"
+        ),
     )
+}
+
+/// The note of a write that leaves out `count` carried display records.
+pub(crate) fn display_record_note(count: usize) -> Note {
+    Note::counted(
+        NoteKind::CarriedValueReplaced(CarriedFamily::DisplayRecord),
+        count,
+        format!(
+            "{count} display records of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+        ),
+    )
+}
+
+/// Of the view's settings and the active style's items 8101 and 8104, whose
+/// values the records `0x7384` and `0x7387` equal (**candidate**). `None`
+/// without settings.
+fn display_print(ro: Option<&RenderingOptions>, active: Option<&Style>) -> Option<Print> {
+    let items: Vec<_> = active
+        .into_iter()
+        .flat_map(|s| &s.items)
+        .filter(|i| matches!(i.id, 8101 | 8104))
+        .collect();
+    ro.map(|r| Print::of(&(Print::rendering(r), items)))
+}
+
+/// [`display_print`] of what `model` holds.
+fn model_display_print(model: &RawModel) -> Option<Print> {
+    let active = model.active_style.and_then(|i| model.styles.get(i));
+    display_print(model.rendering.as_ref(), active)
 }
 
 /// Keep the entries whose owner `now` still has the fingerprint.
@@ -314,9 +592,56 @@ pub(crate) struct ImageSource {
 /// Values of a material's XML that the model has no place for.
 #[derive(Debug, Clone)]
 pub(crate) struct MaterialSource {
-    /// The unused `trans`, where it is not the 1 written without one.
-    pub(crate) trans: Option<f64>,
+    /// The transparency and flag as stored.
+    pub(crate) stored: Option<Transparency>,
     pub(crate) image: Option<ImageSource>,
+    /// The two colors of a colorized texture read from a stream file whose
+    /// places differ.
+    pub(crate) stream_places: Option<([u8; 4], [u8; 4])>,
+}
+
+/// What a material stores of its transparency (§8.1, §16.6): the stream
+/// container's `opacity` and `use_opacity`, the archive's `trans` and
+/// `useTrans`, one value in each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Transparency {
+    pub(crate) value: f64,
+    pub(crate) flag: u8,
+}
+
+/// What a material's stored transparency belongs to: its name, colors and
+/// opacity.
+fn transparency_print(material: &Material) -> Print {
+    match material {
+        Material::Solid {
+            name,
+            rgba,
+            opacity,
+            ..
+        } => Print::of(&(name, opacity, rgba)),
+        Material::Textured {
+            name,
+            avg_rgba,
+            texture_avg_rgba,
+            colorized,
+            opacity,
+            ..
+        } => Print::of(&(name, opacity, avg_rgba, texture_avg_rgba, colorized)),
+    }
+}
+
+/// What a layer color's material stores beside its color (§9, §16.6): the
+/// stream container's `opacity` and `use_opacity`, the archive's `trans`
+/// and `useTrans`, one value in each. Unused while the flag is clear.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LayerColour {
+    /// The stream `opacity`, which the archive holds as the same number in
+    /// `trans`.
+    pub(crate) opacity: f64,
+    pub(crate) flag: u8,
+    /// `pbrPromoState`, which a stream file and an archive file before 2025
+    /// do not hold.
+    pub(crate) promo: Option<u32>,
 }
 
 /// A material's source beside the image read with it.
@@ -338,6 +663,19 @@ fn material_image_print(material: &Material) -> Option<(usize, u32)> {
     match material {
         Material::Textured { image_bytes, .. } => image_bytes.as_deref().map(image_print),
         Material::Solid { .. } => None,
+    }
+}
+
+/// The tint and the second color of a colorized texture that states both.
+fn colorized_places(material: &Material) -> Option<([u8; 4], [u8; 4])> {
+    match material {
+        Material::Textured {
+            colorized: true,
+            avg_rgba,
+            texture_avg_rgba,
+            ..
+        } => avg_rgba.zip(*texture_avg_rgba),
+        _ => None,
     }
 }
 
@@ -631,16 +969,71 @@ fn pbr_print(p: &PbrMaterial) -> Print {
 }
 
 /// Of image bytes: their length and CRC-32.
-fn image_print(bytes: &[u8]) -> (usize, u32) {
+pub(crate) fn image_print(bytes: &[u8]) -> (usize, u32) {
     (bytes.len(), crate::zip::crc32(bytes))
 }
 
 /// What a watermark's image file name belongs to: the watermark's name and
 /// image and, in a saved style, the style's guid, since the styles of a
 /// model commonly hold the same watermark.
-fn watermark_print(guid: Option<&str>, watermark: &Watermark) -> Print {
+pub(crate) fn watermark_print(guid: Option<&str>, watermark: &Watermark) -> Print {
     let image = watermark.image_bytes.as_deref().map(image_print);
-    Print::of(&(guid, &watermark.name, image))
+    watermark_print_of(guid, &watermark.name, image)
+}
+
+/// [`watermark_print`] of a watermark's name and the [`image_print`] of its
+/// image.
+pub(crate) fn watermark_print_of(
+    guid: Option<&str>,
+    name: &str,
+    image: Option<(usize, u32)>,
+) -> Print {
+    Print::of(&(guid, name, image))
+}
+
+/// What a style record's items belong to (§10.8): the style's settings,
+/// items, strokes and watermarks, and its guid; not its name.
+pub(crate) fn style_items_print(style: &Style) -> Print {
+    let watermarks: Vec<_> = (style.watermarks.iter())
+        .map(|w| {
+            let mut w = w.clone();
+            let image = w.image_bytes.take().as_deref().map(image_print);
+            (w, image)
+        })
+        .collect();
+    let strokes = style.strokes.as_ref().map(|st| {
+        let mut st = st.clone();
+        let images: Vec<_> = std::mem::take(&mut st.images)
+            .iter()
+            .map(|b| image_print(b))
+            .collect();
+        (st, images)
+    });
+    let settings = Print::rendering(&style.settings);
+    Print::of(&(&style.guid, settings, &style.items, watermarks, strokes))
+}
+
+/// The active style by its index and [`style_items_print`], which the
+/// current style of a stream file belongs to as well as the display
+/// settings (rulings R14.1).
+pub(crate) fn active_print(
+    styles: &[Style],
+    active: Option<usize>,
+) -> (Option<usize>, Option<Print>) {
+    let style = active.and_then(|i| styles.get(i));
+    (active, style.map(style_items_print))
+}
+
+/// What the GUID of the current-settings record belongs to: the active
+/// style and the current-settings record the model holds (rulings R14.2).
+fn current_guid_print(
+    styles: &[Style],
+    active: Option<usize>,
+    features: &Features,
+) -> Option<Print> {
+    let index = active?;
+    let style = styles.get(index)?;
+    Some(Print::of(&(index, &style.guid, &features.current_style)))
 }
 
 /// What the text of a saved style's record belongs to.
@@ -671,6 +1064,17 @@ fn layer_preview_print(layer: &Layer) -> Print {
 
 /// The attributes, units and animation of a model, which the option sets
 /// hold between them.
+/// The keys of the pairs of an option set record (`0x61aa`).
+pub(crate) fn option_keys(set: &Record) -> impl Iterator<Item = String> + '_ {
+    (set.get(0x61AC).into_iter())
+        .flat_map(|pairs| pairs.children())
+        .filter(|r| r.tag == 0x61AD)
+        .filter_map(|r| match &r.body {
+            crate::archive_tree::Body::Leaf(key) => Some(String::from_utf8_lossy(key).into_owned()),
+            crate::archive_tree::Body::Kids(_) => None,
+        })
+}
+
 fn options_print(attributes: &[Attribute], units: &Units, animation: &Animation) -> Print {
     Print::of(&(attributes, units, animation))
 }
@@ -690,14 +1094,154 @@ pub(crate) struct NestedBlock {
     loose: bool,
 }
 
+/// An undecoded field of the stream container (D7): a value a stream file
+/// holds that the model has no field for. The stream reader keeps it only
+/// where the file's value is not the one the writer writes without it
+/// ([`crate::stream_defaults`], of the model as read); the stream writer
+/// writes it back while its owner is as read, and its own value once the
+/// owner changed. The archive has no place for any of them: an archive write
+/// counts every one under [`CarriedFamily::UndecodedField`], as a stream
+/// write counts each it replaces.
+///
+/// A field of a per-model owner is keyed by the owner's index in its list
+/// and guarded by the owner's fingerprint ([`OpaqueField::owner`]); a field
+/// of an entity is keyed by the entity's fingerprint, as face planes are.
+///
+/// Adding a field: a variant here and in [`OpaqueField::ALL`]; its default
+/// in `stream_defaults.rs`; the file's value gathered in
+/// `stream_read::Read17::opaque` and kept in `model.rs` (`keep_opaque` for an
+/// owner, the run builder for an entity); and its use at its site in
+/// `stream_build.rs`, through `Builder::opaque` or `Builder::opaque_entity`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum OpaqueField {
+    /// A definition's own copy of `Layer0` (§7.1), whole but for its ids,
+    /// attribute container and line style (rulings R2.4).
+    DefinitionLayer,
+    /// The 43 bytes `Def17.mid` (§7.1), where the writer's encoding of the
+    /// definition's flag, point, behavior and kind differs.
+    DefinitionMiddle,
+    /// The four bytes after a guide line's bounds (§10.3), which the reader
+    /// turns into a dash pattern.
+    GuideTail,
+    /// The convexity byte of a face's loop (§6.3), where the writer's own
+    /// flag differs; the reader keeps no such flag. The other byte, the
+    /// outer loop's, follows the loop's place.
+    LoopConvex,
+    /// The items of a saved style's record (§10.8), where they are not the
+    /// writer's for the style as read: the value types of its colors, or a
+    /// value the settings do not hold (rulings C3). The archive goes by an
+    /// item's id and value, which the style's settings and items hold.
+    StyleItems,
+}
+
+/// What an [`OpaqueField`] is keyed by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpaqueOwner {
+    /// A definition, by its index; fingerprint [`definition_print`].
+    Definition,
+    /// An entity, by its fingerprint and a place within it.
+    Entity,
+    /// A saved style, by its index; fingerprint [`style_items_print`].
+    Style,
+}
+
+impl OpaqueField {
+    /// Every field, each once; the census of undecoded content lists them.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const ALL: &'static [OpaqueField] = &[
+        OpaqueField::DefinitionLayer,
+        OpaqueField::DefinitionMiddle,
+        OpaqueField::GuideTail,
+        OpaqueField::LoopConvex,
+        OpaqueField::StyleItems,
+    ];
+
+    pub(crate) fn owner(self) -> OpaqueOwner {
+        match self {
+            OpaqueField::DefinitionLayer | OpaqueField::DefinitionMiddle => OpaqueOwner::Definition,
+            OpaqueField::GuideTail | OpaqueField::LoopConvex => OpaqueOwner::Entity,
+            OpaqueField::StyleItems => OpaqueOwner::Style,
+        }
+    }
+}
+
+/// The value of an [`OpaqueField`] as read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum OpaqueValue {
+    /// A layer record, with its ids, attribute container and line style
+    /// cleared.
+    Layer(Box<crate::stream_file::Layer17>),
+    /// Bytes as stored.
+    Bytes(Box<[u8]>),
+    /// A style record's items.
+    Items(Box<crate::stream_build::StyleItems>),
+}
+
+impl OpaqueValue {
+    /// The bytes held, where they are `N`; else `or`.
+    pub(crate) fn bytes_or<const N: usize>(&self, or: [u8; N]) -> [u8; N] {
+        match self {
+            OpaqueValue::Bytes(b) => (**b).try_into().unwrap_or(or),
+            OpaqueValue::Layer(_) | OpaqueValue::Items(_) => or,
+        }
+    }
+}
+
+/// The undecoded fields of a stream file (D7).
+#[derive(Debug, Clone, Default)]
+struct OpaqueValues {
+    /// Of per-model owners, by field and the owner's index.
+    owned: BTreeMap<(OpaqueField, usize), Kept<OpaqueValue>>,
+    /// Of entities, by field, the entity's fingerprint and a place within
+    /// it; shared by the copies a writer takes.
+    entities: Arc<HashMap<(OpaqueField, u64, u32), OpaqueValue>>,
+    /// In a copy [`Carried::matching`] made: the values of `owned` whose
+    /// owner is no longer as read, while one is at their index.
+    dropped: BTreeMap<(OpaqueField, usize), OpaqueValue>,
+}
+
+/// The fingerprint of a definition for its undecoded fields: what
+/// `Def17.mid` encodes, and its name and guid.
+pub(crate) fn definition_print(d: &crate::Definition) -> Print {
+    Print::of(&(&d.name, &d.guid, d.kind, d.flag, d.point_m, &d.behavior))
+}
+
+/// The fingerprint of a guide line for its undecoded fields: its line and
+/// its dash pattern.
+pub(crate) fn guide_print(g: &crate::Guide) -> u64 {
+    Print::of(&(g.point_m, g.direction, g.bounds, g.stipple)).0
+}
+
+/// The note of a write that does not write `count` carried values of
+/// `family` as read.
+pub(crate) fn replaced_note(family: CarriedFamily, count: usize) -> Note {
+    Note::counted(
+        NoteKind::CarriedValueReplaced(family),
+        count,
+        format!(
+            "{count} {} of the file read are not in the written file as read: their owners changed, or the target has no place for them",
+            family.describe()
+        ),
+    )
+}
+
 /// What reading a file keeps for writing it again. Not API: see
 /// [`RawModel::carried`](crate::RawModel::carried).
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
 pub struct Carried {
+    /// The watermarks a stream file holds the keep-aspect-ratio byte of
+    /// set while they are not stretched (§10.8).
+    hidden_aspect: Vec<Print>,
     /// The face planes (§5.2, §16.4 `0x0dad`), shared by the copies a writer
     /// takes.
     planes: Arc<Planes>,
+    /// The plane offsets and circle spellings of arcs, shared as the planes
+    /// are.
+    arcs: Arc<Arcs>,
+    /// The values of faces, texts and containers of a 2021+ file, shared as
+    /// the planes are.
+    as_read: Arc<AsRead>,
     /// The current-settings style document beside the settings read with
     /// it.
     working: Option<Box<WorkingStyle>>,
@@ -707,14 +1251,37 @@ pub struct Carried {
     cameras: BTreeMap<Site, Kept<u8>>,
     /// The paint-tool flag `0x7382` (§16.10), where it is not 0.
     paint_flags: BTreeMap<Site, Kept<u8>>,
+    /// The scenes whose page display name `0x7153` is stored
+    /// empty (§16.15); the fingerprint is of the scene's name.
+    blank_page_names: BTreeMap<Site, Kept<()>>,
+    /// The thumbnail flag `0x7157` (§16.15), the first thumbnail byte of a
+    /// stream scene (§10.10, **candidate**), of each scene read without a
+    /// thumbnail, where it is not the 1 written without one; the fingerprint
+    /// is of the scene's name.
+    scene_flags: BTreeMap<usize, Kept<u8>>,
+    /// The records `(tag, bytes)` of the view's display settings whose
+    /// values the current-settings document overrides (§16.14), as read;
+    /// the fingerprint is of the view's settings.
+    display_records: Option<Kept<Records>>,
+    /// In a copy [`Carried::matching`] made, the records of
+    /// `display_records` whose owner is no longer as read.
+    display_records_dropped: Records,
+    /// The records `0x7384` and `0x7387` of the view's display settings
+    /// (§16.10, **candidate**), as read; the fingerprint is
+    /// [`display_print`]. Written at the file's own row only.
+    own_row_display: Option<Kept<Records>>,
     /// The strings `0x6a`, `0x6b`, `0x6c` and `0x6e` of `meta.dat`
     /// (§16.1).
     meta_strings: [Vec<u8>; 4],
     /// The option sets `0x61aa` (§16.12) in file order, each beside its
     /// name; the fingerprint is of the model's options.
     option_sets: Option<Kept<Vec<(String, Record)>>>,
-    /// The color `0x407b` of each line style, in list order (§16.14).
-    line_colours: Vec<[u8; 4]>,
+    /// The pairs of a stream file's `PrintOptions` (§10.5), where it holds
+    /// any; the fingerprint is of the model's options.
+    print_options: Option<Kept<Vec<Entry>>>,
+    /// The color `0x407b` of each line style, in list order (§16.14);
+    /// `None` for a style read without one.
+    line_colours: Vec<Option<[u8; 4]>>,
     /// The save-history entries read without a number `0xcd` (§16.27),
     /// which [`SaveEntry::build`] cannot tell from 0.
     unnumbered: BTreeMap<usize, Kept<()>>,
@@ -724,6 +1291,16 @@ pub struct Carried {
     material_previews: BTreeMap<usize, Kept<Vec<u8>>>,
     /// The preview of each layer's color material that has one.
     layer_previews: BTreeMap<usize, Kept<Vec<u8>>>,
+    /// What each layer's color material stores beside its color, read from
+    /// either container and written to both; the fingerprint is of the
+    /// layer's name and color.
+    layer_colours: BTreeMap<usize, Kept<LayerColour>>,
+    /// The archive folder (`0x32cc`, §16.6) of each material; the
+    /// fingerprint is of the material's name.
+    material_folders: BTreeMap<usize, Kept<String>>,
+    /// The archive folder of each layer's color material; the fingerprint
+    /// is of the layer's name.
+    layer_folders: BTreeMap<usize, Kept<String>>,
     /// The active style's own settings as read, for the modified flag
     /// (§16.14), by its index; the fingerprint is its guid.
     active_style: BTreeMap<usize, Kept<RenderingOptions>>,
@@ -737,14 +1314,163 @@ pub struct Carried {
     style_texts: BTreeMap<usize, Kept<String>>,
     /// The text `0x6b6e` of the current-settings record (`0x697b`).
     current_text: Option<Kept<String>>,
+    /// The GUID `0x6b6d` of the current-settings record, where it is not
+    /// the active style's (rulings R3.14); the fingerprint is
+    /// [`current_guid_print`].
+    current_guid: Option<Kept<[u8; 16]>>,
+    /// In a copy [`Carried::matching`] made, the GUID of `current_guid`
+    /// whose owner is no longer as read.
+    current_guid_dropped: Option<[u8; 16]>,
     /// The payload of the nested block (`0x36b0`, §16.8) of a dictionary,
     /// by its owner and its place in the owner's dictionaries.
     nested: NestedBlocks,
     /// What each material's XML says beyond the model.
     material_sources: BTreeMap<usize, Kept<ReadSource>>,
+    /// Each material's stored transparency, read from either container and
+    /// written to both; the fingerprint is [`transparency_print`].
+    material_transparency: BTreeMap<usize, Kept<Transparency>>,
     /// The name of the material whose folder each slot path read as a whole
     /// entry name lies in (§16.20), by the path.
     slot_owners: Arc<BTreeMap<String, String>>,
+    /// The definitions read from a stream file, by index.
+    stream_definitions: BTreeMap<usize, ()>,
+    /// The undecoded fields of a stream file (D7).
+    opaque: OpaqueValues,
+    /// The entity lists and curve ends of either container, as read.
+    entity_order: crate::entity_order::EntityOrder,
+    /// The entry name `0x232a` of each definition thumbnail, written at the
+    /// file's own row; the fingerprint is of the definition's name and
+    /// image.
+    thumbnail_names: BTreeMap<usize, Kept<String>>,
+    /// The values held once per file, list or owner.
+    pub(crate) values: file_values::FileValues,
+    /// The records and entries at file level that the catalogue does not
+    /// hold (design D8).
+    pub(crate) unrecognized: Unrecognized,
+}
+
+/// The records of `model.dat` and `meta/meta.dat` at file level and the
+/// archive entries that the catalogue does not hold (`archive_catalogue`,
+/// design D8), as read.
+/// They have no owner an edit can change: they are written back at the
+/// file's own row and at a row of a higher model revision, unless a
+/// persistent id read from the file was given anew, since a record might
+/// name it. Elsewhere they are left out and counted.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Unrecognized {
+    records: Vec<crate::archive_catalogue::FileRecord>,
+    /// Entries of equal content share their bytes.
+    entries: Vec<(String, std::sync::Arc<[u8]>)>,
+    /// An entity or object read from the file was given another id.
+    renewed: bool,
+    /// The model revision of a file newer than any row, which the model
+    /// reads as the newest: what it holds is of that revision, and no row
+    /// is the file's own.
+    newer: Option<u16>,
+}
+
+impl Unrecognized {
+    pub(crate) fn read(
+        &mut self,
+        records: Vec<crate::archive_catalogue::FileRecord>,
+        entries: Vec<(String, std::sync::Arc<[u8]>)>,
+    ) {
+        self.records = records;
+        self.entries = entries;
+    }
+
+    /// The file read was of `revision`, newer than any row.
+    pub(crate) fn read_newer(&mut self, revision: u16) {
+        self.newer = Some(revision);
+    }
+
+    /// The revision of the file read, where newer than any row.
+    pub(crate) fn newer(&self) -> Option<u16> {
+        self.newer
+    }
+
+    /// The number of records and of entries held.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (self.records.len(), self.entries.len())
+    }
+
+    /// An id read from the file was given anew.
+    pub(crate) fn renew(&mut self) {
+        self.renewed = true;
+    }
+
+    pub(crate) fn renewed(&self) -> bool {
+        self.renewed
+    }
+
+    /// Leave everything out: the counts of the records and the entries.
+    pub(crate) fn take(&mut self) -> (usize, usize) {
+        let counts = self.counts();
+        *self = Unrecognized::default();
+        counts
+    }
+
+    /// Put the records in `top`, the record `0x01f4`, each after every known
+    /// child of its parent and in the order read. A record whose settings
+    /// section `top` does not hold is left out; the number left out.
+    pub(crate) fn place_records(&self, top: &mut Record) -> usize {
+        let mut lost = 0;
+        for r in self.records.iter().filter(|r| !r.meta) {
+            let parent = match r.section {
+                None => Some(&mut *top),
+                Some(s) => top.get_mut(s),
+            };
+            match parent.and_then(Record::children_mut) {
+                Some(kids) => kids.push(Record::leaf(r.tag, r.bytes.clone())),
+                None => lost += 1,
+            }
+        }
+        lost
+    }
+
+    /// Put the records of `meta.dat` in `meta`, the bytes of the file, each
+    /// last under its top record and in the order read.
+    pub(crate) fn place_meta_records(&self, meta: &mut Vec<u8>) {
+        let records = self.records.iter().filter(|r| r.meta);
+        let added: Vec<u8> = records
+            .flat_map(|r| Record::leaf(r.tag, r.bytes.clone()).to_bytes())
+            .collect();
+        if added.is_empty() {
+            return;
+        }
+        // The top record is `u16 tag | u32 length | children` and is the
+        // whole file as written.
+        let length = (meta.len() - 6 + added.len()) as u32;
+        meta.extend(added);
+        meta[2..6].copy_from_slice(&length.to_le_bytes());
+    }
+
+    /// Put the entries in `doc` last before `model.dat`, in the order read.
+    /// One whose name the writer has used is left out; the number left out.
+    pub(crate) fn place_entries(&self, doc: &mut crate::ArchiveDocument) -> usize {
+        let mut lost = 0;
+        for (name, content) in &self.entries {
+            if doc.entry(name).is_some() {
+                lost += 1;
+            } else {
+                doc.set_entry(name, content.to_vec());
+            }
+        }
+        lost
+    }
+}
+
+/// The notes of a write that leaves out `records` file-level records and
+/// `entries` entries the catalogue does not hold.
+pub(crate) fn unrecognized_notes(records: usize, entries: usize) -> Vec<Note> {
+    [
+        (CarriedFamily::FileLevelRecord, records),
+        (CarriedFamily::ArchiveEntry, entries),
+    ]
+    .into_iter()
+    .filter(|&(_, n)| n > 0)
+    .map(|(family, n)| replaced_note(family, n))
+    .collect()
 }
 
 /// The dictionaries of the material at `index`.
@@ -787,12 +1513,102 @@ impl Carried {
         }
     }
 
+    /// The scene at `index`, called `name`, stores an empty display name.
+    pub(crate) fn read_blank_page_name(&mut self, index: usize, name: &str) {
+        let print = Print::of(&name);
+        self.blank_page_names
+            .insert(Site::Scene(index), Kept { print, value: () });
+    }
+
+    /// The scene at `index`, called `name`, has no thumbnail and stores
+    /// `flag` as its thumbnail flag.
+    pub(crate) fn read_scene_flag(&mut self, index: usize, name: &str, flag: u8) {
+        if flag != 1 {
+            let print = Print::of(&name);
+            self.scene_flags.insert(index, Kept { print, value: flag });
+        }
+    }
+
+    /// `ro` is the view's settings as read, `records` its display records
+    /// and `read` the settings they hold: a record whose value is not that
+    /// of `ro`, which the current-settings document overrode, is kept.
+    pub(crate) fn read_display_records(
+        &mut self,
+        ro: &RenderingOptions,
+        read: &RenderingOptions,
+        records: Records,
+    ) {
+        let mut tags: BTreeSet<u16> = crate::settings::RO_FIELDS
+            .iter()
+            .zip(ro.values().into_iter().zip(read.values()))
+            .filter(|(_, ((_, a), (_, b)))| a != b)
+            .map(|(f, _)| f.tag)
+            .collect();
+        // The edges mode has no record of its own: it is `0x7341`'s value.
+        if ro.edges_mode != read.edges_mode {
+            tags.insert(0x7341);
+        }
+        tags.remove(&0);
+        let value: Vec<_> = records
+            .into_iter()
+            .filter(|(t, _)| tags.contains(t))
+            .collect();
+        if !value.is_empty() {
+            let print = Print::rendering(ro);
+            self.display_records = Some(Kept { print, value });
+        }
+    }
+
+    /// `records` are the view's display records that the model has no
+    /// setting for, `ro` the view's settings and `active` the active style,
+    /// all as read.
+    pub(crate) fn read_own_row_display(
+        &mut self,
+        ro: Option<&RenderingOptions>,
+        active: Option<&Style>,
+        records: Records,
+    ) {
+        if !records.is_empty() {
+            self.own_row_display = display_print(ro, active).map(|print| Kept {
+                print,
+                value: records,
+            });
+        }
+    }
+
+    /// The thumbnail of the definition at `index` of `model` is the entry
+    /// `path`. A path that is no plain name below `thumbnails/` is not kept.
+    pub(crate) fn read_thumbnail_name(&mut self, model: &RawModel, index: usize, path: &str) {
+        let plain = path.strip_prefix("thumbnails/").is_some_and(|name| {
+            !name.contains(['/', '\\', '\0']) && !matches!(name, "" | "." | "..")
+        });
+        if let Some(print) = file_values::thumbnail_print(model, index).filter(|_| plain) {
+            let value = path.to_string();
+            self.thumbnail_names.insert(index, Kept { print, value });
+        }
+    }
+
+    pub(crate) fn thumbnail_name(&self, definition: usize) -> Option<&str> {
+        self.thumbnail_names
+            .get(&definition)
+            .map(|k| k.value.as_str())
+    }
+
+    /// Drop the entry names, for a write at another row.
+    pub(crate) fn take_thumbnail_names(&mut self) {
+        self.thumbnail_names.clear();
+    }
+
     pub(crate) fn read_slot_owners(&mut self, owners: BTreeMap<String, String>) {
         self.slot_owners = Arc::new(owners);
     }
 
     pub(crate) fn read_planes(&mut self, planes: Planes) {
         self.planes = Arc::new(planes);
+    }
+
+    pub(crate) fn read_entity_order(&mut self, order: crate::entity_order::EntityOrder) {
+        self.entity_order = order;
     }
 
     pub(crate) fn read_meta_strings(&mut self, strings: [Vec<u8>; 4]) {
@@ -814,7 +1630,25 @@ impl Carried {
         }
     }
 
-    pub(crate) fn read_line_colours(&mut self, colours: Vec<[u8; 4]>) {
+    /// `entries` are those of the `PrintOptions` of the stream file `model`
+    /// was read from.
+    pub(crate) fn read_print_options(
+        &mut self,
+        entries: Vec<Entry>,
+        attributes: &[Attribute],
+        units: &Units,
+        animation: &Animation,
+    ) {
+        if !entries.is_empty() {
+            let print = options_print(attributes, units, animation);
+            self.print_options = Some(Kept {
+                print,
+                value: entries,
+            });
+        }
+    }
+
+    pub(crate) fn read_line_colours(&mut self, colours: Vec<Option<[u8; 4]>>) {
         self.line_colours = colours;
     }
 
@@ -853,6 +1687,9 @@ impl Carried {
     ) {
         let print = name_print(material);
         let image = material_image_print(material);
+        if let Some(stored) = source.stored {
+            self.read_transparency(index, material, stored);
+        }
         self.material_sources.insert(
             index,
             Kept {
@@ -860,6 +1697,51 @@ impl Carried {
                 value: ReadSource { source, image },
             },
         );
+    }
+
+    pub(crate) fn read_transparency(
+        &mut self,
+        index: usize,
+        material: &Material,
+        value: Transparency,
+    ) {
+        let print = transparency_print(material);
+        self.material_transparency
+            .insert(index, Kept { print, value });
+    }
+
+    /// The stored transparency of `material`, the one at `index`, while its
+    /// name, colors and opacity are as read. In an archive write, which
+    /// gives the model's `features`, an unused value that the material's
+    /// physically based properties hold too is theirs; a stream file has no
+    /// place for theirs.
+    pub(crate) fn transparency(
+        &self,
+        index: usize,
+        material: &Material,
+        features: Option<&Features>,
+    ) -> Option<Transparency> {
+        let kept = self.material_transparency.get(&index)?;
+        let (Material::Solid { opacity, .. } | Material::Textured { opacity, .. }) = material;
+        let pbr = features.and_then(|f| f.material_pbr.iter().find(|(m, _)| *m == index));
+        let theirs = kept.value.flag != 1
+            && *opacity >= 1.0
+            && pbr.is_some_and(|(_, p)| {
+                p.trans_unused.unwrap_or(1.0).to_bits() != kept.value.value.to_bits()
+            });
+        (!theirs && kept.print == transparency_print(material)).then_some(kept.value)
+    }
+
+    /// The stored transparency read for the material at `index` that is no
+    /// longer written as it is.
+    pub(crate) fn transparency_dropped(
+        &self,
+        index: usize,
+        material: &Material,
+        features: Option<&Features>,
+    ) -> Option<Transparency> {
+        let kept = self.material_transparency.get(&index)?;
+        (self.transparency(index, material, features).is_none()).then_some(kept.value)
     }
 
     /// `dictionaries` are those the block reads as.
@@ -900,6 +1782,28 @@ impl Carried {
         let print = layer_preview_print(layer);
         self.layer_previews
             .insert(index, Kept { print, value: jpeg });
+    }
+
+    pub(crate) fn read_layer_colour(&mut self, index: usize, layer: &Layer, value: LayerColour) {
+        let print = layer_preview_print(layer);
+        self.layer_colours.insert(index, Kept { print, value });
+    }
+
+    pub(crate) fn read_material_folder(
+        &mut self,
+        index: usize,
+        material: &Material,
+        folder: String,
+    ) {
+        let print = name_print(material);
+        let value = folder;
+        self.material_folders.insert(index, Kept { print, value });
+    }
+
+    pub(crate) fn read_layer_folder(&mut self, index: usize, layer: &Layer, folder: String) {
+        let print = Print::of(&layer.name);
+        let value = folder;
+        self.layer_folders.insert(index, Kept { print, value });
     }
 
     /// `watermark` is the one at `index` of the list of `document`; `guid`
@@ -953,6 +1857,31 @@ impl Carried {
         }
     }
 
+    /// `guid` is that of the current-settings record of a model whose
+    /// styles are `styles`; it is kept where it is not the active style's.
+    pub(crate) fn read_current_guid(
+        &mut self,
+        styles: &[Style],
+        active: Option<usize>,
+        features: &Features,
+        guid: Option<[u8; 16]>,
+    ) {
+        let own = active
+            .and_then(|i| styles.get(i))
+            .and_then(|s| crate::archive_build::guid_bytes(&s.guid));
+        if let (Some(print), Some(guid)) = (current_guid_print(styles, active, features), guid) {
+            if Some(guid) != own {
+                self.current_guid = Some(Kept { print, value: guid });
+            }
+        }
+    }
+
+    /// The current style of a stream file, where its items are not the
+    /// writer's (rulings R2.6, R14.1).
+    pub(crate) fn read_stream_working(&mut self, working: WorkingStyle) {
+        self.working = Some(Box::new(working));
+    }
+
     pub(crate) fn read_active_style(
         &mut self,
         index: usize,
@@ -994,6 +1923,19 @@ impl Carried {
         self.current_text.as_ref().is_some_and(|k| {
             Some(k.print) == current_text_print(&model.styles, model.active_style, &model.features)
         })
+    }
+
+    pub(crate) fn read_hidden_aspect(&mut self, prints: Vec<Print>) {
+        self.hidden_aspect = prints;
+    }
+
+    /// Whether `watermark` was read with the hidden keep-aspect-ratio byte
+    /// set.
+    pub(crate) fn hidden_aspect(&self, watermark: &Watermark) -> bool {
+        !self.hidden_aspect.is_empty()
+            && self
+                .hidden_aspect
+                .contains(&watermark_print(None, watermark))
     }
 
     /// Key what was read of the current view's watermarks by where they are
@@ -1045,15 +1987,34 @@ impl Carried {
             };
             rekey(&mut self.cameras, site);
             rekey(&mut self.paint_flags, site);
+            rekey(&mut self.blank_page_names, site);
+            rekey(&mut self.thumbnail_names, |i| taken.definitions.moved(i));
+        }
+        if !taken.definitions.is_empty() {
+            rekey(&mut self.stream_definitions, |i| taken.definitions.moved(i));
+        }
+        if !taken.definitions.is_empty() || !taken.styles.is_empty() {
+            rekey(&mut self.opaque.owned, |(field, i)| match field.owner() {
+                OpaqueOwner::Definition => Some((field, taken.definitions.moved(i)?)),
+                OpaqueOwner::Style => Some((field, taken.styles.moved(i)?)),
+                OpaqueOwner::Entity => Some((field, i)),
+            });
+        }
+        if !taken.scenes.is_empty() {
+            rekey(&mut self.scene_flags, |i| taken.scenes.moved(i));
         }
         if !taken.materials.is_empty() {
             let material = |i| taken.materials.moved(i);
             rekey(&mut self.material_blocks, material);
             rekey(&mut self.material_previews, material);
             rekey(&mut self.material_sources, material);
+            rekey(&mut self.material_transparency, material);
+            rekey(&mut self.material_folders, material);
         }
         if !taken.layers.is_empty() {
             rekey(&mut self.layer_previews, |i| taken.layers.moved(i));
+            rekey(&mut self.layer_colours, |i| taken.layers.moved(i));
+            rekey(&mut self.layer_folders, |i| taken.layers.moved(i));
         }
         if !taken.styles.is_empty() || !taken.watermarks.is_empty() {
             let style = |i| taken.styles.moved(i);
@@ -1070,8 +2031,9 @@ impl Carried {
             });
         }
         if active {
-            // Both belong to the active style.
+            // These belong to the active style.
             self.current_text = None;
+            self.current_guid = None;
             self.old_colours.remove(&None);
         } else if text {
             let now = current_text_print(&model.styles, model.active_style, &model.features);
@@ -1082,11 +2044,15 @@ impl Carried {
         // Of two styles with one name the other may be the one read.
         self.documented
             .retain(|n| !styles.contains(n) || model.styles.iter().any(|s| s.name == *n));
+        self.values
+            .cut(|i| taken.definitions.moved(i), |i| taken.styles.moved(i));
         self.move_nested(|owner| taken.owner(owner));
+        self.entity_order.cut(taken);
     }
 
     /// Give the nested blocks the owners `to` says; `None` drops one.
     pub(crate) fn move_nested(&mut self, to: impl Fn(Owner) -> Option<Owner>) {
+        self.values.move_owners(&to);
         let held = std::mem::take(&mut self.nested).into_iter();
         self.nested = held
             .filter_map(|((owner, index), kept)| Some(((to(owner)?, index), kept)))
@@ -1149,12 +2115,20 @@ impl Carried {
     pub(crate) fn has_option_sets(&self, model: &RawModel) -> bool {
         let now = || options_print(&model.attributes, &model.units, &model.animation);
         self.option_sets.as_ref().is_some_and(|k| k.print == now())
+            || self
+                .print_options
+                .as_ref()
+                .is_some_and(|k| k.print == now())
     }
 
     /// The attributes changed beside what a call was asked to change.
     pub(crate) fn keep_option_sets(&mut self, model: &RawModel) {
+        let print = options_print(&model.attributes, &model.units, &model.animation);
         if let Some(kept) = &mut self.option_sets {
-            kept.print = options_print(&model.attributes, &model.units, &model.animation);
+            kept.print = print;
+        }
+        if let Some(kept) = &mut self.print_options {
+            kept.print = print;
         }
     }
 
@@ -1175,6 +2149,7 @@ impl Carried {
     pub(crate) fn rename_material(
         &mut self,
         materials: &[Material],
+        layers: &[Layer],
         position: usize,
         old: &str,
         new: &str,
@@ -1188,7 +2163,9 @@ impl Carried {
         let shared = named.by_ref().filter(|n| *n == old).nth(1).is_some();
         let folder = shared.then(|| {
             let mut names = crate::archive_build::FolderNames::default();
-            crate::archive_build::material_folders(materials, &mut names).swap_remove(position)
+            crate::archive_build::document_folders(materials, layers, self, &mut names)
+                .0
+                .swap_remove(position)
         });
         for (path, owner) in Arc::make_mut(&mut self.slot_owners) {
             let within = |f: &String| {
@@ -1202,11 +2179,43 @@ impl Carried {
         }
     }
 
-    /// The face of the fingerprint `print` ([`Planes::print`]) has the
-    /// fingerprint `now`.
-    pub(crate) fn follow_plane(&mut self, print: u64, now: u64) {
+    /// The face of the fingerprint `print` ([`Planes::print`]), of `loops`
+    /// loops, has the fingerprint `now`. Its values stay under `print` too
+    /// while `still_held` says another face has that fingerprint: a face
+    /// that shared the id and kept it keeps its values.
+    pub(crate) fn follow_plane(
+        &mut self,
+        print: u64,
+        now: u64,
+        loops: usize,
+        still_held: impl FnOnce() -> bool,
+    ) {
         if self.planes.0.contains_key(&print) {
             Arc::make_mut(&mut self.planes).follow(print, now);
+        }
+        let field = OpaqueField::LoopConvex;
+        let convex = |place: u32| (field, print, place);
+        let any = self.as_read.faces.contains_key(&print)
+            || (0..loops as u32).any(|p| self.opaque.entities.contains_key(&convex(p)));
+        if !any {
+            return;
+        }
+        let keep = still_held();
+        if let Some(&bits) = self.as_read.faces.get(&print) {
+            let faces = &mut Arc::make_mut(&mut self.as_read).faces;
+            if !keep {
+                faces.remove(&print);
+            }
+            faces.insert(now, bits);
+        }
+        for place in 0..loops as u32 {
+            if let Some(v) = self.opaque.entities.get(&convex(place)).cloned() {
+                let entities = Arc::make_mut(&mut self.opaque.entities);
+                if !keep {
+                    entities.remove(&convex(place));
+                }
+                entities.insert((field, now, place), v);
+            }
         }
     }
 }
@@ -1227,20 +2236,59 @@ impl Model {
     }
 
     /// As [`carry`](Self::carry), for a change of the persistent id of
-    /// `owner`; a face keeps its plane too.
+    /// `owner`; a face keeps its plane too, and a text its records.
     pub(crate) fn carry_id<R>(&mut self, owner: Owner, change: impl FnOnce(&mut Model) -> R) -> R {
         let print = |m: &RawModel| match owner {
             Owner::Face(r, i) => {
                 let mesh = &m.geometry.get(r)?.mesh;
-                Some(Planes::print(mesh.faces.get(i)?, &mesh.vertices))
+                let face = mesh.faces.get(i)?;
+                let loops = 1 + face.holes.len();
+                Some((Planes::print(face, &mesh.vertices), loops))
             }
             _ => None,
         };
+        let curve = |m: &RawModel| match owner {
+            Owner::Curve(r, i) => {
+                let c = m.geometry.get(r)?.curves.get(i)?;
+                Some((c.pid, c.arc.clone()?))
+            }
+            _ => None,
+        };
+        let text = |m: &RawModel| match owner {
+            Owner::Text(i) => m.texts.get(i).map(text_print),
+            _ => None,
+        };
+        let was_text = text(&self.raw);
         let was = print(&self.raw);
+        let was_arc = curve(&self.raw);
         let out = self.carry_of(|m, o| o == owner || is_fragile(m, o), change);
-        if let (Some(was), Some(now)) = (was, print(&self.raw)) {
-            if was != now && !self.raw.carried.planes.0.is_empty() {
-                self.raw.carried.follow_plane(was, now);
+        if let (Some(was), Some(now)) = (was_text, text(&self.raw)) {
+            if let Some(&records) = self.raw.carried.as_read.texts.get(&was) {
+                // A text that shared the id and kept it keeps its records.
+                let keep = self.raw.texts.iter().any(|x| text_print(x) == was);
+                let texts = &mut Arc::make_mut(&mut self.raw.carried.as_read).texts;
+                if !keep {
+                    texts.remove(&was);
+                }
+                texts.insert(now, records);
+            }
+        }
+        if let (Some((was, loops)), Some((now, _))) = (was, print(&self.raw)) {
+            if was != now {
+                let raw = &mut *self.raw;
+                let geometry = &raw.geometry;
+                let still_held = || {
+                    geometry.iter().any(|run| {
+                        let vertices = &run.mesh.vertices;
+                        (run.mesh.faces.iter()).any(|f| Planes::print(f, vertices) == was)
+                    })
+                };
+                raw.carried.follow_plane(was, now, loops, still_held);
+            }
+        }
+        if let (Some((was, arc)), Some((now, _))) = (was_arc, curve(&self.raw)) {
+            if was != now {
+                Arc::make_mut(&mut self.raw.carried.arcs).follow(was, now, &arc);
             }
         }
         out
@@ -1305,7 +2353,8 @@ impl Carried {
             Ok(())
         }
         let (materials, styles) = (model.materials.len(), model.styles.len());
-        for site in self.cameras.keys().chain(self.paint_flags.keys()) {
+        let sites = self.cameras.keys().chain(self.paint_flags.keys());
+        for site in sites.chain(self.blank_page_names.keys()) {
             match site {
                 Site::View => {}
                 Site::Scene(i) => within([i].into_iter(), model.scenes.len(), "scene camera")?,
@@ -1316,13 +2365,38 @@ impl Carried {
                 )?,
             }
         }
+        within(self.scene_flags.keys(), model.scenes.len(), "scene flag")?;
+        for &(field, i) in self.opaque.owned.keys() {
+            let len = match field.owner() {
+                OpaqueOwner::Definition => model.definitions.len(),
+                OpaqueOwner::Style => model.styles.len(),
+                OpaqueOwner::Entity => continue,
+            };
+            within(std::iter::once(&i), len, "undecoded field")?;
+        }
         within(self.material_blocks.keys(), materials, "material block")?;
         within(self.material_previews.keys(), materials, "material preview")?;
         within(self.material_sources.keys(), materials, "material source")?;
         within(
+            self.material_transparency.keys(),
+            materials,
+            "material transparency",
+        )?;
+        within(self.material_folders.keys(), materials, "material folder")?;
+        within(
+            self.layer_folders.keys(),
+            model.layers.len(),
+            "layer folder",
+        )?;
+        within(
             self.layer_previews.keys(),
             model.layers.len(),
             "layer preview",
+        )?;
+        within(
+            self.layer_colours.keys(),
+            model.layers.len(),
+            "layer color material",
         )?;
         within(self.active_style.keys(), styles, "active style")?;
         within(self.style_texts.keys(), styles, "style text")?;
@@ -1334,6 +2408,7 @@ impl Carried {
         let documents = self.old_colours.keys();
         let documents = documents.chain(self.watermark_images.keys().map(|k| &k.0));
         within(documents.flatten(), styles, "style document")?;
+        self.entity_order.check(model)?;
         for &(owner, position) in self.nested.keys() {
             let held: usize = model
                 .dictionaries
@@ -1384,9 +2459,33 @@ impl Carried {
             };
             ro.map(|r| Print::paint(name, r))
         });
+        retain(&mut c.blank_page_names, |site| match *site {
+            Site::Scene(i) => model.scenes.get(i).map(|s| Print::of(&s.name.as_str())),
+            Site::View | Site::Definition(_) => None,
+        });
+        retain(&mut c.scene_flags, |&i| {
+            let s = model.scenes.get(i).filter(|s| s.thumbnail.is_none());
+            s.map(|s| Print::of(&s.name.as_str()))
+        });
+        let view = model.rendering.as_ref().map(Print::rendering);
+        if c.display_records
+            .as_ref()
+            .is_some_and(|k| Some(k.print) != view)
+        {
+            c.display_records_dropped = c.display_records.take().map_or(vec![], |k| k.value);
+        }
+        if c.own_row_display
+            .as_ref()
+            .is_some_and(|k| Some(k.print) != model_display_print(model))
+        {
+            c.own_row_display = None;
+        }
         let options = options_print(&model.attributes, &model.units, &model.animation);
         if c.option_sets.as_ref().is_some_and(|k| k.print != options) {
             c.option_sets = None;
+        }
+        if c.print_options.as_ref().is_some_and(|k| k.print != options) {
+            c.print_options = None;
         }
         retain(&mut c.unnumbered, |&i| {
             model.save_history.get(i).map(Print::of)
@@ -1401,6 +2500,9 @@ impl Carried {
             })
         });
         c.follow_watermarks(model);
+        c.values.retain(model);
+        c.thumbnail_names
+            .retain(|&i, k| file_values::thumbnail_print(model, i) == Some(k.print));
         retain(&mut c.old_colours, |&document| {
             let style = document.or(model.active_style)?;
             model.styles.get(style).map(|s| Print::of(s.guid.as_str()))
@@ -1415,11 +2517,30 @@ impl Carried {
         {
             c.current_text = None;
         }
+        let now = current_guid_print(&model.styles, model.active_style, &model.features);
+        if let Some(k) = c.current_guid.take_if(|k| Some(k.print) != now) {
+            c.current_guid_dropped = Some(k.value);
+        }
+        if let Some(w) = c.working.as_deref_mut() {
+            w.active_changed = w
+                .active_as_read
+                .is_some_and(|read| read != active_print(&model.styles, model.active_style));
+        }
         retain(&mut c.material_sources, |&i| {
             model.materials.get(i).map(name_print)
         });
         c.retain_nested(model);
+        c.match_opaque(model);
+        retain(&mut c.material_folders, |&i| {
+            model.materials.get(i).map(name_print)
+        });
+        retain(&mut c.layer_folders, |&i| {
+            model.layers.get(i).map(|l| Print::of(&l.name))
+        });
         retain(&mut c.layer_previews, |&i| {
+            model.layers.get(i).map(layer_preview_print)
+        });
+        retain(&mut c.layer_colours, |&i| {
             model.layers.get(i).map(layer_preview_print)
         });
         // A block no longer as read keeps its count of unread values, for
@@ -1522,6 +2643,60 @@ impl Carried {
         self.nested.values().filter(|k| k.value.unknown).count()
     }
 
+    /// The folder read for `material`, the one at `index`, while its name
+    /// is as read.
+    pub(crate) fn material_folder(&self, index: usize, material: &Material) -> Option<&str> {
+        self.material_folders
+            .get(&index)
+            .filter(|k| k.print == name_print(material))
+            .map(|k| k.value.as_str())
+    }
+
+    /// The folder read for the color material of `layer`, the one at
+    /// `index`, while its name is as read.
+    pub(crate) fn layer_folder(&self, index: usize, layer: &Layer) -> Option<&str> {
+        self.layer_folders
+            .get(&index)
+            .filter(|k| k.print == Print::of(&layer.name))
+            .map(|k| k.value.as_str())
+    }
+
+    /// Keeps that the first `count` definitions were read from a stream
+    /// file.
+    pub(crate) fn read_stream_definitions(&mut self, count: usize) {
+        self.stream_definitions = (0..count).map(|i| (i, ())).collect();
+    }
+
+    /// Whether the definition at `index` was read from a stream file.
+    pub(crate) fn read_from_stream(&self, index: usize) -> bool {
+        self.stream_definitions.contains_key(&index)
+    }
+
+    /// What the color material of `layer`, the one at `index`, stored
+    /// beside its color, while the layer's name and color are as read.
+    pub(crate) fn layer_colour(&self, index: usize, layer: &Layer) -> Option<LayerColour> {
+        self.layer_colours
+            .get(&index)
+            .filter(|k| k.print == layer_preview_print(layer))
+            .map(|k| k.value)
+    }
+
+    /// The values read for the color material of the layer at `index`
+    /// that are no longer written.
+    pub(crate) fn layer_colour_dropped(&self, index: usize, layer: &Layer) -> Option<LayerColour> {
+        let kept = self.layer_colours.get(&index)?;
+        (kept.print != layer_preview_print(layer)).then_some(kept.value)
+    }
+
+    /// The thumbnail flag of `scene`, the one at `index`, which holds no
+    /// thumbnail: as read while its name is, else 1.
+    pub(crate) fn scene_flag(&self, index: usize, scene: &Scene) -> u8 {
+        self.scene_flags
+            .get(&index)
+            .filter(|k| k.print == Print::of(&scene.name.as_str()))
+            .map_or(1, |k| k.value)
+    }
+
     /// What was read of the XML of `material`, the one at `index`.
     fn source(&self, index: usize, material: &Material) -> Option<&ReadSource> {
         self.material_sources
@@ -1530,9 +2705,26 @@ impl Carried {
             .map(|k| &k.value)
     }
 
-    /// The unused `trans` of `material`.
-    pub(crate) fn unused_trans(&self, index: usize, material: &Material) -> Option<f64> {
-        self.source(index, material)?.source.trans
+    /// Keeps the two places of `material`, read from a stream file, where
+    /// they differ and the texture is colorized.
+    pub(crate) fn read_stream_places(&mut self, index: usize, material: &Material) {
+        let Some(places) = colorized_places(material).filter(|(tint, second)| tint != second)
+        else {
+            return;
+        };
+        let source = MaterialSource {
+            stored: None,
+            image: None,
+            stream_places: Some(places),
+        };
+        self.read_material_source(index, material, source);
+    }
+
+    /// Whether `material` holds the two colors a stream file gave it.
+    pub(crate) fn holds_stream_places(&self, index: usize, material: &Material) -> bool {
+        self.source(index, material)
+            .and_then(|read| read.source.stream_places)
+            .is_some_and(|places| colorized_places(material) == Some(places))
     }
 
     /// Where the image of `material` was read from.
@@ -1560,8 +2752,63 @@ impl Carried {
         self.slot_owners.get(path).map(String::as_str)
     }
 
+    pub(crate) fn read_as_read(&mut self, values: AsRead) {
+        self.as_read = Arc::new(values);
+    }
+
+    /// Give each text of `model` read without `0x55ff` that record, and
+    /// return how many there are.
+    pub(crate) fn add_text_tails(&mut self, model: &RawModel) -> usize {
+        let bare: Vec<u64> = (model.texts.iter())
+            .filter(|x| self.as_read.text(x).is_some_and(|r| !r.tail))
+            .map(text_print)
+            .collect();
+        if !bare.is_empty() {
+            let texts = &mut Arc::make_mut(&mut self.as_read).texts;
+            for print in &bare {
+                if let Some(records) = texts.get_mut(print) {
+                    records.tail = true;
+                }
+            }
+        }
+        bare.len()
+    }
+
+    pub(crate) fn as_read(&self) -> &Arc<AsRead> {
+        &self.as_read
+    }
+
+    pub(crate) fn read_arcs(&mut self, arcs: Arcs) {
+        self.arcs = Arc::new(arcs);
+    }
+
+    pub(crate) fn arcs(&self) -> &Arc<Arcs> {
+        &self.arcs
+    }
+
     pub(crate) fn planes(&self) -> &Arc<Planes> {
         &self.planes
+    }
+
+    /// The entity lists and curve ends as read.
+    pub(crate) fn entity_order(&self) -> &crate::entity_order::EntityOrder {
+        &self.entity_order
+    }
+
+    /// Give the entities of the lists and curve ends read the owners `to`
+    /// says, as [`move_nested`](Self::move_nested) does the nested blocks.
+    pub(crate) fn move_listed(&mut self, to: impl Fn(Owner) -> Option<Owner>) {
+        self.entity_order.move_owners(to);
+    }
+
+    /// An edit made the curve at `curve` of the run at `run`.
+    pub(crate) fn make_curve(&mut self, run: usize, curve: usize) {
+        self.entity_order.make_curve(run, curve);
+    }
+
+    /// Give the listed snaps the places `to` says in `features.snaps`.
+    pub(crate) fn move_listed_snaps(&mut self, to: impl Fn(usize) -> Option<usize>) {
+        self.entity_order.move_snaps(to);
     }
 
     /// The camera byte of the camera at `site`; 0 where none is carried.
@@ -1575,9 +2822,66 @@ impl Carried {
         self.paint_flags.get(&site).map_or(0, |k| k.value)
     }
 
+    /// Whether the scene at `index` stores an empty page display name.
+    pub(crate) fn blank_page_name(&self, index: usize) -> bool {
+        self.blank_page_names.contains_key(&Site::Scene(index))
+    }
+
+    /// The display records of the view as read that the current-settings
+    /// document overrode; empty where none are carried.
+    pub(crate) fn display_records(&self) -> &[(u16, Vec<u8>)] {
+        self.display_records.as_ref().map_or(&[], |k| &k.value)
+    }
+
+    /// In a copy [`matching`](Self::matching) made, the records of
+    /// [`display_records`](Self::display_records) no longer carried.
+    pub(crate) fn display_records_dropped(&self) -> &[(u16, Vec<u8>)] {
+        &self.display_records_dropped
+    }
+
+    /// The display records written at the file's own row only; empty where
+    /// none are carried.
+    pub(crate) fn own_row_display(&self) -> &[(u16, Vec<u8>)] {
+        self.own_row_display.as_ref().map_or(&[], |k| &k.value)
+    }
+
+    /// Take those records out, for a write to another row, and count them.
+    pub(crate) fn take_own_row_display(&mut self) -> usize {
+        self.own_row_display.take().map_or(0, |k| k.value.len())
+    }
+
+    /// How many of those records `model`, as read, holds, for a write that
+    /// has no place for them.
+    pub(crate) fn own_row_display_count(&self, model: &RawModel) -> usize {
+        self.own_row_display
+            .as_ref()
+            .filter(|k| Some(k.print) == model_display_print(model))
+            .map_or(0, |k| k.value.len())
+    }
+
     /// The meta strings, empty where none were read.
     pub(crate) fn meta_strings(&self) -> &[Vec<u8>; 4] {
         &self.meta_strings
+    }
+
+    /// The pairs of `PrintOptions` read from a stream file; empty where
+    /// none are carried.
+    pub(crate) fn print_options(&self) -> &[Entry] {
+        self.print_options.as_ref().map_or(&[], |k| &k.value)
+    }
+
+    /// Whether a pair the option sets of the file held, by its set and key,
+    /// is not among `written`. Asked of what was read, so that the pairs of
+    /// a set an edit replaced count too; a pair whose value follows the
+    /// model is there under its key.
+    pub(crate) fn loses_option_pairs(&self, written: &HashSet<(String, String)>) -> bool {
+        let sets = (self.option_sets.iter()).flat_map(|k| &k.value);
+        let archive =
+            sets.flat_map(|(name, set)| option_keys(set).map(move |key| (name.clone(), key)));
+        let stream = (self.print_options.iter())
+            .flat_map(|k| &k.value)
+            .map(|e| ("PrintOptions".to_string(), e.key.text()));
+        archive.chain(stream).any(|pair| !written.contains(&pair))
     }
 
     /// The option sets as read; empty where none are carried.
@@ -1586,7 +2890,7 @@ impl Carried {
     }
 
     pub(crate) fn line_colour(&self, index: usize) -> Option<[u8; 4]> {
-        self.line_colours.get(index).copied()
+        self.line_colours.get(index).copied().flatten()
     }
 
     /// Whether the history entry at `index` was read without a number.
@@ -1652,15 +2956,49 @@ impl Carried {
         current: Option<&RenderingOptions>,
         hatch: Option<&RenderHatch>,
     ) -> Option<&WorkingStyle> {
-        self.working
-            .as_deref()
-            .filter(|w| w.is_as_read(current) && hatch == w.hatch_as_read.as_ref())
+        self.working.as_deref().filter(|w| {
+            w.is_as_read(current) && hatch == w.hatch_as_read.as_ref() && !w.active_changed
+        })
+    }
+
+    /// The items of a stream file's current style as read (rulings R14.1),
+    /// whatever has been edited since.
+    pub(crate) fn stream_working(&self) -> Option<&crate::stream_build::StyleItems> {
+        self.working.as_deref()?.stream.as_deref()
+    }
+
+    /// The GUID of the current-settings record, in a copy
+    /// [`matching`](Self::matching) made, while its owner is as read.
+    pub(crate) fn current_guid(&self) -> Option<[u8; 16]> {
+        self.current_guid.as_ref().map(|k| k.value)
+    }
+
+    /// In a copy [`matching`](Self::matching) made, the GUID of the
+    /// current-settings record whose owner is no longer as read.
+    pub(crate) fn current_guid_dropped(&self) -> Option<[u8; 16]> {
+        self.current_guid_dropped
+    }
+
+    /// The current-settings document or current style read, edited since
+    /// or not.
+    pub(crate) fn working_read(&self) -> Option<&WorkingStyle> {
+        self.working.as_deref()
+    }
+
+    /// The GUID of the current-settings record read, its owner as read or
+    /// not.
+    pub(crate) fn current_guid_read(&self) -> Option<[u8; 16]> {
+        self.current_guid().or(self.current_guid_dropped)
     }
 
     /// What was read, once the current settings have been edited. The
     /// hatch is left out: the modified flag compares the other settings.
+    /// A stream file's current style takes no part: its modified flag is
+    /// the model's.
     pub(crate) fn edited(&self, current: Option<&RenderingOptions>) -> Option<&WorkingStyle> {
-        self.working.as_deref().filter(|w| !w.is_as_read(current))
+        self.working
+            .as_deref()
+            .filter(|w| w.stream.is_none() && !w.is_as_read(current))
     }
 
     /// For a release without the hatch of the display settings: cleared as
@@ -1679,6 +3017,150 @@ impl Carried {
             if let Some(r) = w.as_read.as_mut() {
                 r.default_section_fill_style = None;
             }
+        }
+    }
+}
+
+// ---- undecoded fields of the stream container (D7)
+
+impl Carried {
+    /// `value` was read for `field` of the owner at `index`, whose
+    /// fingerprint is `print`, where it differs from the writer's own.
+    pub(crate) fn read_opaque(
+        &mut self,
+        field: OpaqueField,
+        index: usize,
+        print: Print,
+        value: OpaqueValue,
+    ) {
+        self.opaque
+            .owned
+            .insert((field, index), Kept { print, value });
+    }
+
+    /// `value` was read for `field` of the entity of fingerprint `print`, at
+    /// `place` within it, where it differs from the writer's own. Of two
+    /// entities with one fingerprint the first keeps its value.
+    pub(crate) fn read_opaque_entity(
+        &mut self,
+        field: OpaqueField,
+        print: u64,
+        place: u32,
+        value: OpaqueValue,
+    ) {
+        Arc::make_mut(&mut self.opaque.entities)
+            .entry((field, print, place))
+            .or_insert(value);
+    }
+
+    /// Keep the values of owners as read; set aside the others whose index
+    /// the model still holds.
+    fn match_opaque(&mut self, model: &RawModel) {
+        let o = &mut self.opaque;
+        for ((field, i), kept) in std::mem::take(&mut o.owned) {
+            let now = match field.owner() {
+                OpaqueOwner::Definition => model.definitions.get(i).map(definition_print),
+                OpaqueOwner::Style => model.styles.get(i).map(style_items_print),
+                OpaqueOwner::Entity => None,
+            };
+            if now == Some(kept.print) {
+                o.owned.insert((field, i), kept);
+            } else if now.is_some() {
+                o.dropped.insert((field, i), kept.value);
+            }
+        }
+    }
+
+    /// The value of `field` read for the owner at `index`: in a copy
+    /// [`matching`](Self::matching) made, while the owner is as read.
+    pub(crate) fn opaque(&self, field: OpaqueField, index: usize) -> Option<&OpaqueValue> {
+        self.opaque.owned.get(&(field, index)).map(|k| &k.value)
+    }
+
+    /// In a copy [`matching`](Self::matching) made, the value of `field`
+    /// read for the owner at `index` that is no longer as read.
+    pub(crate) fn opaque_dropped(&self, field: OpaqueField, index: usize) -> Option<&OpaqueValue> {
+        self.opaque.dropped.get(&(field, index))
+    }
+
+    /// The value of `field` read for the entity of fingerprint `print`, at
+    /// `place` within it.
+    pub(crate) fn opaque_entity(
+        &self,
+        field: OpaqueField,
+        print: u64,
+        place: u32,
+    ) -> Option<&OpaqueValue> {
+        if self.opaque.entities.is_empty() {
+            return None;
+        }
+        self.opaque.entities.get(&(field, print, place))
+    }
+
+    /// How many values of entities are carried.
+    pub(crate) fn opaque_entities(&self) -> usize {
+        self.opaque.entities.len()
+    }
+
+    /// How many undecoded fields are carried, whether their owners are as
+    /// read or not: what an archive write, which has no place for them,
+    /// replaces. A style's items are not among them: the archive holds an
+    /// item by its id and value, and its value types are its own (rulings
+    /// R14.1). Nor is a definition's own layer record, which SketchUp
+    /// drops when it converts a file: the 2021+ container has one layer
+    /// record for each layer of the model and none for a definition
+    /// (`2017/box-component.skp` holds three `Layer17`, its 2026 twin one
+    /// `0x3c8c`), and 2,589 of the 3,001 undecoded values of the 373 stream
+    /// files under `corpus/`, in 30 of them, are such records.
+    pub(crate) fn opaque_count(&self) -> usize {
+        let o = &self.opaque;
+        let uncounted = |field: &OpaqueField| {
+            field.owner() == OpaqueOwner::Style || *field == OpaqueField::DefinitionLayer
+        };
+        let owned = o.owned.keys().chain(o.dropped.keys());
+        owned.filter(|(field, _)| !uncounted(field)).count() + o.entities.len()
+    }
+
+    /// The values held that are not understood, for the ledger
+    /// ([`crate::undecoded`]): `add` takes the row name and the value of
+    /// each owner. Of a model as read.
+    pub(crate) fn undecoded(&self, add: &mut dyn FnMut(&str, String)) {
+        for (&(field, _), kept) in &self.opaque.owned {
+            add(&format!("opaque {field:?}"), format!("{:?}", kept.value));
+        }
+        for (&(field, _, _), value) in self.opaque.entities.iter() {
+            add(&format!("opaque {field:?}"), format!("{value:?}"));
+        }
+        let mut family = |family: CarriedFamily, value: String| {
+            add(&format!("carried {family:?}"), value);
+        };
+        for kept in self.cameras.values() {
+            family(CarriedFamily::CameraByte, kept.value.to_string());
+        }
+        for string in self.meta_strings.iter().filter(|s| !s.is_empty()) {
+            family(CarriedFamily::MetaString, format!("{string:?}"));
+        }
+        let records = self.own_row_display.iter().flat_map(|k| &k.value);
+        for record in records.filter(|r| r.1.iter().any(|&b| b != 0)) {
+            family(CarriedFamily::DisplayRecord, format!("{record:?}"));
+        }
+        for record in &self.unrecognized.records {
+            let parent = if record.meta {
+                Some(crate::archive_catalogue::META_TOP)
+            } else {
+                record.section
+            };
+            let value = format!("{:?}", (parent, record.tag, &record.bytes));
+            family(CarriedFamily::FileLevelRecord, value);
+        }
+        for entry in &self.unrecognized.entries {
+            family(CarriedFamily::ArchiveEntry, format!("{entry:?}"));
+        }
+        for kept in self.scene_flags.values() {
+            add("scene thumbnail flag", kept.value.to_string());
+        }
+        if let Some(word) = self.values.unwritten_dimension_word() {
+            add("record 0x5fc5", format!("{word:?}"));
         }
     }
 }

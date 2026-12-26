@@ -1,9 +1,9 @@
-//! Writing a model (design D5): the options, the notes and the one
+//! Writing a model (design D5): the options and the one
 //! crate-private function that makes the inner document from a model and
 //! options, which `Model::to_bytes` and the stable `Document::from_model`
 //! both go through.
 
-use crate::{Container, Error, RawModel, Release, WriteEnv};
+use crate::{Build, Capability, Container, Error, Note, NoteKind, RawModel, Release, WriteEnv};
 
 /// What a write takes: the release to write and, optionally, the save
 /// time and seed.
@@ -28,7 +28,10 @@ impl WriteOptions {
         }
     }
 
-    /// Write a file of `release`.
+    /// Write a file of `release`. A release names one build, except for a
+    /// model read from a 2021 to 2027 file of that same release: it is
+    /// written as the file's own build, unless that build has no place for
+    /// something the model holds and the release's build has.
     pub fn release(mut self, release: Release) -> WriteOptions {
         self.release = release;
         self
@@ -70,31 +73,6 @@ impl Default for WriteOptions {
     }
 }
 
-/// What a write could not hold or left out, as a sentence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Note {
-    message: String,
-}
-
-impl Note {
-    pub(crate) fn new(message: impl Into<String>) -> Note {
-        Note {
-            message: message.into(),
-        }
-    }
-
-    /// The note's text.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl std::fmt::Display for Note {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
 /// The bytes of a written file and the notes of what it leaves out.
 #[non_exhaustive]
 #[derive(Debug, Clone)]
@@ -110,7 +88,7 @@ pub struct Written {
 #[derive(Debug, Clone)]
 pub(crate) struct Built {
     pub(crate) inner: Inner,
-    pub(crate) extra_notes: Vec<String>,
+    pub(crate) extra_notes: Vec<Note>,
     /// Notes that follow the inner document's: those of the findings.
     pub(crate) late_notes: Vec<Note>,
     /// The env the document was built under; `None` for one that was
@@ -134,11 +112,9 @@ pub(crate) fn document_from_model(
     let release = options.target();
     let env = options.resolved_env();
     if release.container() == Container::Archive {
+        let target = archive_target(model, release);
         let doc = crate::env::with_env(env, || {
-            crate::archive_doc::ArchiveDocument::from_model_for(
-                model,
-                crate::ArchiveTarget::Release(release),
-            )
+            crate::archive_doc::ArchiveDocument::from_model_for(model, target)
         })?;
         return Ok(Built {
             inner: Inner::Archive(doc),
@@ -156,9 +132,12 @@ pub(crate) fn document_from_model(
         .is_none_or(|r| r.container() == Container::Archive || r.has_pids())
         && model.max_pid() > 0;
     if !release.has_pids() && source_has_ids {
-        extra_notes.push(format!(
-            "persistent ids are not stored by release {}; SketchUp assigns new ones",
-            release.number()
+        extra_notes.push(Note::new(
+            NoteKind::ReleaseLacks(Capability::PersistentIds),
+            format!(
+                "persistent ids are not stored by release {}; SketchUp assigns new ones",
+                release.number()
+            ),
         ));
     }
     Ok(Built {
@@ -167,6 +146,34 @@ pub(crate) fn document_from_model(
         late_notes: Vec::new(),
         env: Some(env),
     })
+}
+
+/// The row a release names for `model` (§16.27): the build of the file the
+/// model was read from, where that file is of the release, else the
+/// release's public row. A build the table does not list takes the row
+/// [`Build::of_unlisted`] gives. The public row is taken too where it has a
+/// place for something of the model that the file's own has not, and drops
+/// nothing the file's own row keeps.
+fn archive_target(model: &RawModel, release: Release) -> crate::ArchiveTarget {
+    let public_target = crate::ArchiveTarget::Release(release);
+    let own = Build::of_model(model).or_else(|| Build::of_unlisted(model));
+    let (Some(own), Some(public)) = (own, Build::of_release(release)) else {
+        return public_target;
+    };
+    if own == public {
+        return crate::ArchiveTarget::Build(own);
+    }
+    let (own_row, public_row) = (own.row(), public.row());
+    let holds_more = crate::archive_build_features::row_holds_more;
+    if own_row.major_minor().0 != public_row.major_minor().0
+        || (holds_more(model, public_row, own_row)
+            && !holds_more(model, own_row, public_row)
+            && model.carried.own_row_display_count(model) == 0
+            && !model.carried.values.needs_own_row(model, public_row.m77))
+    {
+        return public_target;
+    }
+    crate::ArchiveTarget::Build(own)
 }
 
 impl Built {
@@ -194,15 +201,15 @@ impl Built {
 
     /// The extra notes first, then the inner document's, then the late ones.
     pub(crate) fn notes(&self) -> Vec<Note> {
-        let inner: &[String] = match &self.inner {
+        let inner: &[Note] = match &self.inner {
             Inner::Stream(d) => d.notes(),
             Inner::Archive(d) => d.notes(),
         };
         self.extra_notes
             .iter()
             .chain(inner)
-            .map(|n| Note::new(n.clone()))
-            .chain(self.late_notes.iter().cloned())
+            .chain(self.late_notes.iter())
+            .cloned()
             .collect()
     }
 }

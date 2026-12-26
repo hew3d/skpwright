@@ -21,6 +21,7 @@ mod macros;
 mod annotations;
 mod archive_build;
 mod archive_build_features;
+mod archive_catalogue;
 mod archive_doc;
 mod archive_edit;
 mod archive_owners;
@@ -33,6 +34,7 @@ mod builds;
 mod capability;
 mod carchive;
 mod carried;
+mod census;
 mod coherent;
 mod ctx;
 mod deflate;
@@ -47,6 +49,7 @@ mod edit_model;
 mod edit_place;
 mod edit_scene;
 mod entity;
+mod entity_order;
 mod env;
 mod extract;
 mod features;
@@ -59,6 +62,7 @@ mod matdict;
 mod matwalk;
 mod mesh;
 mod model;
+mod note;
 mod placement;
 mod public_model;
 mod raw_types;
@@ -70,12 +74,14 @@ mod rows;
 mod settings;
 mod stream_ar;
 mod stream_build;
+mod stream_defaults;
 mod stream_doc;
 mod stream_file;
 mod stream_read;
 mod stream_settings;
 mod tables;
 mod twin;
+mod undecoded;
 mod validate;
 mod values;
 mod views;
@@ -130,19 +136,21 @@ pub use handles::{
     LayerFolderId, LayerId, MaterialId, OwnerId, PolylineId, ProcedureId, RadialDimensionId,
     SceneId, SectionPlaneId, SnapId, StyleId, TextId, VertexId, WatermarkId,
 };
+pub(crate) use ids::ObjectIds;
 pub use mesh::{FaceTexture, Side};
 #[allow(unused_imports)]
 pub(crate) use mesh::{Mesh, MeshEdge, MeshFace, UvXform};
 pub use model::{Error, ErrorKind};
 #[allow(unused_imports)]
 pub(crate) use model::{Node, RawModel};
+pub use note::{CarriedFamily, Note, NoteKind};
 pub use placement::{Visit, Walk};
 pub use public_model::Model;
 #[allow(unused_imports)]
 pub(crate) use raw_types::{
     Arc, AttrValue, Attribute, Attributes, Curve, Definition, GeometryRun, Guide, GuidePoint,
-    Image, ImagePlacement, Instance, Layer, Material, PlacedInstance, Polyline, SectionPlane,
-    Topology,
+    Image, ImageOwn, ImagePlacement, Instance, Layer, Material, PlacedInstance, Polyline,
+    SectionPlane, Topology,
 };
 pub use release::Release;
 pub use revision::SaveEntry;
@@ -173,7 +181,7 @@ pub use views_doc::{
 pub use views_mesh::{
     CurveRef, EdgeRef, FaceRef, GuidePointRef, Loop, PolylineRef, SectionPlaneRef, UvMap, VertexRef,
 };
-pub use write::{Note, WriteOptions, Written};
+pub use write::{WriteOptions, Written};
 
 #[cfg(feature = "unstable")]
 pub mod unstable {
@@ -201,18 +209,35 @@ pub mod unstable {
         pub use crate::features::{
             Features, LayerFolder, PageEnvironment, PageExtras, Procedure, ProcedureResult, Snap,
         };
+        pub use crate::ids::ObjectIds;
         pub use crate::mesh::{Mesh, MeshEdge, MeshFace, UvXform};
         pub use crate::model::{Node, RawModel};
         pub use crate::raw_types::{
             Arc, AttrValue, Attribute, Attributes, Curve, Definition, GeometryRun, Guide,
-            GuidePoint, Image, ImagePlacement, Instance, Layer, Material, PlacedInstance, Polyline,
-            SectionPlane, Topology,
+            GuidePoint, Image, ImageOwn, ImagePlacement, Instance, Layer, Material, PlacedInstance,
+            Polyline, SectionPlane, Topology,
         };
         pub use crate::settings::{
             Anchor, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, Scene,
             Style, Text, TextDefaults,
         };
         pub use crate::twin::{ArcTwins, CameraTwins, GuidePointTwins, PointTwins, Twin};
+    }
+
+    pub mod undecoded {
+        //! The values a file holds that are carried or dropped without
+        //! being understood.
+
+        pub use crate::undecoded::Ledger;
+    }
+
+    pub mod census {
+        //! A file as typed leaves, for comparing what a write kept.
+
+        pub use crate::census::{
+            catalogue, leaves, occurrences, per_occurrence, IdMap, Leaf, LeafValue, Occurrence,
+            Replaced, WriteIds, LOCAL, SYNTHETIC,
+        };
     }
 
     /// 1 meter in inches: the readers divide most lengths by this. The
@@ -434,8 +459,12 @@ pub(crate) fn bounded_dictionaries<'a>(
 }
 
 /// The note of a writer about dictionaries deeper than [`MAX_NESTING`].
-pub(crate) fn deep_note(count: usize) -> String {
-    format!("{count} nested dictionaries more than {MAX_NESTING} levels deep are left out")
+pub(crate) fn deep_note(count: usize) -> Note {
+    Note::counted(
+        NoteKind::NestedDictionariesTooDeep,
+        count,
+        format!("{count} nested dictionaries more than {MAX_NESTING} levels deep are left out"),
+    )
 }
 
 /// An attribute dictionary: a named set of keys and values that an
@@ -822,10 +851,13 @@ pub enum Diagnostic {
 }
 
 /// What a writer says of a file that held [`Diagnostic::EarlierCopy`].
-pub(crate) fn earlier_copy_note(len: usize) -> String {
-    format!(
-        "the file holds an earlier copy of itself ({len} bytes), which is ignored; \
-         only the last copy is written, not the input byte for byte"
+pub(crate) fn earlier_copy_note(len: usize) -> Note {
+    Note::new(
+        NoteKind::EarlierCopy,
+        format!(
+            "the file holds an earlier copy of itself ({len} bytes), which is ignored; \
+             only the last copy is written, not the input byte for byte"
+        ),
     )
 }
 

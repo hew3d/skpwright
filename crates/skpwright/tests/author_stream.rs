@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
-use skpwright::{Container, Diagnostic};
+use skpwright::{Container, Diagnostic, NoteKind};
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -108,7 +108,25 @@ fn every_corpus_model_writes_and_reads_back_with_the_same_shape() {
         let a = Model::read(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
         let doc = StreamDocument::from_model(&a, skpwright::Release::R2017)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(doc.notes(), Vec::<String>::new(), "{name}: notes");
+        // A stream file has no place for the average of the image of a
+        // colorized texture, which these archive files state apart from the
+        // tint.
+        let averaged = [
+            "2026/annotation-order.skp",
+            "2026/attributes.skp",
+            "2026/feature-pack.skp",
+        ]
+        .contains(&name.as_str());
+        // The values an archive file carries that a stream file has no
+        // place for are noted (`carried_notes.rs`); a stream file loses
+        // none.
+        let archive = a.container == Container::Archive;
+        let notes: Vec<_> = (doc.notes().iter())
+            .filter(|n| !(archive && matches!(n.kind(), NoteKind::CarriedValueReplaced(_))))
+            .map(|n| (n.kind(), n.count()))
+            .collect();
+        let want = vec![(NoteKind::TextureAverageColor, Some(1)); usize::from(averaged)];
+        assert_eq!(notes, want, "{name}: notes {:?}", doc.notes());
         let bytes = doc.write();
         let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{name}: written file: {e}"));
         clean(&b, &name);

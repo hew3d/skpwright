@@ -76,6 +76,7 @@ fn feature_pack_annotations() {
 
 #[test]
 fn every_2026_file_reads_the_same_settings_as_its_2017_original() {
+    common::CONVERTED_BY_SKETCHUP.store(true, std::sync::atomic::Ordering::Relaxed);
     for (old, new) in common::pairs() {
         common::assert_equivalent_settings(&common::model(&old), &common::model(&new), &new, true);
     }

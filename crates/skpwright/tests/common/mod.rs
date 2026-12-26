@@ -577,13 +577,25 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                     colorized,
                     opacity,
                     colorize_type,
+                    texture_avg_rgba,
                     ..
                 } => format!(
-                    "T {name} {colorized} {:?} {:?} {avg_rgba:?} {} {colorize_type}",
+                    "T {name} {colorized} {:?} {:?} {avg_rgba:?} {:?} {} {colorize_type}",
                     // The 2017 path rounds applied sizes to 3 decimals.
                     applied_size_in
                         .map(|(w, h)| ((w * 1e3).round() as i64, (h * 1e3).round() as i64)),
                     image_bytes.as_ref().map(|b| b.len()),
+                    // The second color, as RGB like a solid's. Of a
+                    // colorized material it is not compared: a stream file
+                    // holds the tint in both places (§8.1) and has no
+                    // place for the average of the image, which an archive
+                    // file holds as `avgColor` and SketchUp's conversion
+                    // works out from the image. The `*1` materials of
+                    // annotation-order, attributes and feature-pack differ
+                    // that way between 2017 and 2026.
+                    texture_avg_rgba
+                        .filter(|_| !colorized)
+                        .map(|c| [c[0], c[1], c[2]]),
                     k6(*opacity) / 1000,
                 ),
             }
@@ -980,6 +992,11 @@ fn style_order(a: &Model, b: &Model, what: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Set by a test that compares a 2017 file with SketchUp's own conversion
+/// of it, which writes the current settings into the active style.
+pub static CONVERTED_BY_SKETCHUP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Settings, styles, scenes, annotations and definitions of `b` equal those
 /// of `a`.
 pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: bool) {
@@ -1108,9 +1125,10 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         "{what}: dimension default font"
     );
 
-    // Styles: same names; the conversion writes the current settings
-    // into the active style, so that style of a converted file reads as
-    // the 2017 document settings; the current watermarks match apart from the added one.
+    // Styles: same names. SketchUp's own conversion of a 2017 file writes
+    // the current settings into the active style, so that style of such a
+    // file reads as the 2017 document settings; the current watermarks match
+    // apart from the added one.
     let order = style_order(a, b, what);
     check_eq!(
         a.active_style.map(|i| order[i]),
@@ -1131,6 +1149,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
     if b.styles.is_empty() {
     } else if a.container != skpwright::Container::Archive
         && b.container == skpwright::Container::Archive
+        && CONVERTED_BY_SKETCHUP.load(std::sync::atomic::Ordering::Relaxed)
     {
         same_rendering(
             &a.rendering.as_ref().unwrap().style_view(),
@@ -1139,7 +1158,8 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         );
     } else {
         // A 2017 file keeps the saved style apart from the current
-        // settings, and so does a 2026 file written anew from one.
+        // settings, and so does a 2026 file written from one, from either
+        // container.
         for (x, y) in a.styles.iter().zip(order.iter().map(|&i| &b.styles[i])) {
             same_rendering(
                 &x.settings.style_view(),
@@ -2001,19 +2021,6 @@ fn blank(m: &mut Model, field: &str) {
         // Compared by the entity they name, or not at all, under
         // `REBUILT` and `SAME_GUID_ALLOWED`.
         "persistent ids" | "entity ids" | "RawModel::model_guid" => {}
-        "the active style and the current-settings record" => {
-            if let Some(i) = m.active_style {
-                m.styles[i].settings = Default::default();
-            }
-            // With the record gone, so are the features `CurrentStyle` and
-            // `ModifiedStyle`.
-            m.features.current_style = None;
-        }
-        "Scene::saved bits past 0x7F" => {
-            if m.container == Container::Stream {
-                m.scenes.iter_mut().for_each(|s| s.saved.0 &= 0x7F);
-            }
-        }
         "Definition::guid" => m.definitions.iter_mut().for_each(|d| d.guid.clear()),
         "PlacedInstance::guid" => runs
             .flat_map(|r| &mut r.placed)
@@ -2048,7 +2055,6 @@ fn blank(m: &mut Model, field: &str) {
         "GuidePoint::flag" => runs
             .flat_map(|r| &mut r.guide_points)
             .for_each(|g| g.flag = 1),
-        "GeometryRun::relationships" => runs.for_each(|r| r.relationships.clear()),
         "Dimension::undecoded" => m.dimensions.iter_mut().for_each(|d| d.undecoded = 0.0),
         "PageEnvironment::flags" => m.features.scene_environment.iter_mut().for_each(|p| {
             p.1.flag_a = false;

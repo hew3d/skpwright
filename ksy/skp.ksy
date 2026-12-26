@@ -560,14 +560,14 @@ types:
         type: f8
       - id: filename
         type: str_rec
-      - id: color
-        type: rgba
-        doc: the material color (the .dae diffuse)
-      - id: sep
-        type: u1
       - id: texture_avg_color
         type: rgba
-        doc: the texture's average color
+        doc: the texture's average color (the tint of a colorized texture)
+      - id: sep
+        type: u1
+      - id: color
+        type: rgba
+        doc: the material color (the tint of a colorized texture)
       - id: s2
         type: str_rec
         doc: empty in every observed file

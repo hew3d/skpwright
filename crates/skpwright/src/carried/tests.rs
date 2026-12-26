@@ -158,6 +158,16 @@ fn filled(name: &str, bare: bool) -> Model {
     c.read_planes(planes);
     c.read_camera(Site::View, "", m.camera.as_ref().unwrap(), 200);
     c.read_paint_flag(Site::View, "", m.rendering.as_ref().unwrap(), 200);
+    let view = m.rendering.as_ref().unwrap();
+    let read = RenderingOptions {
+        background: [1, 2, 3, 4],
+        ..view.clone()
+    };
+    c.read_display_records(
+        view,
+        &read,
+        vec![(0x7357, vec![1, 2, 3, 4]), (0x7358, vec![0])],
+    );
     for (i, s) in m.scenes.iter().enumerate() {
         let (site, n) = (Site::Scene(i), i as u8 + 1);
         c.read_camera(site, &s.name, s.camera.as_ref().unwrap(), n);
@@ -178,13 +188,23 @@ fn filled(name: &str, bare: bool) -> Model {
         c.read_material_block(i, mat, &d, block);
         c.read_material_preview(i, mat, &d, &m.features, vec![i as u8]);
         let source = MaterialSource {
-            trans: Some(i as f64),
+            stored: Some(Transparency {
+                value: i as f64,
+                flag: 1,
+            }),
             image: None,
+            stream_places: None,
         };
         c.read_material_source(i, mat, source);
     }
     for (i, l) in m.layers.iter().enumerate() {
         c.read_layer_preview(i, l, vec![i as u8]);
+        let stored = LayerColour {
+            opacity: i as f64,
+            flag: 1,
+            promo: Some(2),
+        };
+        c.read_layer_colour(i, l, stored);
     }
     for (i, s) in m.styles.iter().enumerate() {
         c.read_active_style(i, &s.guid, s.settings.clone());
@@ -254,6 +274,10 @@ fn matched(m: &RawModel) -> BTreeMap<(&'static str, String), String> {
         let name = m.layers[*i].name.clone();
         put("layer_previews", name, format!("{:?}", k.value));
     }
+    for (i, k) in &c.layer_colours {
+        let name = m.layers[*i].name.clone();
+        put("layer_colours", name, format!("{:?}", k.value));
+    }
     for (i, k) in &c.active_style {
         put("active_style", style(i), format!("{:?}", k.value));
     }
@@ -274,6 +298,15 @@ fn matched(m: &RawModel) -> BTreeMap<(&'static str, String), String> {
     }
     if c.option_sets.is_some() {
         put("option_sets", String::new(), String::new());
+    }
+    if c.print_options.is_some() {
+        put("print_options", String::new(), String::new());
+    }
+    if let Some(k) = &c.display_records {
+        put("display_records", String::new(), format!("{:?}", k.value));
+    }
+    if let Some(k) = &c.own_row_display {
+        put("own_row_display", String::new(), format!("{:?}", k.value));
     }
     let held = by_owner(m);
     for ((owner, i), k) in &c.nested {
@@ -483,7 +516,7 @@ fn a_removal_drops_the_values_of_what_goes_alone() {
         }
         for (i, id) in m.layers().enumerate().skip(1) {
             let name = m.layer(id).unwrap().name().to_string();
-            let mut want = vec![("layer_previews", name)];
+            let mut want = vec![("layer_colours", name.clone()), ("layer_previews", name)];
             want.extend(blocks(&m, Owner::Layer(i)));
             let mut m = m.clone();
             assert_eq!(lost(&mut m, |m| m.remove_layer(id).unwrap()), want);
@@ -648,9 +681,31 @@ fn a_changed_owner_gives_its_values_up_and_a_no_op_does_not() {
             m.layer_mut(second).unwrap().set_name("other").unwrap();
         });
         assert!(gone.contains(&("layer_previews", old.clone())));
+        assert!(gone.contains(&("layer_colours", old.clone())));
         lost(&mut m, |m| m.remove_layer(first).unwrap());
         m.layer_mut(second).unwrap().set_name(&old).unwrap();
-        assert!(matched(&m.raw).contains_key(&("layer_previews", old)));
+        assert!(matched(&m.raw).contains_key(&("layer_previews", old.clone())));
+        assert!(matched(&m.raw).contains_key(&("layer_colours", old)));
+    });
+}
+
+/// The view's records the current-settings document overrode are kept
+/// while the view's settings are as read, with its paint-tool flag.
+#[test]
+fn the_display_records_follow_the_views_settings() {
+    each(|_, mut m| {
+        let view = m.rendering().unwrap().clone();
+        keeps(&mut m, |m| m.set_rendering(Some(view.clone())).unwrap());
+        let gone = lost(&mut m, |m| {
+            let mut ro = view.clone();
+            ro.component_axes = !ro.component_axes;
+            m.set_rendering(Some(ro)).unwrap();
+        });
+        let want = [
+            ("display_records", String::new()),
+            ("paint_flags", "view".into()),
+        ];
+        assert_eq!(gone, want);
     });
 }
 
@@ -725,4 +780,89 @@ fn the_first_dictionary_of_a_model_leaves_the_option_sets() {
         .unwrap();
     assert_ne!(m.raw.attributes.len(), attributes);
     assert!(m.raw.carried.has_option_sets(&m.raw));
+}
+
+/// `ALL` names every undecoded field once, in order.
+#[test]
+fn every_undecoded_field_is_listed_once() {
+    let mut sorted = OpaqueField::ALL.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted, OpaqueField::ALL);
+    for &field in OpaqueField::ALL {
+        // A new variant is listed above and given an owner here.
+        let _ = match field {
+            OpaqueField::DefinitionLayer
+            | OpaqueField::DefinitionMiddle
+            | OpaqueField::GuideTail
+            | OpaqueField::LoopConvex
+            | OpaqueField::StyleItems => field.owner(),
+        };
+    }
+}
+
+/// A definition's undecoded fields are set aside once it is renamed, and
+/// follow it when one before it is removed.
+#[test]
+fn undecoded_fields_follow_their_definition() {
+    let m = file("2017/house.skp");
+    let at = m
+        .definitions
+        .iter()
+        .position(|d| d.name == "Group#4")
+        .unwrap();
+    let field = OpaqueField::DefinitionLayer;
+    assert!(m.carried.matching(&m).opaque(field, at).is_some());
+
+    let mut renamed = m.clone();
+    renamed.definitions[at].name = "renamed".into();
+    let held = renamed.carried.matching(&renamed);
+    assert!(held.opaque(field, at).is_none());
+    assert!(held.opaque_dropped(field, at).is_some());
+    assert!(m.carried.opaque_count() > 0);
+}
+
+/// The loop byte of a face follows its new fingerprint.
+#[test]
+fn loop_flags_follow_their_face() {
+    let mut c = Carried::default();
+    let field = OpaqueField::LoopConvex;
+    let value = OpaqueValue::Bytes(Box::new([0u8]));
+    c.read_opaque_entity(field, 1, 1, value.clone());
+    c.follow_plane(1, 2, 2, || false);
+    assert_eq!(c.opaque_entity(field, 2, 1), Some(&value));
+    assert!(c.opaque_entity(field, 1, 1).is_none());
+}
+
+/// Arcs without an id are told apart by their circles: center, radius and
+/// normal (rulings R16.3).
+#[test]
+fn concentric_circles_without_ids_are_told_apart() {
+    let mut m = file("2013/annotation-order.skp");
+    let full = (m.geometry.iter())
+        .flat_map(|run| &run.curves)
+        .filter_map(|c| c.arc.clone())
+        .find(|a| a.end_rad == a.start_rad + std::f64::consts::TAU)
+        .expect("a full circle");
+    let mut wider = full.clone();
+    wider.radius_m *= 2.0;
+    let mut turned = full.clone();
+    turned.normal = [full.normal[1], full.normal[2], full.normal[0]];
+    let mut arcs = Arcs::default();
+    arcs.read_equal_angles(0, &full);
+    assert_eq!(arcs.end(0, &full), full.start_rad);
+    assert_eq!(arcs.end(0, &wider), wider.end_rad, "another radius");
+    assert_eq!(arcs.end(0, &turned), turned.end_rad, "another normal");
+
+    // With the circle that was stored so gone, the loss is counted though
+    // a concentric one stays.
+    for run in &mut m.geometry {
+        run.curves.clear();
+    }
+    m.geometry[0].curves.push(crate::Curve {
+        pid: 0,
+        members: 0,
+        arc: Some(wider),
+    });
+    assert_eq!(arcs.circles_lost(&m), 1);
 }

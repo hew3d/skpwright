@@ -374,6 +374,9 @@ pub(crate) struct MeshSlots {
     pub faces: Vec<usize>,
     /// The plane record of each face, as the file holds it.
     pub planes: Vec<[f64; 4]>,
+    /// The place of each face's outer loop among its loops as stored; the
+    /// holes keep their order.
+    pub outer_at: Vec<usize>,
     pub edges: Vec<usize>,
     pub vertices: Vec<usize>,
 }
@@ -581,6 +584,7 @@ pub(crate) fn build_ranges(
         let outer = rings.remove(outer_at);
         slots_of.faces.push(i);
         slots_of.planes.push(**plane);
+        slots_of.outer_at.push(outer_at);
         mesh.faces.push(MeshFace {
             pid: *pid,
             outer,

@@ -168,6 +168,28 @@ impl Removal {
             || (self.runs.values()).any(|c| !c.placed.is_empty() || !c.images.is_empty())
     }
 
+    /// Where the run at `run` is afterwards; `None` for one taken.
+    pub(crate) fn run(&self, run: usize) -> Option<usize> {
+        self.gone_runs.moved(run)
+    }
+
+    /// Where the snap at `position` is afterwards; `None` for one taken.
+    pub(crate) fn snap(&self, position: usize) -> Option<usize> {
+        self.snaps.moved(position)
+    }
+
+    /// Whether the entity list of the run at `run` changes: it loses an
+    /// entity, or one it names moves in its list, or the run moves.
+    pub(crate) fn lists_change(&self, run: usize) -> bool {
+        !self.gone_runs.is_empty()
+            || self.runs.contains_key(&run)
+            || !self.guides.is_empty()
+            || !self.texts.is_empty()
+            || !self.dimensions.is_empty()
+            || !self.radial_dimensions.is_empty()
+            || !self.snaps.is_empty()
+    }
+
     /// Where what an owner names is afterwards; `None` for what is taken.
     pub(crate) fn owner(&self, owner: Owner) -> Option<Owner> {
         let of = |r: usize, i: usize, list: fn(&RunCut) -> &Cut| -> Option<(usize, usize)> {
@@ -312,6 +334,9 @@ fn each_slot(
     for x in m.geometry.iter_mut().flat_map(|r| &mut r.placed) {
         material(&mut x.material);
         layer(&mut x.layer);
+    }
+    for x in m.image_own.values_mut() {
+        material(&mut x.material);
     }
     for row in &mut m.instances {
         row.material.iter_mut().for_each(&mut *material);
@@ -797,6 +822,18 @@ impl Model {
         taken.scenes.keys(&mut f.scene_environment);
         taken.styles.single(&mut raw.active_style);
 
+        let ids = &mut raw.object_ids;
+        taken.materials.keys(&mut ids.materials);
+        taken.layers.keys(&mut ids.layers);
+        taken.styles.keys(&mut ids.styles);
+        taken.scenes.keys(&mut ids.scenes);
+        taken.scenes.keys(&mut ids.photos);
+        taken.definitions.keys(&mut ids.definitions);
+        taken.fonts.keys(&mut ids.fonts);
+        taken.folders.keys(&mut ids.layer_folders);
+        taken.environments.keys(&mut ids.environments);
+        taken.hatch_patterns.keys(&mut ids.hatch_patterns);
+
         if !taken.fonts.is_empty() {
             raw.texts
                 .iter_mut()
@@ -940,6 +977,16 @@ impl Model {
         let held = self.raw.dictionaries.len();
         (self.raw.dictionaries)
             .retain_mut(|a| taken.owner(a.owner).map(|to| a.owner = to).is_some());
+        // What an image holds beside its placement goes with it.
+        if !self.raw.image_own.is_empty() {
+            let held = std::mem::take(&mut self.raw.image_own);
+            self.raw.image_own = (held.into_iter())
+                .filter_map(|((r, i), o)| match taken.owner(Owner::Image(r, i))? {
+                    Owner::Image(r, i) => Some(((r, i), o)),
+                    _ => None,
+                })
+                .collect();
+        }
         let left = self.raw.dictionaries.len();
         if left != held {
             self.raw.geo_located = geo_located_in(&self.raw.dictionaries);
@@ -1284,6 +1331,7 @@ impl Model {
                 a.owner = to(a.owner);
             }
             m.raw.carried.move_nested(|owner| Some(to(owner)));
+            m.raw.carried.move_listed(|owner| Some(to(owner)));
             Ok(())
         })?;
         self.changed = true;
@@ -1302,13 +1350,41 @@ impl Model {
             .map(|l| l.1)
             .collect();
         used.extend(raw.current_material);
+        // The owner of a slot read in another material's folder is, as the
+        // writer finds it, the material of that folder with the owner's
+        // name, else the first of that name.
+        let folders = raw.carried.has_slot_owners().then(|| {
+            let mut names = crate::archive_build::FolderNames::default();
+            crate::archive_build::document_folders(
+                &raw.materials,
+                &raw.layers,
+                &raw.carried,
+                &mut names,
+            )
+            .0
+        });
         let mut shared = HashSet::new();
         for (m, pbr) in &raw.features.material_pbr {
             for t in crate::archive_build_features::slots_of(pbr)
                 .into_iter()
                 .flatten()
             {
-                shared.extend(raw.carried.slot_owner(&t.path).map(|name| (name, *m)));
+                let Some(name) = raw.carried.slot_owner(&t.path) else {
+                    continue;
+                };
+                let folder = crate::archive_build_features::member_of(&t.path).map(|x| x.0);
+                let host = (folders.iter().flatten())
+                    .position(|f| Some(f.as_str()) == folder)
+                    .filter(|&i| crate::edit::material_name(&raw.materials[i]) == name);
+                match host {
+                    Some(host) if host != *m => {
+                        used.insert(host);
+                    }
+                    Some(_) => {}
+                    None => {
+                        shared.insert((name, *m));
+                    }
+                }
             }
         }
         for (name, m) in shared {

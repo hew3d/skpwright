@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::archive_build::folder_name;
+use crate::archive_build::entry_name;
 use crate::archive_build_features::{check_environment, check_hatch_texture};
 use crate::edit::{gone, same, unique_name};
 use crate::edit_annot::listed_mut;
@@ -180,23 +180,41 @@ impl Model {
     }
 
     /// Set or remove the current-settings style record. The name and the
-    /// description are stored as given. The modified flag is written set
-    /// when the record says so, and also whenever a setting the active
-    /// style holds differs from the display settings, whatever the record
-    /// says. A model built in code that holds no record is written with the
-    /// flag clear even where its display settings differ from its active
-    /// style. The record's name is its folder's name in the archive: a name
-    /// the active style's folder already has, or one holding a character a
-    /// folder name cannot, is changed when the file is written, with a
-    /// note. [`set_active_style`](Self::set_active_style) renames a held
-    /// record, so set the active style first. A stream-container file does
-    /// not hold the record.
+    /// description are stored as given. A record's modified flag becomes
+    /// the model's ([`style_modified`](Self::style_modified)); removing the
+    /// record leaves it. The flag is written as held and is not worked out
+    /// from the settings, except that a file read from the archive container
+    /// whose current settings have been edited can change it. The record's
+    /// name is its folder's name in the archive: a name the active style's
+    /// folder already has, or one holding a character a folder name cannot,
+    /// is changed when the file is written, with a note.
+    /// [`set_active_style`](Self::set_active_style) renames a held record,
+    /// so set the active style first. A stream-container file does not hold
+    /// the record.
     pub fn set_current_style(&mut self, current: Option<CurrentStyle>) -> Result<(), Error> {
+        if let Some(c) = &current {
+            self.set_style_modified(c.modified);
+        }
         if self.raw.features.current_style != current {
             self.raw.features.current_style = current;
             self.changed = true;
         }
         Ok(())
+    }
+
+    /// Set whether the current settings are marked as modified from the
+    /// active style's. [`CurrentStyle::modified`](crate::CurrentStyle) of a
+    /// held record is the same value.
+    pub fn set_style_modified(&mut self, modified: bool) {
+        let record = self.raw.features.current_style.as_mut();
+        let record_apart = record.as_ref().is_some_and(|c| c.modified != modified);
+        if let Some(c) = record {
+            c.modified = modified;
+        }
+        if self.raw.style_modified != modified || record_apart {
+            self.raw.style_modified = modified;
+            self.changed = true;
+        }
     }
 
     /// Set whether textures are drawn anti-aliased.
@@ -377,9 +395,9 @@ impl Model {
         let before = &before[..at.unwrap_or(before.len())];
         let mut taken = HashSet::new();
         for e in before {
-            folder_name(&e.name, &mut taken);
+            entry_name(&e.name, &mut taken);
         }
-        let folder = folder_name(&data.name, &mut taken);
+        let folder = entry_name(&data.name, &mut taken);
         writable(check_environment(data, &folder))
     }
 
@@ -445,6 +463,8 @@ impl Model {
             Some(_) => list.len(),
         };
         self.raw.features.snaps.insert(at, snap);
+        // The lists name a snap by its place, and those after it move up.
+        (self.raw.carried).move_listed_snaps(|i| Some(if i >= at { i + 1 } else { i }));
         self.changed = true;
         Ok(SnapId(self.tables.snaps.insert(at)))
     }

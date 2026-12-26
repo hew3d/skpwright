@@ -229,19 +229,21 @@ fn what_a_release_cannot_hold_is_noted() {
             .unwrap()
             .hidden_objects
     );
-    // A modified current style has no stream byte.
+    // The modified flag has a stream word, and a plain current-settings
+    // copy makes no record, so nothing is left out.
     let m = read("2027/j-ro-edge-type-1.skp");
-    let notes = m
+    assert!(m.style_modified);
+    let w = m
         .to_bytes(&skpwright::WriteOptions::new().release(Release::R2020))
-        .unwrap()
-        .notes
-        .iter()
-        .map(|n| n.to_string())
-        .collect::<Vec<_>>();
+        .unwrap();
     assert!(
-        notes.iter().any(|n| n.contains("current style")),
-        "{notes:?}"
+        w.notes
+            .iter()
+            .all(|n| !n.to_string().contains("current style")),
+        "{:?}",
+        w.notes
     );
+    assert!(Model::parse(&w.bytes).unwrap().style_modified);
 }
 
 #[test]
@@ -463,7 +465,7 @@ fn the_dashes_switch_reads_and_writes() {
             (Release::R2020, true),
         ] {
             let doc = skpwright::unstable::StreamDocument::from_model(&m, r).unwrap();
-            let noted = doc.notes().iter().any(|n| n.contains("dashes"));
+            let noted = doc.notes().iter().any(|n| n.message().contains("dashes"));
             assert_eq!(noted, !kept, "{y} as {}: {:?}", r.number(), doc.notes());
             let back = Model::parse(&doc.write()).unwrap();
             let want = if kept { Some(false) } else { None };
@@ -484,12 +486,7 @@ fn the_dashes_switch_reads_and_writes() {
 /// setting no style item holds (fog).
 #[test]
 fn the_style_modified_flag_follows_the_difference() {
-    let modified = |f: &str| {
-        read(&format!("2027/{f}.skp"))
-            .features
-            .current_style
-            .is_some_and(|c| c.modified)
-    };
+    let modified = |f: &str| read(&format!("2027/{f}.skp")).style_modified;
     assert!(modified("n-style-edge-colour"));
     assert!(modified("n-ro-dashes-off"));
     assert!(!modified("n-style-edge-colour-restored"));

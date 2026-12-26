@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use skpwright::unstable::mutation::{self, Rule};
 use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
-use skpwright::{Diagnostic, Release, WriteEnv};
+use skpwright::{Diagnostic, Note, Release, WriteEnv};
 
 /// The cells no committed file can kill, by rule, release and reason.
 /// Each is checked to be asked and to survive (below), so an entry cannot
@@ -151,10 +151,10 @@ type Why = (&'static str, String);
 /// twin written as `r` and read back.
 struct Outcome {
     model: Model,
-    notes: Vec<String>,
+    notes: Vec<Note>,
     reread: Model,
     reread17: Model,
-    twin_notes: Vec<String>,
+    twin_notes: Vec<Note>,
     twin_reread: Model,
 }
 
@@ -171,7 +171,7 @@ fn read_whole(d: &[u8]) -> Result<Model, String> {
 }
 
 /// A model written as `r`, verified, with its notes and bytes.
-fn write_as(m: &Model, r: Release, what: &str) -> Result<(Vec<String>, Vec<u8>), String> {
+fn write_as(m: &Model, r: Release, what: &str) -> Result<(Vec<Note>, Vec<u8>), String> {
     let doc = StreamDocument::from_model_with(m, r, ENV)
         .map_err(|e| format!("{what} as {}: {e}", r.number()))?;
     doc.verify()

@@ -33,7 +33,7 @@ fn dropped_with_a_note(file: &str, set: impl Fn(&mut Model, &str), get: impl Fn(
     assert!(
         notes
             .iter()
-            .any(|n| !plain.contains(n) && n.contains("character")),
+            .any(|n| !plain.contains(n) && n.message().contains("character")),
         "the note names the characters: {notes:?}"
     );
 }
@@ -172,9 +172,9 @@ fn count_is_that_of_the_written_documents(mut m: Model) {
     assert!(written > 0, "the description is written");
     let note = notes
         .iter()
-        .find(|n| n.contains("XML 1.0 cannot carry"))
+        .find(|n| n.message().contains("XML 1.0 cannot carry"))
         .unwrap_or_else(|| panic!("no note: {notes:?}"));
-    let count: usize = note.split(' ').next().unwrap().parse().unwrap();
+    let count: usize = note.message().split(' ').next().unwrap().parse().unwrap();
     assert_eq!(count, written, "{note}");
 }
 

@@ -8,6 +8,7 @@
 use crate::archive_tree::Record;
 use crate::model::Error;
 use crate::zip::{self, Entries, OutEntry};
+use crate::Note;
 use crate::RawModel;
 
 /// The bytes before the archive of every observed archive-container file: the two
@@ -64,7 +65,7 @@ pub struct ArchiveDocument {
     header: Vec<u8>,
     version: String,
     entries: Vec<Entry>,
-    pub(crate) notes: Vec<String>,
+    pub(crate) notes: Vec<Note>,
     /// An entry was added, replaced or removed, so the header's integrity
     /// word (§16.1) no longer matches and [`write`](Self::write) computes
     /// it anew.
@@ -173,7 +174,7 @@ impl ArchiveDocument {
 
     /// Anything the parse had to work around (a listed container that did
     /// not tile); empty on every corpus file.
-    pub fn notes(&self) -> &[String] {
+    pub fn notes(&self) -> &[Note] {
         &self.notes
     }
 
@@ -352,7 +353,7 @@ impl ArchiveDocument {
         let mut notes = Vec::new();
         let tree = Record::parse_model_dat(dat, &mut notes)?;
         if let Some(note) = notes.first() {
-            return Err(Error::damaged(note.clone()));
+            return Err(Error::damaged(note.message().to_string()));
         }
         let back = tree.to_bytes();
         if back != dat {

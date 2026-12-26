@@ -11,7 +11,7 @@ mod written;
 use common::model;
 use skpwright::unstable::raw::{Attributes, RawModel as Model};
 use skpwright::unstable::StreamDocument;
-use skpwright::{Dictionary, Owner, Release, Value};
+use skpwright::{Dictionary, Note, Owner, Release, Value};
 use written::{env, write};
 
 /// Nine matrix values, three of translation and a scalar, each told apart
@@ -98,11 +98,18 @@ fn assert_left_out(back: &Model, what: &str) {
 }
 
 /// The number the notes of a write count under `what`, summed.
-fn counted(notes: &[String], what: &str) -> usize {
+fn counted(notes: &[Note], what: &str) -> usize {
     notes
         .iter()
-        .filter(|n| n.contains(what))
-        .map(|n| n.split(' ').next().unwrap().parse::<usize>().unwrap())
+        .filter(|n| n.message().contains(what))
+        .map(|n| {
+            n.message()
+                .split(' ')
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        })
         .sum()
 }
 

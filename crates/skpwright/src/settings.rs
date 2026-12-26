@@ -20,9 +20,19 @@ pub(crate) struct WorkingStyle {
     pub(crate) as_read: Option<RenderingOptions>,
     /// `Features::render_hatch` as read.
     pub(crate) hatch_as_read: Option<RenderHatch>,
-    /// `Features::current_style` as read: a record apart from it was
-    /// given, and its modified flag is written as given.
-    pub(crate) record_as_read: Option<crate::CurrentStyle>,
+    /// The modified flag as read, with a record or without: a flag set
+    /// as read is no word of the caller's.
+    pub(crate) modified_as_read: bool,
+    /// Of a stream file: the current style's record as read (§10.8), whose
+    /// items the stream writer writes back while this is unedited.
+    pub(crate) stream: Option<Box<crate::stream_build::StyleItems>>,
+    /// Of a stream file: the active style as read
+    /// ([`crate::carried::active_print`]), an owner of the current style too
+    /// (rulings R14.1).
+    pub(crate) active_as_read: Option<(Option<usize>, Option<crate::carried::Print>)>,
+    /// Set in a copy [`crate::Carried::matching`] made where the active
+    /// style is no longer `active_as_read`.
+    pub(crate) active_changed: bool,
 }
 
 impl WorkingStyle {
@@ -592,6 +602,27 @@ impl RenderingOptions {
     }
 }
 
+/// Set in `ro` each field whose style item `held` names to its value in
+/// `document`: a current display setting the current-settings document
+/// holds is that document's value (§16.14). Item 1000 sets the edges mode
+/// with the edges.
+pub(crate) fn overlay_items(
+    ro: &mut RenderingOptions,
+    document: &RenderingOptions,
+    held: &std::collections::BTreeSet<u32>,
+) {
+    for (f, (_, v)) in RO_FIELDS.iter().zip(document.values()) {
+        if let (Some(item), Some(v)) = (f.item, v) {
+            if held.contains(&item) {
+                ro.set(f.name, v);
+            }
+        }
+    }
+    if held.contains(&1000) {
+        ro.edges_mode = document.edges_mode;
+    }
+}
+
 fn inches_to_m_or_unset(x: f64) -> f64 {
     if x < 0.0 {
         x
@@ -940,12 +971,28 @@ impl Axes {
 }
 
 /// Which properties a scene saves (§16.15 `0x7149`). A stream-container file
-/// also holds bits past 64, which have no constant here; its writer writes them
-/// only for a model read from a stream file.
+/// of 2018 to 2020 holds the same word. In a file of 2017 or earlier the bits
+/// past 64 are the older application's and have no constant here: they are
+/// held apart (`Scene::stream_flags`), and its writer writes them for any
+/// model that holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SceneProperties(pub u32);
 
 impl SceneProperties {
+    /// The seven properties every release gives the same meaning.
+    pub(crate) const SHARED: u32 = 0x7F;
+    /// The older flags (bits 1024 and 2048) that keep their place in the
+    /// word of 2018 on.
+    pub(crate) const CARRIED: u32 = 0xC00;
+    /// The `saved` and `stream_flags` of the word of a stream file of
+    /// `release`.
+    pub(crate) fn of_stream_word(word: u32, release: crate::Release) -> (Self, u32) {
+        if release >= crate::Release::R2018 {
+            (SceneProperties(word), 0)
+        } else {
+            (SceneProperties(word & Self::SHARED), word & !Self::SHARED)
+        }
+    }
     /// The camera.
     pub const CAMERA: u32 = 1;
     /// Switching off either the style or the rendering options of a 2027
@@ -988,6 +1035,13 @@ pub struct Scene {
     pub name: String,
     pub description: String,
     pub saved: SceneProperties,
+    /// The bits past `0x7F` of the saved word of a page of a stream file of
+    /// 2017 or earlier, which mean something else than the same bits of
+    /// [`saved`](Self::saved) and are not decoded (§10.10); 0 for a scene of
+    /// any other source. A write for 2017 or earlier stores them. A newer
+    /// word takes 1024 and 2048; a note says so where 128, 256 or 512 is set
+    /// and the written word does not have it (§16.15).
+    pub stream_flags: u32,
     pub camera: Option<Camera>,
     pub rendering: Option<RenderingOptions>,
     /// The name of the scene's style, when the style is saved.
@@ -1018,6 +1072,7 @@ impl Default for Scene {
             name: String::new(),
             description: String::new(),
             saved: SceneProperties(127),
+            stream_flags: 0,
             camera: None,
             rendering: None,
             style: None,

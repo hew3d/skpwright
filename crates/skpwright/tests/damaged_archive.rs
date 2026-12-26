@@ -158,19 +158,34 @@ fn a_rebuilt_archive_reads_like_the_original() {
 }
 
 #[test]
-fn an_unknown_top_level_record_is_reported_not_dropped() {
+fn an_unknown_top_level_record_is_carried_not_dropped() {
     // Splice a `0xbeef` record with a 4-byte payload after the top
     // container's header and grow that container's length to match.
-    let m = Model::parse(&rebuilt(|d| {
+    let file = rebuilt(|d| {
         let len = u32::from_le_bytes([d[2], d[3], d[4], d[5]]);
         let rec = [0xef, 0xbe, 4, 0, 0, 0, 1, 2, 3, 4];
         d.splice(6..6, rec);
         d[2..6].copy_from_slice(&(len + rec.len() as u32).to_le_bytes());
-    }))
-    .unwrap();
-    assert_eq!(skipped(&m), ["unknown top-level record 0xbeef"]);
+    });
+    let m = Model::parse(&file).unwrap();
+    // A file-level record the catalogue does not hold is carried (D8).
+    assert!(skipped(&m).is_empty(), "{:?}", m.diagnostics);
     let a = Model::parse(&corpus("2026/feature-pack.skp")).unwrap();
     assert_eq!(a.definitions, m.definitions, "the model still reads");
+    let (written, notes) = m
+        .to_archive_with(
+            skpwright::unstable::ArchiveTarget::ByContent,
+            skpwright::WriteEnv::new(0, 0),
+        )
+        .unwrap();
+    let mut doc = skpwright::unstable::ArchiveDocument::open(&written).unwrap();
+    let top = doc.tree().unwrap();
+    let last = top.children().last().unwrap();
+    assert_eq!(
+        (last.tag, last.bytes()),
+        (0xbeef, Some(&[1u8, 2, 3, 4][..]))
+    );
+    assert!(notes.is_empty(), "{notes:?}");
 }
 
 /// The record tree's path to the first definition's entity container:

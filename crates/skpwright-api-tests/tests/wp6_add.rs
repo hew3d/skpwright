@@ -1320,13 +1320,6 @@ fn an_anchor_inside_a_placed_definition_reads_back_from_both_containers() {
             let mut seen = 0;
             for x in back.texts(inside) {
                 let r = back.text(x).unwrap();
-                // The stream reader has never read the second entity of a
-                // text's anchor, so where two edges meet is asserted on a
-                // text in the archive container only.
-                if r.content() == "meet" && release.container() == skpwright::Container::Stream {
-                    seen += 1;
-                    continue;
-                }
                 match r.anchor() {
                     Anchor::EdgeMidpoint { entity, path } if r.content() == "mid" => {
                         assert!(path.is_empty(), "{release}: {path:?}");
@@ -1964,7 +1957,7 @@ fn adding_a_style_does_not_make_it_active() {
 
 #[test]
 fn the_current_style_record_follows_a_rename_of_the_active_style() {
-    // vacuous for a file with no record of the `<name>_1` form
+    // A file's plain `<name>_1` copy makes no record, so one is set.
     for rel in [
         "2027/j-attr-style.skp",
         "2027/n-attr-style-entry.skp",
@@ -1977,14 +1970,13 @@ fn the_current_style_record_follows_a_rename_of_the_active_style() {
             continue;
         };
         let old = m.style(active).unwrap().name().to_string();
-        let held = m.current_style().map(|c| c.name.clone());
+        let mut record = skpwright::CurrentStyle::default();
+        record.name = format!("{old}_1");
+        record.description = "of its own".into();
+        m.set_current_style(Some(record)).unwrap();
         m.style_mut(active).unwrap().set_name("Renamed").unwrap();
-        let now = m.current_style().map(|c| c.name.clone());
-        if held == Some(format!("{old}_1")) {
-            assert_eq!(now.as_deref(), Some("Renamed_1"), "{rel}");
-        } else {
-            assert_eq!(now, held, "{rel}");
-        }
+        let now = m.current_style().map(|c| c.name.as_str());
+        assert_eq!(now, Some("Renamed_1"), "{rel}");
     }
 }
 

@@ -187,6 +187,12 @@ fn same_arc(a: &Arc, b: &Arc) -> bool {
 /// Every arc that is no circle, of the three committed files that hold
 /// one, written for 2017: the same edges and arc, one chain from the end
 /// nearest the arc's start.
+///
+/// The order matters because SketchUp takes the start vertex of the first
+/// member edge it reads for the arc's start: `docs/WRITING.md`, "What
+/// SketchUp Make 2017 accepts", where a circle whose first member lies
+/// elsewhere opened with its frame turned to that edge. The probe file of
+/// that observation is not committed.
 #[test]
 fn arcs_that_are_no_circle_are_written_for_2017_as_one_chain() {
     let mut wrong = Vec::new();

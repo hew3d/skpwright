@@ -381,9 +381,8 @@ fn an_authored_model() {
     let back = Model::parse(&written).unwrap();
     // The edited style settings leave the current settings apart from
     // the active style, which the modified flag says (§16.14).
-    let mut features = back.features.clone();
-    assert!(features.current_style.take().is_some_and(|c| c.modified));
-    assert_eq!(features, m.features);
+    assert!(back.style_modified);
+    assert_eq!(back.features, m.features);
     assert_eq!(back.rendering, m.rendering);
     assert_eq!(back.layers, m.layers);
     assert!(back.diagnostics.is_empty(), "{:?}", back.diagnostics);
@@ -410,7 +409,7 @@ fn a_reference_that_names_nothing_is_refused() {
     let name = format!("{:?}", m.layers[1].name);
     let doc = write(&m).unwrap();
     assert!(
-        doc.notes().iter().any(|n| n.contains(&name)),
+        doc.notes().iter().any(|n| n.message().contains(&name)),
         "{:?}",
         doc.notes()
     );

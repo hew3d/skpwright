@@ -825,26 +825,85 @@ fn convert_to_a_year_notes_what_its_row_does_not_hold() {
     }
 }
 
+/// A conversion to the file's own release keeps the display records of
+/// `startup_seed.skp`, a save of `{24.0.0}`; one to another release leaves
+/// them out and says so once.
+fn convert_the_seed(to: &str) -> (String, bool, bool, Vec<String>) {
+    let dir = scratch(&format!("seed-to-{to}"));
+    let input = dir.join("startup_seed.skp");
+    let out = dir.join("out.skp");
+    std::fs::copy(corpus("2024/startup_seed.skp"), &input).unwrap();
+    let r = skpwright(&["convert", "--to", to, &path(&input), &path(&out)]);
+    assert_eq!(r.code, OK, "{}", r.err);
+    let bytes = std::fs::read(&out).unwrap();
+    let leaves = skpwright::unstable::census::leaves(&bytes).unwrap();
+    let held = |tag: &str| {
+        let end = format!("/733c/{tag}");
+        leaves.iter().any(|l| l.path.ends_with(&end))
+    };
+    let notes = r.err.lines();
+    let notes = notes.filter(|l| l.starts_with("skpwright: note: "));
+    let version = skpwright::unstable::raw::RawModel::read(&out)
+        .unwrap()
+        .version;
+    (
+        version,
+        held("7384"),
+        held("7387"),
+        notes.map(str::to_string).collect(),
+    )
+}
+
+#[test]
+fn convert_to_the_own_release_keeps_the_display_records() {
+    let (version, a, b, notes) = convert_the_seed("2024");
+    assert_eq!(version, "{24.0.0}");
+    assert!(a && b, "0x7384 {a}, 0x7387 {b}");
+    assert_eq!(notes, Vec::<String>::new());
+}
+
+#[test]
+fn convert_to_another_release_leaves_the_display_records_out_with_one_note() {
+    let (version, a, b, notes) = convert_the_seed("2025");
+    assert_eq!(version, "{25.0.634}");
+    assert!(!a && !b, "0x7384 {a}, 0x7387 {b}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("display records"), "{notes:?}");
+}
+
 /// `--to 2026` writes the 2026 row, whatever the model holds; what the
 /// row does not hold is left out and noted.
 #[test]
 fn convert_to_2026_writes_the_2026_row() {
     let dir = scratch("to-2026-row");
     let mut cases = vec![
-        ("2017/box.skp".to_string(), None),
-        (
-            "2027/f-hatch-pattern.skp".to_string(),
-            Some("hatch pattern"),
-        ),
-        ("2027/g-env.skp".to_string(), Some("environments")),
-        ("2027/f-material-pbr.skp".to_string(), None),
-        ("2027/g-pbr-full.skp".to_string(), Some("occlusion maps")),
+        ("2017/box.skp".to_string(), &[][..]),
+        ("2027/f-hatch-pattern.skp".to_string(), &["hatch pattern"]),
+        ("2027/g-env.skp".to_string(), &["environments"]),
+        ("2027/f-material-pbr.skp".to_string(), &[]),
+        ("2027/g-pbr-full.skp".to_string(), &["occlusion maps"]),
     ];
     for year in 2021..=2025 {
         for entry in std::fs::read_dir(corpus(&year.to_string())).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             if name.ends_with(".skp") {
-                cases.push((format!("{year}/{name}"), None));
+                // Records of its own that only its row takes.
+                let noted: &[&str] = match name.as_str() {
+                    "startup_seed.skp" => &["display records"],
+                    // Texts without their last record, which another row
+                    // than the file's gets.
+                    "formulas.skp" => &["undecoded fields"],
+                    // A watermark without its fitting records, which
+                    // another row writes.
+                    "tool_holder_4.skp"
+                    | "minecraft_torch.skp"
+                    | "paraspigoli.skp"
+                    | "Mesa.skp" => &["watermark image records"],
+                    // That, and the word of its dimension defaults.
+                    "v_slot_RPI_mount.skp" => &["watermark image records", "display records"],
+                    _ => &[],
+                };
+                cases.push((format!("{year}/{name}"), noted));
             }
         }
     }
@@ -859,19 +918,16 @@ fn convert_to_2026_writes_the_2026_row() {
         if m.version != "{26.2.0}" || m.revision() != Some(17) {
             wrong.push(format!("{file}: {} {:?}", m.version, m.revision()));
         }
-        if let Some(about) = noted {
-            let said = r
-                .err
-                .lines()
-                .any(|l| l.starts_with("skpwright: note: ") && l.contains(about));
-            if !said {
+        let notes: Vec<&str> = (r.err.lines())
+            .filter(|l| l.starts_with("skpwright: note: "))
+            .collect();
+        for about in noted {
+            if !notes.iter().any(|l| l.contains(about)) {
                 wrong.push(format!("{file}: no note about {about}: {}", r.err));
             }
-        } else if r.err.lines().any(|l| l.starts_with("skpwright: note: ")) {
-            wrong.push(format!(
-                "{file}: a note where nothing is left out: {}",
-                r.err
-            ));
+        }
+        if notes.iter().any(|l| !noted.iter().any(|a| l.contains(a))) {
+            wrong.push(format!("{file}: a note other than {noted:?}: {}", r.err));
         }
         if skpwright(&["verify", &path(&out)]).code != OK {
             wrong.push(format!("{file}: does not verify"));

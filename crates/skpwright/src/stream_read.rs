@@ -12,6 +12,7 @@
 //! read from — materials, layers, scenes, styles — as the grammar's own
 //! typed records.
 
+use crate::carried::Transparency;
 use std::collections::{HashMap, HashSet};
 
 use crate::carchive::{Child, Slot};
@@ -20,8 +21,8 @@ use crate::model::Error;
 use crate::settings::*;
 use crate::stream_ar::{Collected, Frame, S16};
 use crate::stream_file::{
-    AttrVal, Axes17, Body, Camera17, Entry, File17, InstanceClass, Pre, Ptr, Rendering17, Shadow17,
-    Style17, StyleVal, Watermark17, ITEM_WATERMARKS,
+    AttrVal, Axes17, Body, Camera17, Entry, File17, InstanceClass, Layer17, Pre, Ptr, Rendering17,
+    Shadow17, Style17, StyleVal, Watermark17, ITEM_WATERMARKS,
 };
 use crate::stream_settings::Settings17;
 use crate::walk2::{Continuous, DefSpan};
@@ -87,6 +88,7 @@ pub(crate) fn kept(b: &Body) -> bool {
             | Body::Layer(_)
             | Body::LayerGroup(_)
             | Body::LineStyle(_)
+            | Body::Font(_)
     )
 }
 
@@ -230,6 +232,14 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             hidden: v.drawbase.hidden != 0,
             layer: slot16(&v.drawbase.layer),
             flags: flags(&v.drawbase),
+            material: slot16(&v.drawbase.material),
+            more: Box::new(crate::entity::InstanceMore {
+                name: v.name.text(),
+                guid: v.guid,
+                casts_shadows: v.drawbase.casts_shadows != 0,
+                receives_shadows: v.drawbase.receives_shadows != 0,
+                locked: v.drawbase.locked != 0,
+            }),
         },
         Body::Instance(v) => Entity::InstancePlaced {
             pid: pid(&v.pre),
@@ -347,6 +357,8 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
                 anchor_point: v.anchor.point,
                 anchor_entity: child(&v.anchor.entity),
                 anchor_path: v.anchor.path.iter().map(child).collect(),
+                anchor_second: child(&v.anchor.second),
+                anchor_second_path: v.anchor.second_path.iter().map(child).collect(),
                 leader_offset: v.leader_offset,
                 view_direction: v.view_direction,
                 leader: v.leader,
@@ -370,14 +382,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             pid: pid(&v.pre),
             params: Box::new(v.params),
             drawn: drawn(&v.drawbase),
-            // The dash pattern is stored from 2018; a zero (a guide the
-            // save left as it was, and every guide before 2018) is the
-            // plain solid line (§14.5).
-            stipple: match u16::from_le_bytes([v.tail[0], v.tail[1]]) {
-                0 => 0xFFFF,
-                m if release >= crate::Release::R2018 => m,
-                _ => 0xFFFF,
-            },
+            stipple: guide_stipple(&v.tail, release),
         },
         Body::Scene(_)
         | Body::Style(_)
@@ -393,6 +398,9 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
 /// from: the structure the entities are grouped by, and everything that
 /// is no entity.
 pub(crate) struct Read17 {
+    /// One [`crate::Diagnostic::Skipped`] for each field of a display
+    /// settings block that holds another value than the one written.
+    pub constants: Vec<crate::Diagnostic>,
     /// Bytes of 0x80 and above in the strings of an 8-bit file (§2), of
     /// an unknown code page.
     pub high_bytes: usize,
@@ -401,6 +409,8 @@ pub(crate) struct Read17 {
     pub walk: Continuous,
     pub materials: Vec<Material>,
     pub material_links: Vec<(u16, usize)>,
+    /// The stored transparency of each of `materials`.
+    pub material_transparency: Vec<crate::carried::Transparency>,
     pub attributes: Vec<Attribute>,
     pub images: Vec<Image>,
     pub settings: Settings17,
@@ -411,6 +421,8 @@ pub(crate) struct Read17 {
     /// The dictionaries of every object that holds any, by the object's
     /// slot, and the model's own (its space's, then its properties).
     pub dictionaries: Vec<(usize, Vec<crate::Dictionary>)>,
+    /// The objects, by their slot, whose attribute container holds nothing.
+    pub empty_containers: Vec<usize>,
     pub model_dictionaries: Vec<crate::Dictionary>,
     /// The dictionaries of the display settings record.
     pub rendering_dictionaries: Vec<crate::Dictionary>,
@@ -434,6 +446,101 @@ pub(crate) struct Read17 {
     pub features: crate::Features,
     /// Where bytes after the last record start, and how many.
     pub slack: Option<(usize, usize)>,
+    /// The persistent ids of the materials, layers, styles and scenes.
+    pub ids: crate::ObjectIds,
+    /// The watermarks whose record holds the keep-aspect-ratio byte set
+    /// while they are not stretched (§10.8).
+    pub hidden_aspect: Vec<crate::carried::Print>,
+    /// The persistent id of each definition, by its object's slot.
+    pub definition_pids: HashMap<usize, u32>,
+    /// What the color material of each layer of the list stores beside its
+    /// color, in list order.
+    pub layer_colours: Vec<crate::carried::LayerColour>,
+    /// The pairs of the option set `PrintOptions` (§10.5).
+    pub print_options: Vec<crate::stream_file::Entry>,
+    /// The undecoded fields (D7), by the slots of their owners.
+    pub opaque: Opaque17,
+}
+
+/// The undecoded fields of a stream file (D7, `carried::OpaqueField`) by
+/// the slot of their owner, before the model they belong to is built.
+#[derive(Debug, Default)]
+pub(crate) struct Opaque17 {
+    /// Each definition's own copy of `Layer0`, its ids, attribute container
+    /// and line style cleared (`None` for a definition whose layer list is
+    /// not one such copy without an attribute container or a line style),
+    /// and the middle of its body; by the definition's slot.
+    pub definitions: HashMap<usize, (Option<Layer17>, [u8; 43])>,
+    /// Each guide line's tail where it is not the writer's own, by slot.
+    pub guide_tails: HashMap<usize, [u8; 4]>,
+    /// The convexity byte of each loop, by its slot.
+    pub loops: HashMap<u32, u8>,
+    /// The slots of each face's loops in stored order, by the face's slot.
+    pub face_loops: HashMap<usize, Vec<u32>>,
+}
+
+/// Keep the undecoded fields of `body`, the object at slot `id`, that the
+/// records do not keep: where an entity's value is not the writer's own.
+pub(crate) fn collect_opaque(body: &Body, id: u32, release: crate::Release, out: &mut Opaque17) {
+    match body {
+        Body::Loop(l) => {
+            out.loops.insert(id, l.c[1]);
+        }
+        Body::Face(f) => {
+            let loops = f.loops.iter().filter_map(Ptr::id).collect();
+            out.face_loops.insert(id as usize, loops);
+        }
+        _ => {}
+    }
+    if let Body::GuideLine(g) = body {
+        let stipple = guide_stipple(&g.tail, release);
+        if release.guide_has_tail()
+            && g.tail != crate::stream_defaults::guide_tail(stipple, release)
+        {
+            out.guide_tails.insert(id as usize, g.tail);
+        }
+    }
+}
+
+/// Each definition's own copy of `Layer0` and the middle of its body, by
+/// its slot ([`Opaque17::definitions`]).
+fn definition_fields(records: &HashMap<u32, Body>) -> HashMap<usize, (Option<Layer17>, [u8; 43])> {
+    let mut out = HashMap::new();
+    for (&id, b) in records {
+        let Body::Def(d) = b else {
+            continue;
+        };
+        let copy = match &d.space.layers[..] {
+            [p] => match p.id().and_then(|id| records.get(&id)) {
+                Some(Body::Layer(l))
+                    if l.name.text() == "Layer0"
+                        && l.style == Ptr::Null
+                        && l.pre.attrs == Ptr::Null =>
+                {
+                    Some(Layer17 {
+                        pre: Default::default(),
+                        pid2: 0,
+                        ..(**l).clone()
+                    })
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        out.insert(id as usize, (copy, d.mid));
+    }
+    out
+}
+
+/// The dash pattern of a guide line's tail. It is stored from 2018; a zero
+/// (a guide the save left as it was, and every guide before 2018) is the
+/// plain solid line (§14.5).
+fn guide_stipple(tail: &[u8; 4], release: crate::Release) -> u16 {
+    match u16::from_le_bytes([tail[0], tail[1]]) {
+        0 => 0xFFFF,
+        m if release >= crate::Release::R2018 => m,
+        _ => 0xFFFF,
+    }
 }
 
 /// Read a stream-container file by the grammar. An error names what does not fit:
@@ -447,8 +554,24 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         file,
         records,
         attributes: owned,
+        mut opaque,
+        constants,
         ..
     } = c;
+    // A field of a display settings block that no setting holds is not
+    // carried: another value there is lost by a write, and is reported.
+    let constants = (constants.iter())
+        .filter(|f| d.get(f.at..f.at + f.len) != Some(f.written()))
+        .map(|f| crate::Diagnostic::Skipped {
+            class: format!(
+                "constant {} rendering +{} holds another value",
+                f.block, f.off17
+            ),
+            at: f.at,
+            bytes: f.len,
+        })
+        .collect();
+    opaque.definitions = definition_fields(&records);
     definitions.sort_by_key(|f| f.id);
 
     // A definition holds the slots from its own to the last assigned
@@ -525,11 +648,43 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         v.sort_unstable();
         v
     };
-    let (materials, material_links) = materials(&ids, &records);
+    let mut object_ids = crate::ObjectIds::default();
+    let (materials, material_links, material_transparency) =
+        materials(&ids, &records, f.release, &mut object_ids);
+    // The layers of the list, as `walk.layer_slots` takes them.
+    // A pointer to anything but a layer is not listed.
+    let listed = (f.space.layers.iter()).filter_map(|p| match records.get(&p.id()?)? {
+        Body::Layer(l) if f.release.has_pids() => Some(l),
+        _ => None,
+    });
+    for (k, l) in listed.enumerate() {
+        if l.pre.pid != 0 || l.pid2 != 0 {
+            object_ids.layers.push((k, [l.pre.pid, l.pid2]));
+        }
+    }
+    // What each listed layer's color material stores beside its color, at
+    // every release (§9).
+    let layer_colours = (f.space.layers.iter())
+        .filter_map(|p| match records.get(&p.id()?)? {
+            Body::Layer(l) => Some(crate::carried::LayerColour {
+                opacity: l.opacity,
+                flag: l.use_opacity,
+                promo: None,
+            }),
+            _ => None,
+        })
+        .collect();
     let attributes = attributes(&f);
     let images = images(&ids, &records);
-    let settings = settings(&f, &ids, &records, &walk);
-    let features = features(&f, &records);
+    let settings = settings(&f, &ids, &records, &walk, &mut object_ids);
+    let features = features(&f, &records, &mut object_ids);
+    let definition_pids = (definitions.iter())
+        .filter(|_| f.release.has_pids())
+        .filter_map(|d| match records.get(&d.id)? {
+            Body::Def(body) => Some((d.id as usize, body.space.pre.pid)),
+            _ => None,
+        })
+        .collect();
     let mut dictionary_cuts = Vec::new();
     let settings_dictionaries =
         settings_dictionaries(&f, &records, &settings.styles, &mut dictionary_cuts);
@@ -548,6 +703,12 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         &[f.space.pre.attrs.id(), f.properties.id()],
     );
     let mut slot_cuts = Vec::new();
+    let empty_containers = (owned.iter())
+        .filter(|(_, container)| {
+            matches!(records.get(container), Some(Body::AttrContainer(c)) if c.dictionaries.is_empty())
+        })
+        .map(|&(owner, _)| owner as usize)
+        .collect();
     let dictionaries = owned
         .iter()
         .filter_map(|&(owner, container)| {
@@ -558,6 +719,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         .collect();
     let slack = (!f.slack.is_empty()).then(|| (d.len() - f.slack.len(), f.slack.len()));
     Ok(Read17 {
+        constants,
         high_bytes: f.high_bytes,
         high_first: f.high_first.unwrap_or(0),
         walk,
@@ -565,12 +727,14 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         features,
         materials,
         material_links,
+        material_transparency,
         attributes,
         images,
         settings,
         active_layer: f.space.active_layer.id().map(|id| id as usize),
         current_material: f.space.current_material.id().map(|id| id as usize),
         dictionaries,
+        empty_containers,
         settings_dictionaries,
         rendering_dictionaries,
         model_dictionaries,
@@ -603,6 +767,23 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
                     )),
                     _ => None,
                 },
+                _ => None,
+            })
+            .collect(),
+        ids: object_ids,
+        definition_pids,
+        layer_colours,
+        print_options: (f.option_sets.iter())
+            .filter(|s| s.name.text() == "PrintOptions")
+            .flat_map(|s| s.entries.clone())
+            .collect(),
+        opaque,
+        hidden_aspect: records
+            .values()
+            .filter_map(|b| match b {
+                Body::Watermark(w) if w.stretched == 0 && w.keep_aspect != 0 => Some(
+                    crate::carried::watermark_print(None, &watermark(w, false, &records)),
+                ),
                 _ => None,
             })
             .collect(),
@@ -818,10 +999,16 @@ fn opacity(transparency: f64, flag: u8) -> f64 {
 }
 
 /// Every material, in the order the file holds them, and the slot of
-/// each.
-fn materials(ids: &[u32], records: &HashMap<u32, Body>) -> (Vec<Material>, Vec<(u16, usize)>) {
+/// each; the persistent ids go to `object_ids`.
+fn materials(
+    ids: &[u32],
+    records: &HashMap<u32, Body>,
+    release: crate::Release,
+    object_ids: &mut crate::ObjectIds,
+) -> (Vec<Material>, Vec<(u16, usize)>, Vec<Transparency>) {
     let mut out = Vec::new();
     let mut links = Vec::new();
+    let mut stored = Vec::new();
     for id in ids {
         let Some(Body::Material(m)) = records.get(id) else {
             continue;
@@ -829,7 +1016,14 @@ fn materials(ids: &[u32], records: &HashMap<u32, Body>) -> (Vec<Material>, Vec<(
         if let Ok(slot) = u16::try_from(*id) {
             links.push((slot, out.len()));
         }
+        if release.has_pids() {
+            crate::ObjectIds::push(&mut object_ids.materials, out.len(), m.pre.pid);
+        }
         let name = m.name.text();
+        stored.push(Transparency {
+            value: m.opacity,
+            flag: m.use_opacity,
+        });
         out.push(match &m.texture {
             None => Material::Solid {
                 name,
@@ -858,7 +1052,7 @@ fn materials(ids: &[u32], records: &HashMap<u32, Body>) -> (Vec<Material>, Vec<(
                         Some(d) => Some(d.data.0.clone()).filter(|b| !b.is_empty()),
                         None => image_bytes(&t.image, records),
                     },
-                    avg_rgba: Some(t.color),
+                    avg_rgba: Some(t.avg_color),
                     colorized: m.kind == 2,
                     texture_avg_rgba: Some(m.rgba),
                     colorize_type: m.colorize,
@@ -867,7 +1061,7 @@ fn materials(ids: &[u32], records: &HashMap<u32, Body>) -> (Vec<Material>, Vec<(
             }
         });
     }
-    (out, links)
+    (out, links, stored)
 }
 
 fn attribute(e: &Entry) -> Option<Attribute> {
@@ -910,15 +1104,22 @@ fn images(ids: &[u32], records: &HashMap<u32, Body>) -> Vec<Image> {
 /// reads as the point one inch along it from the eye.
 fn camera(c: &Camera17, release: crate::Release) -> Option<Camera> {
     let mut d = c.body.to_vec();
+    let mut direction = None;
     if !release.camera_is_object() {
         let f = |d: &[u8], o: usize| f64::from_le_bytes(d[o..o + 8].try_into().unwrap());
+        direction = Some([f(&d, 24), f(&d, 32), f(&d, 40)]);
         for k in 0..3 {
             let t = f(&d, 8 * k) + f(&d, 24 + 8 * k);
             d[24 + 8 * k..32 + 8 * k].copy_from_slice(&t.to_le_bytes());
         }
     }
     d.extend_from_slice(&c.tail);
-    Camera::from_2017(&d, 0, c.body.len(), c.description.text())
+    let mut camera = Camera::from_2017(&d, 0, c.body.len(), c.description.text())?;
+    if let Some(direction) = direction {
+        camera.twins.direction =
+            crate::twin::Direction::new(direction, camera.eye_m, camera.target_m);
+    }
+    Some(camera)
 }
 
 fn camera_of(p: &Ptr, records: &HashMap<u32, Body>, release: crate::Release) -> Option<Camera> {
@@ -1012,13 +1213,28 @@ fn watermark(w: &Watermark17, background: bool, records: &HashMap<u32, Body>) ->
 fn style(
     s: &Style17,
     records: &HashMap<u32, Body>,
+    object_ids: Option<&mut crate::ObjectIds>,
 ) -> (
     RenderingOptions,
     Vec<Watermark>,
     Option<Strokes>,
     Vec<crate::StyleItem>,
 ) {
-    let mut settings = RenderingOptions::default();
+    style_onto(s, records, object_ids, RenderingOptions::default())
+}
+
+/// [`style`], its items setting the fields of `settings`.
+fn style_onto(
+    s: &Style17,
+    records: &HashMap<u32, Body>,
+    mut object_ids: Option<&mut crate::ObjectIds>,
+    mut settings: RenderingOptions,
+) -> (
+    RenderingOptions,
+    Vec<Watermark>,
+    Option<Strokes>,
+    Vec<crate::StyleItem>,
+) {
     let mut watermarks = Vec::new();
     let mut strokes = None;
     let mut extra = Vec::new();
@@ -1046,7 +1262,13 @@ fn style(
             for v in &item.values {
                 let StyleVal::Ptr(p) = v else { continue };
                 match p.id().and_then(|id| records.get(&id)) {
-                    Some(Body::Watermark(w)) => watermarks.push(watermark(w, background, records)),
+                    Some(Body::Watermark(w)) => {
+                        let held = watermark(w, background, records);
+                        if let Some(ids) = object_ids.as_deref_mut() {
+                            ids.push_watermark(&held, w.pre.pid);
+                        }
+                        watermarks.push(held);
+                    }
                     _ => background = false,
                 }
             }
@@ -1120,7 +1342,9 @@ fn settings(
     ids: &[u32],
     records: &HashMap<u32, Body>,
     walk: &Continuous,
+    object_ids: &mut crate::ObjectIds,
 ) -> Settings17 {
+    let has_pids = f.release.has_pids();
     let mut s = Settings17::default();
     let mut displayed = false;
     s.camera = camera_of(&f.camera, records, f.release);
@@ -1135,6 +1359,7 @@ fn settings(
         .view_has_aa_byte_in(f.classes)
         .then_some(f.anti_aliased_textures != 0);
     s.axes = Some(axes(&f.axes));
+    s.style_modified = f.style_changed != 0;
 
     // The saved styles are the style objects of the file short of the
     // one that holds the current settings, each listed once by its
@@ -1152,8 +1377,13 @@ fn settings(
         if s.styles.iter().any(|x| x.guid == guid) {
             continue;
         }
-        let (settings, watermarks, strokes, items) = style(st, records);
+        let (settings, watermarks, strokes, items) =
+            style(st, records, has_pids.then_some(&mut *object_ids));
+        s.style_items.push(st.items.clone());
         slot_of_style.push(*id);
+        if has_pids {
+            crate::ObjectIds::push(&mut object_ids.styles, s.styles.len(), st.pre.pid);
+        }
         s.styles.push(Style {
             name: text16(&st.name),
             description: text16(&st.description),
@@ -1183,8 +1413,19 @@ fn settings(
             .iter()
             .position(|x| x.guid == guid)
             .or_else(|| style_index(&f.active_style));
-        let (cur_settings, cur_watermarks, _, _) = style(cur, records);
+        let (cur_settings, cur_watermarks, _, _) =
+            style(cur, records, has_pids.then_some(&mut *object_ids));
         s.watermarks = cur_watermarks;
+        // The current style as read, on the display settings (rulings
+        // R14.1): fields its record has no item for are the display's.
+        let base = s.rendering.clone().unwrap_or_default();
+        let (settings, _, strokes, items) = style_onto(cur, records, None, base);
+        s.current_style = Some(crate::stream_settings::CurrentStyle17 {
+            held: cur.items.clone(),
+            settings,
+            items,
+            strokes,
+        });
         // Settings the display record has no byte for (section fill) are
         // the current style's, when a later SketchUp saved them there.
         if let Some(ro) = s.rendering.as_mut() {
@@ -1223,10 +1464,21 @@ fn settings(
                 })
                 .collect()
         };
+        let (saved, stream_flags) = SceneProperties::of_stream_word(flags, f.release);
+        if f.release.scene_has_thumbnail() && sc.thumb_flags != [1, 1] {
+            s.scene_flags.push((s.scenes.len(), sc.thumb_flags[0]));
+        }
+        if has_pids {
+            crate::ObjectIds::push(&mut object_ids.scenes, s.scenes.len(), sc.pre.pid);
+            if let Some(Body::BackgroundImage(b)) = sc.photo.id().and_then(|id| records.get(&id)) {
+                crate::ObjectIds::push(&mut object_ids.photos, s.scenes.len(), b.pre.pid);
+            }
+        }
         s.scenes.push(Scene {
             name: text16(&sc.name),
             description: text16(&sc.description),
-            saved: SceneProperties(flags),
+            saved,
+            stream_flags,
             camera: if has(1) {
                 camera_of(&sc.camera, records, f.release)
             } else {
@@ -1272,6 +1524,15 @@ fn settings(
 
     // Fonts, texts and dimensions are entities of the map.
     crate::stream_settings::annotations(&walk.map, &mut s);
+    if has_pids {
+        let held = s.font_index.iter().filter_map(|(&slot, &at)| {
+            match records.get(&u32::try_from(slot).ok()?)? {
+                Body::Font(f) => Some((f.pre.pid, at)),
+                _ => None,
+            }
+        });
+        crate::ObjectIds::places(&mut object_ids.fonts, held);
+    }
     let font = |p: &Ptr| -> Option<usize> { s.font_index.get(&(p.id()? as usize)).copied() };
     let u32at = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let rgba = |b: &[u8], o: usize| [b[o], b[o + 1], b[o + 2], b[o + 3]];
@@ -1306,11 +1567,22 @@ fn settings(
 /// The layer line styles and layer folders a release 2019 or 2020 file
 /// holds, in the terms of `RawModel::features`: layers by their index in
 /// the layer list, line styles by their place in the file's style list.
-fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
+fn features(
+    f: &File17,
+    records: &HashMap<u32, Body>,
+    object_ids: &mut crate::ObjectIds,
+) -> crate::Features {
     use crate::LayerFolder;
     let mut out = crate::Features::default();
     let layer_ids: Vec<u32> = f.space.layers.iter().filter_map(|p| p.id()).collect();
     let styles: Vec<u32> = f.line_styles.iter().filter_map(|p| p.id()).collect();
+    if f.release.has_pids() {
+        for (at, p) in f.line_styles.iter().enumerate() {
+            if let Some(Body::LineStyle(l)) = p.id().and_then(|id| records.get(&id)) {
+                crate::ObjectIds::push(&mut object_ids.line_styles, at, l.pre.pid);
+            }
+        }
+    }
     for (i, id) in layer_ids.iter().enumerate() {
         let Some(Body::Layer(l)) = records.get(id) else {
             continue;
@@ -1357,6 +1629,7 @@ fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
         records: &HashMap<u32, Body>,
         path: &mut Vec<u32>,
         budget: &mut usize,
+        pids: &mut Vec<u32>,
     ) -> Option<LayerFolder> {
         let Some(Body::LayerGroup(g)) = records.get(&id) else {
             return None;
@@ -1366,6 +1639,7 @@ fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
         }
         *budget -= 1;
         path.push(id);
+        pids.push(g.pre.pid);
         let out = Some(LayerFolder {
             name: g.name.text(),
             hidden: g.hidden != 0,
@@ -1383,7 +1657,7 @@ fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
                 .iter()
                 .filter_map(|c| {
                     c.id()
-                        .and_then(|id| folder(id, layer_ids, records, path, budget))
+                        .and_then(|id| folder(id, layer_ids, records, path, budget, pids))
                 })
                 .collect(),
         });
@@ -1391,16 +1665,30 @@ fn features(f: &File17, records: &HashMap<u32, Body>) -> crate::Features {
         out
     }
     let mut budget = 10_000;
+    let mut pids = Vec::new();
     out.layer_folders = f
         .space
         .groups
         .2
         .iter()
         .filter_map(|p| {
-            p.id()
-                .and_then(|id| folder(id, &layer_ids, records, &mut Vec::new(), &mut budget))
+            p.id().and_then(|id| {
+                folder(
+                    id,
+                    &layer_ids,
+                    records,
+                    &mut Vec::new(),
+                    &mut budget,
+                    &mut pids,
+                )
+            })
         })
         .collect();
+    if f.release.has_pids() {
+        for (at, pid) in pids.into_iter().enumerate() {
+            crate::ObjectIds::push(&mut object_ids.layer_folders, at, pid);
+        }
+    }
     out
 }
 
@@ -1579,6 +1867,13 @@ mod tests {
                 for s in &mut g.styles {
                     s.items.clear();
                 }
+                // The scene flags the walk carries are the grammar's.
+                let flags = |r: &RawModel| -> Vec<u8> {
+                    (0..r.scenes.len())
+                        .map(|i| r.carried.scene_flag(i, &r.scenes[i]))
+                        .collect()
+                };
+                assert_eq!(flags(&w), flags(&g), "{name}: scene flags");
                 let mut scanned = w.attributes.iter();
                 assert!(
                     g.attributes.iter().all(|a| scanned.any(|b| a == b)),

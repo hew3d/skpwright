@@ -7,6 +7,7 @@
 //! `model.dat` it was parsed from whatever the reader knows.
 
 use crate::model::Error;
+use crate::{Note, NoteKind};
 
 /// Every tag whose payload is a sequence of records, established over the
 /// corpus: each of these tiles as records in every non-empty occurrence
@@ -90,13 +91,14 @@ impl Record {
     /// tags. A container whose payload does not tile is kept as a leaf and
     /// noted in `notes` (never silent, never fatal: the bytes still round
     /// trip). `depth` bounds recursion on hostile input.
-    pub(crate) fn parse(tag: u16, payload: &[u8], depth: u32, notes: &mut Vec<String>) -> Record {
+    pub(crate) fn parse(tag: u16, payload: &[u8], depth: u32, notes: &mut Vec<Note>) -> Record {
         if !is_container(tag) || payload.is_empty() {
             return Record::leaf(tag, payload);
         }
         if depth > 64 {
-            notes.push(format!(
-                "record {tag:#06x} nested deeper than 64: kept as bytes"
+            notes.push(Note::new(
+                NoteKind::RecordTooDeep,
+                format!("record {tag:#06x} nested deeper than 64: kept as bytes"),
             ));
             return Record::leaf(tag, payload);
         }
@@ -109,8 +111,9 @@ impl Record {
                     .collect(),
             ),
             None => {
-                notes.push(format!(
-                    "container record {tag:#06x} does not tile as records: kept as bytes"
+                notes.push(Note::new(
+                    NoteKind::RecordNotTiled,
+                    format!("container record {tag:#06x} does not tile as records: kept as bytes"),
                 ));
                 Record::leaf(tag, payload)
             }
@@ -150,7 +153,7 @@ impl Record {
     }
 
     /// Parse a whole `model.dat`: exactly one top-level record.
-    pub fn parse_model_dat(dat: &[u8], notes: &mut Vec<String>) -> Result<Record, Error> {
+    pub fn parse_model_dat(dat: &[u8], notes: &mut Vec<Note>) -> Result<Record, Error> {
         let parts = Self::split(dat)
             .ok_or_else(|| Error::damaged("model.dat does not frame as a record".into()))?;
         match parts.as_slice() {
@@ -161,6 +164,22 @@ impl Record {
                 parts.len()
             ))),
         }
+    }
+
+    /// Every top-level record of a `model.dat`, for the walks that read
+    /// what the reader reads: it takes the first and leaves the rest, and
+    /// does not refuse a file for them.
+    pub(crate) fn parse_model_dat_all(dat: &[u8]) -> Result<Vec<Record>, Error> {
+        let parts = Self::split(dat)
+            .ok_or_else(|| Error::damaged("model.dat does not frame as a record".into()))?;
+        if parts.is_empty() {
+            return Err(Error::damaged("empty model.dat".into()));
+        }
+        let mut notes = Vec::new();
+        Ok(parts
+            .into_iter()
+            .map(|(tag, payload)| Record::parse(tag, payload, 0, &mut notes))
+            .collect())
     }
 
     // ------------------------------------------------------------ writing

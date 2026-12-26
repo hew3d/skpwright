@@ -1,11 +1,240 @@
-//! Persistent ids: the ids of new entities, and the id an entity gets of
-//! its own before anything is made to refer to it.
+//! Persistent ids: the ids of new entities, the id an entity gets of its
+//! own before anything is made to refer to it, and the ids of the objects
+//! that are not entities.
 
 use std::collections::{HashMap, HashSet};
 
+use crate::carried::{watermark_print, Print};
 use crate::settings::Anchor;
 use crate::stream_build::definition_order;
-use crate::{Entities, EntityId, Error, Model, Owner, OwnerId, RawModel};
+use crate::{Entities, EntityId, Error, Model, Owner, OwnerId, RawModel, Watermark};
+
+/// The persistent ids of the objects that are not entities: materials,
+/// layers and their color materials, saved styles, scenes, component
+/// definitions, fonts, layer folders, line styles, matched photos,
+/// watermark images, environments and hatch patterns (§5.1, §16). Each
+/// list is keyed by the owner's place in its list, in order, and holds no
+/// 0; a watermark image is keyed by its name and image, which make it one
+/// record, however many styles show it. Not API: see
+/// [`RawModel::object_ids`](crate::RawModel::object_ids).
+///
+/// An id is content: it stays with its owner through an edit of the owner
+/// and the removal of a sibling (`remove.rs` moves the keys), and an owner
+/// added later has none, which a writer gives as it gives a new entity's.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectIds {
+    pub(crate) materials: Vec<(usize, u32)>,
+    /// A layer's own id and its color material's (`Layer17::pid2`,
+    /// `0x3c8f`), either 0 for none.
+    pub(crate) layers: Vec<(usize, [u32; 2])>,
+    pub(crate) styles: Vec<(usize, u32)>,
+    pub(crate) scenes: Vec<(usize, u32)>,
+    pub(crate) definitions: Vec<(usize, u32)>,
+    pub(crate) fonts: Vec<(usize, u32)>,
+    /// By the folder's place in the pre-order of the tree.
+    pub(crate) layer_folders: Vec<(usize, u32)>,
+    /// By the place in the file's list of line styles.
+    pub(crate) line_styles: Vec<(usize, u32)>,
+    /// By the index of the scene that shows the photo.
+    pub(crate) photos: Vec<(usize, u32)>,
+    pub(crate) watermarks: Vec<(Print, u32)>,
+    pub(crate) environments: Vec<(usize, u32)>,
+    pub(crate) hatch_patterns: Vec<(usize, u32)>,
+}
+
+fn keyed<T: Copy + Default>(list: &[(usize, T)], at: usize) -> T {
+    match list.binary_search_by_key(&at, |x| x.0) {
+        Ok(i) => list[i].1,
+        Err(_) => T::default(),
+    }
+}
+
+impl ObjectIds {
+    pub(crate) fn material(&self, at: usize) -> u32 {
+        keyed(&self.materials, at)
+    }
+    pub(crate) fn layer(&self, at: usize) -> [u32; 2] {
+        keyed(&self.layers, at)
+    }
+    pub(crate) fn style(&self, at: usize) -> u32 {
+        keyed(&self.styles, at)
+    }
+    pub(crate) fn scene(&self, at: usize) -> u32 {
+        keyed(&self.scenes, at)
+    }
+    pub(crate) fn definition(&self, at: usize) -> u32 {
+        keyed(&self.definitions, at)
+    }
+    pub(crate) fn font(&self, at: usize) -> u32 {
+        keyed(&self.fonts, at)
+    }
+    pub(crate) fn layer_folder(&self, at: usize) -> u32 {
+        keyed(&self.layer_folders, at)
+    }
+    pub(crate) fn line_style(&self, at: usize) -> u32 {
+        keyed(&self.line_styles, at)
+    }
+    pub(crate) fn photo(&self, scene: usize) -> u32 {
+        keyed(&self.photos, scene)
+    }
+    pub(crate) fn watermark(&self, watermark: &Watermark) -> u32 {
+        let print = watermark_print(None, watermark);
+        let held = self.watermarks.iter().find(|x| x.0 == print);
+        held.map_or(0, |x| x.1)
+    }
+    pub(crate) fn environment(&self, at: usize) -> u32 {
+        keyed(&self.environments, at)
+    }
+    pub(crate) fn hatch_pattern(&self, at: usize) -> u32 {
+        keyed(&self.hatch_patterns, at)
+    }
+
+    /// Record the id of a watermark image, unless one is held for it.
+    pub(crate) fn push_watermark(&mut self, watermark: &Watermark, id: u32) {
+        self.push_watermark_print(watermark_print(None, watermark), id);
+    }
+
+    /// [`push_watermark`](Self::push_watermark) by the watermark's print.
+    pub(crate) fn push_watermark_print(&mut self, print: crate::carried::Print, id: u32) {
+        if id != 0 && !self.watermarks.iter().any(|x| x.0 == print) {
+            self.watermarks.push((print, id));
+        }
+    }
+
+    /// Record the ids of a list given by a map from id to place.
+    pub(crate) fn places(list: &mut Vec<(usize, u32)>, held: impl Iterator<Item = (u32, usize)>) {
+        list.extend(held.filter(|x| x.0 != 0).map(|(id, at)| (at, id)));
+        list.sort_unstable();
+        list.dedup_by_key(|x| x.0);
+    }
+
+    /// Record the id of the owner at `at`, the next place after any held.
+    pub(crate) fn push(list: &mut Vec<(usize, u32)>, at: usize, id: u32) {
+        if id != 0 {
+            list.push((at, id));
+        }
+    }
+
+    /// Every id held, in the order in which owners claim a duplicated one
+    /// ([`Claims`]): materials, layers and their color materials, styles,
+    /// scenes, definitions, fonts, layer folders, line styles, photos,
+    /// watermark images, environments, hatch patterns. The pattern names
+    /// every list, so that one added here or not at all does not compile.
+    fn all_mut(&mut self) -> impl Iterator<Item = &mut u32> {
+        let ObjectIds {
+            materials,
+            layers,
+            styles,
+            scenes,
+            definitions,
+            fonts,
+            layer_folders,
+            line_styles,
+            photos,
+            watermarks,
+            environments,
+            hatch_patterns,
+        } = self;
+        (materials.iter_mut().map(|x| &mut x.1))
+            .chain(layers.iter_mut().flat_map(|x| &mut x.1))
+            .chain(styles.iter_mut().map(|x| &mut x.1))
+            .chain(scenes.iter_mut().map(|x| &mut x.1))
+            .chain(definitions.iter_mut().map(|x| &mut x.1))
+            .chain(fonts.iter_mut().map(|x| &mut x.1))
+            .chain(layer_folders.iter_mut().map(|x| &mut x.1))
+            .chain(line_styles.iter_mut().map(|x| &mut x.1))
+            .chain(photos.iter_mut().map(|x| &mut x.1))
+            .chain(watermarks.iter_mut().map(|x| &mut x.1))
+            .chain(environments.iter_mut().map(|x| &mut x.1))
+            .chain(hatch_patterns.iter_mut().map(|x| &mut x.1))
+    }
+
+    /// Every id held.
+    pub(crate) fn all(&self) -> impl Iterator<Item = u32> {
+        let mut held = self.clone();
+        let all: Vec<u32> = held.all_mut().map(|id| *id).collect();
+        all.into_iter().filter(|&id| id != 0)
+    }
+
+    /// The greatest id held, 0 for none.
+    pub(crate) fn max(&self) -> u32 {
+        self.all().max().unwrap_or(0)
+    }
+}
+
+/// The id an object holds, and the one it is to be written with: the same,
+/// or 0 where an entity or an earlier object holds it too.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Claim {
+    pub(crate) held: u32,
+    pub(crate) kept: u32,
+}
+
+/// Which owner keeps each id of a model's objects. One rule for both
+/// writers: an entity keeps its own, then the objects in the order of
+/// [`ObjectIds::all_mut`].
+#[derive(Debug, Clone)]
+pub(crate) struct Claims<'m> {
+    held: &'m ObjectIds,
+    kept: ObjectIds,
+}
+
+macro_rules! claims {
+    ($($name:ident),+) => {$(
+        pub(crate) fn $name(&self, at: usize) -> Claim {
+            Claim {
+                held: self.held.$name(at),
+                kept: self.kept.$name(at),
+            }
+        }
+    )+};
+}
+
+impl<'m> Claims<'m> {
+    pub(crate) fn of(model: &'m RawModel) -> Claims<'m> {
+        let mut taken: HashSet<u32> = model.entity_pids().collect();
+        let mut kept = model.object_ids.clone();
+        for id in kept.all_mut() {
+            if *id != 0 && !taken.insert(*id) {
+                *id = 0;
+            }
+        }
+        Claims {
+            held: &model.object_ids,
+            kept,
+        }
+    }
+
+    claims!(
+        material,
+        style,
+        scene,
+        definition,
+        font,
+        layer_folder,
+        line_style,
+        photo,
+        environment,
+        hatch_pattern
+    );
+
+    /// The layer's own id and its color material's.
+    pub(crate) fn layer(&self, at: usize) -> [Claim; 2] {
+        let (held, kept) = (self.held.layer(at), self.kept.layer(at));
+        [0, 1].map(|k| Claim {
+            held: held[k],
+            kept: kept[k],
+        })
+    }
+
+    pub(crate) fn watermark(&self, watermark: &Watermark) -> Claim {
+        Claim {
+            held: self.held.watermark(watermark),
+            kept: self.kept.watermark(watermark),
+        }
+    }
+}
 
 /// The persistent ids of a model's entities.
 #[derive(Debug, Clone, Default)]
@@ -151,6 +380,8 @@ fn count(m: &RawModel) -> Pids {
             *pids.held[space].entry(id).or_insert(0) += 1;
         }
     }
+    // A new entity takes no id of an object that is not one.
+    pids.greatest = pids.greatest.max(m.object_ids.max());
     pids
 }
 
@@ -386,6 +617,10 @@ impl Model {
             if done.is_err() {
                 break;
             }
+            if old != 0 {
+                // A carried record of the file might name the old id (D8).
+                self.raw.carried.unrecognized.renew();
+            }
             changed += 1;
         }
         if changed != 0 {
@@ -484,6 +719,10 @@ impl Model {
             }
             Ok(())
         })?;
+        if old != 0 {
+            // A carried record of the file might name the old id (D8).
+            self.raw.carried.unrecognized.renew();
+        }
         self.changed = true;
         Ok(new)
     }
@@ -705,5 +944,340 @@ fn pid_mut(m: &mut RawModel, owner: Owner) -> Option<&mut u32> {
         Owner::Dimension(i) => Some(&mut m.dimensions.get_mut(i)?.pid),
         Owner::RadialDimension(i) => Some(&mut m.radial_dimensions.get_mut(i)?.pid),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::census::{leaves, recording, LeafValue};
+    use crate::{Release, WriteEnv, WriteOptions};
+
+    fn corpus(name: &str) -> Vec<u8> {
+        let path = format!("{}/../../corpus/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(path).unwrap()
+    }
+
+    fn write(m: &RawModel, release: Release) -> Vec<u8> {
+        let options = WriteOptions::new()
+            .release(release)
+            .env(WriteEnv::new(1_700_000_000, 7));
+        m.to_bytes(&options).unwrap().bytes
+    }
+
+    /// The id the object named `name` is written with, by the path of the
+    /// name's leaf.
+    fn id_of(bytes: &[u8], suffix: &str, name: &str) -> u32 {
+        let found = leaves(bytes).unwrap().into_iter().find(|l| {
+            l.path.ends_with(suffix) && matches!(&l.value, LeafValue::Str(s) if s == name)
+        });
+        found.and_then(|l| l.owner).expect(name)
+    }
+
+    #[test]
+    fn one_owner_keeps_a_duplicated_id_in_both_containers() {
+        let mut m = RawModel::parse(&corpus("2018/match-photo.skp")).unwrap();
+        let material = m.object_ids.material(0);
+        let scene = m.object_ids.scene(0);
+        assert!(material != 0 && scene != 0);
+        m.object_ids.fonts = vec![(0, material)];
+        m.object_ids.photos = vec![(0, scene)];
+        let font = m.fonts[0].family.clone();
+        let (crate::Material::Solid { name, .. } | crate::Material::Textured { name, .. }) =
+            &m.materials[0];
+        let material_name = name.clone();
+        let scene_name = m.scenes[0].name.clone();
+        let photo = m.scenes[0].match_photo.as_ref().unwrap().path.clone();
+        for (release, paths) in [
+            (
+                Release::R2020,
+                [
+                    "Material17.name",
+                    "Font17.name",
+                    "Scene17.name",
+                    "BackgroundImage17.path",
+                ],
+            ),
+            (
+                Release::R2027,
+                [
+                    "/30d5/32c8/32cc",
+                    "/5014/5015",
+                    "/7148/6f54/6f55",
+                    "/2904/2905/2af8/2af9",
+                ],
+            ),
+        ] {
+            let out = write(&m, release);
+            assert_eq!(
+                id_of(&out, paths[0], &material_name),
+                material,
+                "{release:?}"
+            );
+            assert_ne!(id_of(&out, paths[1], &font), material, "{release:?}: font");
+            assert_eq!(id_of(&out, paths[2], &scene_name), scene, "{release:?}");
+            assert_ne!(id_of(&out, paths[3], &photo), scene, "{release:?}: photo");
+        }
+    }
+
+    /// A stream line style or layer folder given a fresh id, its own being
+    /// taken, is in the id map of the write.
+    #[test]
+    fn a_stream_write_reports_the_ids_it_gives_anew() {
+        let source = RawModel::parse(&corpus("2020/layer-folder.skp")).unwrap();
+        let taken = source.entity_pids().find(|&id| id != 0).unwrap();
+        for (path, name, folder) in [
+            ("LayerGroup17.name", "Folder A", true),
+            ("LineStyle17.name", "Solid Basic", false),
+        ] {
+            let mut m = source.clone();
+            let list = if folder {
+                &mut m.object_ids.layer_folders
+            } else {
+                &mut m.object_ids.line_styles
+            };
+            list[0].1 = taken;
+            let (out, ids, _) = recording(|| write(&m, Release::R2020));
+            let given = id_of(&out, path, name);
+            assert_ne!(given, taken, "{name}");
+            assert_eq!(ids.map.get(&taken), Some(&given), "{name}");
+        }
+    }
+
+    /// Every list of ids is in [`ObjectIds::all`], which the greatest id
+    /// and with it a new entity's counts. The literal names every list.
+    #[test]
+    fn a_new_entity_takes_an_id_above_every_list() {
+        let mut m = Model::new();
+        let watermark = Watermark::default();
+        let held = ObjectIds {
+            materials: vec![(0, 101)],
+            layers: vec![(0, [102, 103])],
+            styles: vec![(0, 104)],
+            scenes: vec![(0, 105)],
+            definitions: vec![(0, 106)],
+            fonts: vec![(0, 107)],
+            layer_folders: vec![(0, 108)],
+            line_styles: vec![(0, 109)],
+            photos: vec![(0, 110)],
+            watermarks: vec![(watermark_print(None, &watermark), 111)],
+            environments: vec![(0, 112)],
+            hatch_patterns: vec![(0, 113)],
+        };
+        let mut all: Vec<u32> = held.all().collect();
+        all.sort_unstable();
+        assert_eq!(all, (101..=113).collect::<Vec<_>>());
+        m.raw.object_ids = held;
+        let added = m.add_guide_point(Entities::Root, [1.0, 1.0, 1.0]).unwrap();
+        assert_eq!(m.guide_point(added).unwrap().persistent_id(), 114);
+    }
+
+    /// A model with two owners of every kind that can be removed, and an id
+    /// or an image's own value on each.
+    fn two_of_each() -> Model {
+        use crate::settings::RenderingOptions;
+        let mut raw = RawModel::parse(&corpus("2026/image.skp")).unwrap();
+        let run = (raw.geometry.iter().position(|r| !r.images.is_empty())).unwrap();
+        let image = raw.geometry[run].images[0].clone();
+        raw.geometry[run].images = vec![image.clone(), image];
+        raw.geometry[run].images[1].pid += 0x1000;
+        let own = |name: &str| crate::ImageOwn {
+            name: name.into(),
+            ..Default::default()
+        };
+        raw.image_own = [((run, 0), own("first")), ((run, 1), own("second"))].into();
+
+        let mut m = Model::from_raw(raw);
+        for name in ["A", "B"] {
+            m.add_material(name, crate::Color::new(1, 2, 3, 255))
+                .unwrap();
+            m.add_layer(name).unwrap();
+            m.add_style(name, RenderingOptions::default()).unwrap();
+            m.add_scene(name).unwrap();
+            m.add_definition(name, crate::DefinitionKind::Component)
+                .unwrap();
+            let font = crate::FontData {
+                family: name.into(),
+                ..Default::default()
+            };
+            m.add_font(font).unwrap();
+            m.add_layer_folder(name, None).unwrap();
+        }
+        let env = RawModel::parse(&corpus("2027/k-env-two.skp")).unwrap();
+        for e in &env.features.environments {
+            m.add_environment(e.clone()).unwrap();
+        }
+        let hatch = RawModel::parse(&corpus("2027/i-hatch-two.skp")).unwrap();
+        for h in &hatch.features.hatch_patterns {
+            m.add_hatch_pattern(h.clone()).unwrap();
+        }
+        m
+    }
+
+    /// What an image holds is keyed by its run and its place in it: the
+    /// removal of a definition whose run comes before moves the run.
+    #[test]
+    fn an_image_s_values_follow_its_run_past_a_removed_definition() {
+        let mut m = two_of_each();
+        let from = (m.raw.geometry.iter().position(|r| !r.images.is_empty())).unwrap();
+        let [a, b] = ["A", "B"].map(|name| {
+            let definition = m.raw.definitions.iter().find(|d| d.name == name);
+            let map_index = definition.and_then(|d| d.map_index);
+            (m.raw.geometry.iter())
+                .position(|r| map_index.is_some() && r.def_index == map_index)
+                .unwrap()
+        });
+        assert!(a < b, "{a} {b}");
+        m.raw.geometry[b].images = std::mem::take(&mut m.raw.geometry[from].images);
+        m.raw.image_own = std::mem::take(&mut m.raw.image_own)
+            .into_iter()
+            .map(|((_, place), own)| ((b, place), own))
+            .collect();
+        let mut m = Model::from_raw(m.into_raw());
+
+        let id = (m.definitions())
+            .find(|&d| m.definition(d).unwrap().name() == "A")
+            .unwrap();
+        m.remove_definition(id).unwrap();
+
+        let held: Vec<_> = (m.raw.image_own.iter())
+            .map(|(&key, own)| (key, own.name.as_str()))
+            .collect();
+        assert_eq!(held, [((b - 1, 0), "first"), ((b - 1, 1), "second")]);
+    }
+
+    /// Every table keyed by position follows the removal of an owner before
+    /// the one it holds a value for. Both patterns name every field, so a
+    /// table added to the model or to its ids has to be named here.
+    #[test]
+    fn every_hidden_table_follows_a_removal() {
+        let mut m = two_of_each();
+        // The place of the first removable owner of each list, and of the
+        // one after it: Layer0 is not removable.
+        let layers = m.raw.layers.len();
+        let count = [
+            m.raw.materials.len(),
+            m.raw.styles.len(),
+            m.raw.scenes.len(),
+            m.raw.definitions.len(),
+            m.raw.fonts.len(),
+        ];
+        assert!(
+            layers >= 3 && count.iter().all(|&n| n >= 2),
+            "{layers} {count:?}"
+        );
+        let two = |first: u32| vec![(0, first), (1, first + 1)];
+        let line_styles = two(900);
+        let watermarks = vec![(watermark_print(None, &Watermark::default()), 950)];
+        m.raw.object_ids = ObjectIds {
+            materials: two(100),
+            layers: vec![(1, [200, 201]), (2, [202, 203])],
+            styles: two(300),
+            scenes: two(400),
+            definitions: vec![(1, 500), (2, 501)],
+            fonts: two(600),
+            layer_folders: two(700),
+            line_styles: line_styles.clone(),
+            photos: two(800),
+            watermarks: watermarks.clone(),
+            environments: two(1000),
+            hatch_patterns: two(1100),
+        };
+
+        let id = m.materials().next().unwrap();
+        m.remove_material(id).unwrap();
+        let id = m.layers().nth(1).unwrap();
+        m.remove_layer(id).unwrap();
+        let id = m.styles().next().unwrap();
+        m.remove_style(id).unwrap();
+        let id = m.scenes().next().unwrap();
+        m.remove_scene(id).unwrap();
+        let id = m.fonts().next().unwrap();
+        m.remove_font(id).unwrap();
+        let id = m.layer_folders().next().unwrap();
+        m.remove_layer_folder(id).unwrap();
+        let id = m.environments().next().unwrap();
+        m.remove_environment(id).unwrap();
+        let id = m.hatch_patterns().next().unwrap();
+        m.remove_hatch_pattern(id).unwrap();
+        let image = m.images(Entities::Root).next().unwrap();
+        m.remove_image(image).unwrap();
+        // The second definition: the first is that of the images.
+        let id = m.definitions().nth(1).unwrap();
+        m.remove_definition(id).unwrap();
+
+        let RawModel {
+            object_ids,
+            image_own,
+            carried: _,
+            version: _,
+            container: _,
+            model_guid: _,
+            definitions: _,
+            instances: _,
+            geometry: _,
+            materials: _,
+            layers: _,
+            active_layer: _,
+            current_material: _,
+            scenes: _,
+            selected_scene: _,
+            guides: _,
+            attributes: _,
+            dictionaries: _,
+            classifications: _,
+            images: _,
+            thumbnail: _,
+            preview: _,
+            camera: _,
+            rendering: _,
+            shadows: _,
+            units: _,
+            styles: _,
+            active_style: _,
+            watermarks: _,
+            fonts: _,
+            texts: _,
+            dimensions: _,
+            radial_dimensions: _,
+            axes: _,
+            text_defaults: _,
+            dimension_defaults: _,
+            anti_aliased_textures: _,
+            style_modified: _,
+            app_session_count: _,
+            revision: _,
+            save_history: _,
+            features: _,
+            animation: _,
+            geo_located: _,
+            definition_links: _,
+            layer_links: _,
+            material_links: _,
+            diagnostics: _,
+        } = m.into_raw();
+        let second = |first: u32| vec![(0, first + 1)];
+        let expected = ObjectIds {
+            materials: second(100),
+            layers: vec![(1, [202, 203])],
+            styles: second(300),
+            scenes: second(400),
+            definitions: vec![(1, 501)],
+            fonts: second(600),
+            layer_folders: second(700),
+            // No call removes a line style.
+            line_styles,
+            photos: second(800),
+            // Keyed by name and image, not by a place.
+            watermarks,
+            environments: second(1000),
+            hatch_patterns: second(1100),
+        };
+        assert_eq!(object_ids, expected);
+        let names: Vec<_> = image_own
+            .iter()
+            .map(|(k, o)| (k.1, o.name.as_str()))
+            .collect();
+        assert_eq!(names, [(0, "second")]);
     }
 }

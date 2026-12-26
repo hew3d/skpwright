@@ -1,0 +1,317 @@
+//! Values held once per file, list or owner that have no place in the public
+//! model: an empty attribute container, `meta.dat`'s `0x77`, the dimension
+//! default `0x5fc5`, a procedure without `0x7ec6`, a style without
+//! `0x6b70`, and a watermark without `0x2eee` and `0x2eef`. Each is used
+//! while its owner is as read. All
+//! but the containers, which belong to the stream container, are written at
+//! the file's own build row only.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use super::{image_print, Kept, OwnerPrints, Print};
+use crate::builds::{Build, Row};
+use crate::features::Procedure;
+use crate::model::RawModel;
+use crate::settings::DimensionDefaults;
+use crate::{Owner, Style, Watermark};
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FileValues {
+    /// The owners of an empty attribute container (§10.5), each beside what
+    /// tells the owner from another.
+    empty_containers: HashMap<Owner, Option<Print>>,
+    /// Meta `0x77` as read.
+    meta_77: Option<u16>,
+    /// The `0x5fc5` of the dimension defaults, where it is not the writer's;
+    /// the fingerprint is of the defaults.
+    dimension_word: Option<Kept<[u8; 4]>>,
+    /// The procedures without `0x7ec6`, by their definition's index.
+    bare_procedures: BTreeMap<usize, Print>,
+    /// The saved styles without `0x6b70`, by index.
+    pub(super) bare_styles: BTreeMap<usize, Option<Print>>,
+    /// The watermarks whose `0x2ee0` record holds neither `0x2eee` nor
+    /// `0x2eef`: the image beside every field.
+    bare_watermarks: HashSet<WatermarkKey>,
+    /// The watermarks read with them.
+    fitted_watermarks: HashSet<WatermarkKey>,
+}
+
+/// A watermark's image beside every field.
+type WatermarkKey = (Option<(usize, u32)>, Print);
+
+/// The writer's own `0x5fc5`.
+pub(crate) const DIMENSION_WORD: [u8; 4] = [0, 0, 0, 0xFF];
+
+fn image_of(watermark: &Watermark) -> Option<(usize, u32)> {
+    watermark.image_bytes.as_deref().map(image_print)
+}
+
+fn watermark_fields(w: &Watermark) -> Print {
+    Print::of(&(
+        &w.name,
+        image_of(w),
+        &w.source_file,
+        w.position,
+        (w.tiled, w.stretched, w.keep_aspect_ratio),
+        (w.background, w.mask),
+        (w.scale, w.blend),
+    ))
+}
+
+fn watermark_key(w: &Watermark) -> WatermarkKey {
+    (image_of(w), watermark_fields(w))
+}
+
+fn procedure_print(p: &Procedure) -> Print {
+    Print::of(&(&p.name, p.version, p.flags, &p.parameters))
+}
+
+fn style_print(s: &Style) -> Print {
+    Print::of(&(&s.name, &s.description, super::style_items_print(s)))
+}
+
+pub(super) fn thumbnail_print(model: &RawModel, index: usize) -> Option<Print> {
+    let d = model.definitions.get(index)?;
+    Some(Print::of(&(
+        &d.name,
+        d.thumbnail.as_deref().map(image_print),
+    )))
+}
+
+fn every_watermark(model: &RawModel) -> impl Iterator<Item = &Watermark> {
+    (model.watermarks.iter()).chain(model.styles.iter().flat_map(|s| &s.watermarks))
+}
+
+/// The row whose values are the file's own.
+fn own_row(model: &RawModel) -> Option<&'static Row> {
+    Build::of_model(model)
+        .or_else(|| Build::of_unlisted(model))
+        .map(Build::row)
+}
+
+// ---- reading
+impl FileValues {
+    /// `owner` holds an empty attribute container; its fingerprint is
+    /// taken by [`settle_containers`](Self::settle_containers).
+    pub(crate) fn read_empty_container(&mut self, owner: Owner) {
+        self.empty_containers.insert(owner, None);
+    }
+
+    /// Take the fingerprints of those owners in the model read.
+    pub(crate) fn settle_containers(&mut self, model: &RawModel) {
+        let mut prints = OwnerPrints::default();
+        for (&owner, print) in &mut self.empty_containers {
+            *print = Some(Print::of(&prints.of(model, owner)));
+        }
+    }
+
+    pub(crate) fn read_meta_77(&mut self, value: Option<u16>) {
+        self.meta_77 = value;
+    }
+
+    pub(crate) fn read_dimension_word(
+        &mut self,
+        defaults: Option<&DimensionDefaults>,
+        word: [u8; 4],
+    ) {
+        if let Some(defaults) = defaults.filter(|_| word != DIMENSION_WORD) {
+            let print = Print::of(defaults);
+            self.dimension_word = Some(Kept { print, value: word });
+        }
+    }
+
+    pub(crate) fn read_bare_procedure(&mut self, procedure: &Procedure) {
+        self.bare_procedures
+            .insert(procedure.definition, procedure_print(procedure));
+    }
+
+    /// The saved style at `index` holds no list; its fingerprint is taken
+    /// by [`settle_styles`](Self::settle_styles).
+    pub(crate) fn read_bare_style(&mut self, index: usize) {
+        self.bare_styles.insert(index, None);
+    }
+
+    /// Take the fingerprints of those styles in the model read.
+    pub(crate) fn settle_styles(&mut self, model: &RawModel) {
+        for (&i, print) in &mut self.bare_styles {
+            *print = model.styles.get(i).map(style_print);
+        }
+    }
+
+    /// `bare` are the name and image of each watermark record that lacks the
+    /// two fitting records.
+    pub(crate) fn read_bare_watermarks(
+        &mut self,
+        model: &RawModel,
+        bare: &[(String, Option<(usize, u32)>)],
+    ) {
+        for w in every_watermark(model) {
+            let image = image_of(w);
+            let lacks = bare.iter().any(|r| r.0 == w.name && r.1 == image);
+            let set = if lacks {
+                &mut self.bare_watermarks
+            } else {
+                &mut self.fitted_watermarks
+            };
+            set.insert(watermark_key(w));
+        }
+    }
+}
+
+// ---- following a change
+impl FileValues {
+    /// Keep what is still as read in `model`.
+    pub(super) fn retain(&mut self, model: &RawModel) {
+        let mut prints = OwnerPrints::default();
+        self.empty_containers
+            .retain(|&owner, print| Some(Print::of(&prints.of(model, owner))) == *print);
+        let row = own_row(model);
+        if self.meta_77 == row.map(|r| r.m77) || row.is_none() {
+            self.meta_77 = None;
+        }
+        let dimension = model.dimension_defaults.as_ref().map(Print::of);
+        if self
+            .dimension_word
+            .as_ref()
+            .is_some_and(|k| Some(k.print) != dimension)
+        {
+            self.dimension_word = None;
+        }
+        self.bare_procedures.retain(|&i, print| {
+            let held = model.features.procedures.iter().find(|p| p.definition == i);
+            held.is_some_and(|p| p.parameters.is_empty() && procedure_print(p) == *print)
+        });
+        self.bare_styles.retain(|&i, print| {
+            model
+                .styles
+                .get(i)
+                .is_some_and(|s| Some(style_print(s)) == *print)
+        });
+        // One record serves every watermark of a name and image, so an
+        // edit of any of them gives the image up. One read with the fitting
+        // records and still as read is no edit.
+        if !self.bare_watermarks.is_empty() {
+            let edited: HashSet<_> = every_watermark(model)
+                .map(watermark_key)
+                .filter(|k| {
+                    !self.bare_watermarks.contains(k) && !self.fitted_watermarks.contains(k)
+                })
+                .map(|k| k.0)
+                .collect();
+            let now: HashSet<_> = every_watermark(model).map(watermark_fields).collect();
+            self.bare_watermarks
+                .retain(|(image, w)| now.contains(w) && !edited.contains(image));
+        }
+    }
+
+    /// Drop what only the file's own row is known to take.
+    pub(crate) fn take_own_row(&mut self) {
+        self.bare_procedures.clear();
+        self.take_unplaced();
+    }
+
+    /// Drop what a row other than the file's own does not write as read.
+    pub(crate) fn take_unplaced(&mut self) {
+        self.meta_77 = None;
+        self.dimension_word = None;
+        self.bare_styles.clear();
+        self.bare_watermarks.clear();
+    }
+
+    /// Give the empty containers the owners `to` says; `None` drops one.
+    pub(super) fn move_owners(&mut self, to: impl Fn(Owner) -> Option<Owner>) {
+        let held = std::mem::take(&mut self.empty_containers).into_iter();
+        self.empty_containers = held.filter_map(|(o, p)| Some((to(o)?, p))).collect();
+    }
+
+    pub(super) fn cut(
+        &mut self,
+        definition: impl Fn(usize) -> Option<usize>,
+        style: impl Fn(usize) -> Option<usize>,
+    ) {
+        super::rekey(&mut self.bare_procedures, &definition);
+        super::rekey(&mut self.bare_styles, style);
+    }
+}
+
+// ---- writing
+impl FileValues {
+    pub(crate) fn holds_empty_container(&self, owner: Owner) -> bool {
+        self.empty_containers.contains_key(&owner)
+    }
+
+    pub(crate) fn meta_77(&self) -> Option<u16> {
+        self.meta_77
+    }
+
+    pub(crate) fn dimension_word(&self) -> [u8; 4] {
+        self.dimension_word
+            .as_ref()
+            .map_or(DIMENSION_WORD, |k| k.value)
+    }
+
+    /// The `0x5fc5` read where it is not the writer's.
+    pub(crate) fn unwritten_dimension_word(&self) -> Option<[u8; 4]> {
+        self.dimension_word.as_ref().map(|k| k.value)
+    }
+
+    pub(crate) fn bare_procedure(&self, definition: usize) -> bool {
+        self.bare_procedures.contains_key(&definition)
+    }
+
+    pub(crate) fn bare_style(&self, index: usize) -> bool {
+        self.bare_styles.contains_key(&index)
+    }
+
+    pub(crate) fn bare_watermark(&self, watermark: &Watermark) -> bool {
+        !self.bare_watermarks.is_empty() && self.bare_watermarks.contains(&watermark_key(watermark))
+    }
+
+    /// Whether these, held to `model`, have a counted value that the row of
+    /// `0x77` `public`, another than the file's own, would not write.
+    pub(crate) fn needs_own_row(&self, model: &RawModel, public: u16) -> bool {
+        let mut held = self.clone();
+        held.retain(model);
+        held.meta_77.is_some_and(|v| v != public)
+            || held.dimension_word.is_some()
+            || !held.bare_styles.is_empty()
+            || !held.bare_watermarks.is_empty()
+    }
+
+    /// Whether the `0x77` read, which differs from the file's own row or
+    /// has no own row, is not the value of a write that takes `written`,
+    /// what these are held to.
+    pub(crate) fn loses_meta_77(
+        &self,
+        model: &RawModel,
+        written: &FileValues,
+        target: Option<u16>,
+    ) -> bool {
+        let own = own_row(model).map(|r| r.m77);
+        self.meta_77
+            .is_some_and(|v| Some(v) != own && written.meta_77 != Some(v) && target != Some(v))
+    }
+
+    /// Whether a dimension word read is not in `written`.
+    pub(crate) fn loses_dimension_word(&self, model: &RawModel, written: &FileValues) -> bool {
+        model.dimension_defaults.is_some()
+            && self.dimension_word.is_some()
+            && written.dimension_word.is_none()
+    }
+
+    /// How many watermarks of `model` read without the fitting records get
+    /// them.
+    pub(crate) fn watermarks_given_fitting(&self, model: &RawModel, written: &FileValues) -> usize {
+        let images: BTreeSet<_> = self.bare_watermarks.iter().map(|x| x.0).collect();
+        images
+            .into_iter()
+            .filter(|&image| {
+                let mut now = every_watermark(model).filter(|w| image_of(w) == image);
+                now.any(|w| {
+                    !written.bare_watermark(w)
+                        && !self.fitted_watermarks.contains(&watermark_key(w))
+                })
+            })
+            .count()
+    }
+}

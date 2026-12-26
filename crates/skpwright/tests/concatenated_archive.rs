@@ -4,6 +4,7 @@
 
 use skpwright::unstable::raw::{Layer, RawModel as Model};
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget};
+use skpwright::Note;
 use skpwright::{Diagnostic, Release};
 
 /// A file of a model built in code whose second layer is `name`.
@@ -30,8 +31,8 @@ fn ignored(m: &Model) -> Vec<usize> {
         .collect()
 }
 
-fn says_ignored(notes: &[String]) -> bool {
-    notes.iter().any(|n| n.contains("earlier copy"))
+fn says_ignored(notes: &[Note]) -> bool {
+    notes.iter().any(|n| n.message().contains("earlier copy"))
 }
 
 /// `two` reads, verifies and writes as `last`, and says why.
@@ -62,10 +63,7 @@ fn reads_as(two: &[u8], last: &[u8], first_len: usize) {
             let w = m
                 .to_bytes(&skpwright::WriteOptions::new().release(release))
                 .unwrap();
-            (
-                w.bytes,
-                w.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
-            )
+            (w.bytes, w.notes)
         };
         assert!(says_ignored(&notes), "{release:?}: {notes:?}");
         assert!(ignored(&Model::parse(&written).unwrap()).is_empty());

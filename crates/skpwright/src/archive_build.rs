@@ -11,14 +11,17 @@
 //! highest persistent id. Scenes refer to entities by those ids, so the
 //! model's `hidden_entities` and `active_section_planes` resolve.
 
+use crate::{CarriedFamily, Note, NoteKind};
 use std::collections::{HashMap, HashSet};
 
 use crate::archive_doc::ArchiveDocument;
-use crate::archive_tree::Record;
+use crate::archive_tree::{Body, Record};
 use crate::archive_xml;
-use crate::builds::{Build, Row, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
-use crate::carried::{Carried, Planes, Site};
+use crate::builds::{Build, Row, CONTAINER_FLAG, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
+use crate::carried::{Arcs, AsRead, Carried, Planes, Print, Site};
+use crate::entity_order::Listed;
 use crate::features::RenderHatch;
+use crate::ids::{Claim, Claims};
 use crate::model::Error;
 use crate::settings::{
     Camera, RenderingOptions, RoKind, RoValue, ShadowInfo, Watermark, RO_FIELDS,
@@ -41,6 +44,8 @@ fn shadow_flags(casts: bool, receives: bool) -> u8 {
 struct Ids {
     next: u64,
     used: HashSet<u64>,
+    /// An id read from the file, nonzero, was given up for a fresh one.
+    renumbered: bool,
 }
 
 impl Ids {
@@ -55,11 +60,26 @@ impl Ids {
     /// The model's persistent id when it is nonzero and still free, else
     /// a fresh one.
     fn keep(&mut self, pid: u32) -> u64 {
-        let pid = pid as u64;
-        if pid != 0 && self.used.insert(pid) {
-            pid
+        let id = pid as u64;
+        if id != 0 && self.used.insert(id) {
+            id
         } else {
-            self.fresh()
+            let fresh = self.fresh();
+            self.renumbered |= pid != 0;
+            crate::census::renumbered(pid, fresh);
+            fresh
+        }
+    }
+    /// As [`keep`](Self::keep), for an object that is not an entity: the
+    /// id it claims, or a new one.
+    fn keep_object(&mut self, id: Claim) -> u64 {
+        if id.kept == 0 {
+            let fresh = self.fresh();
+            self.renumbered |= id.held != 0;
+            crate::census::renumbered(id.held, fresh);
+            fresh
+        } else {
+            self.keep(id.kept)
         }
     }
 }
@@ -127,16 +147,47 @@ fn rgba(tag: u16, c: [u8; 4]) -> Record {
     Record::leaf(tag, c.to_vec())
 }
 
-/// The archive folder of each material, in list order. The names are taken
-/// in `taken`, which the layers' folders share.
-pub(crate) fn material_folders(materials: &[Material], taken: &mut impl Taken) -> Vec<String> {
-    materials
+/// The archive folders of the material documents: those of the materials and
+/// those of the layers' color materials, each in list order. A folder held
+/// from the read is written as read, and all of these are taken in `taken`
+/// before a derived one is given out.
+pub(crate) fn document_folders(
+    materials: &[Material],
+    layers: &[crate::Layer],
+    carried: &Carried,
+    taken: &mut impl Taken,
+) -> (Vec<String>, Vec<String>) {
+    // A held folder with a path separator, or `..`, would leave its place.
+    let mut hold = |folder: Option<&str>| {
+        folder
+            .filter(|f| !f.is_empty() && *f != ".." && !f.contains(['/', '\\']))
+            .filter(|f| taken.take(f.to_lowercase()))
+            .map(str::to_string)
+    };
+    let held_materials: Vec<_> = materials
         .iter()
-        .map(|m| {
+        .enumerate()
+        .map(|(i, m)| hold(carried.material_folder(i, m)))
+        .collect();
+    let held_layers: Vec<_> = layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| hold(carried.layer_folder(i, l)))
+        .collect();
+    let materials = materials
+        .iter()
+        .zip(held_materials)
+        .map(|(m, held)| {
             let (Material::Solid { name, .. } | Material::Textured { name, .. }) = m;
-            folder_name(name, taken)
+            held.unwrap_or_else(|| folder_name(name, taken))
         })
-        .collect()
+        .collect();
+    let layers = layers
+        .iter()
+        .zip(held_layers)
+        .map(|(l, held)| held.unwrap_or_else(|| layer_folder_name(&l.name, taken)))
+        .collect();
+    (materials, layers)
 }
 
 /// Whether a file name ends in an extension.
@@ -554,13 +605,18 @@ fn camera_record(c: &Camera, byte: u8) -> Record {
 /// record's own section fill color, with a hatch or without (§16.22;
 /// `corpus/2027/g-page-folders.skp` holds scenes with the plain block; that
 /// a scene's follows its own `0x7373` is a candidate). `paint` is the carried
-/// paint-tool flag `0x7382`.
+/// paint-tool flag `0x7382`, and `kept` the carried records `(tag, bytes)`
+/// the view's current-settings document overrode (§16.14), written as read
+/// in place of the settings' values, and `unread` those the model has no
+/// setting for, each following the tag before its own.
 fn rendering_record(
     ro: &RenderingOptions,
     sketchy: bool,
     hatch: Option<&RenderHatch>,
     fill_style: bool,
     paint: u8,
+    kept: &[(u16, Vec<u8>)],
+    unread: &[(u16, Vec<u8>)],
 ) -> Record {
     // (tag, default bytes) in record order.
     let u8v = |t: u16, v: u8| (t, vec![v]);
@@ -568,6 +624,13 @@ fn rendering_record(
     let f64v = |t: u16, v: f64| (t, v.to_le_bytes().to_vec());
     let f32v = |t: u16, v: f32| (t, v.to_le_bytes().to_vec());
     let col = |t: u16, c: [u8; 4]| (t, c.to_vec());
+    // An entry the reader compares with the same list.
+    let constant = |t: u16| {
+        let held = crate::archive_catalogue::RENDERING_CONSTANTS
+            .iter()
+            .find(|c| c.0 == t);
+        (t, held.map_or_else(Vec::new, |c| c.1.to_vec()))
+    };
     let mut fields: Vec<(u16, Vec<u8>)> = vec![
         u32v(0x733D, 2),
         u8v(0x733E, 0),
@@ -609,7 +672,7 @@ fn rendering_record(
         u8v(0x7361, 1),
         f64v(0x7362, -1.0),
         f64v(0x7363, -1.0),
-        u32v(0x7364, 1),
+        constant(0x7364),
         col(0x7365, [0xC6, 0xCD, 0xD0, 0xFF]),
         u32v(0x7366, 0),
         col(0x7367, [0xD2, 0xD0, 0xB9, 0xFF]),
@@ -630,10 +693,9 @@ fn rendering_record(
         u8v(0x7376, 0),
         u32v(0x7377, 0),
         f64v(0x7378, 0.65),
-        u8v(0x7379, 1),
-        // 20° as SketchUp stores it, one bit above 20.0f64.to_radians().
-        f64v(0x737A, f64::from_bits(0x3FD6_5718_4AE7_4488)),
-        u8v(0x737B, 1),
+        constant(0x7379),
+        constant(0x737A),
+        constant(0x737B),
         u8v(0x737C, 1),
         f64v(0x737D, 1.0),
         u8v(0x737E, 1),
@@ -674,6 +736,16 @@ fn rendering_record(
         .position(|(t, _)| *t == 0x7373)
         .map_or(fields.len(), |p| p + 1);
     fields.insert(at, u8v(0x738C, fill_style as u8));
+    for (tag, bytes) in kept {
+        if let Some(slot) = fields.iter_mut().find(|(t, _)| t == tag) {
+            slot.1.clone_from(bytes);
+        }
+    }
+    for (tag, bytes) in unread {
+        if let Some(p) = fields.iter().position(|(t, _)| *t + 1 == *tag) {
+            fields.insert(p + 1, (*tag, bytes.clone()));
+        }
+    }
     let block = RenderHatch {
         color: section_fill_color(&fields),
         ..hatch.cloned().unwrap_or_default()
@@ -793,7 +865,7 @@ fn axes_record(a: Option<&crate::settings::Axes>) -> Record {
 }
 
 /// The twelve stock line styles of every file (§16.14).
-fn line_styles(ids: &mut Ids, row: &Row, carried: &Carried) -> Record {
+fn line_styles(ids: &mut Ids, row: &Row, carried: &Carried, claims: &Claims) -> Record {
     // Black, opaque from 26 (`corpus/2026/box.skp`); empty before it
     // (`corpus/2021/Clip2040_v1.skp`).
     let alpha = if row.major_minor().0 >= 26 { 0xFF } else { 0 };
@@ -830,7 +902,7 @@ fn line_styles(ids: &mut Ids, row: &Row, carried: &Carried) -> Record {
             Record::kids(
                 0x4076,
                 vec![
-                    entity(ids.fresh()),
+                    entity(ids.keep_object(claims.line_style(i))),
                     Record::string(0x4077, name),
                     Record::string(0x4078, pattern),
                     Record::f64(0x407A, 1.0),
@@ -858,12 +930,37 @@ fn stroke_entries(doc: &mut ArchiveDocument, folder: &str, strokes: Option<&crat
     }
 }
 
-/// The archive folder of a name, as SketchUp derives it from a material
-/// name: path separators and the characters Windows forbids become `_`, the
-/// two dot names become `_`, and names already taken (compared without
-/// case, since SketchUp extracts entries onto file systems that may fold
-/// it) get a numeric suffix.
+/// Characters kept of a material's folder name, and of a layer color
+/// material's with its `Layer_`. Candidates: each length is observed in one
+/// file, and neither shows whether it counts characters, UTF-16 units or
+/// bytes (§16.6).
+const MATERIAL_FOLDER_CUT: usize = 58;
+const LAYER_FOLDER_CUT: usize = 60;
+
+/// The archive folder of a material that holds none: the sanitized name,
+/// cut, and numbered `_1`, `_2` on a collision.
 pub(crate) fn folder_name(name: &str, taken: &mut impl Taken) -> String {
+    let base = sanitized(name).chars().take(MATERIAL_FOLDER_CUT).collect();
+    distinct(base, "_", taken)
+}
+
+/// The same for the color material of the layer `name`.
+fn layer_folder_name(name: &str, taken: &mut impl Taken) -> String {
+    let base = sanitized(&format!("Layer_{name}"));
+    distinct(base.chars().take(LAYER_FOLDER_CUT).collect(), "_", taken)
+}
+
+/// The archive folder or file stem of any other named thing (styles, hatch
+/// patterns, environments and the like): the sanitized name, numbered `1`,
+/// `2` on a collision.
+pub(crate) fn entry_name(name: &str, taken: &mut impl Taken) -> String {
+    distinct(sanitized(name), "", taken)
+}
+
+/// A name as an archive path component, as SketchUp derives it from a
+/// material name: path separators and the characters Windows forbids become
+/// `_`, and so do the two dot names.
+fn sanitized(name: &str) -> String {
     let base: String = name
         .chars()
         .map(|c| match c {
@@ -872,17 +969,23 @@ pub(crate) fn folder_name(name: &str, taken: &mut impl Taken) -> String {
             c => c,
         })
         .collect();
-    let base = if base.is_empty() || base == "." || base == ".." {
+    if base.is_empty() || base == "." || base == ".." {
         "_".to_string()
     } else {
         base
-    };
+    }
+}
+
+/// `base`, or `base` with `separator` and the least number that makes it a
+/// name not taken. Names are compared without case, since SketchUp extracts
+/// entries onto file systems that may fold it.
+fn distinct(base: String, separator: &str, taken: &mut impl Taken) -> String {
     if taken.take(base.to_lowercase()) {
         return base;
     }
     let mut n = taken.first_untried(&base);
     loop {
-        let candidate = format!("{base}{n}");
+        let candidate = format!("{base}{separator}{n}");
         n += 1;
         if taken.take(candidate.to_lowercase()) {
             taken.tried_below(&base, n);
@@ -891,7 +994,7 @@ pub(crate) fn folder_name(name: &str, taken: &mut impl Taken) -> String {
     }
 }
 
-/// The names [`folder_name`] has given out, in lower case.
+/// The folder and entry names given out, in lower case.
 pub(crate) trait Taken {
     /// Take `name`; `false` where it is taken already.
     fn take(&mut self, name: String) -> bool;
@@ -962,6 +1065,15 @@ pub(crate) fn random_guid(seed: &mut u64) -> [u8; 16] {
 
 // ---------------------------------------------------------------- the build
 
+/// The ids of one container, by the persistent id the model gives each.
+/// Vertices and placements are kept apart from the other entities.
+#[derive(Default)]
+struct RunIds {
+    entities: HashMap<u32, u64>,
+    vertices: HashMap<u32, u64>,
+    instances: HashMap<u32, u64>,
+}
+
 /// What the model-level tables resolve to in the new file.
 struct Tables {
     /// Material slot → material id (None for the default material).
@@ -980,11 +1092,9 @@ struct Tables {
     /// stream-container file can reuse a persistent id across definitions; scenes name
     /// the model's own entities, so the root container's entry wins.
     id_of_pid: HashMap<u32, u64>,
-    /// Vertex ids by persistent id (texts and dimensions anchor to them),
-    /// kept apart so a vertex never satisfies a scene reference.
-    vertex_of_pid: HashMap<u32, u64>,
-    /// Instance ids by persistent id, for anchor instance paths.
-    instance_of_pid: HashMap<u32, u64>,
+    /// The ids each container gave out, by its run, for the anchors of
+    /// texts and dimensions.
+    runs: HashMap<Option<usize>, RunIds>,
     /// The model's dictionaries, by owner.
     dicts: HashMap<crate::Owner, Vec<Held>>,
     /// Dictionary values of a type the archive container is not known to
@@ -1017,6 +1127,16 @@ struct Tables {
     instance_hatch: HashMap<crate::Owner, usize>,
     /// The face planes as read.
     planes: std::sync::Arc<Planes>,
+    /// The arc values as read.
+    arcs: std::sync::Arc<Arcs>,
+    /// The values of faces, texts and containers as read.
+    as_read: std::sync::Arc<AsRead>,
+    /// [`container_prints`], empty where no container's values were read.
+    container_prints: Vec<u64>,
+    /// The row is one of [`FACE_BITS_SINCE`] on.
+    writes_face_bits: bool,
+    /// The target row stores every container's flags.
+    stores_flags: bool,
 }
 
 impl Tables {
@@ -1045,10 +1165,12 @@ impl Tables {
         self.lost.deep += self.cut.get(&owner).map_or(0, |c| c.dictionaries);
     }
 
-    fn note(&mut self, pid: u32, id: u64, is_root: bool) {
+    fn note(&mut self, pid: u32, id: u64, run: Option<usize>, is_root: bool) {
         if pid == 0 {
             return;
         }
+        let own = self.runs.entry(run).or_default();
+        own.entities.entry(pid).or_insert(id);
         if is_root {
             self.id_of_pid.insert(pid, id);
         } else {
@@ -1094,11 +1216,8 @@ fn container(
             let pid = m.vertex_pids.get(i).copied().unwrap_or(0);
             let id = ids.keep(pid);
             if pid != 0 {
-                if is_root {
-                    t.vertex_of_pid.insert(pid, id);
-                } else {
-                    t.vertex_of_pid.entry(pid).or_insert(id);
-                }
+                let own = t.runs.entry(ri).or_default();
+                own.vertices.entry(pid).or_insert(id);
             }
             id
         })
@@ -1126,12 +1245,12 @@ fn container(
     // Edges get their ids first (curves name their first/last member).
     let eids: Vec<u64> = m.edges.iter().map(|e| ids.keep(e.pid)).collect();
     for (e, &id) in m.edges.iter().zip(&eids) {
-        t.note(e.pid, id, is_root);
+        t.note(e.pid, id, ri, is_root);
     }
     let cids: Vec<u64> = run.curves.iter().map(|c| ids.keep(c.pid)).collect();
     // A dimension can anchor on a curve (an arc's center).
     for (c, &id) in run.curves.iter().zip(&cids) {
-        t.note(c.pid, id, is_root);
+        t.note(c.pid, id, ri, is_root);
     }
     // Member edges per curve, in chain order: a curve record names its
     // first and last edge (§16.4), which SketchUp checks — a curve whose
@@ -1154,13 +1273,18 @@ fn container(
                 .collect()
         })
         .collect();
+    // The ends the file named, while both are members (C6).
+    let stored = model.carried.entity_order();
+    let arc_values = t.arcs.clone();
     let mut curve_record = |i: usize, c: &crate::Curve| {
         let list = &members[i];
-        let ends = c
-            .arc
-            .as_ref()
-            .and_then(|a| arc_end_edges(&member_idx[i], a, m))
-            .map(|(first, last)| (eids[first], eids[last]))
+        let ends = (stored.curve_ends(ri, i, &m.edges))
+            .map(|[first, last]| (eids[first], eids[last]))
+            .or_else(|| {
+                (c.arc.as_ref())
+                    .and_then(|a| arc_end_edges(&member_idx[i], a, m))
+                    .map(|(first, last)| (eids[first], eids[last]))
+            })
             .or_else(|| list.first().copied().zip(list.last().copied()))
             .unwrap_or((0, 0));
         let attrs = ri.and_then(|r| t.attributes(crate::Owner::Curve(r, i), None));
@@ -1202,7 +1326,9 @@ fn container(
             let x = a.x_axis_in();
             let y = a.y_axis_in();
             let n = a.normal;
-            let offset = -(n[0] * center[0] + n[1] * center[1] + n[2] * center[2]);
+            let offset = arc_values
+                .offset(c.pid, a)
+                .unwrap_or(-(n[0] * center[0] + n[1] * center[1] + n[2] * center[2]));
             let mut frame = Vec::with_capacity(16);
             frame.extend(center);
             frame.extend(n);
@@ -1211,7 +1337,7 @@ fn container(
             frame.extend(y);
             frame.push(a.radius_in());
             frame.push(a.start_rad);
-            frame.push(a.end_rad);
+            frame.push(arc_values.end(c.pid, a));
             Record::kids(
                 0x4C2C,
                 vec![curve_record(i, c), Record::f64s_of(0x4C2D, &frame)],
@@ -1274,7 +1400,7 @@ fn container(
     let mut fids = Vec::with_capacity(m.faces.len());
     for (k, f) in m.faces.iter().enumerate() {
         let id = ids.keep(f.pid);
-        t.note(f.pid, id, is_root);
+        t.note(f.pid, id, ri, is_root);
         fids.push(id);
         faces.push(face_record(
             f,
@@ -1299,17 +1425,15 @@ fn container(
                         layer: u16,
                         owner: Option<crate::Owner>,
                         own: Option<(bool, bool, bool, &str)>,
+                        name: Option<&str>,
                         ids: &mut Ids,
                         t: &mut Tables|
      -> (u64, Record) {
         let id = ids.keep(pid);
-        t.note(pid, id, is_root);
+        t.note(pid, id, ri, is_root);
         if pid != 0 {
-            if is_root {
-                t.instance_of_pid.insert(pid, id);
-            } else {
-                t.instance_of_pid.entry(pid).or_insert(id);
-            }
+            let own = t.runs.entry(ri).or_default();
+            own.instances.entry(pid).or_insert(id);
         }
         // A placed image receives shadows and casts none (§16.4, as
         // the 2017 drawbase of §5.2).
@@ -1336,7 +1460,8 @@ fn container(
                 ),
                 Record::string(
                     0x1965,
-                    t.instance_names.get(&pid).map(String::as_str).unwrap_or(""),
+                    name.or_else(|| t.instance_names.get(&pid).map(String::as_str))
+                        .unwrap_or(""),
                 ),
                 Record::f64s_of(0x1966, transform),
                 Record::narrow(0x1967, def_id),
@@ -1383,15 +1508,16 @@ fn container(
             p.layer,
             owner,
             own,
+            None,
             ids,
             t,
         );
         local.entry(p.pid).or_insert(id);
         if p.is_group {
-            group_ids.push(id);
+            group_ids.push((Listed::Instance(k), id));
             groups.push(Record::kids(0x1D4C, vec![rec]));
         } else {
-            comp_ids.push(id);
+            comp_ids.push((Listed::Instance(k), id));
             components.push(rec);
         }
     }
@@ -1399,17 +1525,25 @@ fn container(
     let images: Vec<Record> = run
         .images
         .iter()
-        .map(|im| {
+        .enumerate()
+        .map(|(i, im)| {
             let owner = ri.map(|r| crate::Owner::Image(r, image_ids.len()));
+            let own = ri.map_or(crate::ImageOwn::NONE, |r| model.image_own_or_none(r, i));
             let (id, rec) = instance(
                 im.pid,
                 im.defref,
                 &im.transform,
-                0,
+                own.material,
                 im.hidden,
                 im.layer,
                 owner,
-                Some((im.casts_shadows, im.receives_shadows, false, "")),
+                Some((
+                    im.casts_shadows,
+                    im.receives_shadows,
+                    own.locked,
+                    own.guid.as_str(),
+                )),
+                Some(own.name.as_str()),
                 ids,
                 t,
             );
@@ -1444,8 +1578,9 @@ fn container(
         .filter(|(_, g)| owns(g.def_index))
         .map(|(gi, g)| {
             let id = ids.keep(g.pid);
-            t.note(g.pid, id, is_root);
-            guide_ids.push(id);
+            t.note(g.pid, id, ri, is_root);
+            guide_ids.push((Listed::Guide(gi), id));
+            local.entry(g.pid).or_insert(id);
             let mut v = g.point_in().to_vec();
             v.extend(g.direction);
             v.extend(g.bounds);
@@ -1480,7 +1615,7 @@ fn container(
         .enumerate()
         .map(|(k, p)| {
             let id = ids.keep(p.pid);
-            t.note(p.pid, id, is_root);
+            t.note(p.pid, id, ri, is_root);
             point_ids.push(id);
             Record::kids(
                 0x426C,
@@ -1517,7 +1652,7 @@ fn container(
         .enumerate()
         .map(|(k, p)| {
             let id = ids.keep(p.pid);
-            t.note(p.pid, id, is_root);
+            t.note(p.pid, id, ri, is_root);
             polyline_ids.push(id);
             let points = p.points_in().concat();
             Record::kids(
@@ -1549,18 +1684,9 @@ fn container(
         .enumerate()
         .map(|(i, s)| {
             let id = ids.keep(s.pid);
-            t.note(s.pid, id, is_root);
+            t.note(s.pid, id, ri, is_root);
             section_ids.push(id);
-            let name = if s.name.is_empty() {
-                format!("Section {}", i + 1)
-            } else {
-                s.name.clone()
-            };
-            let symbol = if s.symbol.is_empty() {
-                (i + 1).to_string()
-            } else {
-                s.symbol.clone()
-            };
+            let (name, symbol) = model.section_labels(s, i);
             Record::kids(
                 0x445C,
                 vec![
@@ -1602,14 +1728,15 @@ fn container(
             .enumerate()
             .filter(|(_, x)| owns(x.def_index))
             .filter_map(|(xi, x)| {
-                if !crossing_held(&x.anchor, t) {
+                if !crossing_held(&x.anchor, t, model, ri) {
                     t.lost_crossings += 1;
                     return None;
                 }
                 let id = ids.keep(x.pid);
-                t.note(x.pid, id, is_root);
-                text_ids.push(id);
-                Some(text_record(x, id, xi, t, model))
+                t.note(x.pid, id, ri, is_root);
+                text_ids.push((Listed::Text(xi), id));
+                local.entry(x.pid).or_insert(id);
+                Some(text_record(x, id, xi, t, model, ri))
             })
             .collect();
         if !texts.is_empty() {
@@ -1621,14 +1748,16 @@ fn container(
             .enumerate()
             .filter(|(_, d)| owns(d.def_index))
             .filter_map(|(di, d)| {
-                if !(crossing_held(&d.start, t) && crossing_held(&d.end, t)) {
+                let held = |a| crossing_held(a, t, model, ri);
+                if !(held(&d.start) && held(&d.end)) {
                     t.lost_crossings += 1;
                     return None;
                 }
                 let id = ids.keep(d.pid);
-                t.note(d.pid, id, is_root);
-                dim_ids.push(id);
-                Some(dimension_record(d, id, di, t, model))
+                t.note(d.pid, id, ri, is_root);
+                dim_ids.push((Listed::Dimension(di), id));
+                local.entry(d.pid).or_insert(id);
+                Some(dimension_record(d, id, di, t, model, ri))
             })
             .collect();
         if !dims.is_empty() {
@@ -1656,8 +1785,9 @@ fn container(
                     return None;
                 };
                 let id = ids.keep(d.pid);
-                t.note(d.pid, id, is_root);
-                radial_ids.push(id);
+                t.note(d.pid, id, ri, is_root);
+                radial_ids.push((Listed::Radial(di), id));
+                local.entry(d.pid).or_insert(id);
                 Some(radial_dimension_record(d, id, di, edge, t))
             })
             .collect();
@@ -1674,17 +1804,18 @@ fn container(
             .features
             .snaps
             .iter()
-            .filter(|sn| {
+            .enumerate()
+            .filter(|(_, sn)| {
                 if is_root {
                     sn.definition.is_none()
                 } else {
                     sn.definition.is_some() && sn.definition == here
                 }
             })
-            .map(|sn| {
+            .map(|(si, sn)| {
                 let id = ids.keep(sn.pid);
-                t.note(sn.pid, id, is_root);
-                snap_ids.push(id);
+                t.note(sn.pid, id, ri, is_root);
+                snap_ids.push((Listed::Snap(si), id));
                 Record::kids(
                     0x7530,
                     vec![
@@ -1704,20 +1835,27 @@ fn container(
     }
 
     kids.push(Record::empty(0x139E));
-    let mut order: Vec<u64> = Vec::new();
-    order.extend(&eids);
-    order.extend(&fids);
-    order.extend(&comp_ids);
-    order.extend(&group_ids);
-    order.extend(&image_ids);
-    order.extend(&guide_ids);
-    order.extend(&point_ids);
-    order.extend(&polyline_ids);
-    order.extend(&section_ids);
-    order.extend(&text_ids);
-    order.extend(&dim_ids);
-    order.extend(&radial_ids);
-    order.extend(&snap_ids);
+    // Kind by kind, then in the order the file listed them (C5).
+    let each = |ids: &[u64], kind: fn(usize) -> Listed| -> Vec<(Listed, u64)> {
+        ids.iter()
+            .enumerate()
+            .map(|(k, &id)| (kind(k), id))
+            .collect()
+    };
+    let mut order: Vec<(Listed, u64)> = each(&eids, Listed::Edge);
+    order.extend(each(&fids, Listed::Face));
+    order.extend(comp_ids);
+    order.extend(group_ids);
+    order.extend(each(&image_ids, Listed::Image));
+    order.extend(guide_ids);
+    order.extend(each(&point_ids, Listed::GuidePoint));
+    order.extend(each(&polyline_ids, Listed::Polyline));
+    order.extend(each(&section_ids, Listed::Section));
+    order.extend(text_ids);
+    order.extend(dim_ids);
+    order.extend(radial_ids);
+    order.extend(snap_ids);
+    let (order, _) = crate::entity_order::arrange(order, model.carried.entity_order().list(ri));
     // An empty container lists no entities and holds no `0x138e`.
     if !order.is_empty() {
         kids.push(Record::id_list(0x138E, &order));
@@ -1738,6 +1876,19 @@ fn container(
     }
     for (s, &id) in run.sections.iter().zip(&section_ids) {
         local.entry(s.pid).or_insert(id);
+    }
+    for (c, &id) in run.curves.iter().zip(&cids) {
+        local.entry(c.pid).or_insert(id);
+    }
+    for (p, &id) in run.guide_points.iter().zip(&point_ids) {
+        local.entry(p.pid).or_insert(id);
+    }
+    for (p, &id) in run.polylines.iter().zip(&polyline_ids) {
+        local.entry(p.pid).or_insert(id);
+    }
+    // A vertex only where nothing else has its id.
+    for (&pid, &id) in m.vertex_pids.iter().zip(&vids) {
+        local.entry(pid).or_insert(id);
     }
     let relationships: Vec<Record> = run
         .relationships
@@ -1766,20 +1917,40 @@ fn container(
     // definition placed from it through placements — and holds entities.
     // SketchUp caches the bounds of exactly those (§16.4). The other bits
     // record history and are kept as the model carries them.
+    // A container as read keeps its flags and box, or the lack of either. A
+    // row that stores flags works them out for one read without them, and
+    // keeps the box it was read with where the flag says it has one.
     let live = !order.is_empty() && (is_root || ri.is_some_and(|r| t.live.contains(&r)));
-    kids.push(Record::u8(
-        0x139F,
-        (run.container_flags.unwrap_or(0) & !1) | live as u8,
-    ));
-    let bounds = match ri {
-        Some(r) if live => run_bounds(model, r, &t.run_of_map, &mut t.bounds, 0),
-        _ => None,
+    let held = (ri.and_then(|r| t.container_prints.get(r))).and_then(|&p| t.as_read.container(p));
+    let read = held.filter(|_| run.container_flags.is_some() || !t.stores_flags);
+    let (flags, bounds) = match read {
+        Some(bounds) => (run.container_flags, bounds),
+        None => {
+            let bounds = match ri {
+                Some(r) if live => held.flatten().or_else(|| {
+                    run_bounds(model, r, &t.run_of_map, &mut t.bounds, 0)
+                        .map(|[lo, hi]| [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]])
+                }),
+                _ => None,
+            };
+            (
+                Some((run.container_flags.unwrap_or(0) & !1) | live as u8),
+                bounds,
+            )
+        }
     };
-    if let Some([lo, hi]) = bounds {
-        kids.push(Record::f64s_of(
-            0x13A0,
-            &[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]],
-        ));
+    if let Some(flags) = flags {
+        kids.push(Record::u8(0x139F, flags));
+    }
+    // A box read at another length than six f64 values goes back as read
+    // while the container is (R19.6).
+    let odd = read
+        .and(ri.and_then(|r| t.container_prints.get(r)))
+        .and_then(|&p| t.as_read.odd_box(p));
+    if let Some(odd) = odd {
+        kids.push(Record::leaf(0x13A0, odd.to_vec()));
+    } else if let Some(bounds) = bounds {
+        kids.push(Record::f64s_of(0x13A0, &bounds));
     }
     // The result of the procedure that made this definition (§16.19).
     let procedure = model.features.procedures.iter().find(|p| {
@@ -1808,6 +1979,7 @@ fn container(
                     r.locked,
                     r.guid.as_str(),
                 )),
+                None,
                 ids,
                 t,
             );
@@ -1998,6 +2170,130 @@ fn add_placements(
         }
     }
     b
+}
+
+/// Of each run, a hash of what its container's flags `0x139f` and box
+/// `0x13a0` follow from: the flags the model holds, whether it is placed,
+/// how many entities of each kind it has, and everything [`bounds_in`] and
+/// [`run_bounds`] measure. A container whose print is that of the model as
+/// read keeps the values read.
+pub(crate) fn container_prints(model: &RawModel) -> Vec<u64> {
+    container_prints_with(model, &model.features.snaps)
+}
+
+/// [`container_prints`] of `model` holding the snaps `held`.
+fn container_prints_with(model: &RawModel, held: &[crate::Snap]) -> Vec<u64> {
+    let (run_of_map, def_of_map) = map_indexes(model);
+    let live = live_runs(model, &run_of_map);
+    let mut cache = HashMap::new();
+    (model.geometry.iter().enumerate())
+        .map(|(ri, run)| {
+            let owns = |d: Option<usize>| d == run.def_index;
+            let here = run.def_index.and_then(|d| def_of_map.get(&d).copied());
+            let snaps = |list: &[crate::Snap]| {
+                (list.iter())
+                    .filter(|s| match run.def_index {
+                        None => s.definition.is_none(),
+                        Some(_) => s.definition.is_some() && s.definition == here,
+                    })
+                    .count()
+            };
+            let mut count = [
+                run.mesh.edges.len(),
+                run.mesh.faces.len(),
+                run.placed.len(),
+                run.images.len(),
+                run.sections.len(),
+                run.guide_points.len(),
+                run.polylines.len(),
+                model.guides.iter().filter(|x| owns(x.def_index)).count(),
+                model.texts.iter().filter(|x| owns(x.def_index)).count(),
+                model
+                    .dimensions
+                    .iter()
+                    .filter(|x| owns(x.def_index))
+                    .count(),
+                (model.radial_dimensions.iter())
+                    .filter(|x| owns(x.def_index))
+                    .count(),
+                0,
+            ];
+            // A container of snaps alone is empty without them.
+            let alone = count.iter().all(|&n| n == 0);
+            count[11] = snaps(if alone { &model.features.snaps } else { held });
+            let geometry = geometry_print(model, ri, &run_of_map, &mut cache, 0);
+            let placed = run.def_index.is_none() || live.contains(&ri);
+            Print::of(&(run.def_index, run.container_flags, placed, count, geometry)).value()
+        })
+        .collect()
+}
+
+/// A hash of what [`run_bounds`] measures of a run. Memoized by run; a cycle
+/// or a depth past 64 counts nothing. The box is memoized in another order,
+/// so where a definition places itself, or nests past 64, an edit can leave
+/// a box as read (a known limit).
+fn geometry_print(
+    model: &RawModel,
+    ri: usize,
+    run_of_map: &HashMap<usize, usize>,
+    cache: &mut HashMap<usize, u64>,
+    depth: usize,
+) -> u64 {
+    if let Some(&p) = cache.get(&ri) {
+        return p;
+    }
+    if depth > 64 {
+        return 0;
+    }
+    cache.insert(ri, 0);
+    let run = &model.geometry[ri];
+    let owns = |d: Option<usize>| d == run.def_index;
+    let children: Vec<([f64; 13], u64)> = (run.placed.iter())
+        .map(|p| (p.defref, p.transform))
+        .chain(run.images.iter().map(|i| (i.defref, i.transform)))
+        .map(|(defref, t)| {
+            let child = run_of_ref(model, run_of_map, defref)
+                .map(|c| geometry_print(model, c, run_of_map, cache, depth + 1));
+            (t, child.unwrap_or(0))
+        })
+        .collect();
+    let edges: Vec<_> = (run.mesh.edges.iter())
+        .map(|e| (e.pid, e.v0, e.v1, e.curve))
+        .collect();
+    let arcs: Vec<_> = run.curves.iter().map(|c| c.arc.as_ref()).collect();
+    let points: Vec<_> = (run.polylines.iter().flat_map(|p| p.points_in()))
+        .chain(run.guide_points.iter().map(|g| g.point_in()))
+        .chain((model.guides.iter().filter(|g| owns(g.def_index))).map(|g| g.point_in()))
+        .collect();
+    let radials: Vec<_> = (model.radial_dimensions.iter())
+        .filter(|d| owns(d.def_index))
+        .map(|d| (d.edge, d.leader))
+        .collect();
+    let dimensions: Vec<_> = (model.dimensions.iter())
+        .filter(|d| owns(d.def_index))
+        .map(|d| {
+            (
+                &d.start,
+                &d.end,
+                d.offset_in(),
+                d.normal,
+                d.x_axis,
+                d.variant,
+            )
+        })
+        .collect();
+    let pushpins: Vec<_> = (model.texts.iter())
+        .filter(|x| owns(x.def_index) && x.leader == crate::Leader::Pushpin)
+        .map(|x| (&x.anchor, x.leader_offset_in()))
+        .collect();
+    let print = Print::of(&(
+        (&run.mesh.vertices, &run.mesh.vertex_pids, edges, arcs),
+        (points, radials, dimensions, pushpins),
+        children,
+    ))
+    .value();
+    cache.insert(ri, print);
+    print
 }
 
 /// A container's own contribution to its cached bounds (§16.4
@@ -2221,6 +2517,9 @@ fn face_record(
     owner: Option<crate::Owner>,
 ) -> Record {
     let mut flags = shadow_flags(f.casts_shadows, f.receives_shadows);
+    if t.writes_face_bits {
+        flags |= t.as_read.face_bits(f, &m.vertices);
+    }
     if f.hidden {
         flags |= 0x01;
     }
@@ -2380,108 +2679,142 @@ pub(crate) fn plane_offset(f: &MeshFace, m: &crate::Mesh, inches: impl Fn(f64) -
 }
 
 /// An anchor (§16.13 `0x5208`).
-/// The persistent ids of the instances leading from the model to the
-/// definition holding the entity `pid` (empty when it is a model entity
-/// or cannot be found); the first placement wins when a definition is
-/// placed more than once.
-pub(crate) fn instance_path(model: &RawModel, pid: u32) -> Vec<u32> {
-    let holds = |r: &GeometryRun| {
-        r.mesh.vertex_pids.contains(&pid)
-            || r.mesh.edges.iter().any(|e| e.pid == pid)
-            || r.mesh.faces.iter().any(|f| f.pid == pid)
-            || r.placed.iter().any(|p| p.pid == pid)
-    };
-    // A model entity needs no path; the root is checked first because a
-    // 2017 file can reuse its persistent id inside a definition.
-    if model
-        .geometry
-        .iter()
-        .any(|r| r.def_index.is_none() && holds(r))
-    {
-        return Vec::new();
-    }
-    let Some(target) = model
-        .geometry
-        .iter()
-        .find(|r| r.def_index.is_some() && holds(r))
-        .and_then(|r| r.def_index)
-    else {
-        return Vec::new();
-    };
-    let run_of_def = |d: usize| model.geometry.iter().find(|r| r.def_index == Some(d));
-    let def_of_ref = |defref: u32| -> Option<usize> {
-        model
+/// The id the file gives the entity `pid` that an anchor of an annotation
+/// in run `owner` names, and the placements leading to it from there:
+/// through the placements `through` names (persistent ids) as far as they
+/// go, then the container reached and the definitions it places, depth
+/// first. A persistent id means what it means in the run it is met in. In a
+/// definition, a path from the model's root through a placement of it, as a
+/// file can store one, is taken from that placement on. The containers
+/// below the owner are written before it, so their ids are known.
+fn locate(
+    t: &Tables,
+    model: &RawModel,
+    owner: Option<usize>,
+    pid: Option<u32>,
+    vertex: bool,
+    through: &[u32],
+) -> (Option<u64>, Vec<u64>) {
+    let run_of_ref = |defref: u32| -> Option<usize> {
+        let i = model
             .definition_links
             .binary_search_by_key(&defref, |l| l.0)
-            .ok()
-            .and_then(|i| model.definitions[model.definition_links[i].1].map_index)
+            .ok()?;
+        let map_index = model.definitions[model.definition_links[i].1].map_index?;
+        t.run_of_map.get(&map_index).copied()
     };
-    fn dfs<'m>(
-        run: &'m GeometryRun,
-        target: usize,
-        run_of_def: &dyn Fn(usize) -> Option<&'m GeometryRun>,
-        def_of_ref: &dyn Fn(u32) -> Option<usize>,
-        path: &mut Vec<u32>,
-        depth: usize,
-    ) -> bool {
-        if depth > 64 {
-            return false;
+    // The steps that resolve from `from`: the run of each, its persistent
+    // id and the run it leads to.
+    let follow = |from: Option<usize>| -> Vec<(usize, u32, usize)> {
+        let mut steps = Vec::with_capacity(through.len());
+        let Some(mut at) = from else {
+            return steps;
+        };
+        for &step in through {
+            let placed = model.geometry[at].placed.iter().find(|p| p.pid == step);
+            let Some(child) = placed.and_then(|p| run_of_ref(p.defref)) else {
+                break;
+            };
+            steps.push((at, step, child));
+            at = child;
         }
-        for p in &run.placed {
-            let Some(d) = def_of_ref(p.defref) else {
+        steps
+    };
+    let mut steps = follow(owner);
+    if steps.len() < through.len() {
+        let root = model.geometry.iter().position(|r| r.def_index.is_none());
+        let from_root = follow(root);
+        if from_root.len() == through.len() {
+            if let Some(k) = from_root.iter().rposition(|s| Some(s.2) == owner) {
+                steps = from_root[k + 1..].to_vec();
+            }
+        }
+    }
+    let mut at = owner;
+    let mut path = Vec::with_capacity(steps.len());
+    for (run, step, child) in steps {
+        let ids = t.runs.get(&Some(run));
+        let Some(&instance) = ids.and_then(|ids| ids.instances.get(&step)) else {
+            break;
+        };
+        path.push(instance);
+        at = Some(child);
+    }
+    let Some(pid) = pid else {
+        return (None, path);
+    };
+    let find = |run: Option<usize>| -> Option<u64> {
+        let ids = t.runs.get(&run)?;
+        let (first, second) = if vertex {
+            (&ids.vertices, &ids.entities)
+        } else {
+            (&ids.entities, &ids.vertices)
+        };
+        first.get(&pid).or_else(|| second.get(&pid)).copied()
+    };
+    // Depth first below `run`, each run searched once.
+    fn below(
+        t: &Tables,
+        model: &RawModel,
+        run: usize,
+        find: &dyn Fn(Option<usize>) -> Option<u64>,
+        run_of_ref: &dyn Fn(u32) -> Option<usize>,
+        seen: &mut HashSet<usize>,
+        path: &mut Vec<u64>,
+    ) -> Option<u64> {
+        for p in &model.geometry[run].placed {
+            let ids = t.runs.get(&Some(run));
+            let (Some(child), Some(&instance)) = (
+                run_of_ref(p.defref),
+                ids.and_then(|ids| ids.instances.get(&p.pid)),
+            ) else {
                 continue;
             };
-            path.push(p.pid);
-            if d == target {
-                return true;
+            if !seen.insert(child) || path.len() > 64 {
+                continue;
             }
-            if let Some(child) = run_of_def(d) {
-                if dfs(child, target, run_of_def, def_of_ref, path, depth + 1) {
-                    return true;
-                }
+            path.push(instance);
+            if let Some(id) =
+                find(Some(child)).or_else(|| below(t, model, child, find, run_of_ref, seen, path))
+            {
+                return Some(id);
             }
             path.pop();
         }
-        false
+        None
     }
-    let mut path = Vec::new();
-    if let Some(root) = model.geometry.iter().find(|r| r.def_index.is_none()) {
-        if dfs(root, target, &run_of_def, &def_of_ref, &mut path, 0) {
-            return path;
-        }
-    }
-    Vec::new()
+    let found = find(at).or_else(|| {
+        let mut seen = HashSet::new();
+        below(t, model, at?, &find, &run_of_ref, &mut seen, &mut path)
+    });
+    (found, path)
 }
 
 /// Whether an anchor that names two entities (kind 9, where two edges
 /// meet) can be written whole: SketchUp does not open a file holding one
 /// that lacks its second.
-fn crossing_held(a: &crate::settings::Anchor, t: &Tables) -> bool {
-    a.kind != 9 || a.second.is_some_and(|p| t.id_of_pid.contains_key(&p))
+fn crossing_held(
+    a: &crate::settings::Anchor,
+    t: &Tables,
+    model: &RawModel,
+    owner: Option<usize>,
+) -> bool {
+    a.kind != 9
+        || locate(t, model, owner, a.second, false, &a.second_path)
+            .0
+            .is_some()
 }
 
-fn anchor_record(tag: u16, a: &crate::settings::Anchor, t: &Tables, model: &RawModel) -> Record {
-    // An entity and the instances leading to it: the model's path, else
-    // derived from the placement tree (an entity inside a definition
-    // needs the instances leading to it).
-    let target = |entity: Option<u32>, path: &[u32], vertex: bool| -> Record {
-        let pids: Vec<u32> = if !path.is_empty() {
-            path.to_vec()
-        } else {
-            entity.map(|p| instance_path(model, p)).unwrap_or_default()
-        };
-        let path: Vec<u64> = pids
-            .iter()
-            .filter_map(|p| t.instance_of_pid.get(p).copied())
-            .collect();
-        let resolved = entity.and_then(|p| {
-            let general = t.id_of_pid.get(&p).copied();
-            if vertex {
-                t.vertex_of_pid.get(&p).copied().or(general)
-            } else {
-                general.or_else(|| t.vertex_of_pid.get(&p).copied())
-            }
-        });
+/// An anchor of an annotation in run `owner`.
+fn anchor_record(
+    tag: u16,
+    a: &crate::settings::Anchor,
+    t: &Tables,
+    model: &RawModel,
+    owner: Option<usize>,
+) -> Record {
+    let target = |entity: Option<u32>, through: &[u32], vertex: bool| -> Record {
+        let (resolved, path) = locate(t, model, owner, entity, vertex, through);
         let mut kids = Vec::new();
         if let Some(e) = resolved {
             kids.push(Record::narrow(0x53FD, e));
@@ -2513,13 +2846,26 @@ fn font_id(t: &Tables, font: Option<usize>) -> u64 {
         .unwrap_or(t.default_font)
 }
 
-fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &RawModel) -> Record {
+fn text_record(
+    x: &crate::Text,
+    id: u64,
+    index: usize,
+    t: &mut Tables,
+    model: &RawModel,
+    owner: Option<usize>,
+) -> Record {
     let leader = match x.leader {
         crate::Leader::None => 0,
         crate::Leader::ViewBased => 1,
         crate::Leader::Pushpin => 2,
     };
-    Record::kids(
+    let read = t.as_read.text(x);
+    let tail = read.is_none_or(|r| r.tail);
+    let word = match read {
+        Some(r) => r.word,
+        None => Some(x.leader_hidden as u32),
+    };
+    let mut record = Record::kids(
         0x55F0,
         vec![
             drawn(
@@ -2535,7 +2881,7 @@ fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &R
             Record::empty(0x55FF),
             Record::f64(0x55F2, x.screen_position[0]),
             Record::f64(0x55F3, x.screen_position[1]),
-            anchor_record(0x55F4, &x.anchor, t, model),
+            anchor_record(0x55F4, &x.anchor, t, model, owner),
             Record::f64s_of(0x55F5, &x.leader_offset_in()),
             Record::u8(0x55F6, 1),
             Record::f64s_of(0x55F7, &x.view_direction),
@@ -2545,9 +2891,15 @@ fn text_record(x: &crate::Text, id: u64, index: usize, t: &mut Tables, model: &R
             Record::u32(0x55FB, 1),
             Record::u8(0x55FC, !x.leader_hidden as u8),
             Record::u32(0x55FD, leader),
-            Record::u32(0x55FE, x.leader_hidden as u32),
         ],
-    )
+    );
+    if let Body::Kids(kids) = &mut record.body {
+        if !tail {
+            kids.retain(|k| k.tag != 0x55FF);
+        }
+        kids.extend(word.map(|w| Record::u32(0x55FE, w)));
+    }
+    record
 }
 
 /// A `0x5dc0` radial dimension (§16.13): the dimension base, then the
@@ -2594,6 +2946,7 @@ fn dimension_record(
     index: usize,
     t: &mut Tables,
     model: &RawModel,
+    owner: Option<usize>,
 ) -> Record {
     Record::kids(
         0x5BCC,
@@ -2616,8 +2969,8 @@ fn dimension_record(
                     Record::u32(0x59DC, d.arrow),
                 ],
             ),
-            anchor_record(0x5BCD, &d.start, t, model),
-            anchor_record(0x5BCE, &d.end, t, model),
+            anchor_record(0x5BCD, &d.start, t, model, owner),
+            anchor_record(0x5BCE, &d.end, t, model, owner),
             Record::f64s_of(0x5BCF, &d.normal),
             Record::f64s_of(0x5BD0, &d.x_axis),
             Record::u32(0x5BD1, d.variant),
@@ -2639,6 +2992,33 @@ fn written_units(model: &RawModel) -> crate::settings::Units {
         units.length_unit = 1;
     }
     units
+}
+
+/// Notes for the values of `model` the 2026 container has no place for.
+fn unheld_notes(model: &RawModel) -> Vec<Note> {
+    let mut notes = Vec::new();
+    let points = model
+        .definitions
+        .iter()
+        .filter(|d| d.point_m != [0.0; 3])
+        .count();
+    if points > 0 {
+        notes.push(Note::counted(
+            NoteKind::DefinitionPoint,
+            points,
+            format!(
+                "{points} definition points are not stored by the 2026 container and are left out"
+            ),
+        ));
+    }
+    // [`written_units`].
+    if model.units.length_format == 2 {
+        notes.push(Note::new(
+            NoteKind::EngineeringLengthFormat,
+            "the 2026 container does not hold the engineering length format; decimal feet are written",
+        ));
+    }
+    notes
 }
 
 /// Refuse a model whose indices do not fit together: every edge and ring
@@ -2671,6 +3051,12 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
         .next()
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
+    if model.max_pid() == u32::MAX {
+        return bad(format!(
+            "a persistent id is {}, so no further id exists",
+            u32::MAX
+        ));
+    }
     for d in model.diagnostics.iter().filter(|_| release >= 17) {
         if let crate::Diagnostic::ContinuousFallback { stage, at, .. } = d {
             return bad(format!(
@@ -2828,14 +3214,26 @@ fn target_row(model: &RawModel, target: crate::ArchiveTarget) -> Result<Build, E
     Ok(Build::of_revision(revision))
 }
 
+/// The face flag bits the reader does not name (`0x40`) are written at the
+/// rows from this build on: among the saves read, only those of 2027 hold
+/// one (`corpus/2027/j-attr-page.skp`, `proc-solid-subtract.skp`).
+/// **Candidate.**
+pub(crate) const FACE_BITS_SINCE: (u32, u32, u32) = (27, 0, 0);
+
 pub(crate) fn from_model(
     model: &RawModel,
     target: crate::ArchiveTarget,
 ) -> Result<ArchiveDocument, Error> {
     // What the model carries, held to the model as it was handed over.
     let mut carried = model.carried.matching(model);
+    // The undecoded fields of a stream file (D7), which the archive has no
+    // place for.
+    let mut undecoded = model.carried.opaque_count()
+        + model.carried.arcs().circles_lost(model)
+        + model.carried.as_read().lost(model);
     // A tree nested past the limit is cut before anything walks or copies
     // it.
+    let model_as_read = model;
     let (model, cut) = model.within_nesting();
     let model = &*model;
     // A slot path read from a file follows what it named there.
@@ -2847,27 +3245,125 @@ pub(crate) fn from_model(
         crate::ArchiveTarget::ByContent | crate::ArchiveTarget::Revision(_)
     );
     let target = target_row(model, target)?;
+    // A build the table does not list, written in the layout of its
+    // stand-in row under its own name.
+    let unlisted = (!by_revision && crate::Build::of_unlisted(model) == Some(target))
+        .then(|| model.version.clone());
+    let other_row = unlisted.is_none() && crate::Build::of_model(model) != Some(target);
+    // A build with no stand-in, written at its release's public row, keeps
+    // what that row holds or writes alike.
+    let no_stand_in = !by_revision
+        && crate::Build::of_model(model).is_none()
+        && crate::Build::of_unlisted(model).is_none()
+        && model.release().and_then(crate::Build::of_release) == Some(target);
+    // The records and entries at file level that the catalogue does not
+    // hold go back at the file's own row and at a row of a higher model
+    // revision (design D8). A file newer than every row has no own row,
+    // and its revision is the one read, not the newest it is read as.
+    let read_at = carried.unrecognized.newer().or(model.revision);
+    let higher = read_at.is_some_and(|r| target.row().revision > r);
+    let own_row = !other_row && carried.unrecognized.newer().is_none();
+    let unrecognized_left_out = if !own_row && !higher {
+        carried.unrecognized.take()
+    } else {
+        (0, 0)
+    };
+    // Records that only the file's own row is known to take. An entry name
+    // and a procedure without a list have a place at the public row of a
+    // build with no stand-in.
+    if other_row {
+        if no_stand_in {
+            carried.values.take_unplaced();
+        } else {
+            carried.values.take_own_row();
+            carried.take_thumbnail_names();
+        }
+        carried.take_own_row_display();
+    }
+    let held = &model_as_read.carried.values;
+    let dimension_lost = usize::from(held.loses_dimension_word(model_as_read, &carried.values));
     #[cfg(not(feature = "mutation"))]
     let row = target.row();
     // The mutation test's wrong value, if it has one for this row.
     #[cfg(feature = "mutation")]
     let row = &crate::builds::mutation::row(target);
+    // What the row is not known to hold: the face bits, and at another row
+    // than the file's own the absence of a text's `0x55ff`, which a 2024
+    // save shows and no other (**candidate**, `corpus/2024/formulas.skp`).
+    if !row.since(FACE_BITS_SINCE) {
+        undecoded += carried.as_read().faces_with_bits(model);
+    }
+    if other_row {
+        undecoded += carried.add_text_tails(model);
+    }
     let doc = if let Some((kept, notes)) =
         crate::archive_build_features::strip_to_row(model, row, by_revision, &mut carried)
     {
         carried.drop_changed_previews(model, &kept);
-        let mut doc = build(&kept, row, &carried, &cut)?;
+        let mut doc = build(
+            &kept,
+            &model.features.snaps,
+            row,
+            unlisted.as_deref(),
+            &carried,
+            &cut,
+        )?;
         doc.notes.splice(0..0, notes);
         doc
     } else {
-        build(model, row, &carried, &cut)?
+        build(
+            model,
+            &model.features.snaps,
+            row,
+            unlisted.as_deref(),
+            &carried,
+            &cut,
+        )?
     };
+    let mut doc = doc;
+    let held = &model_as_read.carried.values;
+    let counts = [
+        (
+            crate::CarriedFamily::MetaString,
+            usize::from(held.loses_meta_77(model_as_read, &carried.values, Some(row.m77))),
+        ),
+        (
+            crate::CarriedFamily::WatermarkImage,
+            held.watermarks_given_fitting(model_as_read, &carried.values),
+        ),
+        (crate::CarriedFamily::DisplayRecord, dimension_lost),
+    ];
+    doc.notes.extend(crate::carried::lost::notes_of(&counts));
+    let counts = model_as_read.carried.lost_at_archive(
+        model_as_read,
+        &carried,
+        row.has(crate::builds::HISTORY_BUILD),
+    );
+    doc.notes.extend(crate::carried::lost::notes_of(&counts));
+    doc.notes.extend(crate::carried::unrecognized_notes(
+        unrecognized_left_out.0,
+        unrecognized_left_out.1,
+    ));
+    if undecoded > 0 {
+        doc.notes.push(crate::carried::replaced_note(
+            crate::CarriedFamily::UndecodedField,
+            undecoded,
+        ));
+    }
+    // A row without the attribute holds no promo state. A physically based
+    // material is left out whole there, under the feature's note. The model
+    // as read still names the values of a changed layer color.
+    doc.notes
+        .extend(crate::archive_build_features::promo_state_note(
+            model,
+            &model_as_read.carried,
+            row.since(archive_xml::PBR_SINCE),
+            crate::PbrMaterial::is_physically_based,
+            &format!("release 20{}", row.major_minor().0),
+        ));
     #[cfg(feature = "mutation")]
-    let doc = {
-        let mut doc = doc;
-        crate::builds::mutation::rewrite(target, &mut doc);
-        doc
-    };
+    crate::builds::mutation::rewrite(target, &mut doc);
+    crate::carried::lost::merge_notes(&mut doc.notes);
     Ok(doc)
 }
 
@@ -2876,15 +3372,22 @@ pub(crate) fn from_model(
 /// carried values applies.
 fn build(
     model: &RawModel,
+    // The snaps before the row left any out.
+    snaps: &[crate::Snap],
     row: &Row,
+    // The version a build the table does not list is named by.
+    unlisted: Option<&str>,
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
 ) -> Result<ArchiveDocument, Error> {
-    let (doc, dropped) = archive_xml::counting(|| build_document(model, row, carried, cut));
+    let (doc, dropped) =
+        archive_xml::counting(|| build_document(model, snaps, row, unlisted, carried, cut));
     let mut doc = doc?;
     if dropped > 0 {
-        doc.notes.push(format!(
-            "{dropped} characters XML 1.0 cannot carry are left out of the file's XML"
+        doc.notes.push(Note::counted(
+            NoteKind::XmlCharactersLeftOut,
+            dropped,
+            format!("{dropped} characters XML 1.0 cannot carry are left out of the file's XML"),
         ));
     }
     Ok(doc)
@@ -2892,52 +3395,41 @@ fn build(
 
 fn build_document(
     model: &RawModel,
+    snaps: &[crate::Snap],
     row: &Row,
+    // The version a build the table does not list is named by.
+    unlisted: Option<&str>,
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
 ) -> Result<ArchiveDocument, Error> {
-    let mut doc = ArchiveDocument::blank(&row.version(), crate::Revision(row.revision));
+    let version = unlisted.map_or_else(|| row.version(), str::to_string);
+    let mut doc = ArchiveDocument::blank(&version, crate::Revision(row.revision));
     let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
-    // Ids start past every persistent id the model carries.
-    let max_pid = model
-        .geometry
-        .iter()
-        .flat_map(|r| {
-            r.mesh
-                .vertex_pids
-                .iter()
-                .copied()
-                .chain(r.mesh.edges.iter().map(|e| e.pid))
-                .chain(r.mesh.faces.iter().map(|f| f.pid))
-                .chain(r.placed.iter().map(|p| p.pid))
-                .chain(r.sections.iter().map(|s| s.pid))
-                .chain(r.curves.iter().map(|c| c.pid))
-                .chain(r.guide_points.iter().map(|g| g.pid))
-                .chain(r.polylines.iter().map(|g| g.pid))
-                .chain(r.images.iter().map(|i| i.pid))
-        })
-        .chain(model.texts.iter().map(|x| x.pid))
-        .chain(model.dimensions.iter().map(|d| d.pid))
-        .chain(model.radial_dimensions.iter().map(|d| d.pid))
-        .chain(model.guides.iter().map(|g| g.pid))
-        .chain(model.features.snaps.iter().map(|s| s.pid))
-        .chain(
-            model
-                .features
-                .procedures
-                .iter()
-                .flat_map(|p| p.results.iter().map(|r| r.pid)),
-        )
-        .max()
-        .unwrap_or(0);
+    // Ids start past every persistent id the model carries. An id an
+    // entity holds is the entity's: a material, layer, style or scene
+    // that holds it too gets a fresh one.
+    let max_pid = model.max_pid();
     let mut ids = Ids {
         next: max_pid as u64 + 1,
         used: HashSet::new(),
+        renumbered: false,
     };
+    let claims = Claims::of(model);
     let (run_of_map, def_of_map) = map_indexes(model);
     let mut tables = Tables {
         planes: carried.planes().clone(),
+        arcs: carried.arcs().clone(),
+        as_read: carried.as_read().clone(),
+        container_prints: if carried.as_read().has_containers() {
+            // A snap the row has no place for is no change of the
+            // container's other entities, which its box follows.
+            container_prints_with(model, snaps)
+        } else {
+            Vec::new()
+        },
+        stores_flags: row.has(CONTAINER_FLAG),
+        writes_face_bits: row.since(FACE_BITS_SINCE),
         material_of_slot: HashMap::new(),
         layer_of_slot: HashMap::new(),
         container_of_defref: HashMap::new(),
@@ -2950,8 +3442,7 @@ fn build_document(
             .filter_map(|i| i.name.clone().map(|n| (i.pid, n)))
             .collect(),
         id_of_pid: HashMap::new(),
-        vertex_of_pid: HashMap::new(),
-        instance_of_pid: HashMap::new(),
+        runs: HashMap::new(),
         dicts: {
             let mut by_owner: HashMap<crate::Owner, Vec<Held>> = HashMap::new();
             for a in &model.dictionaries {
@@ -2985,7 +3476,8 @@ fn build_document(
         .features
         .hatch_patterns
         .iter()
-        .map(|_| ids.fresh())
+        .enumerate()
+        .map(|(i, _)| ids.keep_object(claims.hatch_pattern(i)))
         .collect();
     {
         // An instance is named by its place in `RawModel::instances`, which
@@ -3010,16 +3502,28 @@ fn build_document(
     let image_materials = crate::stream_build::image_materials(model);
     let (mut lost_unread, mut lost_material, mut lost_chars) = (0, 0, 0);
     let mut lost_flags = 0;
-    // Colorized textures whose color has an alpha: material.xml holds the
-    // color's red, green and blue only (§16.6).
+    // Materials whose color has an alpha that is not written: material.xml
+    // holds the color's red, green and blue only (§16.6), and a solid's
+    // alpha reads back as the byte its opacity gives.
     let mut lost_alpha = 0;
+    let mut replaced_transparencies = 0;
+    // An uncolorized material that loses one, named where it is the only.
+    let mut alpha_subject = None;
     // Dictionaries whose carried block held records the model does not and
     // is not written.
     let mut lost_unknown = model.carried.unknown_dropped(carried);
-    let folders = material_folders(&model.materials, &mut taken);
+    let mut layers: Vec<crate::Layer> = model.layers.clone();
+    if layers.is_empty() {
+        layers.push(crate::Layer {
+            name: "Layer0".into(),
+            visible: true,
+            rgba: [255, 84, 84, 255],
+        });
+    }
+    let (folders, layer_folders) = document_folders(&model.materials, &layers, carried, &mut taken);
     let members = image_members(model, carried, &folders);
     for (mat, folder) in model.materials.iter().zip(folders) {
-        let id = ids.fresh();
+        let id = ids.keep_object(claims.material(material_ids.len()));
         material_ids.push(id);
         let name = match mat {
             Material::Solid { name, .. } | Material::Textured { name, .. } => name.as_str(),
@@ -3086,6 +3590,15 @@ fn build_document(
         if let Some(p) = pbr {
             crate::archive_build_features::set_pbr_images(p, &folder, &mut doc);
         }
+        let stored = carried.transparency(index, mat, Some(&model.features));
+        // The document has no way to hold a value that is not a number.
+        replaced_transparencies += usize::from(stored.is_some_and(|s| !s.value.is_finite()));
+        if let Some(read) = carried.transparency_dropped(index, mat, Some(&model.features)) {
+            let (Material::Solid { opacity, .. } | Material::Textured { opacity, .. }) = mat;
+            let written = archive_xml::trans_attrs_for(*opacity, pbr, None);
+            replaced_transparencies +=
+                usize::from((archive_xml::g17(read.value), read.flag) != written);
+        }
         // The name the writer gives a textured material's image.
         let mut image_name = None;
         match mat {
@@ -3095,6 +3608,10 @@ fn build_document(
                 colorize_type,
                 ..
             } => {
+                if rgba[3] != crate::stream_build::alpha_byte(*opacity) {
+                    lost_alpha += 1;
+                    alpha_subject = Some(index);
+                }
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
                     with_block(archive_xml::solid_material_xml(
@@ -3104,7 +3621,7 @@ fn build_document(
                         *opacity,
                         *colorize_type,
                         pbr,
-                        carried.unused_trans(index, mat),
+                        stored,
                     )),
                 );
             }
@@ -3135,8 +3652,29 @@ fn build_document(
                         doc.set_entry(&path, b.clone());
                     }
                 }
-                let avg = avg_rgba.unwrap_or([128, 128, 128, 255]);
-                lost_alpha += usize::from(*colorized && avg[3] != 255);
+                // An uncolorized texture with no stored average writes its
+                // color as the average; grey only when it holds neither.
+                let avg = avg_rgba
+                    .or((!*colorized).then_some(*texture_avg_rgba).flatten())
+                    .unwrap_or([128, 128, 128, 255]);
+                // The second place is the image's average for a colourised
+                // texture and the material's colour for any other.
+                let second = texture_avg_rgba.unwrap_or(avg);
+                // The color attributes have no alpha.
+                if *colorized {
+                    if avg[3] != 255 {
+                        lost_alpha += 1;
+                        alpha_subject = Some(index);
+                    }
+                } else if texture_avg_rgba.is_some_and(|c| c[3] != 255) {
+                    lost_alpha += 1;
+                    alpha_subject = Some(index);
+                }
+                let (color, image_average) = if *colorized {
+                    (avg, second)
+                } else {
+                    (second, avg)
+                };
                 doc.set_entry(
                     &format!("materials/{folder}/material.xml"),
                     with_block(archive_xml::textured_material_xml(
@@ -3146,20 +3684,14 @@ fn build_document(
                         texture_name.as_deref().unwrap_or(&file_name),
                         &file_name,
                         &path,
-                        [avg[0], avg[1], avg[2]],
-                        // The reader takes the average for the colour
-                        // of a texture that is not colourised.
-                        if *colorized {
-                            texture_avg_rgba.unwrap_or(avg)
-                        } else {
-                            avg
-                        },
+                        [color[0], color[1], color[2]],
+                        image_average,
                         *colorized,
                         applied_size_in.unwrap_or((1.0, 1.0)),
                         *opacity,
                         *colorize_type,
                         pbr,
-                        carried.unused_trans(index, mat),
+                        stored,
                     )),
                 );
                 if let Some(q) = jpeg_quality {
@@ -3205,27 +3737,23 @@ fn build_document(
     // ---- layers
     let mut layer_ids = Vec::with_capacity(model.layers.len());
     let mut layer_records = Vec::with_capacity(model.layers.len());
-    let mut layer_names_taken = FolderNames::default();
-    let mut layers: Vec<crate::Layer> = model.layers.clone();
-    if layers.is_empty() {
-        layers.push(crate::Layer {
-            name: "Layer0".into(),
-            visible: true,
-            rgba: [255, 84, 84, 255],
-        });
-    }
-    for l in &layers {
-        let id = ids.fresh();
-        let colour_id = ids.fresh();
+    for (l, folder) in layers.iter().zip(layer_folders) {
+        replaced_transparencies += usize::from(
+            carried
+                .layer_colour(layer_ids.len(), l)
+                .is_some_and(|s| !s.opacity.is_finite()),
+        );
+        let [own, colour] = claims.layer(layer_ids.len());
+        let id = ids.keep_object(own);
+        let colour_id = ids.keep_object(colour);
         layer_ids.push(id);
-        let folder = folder_name(&format!("Layer_{}", l.name), &mut layer_names_taken);
-        let folder = folder_name(&folder, &mut taken);
         doc.set_entry(
             &format!("materials/{folder}/material.xml"),
             archive_xml::layer_material_xml(
                 row,
-                &format!("Layer_{}", l.name),
+                &l.name,
                 [l.rgba[0], l.rgba[1], l.rgba[2]],
+                carried.layer_colour(layer_ids.len() - 1, l),
             )
             .into_bytes(),
         );
@@ -3269,8 +3797,11 @@ fn build_document(
     }
     let font_records: Vec<Record> = fonts
         .iter()
-        .map(|f| {
-            let id = ids.fresh();
+        .enumerate()
+        .map(|(i, f)| {
+            // The default font made here has no id.
+            let held = model.fonts.get(i).map(|_| claims.font(i));
+            let id = ids.keep_object(held.unwrap_or_default());
             tables.font_ids.push(id);
             Record::kids(
                 0x5014,
@@ -3289,8 +3820,8 @@ fn build_document(
     tables.default_font = tables.font_ids[0];
 
     // ---- definitions: container ids first, so instances anywhere link
-    for d in &model.definitions {
-        let cid = ids.fresh();
+    for (i, d) in model.definitions.iter().enumerate() {
+        let cid = ids.keep_object(claims.definition(i));
         tables.container_of_def.push(cid);
         if let Some(mi) = d.map_index {
             tables.container_of_defref.insert(mi as u32, cid);
@@ -3329,12 +3860,18 @@ fn build_document(
                 .collect();
         }
     }
-    let style_ids: Vec<u64> = styles.iter().map(|_| ids.fresh()).collect();
+    // A style of the model keeps its id; the default one made here has
+    // none.
+    let style_ids: Vec<u64> = (0..styles.len())
+        .map(|i| ids.keep_object(claims.style(i)))
+        .collect();
     let active_style = model
         .active_style
         .filter(|&i| i < styles.len())
         .unwrap_or(0);
-    let scene_ids: Vec<u64> = model.scenes.iter().map(|_| ids.fresh()).collect();
+    let scene_ids: Vec<u64> = (0..model.scenes.len())
+        .map(|i| ids.keep_object(claims.scene(i)))
+        .collect();
     let style_index_of_name: HashMap<&str, usize> = styles
         .iter()
         .enumerate()
@@ -3390,6 +3927,14 @@ fn build_document(
     };
     let mut thumbnail_names_taken = FolderNames::default();
     let mut previews_left_out = 0usize;
+    // The thumbnail entries named so far, and the names read, which no
+    // other thumbnail takes.
+    let mut thumbnail_members: HashMap<String, &[u8]> = HashMap::new();
+    for name in (0..model.definitions.len()).filter_map(|i| carried.thumbnail_name(i)) {
+        let stem = name.trim_start_matches("thumbnails/");
+        let stem = stem.rsplit_once('.').map_or(stem, |x| x.0);
+        Taken::take(&mut thumbnail_names_taken, stem.to_lowercase());
+    }
     let mut jpegs_left_out = 0usize;
     let model_own: Vec<Record> = properties
         .iter()
@@ -3433,7 +3978,8 @@ fn build_document(
         // as a path, or one taken, gets another. Every definition takes
         // a name, preview or not, so that a reader can assign the names
         // the same way when the record is missing.
-        let name = folder_name(&d.name, &mut thumbnail_names_taken);
+        let name = entry_name(&d.name, &mut thumbnail_names_taken);
+        let read_name = carried.thumbnail_name(i);
         let mut thumbnail_kids = vec![Record::kids(
             0x251D,
             vec![camera_record(
@@ -3443,7 +3989,14 @@ fn build_document(
         )];
         match &d.thumbnail {
             Some(bytes) if matches!(archive_xml::image_type(bytes), 1 | 4) => {
-                let path = format!("thumbnails/{name}.{}", archive_xml::image_ext(bytes));
+                // The name read, unless another image took it.
+                let path = read_name
+                    .filter(|p| thumbnail_members.get(*p).is_none_or(|b| *b == bytes))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        format!("thumbnails/{name}.{}", archive_xml::image_ext(bytes))
+                    });
+                thumbnail_members.insert(path.clone(), bytes);
                 doc.set_entry(&path, bytes.clone());
                 let mut image = vec![
                     Record::u32(0x2329, archive_xml::image_type(bytes)),
@@ -3497,7 +4050,10 @@ fn build_document(
                                     Record::u32(0x7EC4, p.version),
                                     Record::u32(0x7EC5, p.flags),
                                     Record::string(0x7EC6, &p.parameters),
-                                ],
+                                ]
+                                .into_iter()
+                                .filter(|r| r.tag != 0x7EC6 || !carried.values.bare_procedure(i))
+                                .collect(),
                             )],
                         )
                     }),
@@ -3574,7 +4130,7 @@ fn build_document(
                         None => {
                             // The member takes what follows the last colon.
                             let name = w.name.rsplit(':').next().unwrap_or_default();
-                            let base = folder_name(name, &mut wm_taken);
+                            let base = entry_name(name, &mut wm_taken);
                             let p = format!("watermarks/{base}.{}", archive_xml::image_ext(bytes));
                             doc.set_entry(&p, bytes.clone());
                             wm_members.insert(bytes.clone(), p.clone());
@@ -3583,7 +4139,7 @@ fn build_document(
                     };
                     let id = *wm_entries
                         .entry((w.name.clone(), path.clone()))
-                        .or_insert_with(|| ids.fresh());
+                        .or_insert_with(|| ids.keep_object(claims.watermark(w)));
                     Some((i, path, id))
                 })
                 .collect()
@@ -3609,9 +4165,9 @@ fn build_document(
     let fill = named_view.section_fill_color;
     let hatch = model.features.render_hatch.as_ref();
     if hatch.is_some_and(|h| h.color != fill) {
-        doc.notes.push(
+        doc.notes.push(Note::new(NoteKind::SectionHatchColor,
             "the section hatch of the display settings names a color other than the section fill color; the fill color is written".to_string(),
-        );
+        ));
     }
     let view_hatch = hatch.map_or_else(RenderHatch::default, |h| RenderHatch {
         color: fill,
@@ -3637,21 +4193,17 @@ fn build_document(
                 (s.watermarks[k].clone(), path, file, id)
             })
             .collect();
-        let folder = folder_name(&s.name, &mut style_folders);
+        let folder = entry_name(&s.name, &mut style_folders);
         // A style's settings are written as the model holds them, the
         // active style's too, which may differ from the current ones
-        // (§16.14). From a stream source the active style carries the
-        // document's current settings, as SketchUp's own conversion writes
-        // it. A style read without its style document holds no settings of
+        // (§16.14). A style read without its style document holds no settings of
         // its own; one whose document holds only zeros looks the same, so
         // the reader's list tells them apart.
         let no_document = !carried.has_document(&s.name)
             && s.settings == crate::RenderingOptions::default()
             && s.items.is_empty()
             && s.strokes.is_none();
-        let settings = if i == active_style
-            && (model.container == crate::ctx::Container::Stream || no_document)
-        {
+        let settings = if i == active_style && no_document {
             model.rendering.as_ref().unwrap_or(&s.settings)
         } else {
             &s.settings
@@ -3681,21 +4233,25 @@ fn build_document(
         }
         doc.set_entry(&format!("styles/{folder}/style.xml"), xml.into_bytes());
         stroke_entries(&mut doc, &folder, s.strokes.as_ref());
-        style_records.push(Record::kids(
-            0x6B6C,
-            vec![
-                entity(style_ids[i]),
-                Record::leaf(0x6B6D, guid.to_vec()),
-                Record::string(0x6B6E, carried.style_text(i)),
-                Record::string(0x6B6F, &folder),
-                Record::id_list(0x6B70, &wm_ids),
-            ],
-        ));
+        let mut record = vec![
+            entity(style_ids[i]),
+            Record::leaf(0x6B6D, guid.to_vec()),
+            Record::string(0x6B6E, carried.style_text(i)),
+            Record::string(0x6B6F, &folder),
+        ];
+        if !carried.values.bare_style(i) {
+            record.push(Record::id_list(0x6B70, &wm_ids));
+        }
+        style_records.push(Record::kids(0x6B6C, record));
     }
     // The current settings: the active style's identity with `_1`.
     let current = &styles[active_style];
     let current_name = format!("{}_1", current.name);
-    let current_guid = guid_bytes(&current.guid).unwrap_or_else(|| random_guid(&mut seed));
+    // The record's own GUID where it had one (rulings R3.14), else the
+    // active style's.
+    let current_guid = (carried.current_guid())
+        .or_else(|| guid_bytes(&current.guid))
+        .unwrap_or_else(|| random_guid(&mut seed));
     let current_images = watermark_images(carried, None, model.watermarks.len());
     let current_wms: Vec<archive_xml::WatermarkEntry<'_>> =
         watermark_paths(&mut doc, &mut ids, &model.watermarks)
@@ -3708,14 +4264,17 @@ fn build_document(
     let current_name_default = current_name.clone();
     let current_style = model.features.current_style.as_ref();
     let current_name = current_style.map_or(current_name, |c| c.name.clone());
-    let current_folder = folder_name(&current_name, &mut style_folders);
+    let current_folder = entry_name(&current_name, &mut style_folders);
     // The record's name is its folder's: a name another folder has, or
     // one a folder name cannot hold, is written changed.
     if let Some(c) = current_style.filter(|c| c.name != current_folder) {
-        doc.notes.push(format!(
-            "the current-settings record is written as {current_folder}: its name {} is a \
+        doc.notes.push(Note::new(
+            NoteKind::CurrentSettingsRenamed,
+            format!(
+                "the current-settings record is written as {current_folder}: its name {} is a \
              folder of the archive already, or holds a character a folder name cannot",
-            c.name
+                c.name
+            ),
         ));
     }
     // The current-settings document carries the style's own name; only
@@ -3723,17 +4282,23 @@ fn build_document(
     // active style's (§16.14), so a model read from the 2026 container
     // keeps the stored ones while its current settings are as read.
     // Otherwise the current settings make the document, with the active
-    // style's items and strokes. Its item 1016 is the dashes switch of the current
-    // settings (`n-ro-dashes-off`, §16.10).
-    let with_dashes = |dashes: Option<bool>| {
+    // style's items and strokes. Its item 1016 is the dashes switch of the
+    // current settings (`n-ro-dashes-off`, §16.10), and item 7010 whether
+    // either hidden switch is on.
+    let with_switches = |r: Option<&RenderingOptions>| {
         let mut items = current.items.clone();
-        if let Some(on) = dashes {
-            match items.iter_mut().find(|i| i.id == 1016) {
-                Some(it) => it.value = crate::StyleValue::Bool(on),
-                None => items.push(crate::StyleItem {
-                    id: 1016,
-                    value: crate::StyleValue::Bool(on),
-                }),
+        let Some(r) = r else {
+            return items;
+        };
+        let hidden = r.hidden_geometry || r.hidden_objects;
+        for (id, on) in [(1016, r.dashes), (7010, Some(hidden))] {
+            let Some(on) = on else {
+                continue;
+            };
+            let value = crate::StyleValue::Bool(on);
+            match items.iter_mut().find(|i| i.id == id) {
+                Some(it) => it.value = value,
+                None => items.push(crate::StyleItem { id, value }),
             }
         }
         items
@@ -3743,7 +4308,7 @@ fn build_document(
         Some(w) => (&w.settings, w.items.clone(), w.strokes.as_ref()),
         None => (
             model.rendering.as_ref().unwrap_or(&current.settings),
-            with_dashes(model.rendering.as_ref().and_then(|r| r.dashes)),
+            with_switches(model.rendering.as_ref()),
             current.strokes.as_ref(),
         ),
     };
@@ -3765,20 +4330,51 @@ fn build_document(
         )
     };
     let written = current_xml(current_settings, &current_items, current_strokes);
-    // The modified flag (§16.14): set where the record says so, and
-    // otherwise by comparing settings: the source's while the current
-    // settings are as read, and after an edit whether a style setting is
-    // apart from the active style. After an edit the caller's flag forces
-    // it only when the caller raised it: a record as read that already
-    // had the flag set is no word of the caller's, so the flag follows
+    // A stream file's current style as read (rulings R14.1), once the
+    // display settings or the active style changed, and a GUID of the
+    // record's own once its owner changed: counted where the write loses
+    // them. Compared alone, never written: not counted as dropped text.
+    let mut working_replaced = 0;
+    if let Some(w) = (carried.working_read()).filter(|w| w.stream.is_some() && stored.is_none()) {
+        let as_read = w.as_read.as_ref().unwrap_or(&current.settings);
+        let ((replay, before), _) = archive_xml::counting(|| {
+            (
+                current_xml(&w.settings, &w.items, w.strokes.as_ref()),
+                current_xml(
+                    as_read,
+                    &with_switches(Some(as_read)),
+                    current.strokes.as_ref(),
+                ),
+            )
+        });
+        working_replaced +=
+            crate::archive_settings::style_item_lost(&replay, &written, &before) as usize;
+    }
+    working_replaced += carried
+        .current_guid_dropped()
+        .is_some_and(|g| g != current_guid) as usize;
+    if working_replaced > 0 {
+        doc.notes.push(crate::carried::replaced_note(
+            crate::CarriedFamily::WorkingStyle,
+            working_replaced,
+        ));
+    }
+    // The modified flag (§16.14): while the current settings are as read,
+    // the value the model holds, and raised where the active style's own
+    // settings are no longer as read. After an edit of the settings it is
+    // whether a style setting is apart from the active style, and the
+    // caller's flag forces
+    // it only when the caller raised it: a flag already set as read is no
+    // word of the caller's, so the flag follows
     // the settings and an edit back clears it.
-    let given = current_style.is_some_and(|c| c.modified);
+    let given = current_style.map_or(model.style_modified, |c| c.modified);
+    let held = model.modified_flag();
     let modified = match carried.edited(view) {
-        Some(w) if given && !w.record_as_read.as_ref().is_some_and(|r| r.modified) => true,
+        Some(w) if given && !w.modified_as_read => true,
         Some(w) => {
             // Compared alone, never written: not counted.
             let (before, _) = archive_xml::counting(|| match &w.as_read {
-                Some(r) => current_xml(r, &with_dashes(r.dashes), current.strokes.as_ref()),
+                Some(r) => current_xml(r, &with_switches(Some(r)), current.strokes.as_ref()),
                 None => current_xml(&w.settings, &w.items, w.strokes.as_ref()),
             });
             crate::archive_settings::style_setting_differs(&written, &active_xml, &before)
@@ -3786,14 +4382,13 @@ fn build_document(
         None => {
             // The active style's own settings, apart from those read. Its
             // default fill style is never written, so it takes no part.
-            given
-                || carried.active_style(active_style).is_some_and(|read| {
-                    styles.get(active_style).is_some_and(|s| {
-                        let mut own = s.settings.clone();
-                        own.default_section_fill_style = read.default_section_fill_style;
-                        !own.same_bits(read)
-                    })
+            held || carried.active_style(active_style).is_some_and(|read| {
+                styles.get(active_style).is_some_and(|s| {
+                    let mut own = s.settings.clone();
+                    own.default_section_fill_style = read.default_section_fill_style;
+                    !own.same_bits(read)
                 })
+            })
         }
     };
     doc.set_entry(
@@ -3865,6 +4460,7 @@ fn build_document(
         } else {
             Record::string(0x232D, path)
         };
+        let bare = carried.values.bare_watermark(w);
         wm_records.push(Record::kids(
             0x2EE0,
             vec![
@@ -3884,14 +4480,22 @@ fn build_document(
                 Record::f64(0x2EEB, w.scale),
                 Record::u8(0x2EEC, w.mask as u8),
                 Record::f64(0x2EED, w.blend),
-            ],
+            ]
+            .into_iter()
+            .filter(|r| !(bare && matches!(r.tag, 0x2EEE | 0x2EEF)))
+            .collect(),
         ));
     }
     let watermark_section = Record::kids(
         0x0203,
         vec![Record::kids(
             0x2CEC,
-            vec![Record::kids(0x2CED, wm_records), Record::u32(0x2CEE, 0)],
+            vec![
+                Record::kids(0x2CED, wm_records),
+                // Set where the view has a background watermark (§16.14,
+                // **candidate**: whether it counts them is not known).
+                Record::u32(0x2CEE, model.watermarks.iter().any(|w| w.background) as u32),
+            ],
         )],
     );
 
@@ -3902,12 +4506,12 @@ fn build_document(
     let mut photo_records = Vec::new();
     let mut photo_ids: Vec<Option<u64>> = Vec::with_capacity(model.scenes.len());
     let mut photo_names = FolderNames::default();
-    for s in &model.scenes {
+    for (k, s) in model.scenes.iter().enumerate() {
         let Some(p) = &s.match_photo else {
             photo_ids.push(None);
             continue;
         };
-        let id = ids.fresh();
+        let id = ids.keep_object(claims.photo(k));
         photo_ids.push(Some(id));
         let stem = p
             .path
@@ -3920,7 +4524,7 @@ fn build_document(
         if !p.image.is_empty() {
             let path = format!(
                 "matched_photos/{}.{}",
-                folder_name(stem, &mut photo_names),
+                entry_name(stem, &mut photo_names),
                 archive_xml::image_ext(&p.image)
             );
             doc.set_entry(&path, p.image.clone());
@@ -3967,26 +4571,7 @@ fn build_document(
         .map(|(k, s)| {
             // Only the builds with `0x715b` save the environment property on
             // every page; before, the mask is kept as it is.
-            let mut bits = s.saved.0;
-            if row.has(PAGE_715B) {
-                bits |= 512;
-            }
-            // A page that does not save the environment property.
-            if model
-                .features
-                .scene_environment
-                .iter()
-                .any(|(i, p)| *i == k && !p.saved)
-            {
-                bits &= !512;
-            }
-            // A 2017 page saves one hidden-geometry property; 2026 splits
-            // it in two. A page that already holds a bit past the 2017 ones
-            // (a page read from a 2026 file) has its own.
-            // Bit 512 says nothing of that: a stream page may hold it.
-            if s.saved.has(SceneProperties::HIDDEN_GEOMETRY) && (s.saved.0 & !512) < 128 {
-                bits |= SceneProperties::HIDDEN_GEOMETRY_2 | SceneProperties::HIDDEN_OBJECTS;
-            }
+            let bits = model.newer_scene_word(k, row.has(PAGE_715B));
             let mut kids = vec![
                 Record::kids(
                     0x6F54,
@@ -4023,7 +4608,7 @@ fn build_document(
             if let Some(r) = &s.rendering {
                 let sketchy = styles[scene_style(s)].strokes.is_some();
                 let paint = carried.paint_flag(Site::Scene(k));
-                let record = rendering_record(r, sketchy, None, false, paint);
+                let record = rendering_record(r, sketchy, None, false, paint, &[], &[]);
                 kids.push(Record::kids(0x714D, vec![record]));
             }
             if let Some(sh) = &s.shadows {
@@ -4067,7 +4652,9 @@ fn build_document(
             kids.push(Record::u8(0x7152, s.in_animation as u8));
             kids.push(Record::string(
                 0x7153,
-                &if s.in_animation {
+                &if carried.blank_page_name(k) {
+                    String::new()
+                } else if s.in_animation {
                     s.name.clone()
                 } else {
                     format!("({})", s.name)
@@ -4081,21 +4668,29 @@ fn build_document(
             kids.push(Record::empty(0x715C));
             match &s.thumbnail {
                 Some(bytes) if bytes.starts_with(b"\x89PNG") => {
-                    let name = folder_name(&s.name, &mut scene_thumbnail_names_taken);
+                    let name = entry_name(&s.name, &mut scene_thumbnail_names_taken);
                     let path = format!("scene_thumbnails/{name}.png");
                     doc.set_entry(&path, bytes.clone());
                     kids.push(Record::u8(0x7157, 1));
                     kids.push(Record::kids(0x7158, vec![Record::string(0x2134, &path)]));
                 }
                 Some(_) => {
-                    previews_left_out += 1;
-                    kids.push(Record::u8(0x7157, 0));
+                    // The archive holds previews as PNG only, so the image is
+                    // left out. The scene keeps the flag a scene without an
+                    // image takes, and its own note names it.
+                    kids.push(Record::u8(0x7157, 1));
+                    doc.notes.push(Note::counted(NoteKind::PreviewKind, 1, format!(
+                        "the thumbnail of scene \"{}\" is not a PNG and is left out: the archive holds previews as PNG only",
+                        s.name
+                    )));
                 }
-                None => kids.push(Record::u8(0x7157, 0)),
+                None => kids.push(Record::u8(0x7157, carried.scene_flag(k, s))),
             }
             Record::kids(0x7148, kids)
         })
         .collect();
+    doc.notes
+        .extend(model.stream_flags_note(row.has(PAGE_715B)));
     let mut scene_kids = vec![Record::kids(0x6D61, scene_records)];
     if let Some(&selected) = model.selected_scene.and_then(|i| scene_ids.get(i)) {
         scene_kids.push(Record::narrow(0x6D62, selected));
@@ -4187,7 +4782,8 @@ fn build_document(
     if crate::builds::saved_on_web(model) != row.web || read != wanted {
         order = held.to_vec();
     }
-    let sets = order
+    let order_names = order.clone();
+    let sets: Vec<Record> = order
         .into_iter()
         .map(|name| {
             let Some((_, set)) = kept.iter().find(|(n, _)| n == name) else {
@@ -4206,13 +4802,26 @@ fn build_document(
             set
         })
         .collect();
-    let dropped_pairs = !held.contains(&PRINT_OPTIONS)
-        && kept.iter().any(|(name, set)| {
-            name == PRINT_OPTIONS && set.get(0x61AC).is_some_and(|p| !p.children().is_empty())
-        });
-    if dropped_pairs {
-        doc.notes.push(format!(
-            "the pairs of {PRINT_OPTIONS} are left out: this row does not write that set"
+    let written = (order_names.iter().zip(&sets))
+        .flat_map(|(name, set)| {
+            crate::carried::option_keys(set).map(move |key| (name.to_string(), key))
+        })
+        .collect();
+    if model.carried.loses_option_pairs(&written) {
+        // Either the row has no `PrintOptions` to hold the pairs read, or
+        // an edit replaced the sets.
+        let row_lacks = !held.contains(&PRINT_OPTIONS)
+            && kept.iter().any(|(name, set)| {
+                name == PRINT_OPTIONS && crate::carried::option_keys(set).next().is_some()
+            });
+        let message = if row_lacks {
+            format!("the pairs of {PRINT_OPTIONS} are left out: this row does not write that set")
+        } else {
+            "option set pairs of the file read are not in the written file".to_string()
+        };
+        doc.notes.push(Note::new(
+            NoteKind::CarriedValueReplaced(CarriedFamily::OptionSet),
+            message,
         ));
     }
     let options = Record::kids(
@@ -4306,7 +4915,7 @@ fn build_document(
                 Record::u8(0x5FC2, dd.hide_small as u8),
                 Record::f64(0x5FC3, 10.0),
                 rgba(0x5FC4, dd.color),
-                rgba(0x5FC5, [0, 0, 0, 0xFF]),
+                rgba(0x5FC5, carried.values.dimension_word()),
                 Record::u32(0x5FC6, dd.text_position),
             ],
         )],
@@ -4340,7 +4949,22 @@ fn build_document(
                     hatch,
                     view_ro.default_section_fill_style == Some(true),
                     carried.paint_flag(Site::View),
+                    carried.display_records(),
+                    carried.own_row_display(),
                 );
+                // A record read that the settings no longer write.
+                let display_left_out = (carried.display_records_dropped().iter())
+                    .filter(|(tag, read)| {
+                        !matches!(
+                            ro.get(*tag).map(|r| &r.body),
+                            Some(crate::archive_tree::Body::Leaf(now)) if now == read
+                        )
+                    })
+                    .count();
+                if display_left_out > 0 {
+                    doc.notes
+                        .push(crate::carried::display_record_note(display_left_out));
+                }
                 // The display settings' own dictionaries lead the record in
                 // an entity base without an id (§16.10).
                 if let Some(a) = tables.attributes(crate::Owner::RenderingOptions, None) {
@@ -4357,7 +4981,7 @@ fn build_document(
                 )],
             ),
             Record::kids(0x01FC, vec![axes_record(model.axes.as_ref())]),
-            line_styles(&mut ids, row, carried),
+            line_styles(&mut ids, row, carried, &claims),
             Record::kids(
                 0x01F7,
                 vec![Record::kids(0x30D4, {
@@ -4452,7 +5076,7 @@ fn build_document(
                     .enumerate()
                     .map(|(i, c)| {
                         let entry =
-                            format!("classifications/{}.skc", folder_name(&c.name, &mut taken));
+                            format!("classifications/{}.skc", entry_name(&c.name, &mut taken));
                         let _ = i;
                         doc.set_entry(&entry, c.data.clone());
                         Record::kids(
@@ -4488,15 +5112,15 @@ fn build_document(
         model,
         &mut top,
         &layer_ids,
-        &mut || ids.fresh(),
+        &mut |k| ids.keep_object(claims.layer_folder(k)),
         &mut line_style_notes,
     );
     doc.notes.extend(line_style_notes);
     crate::archive_build_features::apply_page_extras(model, &mut top, &folder_ids);
     let lost_owners =
         crate::archive_owners::write(model, &mut top, &mut |o| tables.attributes(o, None));
-    crate::archive_build_features::apply_environments(model, &mut top, &mut doc, &mut || {
-        ids.fresh()
+    crate::archive_build_features::apply_environments(model, &mut top, &mut doc, &mut |k| {
+        ids.keep_object(claims.environment(k))
     });
     if let crate::archive_tree::Body::Kids(kids) = &mut top.body {
         let kinds = &model.features.procedure_kinds;
@@ -4547,25 +5171,35 @@ fn build_document(
     doc.set_entry("meta/preview_thumbnail.png", preview.clone());
     let guid = random_guid(&mut seed);
     let temp: String = guid.iter().map(|b| format!("{b:02x}")).collect();
-    doc.set_entry(
-        "meta/meta.dat",
-        archive_xml::meta_dat(
-            &guid,
-            unit_name,
-            &temp,
-            archive_xml::now_secs(),
-            row,
-            &model.save_history,
-            carried,
-            [&thumbnail, &preview],
-        ),
+    // The file-level records the catalogue does not hold (design D8) are
+    // left out where an id they might name was given anew.
+    let renumbered = ids.renumbered || carried.unrecognized.renewed();
+    let mut meta = archive_xml::meta_dat(
+        &guid,
+        unit_name,
+        &temp,
+        archive_xml::now_secs(),
+        row,
+        unlisted.map(|v| v.trim_start_matches('{').trim_end_matches('}')),
+        &model.save_history,
+        carried,
+        [&thumbnail, &preview],
     );
+    if !renumbered {
+        carried.unrecognized.place_meta_records(&mut meta);
+    }
+    doc.set_entry("meta/meta.dat", meta);
     prune(&mut top, row);
+    let (lost_records, mut lost_entries) = if renumbered {
+        carried.unrecognized.counts()
+    } else {
+        (carried.unrecognized.place_records(&mut top), 0)
+    };
     doc.set_tree(&top);
     if jpegs_left_out > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(NoteKind::JpegPreview, jpegs_left_out, format!(
             "{jpegs_left_out} previews are JPEGs and are left out: no confirmed save of this row holds a JPEG preview"
-        ));
+        )));
     }
     // A scene's `0x738c` is written off (§16.22). A row without the feature
     // has had the value removed, with its own note.
@@ -4576,86 +5210,135 @@ fn build_document(
         .filter(|r| r.default_section_fill_style == Some(true))
         .count();
     if scene_fill_styles > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(NoteKind::SceneDefaultSectionFillStyle, scene_fill_styles, format!(
             "release 20{} does not hold the default section fill style of a scene; {scene_fill_styles} left out",
             row.major_minor().0
-        ));
+        )));
     }
     if previews_left_out > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(
+            NoteKind::PreviewKind,
+            previews_left_out,
+            format!(
             "{previews_left_out} previews are of a kind this row does not hold and are left out"
+        ),
         ));
     }
     if tables.lost_crossings > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(NoteKind::CrossingAnchor, tables.lost_crossings, format!(
             "{} texts and dimensions are anchored where two edges meet, on an edge the file does not hold, and are left out",
             tables.lost_crossings
-        ));
+        )));
     }
     if tables.lost_radial_dimensions > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(
+            NoteKind::RadialDimensionEdgeMissing,
+            tables.lost_radial_dimensions,
+            format!(
             "{} radial dimensions measure an edge their entity list does not hold and are left out",
             tables.lost_radial_dimensions
+        ),
         ));
     }
     if tables.lost_edgeless_radials > 0 {
-        doc.notes.push(format!(
-            "{} radial dimensions name no edge, which this writer cannot express in the 2026 container, and are left out",
-            tables.lost_edgeless_radials
+        doc.notes.push(Note::counted(
+            NoteKind::EdgelessRadialDimension,
+            tables.lost_edgeless_radials,
+            format!(
+                "{} radial dimensions name no edge, which this writer cannot express in the 2026 container, and are left out",
+                tables.lost_edgeless_radials
+            ),
         ));
     }
     if tables.lost_relationships > 0 {
-        doc.notes.push(format!(
-            "{} relationships name entities their list does not hold and are left out",
-            tables.lost_relationships
+        doc.notes.push(Note::counted(
+            NoteKind::DanglingRelationship,
+            tables.lost_relationships,
+            format!(
+                "{} relationships name entities their list does not hold and are left out",
+                tables.lost_relationships
+            ),
         ));
     }
     if lost_owners > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(NoteKind::DictionarySettingsWithoutRecord, lost_owners, format!(
             "{lost_owners} settings or lists with dictionaries have no record in the file and are left out"
-        ));
+        )));
     }
     if lost_unread > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(NoteKind::CarriedValueReplaced(CarriedFamily::MaterialBlock), lost_unread, format!(
             "{lost_unread} values or elements of a material's dictionaries are not read and are left out, the dictionaries having changed"
-        ));
+        )));
     }
     if lost_material > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(NoteKind::MaterialDictionaryValueType, lost_material, format!(
             "{lost_material} values of material dictionaries are of types material.xml is not known to hold and are left out"
-        ));
+        )));
     }
     if lost_unknown > 0 {
         doc.notes.push(crate::carried::unknown_note(lost_unknown));
     }
     if lost_chars > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(
+            NoteKind::MaterialXmlCharacters,
+            lost_chars,
+            format!(
             "{lost_chars} characters XML 1.0 cannot carry are left out of material dictionaries"
+        ),
+        ));
+    }
+    if replaced_transparencies > 0 {
+        doc.notes.push(crate::carried::replaced_note(
+            CarriedFamily::MaterialSource,
+            replaced_transparencies,
         ));
     }
     if lost_alpha > 0 {
-        doc.notes.push(format!(
-            "{lost_alpha} colorized textured materials have a color alpha, which material.xml does not hold, and it is left out"
+        let note = Note::counted(NoteKind::MaterialColorAlpha, lost_alpha, format!(
+            "{lost_alpha} materials have a color alpha, which material.xml does not hold, and it is left out"
         ));
+        doc.notes
+            .push(match alpha_subject.filter(|_| lost_alpha == 1) {
+                Some(index) => note.about(crate::Subject::Owner(crate::OwnerId::Material(
+                    crate::MaterialId(index as u32),
+                ))),
+                None => note,
+            });
     }
     if lost_flags > 0 {
-        doc.notes.push(format!(
+        doc.notes.push(Note::counted(NoteKind::MaterialDictionaryFlag, lost_flags, format!(
             "{lost_flags} dictionaries of materials have a flag, which material.xml does not hold, and it is left out"
-        ));
+        )));
     }
     if tables.lost.values > 0 {
-        doc.notes.push(format!(
-            "{} dictionary values are of types the 2026 container is not known to hold and are left out",
-            tables.lost.values
+        doc.notes.push(Note::counted(
+            NoteKind::DictionaryValueType,
+            tables.lost.values,
+            format!(
+                "{} dictionary values are of types the 2026 container is not known to hold and are left out",
+                tables.lost.values
+            ),
         ));
     }
     if tables.lost.deep > 0 {
         doc.notes.push(deep_note(tables.lost.deep));
     }
+    doc.notes.extend(unheld_notes(model));
     doc.notes.extend(model.dictionary_cut_note());
     doc.notes.extend(model.camera_up_note());
     doc.notes.extend(model.earlier_copy_note());
+    doc.notes.extend(model.read_in_part_note());
+    doc.notes.extend(model.unread_records_note());
+    doc.notes.extend(model.saved_style_display_note());
     doc.reorder_entries();
+    // The entries the catalogue does not hold, last before `model.dat`.
+    if !renumbered {
+        lost_entries = carried.unrecognized.place_entries(&mut doc);
+    }
+    doc.notes.extend(crate::carried::unrecognized_notes(
+        lost_records,
+        lost_entries,
+    ));
     Ok(doc)
 }
 
@@ -4796,11 +5479,18 @@ mod tests {
     fn folder_names_are_safe_and_distinct() {
         let mut taken = HashSet::new();
         assert_eq!(folder_name(".", &mut taken), "_");
-        assert_eq!(folder_name("..", &mut taken), "_1");
+        assert_eq!(folder_name("..", &mut taken), "__1");
         assert_eq!(folder_name("a/b:c", &mut taken), "a_b_c");
         assert_eq!(folder_name("Wall", &mut taken), "Wall");
-        assert_eq!(folder_name("wall", &mut taken), "wall1");
+        assert_eq!(folder_name("wall", &mut taken), "wall_1");
+        assert_eq!(folder_name("WALL", &mut taken), "WALL_2");
         assert_eq!(folder_name("x\u{1}y", &mut taken), "x_y");
+        // Cut at 58 characters, not bytes.
+        assert_eq!(folder_name(&"x".repeat(200), &mut taken), "x".repeat(58));
+        assert_eq!(
+            folder_name(&"\u{e9}".repeat(100), &mut taken),
+            "\u{e9}".repeat(58)
+        );
     }
 
     #[test]

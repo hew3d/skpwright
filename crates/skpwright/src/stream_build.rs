@@ -13,11 +13,17 @@
 //! What a `Model` does not carry is not written (`docs/WRITING.md` lists
 //! every gap).
 
-use std::collections::{HashMap, HashSet};
+use crate::archive_build_features::style_constant;
+use crate::{Capability, Feature, MaterialId, Note, NoteKind, OwnerId, StyleId, Subject};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::carried::{OpaqueField, OpaqueValue};
+use crate::entity_order::Listed;
+use crate::ids::{Claim, Claims};
 use crate::model::Error;
 use crate::settings::{RenderingOptions, RoKind, RoValue, RO_FIELDS};
 use crate::stream_ar::S16;
+use crate::stream_defaults::default_layer;
 use crate::stream_file::*;
 use crate::{
     count_dictionaries, deep_note, AttrValue, DefinitionKind, GeometryRun, Material, RawModel,
@@ -42,6 +48,23 @@ pub(crate) const RENDERING: [u8; RENDERING_LEN] = [
     0x00, 0xff, 0x01, 0xcd, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xe4, 0x3f, 0x00, 0x01, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0xf0, 0x3f, 0x01, 0x9a, 0x99, 0x99, 0x99, 0x99, 0x99, 0xe9, 0x3f,
 ];
+
+/// The fields of the display settings block that no setting holds, which
+/// are written from [`RENDERING`]: the offset in the 2017 block, the length,
+/// and the record of the 2021+ container the field pairs with. A reader
+/// reports another value there ([`crate::stream_ar::Constant`]).
+pub(crate) const RENDERING_UNDECODED: [(usize, usize, Option<u16>); 6] = [
+    (55, 1, None),
+    (57, 4, None),
+    (109, 4, Some(0x7364)),
+    (164, 1, Some(0x7379)),
+    (165, 8, Some(0x737A)),
+    (173, 1, Some(0x737B)),
+];
+
+/// The bytes after the view's display settings block (§4), from release 6;
+/// before it the first four. They count as offset [`RENDERING_LEN`] on.
+pub(crate) const RENDERING_TAIL: [u8; 8] = [0, 0, 0, 0, 1, 0, 0, 0];
 
 /// Rendering offset of "shadows displayed" (§10.7), which lives in the
 /// display settings and not in the shadow record.
@@ -123,7 +146,7 @@ enum StyleDefault {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Built {
     pub file: File17,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 /// What makes two watermarks one object: the name, the file, the image
@@ -156,27 +179,46 @@ struct RunTable {
 /// Persistent ids: an entity keeps the model's when it is nonzero and
 /// free, else it takes the next unused one.
 struct Pids {
-    next: u32,
+    /// Past `u32::MAX` when a write needed an id and none was left.
+    next: u64,
     used: HashSet<u32>,
     max: u32,
 }
 
 impl Pids {
     fn fresh(&mut self) -> u32 {
-        while self.used.contains(&self.next) {
+        while u32::try_from(self.next).is_ok_and(|n| self.used.contains(&n)) {
             self.next += 1;
         }
-        let pid = self.next;
+        // Past the last id the value is unusable; `finish` refuses the
+        // write.
+        let pid = self.next as u32;
         self.used.insert(pid);
         self.max = self.max.max(pid);
         pid
     }
-    fn keep(&mut self, pid: u32) -> u32 {
+    /// The model's id when it is nonzero and free, else a fresh one,
+    /// reported to the census with `entity`, the entity it belongs to.
+    fn keep(&mut self, pid: u32, entity: Option<crate::Owner>) -> u32 {
         if pid != 0 && self.used.insert(pid) {
             self.max = self.max.max(pid);
             pid
         } else {
-            self.fresh()
+            let fresh = self.fresh();
+            crate::census::renumbered(pid, fresh as u64);
+            crate::census::replaced(entity, pid, fresh as u64);
+            fresh
+        }
+    }
+    /// The id an object that is not an entity claims, when it is free,
+    /// else 0, which is what a file holds for one without an id (R2.3).
+    fn keep_object(&mut self, id: Claim) -> u32 {
+        let pid = id.kept;
+        if pid != 0 && self.used.insert(pid) {
+            self.max = self.max.max(pid);
+            pid
+        } else {
+            0
         }
     }
 }
@@ -218,8 +260,9 @@ struct Builder<'m> {
     release: Release,
     next_id: u32,
     pids: Pids,
+    claims: Claims<'m>,
     seed: u64,
-    notes: Vec<String>,
+    notes: Vec<Note>,
     /// Material slot → object id.
     material_of_slot: HashMap<u16, u32>,
     /// Layer slot → object id (the default layer has none).
@@ -253,6 +296,20 @@ struct Builder<'m> {
     dib_of_image: HashMap<Vec<u8>, u32>,
     /// The model's dictionaries, by owner.
     dicts: HashMap<crate::Owner, Vec<crate::Dictionary>>,
+    /// What the model carries, held to the model as it was handed over
+    /// ([`crate::Carried::matching`]). The undecoded fields (D7) are read
+    /// from it.
+    carried: crate::Carried,
+    /// The undecoded fields of entities the write used.
+    opaque_used: HashSet<(OpaqueField, u64, u32)>,
+    /// The undecoded fields of owners no longer as read that are written
+    /// otherwise than read.
+    opaque_replaced: usize,
+    /// The current styles read (rulings R14.1, R14.2) that the write loses.
+    working_replaced: usize,
+    /// An entity list is written in the order read, which can name an
+    /// object before the entity that holds it (C5).
+    reordered: bool,
 }
 
 /// The stored value `x` (inches) the reader turns into `m` (meters) by
@@ -332,6 +389,19 @@ fn camera(c: &crate::settings::Camera) -> Camera17 {
     cam
 }
 
+/// The view directions read from a release 3 file that still hold for
+/// their cameras, by the eye and target a camera body is built with.
+fn held_directions(model: &RawModel) -> HashMap<Vec<u8>, [f64; 3]> {
+    (model.camera.iter())
+        .chain(model.scenes.iter().filter_map(|s| s.camera.as_ref()))
+        .chain((model.definitions.iter()).filter_map(|d| d.thumbnail_camera.as_ref()))
+        .filter_map(|c| {
+            let direction = c.twins.direction.current(&c.eye_m, &c.target_m)?;
+            Some((camera(c).body[..48].to_vec(), direction))
+        })
+        .collect()
+}
+
 /// The camera of a definition that stores no thumbnail image: at
 /// (0, 0, 1) looking along +Z, 30° field of view, as every group's
 /// definition holds it.
@@ -409,6 +479,57 @@ fn rendering_lost(ro: &RenderingOptions, release: Release) -> Vec<&'static str> 
         // Dashes off has no byte before 2019 (§14.5).
         .chain((release < Release::R2019 && ro.dashes == Some(false)).then_some("dashes"))
         .collect()
+}
+
+/// The notes of the display settings of scenes that a scene's block of no
+/// release has a byte for, and that a style holds only for the view
+/// (§14, §16.22): ambient occlusion, by scenes with a value of their own
+/// other than the view's, or where the view holds none other than the one a
+/// style without the setting takes, and the default section fill style, by
+/// scenes with it on.
+fn scene_own_settings_notes(model: &RawModel, release: Release) -> Vec<Note> {
+    let default = RenderingOptions::sketchup_default();
+    let view = model.rendering.as_ref().unwrap_or(&default);
+    let shown: Vec<_> = (view.values().into_iter().zip(default.values()))
+        .map(|((_, v), (_, d))| v.or(d))
+        .collect();
+    let scenes = || model.scenes.iter().filter_map(|s| s.rendering.as_ref());
+    let ambient = scenes()
+        .filter(|ro| {
+            (RO_FIELDS.iter().zip(ro.values()).zip(&shown)).any(|((f, (_, own)), shown)| {
+                let Some(own) = own.filter(|_| f.name.starts_with("ambient_occlusion")) else {
+                    return false;
+                };
+                match shown {
+                    Some(shown) => own != *shown,
+                    None => {
+                        f.item.and_then(style_constant)
+                            != Some(crate::archive_xml::ro_item(f.kind, own).1.as_str())
+                    }
+                }
+            })
+        })
+        .count();
+    let fill_styles = scenes()
+        .filter(|ro| ro.default_section_fill_style == Some(true))
+        .count();
+    let number = release.number();
+    let mut out = Vec::new();
+    if ambient > 0 {
+        out.push(Note::counted(
+            NoteKind::AmbientOcclusionSettings,
+            ambient,
+            format!("ambient occlusion settings of scenes are not stored by release {number}; {ambient} scenes written without their own"),
+        ));
+    }
+    if fill_styles > 0 {
+        out.push(Note::counted(
+            NoteKind::SceneDefaultSectionFillStyle,
+            fill_styles,
+            format!("default section fill styles of scenes are not stored by release {number}; {fill_styles} scenes written without their own"),
+        ));
+    }
+    out
 }
 
 /// Whether a setting no 2017 block byte and no style item holds is set
@@ -737,6 +858,20 @@ pub(crate) fn definition_order(model: &RawModel) -> Result<Vec<usize>, Error> {
     Ok(order)
 }
 
+/// The count of the placed images whose own values pass `f`.
+fn images_with(model: &RawModel, f: impl Fn(&crate::ImageOwn) -> bool) -> usize {
+    model
+        .geometry
+        .iter()
+        .enumerate()
+        .map(|(r, run)| {
+            (0..run.images.len())
+                .filter(|&i| f(model.image_own_or_none(r, i)))
+                .count()
+        })
+        .sum()
+}
+
 /// The materials of placed images, by index: an image's own material,
 /// marked in both containers (§8.1, §16.6).
 pub(crate) fn image_materials(model: &RawModel) -> HashSet<usize> {
@@ -799,6 +934,100 @@ pub(crate) fn newell(ring: &[u32], vertices: &[[f64; 3]]) -> [f64; 3] {
         n[2] += (a[0] - b[0]) * (a[1] + b[1]);
     }
     n
+}
+
+/// Bring the member edges of each arc of an entity list in the order read
+/// (C5) to where the first of them is first written, in the order
+/// [`arc_order`] gives, unless they are first written in that order:
+/// SketchUp takes the start vertex of the first member it reads for the
+/// arc's start, and a list in the order of a 2021+ file, which names each
+/// curve's first and last edge, need not hold them so. An edge is written
+/// where it is first named, by the list or by an entity it bounds.
+/// `edge_ids` is the object id of each edge, `written` the order of
+/// [`arc_order`].
+///
+/// Only the arcs `take` admits, by their place in the run, are brought
+/// together: a list read from a stream file is as SketchUp wrote it, and
+/// only an arc an edit made in it is (rulings R14.3).
+fn keep_arcs(
+    items: &mut Vec<(Listed, Ptr)>,
+    run: &GeometryRun,
+    edge_ids: &[u32],
+    written: &[usize],
+    take: impl Fn(usize) -> bool,
+) {
+    let m = &run.mesh;
+    let arcs: Vec<Vec<usize>> = (run.curves.iter().enumerate())
+        .filter(|&(ci, c)| c.arc.is_some() && take(ci))
+        .map(|(ci, _)| {
+            let mine = |i: &usize| m.edges[*i].curve == Some(ci as u32);
+            written.iter().copied().filter(mine).collect::<Vec<usize>>()
+        })
+        .filter(|members| members.len() > 1)
+        .collect();
+    if arcs.is_empty() {
+        return;
+    }
+    let edge_of: HashMap<u32, usize> = (edge_ids.iter().enumerate())
+        .map(|(i, &id)| (id, i))
+        .collect();
+    // Where each edge is first written: the item and the place within it.
+    fn named(p: &mut Ptr, edge_of: &HashMap<u32, usize>, out: &mut Vec<usize>) {
+        match p {
+            Ptr::Null => {}
+            Ptr::Ref(id) => out.extend(edge_of.get(id)),
+            Ptr::New(o) => {
+                out.extend(edge_of.get(&o.id));
+                for q in body_ptrs(&mut o.body) {
+                    named(q, edge_of, out);
+                }
+            }
+        }
+    }
+    let mut first: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (at, (_, p)) in items.iter_mut().enumerate() {
+        let mut edges = Vec::new();
+        named(p, &edge_of, &mut edges);
+        for (k, e) in edges.into_iter().enumerate() {
+            first.entry(e).or_insert((at, k));
+        }
+    }
+    // The arcs whose members are first written otherwise, each at the
+    // item that first names one of them.
+    let mut before: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut moved: HashSet<usize> = HashSet::new();
+    for members in arcs {
+        let mut held = members.clone();
+        held.sort_by_key(|e| first.get(e).copied().unwrap_or((usize::MAX, 0)));
+        if held == members {
+            continue;
+        }
+        let at = members.iter().filter_map(|e| first.get(e)).min();
+        let Some(&(at, _)) = at else { continue };
+        moved.extend(members.iter().copied());
+        before.entry(at).or_default().extend(members);
+    }
+    if before.is_empty() {
+        return;
+    }
+    let held = std::mem::take(items);
+    let mut edges: HashMap<usize, (Listed, Ptr)> = HashMap::new();
+    let mut rest = Vec::with_capacity(held.len());
+    for (at, item) in held.into_iter().enumerate() {
+        match item.0 {
+            Listed::Edge(i) if moved.contains(&i) => {
+                edges.insert(i, item);
+                rest.push((at, None));
+            }
+            _ => rest.push((at, Some(item))),
+        }
+    }
+    for (at, item) in rest {
+        for e in before.remove(&at).unwrap_or_default() {
+            items.extend(edges.remove(&e));
+        }
+        items.extend(item);
+    }
 }
 
 /// The order the edges of a run are written in: the model's, except
@@ -895,7 +1124,7 @@ fn starts_nearest(run: &GeometryRun, curve: usize, places: &[usize]) -> bool {
 /// Whether a ring turns the same way at every corner, by a clear margin:
 /// what the loop's convexity byte says (§6.3). A loop with a straight or
 /// reflex corner is written as not convex, the general case.
-fn convex(ring: &[u32], vertices: &[[f64; 3]], normal: [f64; 3]) -> bool {
+pub(crate) fn convex(ring: &[u32], vertices: &[[f64; 3]], normal: [f64; 3]) -> bool {
     let n = ring.len();
     let mut sign = 0.0f64;
     for k in 0..n {
@@ -950,7 +1179,13 @@ impl<'m> Builder<'m> {
     /// `more` (a face's texture placement); null when there is nothing.
     fn container(&mut self, owner: crate::Owner, more: Vec<Ptr>) -> Ptr {
         let dicts = self.dicts.get(&owner).cloned().unwrap_or_default();
-        if dicts.is_empty() && more.is_empty() {
+        // An owner read with a container that holds nothing keeps it at
+        // releases 4 to 6, which wrote it (§10.5).
+        let empty = dicts.is_empty() && more.is_empty();
+        let kept = empty
+            && (crate::Release::R4..=crate::Release::R6).contains(&self.release)
+            && self.carried.values.holds_empty_container(owner);
+        if empty && !kept {
             return Ptr::Null;
         }
         // A release without attributes (§14, 3 → 4) holds no container;
@@ -974,9 +1209,9 @@ impl<'m> Builder<'m> {
             .map(|d| named(d, self.release, &mut self.next_id, &mut lost))
             .collect();
         if lost > 0 {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::DictionaryEntriesLeftOut, lost, format!(
                 "{lost} dictionary entries with an empty key, arrays nested past eight, or values or array elements the release cannot hold are left out"
-            ));
+            )));
         }
         children.extend(more);
         let id = self.id();
@@ -1183,6 +1418,8 @@ impl<'m> Builder<'m> {
         let image_materials = image_materials(model);
         let mut ids = Vec::with_capacity(model.materials.len());
         let mut out = Vec::with_capacity(model.materials.len());
+        let mut lost_averages = 0usize;
+        let mut replaced_transparencies = 0usize;
         for (index, mat) in model.materials.iter().enumerate() {
             let id = self.id();
             ids.push(id);
@@ -1197,9 +1434,9 @@ impl<'m> Builder<'m> {
                     opacity,
                     colorize_type,
                 } => {
-                    // The colour's alpha byte carries the opacity too,
-                    // truncated (§8.1).
-                    m.rgba = [rgba[0], rgba[1], rgba[2], alpha_byte(*opacity)];
+                    // The alpha byte is the model's (§8.1), which need not
+                    // be the one the opacity gives.
+                    m.rgba = *rgba;
                     m.colorize = *colorize_type;
                     (name, *opacity)
                 }
@@ -1216,11 +1453,16 @@ impl<'m> Builder<'m> {
                     opacity,
                 } => {
                     m.colorize = *colorize_type;
-                    let avg = avg_rgba.unwrap_or([128, 128, 128, 255]);
+                    // An uncolorized texture with no stored average writes
+                    // its color where the average goes; grey only when it
+                    // holds neither. The model is not changed.
+                    let avg = avg_rgba
+                        .or((!*colorized).then_some(*texture_avg_rgba).flatten())
+                        .unwrap_or([128, 128, 128, 255]);
                     let image_avg = texture_avg_rgba.unwrap_or(avg);
                     match image_bytes {
                         Some(bytes) => {
-                            let size = applied_size_in.unwrap_or((10.0, 10.0));
+                            let size = applied_size_in.unwrap_or((1.0, 1.0));
                             // Before release 6 the image is held in the
                             // texture, without a quality (§14).
                             let (image, embedded) = if self.release.texture_image_object() {
@@ -1241,30 +1483,84 @@ impl<'m> Builder<'m> {
                                 embedded,
                                 size_in: [size.0, size.1],
                                 file_name: S16::new(texture.as_deref().unwrap_or("")),
-                                color: avg,
+                                avg_color: avg,
                                 c: image_materials.contains(&index) as u8,
                             });
                             m.kind = if *colorized { 2 } else { 1 };
                         }
-                        None => self.notes.push(format!(
-                            "material {name:?} has no image and is written as its average color"
-                        )),
+                        None => self.notes.push(
+                            Note::new(
+                                NoteKind::MaterialWithoutImage,
+                                format!(
+                                    "material {name:?} has no image and is written as its color"
+                                ),
+                            )
+                            .about(Subject::Owner(OwnerId::Material(MaterialId(index as u32)))),
+                        ),
                     }
                     // A colourised texture holds its tint in both colours
-                    // (SketchUp takes the second for the material's); any
-                    // other holds the image's average there.
-                    let second = if *colorized { avg } else { image_avg };
-                    m.rgba = [second[0], second[1], second[2], 0xFF];
+                    // (SketchUp takes the second for the material's); for
+                    // any other the second is the material's colour and the
+                    // first the image's average. A colourised texture's
+                    // image average therefore has no place. Without a
+                    // second colour, the first stands in for it, opaque. A
+                    // colourised texture read from a stream file with two
+                    // differing places has both written as held.
+                    let second = if model.carried.holds_stream_places(index, mat) {
+                        image_avg
+                    } else if *colorized {
+                        lost_averages += usize::from(image_avg != avg);
+                        avg
+                    } else {
+                        texture_avg_rgba.unwrap_or([avg[0], avg[1], avg[2], 0xFF])
+                    };
+                    m.rgba = second;
+                    // Without an image the record is a solid's, whose alpha
+                    // byte is the opacity's.
+                    if image_bytes.is_none() {
+                        m.rgba[3] = alpha_byte(*opacity);
+                    }
                     (name, *opacity)
                 }
             };
             m.name = S16::new(name);
             m.pre.attrs = self.container(crate::Owner::Material(index), Vec::new());
+            m.pre.pid = self.pids.keep_object(self.claims.material(index));
             // The record stores the transparency; the flag says whether
             // it applies.
             m.use_opacity = (opacity < 1.0) as u8;
-            m.opacity = 1.0 - opacity.clamp(0.0, 1.0);
+            // An opaque material stores 1 there, as with the flag off
+            // the record's number does not apply.
+            m.opacity = if opacity < 1.0 {
+                1.0 - opacity.max(0.0)
+            } else {
+                1.0
+            };
+            if let Some(s) = model.carried.transparency(index, mat, None) {
+                m.opacity = s.value;
+                m.use_opacity = s.flag;
+            } else if let Some(s) = model.carried.transparency_dropped(index, mat, None) {
+                replaced_transparencies += usize::from(
+                    s.value.to_bits() != m.opacity.to_bits() || s.flag != m.use_opacity,
+                );
+            }
             out.push(Ptr::new(id, Body::Material(Box::new(m))));
+        }
+        if replaced_transparencies > 0 {
+            self.notes.push(crate::carried::replaced_note(
+                crate::CarriedFamily::MaterialSource,
+                replaced_transparencies,
+            ));
+        }
+        if lost_averages > 0 {
+            self.notes.push(Note::counted(
+                NoteKind::TextureAverageColor,
+                lost_averages,
+                format!(
+                    "{lost_averages} average colors of textures are left out: a stream file \
+                     holds the tint of a colorized texture and not the average of its image"
+                ),
+            ));
         }
         for (slot, index) in &model.material_links {
             if let Some(&id) = ids.get(*index) {
@@ -1275,24 +1571,104 @@ impl<'m> Builder<'m> {
     }
 
     fn layer(&mut self, l: &crate::Layer) -> Layer17 {
-        Layer17 {
-            pre: Pre::default(),
-            name: S16::new(&l.name),
-            hidden: (!l.visible) as u8,
-            zero: 0,
-            pid2: 0,
-            internal: S16::new(&format!("Layer_{}", l.name)),
-            two: [0, 1],
-            rgba: l.rgba,
-            empty: S16::default(),
-            kind: 0,
-            colorize: 0,
-            // Unused while the flag is clear; SketchUp stores 0.5 on the
-            // layers a user adds.
-            opacity: if l.name == "Layer0" { 0.0 } else { 0.5 },
-            use_opacity: 0,
-            tail: 0,
-            style: Ptr::Null,
+        crate::stream_defaults::layer(l)
+    }
+
+    /// The value carried for `field` of the owner at `index` while the owner
+    /// is as read (D7); `None` where the writer writes its own value. One
+    /// read for an owner no longer as read is counted where it differs
+    /// from `ours`, that value.
+    fn opaque(
+        &mut self,
+        field: OpaqueField,
+        index: usize,
+        ours: impl FnOnce() -> OpaqueValue,
+    ) -> Option<OpaqueValue> {
+        if let Some(v) = self.carried.opaque(field, index) {
+            return Some(v.clone());
+        }
+        if let Some(read) = self.carried.opaque_dropped(field, index) {
+            if *read != ours() {
+                self.opaque_replaced += 1;
+            }
+        }
+        None
+    }
+
+    /// The items read for the style at `index` (§10.8) while it is as
+    /// read. Those of a style no longer as read are counted where the write
+    /// loses one.
+    fn style_replay(&mut self, index: usize, s: &crate::Style) -> Option<StyleItems> {
+        let field = OpaqueField::StyleItems;
+        if let Some(OpaqueValue::Items(r)) = self.carried.opaque(field, index) {
+            return Some((**r).clone());
+        }
+        if let Some(OpaqueValue::Items(r)) = self.carried.opaque_dropped(field, index) {
+            let r = (**r).clone();
+            let now = style_items(self.release, Some(index), s, &s.settings, &mut Vec::new());
+            if style_items_lost(&r, &now) {
+                self.opaque_replaced += 1;
+            }
+        }
+        None
+    }
+
+    /// The items of the current style as read (§10.8, rulings R14.1),
+    /// while the display settings and the active style are as read. Once
+    /// either changed the writer derives them from `settings` and the
+    /// active style `s`, and counts them where that loses one.
+    fn current_replay(
+        &mut self,
+        index: Option<usize>,
+        s: &crate::Style,
+        settings: &RenderingOptions,
+    ) -> Option<StyleItems> {
+        let r = self.carried.stream_working()?.clone();
+        let model = self.model;
+        let hatch = model.features.render_hatch.as_ref();
+        if self
+            .carried
+            .unedited(model.rendering.as_ref(), hatch)
+            .is_some()
+        {
+            return Some(r);
+        }
+        let mut now = style_items(self.release, index, s, settings, &mut Vec::new());
+        follow_switches(self.release, &mut now, model.rendering.as_ref());
+        if style_items_lost(&r, &now) {
+            self.working_replaced += 1;
+        }
+        None
+    }
+
+    /// One where the GUID a 2021+ file's current-settings record held is
+    /// not the active style's (rulings R14.2): a stream file's current style
+    /// has the active style's alone.
+    fn current_guid_replaced(&self, active: &crate::Style) -> usize {
+        let held = self.carried.current_guid_read();
+        let written = crate::archive_build::guid_bytes(&active.guid);
+        held.is_some_and(|g| Some(g) != written) as usize
+    }
+
+    /// The value carried for `field` of the entity of fingerprint `print`,
+    /// at `place` within it (D7); `None` where the writer writes its own.
+    /// What no entity of the write takes is counted at the end.
+    fn opaque_entity(&mut self, field: OpaqueField, print: u64, place: u32) -> Option<OpaqueValue> {
+        let v = self.carried.opaque_entity(field, print, place)?.clone();
+        self.opaque_used.insert((field, print, place));
+        Some(v)
+    }
+
+    /// The id of an object that always has one: the one it claims when it
+    /// is free, else a new one.
+    fn object_pid(&mut self, id: Claim) -> u32 {
+        match self.pids.keep_object(id) {
+            0 => {
+                let fresh = self.pids.fresh();
+                crate::census::renumbered(id.held, fresh.into());
+                fresh
+            }
+            kept => kept,
         }
     }
 
@@ -1302,7 +1678,7 @@ impl<'m> Builder<'m> {
             .iter()
             .enumerate()
             .map(|(k, (name, pattern))| {
-                let pid = self.pids.fresh();
+                let pid = self.object_pid(self.claims.line_style(k));
                 let id = self.id();
                 let attrs = self.container(crate::Owner::LineStyle(k), Vec::new());
                 Ptr::new(
@@ -1323,7 +1699,7 @@ impl<'m> Builder<'m> {
     /// A layer folder with the folders and layers in it (2020, §14);
     /// `next` is its place in pre-order, which names its dictionaries.
     fn layer_folder(&mut self, g: &crate::LayerFolder, next: &mut usize) -> Ptr {
-        let pid = self.pids.fresh();
+        let pid = self.object_pid(self.claims.layer_folder(*next));
         let id = self.id();
         let attrs = self.container(crate::Owner::LayerFolder(*next), Vec::new());
         *next += 1;
@@ -1370,11 +1746,23 @@ impl<'m> Builder<'m> {
         }
         // A line style past the stock ones is left out, and its layer
         // keeps the default line style.
-        let mut dropped: Vec<String> = Vec::new();
+        let mut dropped: Vec<(usize, String)> = Vec::new();
+        let mut lost_colours = 0;
         for (index, l) in layers.iter().enumerate() {
             let id = self.id();
             self.layer_ids.push(id);
             let mut body = self.layer(l);
+            // What its color material stored, from either container; the
+            // promo state has no place here.
+            if let Some(stored) = model.carried.layer_colour(index, l) {
+                body.opacity = stored.opacity;
+                body.use_opacity = stored.flag;
+            } else if let Some(read) = model.carried.layer_colour_dropped(index, l) {
+                lost_colours += usize::from(
+                    read.opacity.to_bits() != body.opacity.to_bits()
+                        || read.flag != body.use_opacity,
+                );
+            }
             if self.release.layer_has_words() {
                 if let Some(&(_, v)) = model
                     .features
@@ -1399,17 +1787,36 @@ impl<'m> Builder<'m> {
                             let sid = slot.id().unwrap_or(0);
                             body.style = std::mem::replace(slot, Ptr::Ref(sid));
                         }
-                        None => dropped.push(format!("{:?}", l.name)),
+                        None => dropped.push((index, format!("{:?}", l.name))),
                     }
                 }
             }
             body.pre.attrs = self.container(crate::Owner::Layer(index), Vec::new());
+            let [own, colour] = self.claims.layer(index);
+            body.pre.pid = self.pids.keep_object(own);
+            body.pid2 = self.pids.keep_object(colour);
             out.push(Ptr::new(id, Body::Layer(Box::new(body))));
         }
         if !dropped.is_empty() {
-            self.notes.push(format!(
-                "the line style of layer(s) {} is not one of the stock styles this release holds: left out, and the layer takes the default line style",
-                dropped.join(", ")
+            let names: Vec<&str> = dropped.iter().map(|(_, n)| n.as_str()).collect();
+            let note = Note::new(
+                NoteKind::CustomLayerLineStyle,
+                format!(
+                    "the line style of layer(s) {} is not one of the stock styles this release holds: left out, and the layer takes the default line style",
+                    names.join(", ")
+                ),
+            );
+            self.notes.push(match dropped.as_slice() {
+                [(layer, _)] => note.about(crate::Subject::Owner(crate::OwnerId::Layer(
+                    crate::LayerId(*layer as u32),
+                ))),
+                _ => note,
+            });
+        }
+        if lost_colours > 0 {
+            self.notes.push(crate::carried::replaced_note(
+                crate::CarriedFamily::MaterialSource,
+                lost_colours,
             ));
         }
         for (slot, index) in &model.layer_links {
@@ -1510,7 +1917,8 @@ impl<'m> Builder<'m> {
         for [a, b] in &run.relationships {
             let id = |p: &u32| {
                 ri.and_then(|r| self.runs.get(r))
-                    .and_then(|t| t.entities.get(p).copied())
+                    .and_then(|t| t.entities.get(p).or_else(|| t.vertices.get(p)))
+                    .copied()
             };
             match (id(a), id(b)) {
                 (Some(a), Some(b)) => {
@@ -1521,9 +1929,9 @@ impl<'m> Builder<'m> {
                     });
                     out.push(Ptr::new(self.id(), body));
                 }
-                _ => self.notes.push(format!(
+                _ => self.notes.push(Note::new(NoteKind::DanglingRelationship, format!(
                     "a relationship names entities {a} and {b}, which its list does not hold, and is left out"
-                )),
+                ))),
             }
         }
         out
@@ -1533,6 +1941,8 @@ impl<'m> Builder<'m> {
         let model = self.model;
         let m = &run.mesh;
         let mut out: Vec<Ptr> = Vec::new();
+        // The entity each of `out` is, for the order read (C5).
+        let mut keys: Vec<Listed> = Vec::new();
         let ri = model.geometry.iter().position(|r| std::ptr::eq(r, run));
 
         // Curves, written inside their first member edge.
@@ -1549,7 +1959,9 @@ impl<'m> Builder<'m> {
                     Some(r) => self.container(crate::Owner::Curve(r, ci), Vec::new()),
                     None => Ptr::Null,
                 },
-                pid: self.pids.keep(c.pid),
+                pid: self
+                    .pids
+                    .keep(c.pid, ri.map(|r| crate::Owner::Curve(r, ci))),
             };
             let count = if *n == 0 { c.members } else { *n };
             let body = match &c.arc {
@@ -1560,7 +1972,8 @@ impl<'m> Builder<'m> {
                     members: count,
                 }),
                 Some(a) => {
-                    let p = arc_params(a);
+                    let mut p = arc_params(a);
+                    p[10] = self.model.carried.arcs().end(c.pid, a);
                     let mut head = [0u8; 5];
                     put(&mut head, 1, &count.to_le_bytes());
                     Body::ArcCurve(Box::new(ArcCurve17 {
@@ -1590,10 +2003,11 @@ impl<'m> Builder<'m> {
                 .or_insert(i);
             edge_ids.push(self.id());
         }
-        for i in arc_order(run) {
+        let written_order = arc_order(run);
+        for &i in &written_order {
             let e = &m.edges[i];
             let id = edge_ids[i];
-            let pid = self.pids.keep(e.pid);
+            let pid = self.pids.keep(e.pid, ri.map(|r| crate::Owner::Edge(r, i)));
             self.note_pid(e.pid, id, is_root, ri);
             let mut vertex = |b: &mut Builder, v: u32| -> Ptr {
                 if let Some(id) = vertex_ids[v as usize] {
@@ -1617,7 +2031,9 @@ impl<'m> Builder<'m> {
                                 }
                                 None => Ptr::Null,
                             },
-                            pid: b.pids.keep(model_pid),
+                            pid: b
+                                .pids
+                                .keep(model_pid, ri.map(|r| crate::Owner::Vertex(r, v as usize))),
                         },
                         p: m.inches_of(v as usize, inch_v),
                     }),
@@ -1634,6 +2050,7 @@ impl<'m> Builder<'m> {
             drawbase.smooth = e.smooth as u8;
             drawbase.casts_shadows = e.casts_shadows as u8;
             drawbase.receives_shadows = e.receives_shadows as u8;
+            keys.push(Listed::Edge(i));
             out.push(Ptr::new(
                 id,
                 Body::Edge(Box::new(Edge17 {
@@ -1658,7 +2075,7 @@ impl<'m> Builder<'m> {
         // clockwise on a hole.
         for (fi, f) in m.faces.iter().enumerate() {
             let id = self.id();
-            let pid = self.pids.keep(f.pid);
+            let pid = self.pids.keep(f.pid, ri.map(|r| crate::Owner::Face(r, fi)));
             self.note_pid(f.pid, id, is_root, ri);
             let ftc = match &f.texture {
                 Some(t) => vec![self.face_texture(t)],
@@ -1691,6 +2108,7 @@ impl<'m> Builder<'m> {
                     [n[0], n[1], n[2], d]
                 });
             let mut loops = Vec::with_capacity(1 + f.holes.len());
+            let print = crate::carried::Planes::print(f, &m.vertices);
             for (k, ring) in std::iter::once(&f.outer).chain(&f.holes).enumerate() {
                 let mut ring = ring.clone();
                 // A ring wound against the normal is turned: the file holds
@@ -1731,15 +2149,20 @@ impl<'m> Builder<'m> {
                         }),
                     ));
                 }
+                let ours = crate::stream_defaults::loop_convex(&ring, &m.vertices, n);
+                let convex = self
+                    .opaque_entity(OpaqueField::LoopConvex, print, k as u32)
+                    .map_or(ours, |v| v.bytes_or([ours])[0]);
                 loops.push(Ptr::new(
                     loop_id,
                     Body::Loop(Loop17 {
                         pre: Pre::default(),
-                        c: [(k == 0) as u8, convex(&ring, &m.vertices, n) as u8],
+                        c: [(k == 0) as u8, convex],
                         uses,
                     }),
                 ));
             }
+            keys.push(Listed::Face(fi));
             out.push(Ptr::new(
                 id,
                 Body::Face(Box::new(Face17 {
@@ -1758,7 +2181,7 @@ impl<'m> Builder<'m> {
 
         // Instances: components, groups, images.
         // (class, pid, defref, transform, material, hidden, layer, the
-        // placement's own flags and GUID)
+        // placement's own flags and GUID, and an image's own name)
         let placements = run
             .placed
             .iter()
@@ -1782,21 +2205,29 @@ impl<'m> Builder<'m> {
                         p.locked,
                         p.guid.as_str(),
                     )),
+                    None,
                 )
             })
-            .chain(run.images.iter().map(|im| {
+            .chain(run.images.iter().enumerate().map(|(i, im)| {
+                let own = ri.map_or(crate::ImageOwn::NONE, |r| model.image_own_or_none(r, i));
                 (
                     InstanceClass::Image,
                     im.pid,
                     im.defref,
                     im.transform,
-                    0,
+                    own.material,
                     im.hidden,
                     im.layer,
-                    Some((im.casts_shadows, im.receives_shadows, false, "")),
+                    Some((
+                        im.casts_shadows,
+                        im.receives_shadows,
+                        own.locked,
+                        own.guid.as_str(),
+                    )),
+                    Some(own.name.as_str()),
                 )
             }));
-        for (k, (class, model_pid, defref, transform, material, hidden, layer, own)) in
+        for (k, (class, model_pid, defref, transform, material, hidden, layer, own, image_name)) in
             placements.enumerate()
         {
             let def = model
@@ -1810,13 +2241,20 @@ impl<'m> Builder<'m> {
                         .flatten()
                 });
             let Some(def) = def else {
-                self.notes.push(format!(
+                self.notes.push(Note::new(
+                    NoteKind::InstanceWithoutDefinition,
+                    format!(
                     "instance {model_pid} places a definition that is not written and is left out"
+                ),
                 ));
                 continue;
             };
             let id = self.id();
-            let pid = self.pids.keep(model_pid);
+            let entity = ri.map(|r| match k.checked_sub(run.placed.len()) {
+                None => crate::Owner::Instance(r, k),
+                Some(i) => crate::Owner::Image(r, i),
+            });
+            let pid = self.pids.keep(model_pid, entity);
             self.note_pid(model_pid, id, is_root, ri);
             if model_pid != 0 {
                 if let Some(t) = ri.and_then(|r| self.runs.get_mut(r)) {
@@ -1835,6 +2273,10 @@ impl<'m> Builder<'m> {
             let guid = own
                 .and_then(|(_, _, _, g)| crate::archive_build::guid_bytes(g))
                 .unwrap_or_else(|| crate::archive_build::random_guid(&mut self.seed));
+            keys.push(match k.checked_sub(run.placed.len()) {
+                None => Listed::Instance(k),
+                Some(i) => Listed::Image(i),
+            });
             out.push(Ptr::new(
                 id,
                 Body::Instance(Box::new(Instance17 {
@@ -1858,10 +2300,9 @@ impl<'m> Builder<'m> {
                     // A release without instance names (§14, 4 → 5)
                     // holds none.
                     name: S16::new(
-                        self.instance_names
-                            .get(&model_pid)
+                        image_name
+                            .or_else(|| self.instance_names.get(&model_pid).map(String::as_str))
                             .filter(|_| self.release.instance_has_name())
-                            .map(String::as_str)
                             .unwrap_or(""),
                     ),
                     guid,
@@ -1880,12 +2321,13 @@ impl<'m> Builder<'m> {
             .filter(|(_, g)| owns(g.def_index))
         {
             let id = self.id();
-            let pid = self.pids.keep(g.pid);
+            let pid = self.pids.keep(g.pid, Some(crate::Owner::Guide(gi)));
             self.note_pid(g.pid, id, is_root, ri);
             let mut params = [0.0f64; 8];
             params[..3].copy_from_slice(&g.point_in());
             params[3..6].copy_from_slice(&g.direction);
             params[6..].copy_from_slice(&g.bounds);
+            keys.push(Listed::Guide(gi));
             out.push(Ptr::new(
                 id,
                 Body::GuideLine(Box::new(GuideLine17 {
@@ -1899,18 +2341,24 @@ impl<'m> Builder<'m> {
                         ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
                     },
                     params,
-                    tail: if self.release >= Release::R2018 {
-                        [g.stipple.to_le_bytes()[0], g.stipple.to_le_bytes()[1], 0, 0]
-                    } else {
-                        [0; 4]
+                    tail: {
+                        let ours = crate::stream_defaults::guide_tail(g.stipple, self.release);
+                        let print = crate::carried::guide_print(g);
+                        (self.release.guide_has_tail())
+                            .then(|| self.opaque_entity(OpaqueField::GuideTail, print, 0))
+                            .flatten()
+                            .map_or(ours, |v| v.bytes_or(ours))
                     },
                 })),
             ));
         }
         for (k, g) in run.guide_points.iter().enumerate() {
             let id = self.id();
-            let pid = self.pids.keep(g.pid);
+            let pid = self
+                .pids
+                .keep(g.pid, ri.map(|r| crate::Owner::GuidePoint(r, k)));
             self.note_pid(g.pid, id, is_root, ri);
+            keys.push(Listed::GuidePoint(k));
             out.push(Ptr::new(
                 id,
                 Body::GuidePoint(Box::new(GuidePoint17 {
@@ -1934,8 +2382,11 @@ impl<'m> Builder<'m> {
         }
         for (k, p) in run.polylines.iter().enumerate() {
             let id = self.id();
-            let pid = self.pids.keep(p.pid);
+            let pid = self
+                .pids
+                .keep(p.pid, ri.map(|r| crate::Owner::Polyline(r, k)));
             self.note_pid(p.pid, id, is_root, ri);
+            keys.push(Listed::Polyline(k));
             out.push(Ptr::new(
                 id,
                 Body::Polyline(Box::new(Polyline17 {
@@ -1958,11 +2409,14 @@ impl<'m> Builder<'m> {
         let mut active = Ptr::Null;
         for (k, s) in run.sections.iter().enumerate() {
             let id = self.id();
-            let pid = self.pids.keep(s.pid);
+            let pid = self
+                .pids
+                .keep(s.pid, ri.map(|r| crate::Owner::SectionPlane(r, k)));
             self.note_pid(s.pid, id, is_root, ri);
             if s.pid != 0 && run.active_section == Some(s.pid) {
                 active = Ptr::Ref(id);
             }
+            keys.push(Listed::Section(k));
             out.push(Ptr::new(
                 id,
                 Body::SectionPlane(Box::new(SectionPlane17 {
@@ -1980,7 +2434,8 @@ impl<'m> Builder<'m> {
                     },
                     plane: s.plane,
                     names: if self.release.section_has_names() {
-                        [S16::new(&s.name), S16::new(&s.symbol)]
+                        let (name, symbol) = self.model.section_labels(s, k);
+                        [S16::new(&name), S16::new(&symbol)]
                     } else {
                         Default::default()
                     },
@@ -1994,20 +2449,24 @@ impl<'m> Builder<'m> {
             .filter(|(_, x)| owns(x.def_index))
         {
             let Some(anchor) = self.anchor(&x.anchor, ri) else {
-                self.notes.push(format!(
-                    "text {:?} is anchored to an entity the file does not hold and is left out",
-                    x.content
+                self.notes.push(Note::new(
+                    NoteKind::DanglingTextAnchor,
+                    format!(
+                        "text {:?} is anchored to an entity the file does not hold and is left out",
+                        x.content
+                    ),
                 ));
                 continue;
             };
             let id = self.id();
-            let pid = self.pids.keep(x.pid);
+            let pid = self.pids.keep(x.pid, Some(crate::Owner::Text(xi)));
             self.note_pid(x.pid, id, is_root, ri);
             let leader = match x.leader {
                 crate::Leader::None => 0,
                 crate::Leader::ViewBased => 1,
                 crate::Leader::Pushpin => 2,
             };
+            keys.push(Listed::Text(xi));
             out.push(Ptr::new(
                 id,
                 Body::Text(Box::new(Text17 {
@@ -2044,15 +2503,19 @@ impl<'m> Builder<'m> {
         {
             let (Some(start), Some(end)) = (self.anchor(&d.start, ri), self.anchor(&d.end, ri))
             else {
-                self.notes.push(format!(
+                self.notes.push(Note::new(
+                    NoteKind::DanglingDimensionAnchor,
+                    format!(
                     "dimension {} is anchored to an entity the file does not hold and is left out",
                     d.pid
+                ),
                 ));
                 continue;
             };
             let id = self.id();
-            let pid = self.pids.keep(d.pid);
+            let pid = self.pids.keep(d.pid, Some(crate::Owner::Dimension(di)));
             self.note_pid(d.pid, id, is_root, ri);
+            keys.push(Listed::Dimension(di));
             out.push(Ptr::new(
                 id,
                 Body::Dimension(Box::new(Dimension17 {
@@ -2096,23 +2559,29 @@ impl<'m> Builder<'m> {
                 (Some((edge, _)), _) => (Ptr::Ref(edge), None),
                 (None, Some(a)) if d.edge.is_none() => (Ptr::Null, Some(arc_params(a))),
                 (None, None) if d.edge.is_none() => {
-                    self.notes.push(format!(
-                        "radial dimension {} names no edge and holds no arc and is left out",
-                        d.pid
+                    self.notes.push(Note::new(
+                        NoteKind::EdgelessRadialDimension,
+                        format!(
+                            "radial dimension {} names no edge and holds no arc and is left out",
+                            d.pid
+                        ),
                     ));
                     continue;
                 }
                 _ => {
-                    self.notes.push(format!(
+                    self.notes.push(Note::new(NoteKind::RadialDimensionEdgeMissing, format!(
                         "radial dimension {} measures an edge its entity list does not hold and is left out",
                         d.pid
-                    ));
+                    )));
                     continue;
                 }
             };
             let id = self.id();
-            let pid = self.pids.keep(d.pid);
+            let pid = self
+                .pids
+                .keep(d.pid, Some(crate::Owner::RadialDimension(di)));
             self.note_pid(d.pid, id, is_root, ri);
+            keys.push(Listed::Radial(di));
             out.push(Ptr::new(
                 id,
                 Body::RadialDimension(Box::new(RadialDimension17 {
@@ -2136,7 +2605,22 @@ impl<'m> Builder<'m> {
                 })),
             ));
         }
-        (out, active)
+        // The order read; an object a list names before the entity that
+        // holds it is written where it is first named ([`Built`]).
+        let listed = model.carried.entity_order().list(ri);
+        let items = keys.into_iter().zip(out).map(|x| (x.0, x));
+        let (mut items, moved) = crate::entity_order::arrange(items.collect(), listed);
+        // A list of a 2021+ file need not hold arcs as a stream file does.
+        // A stream file's own list is as SketchUp wrote it, but for an arc
+        // an edit made in it.
+        if moved {
+            let order = model.carried.entity_order();
+            let stream = model.container == crate::Container::Stream;
+            let take = |c: usize| !stream || ri.is_some_and(|r| order.made(r, c));
+            keep_arcs(&mut items, run, &edge_ids, &written_order, take);
+        }
+        self.reordered |= moved;
+        (items.into_iter().map(|x| x.1).collect(), active)
     }
 
     /// A definition (§7.1), with its own copy of the default layer.
@@ -2149,32 +2633,33 @@ impl<'m> Builder<'m> {
         // archive assigns before its body (§3.1).
         self.def_ids[index] = Some(id);
         let layer_id = self.id();
-        let layer = self.layer(model.layers.first().unwrap_or(&default_layer()));
+        let ours = crate::stream_defaults::definition_layer(
+            model,
+            // A record read from a stream file and not carried held its own
+            // release's default, whichever release is written. A definition
+            // added since takes the written release's.
+            (model
+                .release()
+                .filter(|r| r.container() == crate::Container::Stream)
+                .filter(|_| model.carried.read_from_stream(index)))
+            .or(Some(self.release)),
+        );
+        let layer = match self.opaque(OpaqueField::DefinitionLayer, index, || {
+            OpaqueValue::Layer(Box::new(ours.clone()))
+        }) {
+            Some(OpaqueValue::Layer(l)) => *l,
+            _ => ours,
+        };
         let empty = empty_run(d.map_index);
         let run = run_of(model, &self.run_of_def, d.map_index).unwrap_or(&empty);
         let (entities, active_section) = self.entities(run, false);
         let relationships = self.relationships(run);
-        let mut mid = [0u8; 43];
-        mid[0] = d.flag as u8;
-        for (k, v) in d.point_in().iter().enumerate() {
-            put(&mut mid, 1 + 8 * k, &v.to_le_bytes());
-        }
-        let b = &d.behavior;
-        mid[28] = b.glues_to_surface as u8;
-        mid[29] = b.cuts_opening as u8;
-        put(&mut mid, 30, &b.glue_plane.to_le_bytes());
-        mid[34] = (b.always_faces_camera as u8) | ((b.shadows_face_sun as u8) << 1);
-        put(&mut mid, 35, &b.extra.to_le_bytes());
-        put(
-            &mut mid,
-            39,
-            &match d.kind {
-                DefinitionKind::Component => 0u32,
-                DefinitionKind::Group => 1,
-                DefinitionKind::Image => 2,
-            }
-            .to_le_bytes(),
-        );
+        let ours = crate::stream_defaults::definition_middle(d);
+        let mid = self
+            .opaque(OpaqueField::DefinitionMiddle, index, || {
+                OpaqueValue::Bytes(Box::new(ours))
+            })
+            .map_or(ours, |v| v.bytes_or(ours));
         // The preview the model carries; else no image, which every
         // group's definition and some components' store, and the camera
         // such definitions hold.
@@ -2191,7 +2676,10 @@ impl<'m> Builder<'m> {
         let attrs = self.container(crate::Owner::Definition(index), Vec::new());
         let body = Def17 {
             space: Space {
-                pre: Pre { attrs, pid: 0 },
+                pre: Pre {
+                    attrs,
+                    pid: self.pids.keep_object(self.claims.definition(index)),
+                },
                 layers: vec![Ptr::new(layer_id, Body::Layer(Box::new(layer)))],
                 active_layer: Ptr::Ref(layer_id),
                 entities,
@@ -2218,149 +2706,57 @@ impl<'m> Builder<'m> {
     }
 
     /// A style (§10.8): the settings a style holds over the default
-    /// style's, and its watermarks.
+    /// style's, and its watermarks. `replay` is the items the record held as
+    /// read, written in place of the writer's own while their owner is as
+    /// read ([`replayed`]); the watermark list and the strokes are the
+    /// model's either way. `switches` is the display settings the current
+    /// style's switches follow ([`follow_switches`]), `None` for a list
+    /// style.
+    #[allow(clippy::too_many_arguments)]
     fn style(
         &mut self,
+        style_index: Option<usize>,
         s: &crate::Style,
         settings: &RenderingOptions,
         watermarks: &[crate::Watermark],
         written: &mut HashMap<WatermarkKey, u32>,
+        replay: Option<&StyleItems>,
+        switches: Option<&RenderingOptions>,
     ) -> (Style17, Vec<Ptr>) {
         let list = self.watermark_list(watermarks, written);
         let refs = list
             .iter()
             .map(|p| p.id().map(Ptr::Ref).unwrap_or(Ptr::Null))
             .collect();
-        let mut items = Vec::with_capacity(STYLE_ITEMS.len());
-        let values = settings.values();
-        let mut list = Some(list);
-        for (id, default) in STYLE_ITEMS {
-            let set = RO_FIELDS
-                .iter()
-                .zip(&values)
-                .find(|(f, _)| f.item == Some(*id) && f.name != "hidden_objects")
-                .and_then(|(f, (_, v))| v.map(|v| stored(f.name, v)));
-            let values = match (*default, set) {
-                (StyleDefault::Watermarks, _) => list
-                    .take()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(StyleVal::Ptr)
-                    .collect(),
-                (StyleDefault::U8(_), Some(v)) => vec![StyleVal::U8(ro_bytes(RoKind::Bool, v)[0])],
-                (StyleDefault::U32(_), Some(v)) => {
-                    let b = ro_bytes(RoKind::U32, v);
-                    vec![StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))]
-                }
-                (StyleDefault::F64(_), Some(RoValue::F64(f))) => vec![StyleVal::F64(f)],
-                (StyleDefault::U8(x), None) => vec![StyleVal::U8(x)],
-                (StyleDefault::U32(x), None) => vec![StyleVal::U32(x)],
-                (StyleDefault::F64(x), _) => vec![StyleVal::F64(x)],
-            };
-            // An item every style holds that no setting names (1001,
-            // 7010) takes the style's own value when it keeps one.
-            let values = match (set, s.items.iter().find(|x| x.id == *id)) {
-                (None, Some(x)) => match &x.value {
-                    crate::StyleValue::Bool(b) => vec![StyleVal::U8(*b as u8)],
-                    crate::StyleValue::Int(i) => vec![StyleVal::U32(*i as u32)],
-                    crate::StyleValue::Double(f) => vec![StyleVal::F64(*f)],
-                    crate::StyleValue::Color(c) => vec![StyleVal::Rgba(*c)],
-                    crate::StyleValue::Other { .. } => values,
+        let mut derived = style_items(self.release, style_index, s, settings, &mut self.notes);
+        follow_switches(self.release, &mut derived, switches);
+        let mut items = match replay {
+            Some(r) => replayed(r, &derived, self.release),
+            None => derived,
+        };
+        // The live values: the watermark list, and the strokes of a
+        // sketchy-edge style, item 1013, among the items in the order of
+        // their ids.
+        if !list.is_empty() && !items.iter().any(|i| i.id == ITEM_WATERMARKS) {
+            let at = items.partition_point(|i| i.id < ITEM_WATERMARKS);
+            items.insert(
+                at,
+                StyleItem {
+                    id: ITEM_WATERMARKS,
+                    ..Default::default()
                 },
-                _ => values,
-            };
-            items.push(StyleItem {
-                id: *id,
-                values,
-                strokes: None,
-            });
+            );
         }
-        // Items a later SketchUp adds: the rendering options a 2017 style
-        // names only when such a SketchUp saved it (section fill, 7015
-        // and 7016), then the items the model keeps as they are, each
-        // among the items in the order of their ids.
-        let mut more: Vec<StyleItem> = Vec::new();
-        for (f, (_, v)) in RO_FIELDS.iter().zip(&values) {
-            let (Some(id), Some(v)) = (f.item, *v) else {
-                continue;
-            };
-            if STYLE_ITEMS.iter().any(|(i, _)| *i == id)
-                || matches!(f.name, "hidden_geometry" | "hidden_objects")
-            {
-                continue;
-            }
-            let value = match (f.kind, stored(f.name, v)) {
-                (RoKind::Bool, v) => StyleVal::U8(ro_bytes(RoKind::Bool, v)[0]),
-                (RoKind::F64, RoValue::F64(x)) => StyleVal::F64(x),
-                (RoKind::F32, v) => {
-                    // A float item has no 2017 form; the value every
-                    // 2026 file gives it loses nothing.
-                    let text = match v {
-                        RoValue::F32(x) => crate::archive_xml::g_digits(x as f64, 8),
-                        _ => String::new(),
-                    };
-                    let constant = crate::archive_xml::STYLE_CONSTANTS
-                        .iter()
-                        .any(|(i, k, t)| *i == id && *k == 6 && *t == text);
-                    // The saved style and the current-settings style can
-                    // leave out the same item: its note is listed once.
-                    let note = format!(
-                        "style {:?} item {id} is left out: its value type has no 2017 form",
-                        s.name
-                    );
-                    if !constant && !self.notes.contains(&note) {
-                        self.notes.push(note);
-                    }
-                    continue;
-                }
-                (_, v) => {
-                    let b = ro_bytes(RoKind::U32, v);
-                    StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                }
-            };
-            more.push(StyleItem {
-                id,
-                values: vec![value],
-                strokes: None,
-            });
+        let mut list = Some(list);
+        for item in items.iter_mut().filter(|i| i.id == ITEM_WATERMARKS) {
+            item.values = list
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .map(StyleVal::Ptr)
+                .collect();
         }
-        for x in &s.items {
-            let value = match &x.value {
-                crate::StyleValue::Bool(b) => StyleVal::U8(*b as u8),
-                crate::StyleValue::Int(i) => StyleVal::U32(*i as u32),
-                crate::StyleValue::Double(f) => StyleVal::F64(*f),
-                crate::StyleValue::Color(c) => StyleVal::Rgba(*c),
-                crate::StyleValue::Other { kind, text } => {
-                    // A value every 2026 file holds loses nothing.
-                    let constant = crate::archive_xml::STYLE_CONSTANTS
-                        .iter()
-                        .any(|(id, k, t)| *id == x.id && k == kind && t == text);
-                    // Listed once per style and item, as above.
-                    let note = format!(
-                        "style {:?} item {} is left out: its value type has no 2017 form",
-                        s.name, x.id
-                    );
-                    if !constant && !self.notes.contains(&note) {
-                        self.notes.push(note);
-                    }
-                    continue;
-                }
-            };
-            more.push(StyleItem {
-                id: x.id,
-                values: vec![value],
-                strokes: None,
-            });
-        }
-        let mut have: HashSet<u32> = items.iter().map(|i| i.id).collect();
-        let mut more: Vec<StyleItem> = more.into_iter().filter(|i| have.insert(i.id)).collect();
-        if !more.is_empty() {
-            items.append(&mut more);
-            // Stable: items of one id keep their order.
-            items.sort_by_key(|i| i.id);
-        }
-        // The strokes of a sketchy-edge style, item 1013, among the items
-        // in the order of their ids.
+        items.retain(|i| i.id != crate::stream_file::ITEM_STROKES);
         if let Some(st) = &s.strokes {
             let images = st.images.iter().map(|b| self.dib_alone(b)).collect();
             let item = StyleItem {
@@ -2376,7 +2772,11 @@ impl<'m> Builder<'m> {
                     images,
                 })),
             };
-            let at = items.partition_point(|i| i.id < item.id);
+            let held = replay.filter(|r| r.release == self.release);
+            let at = match held.and_then(|r| r.strokes_at) {
+                Some(at) if at <= items.len() => at,
+                _ => items.partition_point(|i| i.id < item.id),
+            };
             items.insert(at, item);
         }
         let body = Style17 {
@@ -2388,7 +2788,291 @@ impl<'m> Builder<'m> {
         };
         (body, refs)
     }
+}
 
+/// The items of a style as read for writing back (§10.8), its record's
+/// own: the watermark list (item 5001) held with no values and the strokes
+/// (item 1013) by their place alone, since both are references to objects
+/// the model writes itself (rulings R13.1).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StyleItems {
+    /// The release of the file read: the items are of its layout.
+    pub(crate) release: Release,
+    pub(crate) items: Vec<StyleItem>,
+    /// The place of item 1013 among `items`, where the record held it.
+    pub(crate) strokes_at: Option<usize>,
+    /// What the writer derived for the owner as read, for telling an
+    /// edited value from a carried one ([`style_items_lost`]).
+    pub(crate) derived: Vec<StyleItem>,
+}
+
+impl StyleItems {
+    /// The items of the record `held` read at `release`, beside the
+    /// writer's own for the owner as read.
+    pub(crate) fn of(release: Release, held: &[StyleItem], derived: Vec<StyleItem>) -> StyleItems {
+        let mut strokes_at = None;
+        let mut items = Vec::with_capacity(held.len());
+        for item in held {
+            if item.id == crate::stream_file::ITEM_STROKES {
+                strokes_at = Some(items.len());
+                continue;
+            }
+            let values = if item.id == ITEM_WATERMARKS {
+                Vec::new()
+            } else {
+                item.values.clone()
+            };
+            items.push(StyleItem {
+                id: item.id,
+                values,
+                strokes: None,
+            });
+        }
+        StyleItems {
+            release,
+            items,
+            strokes_at,
+            derived,
+        }
+    }
+
+    /// Whether the record held what the writer writes for the owner as read.
+    pub(crate) fn is_derived(&self) -> bool {
+        let strokes = |items: &[StyleItem]| {
+            items.partition_point(|i| i.id < crate::stream_file::ITEM_STROKES)
+        };
+        self.items == self.derived && self.strokes_at.is_none_or(|at| at == strokes(&self.items))
+    }
+}
+
+/// The items written for a record whose items `r` were read, the writer's
+/// own being `derived`: at the release read, the items as read; at another,
+/// the writer's items for that release, each with the value read for its
+/// id where one was (the type too: both are the stream container's).
+pub(crate) fn replayed(r: &StyleItems, derived: &[StyleItem], release: Release) -> Vec<StyleItem> {
+    if r.release == release {
+        return r.items.clone();
+    }
+    derived
+        .iter()
+        .map(|d| match r.items.iter().find(|i| i.id == d.id) {
+            Some(i) if d.id != ITEM_WATERMARKS && !i.values.is_empty() => i.clone(),
+            _ => d.clone(),
+        })
+        .collect()
+}
+
+/// Whether a write of `now` in place of the items `r` read loses one: an
+/// item read with a value other than the writer's for the owner as read,
+/// where the written value is the writer's still. An item whose written
+/// value an edit changed is the edit's, and loses nothing.
+pub(crate) fn style_items_lost(r: &StyleItems, now: &[StyleItem]) -> bool {
+    let find = |list: &[StyleItem], id: u32| -> Option<Vec<StyleVal>> {
+        list.iter().find(|i| i.id == id).map(|i| i.values.clone())
+    };
+    r.items.iter().filter(|c| c.id != ITEM_WATERMARKS).any(|c| {
+        let before = find(&r.derived, c.id);
+        let written = find(now, c.id);
+        before.as_ref() != Some(&c.values) && (written.is_none() || written == before)
+    })
+}
+
+/// Items 1016 and 7010 of the current style follow the model's display
+/// settings `r`, not the active style's items: the dashes switch, and
+/// whether either hidden switch is on. A list style keeps its own values,
+/// as does the current style of a model with no display settings.
+pub(crate) fn follow_switches(
+    release: Release,
+    items: &mut Vec<StyleItem>,
+    r: Option<&RenderingOptions>,
+) {
+    let Some(r) = r else {
+        return;
+    };
+    let hidden = r.hidden_geometry || r.hidden_objects;
+    for (id, on) in [(1016, r.dashes), (7010, Some(hidden))] {
+        let Some(on) = on else {
+            continue;
+        };
+        let values = vec![StyleVal::U8(on as u8)];
+        match items.iter().position(|i| i.id == id) {
+            Some(at) => items[at].values = values,
+            None if release >= Release::R2019 => {
+                let at = items.partition_point(|i| i.id < id);
+                let item = StyleItem {
+                    id,
+                    values,
+                    strokes: None,
+                };
+                items.insert(at, item);
+            }
+            None => {}
+        }
+    }
+}
+
+/// The items the writer gives a style record (§10.8) at `release`: the
+/// settings `settings` names over the default style's, then the style's
+/// own items, in the order of their ids. The watermark list, item 5001, is
+/// held with no values, and item 1013 is held with no strokes where `s` has
+/// strokes; [`Builder::style`] writes both. Notes go to `notes`, each once.
+pub(crate) fn style_items(
+    release: Release,
+    style_index: Option<usize>,
+    s: &crate::Style,
+    settings: &RenderingOptions,
+    notes: &mut Vec<Note>,
+) -> Vec<StyleItem> {
+    let mut items = Vec::with_capacity(STYLE_ITEMS.len());
+    let values = settings.values();
+    for (id, default) in STYLE_ITEMS {
+        let set = RO_FIELDS
+            .iter()
+            .zip(&values)
+            .find(|(f, _)| f.item == Some(*id) && f.name != "hidden_objects")
+            .and_then(|(f, (_, v))| v.map(|v| stored(f.name, v)));
+        let values = match (*default, set) {
+            (StyleDefault::Watermarks, _) => Vec::new(),
+            (StyleDefault::U8(_), Some(v)) => vec![StyleVal::U8(ro_bytes(RoKind::Bool, v)[0])],
+            (StyleDefault::U32(_), Some(v)) => {
+                let b = ro_bytes(RoKind::U32, v);
+                vec![StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))]
+            }
+            (StyleDefault::F64(_), Some(RoValue::F64(f))) => vec![StyleVal::F64(f)],
+            (StyleDefault::U8(x), None) => vec![StyleVal::U8(x)],
+            (StyleDefault::U32(x), None) => vec![StyleVal::U32(x)],
+            (StyleDefault::F64(x), _) => vec![StyleVal::F64(x)],
+        };
+        // An item every style holds that no setting names (1001,
+        // 7010) takes the style's own value when it keeps one.
+        let values = match (set, s.items.iter().find(|x| x.id == *id)) {
+            (None, Some(x)) => match &x.value {
+                crate::StyleValue::Bool(b) => vec![StyleVal::U8(*b as u8)],
+                crate::StyleValue::Int(i) => vec![StyleVal::U32(*i as u32)],
+                crate::StyleValue::Double(f) => vec![StyleVal::F64(*f)],
+                crate::StyleValue::Color(c) => vec![StyleVal::Rgba(*c)],
+                crate::StyleValue::Other { .. } => values,
+            },
+            _ => values,
+        };
+        items.push(StyleItem {
+            id: *id,
+            values,
+            strokes: None,
+        });
+    }
+    // Items a later SketchUp adds: the rendering options a 2017 style
+    // names only when such a SketchUp saved it (section fill, 7015
+    // and 7016), then the items the model keeps as they are, each
+    // among the items in the order of their ids. From release 2018
+    // every style holds the two hidden switches, 7017 and 7018, the
+    // horizon color (4007) and the section fill pair, at these values
+    // where unset. A release before it holds no horizon color item
+    // while unset, as its files hold none.
+    let mut more: Vec<StyleItem> = Vec::new();
+    let later = release >= Release::R2018;
+    for (f, (_, v)) in RO_FIELDS.iter().zip(&values) {
+        let Some(id) = f.item else {
+            continue;
+        };
+        let unset = match f.name {
+            "horizon_color" => Some(RoValue::Rgba([0, 0, 0, 0])),
+            "section_fill" => Some(RoValue::Bool(false)),
+            "section_fill_color" => Some(RoValue::Rgba([0, 0, 0, 255])),
+            _ => None,
+        };
+        let unset = unset.filter(|_| later && !s.items.iter().any(|x| x.id == id));
+        let Some(v) = v.or(unset) else {
+            continue;
+        };
+        if STYLE_ITEMS.iter().any(|(i, _)| *i == id)
+            || (!later && matches!(f.name, "hidden_geometry" | "hidden_objects"))
+            || (!later && f.name == "horizon_color" && matches!(v, RoValue::Rgba([0, 0, 0, 0])))
+        {
+            continue;
+        }
+        let value = match (f.kind, stored(f.name, v)) {
+            (RoKind::Bool, v) => StyleVal::U8(ro_bytes(RoKind::Bool, v)[0]),
+            (RoKind::F64, RoValue::F64(x)) => StyleVal::F64(x),
+            (RoKind::F32, v) => {
+                // A float item has no 2017 form; the value every
+                // 2026 file gives it loses nothing.
+                let text = match v {
+                    RoValue::F32(x) => crate::archive_xml::g_digits(x as f64, 8),
+                    _ => String::new(),
+                };
+                let constant = crate::archive_xml::STYLE_CONSTANTS
+                    .iter()
+                    .any(|(i, k, t)| *i == id && *k == 6 && *t == text);
+                // The saved style and the current-settings style can
+                // leave out the same item: its note is listed once.
+                let note = Note::new(
+                    NoteKind::StyleItemValueType,
+                    format!(
+                        "style {:?} item {id} is left out: its value type has no 2017 form",
+                        s.name
+                    ),
+                );
+                let note = style_note(note, style_index);
+                if !constant && !notes.iter().any(|n| n.message() == note.message()) {
+                    notes.push(note);
+                }
+                continue;
+            }
+            (_, v) => {
+                let b = ro_bytes(RoKind::U32, v);
+                StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            }
+        };
+        more.push(StyleItem {
+            id,
+            values: vec![value],
+            strokes: None,
+        });
+    }
+    for x in &s.items {
+        let value = match &x.value {
+            crate::StyleValue::Bool(b) => StyleVal::U8(*b as u8),
+            crate::StyleValue::Int(i) => StyleVal::U32(*i as u32),
+            crate::StyleValue::Double(f) => StyleVal::F64(*f),
+            crate::StyleValue::Color(c) => StyleVal::Rgba(*c),
+            crate::StyleValue::Other { kind, text } => {
+                // A value every 2026 file holds loses nothing.
+                let constant = crate::archive_xml::STYLE_CONSTANTS
+                    .iter()
+                    .any(|(id, k, t)| *id == x.id && k == kind && t == text);
+                // Listed once per style and item, as above.
+                let note = Note::new(
+                    NoteKind::StyleItemValueType,
+                    format!(
+                        "style {:?} item {} is left out: its value type has no 2017 form",
+                        s.name, x.id
+                    ),
+                );
+                let note = style_note(note, style_index);
+                if !constant && !notes.iter().any(|n| n.message() == note.message()) {
+                    notes.push(note);
+                }
+                continue;
+            }
+        };
+        more.push(StyleItem {
+            id: x.id,
+            values: vec![value],
+            strokes: None,
+        });
+    }
+    let mut have: HashSet<u32> = items.iter().map(|i| i.id).collect();
+    let mut more: Vec<StyleItem> = more.into_iter().filter(|i| have.insert(i.id)).collect();
+    if !more.is_empty() {
+        items.append(&mut more);
+        // Stable: items of one id keep their order.
+        items.sort_by_key(|i| i.id);
+    }
+    items
+}
+
+impl<'m> Builder<'m> {
     /// A watermark list as item 5001 holds it: the background watermarks,
     /// a null for the model, the overlays; empty without watermarks.
     fn watermark_list(
@@ -2419,17 +3103,25 @@ impl<'m> Builder<'m> {
             let id = b.id();
             written.insert(key, id);
             let image = b.dib(bytes, None);
+            let pid = b.pids.keep_object(b.claims.watermark(w));
+            // The control is hidden unless the image is stretched; the
+            // byte then reads as unset and is written as the file held it.
+            let keep_aspect =
+                w.keep_aspect_ratio || (!w.stretched && b.model.carried.hidden_aspect(w));
             Some(Ptr::new(
                 id,
                 Body::Watermark(Box::new(Watermark17 {
-                    pre: Pre::default(),
+                    pre: Pre {
+                        pid,
+                        ..Default::default()
+                    },
                     zero: 0,
                     path: S16::new(&w.source_file),
                     time: crate::archive_xml::watermark_time(w),
                     position: w.position,
                     tiled: w.tiled as u8,
                     stretched: w.stretched as u8,
-                    keep_aspect: w.keep_aspect_ratio as u8,
+                    keep_aspect: keep_aspect as u8,
                     background: w.background as u8,
                     mask: w.mask as u8,
                     blend: w.blend,
@@ -2445,9 +3137,9 @@ impl<'m> Builder<'m> {
             match one(self, w) {
                 Some(p) if w.background => background.push(p),
                 Some(p) => overlay.push(p),
-                None => self.notes.push(format!(
-                    "watermark {:?} has no image and is left out",
-                    w.name
+                None => self.notes.push(Note::new(
+                    NoteKind::WatermarkWithoutImage,
+                    format!("watermark {:?} has no image and is left out", w.name),
                 )),
             }
         }
@@ -2460,20 +3152,21 @@ impl<'m> Builder<'m> {
     }
 
     /// The saved-property flags a scene is written with.
-    fn scene_flags(&self, s: &Scene) -> u32 {
-        if self.model.container == crate::Container::Stream {
-            s.saved.0
+    fn scene_flags(&self, index: usize, s: &Scene) -> u32 {
+        // From 2018 the word is the archive container's, and every page
+        // saves the environment property (§16.15).
+        if self.release >= Release::R2018 {
+            self.model.newer_scene_word(index, true)
         } else {
-            s.saved.0 & 0x7F
+            (s.saved.0 & SceneProperties::SHARED) | s.stream_flags
         }
     }
 
-    fn scene(&mut self, s: &Scene, style: Ptr, scene_id: u32) -> Ptr {
+    fn scene(&mut self, index: usize, s: &Scene, style: Ptr, scene_id: u32) -> Ptr {
         let model = self.model;
-        // A 2017 scene's flags are its own; a 2026 scene's bits past 64
-        // mean other things there (§16.10), so only the seven properties
-        // of bits 1 to 64 carry over from one.
-        let flags = self.scene_flags(s);
+        // The seven properties of bits 1 to 64 are shared by every release;
+        // the bits past them changed meaning at 2018 (§10.10).
+        let flags = self.scene_flags(index, s);
         let has = |bit: u32| flags & bit != 0;
         let mut body = Scene17 {
             name: S16::new(&s.name),
@@ -2502,7 +3195,7 @@ impl<'m> Builder<'m> {
             thumb_flags: if s.thumbnail.is_some() {
                 [1, 1]
             } else {
-                [1, 0]
+                [model.carried.scene_flag(index, s), 0]
             },
             thumb_kind: s.thumbnail.is_some() as u8,
             thumb: Blob(s.thumbnail.clone().unwrap_or_default()),
@@ -2524,9 +3217,19 @@ impl<'m> Builder<'m> {
                 self.dib_alone(&p.image)
             };
             let id = self.id();
+            let held = model
+                .scenes
+                .iter()
+                .position(|x| std::ptr::eq(x, s))
+                .map(|k| self.claims.photo(k));
+            let pid = self.pids.keep_object(held.unwrap_or_default());
             body.photo = Ptr::new(
                 id,
                 Body::BackgroundImage(Box::new(crate::stream_file::BackgroundImage17 {
+                    pre: Pre {
+                        pid,
+                        ..Default::default()
+                    },
                     path: S16::new(&p.path),
                     image,
                     width: p.width,
@@ -2574,10 +3277,18 @@ impl<'m> Builder<'m> {
                 .filter_map(|p| match b.obj_of_pid.get(p) {
                     Some(&id) => Some(Ptr::Ref(id)),
                     None => {
-                        b.notes.push(format!(
-                            "scene {:?} names {what} {p}, which the file does not hold",
-                            s.name
-                        ));
+                        b.notes.push(
+                            Note::new(
+                                NoteKind::DanglingSceneReference,
+                                format!(
+                                    "scene {:?} names {what} {p}, which the file does not hold",
+                                    s.name
+                                ),
+                            )
+                            .about(crate::Subject::Owner(
+                                crate::OwnerId::Scene(crate::SceneId(index as u32)),
+                            )),
+                        );
                         None
                     }
                 })
@@ -2617,12 +3328,14 @@ impl<'m> Builder<'m> {
             seed: u32::from_le_bytes(crate::env::random_bytes()),
             ..Default::default()
         };
+        f.root[2] = crate::stream_defaults::third_root_word(release);
+        f.declared = crate::stream_defaults::declared_schemas(release)
+            .iter()
+            .map(|&(class, schema)| (class.to_string(), schema))
+            .collect();
         f.guid = self.guid(model.model_guid.as_deref().unwrap_or(""));
         // A 2017 model written as 2017 keeps its own version string.
-        if release.keeps_own_version()
-            && model.container == crate::Container::Stream
-            && model.version.starts_with("{17.")
-        {
+        if release.keeps_own_version() && model.version.starts_with("{17.") {
             f.version = S16::new(&model.version);
         }
         // What the release cannot hold is reported, never refused (§14).
@@ -2631,12 +3344,13 @@ impl<'m> Builder<'m> {
             .iter()
             .flat_map(|r| &r.placed)
             .filter(|p| !p.guid.is_empty())
-            .count();
+            .count()
+            + images_with(model, |o| !o.guid.is_empty());
         if guids > 0 && !release.instance_has_guid() {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::ReleaseLacks(Capability::InstanceGuids), guids, format!(
                 "instance identifiers are not stored by release {}; {guids} instances are written without theirs",
                 release.number()
-            ));
+            )));
         }
         // The stream container stores no arc radius; the reader takes the
         // length of the x axis (§6.4).
@@ -2651,17 +3365,21 @@ impl<'m> Builder<'m> {
             })
             .count();
         if radii > 0 {
-            self.notes.push(format!(
-                "{radii} arcs have a radius that is not the length of their x axis; a \
+            self.notes.push(Note::counted(
+                NoteKind::ArcRadius,
+                radii,
+                format!(
+                    "{radii} arcs have a radius that is not the length of their x axis; a \
                  stream-container file stores no radius, and it is left out"
+                ),
             ));
         }
         let stippled = model.guides.iter().filter(|g| g.stipple != 0xFFFF).count();
         if stippled > 0 && release < Release::R2018 {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::GuideDashPatterns, stippled, format!(
                 "guide dash patterns are not stored by release {}; {stippled} guides are written solid",
                 release.number()
-            ));
+            )));
         }
         let thumbnails = model
             .scenes
@@ -2669,10 +3387,10 @@ impl<'m> Builder<'m> {
             .filter(|s| s.thumbnail.is_some())
             .count();
         if thumbnails > 0 && !release.scene_has_thumbnail() {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::ReleaseLacks(Capability::SceneThumbnails), thumbnails, format!(
                 "scene thumbnails are not stored by release {}; {thumbnails} scenes are written without theirs",
                 release.number()
-            ));
+            )));
         }
         let ft = &model.features;
         let hatched = model
@@ -2682,16 +3400,13 @@ impl<'m> Builder<'m> {
             .filter(|s| s.hatch.is_some())
             .count();
         for (what, n) in [
-            ("hatch patterns", ft.hatch_patterns.len()),
-            ("material hatch patterns", ft.material_hatch.len()),
-            ("instance hatch patterns", ft.instance_hatch.len()),
-            ("section plane hatch patterns", hatched),
+            (Feature::HatchPatterns, ft.hatch_patterns.len()),
+            (Feature::MaterialHatch, ft.material_hatch.len()),
+            (Feature::InstanceHatch, ft.instance_hatch.len()),
+            (Feature::SectionHatch, hatched),
+            (Feature::RenderHatch, ft.render_hatch.is_some() as usize),
             (
-                "the section hatch of the display settings",
-                ft.render_hatch.is_some() as usize,
-            ),
-            (
-                "layer folders",
+                Feature::LayerFolders,
                 if release.space_has_groups() {
                     0
                 } else {
@@ -2699,7 +3414,7 @@ impl<'m> Builder<'m> {
                 },
             ),
             (
-                "layer line styles",
+                Feature::LayerLineStyles,
                 if release.layer_has_style() {
                     0
                 } else {
@@ -2707,25 +3422,32 @@ impl<'m> Builder<'m> {
                 },
             ),
             (
-                "layer page behaviors",
+                Feature::LayerPageBehavior,
                 if release.layer_has_words() {
                     0
                 } else {
                     ft.layer_page_behavior.len()
                 },
             ),
-            ("the coordinate reference system", ft.crs.is_some() as usize),
-            ("physically based materials", ft.material_pbr.len()),
-            ("environments", ft.environments.len()),
+            (Feature::Crs, ft.crs.is_some() as usize),
+            // An entry without content is reported by its promo state.
             (
-                "page environments",
+                Feature::PbrMaterials,
+                ft.material_pbr
+                    .iter()
+                    .filter(|(_, p)| p.has_content())
+                    .count(),
+            ),
+            (Feature::Environments, ft.environments.len()),
+            (
+                Feature::PageEnvironments,
                 ft.scene_environment
                     .iter()
                     .filter(|(_, p)| ft.uses_page_environment(p))
                     .count(),
             ),
             (
-                "page extras",
+                Feature::PageExtras,
                 ft.scene_pages
                     .iter()
                     .filter(|(_, x)| {
@@ -2736,18 +3458,36 @@ impl<'m> Builder<'m> {
                     })
                     .count(),
             ),
-            ("current style records", ft.current_style.is_some() as usize),
-            ("snaps", ft.snaps.len()),
-            ("procedures", ft.procedures.len()),
-            ("procedure kinds", ft.procedure_kinds.len()),
+            (Feature::CurrentStyle, ft.current_style.is_some() as usize),
+            // A release without styles stores no modified flag (§14, 3 to 5).
+            (
+                Feature::ModifiedStyle,
+                (!release.has_styles() && model.modified_flag()) as usize,
+            ),
+            (Feature::Snaps, ft.snaps.len()),
+            (Feature::Procedures, ft.procedures.len()),
+            (Feature::ProcedureKinds, ft.procedure_kinds.len()),
         ] {
             if n > 0 {
-                self.notes.push(format!(
-                    "{what} are not stored by release {}; {n} written without them",
-                    release.number()
+                self.notes.push(Note::counted(
+                    NoteKind::ReleaseLacksFeature(what),
+                    n,
+                    format!(
+                        "{} are not stored by release {}; {n} written without them",
+                        what.describe(),
+                        release.number()
+                    ),
                 ));
             }
         }
+        self.notes
+            .extend(crate::archive_build_features::promo_state_note(
+                model,
+                &model.carried,
+                false,
+                crate::PbrMaterial::has_content,
+                &format!("release {}", release.number()),
+            ));
         f.tail_count = 1 + model
             .geometry
             .iter()
@@ -2762,12 +3502,43 @@ impl<'m> Builder<'m> {
         lost.sort_unstable();
         lost.dedup();
         if !lost.is_empty() {
-            self.notes.push(format!(
+            self.notes.push(Note::new(NoteKind::DisplaySettingsDefault, format!(
                 "display settings are not stored by release {}: {} are written as the default document's",
                 release.number(),
                 lost.join(", ")
-            ));
+            )));
         }
+        // A release with styles holds section fill in them, and before 2018
+        // a scene's block has no byte for its own, switch or colour.
+        if release.has_styles() && release < Release::R2018 {
+            let fill = |ro: &RenderingOptions| ro.section_fill;
+            let shown = model.rendering.as_ref().and_then(fill).unwrap_or(false);
+            let colour = |ro: &RenderingOptions| ro.section_fill_color;
+            // A view that holds no colour shows the style constant,
+            // opaque black.
+            let shown_colour = model.rendering.as_ref().and_then(colour);
+            let shown_colour = shown_colour.unwrap_or([0, 0, 0, 255]);
+            let n = model
+                .scenes
+                .iter()
+                .filter_map(|s| s.rendering.as_ref())
+                .filter(|ro| {
+                    fill(ro).is_some_and(|own| own != shown)
+                        || colour(ro).is_some_and(|own| own != shown_colour)
+                })
+                .count();
+            if n > 0 {
+                self.notes.push(Note::counted(
+                    NoteKind::SceneSectionFill,
+                    n,
+                    format!(
+                        "section fills of scenes are not stored by release {}; {n} scenes written without their own",
+                        release.number()
+                    ),
+                ));
+            }
+        }
+        self.notes.extend(scene_own_settings_notes(model, release));
         // The settings and lists a stream file has no record for (§16.8):
         // the definition, hatch-pattern and environment lists and the
         // hatch patterns always, the line styles before 2019, the layer
@@ -2797,16 +3568,19 @@ impl<'m> Builder<'m> {
             .collect::<std::collections::HashSet<_>>()
             .len();
         if settings_owners > 0 {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::SettingsDictionarySets, settings_owners, format!(
                 "{settings_owners} dictionary sets of lists or settings (the definition, hatch pattern or environment list, hatch patterns, or what the release lacks: line styles, layer folders, styles) are not stored by release {}",
                 release.number()
-            ));
+            )));
         }
         if !release.has_option_sets() {
             if model.preview.is_some() {
-                self.notes.push(format!(
-                    "the document preview image is not stored by release {}",
-                    release.number()
+                self.notes.push(Note::new(
+                    NoteKind::ReleaseLacks(Capability::Preview),
+                    format!(
+                        "the document preview image is not stored by release {}",
+                        release.number()
+                    ),
                 ));
             }
             let props = model
@@ -2816,16 +3590,22 @@ impl<'m> Builder<'m> {
                 .flat_map(|a| &a.dictionaries)
                 .any(|d| d.name == "ModelProperties");
             if props {
-                self.notes.push(format!(
-                    "the ModelProperties dictionary is not stored by release {}",
-                    release.number()
+                self.notes.push(Note::new(
+                    NoteKind::ReleaseLacks(Capability::Preview),
+                    format!(
+                        "the ModelProperties dictionary is not stored by release {}",
+                        release.number()
+                    ),
                 ));
             }
         }
         if !release.has_view_watermarks() && model.anti_aliased_textures == Some(false) {
-            self.notes.push(format!(
-                "the anti-aliased textures setting is not stored by release {}; it reads as on",
-                release.number()
+            self.notes.push(Note::new(
+                NoteKind::ReleaseLacks(Capability::AntiAliasedTextures),
+                format!(
+                    "the anti-aliased textures setting is not stored by release {}; it reads as on",
+                    release.number()
+                ),
             ));
         }
         if release.has_attributes()
@@ -2836,17 +3616,23 @@ impl<'m> Builder<'m> {
                 .any(|a| crate::matdict::flagged(a.dictionaries.iter()) > 0)
                 || self.cut.values().any(|c| c.flags > 0))
         {
-            self.notes.push(format!(
-                "dictionary flags are not stored by release {}",
-                release.number()
+            self.notes.push(Note::new(
+                NoteKind::DictionaryFlags,
+                format!(
+                    "dictionary flags are not stored by release {}",
+                    release.number()
+                ),
             ));
         }
         if !release.definition_has_extra()
             && model.definitions.iter().any(|d| d.behavior.extra != 0)
         {
-            self.notes.push(format!(
-                "the behavior word after a definition's bits is not stored by release {}",
-                release.number()
+            self.notes.push(Note::new(
+                NoteKind::DefinitionBehaviorWord,
+                format!(
+                    "the behavior word after a definition's bits is not stored by release {}",
+                    release.number()
+                ),
             ));
         }
         if !release.definition_has_bits()
@@ -2855,10 +3641,10 @@ impl<'m> Builder<'m> {
                 .iter()
                 .any(|d| d.behavior.always_faces_camera || d.behavior.shadows_face_sun)
         {
-            self.notes.push(format!(
+            self.notes.push(Note::new(NoteKind::ReleaseLacks(Capability::DefinitionBehavior), format!(
                 "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release {}",
                 release.number()
-            ));
+            )));
         }
         let bounded = model
             .guides
@@ -2866,10 +3652,10 @@ impl<'m> Builder<'m> {
             .filter(|g| g.bounds != [-1e30, 1e30])
             .count();
         if bounded > 0 && !release.guide_has_tail() {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::ReleaseLacks(Capability::GuideBounds), bounded, format!(
                 "guide-line bounds are not stored by release {}; {bounded} guides are written unbounded",
                 release.number()
-            ));
+            )));
         }
         // A release before 4 holds the direction to the target, which
         // reads back as the point one inch along it (§14).
@@ -2886,26 +3672,34 @@ impl<'m> Builder<'m> {
             })
             .count();
         if distant > 0 && !release.camera_is_object() {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::ReleaseLacks(Capability::CameraTargetDistance), distant, format!(
                 "the distance from a camera to its target is not stored by release {}; {distant} cameras are written with the target one inch from the eye",
                 release.number()
-            ));
+            )));
         }
         if model.selected_scene.is_some() && !release.has_selected_scene() {
-            self.notes.push(format!(
-                "the selected scene is not stored by release {}",
-                release.number()
+            self.notes.push(Note::new(
+                NoteKind::ReleaseLacks(Capability::SelectedScene),
+                format!(
+                    "the selected scene is not stored by release {}",
+                    release.number()
+                ),
             ));
         }
         let named = model
             .instances
             .iter()
             .filter(|i| i.pid != 0 && i.name.as_ref().is_some_and(|n| !n.is_empty()))
-            .count();
+            .count()
+            + images_with(model, |o| !o.name.is_empty());
         if named > 0 && !release.instance_has_name() {
-            self.notes.push(format!(
-                "instance names are not stored by release {}; {named} are left out",
-                release.number()
+            self.notes.push(Note::counted(
+                NoteKind::ReleaseLacks(Capability::InstanceNames),
+                named,
+                format!(
+                    "instance names are not stored by release {}; {named} are left out",
+                    release.number()
+                ),
             ));
         }
         let locked = model
@@ -2913,11 +3707,16 @@ impl<'m> Builder<'m> {
             .iter()
             .flat_map(|g| &g.placed)
             .filter(|p| p.locked)
-            .count();
+            .count()
+            + images_with(model, |o| o.locked);
         if locked > 0 && !release.drawbase_has_locked() {
-            self.notes.push(format!(
-                "locks are not stored by release {}; {locked} instances are written unlocked",
-                release.number()
+            self.notes.push(Note::counted(
+                NoteKind::ReleaseLacks(Capability::Locking),
+                locked,
+                format!(
+                    "locks are not stored by release {}; {locked} instances are written unlocked",
+                    release.number()
+                ),
             ));
         }
         let n = model
@@ -2926,16 +3725,24 @@ impl<'m> Builder<'m> {
             .filter(|s| s.match_photo.is_some())
             .count();
         if n > 0 && !release.scene_has_photo() {
-            self.notes.push(format!(
-                "matched photos are not stored by release {}; {n} are left out",
-                release.number()
+            self.notes.push(Note::counted(
+                NoteKind::ReleaseLacks(Capability::ScenePhotos),
+                n,
+                format!(
+                    "matched photos are not stored by release {}; {n} are left out",
+                    release.number()
+                ),
             ));
         }
         if !model.styles.is_empty() && !release.has_styles() {
-            self.notes.push(format!(
-                "styles are not stored by release {}; {} are left out",
-                release.number(),
-                model.styles.len()
+            self.notes.push(Note::counted(
+                NoteKind::ReleaseLacks(Capability::Styles),
+                model.styles.len(),
+                format!(
+                    "styles are not stored by release {}; {} are left out",
+                    release.number(),
+                    model.styles.len()
+                ),
             ));
         }
         let dimension_style = model
@@ -2947,18 +3754,21 @@ impl<'m> Builder<'m> {
                 .iter()
                 .any(|d| d.font.is_some() || d.aligned || d.arrow != 0);
         if dimension_style && !release.dimension_has_font() {
-            self.notes.push(format!(
+            self.notes.push(Note::new(NoteKind::ReleaseLacks(Capability::DimensionFonts), format!(
                 "dimension fonts, alignment, arrows and text positions are not stored by release {}",
                 release.number()
-            ));
+            )));
         }
         let screen_text = model.text_defaults.as_ref().is_some_and(|t| {
             t.screen_font.is_some() || ![[0; 4], [63, 63, 63, 255]].contains(&t.screen_text_color)
         });
         if screen_text && !release.has_screen_text() {
-            self.notes.push(format!(
-                "the screen-text font and color are not stored by release {}",
-                release.number()
+            self.notes.push(Note::new(
+                NoteKind::ReleaseLacks(Capability::ScreenTextDefaults),
+                format!(
+                    "the screen-text font and color are not stored by release {}",
+                    release.number()
+                ),
             ));
         }
         if release.font_tail_len() < 15
@@ -2966,9 +3776,12 @@ impl<'m> Builder<'m> {
                 f.model_height || ![0.0, crate::Font::DEFAULT_HEIGHT_M].contains(&f.height_m)
             })
         {
-            self.notes.push(format!(
-                "font heights are not stored by release {}",
-                release.number()
+            self.notes.push(Note::new(
+                NoteKind::ReleaseLacks(Capability::FontHeights),
+                format!(
+                    "font heights are not stored by release {}",
+                    release.number()
+                ),
             ));
         }
         let two_point = model
@@ -2977,9 +3790,12 @@ impl<'m> Builder<'m> {
             .chain(model.scenes.iter().filter_map(|s| s.camera.as_ref()))
             .any(|c| c.two_point_perspective || c.scale_2d != 1.0 || c.offset_2d != [0.0; 2]);
         if two_point && release.camera_tail_len() < 33 {
-            self.notes.push(format!(
-                "two-point perspective and the 2D zoom and pan are not stored by release {}",
-                release.number()
+            self.notes.push(Note::new(
+                NoteKind::ReleaseLacks(Capability::CameraView),
+                format!(
+                    "two-point perspective and the 2D zoom and pan are not stored by release {}",
+                    release.number()
+                ),
             ));
         }
         let qualities = model.materials.iter().any(|m| {
@@ -2992,9 +3808,12 @@ impl<'m> Builder<'m> {
             )
         });
         if qualities && !release.dib_has_quality() {
-            self.notes.push(format!(
-                "JPEG qualities are not stored by release {}",
-                release.number()
+            self.notes.push(Note::new(
+                NoteKind::JpegQualities,
+                format!(
+                    "JPEG qualities are not stored by release {}",
+                    release.number()
+                ),
             ));
         }
         let photos = model
@@ -3004,16 +3823,24 @@ impl<'m> Builder<'m> {
             .filter(|p| p.width != 0 || p.height != 0 || p.time != 0)
             .count();
         if photos > 0 && !release.photo_has_size() && release.scene_has_photo() {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(
+                NoteKind::ReleaseLacks(Capability::ScenePhotoSize),
+                photos,
+                format!(
                 "matched-photo sizes and times are not stored by release {}; {photos} are left out",
                 release.number()
+            ),
             ));
         }
         if !model.classifications.is_empty() && !release.has_schema_list() {
-            self.notes.push(format!(
-                "classification schemas are not stored by release {}; {} are left out",
-                release.number(),
-                model.classifications.len()
+            self.notes.push(Note::counted(
+                NoteKind::ClassificationSchemas,
+                model.classifications.len(),
+                format!(
+                    "classification schemas are not stored by release {}; {} are left out",
+                    release.number(),
+                    model.classifications.len()
+                ),
             ));
         }
 
@@ -3075,6 +3902,7 @@ impl<'m> Builder<'m> {
                 ],
             },
         ];
+        f.options_version = crate::stream_defaults::option_sets_version(release);
         // Area and volume units, which a 2017 file holds when a later
         // SketchUp saved it, after the entries every file has; SketchUp
         // 2017 ignores them (§16.12).
@@ -3088,6 +3916,25 @@ impl<'m> Builder<'m> {
             if let Some(v) = v {
                 units.push(entry(key, AttrVal::I32(v as i32)));
             }
+        }
+        if crate::stream_defaults::has_print_options(release) {
+            let print = OptionSet {
+                name: "PrintOptions".into(),
+                entries: self.carried.print_options().to_vec(),
+            };
+            f.option_sets.insert(2, print);
+        }
+        let written = (f.option_sets.iter())
+            .flat_map(|s| {
+                let name = s.name.text();
+                (s.entries.iter()).map(move |e| (name.clone(), e.key.text()))
+            })
+            .collect();
+        if model.carried.loses_option_pairs(&written) {
+            self.notes.push(crate::carried::replaced_note(
+                crate::CarriedFamily::OptionSet,
+                1,
+            ));
         }
         // The model's own dictionaries: `ModelProperties` in the
         // properties container, the rest with the model's space. A
@@ -3188,12 +4035,12 @@ impl<'m> Builder<'m> {
                 some => model.definitions.iter().any(|d| d.map_index == some),
             };
             if !owned {
-                self.notes.push(format!(
+                self.notes.push(Note::new(NoteKind::RunWithoutDefinition, format!(
                     "a run of {} edges and {} faces belongs to definition map index {:?}, which no definition has, and is left out",
                     r.mesh.edges.len(),
                     r.mesh.faces.len(),
                     r.def_index
-                ));
+                )));
             }
         }
         let empty = empty_run(None);
@@ -3244,9 +4091,9 @@ impl<'m> Builder<'m> {
             }
         }
         if renewed > 0 {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::RenewedStyleIdentifier, renewed, format!(
                 "{renewed} styles shared an identifier with an earlier style and are written with new ones"
-            ));
+            )));
         }
         let active_style = model
             .active_style
@@ -3280,28 +4127,45 @@ impl<'m> Builder<'m> {
         let mut bodies: Vec<Option<Once>> = (0..styles.len()).map(|_| None).collect();
         for &i in &order {
             let s = styles[i].clone();
-            let (mut body, _) = self.style(&s, &s.settings, &s.watermarks, &mut written);
+            let index = (i < model.styles.len()).then_some(i);
+            let replay = index.and_then(|i| self.style_replay(i, &s));
+            let (mut body, _) = self.style(
+                index,
+                &s,
+                &s.settings,
+                &s.watermarks,
+                &mut written,
+                replay.as_ref(),
+                None,
+            );
             body.pre.attrs = self.container(crate::Owner::Style(i), Vec::new());
+            // The default style made here has no id.
+            let id = (i < model.styles.len()).then(|| self.claims.style(i));
+            body.pre.pid = self.pids.keep_object(id.unwrap_or_default());
             bodies[i] = Some(Once {
                 id: self.id(),
                 body: Some(Body::Style(Box::new(body))),
             });
         }
         self.styles = bodies.into_iter().flatten().collect();
+        if release >= Release::R2018 {
+            self.notes.extend(model.stream_flags_note(true));
+        }
         let scene_ids: Vec<u32> = model.scenes.iter().map(|_| self.id()).collect();
         for (k, s) in model.scenes.iter().enumerate() {
             let style = match scene_style[k] {
                 Some(i) if release.has_styles() => self.styles[i].ptr(),
                 _ => Ptr::Null,
             };
-            let mut scene = self.scene(s, style, scene_ids[k]);
+            let mut scene = self.scene(k, s, style, scene_ids[k]);
             if let Ptr::New(o) = &mut scene {
                 if let Body::Scene(b) = &mut o.body {
                     b.pre.attrs = self.container(crate::Owner::Scene(k), Vec::new());
+                    b.pre.pid = self.pids.keep_object(self.claims.scene(k));
                     // A scene writes a sub-record only for a saved property
                     // (style and fog 2, shadows 4, axes 8); the dictionaries
                     // of one it does not write are left out and counted.
-                    let flags = self.scene_flags(s);
+                    let flags = self.scene_flags(k, s);
                     for (bit, owner) in [
                         (2, crate::Owner::SceneRendering(k)),
                         (4, crate::Owner::SceneShadowInfo(k)),
@@ -3324,6 +4188,14 @@ impl<'m> Builder<'m> {
             }
             f.scenes.push(scene);
         }
+        let shown = f.scenes.iter().rev().find_map(|p| match p {
+            Ptr::New(o) => match &o.body {
+                Body::Scene(page) => page.photo.id(),
+                _ => None,
+            },
+            _ => None,
+        });
+        f.view_photo = shown.map_or(Ptr::Null, Ptr::Ref);
         f.scenes_pre.attrs = self.container(crate::Owner::Scenes, Vec::new());
         f.selected_scene = model
             .selected_scene
@@ -3377,21 +4249,23 @@ impl<'m> Builder<'m> {
         }
         f.active_style = Ptr::Ref(self.styles[active_style].id);
         let current = styles[active_style].clone();
+        let index = model.active_style.filter(|&i| i < model.styles.len());
+        let settings = model.rendering.as_ref().unwrap_or(&current.settings);
+        let replay = self.current_replay(index, &current, settings);
+        self.working_replaced += self.current_guid_replaced(&current);
         let (body, current_watermarks) = self.style(
+            index,
             &current,
-            model.rendering.as_ref().unwrap_or(&current.settings),
+            settings,
             &model.watermarks,
             &mut written,
+            replay.as_ref(),
+            model.rendering.as_ref(),
         );
         let mut body = body;
         body.pre.attrs = self.container(crate::Owner::CurrentStyle, Vec::new());
         f.current_style = Ptr::new(self.id(), Body::Style(Box::new(body)));
-        f.style_changed = (model.watermarks != current.watermarks
-            || model
-                .rendering
-                .as_ref()
-                .map(|r| r.style_view() != current.settings.style_view())
-                .unwrap_or(false)) as u32;
+        f.style_changed = model.modified_flag() as u32;
         // A release without the view's list keeps the watermarks in the
         // current style alone (§14, 6 → 7).
         if release.has_view_watermarks() {
@@ -3421,56 +4295,135 @@ impl<'m> Builder<'m> {
 
     /// The file and its notes, with the next persistent id to give out.
     fn finish(mut self, mut f: File17) -> Result<Built, Error> {
+        if self.pids.next > u64::from(u32::MAX) {
+            return Err(Error::invalid_input(format!(
+                "model cannot be written: no persistent id past {} is left",
+                u32::MAX
+            )));
+        }
         f.root[3] = self.pids.max.saturating_add(1);
         let release = self.release;
         if self.lost_dictionaries > 0 {
-            self.notes.push(format!(
-                "attribute dictionaries are not stored by release {}; {} are left out",
-                release.number(),
-                self.lost_dictionaries
+            self.notes.push(Note::counted(
+                NoteKind::ReleaseLacks(Capability::Attributes),
+                self.lost_dictionaries,
+                format!(
+                    "attribute dictionaries are not stored by release {}; {} are left out",
+                    release.number(),
+                    self.lost_dictionaries
+                ),
             ));
         }
         if self.lost_deep > 0 {
             self.notes.push(deep_note(self.lost_deep));
         }
+        let replaced = self.model.carried.arcs().circles_lost(self.model)
+            + self.opaque_replaced
+            + (self.carried.opaque_entities()).saturating_sub(self.opaque_used.len());
+        if replaced > 0 {
+            self.notes.push(crate::carried::replaced_note(
+                crate::CarriedFamily::UndecodedField,
+                replaced,
+            ));
+        }
+        if self.working_replaced > 0 {
+            self.notes.push(crate::carried::replaced_note(
+                crate::CarriedFamily::WorkingStyle,
+                self.working_replaced,
+            ));
+        }
         let unknown = self.model.carried.unknown_count();
         if unknown > 0 {
             self.notes.push(crate::carried::unknown_note(unknown));
         }
-        if self.lost_unsaved > 0 {
-            self.notes.push(format!(
-                "{} dictionaries of scene style, shadow or axes settings are left out: the scene does not save that property",
-                self.lost_unsaved
+        let held = &self.model.carried.values;
+        if held.loses_meta_77(self.model, &Default::default(), None) {
+            self.notes.push(crate::carried::replaced_note(
+                crate::CarriedFamily::MetaString,
+                1,
             ));
         }
+        let display = usize::from(held.loses_dimension_word(self.model, &Default::default()));
+        let lost = self.model.carried.lost_at_stream(self.model, &self.carried);
+        self.notes.extend(crate::carried::lost::notes_of(&lost));
+        if display > 0 {
+            self.notes
+                .push(crate::carried::display_record_note(display));
+        }
+        if self.lost_unsaved > 0 {
+            self.notes.push(Note::counted(NoteKind::SceneUnsavedSettings, self.lost_unsaved, format!(
+                "{} dictionaries of scene style, shadow or axes settings are left out: the scene does not save that property",
+                self.lost_unsaved
+            )));
+        }
         if self.lost_placements > 0 {
-            self.notes.push(format!(
+            self.notes.push(Note::counted(NoteKind::ReleaseLacks(Capability::TexturePosition), self.lost_placements, format!(
                 "texture placements are not stored by release {}; {} faces are written without theirs",
                 release.number(),
                 self.lost_placements
-            ));
+            )));
         }
         // Before release 4 the cameras hold a direction, and each curve
         // names its first and last edge, the last written in the curve
         // where it is new (§14): the file is written with every object
-        // where its first reference falls, and read back as built.
-        if !release.camera_is_object() || release.curve_has_ends() {
+        // where its first reference falls, and read back as built. So is a
+        // file whose entity lists keep the order read, which can name an
+        // object before the entity built to hold it (C5).
+        let release_pass = !release.camera_is_object() || release.curve_has_ends();
+        if release_pass || self.reordered {
             // Read back first, so that the ids follow the stream.
-            f = File17::read(&f.write()?)?;
-            let mut table = crate::stream_file::flatten(&mut f);
-            for b in table.values_mut() {
-                if let Body::Camera(c) = b {
-                    if !release.camera_is_object() {
-                        crate::stream_file::camera_direction(c);
+            let census = crate::census::is_recording();
+            let (bytes, written) = if self.reordered {
+                let mut flat = f.clone();
+                let table = crate::stream_file::flatten(&mut flat);
+                crate::stream_file::write_flat_slots(&flat, table)?
+            } else {
+                f.write_slots()?
+            };
+            let first = census.then(|| crate::census::slot_map(&f, &written));
+            f = File17::read(&bytes)?;
+            if release_pass {
+                let mut table = crate::stream_file::flatten(&mut f);
+                if !release.camera_is_object() {
+                    let held = held_directions(self.model);
+                    for b in table.values_mut() {
+                        if let Body::Camera(c) = b {
+                            match held.get(&c.body[..48]) {
+                                Some(direction) => {
+                                    for (k, v) in direction.iter().enumerate() {
+                                        put(&mut c.body, 24 + 8 * k, &v.to_le_bytes());
+                                    }
+                                }
+                                None => crate::stream_file::camera_direction(c),
+                            }
+                        }
                     }
                 }
+                if release.curve_has_ends() {
+                    crate::stream_file::link_curve_ends(&mut table);
+                }
+                let (bytes, slots) = crate::stream_file::write_flat_slots(&f, table)?;
+                f = File17::read(&bytes)?;
+                // The census's slot map: model id to the slot read back,
+                // then to the slot written (the object ids of the file read
+                // back are its slots).
+                if let Some(first) = first {
+                    let local = crate::census::LOCAL;
+                    let at = |id: u32| slots.get(&(id - local)).map(|&s| local + (s & 0x7FFF_FFFF));
+                    crate::census::composed_slots(
+                        first
+                            .into_iter()
+                            .filter_map(|(m, s)| Some((m, at(s)?)))
+                            .collect(),
+                    );
+                }
+            } else if let Some(first) = first {
+                // The file read back writes every object at the slot it
+                // was read from.
+                crate::census::composed_slots(first);
             }
-            if release.curve_has_ends() {
-                crate::stream_file::link_curve_ends(&mut table);
-            }
-            let bytes = crate::stream_file::write_flat(&f, table)?;
-            f = File17::read(&bytes)?;
         }
+        crate::carried::lost::merge_notes(&mut self.notes);
         Ok(Built {
             file: f,
             notes: self.notes,
@@ -3518,14 +4471,6 @@ impl<'m> Builder<'m> {
     }
 }
 
-fn default_layer() -> crate::Layer {
-    crate::Layer {
-        name: "Layer0".into(),
-        visible: true,
-        rgba: [255, 84, 84, 255],
-    }
-}
-
 fn empty_run(def_index: Option<usize>) -> GeometryRun {
     GeometryRun {
         start: 0,
@@ -3559,6 +4504,8 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
             Release::grammar_releases()
         )));
     }
+    // What the model carries, held to the model as it was handed over.
+    let carried = model.carried.matching(model);
     // A tree nested past the limit is cut before anything walks or copies
     // it.
     let (model, cut) = model.within_nesting();
@@ -3574,8 +4521,9 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
         run_of_def: runs_by_def(model),
         release,
         next_id: 0,
+        claims: Claims::of(model),
         pids: Pids {
-            next: max_pid.saturating_add(1).max(1),
+            next: u64::from(max_pid) + 1,
             used: HashSet::new(),
             max: 0,
         },
@@ -3613,12 +4561,20 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
             }
             by_owner
         },
+        carried,
+        opaque_used: HashSet::new(),
+        reordered: false,
+        opaque_replaced: 0,
+        working_replaced: 0,
     };
-    for f in &fonts {
+    for (i, f) in fonts.iter().enumerate() {
         let id = b.id();
+        let mut body = font(f);
+        // The default font made here has no id.
+        body.pre.pid = b.pids.keep_object(b.claims.font(i));
         b.fonts.push(Once {
             id,
-            body: Some(Body::Font(font(f))),
+            body: Some(Body::Font(body)),
         });
     }
     b.build()
@@ -3628,6 +4584,15 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
 /// 255, truncated.
 pub(crate) fn alpha_byte(opacity: f64) -> u8 {
     (opacity.clamp(0.0, 1.0) * 255.0) as u8
+}
+
+/// A style item's note is about the style it is in: the list index of the
+/// style when the model holds that style, else no subject.
+fn style_note(note: Note, style_index: Option<usize>) -> Note {
+    match style_index {
+        Some(i) => note.about(Subject::Owner(OwnerId::Style(StyleId(i as u32)))),
+        None => note,
+    }
 }
 
 #[cfg(test)]

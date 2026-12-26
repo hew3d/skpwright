@@ -35,7 +35,8 @@ pub struct Features {
     pub layer_folders: Vec<LayerFolder>,
     /// The current-settings style record (`0x6978 > 0x697b`) when it is
     /// not the plain copy of the active style: another name or description
-    /// (a renamed style leaves it behind), or the modified flag set.
+    /// (a renamed style leaves it behind). The modified flag alone makes
+    /// no record ([`Model::style_modified`](crate::Model::style_modified)).
     pub current_style: Option<CurrentStyle>,
     /// `(index into RawModel::layers, index into the file's line style list)`:
     /// the layers that name a line style (`0x3c91`). The list holds the
@@ -169,7 +170,8 @@ impl Features {
 /// ([`since`](Self::since)) and the notes of a writer that leaves it out.
 /// Most are fields of `unstable::raw::Features`; [`SectionHatch`](Self::SectionHatch)
 /// and [`DefaultSectionFillStyle`](Self::DefaultSectionFillStyle) are on
-/// the section planes and the display settings
+/// the section planes and the display settings, and
+/// [`ModifiedStyle`](Self::ModifiedStyle) on the model
 /// ([`Model::features_used`](crate::Model::features_used)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Feature {
@@ -188,7 +190,11 @@ pub enum Feature {
     /// `Features::current_style`: the current-settings style record apart
     /// from the active style's (§16.14).
     CurrentStyle,
-    /// The modified flag of `Features::current_style`.
+    /// The model's modified flag
+    /// ([`Model::style_modified`](crate::Model::style_modified)): its
+    /// current settings differ from the active style. It is held with a
+    /// current-settings record or without, by every release with styles
+    /// (§10.7, §16.14).
     ModifiedStyle,
     /// `Features::layer_line_styles` (§16.18).
     LayerLineStyles,
@@ -221,6 +227,30 @@ pub enum Feature {
 }
 
 impl Feature {
+    /// Every feature, each once, in declaration order.
+    pub(crate) const ALL: &'static [Feature] = &[
+        Feature::HatchPatterns,
+        Feature::MaterialHatch,
+        Feature::InstanceHatch,
+        Feature::SectionHatch,
+        Feature::RenderHatch,
+        Feature::LayerFolders,
+        Feature::CurrentStyle,
+        Feature::ModifiedStyle,
+        Feature::LayerLineStyles,
+        Feature::LayerPageBehavior,
+        Feature::Crs,
+        Feature::PbrMaterials,
+        Feature::OcclusionMaps,
+        Feature::Environments,
+        Feature::PageEnvironments,
+        Feature::PageExtras,
+        Feature::Snaps,
+        Feature::Procedures,
+        Feature::ProcedureKinds,
+        Feature::DefaultSectionFillStyle,
+    ];
+
     /// The first release, as a version label's major and minor numbers,
     /// whose saves hold the feature as the model has it: measured on saves
     /// of 2021 to 2025, else 27, which `corpus/2027` shows. No save of
@@ -283,7 +313,11 @@ pub struct CurrentStyle {
     pub description: String,
     /// The u8 `0x697c`: set while the current settings differ from the
     /// active style in a setting the style holds; a setting changed and
-    /// changed back, or the style updated, clears it (§16.14).
+    /// changed back, or the style updated, clears it (§16.14). The same
+    /// value as the model's
+    /// ([`Model::style_modified`](crate::Model::style_modified)), which
+    /// holds it with a record or without
+    /// ([`Feature::ModifiedStyle`]).
     pub modified: bool,
 }
 

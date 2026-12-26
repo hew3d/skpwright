@@ -244,6 +244,20 @@ impl SceneMut<'_> {
         Ok(())
     }
 
+    /// Set the flags a stream-container file of 2017 or earlier holds past
+    /// the seven shared properties. `InvalidInput` for a value with a bit of `0x7F` set.
+    pub fn set_stream_flags(&mut self, flags: u32) -> Result<(), Error> {
+        if flags & SceneProperties::SHARED != 0 {
+            return Err(Error::invalid_input(
+                "a stream flag is a bit past 0x7F".into(),
+            ));
+        }
+        if self.held().stream_flags != flags {
+            self.raw().stream_flags = flags;
+        }
+        Ok(())
+    }
+
     /// Bring the page's environment entry in step with whether it saves the
     /// property.
     fn save_environment(&mut self, on: bool) {

@@ -18,9 +18,10 @@ import re
 import subprocess
 import sys
 
-# The rows: every confirmed build of 21 to 25, and for 26 and 27 the two the
-# writer already writes.
-LATER_ROWS = ("26.2.0 r17 web", "27.0.267 r18 desktop")
+# The rows: every confirmed build of 21 to 25, and for 26 and 27 those the
+# writer writes. A later row the collection holds no save of is measured from
+# `corpus/` alone.
+LATER_ROWS = ("26.2.0 r17 web", "27.0.0 r18 web", "27.0.267 r18 desktop")
 
 # A rule and the keys of `rules_by_build` that show it.
 RULES = [
@@ -126,6 +127,7 @@ def slice_of(values, show=rust_str):
 
 def rows_of(d, c):
     builds = [b for b in d["builds"] if int(b.split(".")[0]) < 26 or b in LATER_ROWS]
+    builds += [b for b in LATER_ROWS if b not in d["builds"]]
     first = {}
     for rule, pair in FIRST_RULES:
         shown = [key(b.split()[0]) for b, tags in d["tags_by_build"].items() if pair in tags]
@@ -136,8 +138,9 @@ def rows_of(d, c):
     for b in builds:
         label, rev, line = b.split()
         rev = int(rev[1:])
-        n = d["builds"][b]["n"]
-        shown = d["rules_by_build"][b]
+        src = d if b in d["builds"] else c
+        n = src["builds"][b]["n"]
+        shown = src["rules_by_build"][b]
         vals = {}
         for name, keys in RULES:
             count = {}
@@ -156,12 +159,12 @@ def rows_of(d, c):
         for rule, k in HELD_RULES:
             vals[rule] = shown[k].get("True", 0) > 0 or (
                 b in LATER_ROWS and c["rules_by_build"][b][k].get("True", 0) > 0)
-        meta = d["meta_by_build"][b]
+        meta = src["meta_by_build"][b]
 
         def seen(tag):
             return sorted(int(v) for v in meta[tag])
 
-        history = d["history"][b]
+        history = src["history"][b]
         if b == "27.0.267 r18 desktop":
             app = "SketchUp Client (MacQt) 27.0.267"
         elif line == "web":
@@ -172,14 +175,14 @@ def rows_of(d, c):
                   for x in history["last_cd"] if x != "None"]
 
         def names(kind, content):
-            t = d[kind][b]
+            t = src[kind][b]
             files = t["files_with_xml"]
             required = sorted(k for k, x in t["names"].items() if x >= files and not content(k))
             return required, sorted(t["names"])
 
         mr, mu = names("material_names_by_build", content_material)
         sr, su = names("style_names_by_build", content_style)
-        items = d["style_items_by_build"][b]
+        items = src["style_items_by_build"][b]
         ir = sorted(int(k) for k, x in items.items() if x >= n)
         iu = sorted(int(k) for k in items)
         # The two rows of 26 and 27 also answer to the corpus's own saves of

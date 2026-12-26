@@ -84,6 +84,32 @@ pub(crate) struct Frame {
     pub entities: (u32, u32),
 }
 
+/// A field of a display settings block that no setting holds, as a file
+/// holds it ([`crate::stream_build::RENDERING_UNDECODED`] and the tail
+/// after the view's block).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Constant {
+    /// Whose block: the view's or a scene's.
+    pub block: &'static str,
+    /// The field's offset in the 2017 block; the tail's is the block's
+    /// length.
+    pub off17: usize,
+    /// Where the file holds it.
+    pub at: usize,
+    pub len: usize,
+}
+
+impl Constant {
+    /// The bytes the writer writes there.
+    pub fn written(&self) -> &'static [u8] {
+        use crate::stream_build::{RENDERING, RENDERING_TAIL};
+        match self.off17.checked_sub(RENDERING.len()) {
+            Some(at) => &RENDERING_TAIL[at..at + self.len],
+            None => &RENDERING[self.off17..self.off17 + self.len],
+        }
+    }
+}
+
 /// What a reader that collects ([`Ar::collector`]) holds when the file
 /// is read: every object as the entity the model is built from, by
 /// slot, and the records of the classes the settings are read from.
@@ -102,6 +128,11 @@ pub(crate) struct Collected {
     /// The marks set outside any object: by the model's own space.
     pub file: Frame,
     pub records: HashMap<u32, Body>,
+    /// The fields of the display settings blocks read that no setting
+    /// holds, in file order.
+    pub constants: Vec<Constant>,
+    /// The undecoded fields of objects that are not kept (D7).
+    pub opaque: crate::stream_read::Opaque17,
 }
 
 impl Collected {
@@ -113,6 +144,8 @@ impl Collected {
             attributes: Vec::new(),
             file: Frame::default(),
             records: HashMap::new(),
+            constants: Vec::new(),
+            opaque: Default::default(),
         }
     }
 }
@@ -162,7 +195,7 @@ pub(crate) struct Ar<'a> {
     inlined: u32,
     /// Writing: objects named by reference only, written where the
     /// first reference to them falls (a flattened file,
-    /// [`crate::stream_file::write_flat`]).
+    /// [`crate::stream_file::write_flat_slots`]).
     pub pending: HashMap<u32, Body>,
 }
 
@@ -234,6 +267,42 @@ impl<'a> Ar<'a> {
     /// Reading, with the objects collected.
     pub fn collecting(&self) -> bool {
         self.collected.is_some()
+    }
+
+    /// A collector notes where the display settings block of `block`, which
+    /// starts at `start`, holds the fields no setting replaces.
+    pub fn rendering_constants(&mut self, block: &'static str, start: usize) {
+        let parts = self.release.rendering_parts_in(self.classes);
+        let Some(collected) = self.collected.as_mut() else {
+            return;
+        };
+        for (off17, len, _) in crate::stream_build::RENDERING_UNDECODED {
+            let mut held = start;
+            for &(a, b) in parts {
+                if a <= off17 && off17 + len <= b {
+                    collected.constants.push(Constant {
+                        block,
+                        off17,
+                        at: held + off17 - a,
+                        len,
+                    });
+                    break;
+                }
+                held += b - a;
+            }
+        }
+    }
+
+    /// The same of the `len` bytes at `at` after the view's block.
+    pub fn rendering_tail_constant(&mut self, at: usize, len: usize) {
+        if let Some(collected) = self.collected.as_mut() {
+            collected.constants.push(Constant {
+                block: "view",
+                off17: crate::stream_build::RENDERING.len(),
+                at,
+                len,
+            });
+        }
     }
 
     /// What a collector read.
@@ -353,6 +422,11 @@ impl<'a> Ar<'a> {
     /// The bytes not yet read (empty when writing).
     pub fn rest(&self) -> &[u8] {
         self.rd.map(|d| &d[self.pos.min(d.len())..]).unwrap_or(&[])
+    }
+
+    /// Writing: the slot each object (by id) was written at.
+    pub fn slots_of_objects(&self) -> HashMap<u32, u32> {
+        self.slot_of_id.clone()
     }
 
     /// The written stream.
@@ -766,6 +840,7 @@ impl<'a> Ar<'a> {
         if matches!(body, Body::Def(_)) {
             c.definitions.push(frame);
         }
+        crate::stream_read::collect_opaque(&body, id, c.release, &mut c.opaque);
         if crate::stream_read::kept(&body) {
             c.records.insert(id, body);
         }

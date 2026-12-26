@@ -40,3 +40,7 @@ serde_json = "1"
 [[example]]
 name = "probes"
 required-features = ["unstable"]
+
+[[example]]
+name = "census"
+required-features = ["unstable"]

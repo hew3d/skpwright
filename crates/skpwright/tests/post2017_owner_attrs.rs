@@ -129,7 +129,7 @@ fn a_stream_release_keeps_what_it_holds_and_notes_the_rest() {
             let noted = doc
                 .notes()
                 .iter()
-                .any(|n| n.contains("dictionary sets of lists or settings"));
+                .any(|n| n.message().contains("dictionary sets of lists or settings"));
             let back = Model::parse(&doc.write()).unwrap();
             let what = format!("{name} as {}", release.number());
             if stream_holds(owner, release) {
@@ -201,7 +201,7 @@ fn the_stream_reads_every_owner_it_holds() {
     ] {
         let m = Model::read(root.join(rel)).unwrap();
         let doc = StreamDocument::from_model(&m, release).unwrap();
-        assert_eq!(doc.notes(), Vec::<String>::new(), "{rel}");
+        assert!(doc.notes().is_empty(), "{rel}");
         let bytes = doc.write();
         let back = Model::parse(&bytes).unwrap();
         let mut got: Vec<(Owner, String)> = settings_owners(&back)

@@ -69,7 +69,8 @@ capabilities! {
     SectionPlaneNames: "section plane names",
     /// The fill of section cuts and its color, in the model's display
     /// settings and in a style's. A release from 6 to 2017 holds these but
-    /// drops the fill in a scene's own settings, with no note.
+    /// drops the fill in a scene's own settings, which a write notes as
+    /// [`NoteKind::SceneSectionFill`](crate::NoteKind).
     SectionFill: "section fills",
     /// Line styles of layers.
     LayerLineStyles: "layer line styles",
@@ -172,6 +173,8 @@ impl Release {
             Feature::LayerPageBehavior => self.layer_has_words(),
             // The current style's items hold it (§10.7).
             Feature::DefaultSectionFillStyle => self.has_styles(),
+            // The style list's word before the watermark list.
+            Feature::ModifiedStyle => self.has_styles(),
             // A release with `scene_has_pair` holds a page's own times,
             // but no release holds the rest of the page extras.
             Feature::PageExtras
@@ -181,7 +184,6 @@ impl Release {
             | Feature::SectionHatch
             | Feature::RenderHatch
             | Feature::CurrentStyle
-            | Feature::ModifiedStyle
             | Feature::Crs
             | Feature::PbrMaterials
             | Feature::OcclusionMaps

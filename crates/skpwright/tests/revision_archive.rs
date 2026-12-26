@@ -8,8 +8,9 @@ mod common;
 
 use common::{corpus_bytes, model};
 use skpwright::unstable::raw::RawModel as Model;
+use skpwright::unstable::raw::{Features, Material};
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Revision};
-use skpwright::{Diagnostic, Feature, SaveEntry, WriteEnv};
+use skpwright::{Diagnostic, Feature, PbrMaterial, SaveEntry, WriteEnv};
 
 fn env() -> WriteEnv {
     WriteEnv::new(1_800_000_000, 11)
@@ -192,14 +193,33 @@ fn revision_17_leaves_out_what_only_18_holds() {
     let back = Model::parse(&bytes).unwrap();
     assert_eq!(back.revision(), Some(17));
     assert_eq!(back.version, "{26.2.0}");
-    assert!(back.features.is_empty(), "{:?}", back.features.used());
+    // What is left is the promo state of `HatchMat`, which the row holds.
+    let hatched = back
+        .materials
+        .iter()
+        .position(|m| {
+            matches!(m, Material::Solid { name, .. } | Material::Textured { name, .. }
+                if name == "HatchMat")
+        })
+        .expect("HatchMat");
+    let kept = PbrMaterial {
+        promo_state: 2,
+        trans_unused: Some(0.5),
+        ..PbrMaterial::default()
+    };
+    assert_eq!(back.features.material_pbr, [(hatched, kept)]);
+    let rest = Features {
+        material_pbr: Vec::new(),
+        ..back.features.clone()
+    };
+    assert!(rest.is_empty(), "{rest:?}");
     assert_eq!(back.materials.len(), h.materials.len());
     for want in [
         "revision 17 does not hold hatch patterns; 1 left out",
         "revision 17 does not hold material hatch patterns; 1 left out",
     ] {
         assert!(
-            notes.iter().any(|n| n.starts_with(want)),
+            notes.iter().any(|n| n.message().starts_with(want)),
             "{want}: {notes:?}"
         );
     }
@@ -228,9 +248,9 @@ fn revision_17_leaves_out_what_only_18_holds() {
             .to_archive_with(ArchiveTarget::Revision(Revision::R17), env())
             .unwrap();
         assert!(
-            notes
-                .iter()
-                .any(|n| n.starts_with(&format!("revision 17 does not hold {want};"))),
+            notes.iter().any(|n| n
+                .message()
+                .starts_with(&format!("revision 17 does not hold {want};"))),
             "{f}: {notes:?}"
         );
         let back = Model::parse(&bytes).unwrap_or_else(|e| panic!("{f}: {e}"));
@@ -248,7 +268,10 @@ fn revision_17_leaves_out_what_only_18_holds() {
     let (bytes, notes) = h
         .to_archive_with(ArchiveTarget::Revision(Revision::R18), env())
         .unwrap();
-    assert!(notes.iter().all(|n| !n.contains("revision")), "{notes:?}");
+    assert!(
+        notes.iter().all(|n| !n.message().contains("revision")),
+        "{notes:?}"
+    );
     let back = Model::parse(&bytes).unwrap();
     assert_eq!(back.revision(), Some(18));
     assert_eq!(back.features.hatch_patterns, h.features.hatch_patterns);
@@ -258,7 +281,10 @@ fn revision_17_leaves_out_what_only_18_holds() {
     let (_, notes) = model("2026/box.skp")
         .to_archive_with(ArchiveTarget::Revision(Revision::R17), env())
         .unwrap();
-    assert!(notes.iter().all(|n| !n.contains("revision")), "{notes:?}");
+    assert!(
+        notes.iter().all(|n| !n.message().contains("revision")),
+        "{notes:?}"
+    );
 }
 
 #[test]

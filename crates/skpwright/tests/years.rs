@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 
 use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::StreamDocument;
+use skpwright::Note;
 use skpwright::{Container, Diagnostic, Release};
 
 fn corpus() -> PathBuf {
@@ -760,12 +761,16 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
         .geometry
         .iter()
         .flat_map(|g| &g.placed)
-        .any(|p| !p.guid.is_empty());
+        .any(|p| !p.guid.is_empty())
+        || m.image_owns().any(|o| !o.guid.is_empty());
     if guids && !release.instance_has_guid() {
         v.push("instance identifiers are not stored");
     }
     if !m.classifications.is_empty() && !release.has_schema_list() {
         v.push("classification schemas are not stored");
+    }
+    if m.style_modified && !release.holds_feature(skpwright::Feature::ModifiedStyle) {
+        v.push("the modified flag of the current style are not stored");
     }
     if !release.has_option_sets() {
         if m.preview.is_some() {
@@ -851,11 +856,13 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
     let named = m
         .instances
         .iter()
-        .any(|i| i.pid != 0 && i.name.as_ref().is_some_and(|n| !n.is_empty()));
+        .any(|i| i.pid != 0 && i.name.as_ref().is_some_and(|n| !n.is_empty()))
+        || m.image_owns().any(|o| !o.name.is_empty());
     if named && !release.instance_has_name() {
         v.push("instance names are not stored");
     }
-    let locked = m.geometry.iter().flat_map(|g| &g.placed).any(|p| p.locked);
+    let locked = m.geometry.iter().flat_map(|g| &g.placed).any(|p| p.locked)
+        || m.image_owns().any(|o| o.locked);
     if locked && !release.drawbase_has_locked() {
         v.push("locks are not stored");
     }
@@ -921,14 +928,23 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
     {
         v.push("display settings are not stored");
     }
+    // From 2018 the scene word is the newer one: of an older scene's 128
+    // and 256 only those its bit 16 sets are there.
+    if release >= Release::R2018
+        && m.scenes
+            .iter()
+            .any(|s| s.stream_flags & 0x180 != 0 && s.saved.0 & 16 == 0)
+    {
+        v.push("scenes hold flags of releases up to 2017 that SketchUp replaces");
+    }
     v
 }
 
-fn assert_notes(notes: &[String], expected: &[&str], what: &str) {
+fn assert_notes(notes: &[Note], expected: &[&str], what: &str) {
     assert_eq!(notes.len(), expected.len(), "{what}: notes {notes:?}");
     for e in expected {
         assert!(
-            notes.iter().any(|n| n.starts_with(e)),
+            notes.iter().any(|n| n.message().starts_with(e)),
             "{what}: no note \"{e}\" in {notes:?}"
         );
     }
@@ -1102,14 +1118,15 @@ fn every_older_file_writes_back_as_its_release() {
                     assert!(
                         ["layer folders", "layer line styles", "guide dash patterns"]
                             .iter()
-                            .any(|k| n.starts_with(k))
-                            || n.ends_with("dashes are written as the default document's")
-                            || n.contains("dictionary sets of lists or settings"),
+                            .any(|k| n.message().starts_with(k))
+                            || n.message()
+                                .ends_with("dashes are written as the default document's")
+                            || n.message().contains("dictionary sets of lists or settings"),
                         "{what}: note {n:?}"
                     );
                 }
             } else {
-                assert_eq!(doc.notes(), Vec::<String>::new(), "{what}: notes");
+                assert!(doc.notes().is_empty(), "{what}: notes");
             }
             let bytes = doc.write();
             let b = Model::parse(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));

@@ -46,46 +46,10 @@ const EXCLUDED: &[(&str, &str)] = &[
     ("PageEnvironment::flags", "undecoded, no public accessor"),
 ];
 
-/// The one deferred name that holds for some comparisons alone: a stream
-/// source written at an archive release.
-const ACTIVE_STYLE: &str = "the active style and the current-settings record";
-
 /// Content differences left to a later effort (D10, ruling 4): the raw
 /// field, the reason, the count of files and the effort that takes it.
 /// Never a refusal. A name here needs its arm in `common::leave_out`.
-const DEFERRED: &[(&str, &str, usize, &str)] = &[
-    (
-        "GeometryRun::relationships",
-        "43 pairs; the specification does not say what a relationship means, \
-         and no public call makes one",
-        22,
-        "the silent-loss effort",
-    ),
-    (
-        ACTIVE_STYLE,
-        "the active style's settings, the current-settings record and its \
-         modified flag (`Features::current_style`, the features `CurrentStyle` \
-         and `ModifiedStyle`), of a stream source written at an archive \
-         release, only. The source's write follows SketchUp's conversion: the \
-         current settings go into the active style and the flag is 0. The \
-         rebuilt model's write stores the style as held and raises the flag. \
-         141 lines",
-        126,
-        "the silent-loss effort",
-    ),
-    (
-        "Scene::saved bits past 0x7F",
-        "of a page's saved word in a stream-container file, for a model not read \
-         from a stream file. The stream writer writes `saved & 0x7F` for such a \
-         model; stream saves hold more (0xDFF in \
-         `pairs/make2017/style-scene-add.skp`, bit 512 in saves of 2018 to \
-         2020), and a file written from it lacks those bits. 18 lines, those where \
-         bit 512 alone differs included",
-        15,
-        "the effort that next works on the per-release rules of the stream \
-         writer",
-    ),
-];
+const DEFERRED: &[(&str, &str, usize, &str)] = &[];
 
 /// Set when the whole run takes more than ten minutes in release mode
 /// (D9): the default is then one file of each corpus directory and both
@@ -165,11 +129,39 @@ fn images(model: &RawModel, bytes: &[u8]) -> Vec<(String, usize)> {
     common::images(&ArchiveDocument::open(bytes).expect("an archive just read"))
 }
 
+/// The web app's download of `2013/box.skp`, `pairs/webapp/box-from-2013.skp`,
+/// confirms which value SketchUp's conversion shows.
+///
+/// A stream file's current style as read makes the current-settings
+/// document of its 2021+ write (rulings R14.1), where the reader takes the
+/// X-ray opacity from; a rebuilt model carries none, and its document
+/// holds the display settings' (D10). Where the two places of the source
+/// disagree, the written source holds its active style's value, and that
+/// alone is let pass.
+/// Returns whether the difference was let pass.
+fn current_style_as_read(source: &Model, x: &mut RawModel, y: &RawModel) -> bool {
+    let (Some(a), Some(b)) = (x.rendering.as_mut(), y.rendering.as_ref()) else {
+        return false;
+    };
+    let display = source.rendering().map(|r| r.xray_opacity);
+    let style = source.active_style().and_then(|s| source.style(s));
+    let held = style.map(|s| s.settings().xray_opacity);
+    let let_pass = source.container() == Container::Stream
+        && display == Some(b.xray_opacity)
+        && held == Some(a.xray_opacity)
+        && display != held;
+    if let_pass {
+        a.xray_opacity = b.xray_opacity;
+    }
+    let_pass
+}
+
 #[test]
 fn every_committed_file_rebuilds_through_the_api_to_the_same_content() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     let (mut trips, mut differences) = (Table::default(), Table::default());
     let (mut rebuilt_files, mut skipped) = (0, 0);
+    let mut current_style_let_pass = 0;
     common::REBUILT.store(true, Relaxed);
     common::LISTING.store(true, Relaxed);
     common::SAME_GUID_ALLOWED.store(true, Relaxed);
@@ -213,14 +205,10 @@ fn every_committed_file_rebuilds_through_the_api_to_the_same_content() {
             let mut x = RawModel::parse(&a.bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             let mut y = RawModel::parse(&b.bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             let archives = (images(&x, &a.bytes), images(&y, &b.bytes));
-            let converted =
-                source.container() == Container::Stream && x.container == Container::Archive;
-            let left_out: Vec<&str> = left_out
-                .iter()
-                .copied()
-                .filter(|&f| converted || f != ACTIVE_STYLE)
-                .collect();
             common::leave_out(&mut x, &mut y, &left_out);
+            if release == Release::LATEST {
+                current_style_let_pass += usize::from(current_style_as_read(&source, &mut x, &y));
+            }
             let what = format!("{name} at {release:?}");
             let hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(|_| {}));
@@ -244,4 +232,8 @@ fn every_committed_file_rebuilds_through_the_api_to_the_same_content() {
     assert!(rebuilt_files > 0);
     assert!(trips.0.is_empty(), "the API refused something");
     assert!(differences.0.is_empty(), "the content differs");
+    assert_eq!(
+        current_style_let_pass, 67,
+        "files let through by current_style_as_read"
+    );
 }

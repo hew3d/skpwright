@@ -12,6 +12,7 @@
 //! object through the archive writer (`docs/WRITING.md`), and the result
 //! takes the same in-place edits.
 
+use crate::Note;
 use std::collections::{HashMap, HashSet};
 
 use crate::carchive::Slot;
@@ -77,7 +78,7 @@ pub struct StreamDocument {
     /// Solid materials: name → file offset of the RGBA bytes.
     materials: HashMap<String, usize>,
     /// What [`from_model`](Self::from_model) could not write.
-    notes: Vec<String>,
+    notes: Vec<Note>,
 }
 
 impl StreamDocument {
@@ -181,6 +182,16 @@ impl StreamDocument {
         release: crate::Release,
         env: crate::WriteEnv,
     ) -> Result<StreamDocument, Error> {
+        Self::from_model_keeping(model, release, env).map(|(doc, _)| doc)
+    }
+
+    /// [`from_model_with`](Self::from_model_with), with the file the
+    /// writer built.
+    pub(crate) fn from_model_keeping(
+        model: &RawModel,
+        release: crate::Release,
+        env: crate::WriteEnv,
+    ) -> Result<(StreamDocument, crate::stream_file::File17), Error> {
         let built =
             crate::env::with_env(env, || crate::stream_build::from_model_for(model, release))?;
         let bytes = built.file.write()?;
@@ -190,7 +201,19 @@ impl StreamDocument {
         doc.notes.extend(model.dictionary_cut_note());
         doc.notes.extend(model.camera_up_note());
         doc.notes.extend(model.earlier_copy_note());
-        Ok(doc)
+        doc.notes.extend(model.read_in_part_note());
+        doc.notes.extend(model.unread_records_note());
+        // A release without styles leaves each out whole, which its own
+        // note says.
+        if release.has_styles() {
+            doc.notes.extend(model.saved_style_display_note());
+        }
+        // A stream file has no place for the file-level records and entries
+        // of a 2021+ file that the catalogue does not hold (design D8).
+        let (records, entries) = model.carried.unrecognized.counts();
+        doc.notes
+            .extend(crate::carried::unrecognized_notes(records, entries));
+        Ok((doc, built.file))
     }
 
     /// Check the file against the whole grammar (`docs/WRITING.md`):
@@ -230,7 +253,7 @@ impl StreamDocument {
 
     /// What the model held that the written file does not: entities left
     /// out, with the reason. Empty for a document that was opened.
-    pub fn notes(&self) -> &[String] {
+    pub fn notes(&self) -> &[Note] {
         &self.notes
     }
 

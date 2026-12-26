@@ -483,6 +483,7 @@ impl Model {
             arc: raw,
         };
         let (within, n) = self.push_element(within, Elem::Curve, run, |r| &mut r.curves, curve);
+        self.raw.carried.make_curve(run, index as usize);
         Ok(CurveId { within, n })
     }
 
@@ -604,6 +605,7 @@ impl Model {
             held.owner = to(held.owner);
         }
         self.raw.carried.move_nested(|owner| Some(to(owner)));
+        self.raw.carried.move_listed(|owner| Some(to(owner)));
         Ok(())
     }
 

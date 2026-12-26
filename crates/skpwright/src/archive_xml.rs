@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use crate::archive_tree::Record;
-use crate::carried::Carried;
+use crate::carried::{Carried, LayerColour, Transparency};
 use crate::features::{base64, pattern_bytes, PbrMaterial, RenderHatch};
 use crate::settings::{RenderingOptions, RoKind, RoValue, Watermark, RO_FIELDS};
 
@@ -295,7 +295,8 @@ const MATERIAL_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone
 /// useTrans="0"`, as every opaque corpus material does; anything else
 /// writes the transparency with `useTrans="1"`.
 pub(crate) fn trans_attrs(opacity: f64) -> (String, u8) {
-    if opacity >= 1.0 {
+    // An opacity that is no number is written as opaque.
+    if !opacity.is_finite() || opacity >= 1.0 {
         ("1".to_string(), 0)
     } else {
         (g17(1.0 - opacity.max(0.0)), 1)
@@ -304,8 +305,8 @@ pub(crate) fn trans_attrs(opacity: f64) -> (String, u8) {
 
 /// The first builds whose `material.xml` holds `workflow` and the image
 /// `file_name`, and whose every material holds `pbrPromoState` and `pbrMR`.
-const WORKFLOW_SINCE: (u32, u32, u32) = (23, 1, 0);
-const PBR_SINCE: (u32, u32, u32) = (25, 0, 0);
+pub(crate) const WORKFLOW_SINCE: (u32, u32, u32) = (23, 1, 0);
+pub(crate) const PBR_SINCE: (u32, u32, u32) = (25, 0, 0);
 
 /// The `workflow` attribute, the `pbrPromoState` one and the `pbrMR` block
 /// the row holds, and the other attributes of `p`. A block's own scale is
@@ -344,28 +345,52 @@ pub(crate) fn solid_material_xml(
     opacity: f64,
     colorize_type: u32,
     pbr: Option<&PbrMaterial>,
-    unused_trans: Option<f64>,
+    stored: Option<Transparency>,
 ) -> String {
-    let (trans, use_trans) = trans_attrs_for(opacity, pbr, unused_trans);
-    solid_xml(row, name, rgb, &trans, use_trans, colorize_type, pbr)
+    let (trans, use_trans) = trans_attrs_for(opacity, pbr, stored);
+    solid_xml(row, name, rgb, &trans, use_trans, colorize_type, pbr, None)
 }
 
-/// [`trans_attrs`], an opaque material taking the unused `trans` its
-/// physically based properties carry or, without those, `unused`, the one
-/// its XML held when read.
-fn trans_attrs_for(opacity: f64, pbr: Option<&PbrMaterial>, unused: Option<f64>) -> (String, u8) {
-    match pbr.map_or(unused, |p| p.trans_unused) {
+/// What was stored when read, else [`trans_attrs`], an opaque material
+/// taking the unused `trans` its physically based properties carry.
+pub(crate) fn trans_attrs_for(
+    opacity: f64,
+    pbr: Option<&PbrMaterial>,
+    stored: Option<Transparency>,
+) -> (String, u8) {
+    // A stored value that is not a number is derived again.
+    if let Some(s) = stored.filter(|s| s.value.is_finite()) {
+        return (g17(s.value), s.flag);
+    }
+    match pbr.and_then(|p| p.trans_unused) {
         Some(t) if opacity >= 1.0 => (g17(t), 0),
         _ => trans_attrs(opacity),
     }
 }
 
-/// A layer color's material document: opaque, written `trans="0"
-/// useTrans="0"`.
-pub(crate) fn layer_material_xml(row: &Row, name: &str, rgb: [u8; 3]) -> String {
-    solid_xml(row, name, rgb, "0", 0, 0, None)
+/// The material document of the color of the layer `name`: what it stored
+/// beside its color where that is carried, else the derived opacity with
+/// the flag clear. A promo state is written where the row holds the
+/// attribute.
+pub(crate) fn layer_material_xml(
+    row: &Row,
+    name: &str,
+    rgb: [u8; 3],
+    stored: Option<LayerColour>,
+) -> String {
+    let derived = || g17(crate::stream_defaults::layer_opacity(name));
+    let (trans, flag, promo) = match stored {
+        // A stored opacity that is not a number is derived again.
+        Some(s) if !s.opacity.is_finite() => (derived(), 0, s.promo),
+        Some(s) => (g17(s.opacity), s.flag, s.promo),
+        None => (derived(), 0, None),
+    };
+    let name = format!("Layer_{name}");
+    solid_xml(row, &name, rgb, &trans, flag, 0, None, promo)
 }
 
+/// `promo` is the promo state to write in place of that of `p`.
+#[allow(clippy::too_many_arguments)]
 fn solid_xml(
     row: &Row,
     name: &str,
@@ -374,8 +399,13 @@ fn solid_xml(
     use_trans: u8,
     colorize_type: u32,
     p: Option<&PbrMaterial>,
+    promo: Option<u32>,
 ) -> String {
-    let (workflow, promo, extra, block) = row_extras(row, "1", "1", p, false);
+    let (workflow, held, extra, block) = row_extras(row, "1", "1", p, false);
+    let promo = match promo {
+        Some(n) if !held.is_empty() => format!(" pbrPromoState=\"{n}\""),
+        _ => held,
+    };
     format!(
         "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\"{workflow} colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\"{promo} hasTexture=\"0\"{extra}>\n{block}  </mat:material>\n</materialDocument>\n",
         esc(name),
@@ -390,8 +420,9 @@ fn solid_xml(
 /// loaded from), `file_name` the archive file name; `image_path` is the archive path of
 /// the image, written folder-relative (`./<file>`) when it lives in this
 /// material's folder and archive-rooted otherwise (a shared image).
-/// `avg_rgba` is the texture's average color; the material color
-/// attributes carry its RGB.
+/// `rgb` is written in the material color attributes and `avg_rgba` in
+/// `avgColor`: a colorized texture's tint and its image's average, or the
+/// material's color and the image's average for any other.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn textured_material_xml(
     row: &Row,
@@ -407,10 +438,10 @@ pub(crate) fn textured_material_xml(
     opacity: f64,
     colorize_type: u32,
     p: Option<&PbrMaterial>,
-    unused_trans: Option<f64>,
+    stored: Option<Transparency>,
 ) -> String {
     let kind = if colorized { 2 } else { 1 };
-    let (trans, use_trans) = trans_attrs_for(opacity, p, unused_trans);
+    let (trans, use_trans) = trans_attrs_for(opacity, p, stored);
     let own = format!("materials/{folder}/");
     let path = match image_path.strip_prefix(&own) {
         Some(rest) => format!("./{rest}"),
@@ -580,6 +611,12 @@ pub(crate) fn style_xml(
             items.push((id, ty, text.to_string()));
         }
     }
+    // Every style document holds item 7010, off where the style has none:
+    // it then shows nothing hidden.
+    if have.insert(7010) {
+        let (ty, text) = ro_item(RoKind::Bool, RoValue::Bool(false));
+        items.push((7010, ty, text));
+    }
     items.retain(|i| row.style_item(i.0) != Held::No);
     items.sort_by_key(|i| i.0);
     for (id, ty, _) in &mut items {
@@ -657,7 +694,7 @@ pub(crate) fn stroke_file(st: &crate::Strokes, k: usize) -> String {
 
 /// The first build whose watermarks hold `fittingType` and `stretchType`
 /// and whose stroke images hold `file_name`.
-const FITTING_SINCE: (u32, u32, u32) = (25, 0, 634);
+pub(crate) const FITTING_SINCE: (u32, u32, u32) = (25, 0, 634);
 
 /// Item 1013: a sketchy-edge style's strokes, `<nprEdge>` with its
 /// lengths and images (§16.14).
@@ -881,7 +918,9 @@ pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
 /// history of a model converted from a stream-container file and saved once;
 /// otherwise the history is carried and this save is recorded as SketchUp
 /// does: the last entry's time is updated when it names the writing
-/// application, else an entry is appended.
+/// application, else an entry is appended. A build the table does not list
+/// (`unlisted`: its label) keeps its history as read: a stand-in row's
+/// application or build number would record a save that did not happen.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn meta_dat(
     guid: &[u8; 16],
@@ -889,6 +928,7 @@ pub(crate) fn meta_dat(
     temp_name: &str,
     when: u32,
     row: &crate::builds::Row,
+    unlisted: Option<&str>,
     history: &[crate::SaveEntry],
     carried: &Carried,
     [thumbnail, preview]: [&[u8]; 2],
@@ -915,11 +955,16 @@ pub(crate) fn meta_dat(
         time,
         build,
     };
-    let this_save = entry(&row.app(), when, row.build_word.unwrap_or(0));
+    let label = unlisted.unwrap_or(row.label);
+    let as_read = unlisted.is_some();
+    let app = row.app_of(label);
+    let this_save = entry(&app, when, row.build_word.unwrap_or(0));
     let mut entries = history.to_vec();
     // Whether the last entry is this save's own, with its build's number.
     let mut appended = true;
-    if entries.is_empty() {
+    if as_read {
+        appended = false;
+    } else if entries.is_empty() {
         entries.push(entry("Pre SU 2021", when, 0));
         entries.push(this_save);
     } else {
@@ -943,8 +988,10 @@ pub(crate) fn meta_dat(
         .enumerate()
         .map(|(i, e)| {
             let mut kids = vec![Record::string(0x00CB, &e.app), Record::u32(0x00CC, e.time)];
-            if row.has(HISTORY_BUILD) {
-                let number = if own == Some(i) {
+            // An entry kept as read has a number where it was read with one.
+            let numbered = !as_read || !carried.had_no_number(i);
+            if row.has(HISTORY_BUILD) && numbered {
+                let number = if own == Some(i) || as_read {
                     e.build
                 } else {
                     // The first entry of a converted model is new: it had
@@ -963,9 +1010,9 @@ pub(crate) fn meta_dat(
         Record::leaf(TAGS[i], carried.meta_strings()[i].clone())
     };
     let mut kids = vec![
-        Record::string(0x0075, row.label),
+        Record::string(0x0075, label),
         Record::u16(0x0076, row.m76),
-        Record::u16(0x0077, row.m77),
+        Record::u16(0x0077, carried.values.meta_77().unwrap_or(row.m77)),
         Record::u16(0x0073, 1),
         Record::u16(0x0074, row.revision),
         Record::leaf(0x0066, guid.to_vec()),
@@ -1087,6 +1134,7 @@ mod tests {
             "x",
             1,
             row,
+            None,
             &[],
             &Carried::default(),
             [&[], &[]],

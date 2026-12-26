@@ -4,14 +4,14 @@
 
 use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Body, Build, Record};
-use skpwright::{Release, WriteEnv};
+use skpwright::{Note, Release, WriteEnv};
 
 pub fn env() -> WriteEnv {
     WriteEnv::new(1_800_000_000, 11)
 }
 
 /// The bytes and notes of `m` written as `release`.
-pub fn write(m: &Model, release: Release) -> (Vec<u8>, Vec<String>) {
+pub fn write(m: &Model, release: Release) -> (Vec<u8>, Vec<Note>) {
     m.to_archive_with(ArchiveTarget::Release(release), env())
         .unwrap_or_else(|e| panic!("{release:?}: {e}"))
 }

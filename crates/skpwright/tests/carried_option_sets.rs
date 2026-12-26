@@ -23,6 +23,7 @@ use skpwright::unstable::raw::{AttrValue, Attribute, RawModel as Model};
 use skpwright::unstable::{
     ArchiveDocument as Document, ArchiveTarget, Build, Record, Revision, StreamDocument,
 };
+use skpwright::Note;
 use skpwright::Release;
 use written::*;
 
@@ -142,7 +143,7 @@ fn set<'a>(sets: &'a [Set], name: &str) -> &'a Set {
     sets.iter().find(|s| s.name == name).expect(name)
 }
 
-fn to(m: &Model, target: ArchiveTarget) -> (Vec<u8>, Vec<String>) {
+fn to(m: &Model, target: ArchiveTarget) -> (Vec<u8>, Vec<Note>) {
     m.to_archive_with(target, env())
         .unwrap_or_else(|e| panic!("{target:?}: {e}"))
 }
@@ -483,8 +484,9 @@ fn an_unedited_rebuild_replays_the_carried_sets() {
 
 // ------------------------------------------------------------------ edits
 
-/// After `edit` the sets are those of a model that carries none, with no
-/// note about it. Before it they are the source's.
+/// After `edit` the sets are those of a model that carries none, with one
+/// note: the fixture's pairs that no typed field gives are not written.
+/// Before it they are the source's.
 fn an_edit_drops_the_sets(edit: impl Fn(&mut Model)) {
     let file = fixture();
     let read = Model::parse(&file).unwrap();
@@ -503,7 +505,10 @@ fn an_edit_drops_the_sets(edit: impl Fn(&mut Model)) {
         assert_eq!(names(&sets), row_order(r), "{r:?}");
         assert!(set(&sets, NAMED).pairs.is_empty(), "{r:?}");
         assert!(set(&sets, PAGE).pairs.iter().all(|p| p.0 != "Caption"));
-        assert_eq!(notes, write(&plain, r).1, "{r:?}: no note");
+        let lost = skpwright::NoteKind::CarriedValueReplaced(skpwright::CarriedFamily::OptionSet);
+        let (about, others): (Vec<_>, Vec<_>) = notes.into_iter().partition(|n| n.kind() == lost);
+        assert_eq!(about.len(), 1, "{r:?}: {about:?}");
+        assert_eq!(others, write(&plain, r).1, "{r:?}: no other note");
     }
 }
 
@@ -739,4 +744,33 @@ fn carried_engineering_units_are_written_as_decimal_feet() {
         let back = Model::parse(&bytes).unwrap();
         assert_eq!((back.units.length_format, back.units.length_unit), (0, 1));
     }
+}
+
+/// The kind of the note about a `PrintOptions` set a row does not write.
+#[test]
+fn note_kind_of_a_dropped_option_set() {
+    let pair = ("Copies".to_string(), INT, 2i32.to_le_bytes().to_vec());
+    let file = with_sets(BASE, |mut old| {
+        let at = old
+            .iter()
+            .position(|s| only(s, 0x61AB, "set").text() == PRINT)
+            .expect("PrintOptions");
+        add_pairs(&mut old[at], std::slice::from_ref(&pair));
+        old
+    });
+    let options = skpwright::WriteOptions::new()
+        .release(Release::R2026)
+        .env(env());
+    let notes = Model::parse(&file)
+        .unwrap()
+        .to_bytes(&options)
+        .unwrap()
+        .notes;
+    let found: Vec<_> = notes
+        .iter()
+        .filter(|n| n.message().contains("this row does not write that set"))
+        .map(|n| (n.kind(), n.count(), n.subject()))
+        .collect();
+    let kind = skpwright::NoteKind::CarriedValueReplaced(skpwright::CarriedFamily::OptionSet);
+    assert_eq!(found, [(kind, None, None)], "{notes:?}");
 }

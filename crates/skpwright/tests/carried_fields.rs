@@ -11,6 +11,7 @@ mod carried_edits;
 use carried_edits::{model, png};
 use skpwright::unstable::raw::{Attributes, Material, RawModel as Model};
 use skpwright::unstable::{ArchiveDocument as Document, StreamDocument};
+use skpwright::Note;
 use skpwright::{Container, Dictionary, Owner, Value};
 
 fn corpus(name: &str) -> std::path::PathBuf {
@@ -351,7 +352,18 @@ fn check(m: &Model, b: &Model, what: &str) {
 fn every_carried_field_survives_a_2017_write() {
     let m = model();
     let doc = StreamDocument::from_model(&m, skpwright::Release::R2017).unwrap();
-    assert!(doc.notes().is_empty(), "{:?}", doc.notes());
+    // The first definition's flag is set, so its own copy of `Layer0`, which
+    // differs from the writer's, is no longer written as read.
+    let kinds: Vec<_> = doc.notes().iter().map(|n| (n.kind(), n.count())).collect();
+    assert_eq!(
+        kinds,
+        [(
+            skpwright::NoteKind::CarriedValueReplaced(skpwright::CarriedFamily::UndecodedField),
+            Some(1)
+        )],
+        "{:?}",
+        doc.notes()
+    );
     let b = Model::parse(&doc.write()).unwrap();
     assert_eq!(b.container, Container::Stream);
     check(&m, &b, "2017");
@@ -362,12 +374,16 @@ fn every_carried_field_survives_a_2026_write() {
     let m = model();
     let doc = Document::from_model(&m).unwrap();
     // The `Nil` of each of the material's two dictionaries has no form in
-    // `material.xml`, and neither does the flag one of them has.
+    // `material.xml`, and neither does the flag one of them has. The
+    // archive has no place for the stream file's undecoded fields; a
+    // definition's own layer record is not among those counted.
     assert_eq!(
-        doc.notes(),
+        doc.notes().iter().map(Note::message).collect::<Vec<_>>(),
         [
             "2 values of material dictionaries are of types material.xml is not known to hold and are left out",
+            "1 materials have a color alpha, which material.xml does not hold, and it is left out",
             "1 dictionaries of materials have a flag, which material.xml does not hold, and it is left out",
+            "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them",
         ]
     );
     let b = Model::parse(&doc.write().unwrap()).unwrap();
@@ -406,7 +422,12 @@ fn strokes_and_a_matched_photo_survive_both_writes() {
         "matched photo"
     );
     let doc = Document::from_model(&m).unwrap();
-    let notes = doc.notes().join("\n");
+    let notes = doc
+        .notes()
+        .iter()
+        .map(Note::message)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         !notes.contains("strokes") && !notes.contains("matched photo"),
         "{notes}"
@@ -529,7 +550,9 @@ fn a_2026_only_style_value_is_noted_in_2017() {
     );
     let doc = StreamDocument::from_model(&m, skpwright::Release::R2017).unwrap();
     assert!(
-        doc.notes().iter().any(|n| n.contains("item 8102")),
+        doc.notes()
+            .iter()
+            .any(|n| n.message().contains("item 8102")),
         "{:?}",
         doc.notes()
     );
@@ -548,9 +571,13 @@ fn a_note_for_one_omission_is_listed_once() {
     let doc = StreamDocument::from_model(&m, skpwright::Release::R2017).unwrap();
     let notes = doc.notes();
     let item = "style \"[Construction Documentation Style]\" item 8104 is left out: its value type has no 2017 form";
-    assert_eq!(notes.iter().filter(|n| *n == item).count(), 1, "{notes:?}");
+    assert_eq!(
+        notes.iter().filter(|n| n.message() == item).count(),
+        1,
+        "{notes:?}"
+    );
     let mut seen = std::collections::HashSet::new();
-    assert!(notes.iter().all(|n| seen.insert(n)), "{notes:?}");
+    assert!(notes.iter().all(|n| seen.insert(n.message())), "{notes:?}");
 }
 
 /// Two texts with one content, each left out for the same reason, are
@@ -573,7 +600,7 @@ fn two_omissions_with_one_text_are_both_listed() {
     let note =
         "text \"same words\" is anchored to an entity the file does not hold and is left out";
     assert_eq!(
-        doc.notes().iter().filter(|n| *n == note).count(),
+        doc.notes().iter().filter(|n| n.message() == note).count(),
         2,
         "{:?}",
         doc.notes()
@@ -974,7 +1001,7 @@ fn radial_dimension_without_an_edge_carries_its_arc() {
     assert!(
         doc.notes()
             .iter()
-            .any(|n| n.contains("radial dimensions name no edge")),
+            .any(|n| n.message().contains("radial dimensions name no edge")),
         "{:?}",
         doc.notes()
     );

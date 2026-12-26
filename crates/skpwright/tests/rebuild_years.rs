@@ -16,6 +16,7 @@ use conformance::{
 };
 use skpwright::unstable::raw::{PageEnvironment, RawModel as Model};
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build, StreamDocument};
+use skpwright::Note;
 use skpwright::{Feature, Owner, PbrMaterial, Release, Value, WriteEnv};
 
 fn env() -> WriteEnv {
@@ -233,7 +234,9 @@ fn a_row_drops_what_it_does_not_hold_with_a_note() {
             .to_archive_with(ArchiveTarget::Release(release), env())
             .unwrap();
         let back = Model::parse(&bytes).unwrap();
-        let noted = notes.iter().any(|n| n.to_lowercase().contains("hatch"));
+        let noted = notes
+            .iter()
+            .any(|n| n.message().to_lowercase().contains("hatch"));
         if release == Release::R2027 {
             assert!(!noted, "{notes:?}");
             assert_eq!(back.features_used(), m.features_used());
@@ -255,7 +258,7 @@ fn a_row_drops_what_it_does_not_hold_with_a_note() {
             .to_archive_with(ArchiveTarget::Release(release), env())
             .unwrap();
         assert!(
-            !notes.iter().any(|n| n.contains("hatch")),
+            !notes.iter().any(|n| n.message().contains("hatch")),
             "{release:?}: {notes:?}"
         );
     }
@@ -280,7 +283,7 @@ fn a_row_without_hatch_patterns_drops_the_dictionaries_of_their_list() {
         };
         assert_eq!(listed(&back), held, "{label}");
         assert_eq!(
-            notes.iter().any(|n| n.contains("hatch patterns")),
+            notes.iter().any(|n| n.message().contains("hatch patterns")),
             !held,
             "{label}: {notes:?}"
         );
@@ -288,7 +291,7 @@ fn a_row_without_hatch_patterns_drops_the_dictionaries_of_their_list() {
 }
 
 /// The notes of a write of `m` as `target`.
-fn notes_of(m: &Model, target: ArchiveTarget) -> Vec<String> {
+fn notes_of(m: &Model, target: ArchiveTarget) -> Vec<Note> {
     m.to_archive_with(target, env()).unwrap().1
 }
 
@@ -301,13 +304,13 @@ fn default_section_fill_style_is_noted_once_and_only_when_on() {
     for (release, label, ..) in TARGETS {
         let notes = notes_of(&off, ArchiveTarget::Release(release));
         assert!(
-            !notes.iter().any(|n| n.contains("7020")),
+            !notes.iter().any(|n| n.message().contains("7020")),
             "{label}: {notes:?}"
         );
         assert!(
             !notes
                 .iter()
-                .any(|n| n.contains("default section fill style")),
+                .any(|n| n.message().contains("default section fill style")),
             "{label}: {notes:?}"
         );
     }
@@ -315,12 +318,12 @@ fn default_section_fill_style_is_noted_once_and_only_when_on() {
     for (release, label, ..) in TARGETS {
         let notes = notes_of(&on, ArchiveTarget::Release(release));
         assert!(
-            !notes.iter().any(|n| n.contains("7020")),
+            !notes.iter().any(|n| n.message().contains("7020")),
             "{label}: {notes:?}"
         );
         let feature = notes
             .iter()
-            .filter(|n| n.contains("default section fill style"))
+            .filter(|n| n.message().contains("default section fill style"))
             .count();
         assert_eq!(
             feature,
@@ -345,7 +348,7 @@ fn horizon_colour_of_the_view_is_not_noted_where_its_record_holds_it() {
     for release in [Release::R2021, Release::R2022] {
         let notes = notes_of(&view_only, ArchiveTarget::Release(release));
         assert!(
-            !notes.iter().any(|n| n.contains("4007")),
+            !notes.iter().any(|n| n.message().contains("4007")),
             "{release:?}: {notes:?}"
         );
     }
@@ -372,7 +375,7 @@ fn environment_list_dictionaries_are_noted_before_2027() {
             .to_archive_with(ArchiveTarget::Release(release), env())
             .unwrap();
         let back = Model::parse(&bytes).unwrap();
-        let noted = notes.iter().any(|n| n.contains("dictionaries"));
+        let noted = notes.iter().any(|n| n.message().contains("dictionaries"));
         if release == Release::R2027 {
             assert!(!noted, "{label}: {notes:?}");
             assert_eq!(owned(&back), owned(&m), "{label}");
@@ -390,7 +393,7 @@ fn a_row_without_an_ambient_occlusion_setting_notes_it() {
     let noted = |m: &Model, release| {
         notes_of(m, ArchiveTarget::Release(release))
             .iter()
-            .any(|n| n.contains("ambient occlusion"))
+            .any(|n| n.message().contains("ambient occlusion"))
     };
     let full = common::model("2027/g-render-ao.skp");
     for (release, ..) in TARGETS {
@@ -448,7 +451,11 @@ fn a_row_without_is_live_notes_a_live_model() {
     let mut without = 0;
     for (b, row) in writer_rows() {
         let target = ArchiveTarget::Build(b);
-        let noted = |m| notes_of(m, target).iter().any(|n| n.contains("IsLive"));
+        let noted = |m| {
+            notes_of(m, target)
+                .iter()
+                .any(|n| n.message().contains("IsLive"))
+        };
         assert_eq!(noted(&live), row.revision == 8, "{}", row.label);
         assert!(!noted(&m), "{}", row.label);
         without += usize::from(row.revision == 8);
@@ -488,7 +495,7 @@ fn default_section_fill_style_of_a_style_is_noted_once() {
     let noted = |m: &Model, release| {
         notes_of(m, ArchiveTarget::Release(release))
             .iter()
-            .filter(|n| n.contains("default section fill style"))
+            .filter(|n| n.message().contains("default section fill style"))
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -496,7 +503,10 @@ fn default_section_fill_style_of_a_style_is_noted_once() {
     for (release, label, ..) in TARGETS {
         let notes = noted(&style_only, release);
         assert_eq!(notes.len(), 1, "{label}: {notes:?}");
-        assert!(notes.iter().all(|n| n.contains("1 left out")), "{notes:?}");
+        assert!(
+            notes.iter().all(|n| n.message().contains("1 left out")),
+            "{notes:?}"
+        );
         let notes = noted(&both, release);
         assert_eq!(notes.len(), 1, "{label}: {notes:?}");
     }
@@ -519,7 +529,7 @@ fn a_dropped_occlusion_texture_is_not_left_in_use() {
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("physically based material attributes")),
+            .any(|n| n.message().contains("physically based material attributes")),
         "{notes:?}"
     );
 }
@@ -546,7 +556,9 @@ fn an_unchecked_page_environment_without_environments_is_no_feature() {
     {
         let (bytes, notes) = m.to_archive_with(target, env()).unwrap();
         assert!(
-            !notes.iter().any(|n| n.contains("page environments")),
+            !notes
+                .iter()
+                .any(|n| n.message().contains("page environments")),
             "{target:?}: {notes:?}"
         );
         let back = Model::parse(&bytes).unwrap();
@@ -556,7 +568,9 @@ fn an_unchecked_page_environment_without_environments_is_no_feature() {
     // The stream writer takes the same predicate: no page-environment note.
     let doc = StreamDocument::from_model_with(&m, Release::R2017, env()).unwrap();
     assert!(
-        !doc.notes().iter().any(|n| n.contains("page environments")),
+        !doc.notes()
+            .iter()
+            .any(|n| n.message().contains("page environments")),
         "R2017: {:?}",
         doc.notes()
     );
@@ -586,9 +600,9 @@ fn an_unknown_material_attribute_is_not_physically_based() {
             .unwrap();
         let held = matches!(release, Release::R2026 | Release::R2027);
         assert_eq!(
-            notes
-                .iter()
-                .any(|n| n.contains("physically based material attributes; 1 ")),
+            notes.iter().any(|n| n
+                .message()
+                .contains("physically based material attributes; 1 ")),
             !held,
             "{label}: {notes:?}"
         );
@@ -647,7 +661,7 @@ fn an_occlusion_map_is_held_from_2027_alone() {
     let (bytes, notes) = target(ArchiveTarget::Release(Release::R2027));
     assert_eq!(occlusion_in(&bytes, &image), (true, true));
     assert!(
-        !notes.iter().any(|n| n.contains("occlusion map")),
+        !notes.iter().any(|n| n.message().contains("occlusion map")),
         "{notes:?}"
     );
 
@@ -660,10 +674,14 @@ fn an_occlusion_map_is_held_from_2027_alone() {
         } else {
             "release 2025 does not hold some physically based material attributes; 1 materials written without them"
         };
-        assert_eq!(notes.iter().filter(|n| **n == note).count(), 1, "{notes:?}");
+        assert_eq!(
+            notes.iter().filter(|n| n.message() == note).count(),
+            1,
+            "{notes:?}"
+        );
         if release == Release::R2025 {
             assert!(
-                !notes.iter().any(|n| n.contains("occlusion maps")),
+                !notes.iter().any(|n| n.message().contains("occlusion maps")),
                 "{notes:?}"
             );
         }
@@ -681,7 +699,7 @@ fn an_occlusion_map_is_held_from_2027_alone() {
     assert!(notes.is_empty(), "{notes:?}");
 }
 
-fn target_of(m: &Model, t: ArchiveTarget) -> (Vec<u8>, Vec<String>) {
+fn target_of(m: &Model, t: ArchiveTarget) -> (Vec<u8>, Vec<Note>) {
     m.to_archive_with(t, env()).unwrap()
 }
 
@@ -701,7 +719,7 @@ fn with_thumbnail(bytes: &[u8]) -> Model {
 }
 
 /// The model preview entry the write stores at `b`, and the write's notes.
-fn preview_at(model: &Model, b: Build) -> (Option<Vec<u8>>, Vec<String>) {
+fn preview_at(model: &Model, b: Build) -> (Option<Vec<u8>>, Vec<Note>) {
     let (bytes, notes) = model
         .to_archive_with(ArchiveTarget::Build(b), env())
         .unwrap();
@@ -736,7 +754,7 @@ fn a_jpeg_model_preview_is_written_unchanged_at_the_rows_of_25() {
         let (preview, notes) = preview_at(&m, b);
         assert_eq!(preview.as_deref(), Some(JPEG), "{}", row.label);
         assert!(
-            !notes.iter().any(|n| n.contains("JPEG")),
+            !notes.iter().any(|n| n.message().contains("JPEG")),
             "{}: {notes:?}",
             row.label
         );
@@ -809,15 +827,16 @@ fn a_jpeg_model_preview_is_left_out_with_a_note_at_the_other_rows() {
         assert_ne!(preview, JPEG, "{}", row.label);
         let note = notes
             .iter()
-            .find(|n| n.contains("JPEG"))
+            .find(|n| n.message().contains("JPEG"))
             .unwrap_or_else(|| panic!("{}: {notes:?}", row.label));
-        assert!(note.contains("left out"), "{}: {note}", row.label);
+        assert!(note.message().contains("left out"), "{}: {note}", row.label);
         assert!(
-            note.contains("no confirmed save of this row holds a JPEG preview"),
+            note.message()
+                .contains("no confirmed save of this row holds a JPEG preview"),
             "{}: {note}",
             row.label
         );
-        assert!(!note.contains("PNG"), "{}: {note}", row.label);
+        assert!(!note.message().contains("PNG"), "{}: {note}", row.label);
     }
     assert!(seen > 0);
 }
@@ -831,7 +850,7 @@ fn a_model_preview_of_another_kind_is_left_out_at_every_row() {
         let preview = preview.unwrap_or_else(|| panic!("{}: no entry", row.label));
         assert!(preview.starts_with(b"\x89PNG"), "{}", row.label);
         assert!(
-            notes.iter().any(|n| n.contains("left out")),
+            notes.iter().any(|n| n.message().contains("left out")),
             "{}: {notes:?}",
             row.label
         );

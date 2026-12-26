@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget};
+use skpwright::Note;
 use skpwright::{Feature, Release, WriteEnv};
 
 fn env() -> WriteEnv {
@@ -104,14 +105,14 @@ fn only_a_material_with_a_set_pbr_block_is_physically_based() {
         let (_, notes) = m
             .to_archive_with(ArchiveTarget::Release(Release::R2024), env)
             .unwrap();
-        let noted: Vec<&String> = notes
+        let noted: Vec<&Note> = notes
             .iter()
-            .filter(|n| n.contains("physically based"))
+            .filter(|n| n.message().contains("physically based"))
             .collect();
         let count = format!("; {expected} left out");
         let right = match noted[..] {
             [] => expected == 0,
-            [n] => expected > 0 && n.ends_with(&count),
+            [n] => expected > 0 && n.message().ends_with(&count),
             _ => false,
         };
         if used != (expected > 0) || !right {

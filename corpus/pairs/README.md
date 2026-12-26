@@ -91,6 +91,7 @@ watermark time `0x2ee3`, the next-id counter).
 | `dim-new`, `dim-closed-screen`, `dim-align0`, `dim-align1`, `dim-align2` | Dimension: create, endpoints, alignment | §16.13 |
 | `sec-new` | Section plane | §16.4 |
 | `sty-*` | Apply the built-in styles (wireframe, hidden line, shaded, shaded with textures, X-ray, construction documentation, jitter, airbrush) | §16.10, §16.14 |
+| `box-from-2013` | Not a chain step: the web app's unsaved download of `corpus/2013/box.skp`. Its current-style items 2008 and 0x7378 hold 0.65 and 0.5, and the conversion adds two watermarks | §10.8, §16.14 |
 
 ## `anchors/` — dimension anchors (release 17)
 

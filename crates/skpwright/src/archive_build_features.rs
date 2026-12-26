@@ -5,10 +5,11 @@
 
 use crate::builds::Held;
 use crate::carried::Carried;
+use crate::{Note, NoteKind};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use crate::archive_build::{folder_name, FolderNames};
+use crate::archive_build::{entry_name, FolderNames};
 use crate::archive_tree::{Body, Record};
 use crate::archive_xml::esc;
 use crate::features::{base64, pattern_bytes};
@@ -270,8 +271,13 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> C
     if !carried.has_slot_owners() {
         return Cow::Borrowed(model);
     }
-    let folders =
-        crate::archive_build::material_folders(&model.materials, &mut FolderNames::default());
+    let folders = crate::archive_build::document_folders(
+        &model.materials,
+        &model.layers,
+        carried,
+        &mut FolderNames::default(),
+    )
+    .0;
     let at_folder: HashMap<&str, usize> = folders
         .iter()
         .enumerate()
@@ -527,8 +533,13 @@ fn material_name(m: &crate::Material) -> &str {
 /// No slot takes the entry of another material's preview, unless it holds
 /// the preview itself. `model` is validated.
 pub(crate) fn validate_slot_previews(model: &RawModel, carried: &Carried) -> Result<(), Error> {
-    let folders =
-        crate::archive_build::material_folders(&model.materials, &mut FolderNames::default());
+    let folders = crate::archive_build::document_folders(
+        &model.materials,
+        &model.layers,
+        carried,
+        &mut FolderNames::default(),
+    )
+    .0;
     let at_folder: HashMap<&str, usize> = folders
         .iter()
         .enumerate()
@@ -634,8 +645,13 @@ pub(crate) fn check_environment(e: &crate::Environment, folder: &str) -> Result<
 fn validate_pbr_environments(model: &RawModel) -> Result<(), Error> {
     let f = &model.features;
     let mut seen = HashSet::new();
-    let folders =
-        crate::archive_build::material_folders(&model.materials, &mut FolderNames::default());
+    let folders = crate::archive_build::document_folders(
+        &model.materials,
+        &model.layers,
+        &model.carried,
+        &mut FolderNames::default(),
+    )
+    .0;
     // The entries the textured materials write their images to. Member
     // names that differ by case alone are one file to an extractor, so
     // entries are compared in lower case.
@@ -774,7 +790,7 @@ fn validate_pbr_environments(model: &RawModel) -> Result<(), Error> {
     let env_folders: Vec<String> = f
         .environments
         .iter()
-        .map(|e| crate::archive_build::folder_name(&e.name, &mut taken))
+        .map(|e| crate::archive_build::entry_name(&e.name, &mut taken))
         .collect();
     for (e, folder) in f.environments.iter().zip(&env_folders) {
         check_environment(e, folder)?;
@@ -839,17 +855,20 @@ pub(crate) fn apply_environments(
     model: &RawModel,
     top: &mut Record,
     doc: &mut ArchiveDocument,
-    fresh: &mut dyn FnMut() -> u64,
+    id_of: &mut dyn FnMut(usize) -> u64,
 ) {
     let f = &model.features;
     let mut env_ids = Vec::with_capacity(f.environments.len());
     if !f.environments.is_empty() {
         let mut taken = HashSet::new();
         let mut items = Vec::with_capacity(f.environments.len());
-        for e in &f.environments {
-            let id = fresh();
+        let mut pathless = 0;
+        for (k, e) in f.environments.iter().enumerate() {
+            // The entry of an image is named by its path.
+            pathless += usize::from(e.image.path.is_empty() && !e.hdr.is_empty());
+            let id = id_of(k);
             env_ids.push(id);
-            let folder = folder_name(&e.name, &mut taken);
+            let folder = entry_name(&e.name, &mut taken);
             // The image, the XML, then the thumbnail
             // (`corpus/2027/g-env.skp`).
             if !e.image.path.is_empty() && !e.hdr.is_empty() {
@@ -871,6 +890,13 @@ pub(crate) fn apply_environments(
                 item.push(Record::kids(0x7B0E, vec![Record::string(0x2134, &path)]));
             }
             items.push(Record::kids(0x7B0C, item));
+        }
+        if pathless > 0 {
+            doc.notes.push(Note::counted(
+                NoteKind::ImageWithoutPath,
+                pathless,
+                format!("{pathless} environment images have no path and are left out"),
+            ));
         }
         if let Some(coll) = top.path_mut(&[0x0210, 0x7918]) {
             coll.set(Record::kids(0x7919, items));
@@ -1029,8 +1055,8 @@ pub(crate) fn hatch_list(
     let mut taken = HashSet::new();
     let mut items = Vec::with_capacity(patterns.len());
     for (h, &id) in patterns.iter().zip(ids) {
-        let folder = folder_name(&h.name, &mut taken);
-        let preview = folder_name(&format!("{folder}_1"), &mut taken);
+        let folder = entry_name(&h.name, &mut taken);
+        let preview = entry_name(&format!("{folder}_1"), &mut taken);
         if let Some(t) = &h.texture {
             if !t.png.is_empty() {
                 let rel = t.path.trim_start_matches("./");
@@ -1098,16 +1124,16 @@ pub(crate) fn insert_render_hatch(options: &mut Record, h: &RenderHatch) {
 
 /// The layer features, applied to the assembled `model.dat`: the line
 /// style and page behavior of the layer records, and the layer folders.
-/// `layer_ids` holds the id of each written layer and `fresh` allocates a
-/// new id. The line style records must already be in `top`. A line style
+/// `layer_ids` holds the id of each written layer and `id_of` gives the
+/// id of the folder at a place in the pre-order of the tree. The line style records must already be in `top`. A line style
 /// past the stock ones the file holds (a custom style, read past the
 /// twelve stock indices) is left out and noted in `notes`.
 pub(crate) fn apply_layer_features(
     model: &RawModel,
     top: &mut Record,
     layer_ids: &[u64],
-    fresh: &mut dyn FnMut() -> u64,
-    notes: &mut Vec<String>,
+    id_of: &mut dyn FnMut(usize) -> u64,
+    notes: &mut Vec<Note>,
 ) -> Vec<u64> {
     let f = &model.features;
     let mut folder_ids = Vec::new();
@@ -1143,28 +1169,38 @@ pub(crate) fn apply_layer_features(
                 }
             }
             // A layer whose style is left out keeps the default line style.
-            let mut dropped: Vec<String> = Vec::new();
+            let mut dropped: Vec<(usize, String)> = Vec::new();
             for &(l, s) in &f.layer_line_styles {
                 match (layers.get_mut(l), styles.get(s)) {
                     (Some(r), Some(&id)) => {
                         r.set(Record::narrow(0x3C91, id));
                     }
-                    _ => dropped.push(format!(
-                        "{:?}",
-                        model.layers.get(l).map_or("", |x| x.name.as_str())
+                    _ => dropped.push((
+                        l,
+                        format!("{:?}", model.layers.get(l).map_or("", |x| x.name.as_str())),
                     )),
                 }
             }
             if !dropped.is_empty() {
-                notes.push(format!(
-                    "the line style of layer(s) {} is not one of the stock styles the file holds: left out, and the layer takes the default line style",
-                    dropped.join(", ")
-                ));
+                let names: Vec<&str> = dropped.iter().map(|(_, n)| n.as_str()).collect();
+                let note = Note::new(
+                    NoteKind::CustomLayerLineStyle,
+                    format!(
+                        "the line style of layer(s) {} is not one of the stock styles the file holds: left out, and the layer takes the default line style",
+                        names.join(", ")
+                    ),
+                );
+                notes.push(match dropped.as_slice() {
+                    [(layer, _)] => note.about(crate::Subject::Owner(crate::OwnerId::Layer(
+                        crate::LayerId(*layer as u32),
+                    ))),
+                    _ => note,
+                });
             }
         }
     }
     if !f.layer_folders.is_empty() {
-        let list = folder_records(&f.layer_folders, layer_ids, fresh, &mut folder_ids);
+        let list = folder_records(&f.layer_folders, layer_ids, id_of, &mut folder_ids);
         if let Some(root) = top.path_mut(&[0x01F8, 0x3A98, 0x3A9B, 0x3E80]) {
             root.set(Record::kids(0x3E83, list));
         }
@@ -1172,17 +1208,18 @@ pub(crate) fn apply_layer_features(
     folder_ids
 }
 
-/// The folders' records; `ids` collects each folder's id in pre-order.
+/// The folders' records; `ids` collects each folder's id in pre-order, and
+/// `id_of` gives the id of the folder at a place in it.
 fn folder_records(
     folders: &[LayerFolder],
     layer_ids: &[u64],
-    fresh: &mut dyn FnMut() -> u64,
+    id_of: &mut dyn FnMut(usize) -> u64,
     ids: &mut Vec<u64>,
 ) -> Vec<Record> {
     folders
         .iter()
         .map(|fo| {
-            let id = fresh();
+            let id = id_of(ids.len());
             ids.push(id);
             let members: Vec<u64> = fo
                 .layers
@@ -1194,7 +1231,7 @@ fn folder_records(
                 vec![
                     Record::kids(0x05DC, vec![Record::narrow(0x05DE, id)]),
                     Record::string(0x3E81, &fo.name),
-                    Record::kids(0x3E83, folder_records(&fo.folders, layer_ids, fresh, ids)),
+                    Record::kids(0x3E83, folder_records(&fo.folders, layer_ids, id_of, ids)),
                     Record::id_list(0x3E84, &members),
                     Record::u8(0x3E82, fo.hidden as u8),
                     Record::u8(0x3E85, fo.hidden_on_new_pages as u8),
@@ -1262,7 +1299,7 @@ fn newer_than_25(p: &crate::PbrMaterial) -> bool {
 }
 
 /// The value a style without the setting `id` takes, where it has one.
-fn style_constant(id: u32) -> Option<&'static str> {
+pub(crate) fn style_constant(id: u32) -> Option<&'static str> {
     crate::archive_xml::STYLE_CONSTANTS
         .iter()
         .chain(&crate::builds::STYLE_CONSTANTS_BEFORE_26)
@@ -1361,6 +1398,77 @@ fn unheld_items(model: &RawModel, row: &crate::builds::Row) -> std::collections:
     out
 }
 
+/// The note of the promo states that are not 0 and are not written: at a
+/// target without `pbrPromoState` (`held` false) those of materials and
+/// layer colors, and at every target those of layer colors whose layer is
+/// no longer as read, which are written 0 where the attribute is held. A
+/// material `left_out` picks is left out whole and reported as that.
+pub(crate) fn promo_state_note(
+    model: &RawModel,
+    carried: &Carried,
+    held: bool,
+    left_out: fn(&crate::PbrMaterial) -> bool,
+    target: &str,
+) -> Option<Note> {
+    let materials = model
+        .features
+        .material_pbr
+        .iter()
+        .filter(|(m, p)| !held && *m < model.materials.len() && p.promo_state != 0 && !left_out(p))
+        .map(|&(m, _)| crate::OwnerId::Material(crate::MaterialId(m as u32)));
+    let layers = model
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|&(i, l)| {
+            let kept = carried.layer_colour(i, l).filter(|_| !held);
+            kept.or_else(|| carried.layer_colour_dropped(i, l))
+                .and_then(|c| c.promo)
+                .is_some_and(|promo| promo != 0)
+        })
+        .map(|(i, _)| crate::OwnerId::Layer(crate::LayerId(i as u32)));
+    let lost: Vec<crate::OwnerId> = materials.chain(layers).collect();
+    let n = lost.len();
+    let message = if held {
+        format!("{target} is written without the promo state of changed layer colors; {n} left out")
+    } else {
+        format!(
+            "{target} does not hold the promo state of materials and layer colors; {n} left out"
+        )
+    };
+    let note = Note::counted(NoteKind::PbrAttributes, n, message);
+    match lost[..] {
+        [] => None,
+        [owner] => Some(note.about(crate::Subject::Owner(owner))),
+        _ => Some(note),
+    }
+}
+
+/// Whether the build `row` has a place for something of `model`'s content
+/// that the build `other` has not: what [`strip_to_row`] leaves out at
+/// `other` and, not in the same measure, at `row`. Values the model carries
+/// from its file are not content.
+pub(crate) fn row_holds_more(
+    model: &RawModel,
+    row: &crate::builds::Row,
+    other: &crate::builds::Row,
+) -> bool {
+    let left_out = |r: &crate::builds::Row| {
+        strip_to_row(model, r, false, &mut Carried::default())
+            .map(|(_, notes)| notes)
+            .unwrap_or_default()
+    };
+    let at_row = left_out(row);
+    let as_much_at_row = |n: &Note| {
+        at_row
+            .iter()
+            .any(|m| m.kind() == n.kind() && m.count() >= n.count())
+    };
+    // One note names all the style settings, so those are compared by id.
+    !left_out(other).iter().all(as_much_at_row)
+        || !unheld_items(model, other).is_subset(&unheld_items(model, row))
+}
+
 /// A copy of `model` without what the build `row` does not hold, and a note
 /// for each kind of thing left out; `None` when it holds everything. A
 /// feature is held from the release of [`Feature::first`](crate::Feature);
@@ -1373,7 +1481,7 @@ pub(crate) fn strip_to_row(
     row: &crate::builds::Row,
     by_revision: bool,
     carried: &mut Carried,
-) -> Option<(RawModel, Vec<String>)> {
+) -> Option<(RawModel, Vec<Note>)> {
     use crate::{Feature, Owner};
     carried.drop_for(row);
     let holds = |f: Feature| row.holds(f);
@@ -1415,16 +1523,14 @@ pub(crate) fn strip_to_row(
         newer.push(Feature::DefaultSectionFillStyle);
         newer.sort_unstable();
     }
-    // Rows of 25 and 27 write the `pbrPromoState` of a material that is not
-    // physically based; the others keep no entry of one. No content, so no
-    // note.
+    // Rows of 25 and 27 keep the entry of every material. The others drop
+    // one that has no content, unless the row holds its promo state. No
+    // content, so no note.
     let major = row.major_minor().0;
-    let plain_pbr = !matches!(major, 25 | 27)
-        && model
-            .features
-            .material_pbr
-            .iter()
-            .any(|(_, p)| !p.has_content());
+    let holds_promo = row.since(crate::archive_xml::PBR_SINCE);
+    let keeps = |p: &crate::PbrMaterial| p.has_content() || (holds_promo && p.promo_state != 0);
+    let plain_pbr =
+        !matches!(major, 25 | 27) && model.features.material_pbr.iter().any(|(_, p)| !keeps(p));
     // Before 25 the physically based materials are left out whole, as the
     // feature; an entry that is not one still holds its unknown names.
     let unheld = |p: &crate::PbrMaterial| {
@@ -1528,47 +1634,57 @@ pub(crate) fn strip_to_row(
     } else {
         format!("release 20{}", row.major_minor().0)
     };
-    let mut notes: Vec<String> = newer
+    let mut notes: Vec<Note> = newer
         .iter()
         .map(|&x| {
-            format!(
-                "{target} does not hold {}; {} left out",
-                x.describe(),
-                count(x)
+            let lost = count(x);
+            Note::counted(
+                NoteKind::ReleaseLacksFeature(x),
+                lost,
+                format!("{target} does not hold {}; {lost} left out", x.describe()),
             )
         })
         .collect();
     if styles_off {
-        notes.push(format!(
-            "a named style does not hold {}; {fill_styles} left out",
-            Feature::DefaultSectionFillStyle.describe()
+        notes.push(Note::counted(
+            NoteKind::StyleDefaultSectionFillStyle,
+            fill_styles,
+            format!(
+                "a named style does not hold {}; {fill_styles} left out",
+                Feature::DefaultSectionFillStyle.describe()
+            ),
         ));
     }
     if dictionaries > 0 {
-        notes.push(format!(
+        notes.push(Note::counted(NoteKind::FeatureDictionaries, dictionaries, format!(
             "{target} does not hold the dictionaries of hatch patterns, layer folders and environments; {dictionaries} sets left out"
-        ));
+        )));
     }
     if !items.is_empty() {
         let ids: Vec<String> = items.iter().map(u32::to_string).collect();
-        notes.push(format!(
-            "{target} does not hold style settings {}; left out",
-            ids.join(", ")
+        notes.push(Note::new(
+            NoteKind::StyleSettings,
+            format!(
+                "{target} does not hold style settings {}; left out",
+                ids.join(", ")
+            ),
         ));
     }
     if ambient {
-        notes.push(format!(
-            "{target} does not hold some ambient occlusion settings; left out"
+        notes.push(Note::new(
+            NoteKind::AmbientOcclusionSettings,
+            format!("{target} does not hold some ambient occlusion settings; left out"),
         ));
     }
     if live {
-        notes.push(format!(
-            "{target} does not hold the live setting of the model (IsLive); left out"
+        notes.push(Note::new(
+            NoteKind::LiveSetting,
+            format!("{target} does not hold the live setting of the model (IsLive); left out"),
         ));
     }
     let mut m = model.clone();
     if plain_pbr {
-        m.features.material_pbr.retain(|(_, p)| p.has_content());
+        m.features.material_pbr.retain(|(_, p)| keeps(p));
     }
     if unheld_pbr {
         // What `newer_than_25` names.
@@ -1587,9 +1703,9 @@ pub(crate) fn strip_to_row(
             p.other_pbr_attrs.clear();
             p.other_elements.clear();
         }
-        notes.push(format!(
+        notes.push(Note::counted(NoteKind::PbrAttributes, n, format!(
             "{target} does not hold some physically based material attributes; {n} materials written without them"
-        ));
+        )));
     }
     for x in newer {
         let f = &mut m.features;
@@ -1609,6 +1725,7 @@ pub(crate) fn strip_to_row(
             Feature::LayerFolders => f.layer_folders.clear(),
             Feature::CurrentStyle => f.current_style = None,
             Feature::ModifiedStyle => {
+                m.style_modified = false;
                 if let Some(c) = &mut f.current_style {
                     c.modified = false;
                 }
@@ -1655,4 +1772,36 @@ pub(crate) fn strip_to_row(
     }
     m.dictionaries.retain(|a| !feature_owned(a.owner));
     Some((m, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Feature, Release};
+
+    /// Stripping the modified style clears the flag the writers read, which
+    /// is the model's, with a current-settings record or without. No row of
+    /// the table lacks the feature, so one is made up.
+    #[test]
+    fn stripping_the_modified_style_clears_the_models_flag() {
+        let mut row = *crate::Build::of_release(Release::R2021).unwrap().row();
+        row.label = "20.0.0";
+        assert!(!row.holds(Feature::ModifiedStyle));
+        for record in [false, true] {
+            let mut model = RawModel {
+                style_modified: true,
+                ..Default::default()
+            };
+            if record {
+                model.features.current_style = Some(crate::CurrentStyle {
+                    name: "A_1".into(),
+                    modified: true,
+                    ..Default::default()
+                });
+            }
+            let (stripped, _) = strip_to_row(&model, &row, false, &mut Carried::default())
+                .expect("something to strip");
+            assert!(!stripped.modified_flag(), "record {record}");
+        }
+    }
 }

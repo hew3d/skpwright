@@ -166,6 +166,9 @@ impl<'a> Rebuild<'a> {
         for &(from, to) in &containers {
             self.annotations(from, to);
         }
+        for &(from, to) in &containers {
+            self.relationships(from, to);
+        }
         self.entity_attributes();
         self.scenes();
         self.snaps_and_procedures();
@@ -805,8 +808,12 @@ impl<'a> Rebuild<'a> {
             self.h.images.insert(id, new);
             self.made.push((OwnerId::Image(id), OwnerId::Image(new)));
             let layer = self.layer(i.layer());
+            let material = self.material(i.material());
             if let Some(mut x) = self.out.image_mut(new) {
                 let results = [
+                    ("ImageMut::set_name", x.set_name(i.name())),
+                    ("ImageMut::set_material", x.set_material(material)),
+                    ("ImageMut::set_locked", x.set_locked(i.locked())),
                     ("ImageMut::set_hidden", x.set_hidden(i.hidden())),
                     (
                         "ImageMut::set_casts_shadows",
@@ -1050,6 +1057,17 @@ impl<'a> Rebuild<'a> {
         }
     }
 
+    /// After the annotations: a pair may name one.
+    fn relationships(&mut self, from: Entities, to: Entities) {
+        for (a, b) in self.src.relationships(from) {
+            let (Some(a), Some(b)) = (self.entity(a), self.entity(b)) else {
+                continue;
+            };
+            let r = self.out.add_relationship(to, a, b);
+            self.call("add_relationship", r);
+        }
+    }
+
     fn attributes(&mut self, from: OwnerId, to: OwnerId) {
         let held: Vec<Dictionary> = self.src.attributes(from).into_iter().cloned().collect();
         if !held.is_empty() {
@@ -1185,6 +1203,10 @@ impl<'a> Rebuild<'a> {
             results.push(("SceneMut::set_delay_s", x.set_delay_s(extras.delay_s)));
         }
         results.push(("SceneMut::set_saved", x.set_saved(saved)));
+        results.push((
+            "SceneMut::set_stream_flags",
+            x.set_stream_flags(s.stream_flags()),
+        ));
         for (call, r) in results {
             self.call(call, r);
         }
@@ -1296,6 +1318,8 @@ impl<'a> Rebuild<'a> {
             ("set_selected_scene", out.set_selected_scene(scene)),
         ];
         self.calls(results);
+        // After the current-settings record, which holds the same flag.
+        self.out.set_style_modified(src.style_modified());
         if let Some(location) = src.geo_location() {
             let r = self.out.set_geo_location(Some(location));
             self.call("set_geo_location", r);

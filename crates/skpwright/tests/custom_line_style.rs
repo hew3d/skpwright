@@ -7,6 +7,7 @@ use skpwright::unstable::raw::{Layer, RawModel as Model};
 use skpwright::unstable::{
     ArchiveDocument as Document, ArchiveTarget, Body, Record, Revision, StreamDocument,
 };
+use skpwright::Note;
 use skpwright::Release;
 
 const NAME: &str = "Custom Wide Dash";
@@ -69,8 +70,8 @@ fn read() -> Model {
 }
 
 /// The write reported the style it left out, on the write or on reading.
-fn reported(source: &Model, notes: &[String]) -> bool {
-    notes.iter().any(|n| n.contains("line style"))
+fn reported(source: &Model, notes: &[Note]) -> bool {
+    notes.iter().any(|n| n.message().contains("line style"))
         || source
             .diagnostics
             .iter()
@@ -78,8 +79,8 @@ fn reported(source: &Model, notes: &[String]) -> bool {
 }
 
 /// The layer the dropped style belonged to is named in a note.
-fn names_layer(notes: &[String]) -> bool {
-    notes.iter().any(|n| n.contains("\"Wide\""))
+fn names_layer(notes: &[Note]) -> bool {
+    notes.iter().any(|n| n.message().contains("\"Wide\""))
 }
 
 fn check_archive(target: ArchiveTarget) {
@@ -114,7 +115,7 @@ fn writes_to_a_release_with_line_styles() {
         .to_bytes(&skpwright::WriteOptions::new().release(Release::R2020))
         .unwrap_or_else(|e| panic!("{e}"));
     let out = written.bytes;
-    let notes: Vec<String> = written.notes.iter().map(|n| n.to_string()).collect();
+    let notes = written.notes;
     StreamDocument::open(&out).unwrap();
     let back = Model::parse(&out).unwrap();
     let kept = back

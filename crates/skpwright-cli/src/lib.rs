@@ -121,7 +121,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "verify",
         page: help::VERIFY,
-        options: &[("records", None, false)],
+        options: &[("records", None, false), ("undecoded", None, false)],
         files: (1, 1),
         expects: "<file.skp>",
         run: verify,
@@ -1094,6 +1094,15 @@ fn verify(p: &Parsed, io: &mut Io) -> i32 {
             }
         }
     }
+    if p.has("undecoded") {
+        let mut ledger = skpwright::unstable::undecoded::Ledger::default();
+        let name = input.file_name().unwrap_or_default().to_string_lossy();
+        if let Err(e) = ledger.add(&name, &data) {
+            io.error(&format!("{}: {e}", input.display()));
+            return FAILED;
+        }
+        let _ = write!(io.out, "{}", ledger.table());
+    }
     io.note(&format!(
         "{}: every record reads and reproduces",
         input.display()
@@ -1128,7 +1137,7 @@ fn validate(p: &Parsed, io: &mut Io) -> i32 {
 }
 
 /// The bytes `copy` writes for `data`, and what there is to say of them.
-fn copied(data: &[u8], repack: bool) -> Result<(Vec<u8>, Vec<String>), String> {
+fn copied(data: &[u8], repack: bool) -> Result<(Vec<u8>, Vec<skpwright::Note>), String> {
     let failed = |e: skpwright::Error| e.to_string();
     if repack {
         let notes = match skpwright::detect_container(data) {

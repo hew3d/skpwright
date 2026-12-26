@@ -8,11 +8,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use skpwright::{
-    Anchor, Camera, Capability, Color, Crs, CurveArc, DefinitionKind, Dictionary, DimensionData,
-    EdgeId, Entities, EntityId, Environment, ErrorKind, Feature, FontData, GuideData, HatchPattern,
-    MatchPhoto, Model, OwnerId, PbrMaterial, PbrTexture, ProcedureData, Release, RenderHatch,
-    RenderingOptions, Side, SnapData, TextData, TextDefaults, Transform, Value, Watermark,
-    WriteEnv, WriteOptions,
+    Anchor, Camera, Capability, Color, Crs, CurrentStyle, CurveArc, DefinitionKind, Dictionary,
+    DimensionData, EdgeId, Entities, EntityId, Environment, ErrorKind, Feature, FontData,
+    GuideData, HatchPattern, MatchPhoto, Model, OwnerId, PbrMaterial, PbrTexture, ProcedureData,
+    Release, RenderHatch, RenderingOptions, Side, SnapData, TextData, TextDefaults, Transform,
+    Value, Watermark, WriteEnv, WriteOptions,
 };
 
 /// A 1x1 PNG.
@@ -581,9 +581,8 @@ const FEATURES: [Feature; 20] = [
     Feature::DefaultSectionFillStyle,
 ];
 
-/// A model that uses the feature, built through the API, or `None` where
-/// no call makes it and a file must supply it.
-fn built(what: Feature) -> Option<Model> {
+/// A model that uses the feature, built through the API.
+fn built(what: Feature) -> Model {
     let mut m = plain();
     let hatch = |m: &mut Model| {
         let mut h = HatchPattern::default();
@@ -688,52 +687,38 @@ fn built(what: Feature) -> Option<Model> {
             data.name = "proc".into();
             m.add_procedure(part, data).unwrap();
         }
+        // A record with a description of its own: the plain copy of the
+        // active style is no record.
+        Feature::CurrentStyle => {
+            let style = m
+                .add_style("A", RenderingOptions::sketchup_default())
+                .unwrap();
+            m.set_active_style(Some(style)).unwrap();
+            let mut record = CurrentStyle::default();
+            record.name = "A_1".into();
+            record.description = "of its own".into();
+            m.set_current_style(Some(record)).unwrap();
+        }
+        Feature::ModifiedStyle => m.set_style_modified(true),
         Feature::DefaultSectionFillStyle => {
             let mut ro = RenderingOptions::sketchup_default();
             ro.default_section_fill_style = Some(true);
             m.set_rendering(Some(ro)).unwrap();
         }
-        _ => return None,
     }
-    Some(m)
-}
-
-fn from_corpus(what: Feature) -> Model {
-    for dir in ["2027", "2025", "2024", "2023", "2022", "2021"] {
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(corpus_root().join(dir))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "skp"))
-            .collect();
-        paths.sort();
-        for path in paths {
-            if let Ok(m) = Model::read(path) {
-                if m.features_used().contains(&what) {
-                    return m;
-                }
-            }
-        }
-    }
-    panic!("no committed file uses {what:?}");
+    m
 }
 
 #[test]
 fn a_release_holds_a_feature_exactly_when_the_writers_keep_it() {
     let mut wrong = Vec::new();
     for what in FEATURES {
-        let (base, with) = match built(what) {
-            Some(m) => (Some(plain()), m),
-            None => (None, from_corpus(what)),
-        };
+        let (base, with) = (plain(), built(what));
         assert!(with.features_used().contains(&what), "{what:?}");
         for release in Release::ALL {
-            let plain_notes = base
-                .as_ref()
-                .map(|b| write(b, release).map(|(_, n)| n).unwrap_or_default());
+            let plain_notes = write(&base, release).map(|(_, n)| n).unwrap_or_default();
             let keeps = write(&with, release).is_some_and(|(back, notes)| {
-                let silent = plain_notes
-                    .as_ref()
-                    .is_none_or(|p| notes.iter().all(|n| p.contains(n)));
+                let silent = notes.iter().all(|n| plain_notes.contains(n));
                 silent && back.features_used().contains(&what)
             });
             if release.holds_feature(what) != keeps {

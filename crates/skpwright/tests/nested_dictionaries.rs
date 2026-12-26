@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use common::{corpus_bytes, model, sha256};
 use skpwright::unstable::raw::{Attributes, RawModel as Model};
 use skpwright::unstable::{ArchiveTarget, Build, Record, StreamDocument};
+use skpwright::Note;
 use skpwright::{Diagnostic, Dictionary, Owner, Release, Value};
 use written::*;
 
@@ -185,8 +186,8 @@ fn names(blocks: &[(String, Vec<u8>)]) -> Vec<&str> {
     blocks.iter().map(|b| b.0.as_str()).collect()
 }
 
-/// The row the model's file was written at; 2027 for the web app's
-/// `{27.0.0}`, which the table has no row for.
+/// The row the model's file was written at; 2027's public row where the
+/// table has none for its build.
 fn own_row(m: &Model) -> ArchiveTarget {
     Build::of_model(m).map_or(ArchiveTarget::Release(Release::R2027), ArchiveTarget::Build)
 }
@@ -300,7 +301,7 @@ fn parse(bytes: &[u8]) -> Model {
 }
 
 /// The bytes and notes of `m` as a stream file of `release`.
-fn stream(m: &Model, release: Release) -> (Vec<u8>, Vec<String>) {
+fn stream(m: &Model, release: Release) -> (Vec<u8>, Vec<Note>) {
     let doc = StreamDocument::from_model_with(m, release, env())
         .unwrap_or_else(|e| panic!("{release:?}: {e}"));
     (doc.write(), doc.notes().to_vec())
@@ -825,9 +826,11 @@ fn a_changed_flag_keeps_the_block_as_read() {
 
 /// The count of the note about unknown records left out of nested blocks,
 /// where there is one.
-fn unknown_lost(notes: &[String]) -> Option<usize> {
+fn unknown_lost(notes: &[Note]) -> Option<usize> {
     const BEFORE: &str = "records the model does not read in the nested blocks of ";
-    let mut found = notes.iter().filter_map(|n| n.strip_prefix(BEFORE));
+    let mut found = notes
+        .iter()
+        .filter_map(|n| n.message().strip_prefix(BEFORE));
     let note = found.next()?;
     assert!(found.next().is_none(), "one note: {notes:?}");
     let count = note.split(' ').next().and_then(|t| t.parse().ok());
@@ -1172,10 +1175,10 @@ fn a_block_does_not_move_to_the_instance_that_takes_a_deleted_ones_place() {
 
 // --------------------------------------------------------- the stream notes
 
-fn says_nested(notes: &[String]) -> usize {
+fn says_nested(notes: &[Note]) -> usize {
     notes
         .iter()
-        .filter(|n| n.contains("nested dictionar"))
+        .filter(|n| n.message().contains("nested dictionar"))
         .count()
 }
 
@@ -1192,9 +1195,13 @@ fn left_out(m: &Model) -> usize {
     let notes = stream(m, Release::R3).1;
     let note = notes
         .iter()
-        .find(|n| n.starts_with("attribute dictionaries are not stored"))
+        .find(|n| {
+            n.message()
+                .starts_with("attribute dictionaries are not stored")
+        })
         .unwrap_or_else(|| panic!("{notes:?}"));
-    note.rsplit("; ")
+    note.message()
+        .rsplit("; ")
         .next()
         .and_then(|t| t.split(' ').next())
         .and_then(|t| t.parse().ok())
@@ -1231,7 +1238,7 @@ fn an_entry_a_child_cannot_hold_is_noted() {
         stream(&m, Release::R2017)
             .1
             .iter()
-            .filter(|n| n.contains("empty key"))
+            .filter(|n| n.message().contains("empty key"))
             .count()
     };
     assert_eq!((noted("k"), noted("")), (0, 1));
@@ -1252,7 +1259,7 @@ fn the_flag_of_a_child_is_noted_by_a_release_without_it() {
         stream(&m, Release::R6)
             .1
             .iter()
-            .filter(|n| n.contains("dictionary flags"))
+            .filter(|n| n.message().contains("dictionary flags"))
             .count()
     };
     assert_eq!((notes(0), notes(1)), (0, 1));
@@ -1333,7 +1340,7 @@ fn nesting_diagnostics(m: &Model) -> Vec<(Owner, usize)> {
         .collect()
 }
 
-type Writer = (&'static str, fn(&Model) -> (Vec<u8>, Vec<String>));
+type Writer = (&'static str, fn(&Model) -> (Vec<u8>, Vec<Note>));
 
 const WRITERS: [Writer; 2] = [
     ("stream", |m| stream(m, Release::R2017)),
@@ -1359,11 +1366,13 @@ fn the_writers_cut_past_sixteen_levels() {
     for (what, writer) in WRITERS {
         let (bytes, notes) = writer(&with_chains(LIMIT + 4));
         let (_, kept) = writer(&with_chains(LIMIT));
-        let added: Vec<&String> = notes.iter().filter(|n| !kept.contains(n)).collect();
+        let added: Vec<&Note> = notes.iter().filter(|n| !kept.contains(n)).collect();
         assert!(
             !added.is_empty()
-                && added.iter().all(|n| n.contains("dictionar"))
-                && added.iter().any(|n| n.split_whitespace().any(|w| w == "8")),
+                && added.iter().all(|n| n.message().contains("dictionar"))
+                && added
+                    .iter()
+                    .any(|n| n.message().split_whitespace().any(|w| w == "8")),
             "{what}: {notes:?}"
         );
         let back = parse(&bytes);
@@ -1665,14 +1674,15 @@ fn the_flags_a_material_document_cannot_hold_are_noted() {
         write(&m, Release::R2027).1
     };
     let (without, with) = (written(0), written(1));
-    let added: Vec<&String> = with.iter().filter(|n| !without.contains(n)).collect();
+    let added: Vec<&Note> = with.iter().filter(|n| !without.contains(n)).collect();
     assert_eq!(added.len(), 1, "one note more: {with:?}");
     assert!(
-        added[0].contains("flag") && added[0].split_whitespace().any(|w| w == "3"),
+        added[0].message().contains("flag")
+            && added[0].message().split_whitespace().any(|w| w == "3"),
         "{added:?}"
     );
     assert!(
-        !without.iter().any(|n| n.contains("flag")),
+        !without.iter().any(|n| n.message().contains("flag")),
         "no flag, no note: {without:?}"
     );
 }
@@ -2011,4 +2021,24 @@ fn external_stream_files_keep_their_counts_to_2027_and_back() {
     }
     assert!(nested_sources > 0, "no stream file there holds nesting");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The kind and count of the note about the unknown records a generated
+/// block loses, from either writer.
+#[test]
+fn note_kind_of_a_lost_nested_block() {
+    let mut edited = parse(&odd_fixture());
+    let held: Vec<&str> = HOLDERS.iter().map(|h| h.1).collect();
+    assert_eq!(touch(&mut edited, &held), HOLDERS.len());
+    for release in [Release::R2017, Release::R2027] {
+        let options = skpwright::WriteOptions::new().release(release).env(env());
+        let notes = edited.to_bytes(&options).unwrap().notes;
+        let found: Vec<_> = notes
+            .iter()
+            .filter(|n| n.message().starts_with("records the model does not read"))
+            .map(|n| (n.kind(), n.count(), n.subject()))
+            .collect();
+        let kind = skpwright::NoteKind::CarriedValueReplaced(skpwright::CarriedFamily::NestedBlock);
+        assert_eq!(found, [(kind, Some(HOLDERS.len()), None)], "{release:?}");
+    }
 }
