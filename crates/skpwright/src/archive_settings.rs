@@ -4,7 +4,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::archive_read::{entity_id, f64s, text, uint, xml_attrs, Node, Rec};
+use crate::carried::constants::{Base, ConstOwner, Reader, StyleXml};
+use crate::carried::entities::{odd_bits, odd_record, usual, Odds};
 use crate::carried::{Carried, Document as CarriedDocument, Site, TextRecords, WatermarkImage};
+use crate::constants::{EntityKind, XmlDocument};
 use crate::model::Error;
 use crate::settings::*;
 use crate::zip::Entries;
@@ -122,16 +125,18 @@ pub(crate) fn shadow(n: &Node<'_>) -> Result<ShadowInfo, Error> {
 }
 
 /// A watermark beside the `path` of its image entry and what else that says.
-type ScreenImage = (Watermark, Option<String>, WatermarkImage);
+/// The last is its `info_found`.
+type ScreenImage = (Watermark, Option<String>, WatermarkImage, Option<String>);
 
 /// A style document's parts: `(item id, variant type, text)` for the
 /// scalar items, the
-/// watermarks of item 5001, and the strokes of item 1013 with the file
-/// names of their images.
+/// watermarks of item 5001, the strokes of item 1013 with the file
+/// names of their images, and the values the writer has a constant for.
 type StyleDocument = (
     Vec<(u32, u32, String)>,
     Vec<ScreenImage>,
     Option<(Strokes, Vec<String>)>,
+    StyleXml,
 );
 
 /// The items of a `style.xml` (§16.14).
@@ -139,8 +144,10 @@ fn style_document(xml: &str) -> StyleDocument {
     let mut items = Vec::new();
     let mut watermarks = Vec::new();
     let mut strokes = None;
+    let mut constants = StyleXml::default();
     let mut rest = xml;
     while let Some(i) = rest.find("<sty:item id=\"") {
+        let item = &rest[i..];
         rest = &rest[i + 14..];
         let Some(q) = rest.find('"') else { break };
         let Ok(id) = rest[..q].parse::<u32>() else {
@@ -160,7 +167,14 @@ fn style_document(xml: &str) -> StyleDocument {
         if ty == 13 && id == 5001 {
             watermarks = screen_images(&body[..end]);
         } else if ty == 13 && id == crate::stream_file::ITEM_STROKES {
-            strokes = npr_edge(&body[..end]);
+            strokes = npr_edge(&body[..end]).map(|(strokes, files, ids)| {
+                constants.stroke_ids = ids;
+                (strokes, files)
+            });
+        } else if ty == 13 && id == 7019 {
+            // The display settings hold its values (§16.22).
+            let len = item.len() - body.len() + end + "</sty:item>".len();
+            constants.hatch_item = item.get(..len).map(str::to_string);
         } else if ty == 13 {
             // Another structured item: none is observed.
         } else {
@@ -171,13 +185,16 @@ fn style_document(xml: &str) -> StyleDocument {
         }
         rest = &body[end..];
     }
-    (items, watermarks, strokes)
+    constants.info_found = (watermarks.iter_mut())
+        .map(|w: &mut ScreenImage| w.3.take())
+        .collect();
+    (items, watermarks, strokes, constants)
 }
 
 /// Item 1013 of a sketchy-edge style, `<nprEdge>` (§16.14): the stroke
 /// settings, the lengths, and the image file names in their order (the
-/// variants of the first length first).
-fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
+/// variants of the first length first), and their ids.
+fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>, Vec<Option<String>>)> {
     let a = xml_attrs(xml, ":nprEdge ")?;
     let f = |k: &str| {
         a.get(k)
@@ -200,6 +217,7 @@ fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
         rest = &body[end..];
     }
     let mut files = Vec::new();
+    let mut ids = Vec::new();
     let mut rest = xml;
     while let Some(i) = rest.find(":image ") {
         let Some(im) = xml_attrs(&rest[i..], ":image ") else {
@@ -213,6 +231,7 @@ fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
             .or_else(|| im.get("path").map(beside))
         {
             files.push(name);
+            ids.push(im.get("id").cloned());
         }
         rest = &rest[i + 7..];
     }
@@ -228,6 +247,7 @@ fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>)> {
             images: Vec::new(),
         },
         files,
+        ids,
     ))
 }
 
@@ -299,7 +319,8 @@ fn screen_images(xml: &str) -> Vec<ScreenImage> {
                 },
             );
             if seen.insert(format!("{held:?}")) {
-                out.push(held);
+                let (watermark, path, image) = held;
+                out.push((watermark, path, image, a.get("info_found").cloned()));
             }
         }
         rest = &rest[i + 13..];
@@ -363,6 +384,8 @@ struct StyleSettings {
     old_colours: BTreeSet<u32>,
     /// The ids of the items that set a field of `settings`.
     held: BTreeSet<u32>,
+    /// The values the writer has a constant for.
+    constants: StyleXml,
 }
 
 impl StyleSettings {
@@ -388,7 +411,7 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
         return StyleSettings::default();
     };
     let xml = String::from_utf8_lossy(&xml);
-    let (items, watermarks, strokes) = style_document(&xml);
+    let (items, watermarks, strokes, constants) = style_document(&xml);
     // The stroke images sit beside the document.
     let strokes = strokes.map(|(mut st, files)| {
         st.images = files
@@ -399,7 +422,7 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
     });
     let (watermarks, images): (Vec<Watermark>, Vec<WatermarkImage>) = watermarks
         .into_iter()
-        .map(|(mut w, path, image)| {
+        .map(|(mut w, path, image, _)| {
             w.image_bytes = path.and_then(|p| zip.read(&p).ok().flatten());
             (w, image)
         })
@@ -450,6 +473,7 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
         }
     }
     StyleSettings {
+        constants,
         settings: ro,
         watermarks,
         items: extra,
@@ -512,6 +536,7 @@ pub(crate) fn styles(
     top: &Node<'_>,
     zip: &dyn Entries,
     carried: &mut Carried,
+    constants: &mut Reader,
 ) -> Result<Styles26, Error> {
     let mut out = Vec::new();
     let mut by_id = HashMap::new();
@@ -545,6 +570,7 @@ pub(crate) fn styles(
         if let Some(rec) = cur.node(0x6B6C)? {
             let name = text(rec.get(0x6B6F));
             let mut doc = style_settings(zip, &name);
+            constants.style(&doc.constants, XmlDocument::CurrentStyle, ConstOwner::File);
             current_watermarks = std::mem::take(&mut doc.watermarks);
             if holds_document(zip, &name) {
                 current_document = Some((
@@ -584,6 +610,8 @@ pub(crate) fn styles(
             // The image names are those of the watermarks as listed here.
             let watermarks = doc.watermarks.clone();
             doc.carry(carried, Some(out.len()), &guid);
+            let owner = ConstOwner::Style(out.len());
+            constants.style(&doc.constants, XmlDocument::ListStyle, owner);
             crate::ObjectIds::push(&mut ids, out.len(), id);
             out.push(Style {
                 name,
@@ -660,6 +688,7 @@ pub(crate) fn scenes(
     layer_index: &HashMap<u32, usize>,
     zip: &dyn crate::zip::Entries,
     carried: &mut Carried,
+    constants: &mut Reader,
     diags: &mut Vec<crate::Diagnostic>,
 ) -> Result<Scenes26, Error> {
     let mut out = Vec::new();
@@ -685,6 +714,7 @@ pub(crate) fn scenes(
             Some(c) => {
                 let n = c.need(0x34BC)?;
                 let camera = camera(&n)?;
+                constants.compare(Base::SceneCamera, &n, ConstOwner::Camera(site), 0);
                 carried.read_camera(site, &name, &camera, camera_byte(&n));
                 Some(camera)
             }
@@ -731,6 +761,7 @@ pub(crate) fn scenes(
         }
         let photo_id = uint(pg.get(0x7156)).filter(|id| photos.contains_key(id));
         crate::ObjectIds::push(&mut photo_ids, out.len(), photo_id.unwrap_or(0));
+        constants.compare(Base::Scene, &pg, ConstOwner::Scene(out.len()), 0);
         out.push(Scene {
             name,
             description: text(base.get(0x6F56)),
@@ -778,13 +809,13 @@ pub(crate) fn watermark_ids(
 }
 
 /// The length and CRC-32 of an image ([`crate::carried::image_print`]).
-type ImagePrint = (usize, u32);
+pub(crate) type ImagePrint = (usize, u32);
 
 /// Each watermark record of `0x0203` that names an image, beside the name
 /// it records and the print of its image ([`crate::carried::image_print`]).
 /// Records commonly name one image, which is read once and not held: the
 /// image is as large as the file allows, the record a few bytes.
-fn watermark_records<'a>(
+pub(crate) fn watermark_records<'a>(
     top: &Node<'a>,
     zip: &dyn crate::zip::Entries,
 ) -> Vec<(Node<'a>, String, Option<ImagePrint>)> {
@@ -950,12 +981,19 @@ pub(crate) fn texts(
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
     slots: &crate::archive_read::Slots,
+    odds: &mut Odds,
 ) -> Result<Vec<ReadText>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1398)? else {
         return Ok(out);
     };
+    let constants = [0x55F6, 0x55F8, 0x55FB, 0x55FF].map(|tag| (tag, usual(EntityKind::Text, tag)));
     for t in list.nodes(0x55F0)? {
+        for (tag, usual) in constants {
+            if let Some(r) = t.get(tag).filter(|r| r.data != usual) {
+                odd_record(odds, EntityKind::Text, out.len(), r);
+            }
+        }
         let leader = match uint(t.get(0x55FD)).unwrap_or(0) {
             1 => Leader::ViewBased,
             2 => Leader::Pushpin,
@@ -963,7 +1001,10 @@ pub(crate) fn texts(
         };
         let off = f64s::<3>(t.get(0x55F5), t.at)?;
         let (layer, material, hidden) = slots.drawn(&t)?;
-        let (casts_shadows, receives_shadows) = slots.shadows(&t)?;
+        let (casts_shadows, receives_shadows, unnamed) = slots.shadows(&t)?;
+        if unnamed != 0 {
+            odd_bits(odds, EntityKind::Text, out.len(), &t, unnamed);
+        }
         let dicts =
             crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&t));
         let leader_hidden = uint(t.get(0x55FC)) == Some(0);
@@ -1014,6 +1055,7 @@ pub(crate) fn dimensions(
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
     slots: &crate::archive_read::Slots,
+    odds: &mut Odds,
 ) -> Result<Vec<(Dimension, crate::archive_read::Dicts)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1399)? else {
@@ -1022,7 +1064,10 @@ pub(crate) fn dimensions(
     for d in list.nodes(0x5BCC)? {
         let base = d.need(0x59D8)?;
         let (layer, material, hidden) = slots.drawn(&base)?;
-        let (casts_shadows, receives_shadows) = slots.shadows(&base)?;
+        let (casts_shadows, receives_shadows, unnamed) = slots.shadows(&base)?;
+        if unnamed != 0 {
+            odd_bits(odds, EntityKind::Dimension, out.len(), &base, unnamed);
+        }
         let dicts =
             crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&base));
         out.push((
@@ -1060,6 +1105,7 @@ pub(crate) fn radial_dimensions(
     fonts: &HashMap<u32, usize>,
     def_index: Option<usize>,
     slots: &crate::archive_read::Slots,
+    odds: &mut Odds,
 ) -> Result<Vec<(RadialDimension, crate::archive_read::Dicts)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x139A)? else {
@@ -1068,7 +1114,10 @@ pub(crate) fn radial_dimensions(
     for d in list.nodes(0x5DC0)? {
         let base = d.need(0x59D8)?;
         let (layer, material, hidden) = slots.drawn(&base)?;
-        let (casts_shadows, receives_shadows) = slots.shadows(&base)?;
+        let (casts_shadows, receives_shadows, unnamed) = slots.shadows(&base)?;
+        if unnamed != 0 {
+            odd_bits(odds, EntityKind::RadialDimension, out.len(), &base, unnamed);
+        }
         let dicts =
             crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&base));
         out.push((
@@ -1182,7 +1231,7 @@ mod tests {
         );
         let out = screen_images(xml);
         let paths: Vec<(String, Option<String>)> =
-            out.into_iter().map(|(w, p, _)| (w.name, p)).collect();
+            out.into_iter().map(|(w, p, ..)| (w.name, p)).collect();
         assert_eq!(
             paths,
             vec![

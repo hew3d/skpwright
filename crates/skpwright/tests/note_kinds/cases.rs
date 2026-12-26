@@ -1157,7 +1157,12 @@ fn made_later(kind: NoteKind) -> bool {
         | K::EngineeringLengthFormat => true,
         K::CarriedValueReplaced(f) => !matches!(
             f,
-            F::NestedBlock | F::OptionSet | F::MaterialBlock | F::FileLevelRecord | F::ArchiveEntry
+            F::NestedBlock
+                | F::OptionSet
+                | F::MaterialBlock
+                | F::FileLevelRecord
+                | F::ArchiveEntry
+                | F::Constant
         ),
         _ => false,
     }
@@ -1183,6 +1188,8 @@ fn produced_elsewhere(kind: NoteKind) -> bool {
         // `unrecognized_content::a_write_at_a_stream_release_drops_the_additions_with_a_note`
         | NoteKind::CarriedValueReplaced(F::FileLevelRecord)
         | NoteKind::CarriedValueReplaced(F::ArchiveEntry)
+        // `constants_kept`
+        | NoteKind::CarriedValueReplaced(F::Constant)
     )
 }
 

@@ -18,7 +18,11 @@ use crate::archive_doc::ArchiveDocument;
 use crate::archive_tree::{Body, Record};
 use crate::archive_xml;
 use crate::builds::{Build, Row, CONTAINER_FLAG, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
+use crate::carried::constants::{ConstOwner, Placed, Places};
+use crate::carried::entities::{EntityConstants, Holder, FLAGS};
 use crate::carried::{Arcs, AsRead, Carried, Planes, Print, Site};
+use crate::constants::{self, XmlDocument};
+use crate::constants::{EntityKind, DRAWN_BITS, EDGE_BITS, INSTANCE_BITS};
 use crate::entity_order::Listed;
 use crate::features::RenderHatch;
 use crate::ids::{Claim, Claims};
@@ -33,8 +37,11 @@ use crate::{
 
 const M_PER_INCH: f64 = 0.0254;
 
-/// Shadow flags every observed drawing element carries (casts + receives).
-const SHADOW_FLAGS: u8 = 0x06;
+/// The flag byte of a drawing element that casts and receives shadows, from
+/// the table row `class`.
+fn table_flags(class: &str) -> u8 {
+    constants::archive_bytes(class)[0]
+}
 
 /// The shadow bits of a drawing element's flags (§16.4).
 fn shadow_flags(casts: bool, receives: bool) -> u8 {
@@ -120,7 +127,8 @@ fn drawing(
 }
 
 /// The header of a drawing element that holds a layer, a material and a
-/// hidden flag and casts and receives shadows.
+/// hidden flag and casts and receives shadows. `unnamed` are the flag bits
+/// kept beside them.
 #[allow(clippy::too_many_arguments)]
 fn drawn(
     id: u64,
@@ -128,6 +136,7 @@ fn drawn(
     material: Option<u16>,
     hidden: bool,
     shadows: (bool, bool),
+    unnamed: u8,
     owner: Option<crate::Owner>,
     t: &mut Tables,
 ) -> Record {
@@ -136,7 +145,7 @@ fn drawn(
         id,
         material.and_then(|m| t.material_of_slot.get(&m).copied()),
         t.layer_of_slot.get(&layer).copied().flatten(),
-        shadow_flags(shadows.0, shadows.1) | hidden as u8,
+        shadow_flags(shadows.0, shadows.1) | hidden as u8 | unnamed & !DRAWN_BITS,
         attrs,
     )
 }
@@ -583,9 +592,9 @@ fn camera_record(c: &Camera, byte: u8) -> Record {
             Record::f64(0x34C4, c.fov_deg),
             Record::f64(0x34C3, c.parallel_height_in()),
             Record::f64(0x34C5, c.aspect_ratio),
-            Record::u8(0x34C6, 1),
-            Record::u8(0x34C7, 0),
-            Record::empty(0x34C8),
+            Record::leaf(0x34C6, constants::archive_bytes("constant 0x34bc/0x34c6")),
+            Record::leaf(0x34C7, constants::archive_bytes("constant 0x34bc/0x34c7")),
+            Record::leaf(0x34C8, constants::archive_bytes("constant 0x34bc/0x34c8")),
             Record::f64(0x34C9, c.image_width),
             Record::u8(0x34CA, c.two_point_perspective as u8),
             Record::f64(0x34CB, c.scale_2d),
@@ -626,10 +635,8 @@ fn rendering_record(
     let col = |t: u16, c: [u8; 4]| (t, c.to_vec());
     // An entry the reader compares with the same list.
     let constant = |t: u16| {
-        let held = crate::archive_catalogue::RENDERING_CONSTANTS
-            .iter()
-            .find(|c| c.0 == t);
-        (t, held.map_or_else(Vec::new, |c| c.1.to_vec()))
+        let class = format!("constant 0x733c/{t:#06x}");
+        (t, constants::archive_bytes(&class).to_vec())
     };
     let mut fields: Vec<(u16, Vec<u8>)> = vec![
         u32v(0x733D, 2),
@@ -855,7 +862,13 @@ fn axes_record(a: Option<&crate::settings::Axes>) -> Record {
     Record::kids(
         0x4650,
         vec![
-            Record::kids(0x07D0, vec![Record::u8(0x07D3, SHADOW_FLAGS)]),
+            Record::kids(
+                0x07D0,
+                vec![Record::u8(
+                    0x07D3,
+                    table_flags("constant 0x4650/0x07d0/0x07d3"),
+                )],
+            ),
             Record::f64s_of(0x4651, &o),
             Record::f64s_of(0x4652, &x),
             Record::f64s_of(0x4653, &y),
@@ -869,46 +882,24 @@ fn line_styles(ids: &mut Ids, row: &Row, carried: &Carried, claims: &Claims) -> 
     // Black, opaque from 26 (`corpus/2026/box.skp`); empty before it
     // (`corpus/2021/Clip2040_v1.skp`).
     let alpha = if row.major_minor().0 >= 26 { 0xFF } else { 0 };
-    const STOCK: [(&str, &str); 12] = [
-        ("Solid Basic", "16.0"),
-        ("Short dash", "6.0, -6.0"),
-        ("Dash", "12.0, -6.0"),
-        ("Dot", "1.0, -6.0"),
-        ("Dash dot", "12.0, -6.0, 1.0, -6.0"),
-        ("Dash double-dot", "12.0, -6.0, 1.0, -6.0, 1.0, -6.0"),
-        (
-            "Dash triple-dot",
-            "12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
-        ),
-        ("Double-dash dot", "12.0, -6.0, 12.0, -6.0, 1.0, -6.0"),
-        (
-            "Double-dash double-dot",
-            "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0",
-        ),
-        (
-            "Double-dash triple-dot",
-            "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
-        ),
-        ("Long-dash dash", "36.0, -10.0, 12.0, -10.0"),
-        (
-            "Long-dash double-dash",
-            "36.0, -10.0, 12.0, -10.0, 12.0, -10.0",
-        ),
-    ];
-    let styles = STOCK
+    // The twelve names and patterns, as the table holds them.
+    let names = constants::archive_per_ordinal("constant 0x4076/0x4077");
+    let patterns = constants::archive_per_ordinal("constant 0x4076/0x4078");
+    let styles = names
         .iter()
+        .zip(patterns)
         .enumerate()
         .map(|(i, (name, pattern))| {
             Record::kids(
                 0x4076,
                 vec![
                     entity(ids.keep_object(claims.line_style(i))),
-                    Record::string(0x4077, name),
-                    Record::string(0x4078, pattern),
-                    Record::f64(0x407A, 1.0),
-                    Record::f64(0x4079, 1.0),
+                    Record::leaf(0x4077, *name),
+                    Record::leaf(0x4078, *pattern),
+                    Record::leaf(0x407A, constants::archive_bytes("constant 0x4076/0x407a")),
+                    Record::leaf(0x4079, constants::archive_bytes("constant 0x4076/0x4079")),
                     rgba(0x407B, carried.line_colour(i).unwrap_or([0, 0, 0, alpha])),
-                    Record::u8(0x407C, 0),
+                    Record::leaf(0x407C, constants::archive_bytes("constant 0x4076/0x407c")),
                 ],
             )
         })
@@ -1137,6 +1128,8 @@ struct Tables {
     writes_face_bits: bool,
     /// The target row stores every container's flags.
     stores_flags: bool,
+    /// The constants of entities as read.
+    constants: EntityConstants,
 }
 
 impl Tables {
@@ -1193,6 +1186,12 @@ fn container(
     container_id: u64,
 ) -> Record {
     let m = &run.mesh;
+    let holder: Holder = if is_root {
+        Some(None)
+    } else {
+        let own = run.def_index.and_then(|d| t.def_of_map.get(&d).copied());
+        own.map(Some)
+    };
     // `ri` is the run's place in the model, which its dictionaries are
     // keyed by; a definition without a run has none.
     let mut kids = Vec::new();
@@ -1204,10 +1203,19 @@ fn container(
         }
         kids.push(Record::kids(
             0x07D0,
-            vec![Record::kids(0x05DC, base), Record::u8(0x07D3, SHADOW_FLAGS)],
+            vec![
+                Record::kids(0x05DC, base),
+                Record::u8(0x07D3, table_flags("constant 0x01f6/0x1388/0x07d0/0x07d3")),
+            ],
         ));
     } else {
-        kids.push(drawing(container_id, None, None, SHADOW_FLAGS, root_attrs));
+        kids.push(drawing(
+            container_id,
+            None,
+            None,
+            table_flags("constant 0x157c/0x1388/0x07d0/0x07d3"),
+            root_attrs,
+        ));
     }
 
     // Vertices keep their ids: anchors name them.
@@ -1288,6 +1296,7 @@ fn container(
             .or_else(|| list.first().copied().zip(list.last().copied()))
             .unwrap_or((0, 0));
         let attrs = ri.and_then(|r| t.attributes(crate::Owner::Curve(r, i), None));
+        let byte = t.constants.bytes(holder, EntityKind::Curve, 0x4A3A, i);
         Record::kids(
             0x4A38,
             vec![
@@ -1300,7 +1309,7 @@ fn container(
                         list.len() as u32
                     },
                 ),
-                Record::u8(0x4A3A, 0),
+                Record::leaf(0x4A3A, byte),
                 Record::narrow(0x4A3B, ends.0),
                 Record::narrow(0x4A3C, ends.1),
             ],
@@ -1371,6 +1380,7 @@ fn container(
             if e.smooth {
                 flags |= 0x10;
             }
+            flags |= t.constants.bits(holder, EntityKind::Edge, k) & !EDGE_BITS;
             let attrs = ri.and_then(|r| t.attributes(crate::Owner::Edge(r, k), None));
             let mut k = vec![
                 drawing(
@@ -1402,6 +1412,9 @@ fn container(
         let id = ids.keep(f.pid);
         t.note(f.pid, id, ri, is_root);
         fids.push(id);
+        let head = (f.texture.as_ref())
+            .map(|_| t.constants.bytes(holder, EntityKind::Face, 0x36B0, k))
+            .unwrap_or_default();
         faces.push(face_record(
             f,
             id,
@@ -1410,6 +1423,7 @@ fn container(
             &eids,
             t,
             ri.map(|r| crate::Owner::Face(r, k)),
+            head,
         ));
     }
     if !faces.is_empty() {
@@ -1426,6 +1440,7 @@ fn container(
                         owner: Option<crate::Owner>,
                         own: Option<(bool, bool, bool, &str)>,
                         name: Option<&str>,
+                        unnamed: u8,
                         ids: &mut Ids,
                         t: &mut Tables|
      -> (u64, Record) {
@@ -1446,6 +1461,7 @@ fn container(
         if hidden {
             flags |= 0x01;
         }
+        flags |= unnamed & !INSTANCE_BITS;
         let def_id = t.container_of_defref.get(&defref).copied().unwrap_or(0);
         let attrs = owner.and_then(|o| t.attributes(o, None));
         let rec = Record::kids(
@@ -1499,6 +1515,7 @@ fn container(
             p.locked,
             p.guid.as_str(),
         ));
+        let unnamed = t.constants.bits(holder, EntityKind::Instance, k);
         let (id, rec) = instance(
             p.pid,
             p.defref,
@@ -1509,6 +1526,7 @@ fn container(
             owner,
             own,
             None,
+            unnamed,
             ids,
             t,
         );
@@ -1529,6 +1547,7 @@ fn container(
         .map(|(i, im)| {
             let owner = ri.map(|r| crate::Owner::Image(r, image_ids.len()));
             let own = ri.map_or(crate::ImageOwn::NONE, |r| model.image_own_or_none(r, i));
+            let unnamed = t.constants.bits(holder, EntityKind::Image, i);
             let (id, rec) = instance(
                 im.pid,
                 im.defref,
@@ -1544,6 +1563,7 @@ fn container(
                     own.guid.as_str(),
                 )),
                 Some(own.name.as_str()),
+                unnamed,
                 ids,
                 t,
             );
@@ -1576,7 +1596,9 @@ fn container(
         .iter()
         .enumerate()
         .filter(|(_, g)| owns(g.def_index))
-        .map(|(gi, g)| {
+        .enumerate()
+        .map(|(k, (gi, g))| {
+            let unnamed = t.constants.bits(holder, EntityKind::Guide, k);
             let id = ids.keep(g.pid);
             t.note(g.pid, id, ri, is_root);
             guide_ids.push((Listed::Guide(gi), id));
@@ -1595,6 +1617,7 @@ fn container(
                             g.material,
                             g.hidden,
                             (g.casts_shadows, g.receives_shadows),
+                            unnamed,
                             Some(crate::Owner::Guide(gi)),
                             t,
                         )],
@@ -1617,6 +1640,7 @@ fn container(
             let id = ids.keep(p.pid);
             t.note(p.pid, id, ri, is_root);
             point_ids.push(id);
+            let unnamed = t.constants.bits(holder, EntityKind::GuidePoint, k);
             Record::kids(
                 0x426C,
                 vec![
@@ -1628,6 +1652,7 @@ fn container(
                             p.material,
                             p.hidden,
                             (p.casts_shadows, p.receives_shadows),
+                            unnamed,
                             ri.map(|r| crate::Owner::GuidePoint(r, k)),
                             t,
                         )],
@@ -1654,6 +1679,7 @@ fn container(
             let id = ids.keep(p.pid);
             t.note(p.pid, id, ri, is_root);
             polyline_ids.push(id);
+            let unnamed = t.constants.bits(holder, EntityKind::Polyline, k);
             let points = p.points_in().concat();
             Record::kids(
                 0x4844,
@@ -1664,6 +1690,7 @@ fn container(
                         p.material,
                         p.hidden,
                         (p.casts_shadows, p.receives_shadows),
+                        unnamed,
                         ri.map(|r| crate::Owner::Polyline(r, k)),
                         t,
                     ),
@@ -1686,6 +1713,7 @@ fn container(
             let id = ids.keep(s.pid);
             t.note(s.pid, id, ri, is_root);
             section_ids.push(id);
+            let unnamed = t.constants.bits(holder, EntityKind::SectionPlane, i);
             let (name, symbol) = model.section_labels(s, i);
             Record::kids(
                 0x445C,
@@ -1696,6 +1724,7 @@ fn container(
                         s.material,
                         s.hidden,
                         (s.casts_shadows, s.receives_shadows),
+                        unnamed,
                         ri.map(|r| crate::Owner::SectionPlane(r, i)),
                         t,
                     ),
@@ -1727,7 +1756,8 @@ fn container(
             .iter()
             .enumerate()
             .filter(|(_, x)| owns(x.def_index))
-            .filter_map(|(xi, x)| {
+            .enumerate()
+            .filter_map(|(k, (xi, x))| {
                 if !crossing_held(&x.anchor, t, model, ri) {
                     t.lost_crossings += 1;
                     return None;
@@ -1736,7 +1766,7 @@ fn container(
                 t.note(x.pid, id, ri, is_root);
                 text_ids.push((Listed::Text(xi), id));
                 local.entry(x.pid).or_insert(id);
-                Some(text_record(x, id, xi, t, model, ri))
+                Some(text_record(x, id, (xi, holder, k), t, model, ri))
             })
             .collect();
         if !texts.is_empty() {
@@ -1747,7 +1777,8 @@ fn container(
             .iter()
             .enumerate()
             .filter(|(_, d)| owns(d.def_index))
-            .filter_map(|(di, d)| {
+            .enumerate()
+            .filter_map(|(k, (di, d))| {
                 let held = |a| crossing_held(a, t, model, ri);
                 if !(held(&d.start) && held(&d.end)) {
                     t.lost_crossings += 1;
@@ -1757,7 +1788,7 @@ fn container(
                 t.note(d.pid, id, ri, is_root);
                 dim_ids.push((Listed::Dimension(di), id));
                 local.entry(d.pid).or_insert(id);
-                Some(dimension_record(d, id, di, t, model, ri))
+                Some(dimension_record(d, id, (di, holder, k), t, model, ri))
             })
             .collect();
         if !dims.is_empty() {
@@ -1775,7 +1806,8 @@ fn container(
             .iter()
             .enumerate()
             .filter(|(_, d)| owns(d.def_index))
-            .filter_map(|(di, d)| {
+            .enumerate()
+            .filter_map(|(k, (di, d))| {
                 let Some(&edge) = d.edge.and_then(|p| edge_id.get(&p)) else {
                     if d.edge.is_none() && d.arc.is_some() {
                         t.lost_edgeless_radials += 1;
@@ -1788,7 +1820,7 @@ fn container(
                 t.note(d.pid, id, ri, is_root);
                 radial_ids.push((Listed::Radial(di), id));
                 local.entry(d.pid).or_insert(id);
-                Some(radial_dimension_record(d, id, di, edge, t))
+                Some(radial_dimension_record(d, id, (di, holder, k), edge, t))
             })
             .collect();
         if !radials.is_empty() {
@@ -1812,14 +1844,19 @@ fn container(
                     sn.definition.is_some() && sn.definition == here
                 }
             })
-            .map(|(si, sn)| {
+            .enumerate()
+            .map(|(k, (si, sn))| {
                 let id = ids.keep(sn.pid);
                 t.note(sn.pid, id, ri, is_root);
                 snap_ids.push((Listed::Snap(si), id));
+                let flags = t.constants.bytes(holder, EntityKind::Snap, FLAGS, k);
                 Record::kids(
                     0x7530,
                     vec![
-                        drawing(id, None, None, SHADOW_FLAGS, None),
+                        Record::kids(
+                            0x07D0,
+                            vec![entity_with(id, None), Record::leaf(FLAGS, flags)],
+                        ),
                         Record::f64s_of(0x7531, &sn.position_in()),
                         Record::f64s_of(0x7532, &sn.normal),
                         Record::f64s_of(0x7533, &sn.third_axis),
@@ -1834,7 +1871,10 @@ fn container(
         }
     }
 
-    kids.push(Record::empty(0x139E));
+    kids.push(Record::leaf(
+        0x139E,
+        constants::archive_bytes("constant 0x1388/0x139e"),
+    ));
     // Kind by kind, then in the order the file listed them (C5).
     let each = |ids: &[u64], kind: fn(usize) -> Listed| -> Vec<(Listed, u64)> {
         ids.iter()
@@ -1963,7 +2003,10 @@ fn container(
         let mut groups = Vec::new();
         let mut result_ids = Vec::new();
         let mut placements = Vec::new();
-        for r in &p.results {
+        for (k, r) in p.results.iter().enumerate() {
+            // Their values count on from the container's own placements.
+            let place = run.placed.len() + k;
+            let unnamed = t.constants.bits(holder, EntityKind::Instance, place);
             let defref = defref_of(model, r.definition).unwrap_or(0);
             let (id, rec) = instance(
                 r.pid,
@@ -1980,6 +2023,7 @@ fn container(
                     r.guid.as_str(),
                 )),
                 None,
+                unnamed,
                 ids,
                 t,
             );
@@ -1991,20 +2035,32 @@ fn container(
                 comps.push(rec);
             }
         }
-        let mut inner = vec![Record::kids(0x07D0, vec![Record::u8(0x07D3, SHADOW_FLAGS)])];
+        let mut inner = vec![Record::kids(
+            0x07D0,
+            vec![Record::u8(
+                0x07D3,
+                table_flags("constant 0x13ec/0x1388/0x07d0/0x07d3"),
+            )],
+        )];
         if !comps.is_empty() {
             inner.push(Record::kids(0x138C, comps));
         }
         if !groups.is_empty() {
             inner.push(Record::kids(0x138D, groups));
         }
-        inner.push(Record::empty(0x139E));
+        inner.push(Record::leaf(
+            0x139E,
+            constants::archive_bytes("constant 0x1388/0x139e"),
+        ));
         inner.push(Record::id_list(0x138E, &result_ids));
         inner.push(Record::kids(
             0x139B,
             vec![Record::kids(0x639F, vec![Record::empty(0x63A0)])],
         ));
-        inner.push(Record::u8(0x139F, 1));
+        inner.push(Record::leaf(
+            0x139F,
+            constants::archive_bytes("constant 0x13ec/0x1388/0x139f"),
+        ));
         if let Some([lo, hi]) =
             add_placements(model, None, &placements, &t.run_of_map, &mut t.bounds, 0)
         {
@@ -2039,7 +2095,7 @@ fn defref_of(model: &RawModel, index: usize) -> Option<u32> {
 
 /// The first run and the first definition of each map index. Both
 /// skip a run without a definition and a definition without a map index.
-fn map_indexes(model: &RawModel) -> (HashMap<usize, usize>, HashMap<usize, usize>) {
+pub(crate) fn map_indexes(model: &RawModel) -> (HashMap<usize, usize>, HashMap<usize, usize>) {
     let mut runs = HashMap::new();
     for (i, r) in model.geometry.iter().enumerate() {
         if let Some(d) = r.def_index {
@@ -2506,7 +2562,8 @@ fn chain_edges(members: &[usize], edges: &[crate::MeshEdge]) -> Vec<usize> {
 }
 
 /// A face (§16.4): plane, loops rebuilt from the rings, materials, and
-/// the texture placement in its attribute set.
+/// the texture placement in its attribute set, which starts with `head`.
+#[allow(clippy::too_many_arguments)]
 fn face_record(
     f: &MeshFace,
     id: u64,
@@ -2515,6 +2572,7 @@ fn face_record(
     eids: &[u64],
     t: &mut Tables,
     owner: Option<crate::Owner>,
+    head: Vec<u8>,
 ) -> Record {
     let mut flags = shadow_flags(f.casts_shadows, f.receives_shadows);
     if t.writes_face_bits {
@@ -2554,7 +2612,7 @@ fn face_record(
         Record::kids(
             0x2710,
             vec![
-                Record::empty(0x36B0),
+                Record::leaf(0x36B0, head),
                 Record::kids(
                     0x2711,
                     vec![side(
@@ -2846,10 +2904,14 @@ fn font_id(t: &Tables, font: Option<usize>) -> u64 {
         .unwrap_or(t.default_font)
 }
 
+/// The place of an annotation in the model's list, its container, and its
+/// place among those of the container.
+type Listing = (usize, Holder, usize);
+
 fn text_record(
     x: &crate::Text,
     id: u64,
-    index: usize,
+    (index, holder, k): Listing,
     t: &mut Tables,
     model: &RawModel,
     owner: Option<usize>,
@@ -2865,6 +2927,11 @@ fn text_record(
         Some(r) => r.word,
         None => Some(x.leader_hidden as u32),
     };
+    let unnamed = t.constants.bits(holder, EntityKind::Text, k);
+    let [f6, f8, fb] = [0x55F6, 0x55F8, 0x55FB].map(|tag| {
+        let value = t.constants.bytes(holder, EntityKind::Text, tag, k);
+        Record::leaf(tag, value)
+    });
     let mut record = Record::kids(
         0x55F0,
         vec![
@@ -2874,21 +2941,22 @@ fn text_record(
                 x.material,
                 x.hidden,
                 (x.casts_shadows, x.receives_shadows),
+                unnamed,
                 Some(crate::Owner::Text(index)),
                 t,
             ),
             Record::string(0x55F1, &x.content),
-            Record::empty(0x55FF),
+            Record::leaf(0x55FF, constants::archive_bytes("constant 0x55f0/0x55ff")),
             Record::f64(0x55F2, x.screen_position[0]),
             Record::f64(0x55F3, x.screen_position[1]),
             anchor_record(0x55F4, &x.anchor, t, model, owner),
             Record::f64s_of(0x55F5, &x.leader_offset_in()),
-            Record::u8(0x55F6, 1),
+            f6,
             Record::f64s_of(0x55F7, &x.view_direction),
-            Record::u8(0x55F8, 0),
+            f8,
             Record::narrow(0x55F9, font_id(t, x.font)),
             Record::u32(0x55FA, x.arrow),
-            Record::u32(0x55FB, 1),
+            fb,
             Record::u8(0x55FC, !x.leader_hidden as u8),
             Record::u32(0x55FD, leader),
         ],
@@ -2907,10 +2975,11 @@ fn text_record(
 fn radial_dimension_record(
     d: &crate::RadialDimension,
     id: u64,
-    index: usize,
+    (index, holder, k): Listing,
     edge: u64,
     t: &mut Tables,
 ) -> Record {
+    let unnamed = t.constants.bits(holder, EntityKind::RadialDimension, k);
     Record::kids(
         0x5DC0,
         vec![
@@ -2923,6 +2992,7 @@ fn radial_dimension_record(
                         d.material,
                         d.hidden,
                         (d.casts_shadows, d.receives_shadows),
+                        unnamed,
                         Some(crate::Owner::RadialDimension(index)),
                         t,
                     ),
@@ -2943,11 +3013,12 @@ fn radial_dimension_record(
 fn dimension_record(
     d: &crate::Dimension,
     id: u64,
-    index: usize,
+    (index, holder, k): Listing,
     t: &mut Tables,
     model: &RawModel,
     owner: Option<usize>,
 ) -> Record {
+    let unnamed = t.constants.bits(holder, EntityKind::Dimension, k);
     Record::kids(
         0x5BCC,
         vec![
@@ -2960,6 +3031,7 @@ fn dimension_record(
                         d.material,
                         d.hidden,
                         (d.casts_shadows, d.receives_shadows),
+                        unnamed,
                         Some(crate::Owner::Dimension(index)),
                         t,
                     ),
@@ -3296,6 +3368,7 @@ pub(crate) fn from_model(
     if other_row {
         undecoded += carried.add_text_tails(model);
     }
+    let mut placed = Placed::new();
     let doc = if let Some((kept, notes)) =
         crate::archive_build_features::strip_to_row(model, row, by_revision, &mut carried)
     {
@@ -3307,6 +3380,7 @@ pub(crate) fn from_model(
             unlisted.as_deref(),
             &carried,
             &cut,
+            &mut placed,
         )?;
         doc.notes.splice(0..0, notes);
         doc
@@ -3318,6 +3392,7 @@ pub(crate) fn from_model(
             unlisted.as_deref(),
             &carried,
             &cut,
+            &mut placed,
         )?
     };
     let mut doc = doc;
@@ -3338,6 +3413,7 @@ pub(crate) fn from_model(
         model_as_read,
         &carried,
         row.has(crate::builds::HISTORY_BUILD),
+        &placed,
     );
     doc.notes.extend(crate::carried::lost::notes_of(&counts));
     doc.notes.extend(crate::carried::unrecognized_notes(
@@ -3369,7 +3445,8 @@ pub(crate) fn from_model(
 
 /// The document of `model` as the build `row` writes it, which holds every
 /// feature the model has. `model` is validated; `carried` holds what of its
-/// carried values applies.
+/// carried values applies, and `placed` takes the constants written of it.
+#[allow(clippy::too_many_arguments)]
 fn build(
     model: &RawModel,
     // The snaps before the row left any out.
@@ -3379,9 +3456,10 @@ fn build(
     unlisted: Option<&str>,
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
+    placed: &mut Placed,
 ) -> Result<ArchiveDocument, Error> {
     let (doc, dropped) =
-        archive_xml::counting(|| build_document(model, snaps, row, unlisted, carried, cut));
+        archive_xml::counting(|| build_document(model, snaps, row, unlisted, carried, cut, placed));
     let mut doc = doc?;
     if dropped > 0 {
         doc.notes.push(Note::counted(
@@ -3401,6 +3479,7 @@ fn build_document(
     unlisted: Option<&str>,
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
+    placed: &mut Placed,
 ) -> Result<ArchiveDocument, Error> {
     let version = unlisted.map_or_else(|| row.version(), str::to_string);
     let mut doc = ArchiveDocument::blank(&version, crate::Revision(row.revision));
@@ -3429,6 +3508,7 @@ fn build_document(
             Vec::new()
         },
         stores_flags: row.has(CONTAINER_FLAG),
+        constants: carried.entity_constants(),
         writes_face_bits: row.since(FACE_BITS_SINCE),
         material_of_slot: HashMap::new(),
         layer_of_slot: HashMap::new(),
@@ -3579,7 +3659,7 @@ fn build_document(
                 0x32CA,
                 image_materials.contains(&material_ids.len().wrapping_sub(1)) as u8,
             ),
-            Record::empty(0x32CB),
+            Record::leaf(0x32CB, constants::archive_bytes("constant 0x32c8/0x32cb")),
         ];
         let pbr = model
             .features
@@ -3601,6 +3681,8 @@ fn build_document(
         }
         // The name the writer gives a textured material's image.
         let mut image_name = None;
+        let owner = ConstOwner::Material(index);
+        carried.placed_xml(XmlDocument::Material, owner, |_, _| true, placed);
         match mat {
             Material::Solid {
                 rgba,
@@ -3622,6 +3704,7 @@ fn build_document(
                         *colorize_type,
                         pbr,
                         stored,
+                        carried.xml_value((XmlDocument::Material, "material", "type"), owner, 0),
                     )),
                 );
             }
@@ -3692,6 +3775,7 @@ fn build_document(
                         *colorize_type,
                         pbr,
                         stored,
+                        constants::xml_value(XmlDocument::Material, "image", "id"),
                     )),
                 );
                 if let Some(q) = jpeg_quality {
@@ -3747,6 +3831,12 @@ fn build_document(
         let id = ids.keep_object(own);
         let colour_id = ids.keep_object(colour);
         layer_ids.push(id);
+        let owner = ConstOwner::Layer(layer_ids.len() - 1);
+        carried.placed_xml(XmlDocument::LayerMaterial, owner, |_, _| true, placed);
+        let constants = ["type", "hasTexture", "colorizeType"].map(|attribute| {
+            let place = (XmlDocument::LayerMaterial, "material", attribute);
+            carried.xml_value(place, owner, 0)
+        });
         doc.set_entry(
             &format!("materials/{folder}/material.xml"),
             archive_xml::layer_material_xml(
@@ -3754,14 +3844,18 @@ fn build_document(
                 &l.name,
                 [l.rgba[0], l.rgba[1], l.rgba[2]],
                 carried.layer_colour(layer_ids.len() - 1, l),
+                constants,
             )
             .into_bytes(),
         );
         let mut colour = vec![
             entity(colour_id),
             Record::string(0x32CC, &folder),
-            Record::u8(0x32CA, 1),
-            Record::empty(0x32CB),
+            Record::leaf(
+                0x32CA,
+                constants::archive_bytes("constant 0x3c8f/0x32c8/0x32ca"),
+            ),
+            Record::leaf(0x32CB, constants::archive_bytes("constant 0x32c8/0x32cb")),
         ];
         if let Some(jpeg) = carried.layer_preview(layer_ids.len() - 1) {
             colour.push(preview_record(&mut doc, &folder, jpeg));
@@ -3944,7 +4038,8 @@ fn build_document(
     // Each definition after the definitions it places, as SketchUp writes
     // them: SketchUp's web app drops a definition that places one written
     // after it.
-    for i in crate::stream_build::definition_order(model)? {
+    let definition_order = crate::stream_build::definition_order(model)?;
+    for &i in &definition_order {
         let d = &model.definitions[i];
         let run = d
             .map_index
@@ -4003,7 +4098,10 @@ fn build_document(
                     Record::string(0x232A, &path),
                 ];
                 if archive_xml::image_type(bytes) == 1 {
-                    image.push(Record::u32(0x232C, 70));
+                    image.push(Record::leaf(
+                        0x232C,
+                        constants::archive_bytes("constant 0x251c/0x251e/0x2328/0x232c"),
+                    ));
                 }
                 thumbnail_kids.push(Record::kids(0x251E, vec![Record::kids(0x2328, image)]));
             }
@@ -4156,8 +4254,19 @@ fn build_document(
         section_fill: view_ro.section_fill == Some(true),
         section_fill_color: view_ro.section_fill_color.unwrap_or([0, 0, 0, 255]),
         hatch: &black,
+        hatch_item: None,
+        hatch_texture: carried.xml_value(
+            (
+                XmlDocument::CurrentStyle,
+                "hatch_pattern_settings",
+                "hasTexture",
+            ),
+            ConstOwner::File,
+            0,
+        ),
         default_fill_style: false,
     };
+    let holds_hatch = row.style_item(7019) != crate::builds::Held::No;
     // A hatch is written in the section fill colour, as its record is
     // (§16.22, `corpus/2027/g-render-hatch.skp`); without one the current
     // document holds the default block, black under any fill colour
@@ -4186,13 +4295,26 @@ fn build_document(
         let wms = watermark_paths(&mut doc, &mut ids, &s.watermarks);
         let wm_ids: Vec<u64> = wms.iter().map(|w| w.2).collect();
         let images = watermark_images(carried, Some(i), s.watermarks.len());
+        let mut written_wms = HashSet::new();
         let wms: Vec<archive_xml::WatermarkEntry<'_>> = wms
             .into_iter()
             .map(|(k, path, _)| {
                 let (file, id) = images[k];
-                (s.watermarks[k].clone(), path, file, id)
+                let place = (XmlDocument::ListStyle, "screenimage", "info_found");
+                let found = carried.xml_value(place, ConstOwner::Style(i), k as u32);
+                written_wms.insert(k);
+                (s.watermarks[k].clone(), path, file, id, found)
             })
             .collect();
+        carried.placed_xml(
+            XmlDocument::ListStyle,
+            ConstOwner::Style(i),
+            |element, k| match element {
+                "screenimage" => written_wms.contains(&k),
+                _ => holds_hatch,
+            },
+            placed,
+        );
         let folder = entry_name(&s.name, &mut style_folders);
         // A style's settings are written as the model holds them, the
         // active style's too, which may differ from the current ones
@@ -4221,6 +4343,11 @@ fn build_document(
                 view,
                 carried.old_colours(Some(i)),
             )
+        };
+        let place = (XmlDocument::ListStyle, "item[7019]", "");
+        let named_view = archive_xml::ViewSettings {
+            hatch_item: Some(carried.xml_value(place, ConstOwner::Style(i), 0)),
+            ..named_view
         };
         let xml = document(settings, Some(named_view));
         // The modified flag compares the style's own settings as they are
@@ -4253,14 +4380,27 @@ fn build_document(
         .or_else(|| guid_bytes(&current.guid))
         .unwrap_or_else(|| random_guid(&mut seed));
     let current_images = watermark_images(carried, None, model.watermarks.len());
+    let mut written_wms = HashSet::new();
     let current_wms: Vec<archive_xml::WatermarkEntry<'_>> =
         watermark_paths(&mut doc, &mut ids, &model.watermarks)
             .into_iter()
             .map(|(k, path, _)| {
                 let (file, id) = current_images[k];
-                (model.watermarks[k].clone(), path, file, id)
+                let place = (XmlDocument::CurrentStyle, "screenimage", "info_found");
+                let found = carried.xml_value(place, ConstOwner::File, k as u32);
+                written_wms.insert(k);
+                (model.watermarks[k].clone(), path, file, id, found)
             })
             .collect();
+    carried.placed_xml(
+        XmlDocument::CurrentStyle,
+        ConstOwner::File,
+        |element, k| match element {
+            "screenimage" => written_wms.contains(&k),
+            _ => holds_hatch,
+        },
+        placed,
+    );
     let current_name_default = current_name.clone();
     let current_style = model.features.current_style.as_ref();
     let current_name = current_style.map_or(current_name, |c| c.name.clone());
@@ -4466,7 +4606,7 @@ fn build_document(
             vec![
                 entity(wm_id),
                 Record::string(0x2EE1, &w.source_file),
-                Record::u8(0x2EE2, 0),
+                Record::leaf(0x2EE2, constants::archive_bytes("constant 0x2ee0/0x2ee2")),
                 Record::u32(0x2EE3, archive_xml::watermark_time(w)),
                 Record::string(0x2EE4, &w.name),
                 Record::u32(0x2EE5, w.position),
@@ -4540,12 +4680,15 @@ fn build_document(
             ));
         }
         let points: Vec<f64> = p.points.iter().flatten().copied().collect();
-        let mut desc = vec![Record::string(0x2AF9, &p.path), Record::u32(0x2AFA, 0)];
+        let mut desc = vec![
+            Record::string(0x2AF9, &p.path),
+            Record::leaf(0x2AFA, constants::archive_bytes("constant 0x2af8/0x2afa")),
+        ];
         desc.extend(image);
         desc.extend([
             Record::u32(0x2AFC, p.width),
             Record::u32(0x2AFD, p.height),
-            Record::u32(0x2AFE, 0),
+            Record::leaf(0x2AFE, constants::archive_bytes("constant 0x2af8/0x2afe")),
             Record::u32(0x2AFF, p.time),
         ]);
         photo_records.push(Record::kids(
@@ -4553,12 +4696,12 @@ fn build_document(
             vec![
                 entity(id),
                 Record::kids(0x2905, vec![Record::kids(0x2AF8, desc)]),
-                Record::u8(0x2906, 1),
+                Record::leaf(0x2906, constants::archive_bytes("constant 0x2904/0x2906")),
                 Record::f64(0x2907, p.scale),
                 Record::f64s_of(0x2908, &points),
-                Record::f64s_of(0x2909, &[0.0; 3]),
-                Record::f64(0x290A, 0.0),
-                Record::u32(0x290B, 0),
+                Record::leaf(0x2909, constants::archive_bytes("constant 0x2904/0x2909")),
+                Record::leaf(0x290A, constants::archive_bytes("constant 0x2904/0x290a")),
+                Record::leaf(0x290B, constants::archive_bytes("constant 0x2904/0x290b")),
             ],
         ));
     }
@@ -4620,12 +4763,12 @@ fn build_document(
                     vec![
                         Record::u8(0x7B0F, 0),
                         Record::u8(0x7B10, 0),
-                        Record::u32(0x7B11, 0),
-                        Record::f32(0x7B12, 1.0),
-                        Record::f32(0x7B13, 1.0),
-                        Record::u8(0x7B14, 0),
-                        Record::u32(0x7B15, 0),
-                        Record::u32(0x7B16, 0),
+                        Record::leaf(0x7B11, constants::archive_bytes("constant 0x715b/0x7b11")),
+                        Record::leaf(0x7B12, constants::archive_bytes("constant 0x715b/0x7b12")),
+                        Record::leaf(0x7B13, constants::archive_bytes("constant 0x715b/0x7b13")),
+                        Record::leaf(0x7B14, constants::archive_bytes("constant 0x715b/0x7b14")),
+                        Record::leaf(0x7B15, constants::archive_bytes("constant 0x715b/0x7b15")),
+                        Record::leaf(0x7B16, constants::archive_bytes("constant 0x715b/0x7b16")),
                     ],
                 ));
             }
@@ -4665,7 +4808,7 @@ fn build_document(
             if let Some(id) = photo_ids[k] {
                 kids.push(Record::narrow(0x7156, id));
             }
-            kids.push(Record::empty(0x715C));
+            kids.push(Record::leaf(0x715C, constants::archive_bytes("constant 0x7148/0x715c")));
             match &s.thumbnail {
                 Some(bytes) if bytes.starts_with(b"\x89PNG") => {
                     let name = entry_name(&s.name, &mut scene_thumbnail_names_taken);
@@ -4885,10 +5028,10 @@ fn build_document(
                 Record::narrow(0x57E5, font_id(&tables, td.font)),
                 Record::narrow(0x57E6, font_id(&tables, td.screen_font)),
                 Record::u32(0x57E7, td.arrow),
-                Record::u32(0x57E8, 1),
-                Record::u8(0x57E9, 0),
+                Record::leaf(0x57E8, constants::archive_bytes("constant 0x57e4/0x57e8")),
+                Record::leaf(0x57E9, constants::archive_bytes("constant 0x57e4/0x57e9")),
                 Record::u32(0x57EA, td.leader),
-                Record::u8(0x57EB, 1),
+                Record::leaf(0x57EB, constants::archive_bytes("constant 0x57e4/0x57eb")),
                 rgba(0x57EC, td.leader_text_color),
                 rgba(0x57ED, td.screen_text_color),
             ],
@@ -4901,19 +5044,19 @@ fn build_document(
             vec![
                 Record::narrow(0x5FB5, font_id(&tables, dd.font)),
                 Record::u8(0x5FB6, dd.aligned as u8),
-                Record::u8(0x5FB7, 1),
-                Record::u32(0x5FB8, 5),
-                Record::u32(0x5FB9, 10),
-                Record::u32(0x5FBA, 1),
+                Record::leaf(0x5FB7, constants::archive_bytes("constant 0x5fb4/0x5fb7")),
+                Record::leaf(0x5FB8, constants::archive_bytes("constant 0x5fb4/0x5fb8")),
+                Record::leaf(0x5FB9, constants::archive_bytes("constant 0x5fb4/0x5fb9")),
+                Record::leaf(0x5FBA, constants::archive_bytes("constant 0x5fb4/0x5fba")),
                 Record::u32(0x5FBB, dd.arrow),
-                Record::u32(0x5FBC, 10),
+                Record::leaf(0x5FBC, constants::archive_bytes("constant 0x5fb4/0x5fbc")),
                 Record::u8(0x5FBD, dd.highlight_non_associated as u8),
-                rgba(0x5FBE, [0xFF, 0, 0, 0xFF]),
+                Record::leaf(0x5FBE, constants::archive_bytes("constant 0x5fb4/0x5fbe")),
                 Record::u8(0x5FBF, dd.radius_prefix as u8),
                 Record::u8(0x5FC0, dd.hide_foreshortened as u8),
-                Record::f64(0x5FC1, 0.6),
+                Record::leaf(0x5FC1, constants::archive_bytes("constant 0x5fb4/0x5fc1")),
                 Record::u8(0x5FC2, dd.hide_small as u8),
-                Record::f64(0x5FC3, 10.0),
+                Record::leaf(0x5FC3, constants::archive_bytes("constant 0x5fb4/0x5fc3")),
                 rgba(0x5FC4, dd.color),
                 rgba(0x5FC5, carried.values.dimension_word()),
                 Record::u32(0x5FC6, dd.text_position),
@@ -4926,8 +5069,8 @@ fn build_document(
     let top = Record::kids(
         0x01F4,
         vec![
-            Record::u32(0x0063, 0),
-            Record::string(0x020A, "meta/meta.dat"),
+            Record::leaf(0x0063, constants::archive_bytes("constant 0x01f4/0x0063")),
+            Record::leaf(0x020A, constants::archive_bytes("constant 0x01f4/0x020a")),
             model_attrs,
             options,
             Record::kids(
@@ -5011,11 +5154,23 @@ fn build_document(
                             vec![Record::kids(
                                 0x3E80,
                                 vec![
-                                    Record::empty(0x3E81),
+                                    Record::leaf(
+                                        0x3E81,
+                                        constants::archive_bytes("constant 0x3a9b/0x3e80/0x3e81"),
+                                    ),
                                     Record::empty(0x3E83),
-                                    Record::empty(0x3E84),
-                                    Record::u8(0x3E82, 0),
-                                    Record::u8(0x3E85, 0),
+                                    Record::leaf(
+                                        0x3E84,
+                                        constants::archive_bytes("constant 0x3a9b/0x3e80/0x3e84"),
+                                    ),
+                                    Record::leaf(
+                                        0x3E82,
+                                        constants::archive_bytes("constant 0x3a9b/0x3e80/0x3e82"),
+                                    ),
+                                    Record::leaf(
+                                        0x3E85,
+                                        constants::archive_bytes("constant 0x3a9b/0x3e80/0x3e85"),
+                                    ),
                                 ],
                             )],
                         ),
@@ -5040,13 +5195,19 @@ fn build_document(
             Record::kids(
                 0x01F9,
                 vec![
-                    Record::u32(0x0063, 0),
+                    Record::leaf(0x0063, constants::archive_bytes("constant 0x01f9/0x0063")),
                     Record::kids(
                         0x1770,
                         vec![
-                            Record::u32(0x0063, 0),
+                            Record::leaf(
+                                0x0063,
+                                constants::archive_bytes("constant 0x1770/0x0063"),
+                            ),
                             Record::kids(0x1771, {
-                                let mut v = vec![Record::u32(0x0063, 0)];
+                                let mut v = vec![Record::leaf(
+                                    0x0063,
+                                    constants::archive_bytes("constant 0x1771/0x0063"),
+                                )];
                                 v.extend(def_records);
                                 v
                             }),
@@ -5056,7 +5217,7 @@ fn build_document(
             ),
             Record::kids(0x01F6, vec![root]),
             Record::u8(0x020C, model.anti_aliased_textures.unwrap_or(true) as u8),
-            Record::u8(0x0214, 0),
+            Record::leaf(0x0214, constants::archive_bytes("constant 0x01f4/0x0214")),
             Record::u32(0x020D, model.app_session_count.unwrap_or(1)),
             style_section,
             Record::kids(
@@ -5065,7 +5226,13 @@ fn build_document(
             ),
             Record::kids(
                 0x0213,
-                vec![Record::kids(0x7D64, vec![Record::empty(0x7D65)])],
+                vec![Record::kids(
+                    0x7D64,
+                    vec![Record::leaf(
+                        0x7D65,
+                        constants::archive_bytes("constant 0x7d64/0x7d65"),
+                    )],
+                )],
             ),
             scene_section,
             Record::kids(
@@ -5091,7 +5258,7 @@ fn build_document(
                     .collect(),
             ),
             Record::kids(0x020E, vec![behavior_record(&Default::default())]),
-            Record::u32(0x020F, 0),
+            Record::leaf(0x020F, constants::archive_bytes("constant 0x01f4/0x020f")),
         ],
     );
     // `0x03e9` is the next id to allocate: past the line styles too.
@@ -5185,11 +5352,36 @@ fn build_document(
         carried,
         [&thumbnail, &preview],
     );
+    carried.place_meta_constants(&mut meta, placed);
     if !renumbered {
         carried.unrecognized.place_meta_records(&mut meta);
     }
     doc.set_entry("meta/meta.dat", meta);
     prune(&mut top, row);
+    // The records holding a value of the file's own in place of a constant.
+    let photos: Vec<usize> = (0..photo_ids.len())
+        .filter(|&k| photo_ids[k].is_some())
+        .collect();
+    let wm_places: HashMap<u64, usize> = (all_wms.iter().enumerate())
+        .map(|(at, (_, _, id))| (*id, at))
+        .collect();
+    let watermark = |style: Option<usize>, k: usize| {
+        let list = match style {
+            Some(i) => &styles.get(i)?.watermarks,
+            None => &model.watermarks,
+        };
+        let w = list.get(k)?;
+        let path = wm_members.get(w.image_bytes.as_ref()?)?;
+        let id = wm_entries.get(&(w.name.clone(), path.clone()))?;
+        wm_places.get(id).copied()
+    };
+    let places = Places {
+        definitions: &definition_order,
+        photos: &photos,
+        watermark: &watermark,
+    };
+    carried.place_constants(&mut top, &places, placed);
+    placed.append(&mut tables.constants.placed);
     let (lost_records, mut lost_entries) = if renumbered {
         carried.unrecognized.counts()
     } else {

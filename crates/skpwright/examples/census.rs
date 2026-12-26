@@ -13,8 +13,11 @@
 //! test. One line per difference: file, class, kind, path, owner, source
 //! value and written value. Then an aggregate by class, path and kind:
 //! files, occurrences, a sample and two example files, then the kinds of
-//! the notes the writes returned with the number of files and an example.
-//! `--summary` prints the aggregate and the notes only.
+//! the notes the writes returned with the number of files and an example,
+//! then one `# unusual <class>` line per class of unusual value read (files,
+//! values and two example files) and one `# constant skipped <class>` line
+//! per class of constant read as lost, both over skipped files too.
+//! `--summary` prints the aggregate, the notes and those two only.
 //!
 //! ```text
 //! cargo run --release -p skpwright --features unstable --example census -- catalogue PATH...
@@ -31,7 +34,7 @@ mod census;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
-use census::{census, corpus_root, show, skp_files, Class, Skip, Tally};
+use census::{census, corpus_root, show, skp_files, Class, Reported, Skip, Tally};
 
 /// The tables of `archive_catalogue.rs` from `files` and their writes. The
 /// pair (0x7158, 0x2135) of `MODEL_PAIRS` is added there by hand and is not
@@ -81,6 +84,21 @@ fn catalogue(files: &[PathBuf]) {
             println!("    {l},");
         }
         println!("];");
+    }
+}
+
+/// By class: files, values and two example files.
+type Classes = std::collections::BTreeMap<String, (usize, usize, Vec<String>)>;
+
+/// Add the classes of one file, `name`.
+fn count(into: &mut Classes, found: &std::collections::BTreeMap<String, usize>, name: &str) {
+    for (class, values) in found {
+        let e = into.entry(class.clone()).or_default();
+        e.0 += 1;
+        e.1 += values;
+        if e.2.len() < 2 {
+            e.2.push(name.to_string());
+        }
     }
 }
 
@@ -145,6 +163,11 @@ fn main() {
     let mut losses = 0;
     let mut skipped: Vec<String> = Vec::new();
     let mut notes: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+    let (mut unusual, mut lost) = (Classes::new(), Classes::new());
+    let mut report = |r: &Reported, name: &str| {
+        count(&mut unusual, &r.unusual, name);
+        count(&mut lost, &r.lost, name);
+    };
     for f in &files {
         let name = f.display().to_string();
         let bytes = match std::fs::read(f) {
@@ -157,12 +180,16 @@ fn main() {
         let got = catch_unwind(AssertUnwindSafe(|| census(&bytes, via, &name)));
         let c = match got {
             Ok(Ok(c)) => c,
-            Ok(Err(Skip::InPart)) => {
-                skipped.push(format!("{name}\tread in part"));
-                continue;
-            }
             Ok(Err(s)) => {
-                skipped.push(format!("{name}\t{s:?}"));
+                if let Some(r) = s.reported() {
+                    report(r, &name);
+                }
+                skipped.push(match s {
+                    Skip::InPart(_) => format!("{name}\tread in part"),
+                    Skip::Refused(why) => format!("{name}\trefused: {why}"),
+                    Skip::NotWritten(why, _) => format!("{name}\tnot written: {why}"),
+                    Skip::NoLeaves(why, _) => format!("{name}\tno leaves: {why}"),
+                });
                 continue;
             }
             Err(_) => {
@@ -171,6 +198,7 @@ fn main() {
             }
         };
         compared += 1;
+        report(&c.reported, &name);
         let mut kinds: Vec<String> = c.notes.iter().map(|k| format!("{k:?}")).collect();
         kinds.sort();
         kinds.dedup();
@@ -200,6 +228,12 @@ fn main() {
     }
     for (k, (n, example)) in &notes {
         println!("# note\t{k}\t{n} files\t{example}");
+    }
+    for (kind, classes) in [("unusual", &unusual), ("constant skipped", &lost)] {
+        for (class, (files, values, examples)) in classes {
+            let examples = examples.join("\t");
+            println!("# {kind} {class}: {files} files, {values} values\t{examples}");
+        }
     }
     for s in &skipped {
         println!("# skipped\t{s}");

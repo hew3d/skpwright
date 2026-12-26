@@ -1,5 +1,23 @@
 # Undecoded ledger
 
+This ledger lists every value Skpwright reads from a `.skp` file without knowing what it means. It is generated from the tables the readers and writers use, so a row exists for each value the code handles this way and for no other. Files, occurrences and distinct values are counted over the corpus.
+
+The first word of a row and the words of its remark say what happens to the value. A row marked "opaque", "carried" or "field" is a value the model holds for the file and writes back. A row marked "constant" or "flag bits" is a value the writers write as a constant, and its remark gives one of two outcomes. "Kept while its owner is as read": a file that holds another value keeps it through a write to the same container while its owner is unchanged, and a write that cannot keep it says so in a note (`docs/WRITING.md`). "Reported as lost": the value is one the writer does not keep (`docs/WRITING.md`), so another value there is reported when the file is read. "Another value in N files" counts the corpus files that differ from the constant.
+
+The ledger leaves out the bytes that neither the model nor the file decides:
+
+- the fields of the ZIP local and central headers, and the order of the archive entries;
+- the header's magic and version strings;
+- meta `0x6f`, `0x70`, `0x76` and `0x77`, and every other value the build table sets for the target release;
+- the prefix and indentation of a dictionary's XML;
+- the style items written for every style, and item 7010;
+- a value the writer adds where a file has none;
+- a stream field whose value follows from the release;
+- the persistent ids of the stream container's ancillary objects, written as 0;
+- the saved path a stream file stores as its document name.
+
+A row whose counts are all 0 is a value the code handles and no corpus file holds.
+
 | Row | Files | Occurrences | Distinct values | Examples | Remark |
 |---|---|---|---|---|---|
 | opaque DefinitionLayer | 30 | 2589 | 3 | 2013/annotation-order.skp, 2014/annotation-order.skp | a definition's own layer record: known content, unused by SketchUp, dropped by its own conversion |
@@ -26,76 +44,182 @@
 | field Behavior::extra | 17 | 17 | 2 | 2013/annotation-order.skp, 2014/annotation-order.skp | a definition's word after its behavior, other than 0 (§16.5) |
 | field Definition::point_m | 4 | 49 | 10 | 2017/house-plus.skp, 2017/house.skp | a definition's point other than zero (§7.1) |
 | field Dictionary::flag | 757 | 1590 | 1 | 2013/annotation-order.skp, 2013/box.skp | a dictionary's flag other than 0 |
-| constant 0x01f4/0x0063 | 420 | 420 | 1 | 2022/Camera_holder_Magician.skp, 2022/Outlet_Lock.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x01f4/0x020a | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `6d6574612f6d6574612e646174` written as a constant; another value is lost with no note |
-| constant 0x01f4/0x020f | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x01f4/0x0214 | 401 | 401 | 1 | 2026/animation.skp, 2026/annotation-order.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x01f9/0x0063 | 420 | 420 | 1 | 2022/Camera_holder_Magician.skp, 2022/Outlet_Lock.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x1770/0x0063 | 420 | 420 | 1 | 2022/Camera_holder_Magician.skp, 2022/Outlet_Lock.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x1771/0x0063 | 420 | 420 | 1 | 2022/Camera_holder_Magician.skp, 2022/Outlet_Lock.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x1388/0x139e | 422 | 2309 | 1 | 2021/Clip2040_v1.skp, 2021/tool_holder_4.skp | `empty` written as a constant; another value is lost with no note |
-| constant 0x07d0/0x07d3 | 426 | 908 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `06` written as a constant; another value is lost with no note |
-| constant 0x1388/0x139f | 6 | 6 | 1 | 2027/proc-copyalong-corners.skp, 2027/proc-copyalong-entire.skp | `01` written as a constant; another value is lost with no note |
-| constant 0x34bc/0x34c6 | 426 | 2361 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01` written as a constant; another value is lost with no note |
-| constant 0x34bc/0x34c7 | 426 | 2361 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x34bc/0x34c8 | 426 | 2361 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `empty` written as a constant; another value is lost with no note |
-| constant 0x55f0/0x55f6 | 47 | 82 | 1 | 2024/formulas.skp, 2025/genuine_annotations_2025.skp | `01` written as a constant; another value is lost with no note |
-| constant 0x55f0/0x55f8 | 47 | 82 | 1 | 2024/formulas.skp, 2025/genuine_annotations_2025.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x55f0/0x55fb | 47 | 82 | 1 | 2024/formulas.skp, 2025/genuine_annotations_2025.skp | `01000000` written as a constant; another value is lost with no note |
-| constant 0x4a38/0x4a3a | 407 | 41651 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x4076/0x4079 | 426 | 5112 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `000000000000f03f` written as a constant; another value is lost with no note |
-| constant 0x4076/0x407a | 426 | 5112 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `000000000000f03f` written as a constant; another value is lost with no note |
-| constant 0x4076/0x407c | 426 | 5112 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x32c8/0x32ca | 426 | 620 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01` written as a constant; another value is lost with no note |
-| constant 0x32c8/0x32cb | 426 | 1352 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `empty` written as a constant; another value is lost with no note |
-| constant 0x3e80/0x3e81 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `empty` written as a constant; another value is lost with no note |
-| constant 0x3e80/0x3e82 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x3e80/0x3e84 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `empty` written as a constant; another value is lost with no note |
-| constant 0x3e80/0x3e85 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x57e4/0x57e8 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01000000` written as a constant; another value is lost with no note |
-| constant 0x57e4/0x57e9 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x57e4/0x57eb | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01` written as a constant; another value is lost with no note |
-| constant 0x5fb4/0x5fb7 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01` written as a constant; another value is lost with no note |
-| constant 0x5fb4/0x5fb8 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `05000000` written as a constant; another value is lost with no note |
-| constant 0x5fb4/0x5fb9 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0a000000` written as a constant; another value is lost with no note |
-| constant 0x5fb4/0x5fba | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01000000` written as a constant; another value is lost with no note |
-| constant 0x5fb4/0x5fbc | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0a000000` written as a constant; another value is lost with no note |
-| constant 0x5fb4/0x5fbe | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `ff0000ff` written as a constant; another value is lost with no note |
-| constant 0x5fb4/0x5fc1 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `333333333333e33f` written as a constant; another value is lost with no note |
-| constant 0x5fb4/0x5fc3 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0000000000002440` written as a constant; another value is lost with no note |
-| constant 0x2ee0/0x2ee2 | 287 | 303 | 1 | 2021/tool_holder_4.skp, 2022/minecraft_torch.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x2af8/0x2afa | 0 | 0 | 0 | - | `00000000` written as a constant; another value is lost with no note |
-| constant 0x2af8/0x2afe | 0 | 0 | 0 | - | `00000000` written as a constant; another value is lost with no note |
-| constant 0x2904/0x2906 | 0 | 0 | 0 | - | `01` written as a constant; another value is lost with no note |
-| constant 0x2904/0x2909 | 0 | 0 | 0 | - | `000000000000000000000000000000000000000000000000` written as a constant; another value is lost with no note |
-| constant 0x2904/0x290a | 0 | 0 | 0 | - | `0000000000000000` written as a constant; another value is lost with no note |
-| constant 0x2904/0x290b | 0 | 0 | 0 | - | `00000000` written as a constant; another value is lost with no note |
-| constant 0x715b/0x7b11 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x715b/0x7b12 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `0000803f` written as a constant; another value is lost with no note |
-| constant 0x715b/0x7b13 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `0000803f` written as a constant; another value is lost with no note |
-| constant 0x715b/0x7b14 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x715b/0x7b15 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x715b/0x7b16 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x7148/0x715c | 103 | 109 | 1 | 2026/annotation-order.skp, 2026/feature-pack.skp | `empty` written as a constant; another value is lost with no note |
-| constant 0x7d64/0x7d65 | 401 | 401 | 1 | 2026/animation.skp, 2026/annotation-order.skp | `empty` written as a constant; another value is lost with no note |
-| constant 0x1b58/0x1b59 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x1b58/0x1b5a | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00000000` written as a constant; another value is lost with no note |
-| constant 0x1b58/0x1b5b | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x1b58/0x1b5c | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x1b58/0x1b5d | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x1b58/0x1b5e | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x0064/0x0069 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01` written as a constant; another value is lost with no note |
-| constant 0x0064/0x0071 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x0064/0x0072 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x0064/0x0073 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0100` written as a constant; another value is lost with no note |
-| constant 0x0064/0x0079 | 423 | 423 | 1 | 2021/Clip2040_v1.skp, 2021/SpacerConnector.skp | `00` written as a constant; another value is lost with no note |
-| constant 0x2328/0x232c | 0 | 0 | 0 | - | `5a000000` written as a constant; another value is lost with no note |
-| constant 0x733c rendering record | 426 | 475 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | 0x7364 `01000000`, 0x7379 `01`, 0x737a `8844e74a1857d63f`, 0x737b `01`; another value is reported |
-| constant stream rendering +55 | 352 | 397 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00`; another value is reported |
-| constant stream rendering +57 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00000000`; another value is reported |
-| constant stream rendering +109 | 342 | 385 | 1 | 2013/annotation-order.skp, 2013/box.skp | `01000000`, pairs with 0x7364; another value is reported |
-| constant stream rendering +164 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `01`, pairs with 0x7379; another value is reported |
-| constant stream rendering +165 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `8844e74a1857d63f`, pairs with 0x737a; another value is reported |
-| constant stream rendering +173 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `01`, pairs with 0x737b; another value is reported |
-| constant stream rendering +206 | 373 | 373 | 2 | 2013/annotation-order.skp, 2013/box.skp | `0000000001000000` after the view's block, its first four bytes before release 6; another value is reported |
+| constant 0x01f4/0x0063 | 420 | 420 | 1 | 2022/Camera_holder_Magician.skp, 2022/Outlet_Lock.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x01f4/0x020a | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `6d6574612f6d6574612e646174`; kept while its owner is as read; another value in 0 files |
+| constant 0x01f4/0x020f | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x01f4/0x0214 | 401 | 401 | 1 | 2026/animation.skp, 2026/annotation-order.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x01f9/0x0063 | 420 | 420 | 1 | 2022/Camera_holder_Magician.skp, 2022/Outlet_Lock.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x1770/0x0063 | 420 | 420 | 1 | 2022/Camera_holder_Magician.skp, 2022/Outlet_Lock.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x1771/0x0063 | 420 | 420 | 1 | 2022/Camera_holder_Magician.skp, 2022/Outlet_Lock.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x1388/0x139e | 422 | 2309 | 1 | 2021/Clip2040_v1.skp, 2021/tool_holder_4.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant 0x13ec/0x1388/0x139f | 6 | 6 | 1 | 2027/proc-copyalong-corners.skp, 2027/proc-copyalong-entire.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x01f6/0x1388/0x07d0/0x07d3 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `06`; kept while its owner is as read; another value in 0 files |
+| constant 0x157c/0x1388/0x07d0/0x07d3 | 411 | 1891 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `06`; kept while its owner is as read; another value in 0 files |
+| constant 0x13ec/0x1388/0x07d0/0x07d3 | 6 | 6 | 1 | 2027/proc-copyalong-corners.skp, 2027/proc-copyalong-entire.skp | `06`; kept while its owner is as read; another value in 0 files |
+| constant 0x4650/0x07d0/0x07d3 | 426 | 476 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `06`; kept while its owner is as read; another value in 0 files |
+| constant 0x7530/0x07d0/0x07d3 | 4 | 5 | 1 | 2027/h-snap.skp, 2027/j-snap-skew.skp | `06`; kept while its owner is as read; another value in 0 files |
+| constant 0x34bc/0x34c6 | 426 | 2361 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x34bc/0x34c7 | 426 | 2361 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x34bc/0x34c8 | 426 | 2361 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant 0x55f0/0x55f6 | 47 | 82 | 1 | 2024/formulas.skp, 2025/genuine_annotations_2025.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x55f0/0x55f8 | 47 | 82 | 1 | 2024/formulas.skp, 2025/genuine_annotations_2025.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x55f0/0x55fb | 47 | 82 | 1 | 2024/formulas.skp, 2025/genuine_annotations_2025.skp | `01000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x55f0/0x55ff | 46 | 78 | 1 | 2025/genuine_annotations_2025.skp, 2026/annotation-order.skp | `empty`; another value is reported as lost; another value in 0 files |
+| constant 0x4a38/0x4a3a | 407 | 41651 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x4076/0x4077 | 426 | 5112 | 12 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | by position; kept while its owner is as read; another value in 0 files |
+| constant 0x4076/0x4078 | 426 | 5112 | 12 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | by position; kept while its owner is as read; another value in 0 files |
+| constant 0x4076/0x4079 | 426 | 5112 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `000000000000f03f`; kept while its owner is as read; another value in 0 files |
+| constant 0x4076/0x407a | 426 | 5112 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `000000000000f03f`; kept while its owner is as read; another value in 0 files |
+| constant 0x4076/0x407c | 426 | 5112 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant line style list length | 471 | 471 | 2 | 2019/annotation-defaults.skp, 2019/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant line style list order | 471 | 471 | 2 | 2019/annotation-defaults.skp, 2019/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant 0x3c8f/0x32c8/0x32ca | 426 | 620 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x32c8/0x32cb | 426 | 1352 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant 0x3c8f/0x32c8/0x05dc/0x05dd | 0 | 0 | 0 | - | no record; another value is reported as lost; another value in 0 files; no committed file; synthetic test only |
+| constant 0x3c8f/0x32c8/0x32cd | 0 | 0 | 0 | - | no record; another value is reported as lost; another value in 0 files; no committed file; synthetic test only |
+| constant 0x3c8f/0x32c8/0x32cf | 0 | 0 | 0 | - | no record; another value is reported as lost; another value in 0 files; no committed file; synthetic test only |
+| constant 0x3a9b/0x3e80/0x3e81 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant 0x3a9b/0x3e80/0x3e82 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x3a9b/0x3e80/0x3e84 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `empty`; another value is reported as lost; another value in 0 files |
+| constant 0x3a9b/0x3e80/0x3e85 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x57e4/0x57e8 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x57e4/0x57e9 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x57e4/0x57eb | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x5fb4/0x5fb7 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x5fb4/0x5fb8 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `05000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x5fb4/0x5fb9 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0a000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x5fb4/0x5fba | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x5fb4/0x5fbc | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0a000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x5fb4/0x5fbe | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `ff0000ff`; kept while its owner is as read; another value in 0 files |
+| constant 0x5fb4/0x5fc1 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `333333333333e33f`; kept while its owner is as read; another value in 0 files |
+| constant 0x5fb4/0x5fc3 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0000000000002440`; kept while its owner is as read; another value in 0 files |
+| constant 0x2ee0/0x2ee2 | 287 | 303 | 1 | 2021/tool_holder_4.skp, 2022/minecraft_torch.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x2af8/0x2afa | 1 | 1 | 1 | 2026/match-photo.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x2af8/0x2afe | 1 | 1 | 1 | 2026/match-photo.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x2904/0x2906 | 1 | 1 | 1 | 2026/match-photo.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x2904/0x2909 | 1 | 1 | 1 | 2026/match-photo.skp | `000000000000000000000000000000000000000000000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x2904/0x290a | 1 | 1 | 1 | 2026/match-photo.skp | `0000000000000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x2904/0x290b | 1 | 1 | 1 | 2026/match-photo.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x715b/0x7b11 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x715b/0x7b12 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `0000803f`; kept while its owner is as read; another value in 0 files |
+| constant 0x715b/0x7b13 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `0000803f`; kept while its owner is as read; another value in 0 files |
+| constant 0x715b/0x7b14 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x715b/0x7b15 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x715b/0x7b16 | 103 | 111 | 1 | 2025/genuine_scenes_2025.skp, 2026/annotation-order.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x7148/0x715c | 103 | 109 | 1 | 2026/annotation-order.skp, 2026/feature-pack.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant 0x7d64/0x7d65 | 401 | 401 | 1 | 2026/animation.skp, 2026/annotation-order.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant 0x020e/0x1b58/0x1b59 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x020e/0x1b58/0x1b5a | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x020e/0x1b58/0x1b5b | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x020e/0x1b58/0x1b5c | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x020e/0x1b58/0x1b5d | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x020e/0x1b58/0x1b5e | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x733c/0x7364 | 426 | 475 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x733c/0x7379 | 426 | 475 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x733c/0x737a | 426 | 475 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `8844e74a1857d63f`; kept while its owner is as read; another value in 0 files |
+| constant 0x733c/0x737b | 426 | 475 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x733c/0x7388 | 22 | 24 | 1 | 2027/g-page-elemvis.skp, 2027/g-page-env.skp | `0a7d3a0000000c7d04000000000000ff0d7d00000000127d000000000e7d040000000000803f0f7d040000000000803f147d0400000000000000137d00000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x251c/0x251e/0x2328/0x232c | 49 | 49 | 1 | 2026/house-plus.skp, 2026/house.skp | `46000000`; kept while its owner is as read; another value in 0 files |
+| constant 0x2710/0x36b0 | 397 | 6043 | 1 | 2026/animation.skp, 2026/annotation-order.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant 0x0064/0x0069 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant 0x0064/0x0071 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x0064/0x0072 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x0064/0x0073 | 426 | 426 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0100`; kept while its owner is as read; another value in 0 files |
+| constant 0x0064/0x0079 | 423 | 423 | 1 | 2021/Clip2040_v1.skp, 2021/SpacerConnector.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant 0x0067/0x2328/0x232c | 0 | 0 | 0 | - | `5a000000`; kept while its owner is as read; another value in 0 files; no committed file; synthetic test only |
+| constant 0x0068/0x2328/0x232c | 0 | 0 | 0 | - | `5a000000`; kept while its owner is as read; another value in 0 files; no committed file; synthetic test only |
+| flag bits on edge | 425 | 389771 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on instance | 104 | 1985 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on image | 5 | 5 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2026/annotation-order.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on guide | 14 | 28 | 1 | 2022/Camera_holder_Magician.skp, 2024/OVHD_PANEL_SUPPORT.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on guide point | 14 | 15 | 1 | 2021/Clip2040_v1.skp, 2024/OVHD_PANEL_SUPPORT.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on polyline | 2 | 2 | 1 | 2026/annotation-order.skp, 2026/polyline3d.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on section plane | 25 | 27 | 1 | 2025/genuine_annotations_2025.skp, 2026/annotation-order.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on text | 47 | 82 | 1 | 2024/formulas.skp, 2025/genuine_annotations_2025.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on dimension | 32 | 42 | 1 | 2021/Clip2040_v1.skp, 2023/Mesa.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| flag bits on radial dimension | 11 | 11 | 1 | 2026/annotation-order.skp, 2026/dimension-radial-2.skp | bits clear; kept while its owner is as read; another value in 0 files |
+| constant screenimage@info_found | 287 | 660 | 1 | 2021/tool_holder_4.skp, 2022/minecraft_torch.skp | `0`; kept while its owner is as read; another value in 0 files |
+| constant hatch_pattern_settings@hasTexture | 122 | 122 | 1 | 2027/attr-nested.skp, 2027/f-hatch-pattern.skp | `0`; kept while its owner is as read; another value in 0 files |
+| constant style item 7019 | 122 | 122 | 1 | 2027/attr-nested.skp, 2027/f-hatch-pattern.skp | the default hatch item; kept while its owner is as read; another value in 0 files |
+| constant nprEdge image@id | 5 | 145 | 15 | 2026/style-sketchy.skp, pairs/webapp/box-sty-airbrush.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant image@id | 59 | 90 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2026/annotation-order.skp | `1`; another value is reported as lost; another value in 0 files |
+| constant material@type | 407 | 642 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0`; kept while its owner is as read; another value in 0 files |
+| constant layer material@type | 426 | 620 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0`; kept while its owner is as read; another value in 0 files |
+| constant layer material@hasTexture | 426 | 620 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0`; kept while its owner is as read; another value in 0 files |
+| constant layer material@colorizeType | 426 | 620 | 1 | 2021/Bloc_parebaignoire_TO_STL.skp, 2021/Clip2040_v1.skp | `0`; kept while its owner is as read; another value in 0 files |
+| constant layer material@workflow | 413 | 607 | 1 | 2023/faceup_testing_model_1.skp, 2023/openskptestcube_1_2023.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant layer material pbrMR | 407 | 601 | 2 | 2025/SU_File.skp, 2025/attribute_bool_time_2025.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant layer material dictionaries | 0 | 0 | 0 | - | derived by the writer; another value is reported as lost; another value in 0 files; no committed file; synthetic test only |
+| constant Material17.solid_b | 352 | 617 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant Material17.empty | 356 | 706 | 1 | 2013/annotation-order.skp, 2013/box.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant Texture17.b | 22 | 59 | 1 | 2017/annotation-order.skp, 2017/attributes.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant Texture17.attrs | 29 | 80 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Texture17.c | 32 | 89 | 2 | 2013/annotation-order.skp, 2014/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Layer17.zero | 362 | 3967 | 1 | 2013/annotation-order.skp, 2013/box.skp | `0000` or a reference to its owner's own attribute container, written as 0; another value is reported as lost; another value in 0 files |
+| constant Layer17.two | 373 | 4141 | 1 | 2013/annotation-order.skp, 2013/box.skp | `0001`; kept while its owner is as read; another value in 0 files |
+| constant Layer17.empty | 373 | 4141 | 1 | 2013/annotation-order.skp, 2013/box.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant Layer17.kind | 373 | 4141 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant Layer17.colorize | 373 | 4141 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant Layer17.internal | 373 | 4141 | 112 | 2013/annotation-order.skp, 2013/box.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant LineStyle17.zero | 19 | 228 | 2 | 2019/annotation-defaults.skp, 2019/annotation-order.skp | `0000` or a reference to its owner's own attribute container, written as 0; another value is reported as lost; another value in 0 files |
+| constant LineStyle17.scales | 45 | 540 | 1 | 2019/annotation-defaults.skp, 2019/annotation-order.skp | `000000000000f03f000000000000f03f000000000000f03f`; kept while its owner is as read; another value in 0 files |
+| constant LineStyle17.name | 45 | 540 | 12 | 2019/annotation-defaults.skp, 2019/annotation-order.skp | by position; kept while its owner is as read; another value in 0 files |
+| constant LineStyle17.pattern | 45 | 540 | 12 | 2019/annotation-defaults.skp, 2019/annotation-order.skp | by position; kept while its owner is as read; another value in 0 files |
+| constant LineStyle17.pid2 | 19 | 228 | 86 | 2019/annotation-defaults.skp, 2019/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Curve17.b | 351 | 48107 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant ArcCurve17.head[0] | 25 | 1769 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant ArcCurve17.head[1..5] | 25 | 1769 | 19 | 2013/annotation-order.skp, 2014/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Anchor17.four | 24 | 84 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | `04000000`; kept while its owner is as read; another value in 0 files |
+| constant Text17.one | 21 | 40 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | `01000000`; kept while its owner is as read; another value in 0 files |
+| constant Text17.a | 21 | 40 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant Text17.b | 21 | 40 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant Text17.tail | 21 | 40 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant Text17.tail[1] | 21 | 40 | 2 | 2013/annotation-order.skp, 2014/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Ftc17.zero | 346 | 8413 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant Loop17.c[0] | 372 | 71876 | 2 | 2013/annotation-order.skp, 2013/box.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Scene17.one | 6 | 9 | 1 | 3/annotation-order.skp, 3/match-photo.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant Scene17.thumb_kind | 16 | 28 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Scene17.thumb_flags[1] | 23 | 23 | 1 | 2013/match-photo.skp, 2014/match-photo.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Style17.three | 342 | 686 | 1 | 2013/annotation-order.skp, 2013/box.skp | `03000000`; kept while its owner is as read; another value in 0 files |
+| constant Style17.empty | 342 | 686 | 1 | 2013/annotation-order.skp, 2013/box.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant Watermark17.zero | 20 | 22 | 1 | pairs/make2017/style-wm-background.skp, pairs/make2017/style-wm-blend.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant BackgroundImage17.zero | 10 | 10 | 1 | 2013/match-photo.skp, 2014/match-photo.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant BackgroundImage17.zero2 | 10 | 10 | 1 | 2013/match-photo.skp, 2014/match-photo.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant BackgroundImage17.one | 11 | 11 | 1 | 2013/match-photo.skp, 2014/match-photo.skp | `01`; kept while its owner is as read; another value in 0 files |
+| constant BackgroundImage17.tail | 10 | 10 | 2 | 2013/match-photo.skp, 2014/match-photo.skp | `000000000000000000000000000000000000000000000000000000000000000000000000`, shorter in some releases; kept while its owner is as read; another value in 0 files |
+| constant Shadow17.tail[13] | 28 | 45 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant Camera17.one | 362 | 3864 | 1 | 2013/annotation-order.skp, 2013/box.skp | `0100`; kept while its owner is as read; another value in 0 files |
+| constant Camera17.body[105..129] | 373 | 4038 | 1 | 2013/annotation-order.skp, 2013/box.skp | `000000000000000000000000000000000000000000000000`; kept while its owner is as read; another value in 0 files |
+| constant Drawbase.locked | 352 | 451929 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant Drawbase.soft | 372 | 75073 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant Drawbase.smooth | 372 | 75073 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant Space.groups | 26 | 201 | 1 | 2020/annotation-defaults.skp, 2020/annotation-order.skp | `00000000000000`; another value is reported as lost; another value in 0 files |
+| constant Space.groups.3[4..6] | 26 | 201 | 1 | 2020/annotation-defaults.skp, 2020/annotation-order.skp | `0000`; kept while its owner is as read; another value in 0 files |
+| constant Space.drawbase | 373 | 3981 | 2 | 2013/annotation-order.skp, 2013/box.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant AttrNamed.four | 362 | 5861 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00000000`; another value is reported as lost; another value in 0 files |
+| constant Dib.quality | 2 | 2 | 1 | 2017/house-plus.skp, 2017/house.skp | `46000000`; kept while its owner is as read; another value in 0 files |
+| constant material Dib.quality | 27 | 74 | 7 | 2013/annotation-order.skp, 2014/annotation-order.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant Axes17.shown | 373 | 373 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant Axes17.drawbase | 373 | 434 | 2 | 2013/annotation-order.skp, 2013/box.skp | `000101000000`, shorter in some releases; kept while its owner is as read; another value in 0 files |
+| constant scene Axes17.shown | 44 | 61 | 1 | 2013/annotation-order.skp, 2013/match-photo.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant File17.doc_type | 373 | 373 | 1 | 2013/annotation-order.skp, 2013/box.skp | `536b657463685570204d6f64656c`; kept while its owner is as read; another value in 0 files |
+| constant File17.b15 | 373 | 373 | 4 | 2013/annotation-order.skp, 2013/box.skp | `010000000000000000000000000000`, shorter in some releases; kept while its owner is as read; another value in 0 files |
+| constant File17.options_name | 373 | 373 | 1 | 2013/annotation-order.skp, 2013/box.skp | `empty`; kept while its owner is as read; another value in 0 files |
+| constant File17.root[0] | 373 | 373 | 1 | 2013/annotation-order.skp, 2013/box.skp | `02000000`; kept while its owner is as read; another value in 0 files |
+| constant File17.root[1] | 373 | 373 | 1 | 2013/annotation-order.skp, 2013/box.skp | `b0040000`; kept while its owner is as read; another value in 0 files |
+| constant File17.root[4] | 265 | 265 | 1 | 2017/animation.skp, 2017/annotation-order.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant File17.z70 | 373 | 373 | 3 | 2013/annotation-order.skp, 2013/box.skp | `00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000`, shorter in some releases; kept while its owner is as read; another value in 0 files |
+| constant File17.fonts_pre | 362 | 362 | 2 | 2013/annotation-order.skp, 2013/box.skp | `000000`, shorter in some releases; another value is reported as lost; another value in 0 files |
+| constant File17.zero | 342 | 342 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant File17.dimension_defaults | 373 | 373 | 3 | 2013/annotation-order.skp, 2013/box.skp | `01050000000a000000010000000a000000ff0000ff333333333333e33f0000000000002440000000ff000000`, shorter in some releases; kept while its owner is as read; another value in 0 files |
+| constant File17.text_defaults | 373 | 373 | 1 | 2013/annotation-order.skp, 2013/box.skp | `010000000001`; kept while its owner is as read; another value in 0 files |
+| constant File17.view_photo | 342 | 342 | 4 | 2013/annotation-order.skp, 2013/box.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant File17.tail_count | 60 | 60 | 2 | 2018/annotation-order.skp, 2018/box.skp | derived by the writer; another value is reported as lost; another value in 0 files |
+| constant stream rendering +55 | 352 | 397 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00`; kept while its owner is as read; another value in 0 files |
+| constant stream rendering +57 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `00000000`; kept while its owner is as read; another value in 0 files |
+| constant stream rendering +109 | 342 | 385 | 1 | 2013/annotation-order.skp, 2013/box.skp | `01000000`, pairs with 0x7364; kept while its owner is as read; another value in 0 files |
+| constant stream rendering +164 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `01`, pairs with 0x7379; kept while its owner is as read; another value in 0 files |
+| constant stream rendering +165 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `8844e74a1857d63f`, pairs with 0x737a; kept while its owner is as read; another value in 0 files |
+| constant stream rendering +173 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `01`, pairs with 0x737b; kept while its owner is as read; another value in 0 files |
+| constant stream rendering +206 | 373 | 373 | 2 | 2013/annotation-order.skp, 2013/box.skp | `0000000001000000` after the view's block, shorter in some releases; kept while its owner is as read; another value in 0 files |
 | fixed-length record lengths | - | - | - | - | records of fixed length are read with no check of their length; the catalogue holds pairs, not lengths |

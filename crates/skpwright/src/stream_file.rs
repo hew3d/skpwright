@@ -9,6 +9,7 @@
 //! Fields whose meaning is not decoded are kept as the bytes they hold
 //! (`SKP_FORMAT.md` §15 lists them); nothing in a file is skipped.
 
+use crate::constants::StreamField;
 use crate::model::Error;
 use crate::release::ClassVersions;
 use crate::stream_ar::{Ar, R, S16};
@@ -1500,12 +1501,12 @@ fn axes(ar: &mut Ar, v: &mut Axes17) -> R {
 /// parts of the 2017 one its release holds ([`Release::rendering_parts`]),
 /// or its early build's ([`Release::early_build_in`]). `block` names whose
 /// settings they are, the view's or a scene's.
-fn rendering(ar: &mut Ar, v: &mut Rendering17, block: &'static str) -> R {
+fn rendering(ar: &mut Ar, v: &mut Rendering17) -> R {
     pre(ar, &mut v.pre)?;
     let n = ar.release().rendering_len_in(ar.classes());
     let at = ar.pos();
     ar.vec(&mut v.fields.0, n)?;
-    ar.rendering_constants(block, at);
+    ar.rendering_constants(at);
     Ok(())
 }
 
@@ -1519,7 +1520,7 @@ fn scene(ar: &mut Ar, v: &mut Scene17) -> R {
         camera_ptr(ar, &mut v.camera)?;
     }
     if f & 2 != 0 {
-        rendering(ar, &mut v.rendering, "scene")?;
+        rendering(ar, &mut v.rendering)?;
         // A release without styles holds no scene style (§14, 5 → 6).
         if ar.release().has_styles() {
             ar.ptr_to(&mut v.style, &["CSkpStyle"])?;
@@ -2166,7 +2167,7 @@ impl Default for File17 {
             preview: Ptr::Null,
             camera: Ptr::Null,
             rendering: Rendering17::default(),
-            rendering_tail: crate::stream_build::RENDERING_TAIL,
+            rendering_tail: crate::constants::RENDERING_TAIL,
             space: Space::default(),
             shadow: Shadow17::default(),
             scenes_pre: Pre::default(),
@@ -2230,12 +2231,15 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     if Release::of_version(&f.version.text()) == Some(Release::R2021) && !ar.stream_21() {
         return Err(unsupported(Some(Release::R2021), &f.version.text()));
     }
+    ar.place(StreamField::Root0);
     for v in f.root[..rel.root_words()].iter_mut() {
         ar.u32(v)?;
     }
     ar.ptr_to(&mut f.thumbnail, DIB)?;
     let n = rel.thumbnail_run_len();
+    ar.place(StreamField::B15);
     ar.bytes(&mut f.b15[..n])?;
+    ar.place(StreamField::OptionsName);
     ar.str(&mut f.options_name)?;
     if rel.has_option_sets() {
         option_sets(ar, f)?;
@@ -2248,11 +2252,12 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         )));
     }
     camera_ptr(ar, &mut f.camera)?;
-    rendering(ar, &mut f.rendering, "view")?;
+    rendering(ar, &mut f.rendering)?;
     let n = rel.rendering_tail_len();
     let at = ar.pos();
     ar.bytes(&mut f.rendering_tail[..n])?;
     ar.rendering_tail_constant(at, n);
+    ar.place(StreamField::SpaceDrawbase);
     space(ar, &mut f.space)?;
     shadow(ar, &mut f.shadow, true)?;
     // The scene list's entity preamble (§4, §5.1).
@@ -2261,7 +2266,9 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     if rel.has_selected_scene() {
         ar.ptr_to(&mut f.selected_scene, &["CViewPage"])?;
     }
+    ar.place(StreamField::AxesDrawbaseModel);
     axes(ar, &mut f.axes)?;
+    ar.place(StreamField::Z70);
     if rel.option_sets_after_axes() {
         let n = 63 + rel.options_tail_len();
         ar.bytes(&mut f.z70[..63])?;
@@ -2272,8 +2279,10 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     }
     ar.ptr_to(&mut f.dimension_font, FONT)?;
     let (a, b) = rel.dimension_defaults_range();
+    ar.place(StreamField::DimensionDefaults);
     ar.bytes(&mut f.dimension_defaults[a..b])?;
     ar.ptr_to(&mut f.text_font, FONT)?;
+    ar.place(StreamField::TextDefaults);
     if rel.has_screen_text() {
         ar.bytes(&mut f.text_defaults)?;
         ar.ptr_to(&mut f.screen_font, FONT)?;
@@ -2287,6 +2296,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         }
     }
     if rel.space_run_len() > 0 {
+        ar.place(StreamField::FontsPre);
         run(ar, &mut f.fonts_pre)?;
     }
     ar.ptrs(&mut f.fonts)?;
@@ -2303,6 +2313,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         // The dash patterns, a list with its own preamble, come before
         // the matched photo (§14, 2018 → 2019).
         pre(ar, &mut f.line_styles_pre)?;
+        ar.place(StreamField::LineStyleCount);
         ar.ptrs(&mut f.line_styles)?;
     } else if !ar.reading() && (!f.line_styles.is_empty() || f.line_styles_pre != Pre::default()) {
         return Err(Error::unsupported_release(format!(
@@ -2310,6 +2321,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
             rel.number()
         )));
     }
+    ar.place(StreamField::ViewPhoto);
     ar.ptr_to(&mut f.view_photo, &["CBackgroundImage"])?;
     // The style list's entity preamble (§4, §5.1).
     pre(ar, &mut f.styles_pre)?;
@@ -2330,6 +2342,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
             rel.number()
         )));
     }
+    ar.place(StreamField::Zero);
     ar.u32(&mut f.zero)?;
     if !rel.has_view_watermarks() {
         return Ok(());
@@ -2340,6 +2353,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     if rel.has_schema_list() {
         ar.ptrs(&mut f.schemas)?;
         if rel.has_tail_count() {
+            ar.place(StreamField::TailCount);
             ar.u32(&mut f.tail_count)?;
         }
         Ok(())
@@ -2428,6 +2442,7 @@ impl File17 {
             eight_bit: ar.eight_bit(),
             ..File17::default()
         };
+        ar.place(StreamField::DocType);
         ar.str(&mut f.doc_type)?;
         ar.str(&mut f.version)?;
         ar.bytes(&mut f.guid)?;
@@ -3918,7 +3933,7 @@ mod tests {
             })
             .collect();
         let held = |r: &mut Rendering17| {
-            let full = newer.rendering_in(&r.fields.0, &crate::stream_build::RENDERING);
+            let full = newer.rendering_in(&r.fields.0, &crate::stream_build::rendering_block());
             r.fields.0 = older.rendering_of(&full);
         };
         held(&mut f.rendering);

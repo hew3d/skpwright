@@ -51,7 +51,7 @@ fn the_corpus_writes_back_at_its_own_release_without_loss() {
                 }
                 tally.add(&name, &c.diffs);
             }
-            Err(Skip::InPart) => in_part.push(name),
+            Err(Skip::InPart(_)) => in_part.push(name),
             Err(s) => refused.push(format!("{name}: {s:?}")),
         }
     }

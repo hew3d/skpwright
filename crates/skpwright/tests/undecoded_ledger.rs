@@ -21,8 +21,9 @@
 //! | opaque DefinitionLayer | 90 | 3096 | ... | 2013/a.skp, 2013/b.skp | ... |
 //! ```
 //!
-//! That is one heading line and one table: a blank line between them, a
-//! newline at the end, nothing else. Numbers are plain digits. A row whose
+//! That is one heading line, a header of prose and one table: a blank line
+//! between each, a newline at the end, nothing else. (The prose is not shown
+//! above.) Numbers are plain digits. A row whose
 //! value is nowhere in the corpus is listed with `0`, `0`, `0` and `-`.
 //! Cells hold no `|`.
 //!
@@ -57,15 +58,14 @@
 //! | `field Dictionary::flag` | dictionaries, at any level, whose flag is not 0 |
 //! | `fixed-length record lengths` | the standing item that records of fixed length are read with no check of their length (the catalogue holds pairs, not lengths); its number cells are free, and may be `-` |
 //!
-//! | `constant <parent>/<tag>` | each record the archive writer writes as a constant (`CONSTANTS`): files and occurrences of the record, different values among them |
-//! | `constant 0x733c rendering record` | the rendering records that hold any of `0x7364`, `0x7379`, `0x737a`, `0x737b`; a value is those four together |
+//! | `constant <tag>/…/<tag>` | each record the archive writer writes as a constant (`CONSTANTS`), named by the whole of its entry: files and occurrences of the record, different values among them |
+//! | `constant <element>@<attribute>`, `constant <Struct>.<field>`, `flag bits on <kind>` and the other names of `REPORTED_CONSTANTS` and `CARRIED_CONSTANTS` | the XML, stream-field and flag-bit sites: the row is listed; its remark says how another value is handled |
 //!
 //! | `constant stream rendering +<offset>` | the bytes at `<offset>` of the 2017 rendering block (§10.7; `+206` is the tail after the view's block) that no setting replaces, in the stream files whose release holds them: occurrences are blocks (the view's and each scene's; one tail a file), a value is the bytes of the field |
 //!
-//! The writer takes the four constants of the rendering record from one field
-//! list, and a reader compares them with it; the other constants are literals
-//! where each record is built, and a file holding another value there loses it
-//! with no note (rulings R22.3, a known limit).
+//! A constant row's remark says `kept while its owner is as read`
+//! for a value that is carried, or `another value is reported as lost`; a row
+//! no committed file holds says `no committed file; synthetic test only`.
 //!
 //! The remark of `opaque DefinitionLayer` holds the words `known content,
 //! unused by SketchUp, dropped by its own conversion`.
@@ -88,7 +88,8 @@ use skpwright::unstable::raw::{Camera, RawModel};
 use skpwright::unstable::undecoded::Ledger;
 use skpwright::unstable::{ArchiveDocument, Body, Record};
 use skpwright::{
-    Container, Diagnostic, Dictionary, Model, NoteKind, Release, WriteEnv, WriteOptions,
+    CarriedFamily, Container, Diagnostic, Dictionary, Model, NoteKind, Release, WriteEnv,
+    WriteOptions,
 };
 use written::{doc, kids};
 
@@ -450,10 +451,13 @@ fn the_document_is_one_heading_and_one_table() {
     let document = generated();
     assert!(document.ends_with('\n') && !document.ends_with("\n\n"));
     let lines: Vec<&str> = document.lines().collect();
-    assert_eq!(lines[..3], [HEADING, "", HEADER]);
-    assert_eq!(lines[3], "|---|---|---|---|---|---|");
-    assert!(lines[4..].iter().all(|l| l.starts_with("| ")));
-    assert_eq!(rows(document).len(), lines.len() - 4);
+    assert_eq!(lines[..2], [HEADING, ""]);
+    let table = lines.iter().position(|l| *l == HEADER).expect("the table");
+    assert_eq!(lines[table - 1], "");
+    assert!(lines[2..table].iter().all(|l| !l.starts_with('|')));
+    assert_eq!(lines[table + 1], "|---|---|---|---|---|---|");
+    assert!(lines[table + 2..].iter().all(|l| l.starts_with("| ")));
+    assert_eq!(rows(document).len(), lines.len() - table - 2);
 }
 
 #[test]
@@ -750,7 +754,7 @@ fn each_skipped_class_of_the_corpus_has_a_row() {
 
 /// The records the archive writer writes as a constant, as the end of the
 /// path that leads to each (the record's tag last, its parents before it)
-/// and the bytes written. No reader takes any of them.
+/// and the bytes written.
 const CONSTANTS: &[(&[u16], &[u8])] = &[
     // The top record and the definition lists.
     (&[0x01F4, 0x0063], &[0; 4]),
@@ -823,6 +827,20 @@ const CONSTANTS: &[(&[u16], &[u8])] = &[
     (&[0x020E, 0x1B58, 0x1B5C], &[0]),
     (&[0x020E, 0x1B58, 0x1B5D], &[0]),
     (&[0x020E, 0x1B58, 0x1B5E], &[0]),
+    // The headers of definition containers and snaps, the quality of a
+    // definition's thumbnail, and a face's texture-placement marker.
+    (&[0x157C, 0x1388, 0x07D0, 0x07D3], &[0x06]),
+    (&[0x7530, 0x07D0, 0x07D3], &[0x06]),
+    (&[0x251C, 0x251E, 0x2328, 0x232C], &[70, 0, 0, 0]),
+    (&[0x2710, 0x36B0], &[]),
+    // The rendering record.
+    (&[0x733C, 0x7364], &[1, 0, 0, 0]),
+    (&[0x733C, 0x7379], &[1]),
+    // 20 degrees as SketchUp stores it.
+    (&[0x733C, 0x737A], &0x3FD6_5718_4AE7_4488u64.to_le_bytes()),
+    (&[0x733C, 0x737B], &[1]),
+    // The payload of a text that SketchUp leaves empty.
+    (&[0x55F0, 0x55FF], &[]),
     // `meta/meta.dat`.
     (&[0x0064, 0x0069], &[1]),
     (&[0x0064, 0x0071], &[0]),
@@ -833,25 +851,175 @@ const CONSTANTS: &[(&[u16], &[u8])] = &[
     (&[0x0068, 0x2328, 0x232C], &[90, 0, 0, 0]),
 ];
 
-/// The rendering-record (`0x733c`) entries of the writer's field list that
-/// no setting and no carried value replaces: one grouped row.
-const RENDERING_CONSTANTS: &[(u16, &[u8])] = &[
-    (0x7364, &[1, 0, 0, 0]),
-    (0x7379, &[1]),
-    // 20 degrees as SketchUp stores it.
-    (0x737A, &0x3FD6_5718_4AE7_4488u64.to_le_bytes()),
-    (0x737B, &[1]),
+/// Rows whose name is not the whole of the path that is searched: a scene's
+/// hatch block, `0x7388`, the default with a black fill colour.
+const NAMED_CONSTANTS: &[(&[u16], &str, &str)] = &[(
+    &[0x714D, 0x733C, 0x7388],
+    "constant 0x733c/0x7388",
+    "0a7d3a0000000c7d04000000000000ff0d7d00000000127d000000000e7d040000000000803f0f7d040000000000803f147d0400000000000000137d00000000",
+)];
+
+/// The stock line styles, whose names and patterns differ by position.
+const PER_ORDINAL: &[(&[u16], &[&str])] = &[
+    (
+        &[0x4076, 0x4077],
+        &[
+            "Solid Basic",
+            "Short dash",
+            "Dash",
+            "Dot",
+            "Dash dot",
+            "Dash double-dot",
+            "Dash triple-dot",
+            "Double-dash dot",
+            "Double-dash double-dot",
+            "Double-dash triple-dot",
+            "Long-dash dash",
+            "Long-dash double-dash",
+        ],
+    ),
+    (
+        &[0x4076, 0x4078],
+        &[
+            "16.0",
+            "6.0, -6.0",
+            "12.0, -6.0",
+            "1.0, -6.0",
+            "12.0, -6.0, 1.0, -6.0",
+            "12.0, -6.0, 1.0, -6.0, 1.0, -6.0",
+            "12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
+            "12.0, -6.0, 12.0, -6.0, 1.0, -6.0",
+            "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0",
+            "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
+            "36.0, -10.0, 12.0, -10.0",
+            "36.0, -10.0, 12.0, -10.0, 12.0, -10.0",
+        ],
+    ),
 ];
 
-const RENDERING_ROW: &str = "constant 0x733c rendering record";
+/// Rows of records that no committed file holds.
+const NO_FILE: &[&str] = &[
+    "constant 0x0067/0x2328/0x232c",
+    "constant 0x0068/0x2328/0x232c",
+];
 
-/// `constant`, the parent's tag and the record's.
+/// Rows whose other value is reported as lost: (name, what the writer writes,
+/// where it is a literal).
+const REPORTED_CONSTANTS: &[(&str, Option<&str>)] = &[
+    ("constant 0x55f0/0x55ff", Some("empty")),
+    ("constant 0x3a9b/0x3e80/0x3e84", Some("empty")),
+    ("constant 0x3c8f/0x32c8/0x05dc/0x05dd", None),
+    ("constant 0x3c8f/0x32c8/0x32cd", None),
+    ("constant 0x3c8f/0x32c8/0x32cf", None),
+    ("constant line style list length", None),
+    ("constant line style list order", None),
+    ("constant layer material@workflow", None),
+    ("constant layer material pbrMR", None),
+    ("constant layer material dictionaries", None),
+    ("constant nprEdge image@id", None),
+    ("constant image@id", Some("1")),
+    ("constant Texture17.attrs", None),
+    ("constant Texture17.c", None),
+    ("constant Layer17.zero", Some("0000")),
+    ("constant Layer17.internal", None),
+    ("constant LineStyle17.zero", Some("0000")),
+    ("constant LineStyle17.pid2", None),
+    ("constant ArcCurve17.head[1..5]", None),
+    ("constant Text17.tail[1]", None),
+    ("constant Loop17.c[0]", None),
+    ("constant Scene17.thumb_kind", None),
+    ("constant Scene17.thumb_flags[1]", None),
+    ("constant Space.groups", Some("00000000000000")),
+    ("constant Space.drawbase", None),
+    ("constant AttrNamed.four", Some("00000000")),
+    ("constant material Dib.quality", None),
+    ("constant scene Axes17.shown", None),
+    ("constant File17.fonts_pre", Some("000000")),
+    ("constant File17.view_photo", None),
+    ("constant File17.tail_count", None),
+];
+
+/// Carried rows that are not archive records: (name, what the writer writes,
+/// as hex, or `None` where it is text or differs by release or position).
+const CARRIED_CONSTANTS: &[(&str, Option<&str>)] = &[
+    ("constant screenimage@info_found", None),
+    ("constant hatch_pattern_settings@hasTexture", None),
+    ("constant style item 7019", None),
+    ("constant material@type", None),
+    ("constant layer material@type", None),
+    ("constant layer material@hasTexture", None),
+    ("constant layer material@colorizeType", None),
+    ("flag bits on edge", None),
+    ("flag bits on instance", None),
+    ("flag bits on image", None),
+    ("flag bits on guide", None),
+    ("flag bits on guide point", None),
+    ("flag bits on polyline", None),
+    ("flag bits on section plane", None),
+    ("flag bits on text", None),
+    ("flag bits on dimension", None),
+    ("flag bits on radial dimension", None),
+    ("constant Material17.solid_b", Some("00")),
+    ("constant Material17.empty", None),
+    ("constant Texture17.b", Some("00")),
+    ("constant Layer17.two", Some("0001")),
+    ("constant Layer17.empty", None),
+    ("constant Layer17.kind", Some("00000000")),
+    ("constant Layer17.colorize", Some("00000000")),
+    ("constant LineStyle17.scales", None),
+    ("constant LineStyle17.name", None),
+    ("constant LineStyle17.pattern", None),
+    ("constant Curve17.b", Some("00")),
+    ("constant ArcCurve17.head[0]", Some("00")),
+    ("constant Anchor17.four", Some("04000000")),
+    ("constant Text17.one", Some("01000000")),
+    ("constant Text17.a", Some("01")),
+    ("constant Text17.b", Some("00")),
+    ("constant Text17.tail", Some("00000000")),
+    ("constant Ftc17.zero", Some("00000000")),
+    ("constant Scene17.one", Some("01")),
+    ("constant Style17.three", Some("03000000")),
+    ("constant Style17.empty", None),
+    ("constant Watermark17.zero", Some("00")),
+    ("constant BackgroundImage17.zero", Some("00000000")),
+    ("constant BackgroundImage17.zero2", Some("00000000")),
+    ("constant BackgroundImage17.one", Some("01")),
+    ("constant BackgroundImage17.tail", None),
+    ("constant Shadow17.tail[13]", Some("00")),
+    ("constant Camera17.one", Some("0100")),
+    (
+        "constant Camera17.body[105..129]",
+        Some("000000000000000000000000000000000000000000000000"),
+    ),
+    ("constant Drawbase.locked", Some("00")),
+    ("constant Drawbase.soft", Some("00")),
+    ("constant Drawbase.smooth", Some("00")),
+    ("constant Space.groups.3[4..6]", Some("0000")),
+    ("constant Dib.quality", Some("46000000")),
+    ("constant Axes17.shown", Some("00")),
+    ("constant Axes17.drawbase", Some("000101000000")),
+    ("constant File17.doc_type", None),
+    (
+        "constant File17.b15",
+        Some("010000000000000000000000000000"),
+    ),
+    ("constant File17.options_name", None),
+    ("constant File17.root[0]", Some("02000000")),
+    ("constant File17.root[1]", Some("b0040000")),
+    ("constant File17.root[4]", Some("00000000")),
+    ("constant File17.z70", None),
+    ("constant File17.zero", Some("00000000")),
+    ("constant File17.dimension_defaults", None),
+    ("constant File17.text_defaults", Some("010000000001")),
+];
+
+const CARRIED_REMARK: &str = "kept while its owner is as read";
+const REPORTED_REMARK: &str = "another value is reported as lost";
+
+/// `constant` and the tags of the entry.
 fn constant_row(path: &[u16]) -> String {
-    format!(
-        "constant {:#06x}/{:#06x}",
-        path[path.len() - 2],
-        path[path.len() - 1]
-    )
+    let tags: Vec<String> = path.iter().map(|t| format!("{t:#06x}")).collect();
+    format!("constant {}", tags.join("/"))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -872,18 +1040,21 @@ fn walk_paths<'a>(rec: &'a Record, path: &mut Vec<u16>, f: &mut dyn FnMut(&[u16]
     path.pop();
 }
 
-/// The records of `meta/meta.dat` the constants lie in, as `(path, bytes)`.
-/// The file's records carry no mark of which hold others, so the four that
-/// lead to a constant are named.
-fn meta_leaves(bytes: &[u8], path: &mut Vec<u16>, out: &mut Vec<(Vec<u16>, Vec<u8>)>) {
+/// The records in bytes the record tree does not split, as `(path, bytes)`:
+/// those of `meta/meta.dat` and of the matched photos (`0x0201`). They carry
+/// no mark of which hold others, so those that lead to a constant are named.
+fn byte_leaves(bytes: &[u8], path: &mut Vec<u16>, out: &mut Vec<(Vec<u16>, Vec<u8>)>) {
     let mut at = 0;
     while at + 6 <= bytes.len() {
         let tag = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
         let len = u32::from_le_bytes(bytes[at + 2..at + 6].try_into().unwrap()) as usize;
         let body = &bytes[at + 6..at + 6 + len];
         path.push(tag);
-        if matches!(tag, 0x0064 | 0x0067 | 0x0068 | 0x2328) {
-            meta_leaves(body, path, out);
+        if matches!(
+            tag,
+            0x0064 | 0x0067 | 0x0068 | 0x2328 | 0x2904 | 0x2905 | 0x2AF8
+        ) {
+            byte_leaves(body, path, out);
         } else {
             out.push((path.clone(), body.to_vec()));
         }
@@ -895,10 +1066,14 @@ fn meta_leaves(bytes: &[u8], path: &mut Vec<u16>, out: &mut Vec<(Vec<u16>, Vec<u
 /// What the archive files of the corpus hold of each constant row.
 fn constants_held() -> BTreeMap<String, Expected> {
     let mut out: BTreeMap<String, Expected> = BTreeMap::new();
-    for (path, _) in CONSTANTS {
-        out.entry(constant_row(path)).or_default();
+    let searched: Vec<(&[u16], String)> = (CONSTANTS.iter())
+        .map(|(path, _)| (*path, constant_row(path)))
+        .chain((NAMED_CONSTANTS.iter()).map(|(path, name, _)| (*path, name.to_string())))
+        .chain((PER_ORDINAL.iter()).map(|(path, _)| (*path, constant_row(path))))
+        .collect();
+    for (_, name) in &searched {
+        out.entry(name.clone()).or_default();
     }
-    out.entry(RENDERING_ROW.into()).or_default();
     let root = corpus_root();
     for path in skp_files(&root) {
         let file = path.strip_prefix(&root).unwrap().display().to_string();
@@ -909,32 +1084,19 @@ fn constants_held() -> BTreeMap<String, Expected> {
         let mut d = doc(&bytes);
         let tree = d.tree().unwrap_or_else(|e| panic!("{file}: {e}"));
         let mut met: Vec<(Vec<u16>, Vec<u8>)> = Vec::new();
-        meta_leaves(d.entry("meta/meta.dat").unwrap(), &mut Vec::new(), &mut met);
+        byte_leaves(d.entry("meta/meta.dat").unwrap(), &mut Vec::new(), &mut met);
         walk_paths(&tree, &mut Vec::new(), &mut |at, rec| {
             if let Body::Leaf(b) = &rec.body {
-                met.push((at.to_vec(), b.clone()));
-            }
-            if rec.tag == 0x733C {
-                let value: Vec<String> = RENDERING_CONSTANTS
-                    .iter()
-                    .filter_map(|(t, _)| match rec.path(&[*t]).map(|r| &r.body) {
-                        Some(Body::Leaf(b)) => Some(format!("{t:#06x} {}", hex(b))),
-                        _ => None,
-                    })
-                    .collect();
-                if !value.is_empty() {
-                    out.get_mut(RENDERING_ROW)
-                        .unwrap()
-                        .add(&file, value.join(" "));
+                match rec.tag {
+                    0x0201 => byte_leaves(b, &mut at.to_vec(), &mut met),
+                    _ => met.push((at.to_vec(), b.clone())),
                 }
             }
         });
         for (at, b) in &met {
-            for (suffix, _) in CONSTANTS {
+            for (suffix, name) in &searched {
                 if at.ends_with(suffix) {
-                    out.get_mut(&constant_row(suffix))
-                        .unwrap()
-                        .add(&file, hex(b));
+                    out.get_mut(name).unwrap().add(&file, hex(b));
                 }
             }
         }
@@ -943,33 +1105,75 @@ fn constants_held() -> BTreeMap<String, Expected> {
 }
 
 /// A record written as a constant is an undecoded value that is the same in
-/// every file seen: one row for each, named `constant <parent>/<tag>`, its
-/// files those that hold the record, and its remark opening with the bytes
-/// written, in hex between backticks (`empty` for a record of no bytes).
-/// The four of the rendering record share a row, whose remark names each.
+/// every file seen: one row for each, its files those that hold the record,
+/// and its remark opening with the bytes written, in hex between backticks
+/// (`empty` for a record of no bytes).
 #[test]
 fn the_constant_records_have_rows() {
     let held = constants_held();
-    for (path, written) in CONSTANTS {
-        let name = constant_row(path);
+    let single = (CONSTANTS.iter())
+        .map(|(path, written)| (constant_row(path), hex(written)))
+        .chain((NAMED_CONSTANTS.iter()).map(|(_, n, w)| (n.to_string(), w.to_string())));
+    for (name, written) in single {
         let e = &held[&name];
         assert!(
-            e.values.iter().all(|v| *v == hex(written)),
+            e.values.iter().all(|v| *v == written),
             "{name}: the premise, the corpus holds {:?}",
             e.values
         );
         e.check(&name);
         let remark = row(&name).remark;
         assert!(
-            remark.starts_with(&format!("`{}`", hex(written))),
+            remark.starts_with(&format!("`{written}`")),
             "{name}: {remark}"
         );
+        let reported = REPORTED_CONSTANTS.iter().any(|(n, _)| *n == name);
+        let handled = if reported {
+            REPORTED_REMARK
+        } else {
+            CARRIED_REMARK
+        };
+        assert!(remark.contains(handled), "{name}: {remark}");
+        if NO_FILE.contains(&name.as_str()) {
+            assert!(
+                remark.contains("no committed file; synthetic test only"),
+                "{name}: {remark}"
+            );
+        }
     }
-    held[RENDERING_ROW].check(RENDERING_ROW);
-    let remark = row(RENDERING_ROW).remark;
-    for (tag, written) in RENDERING_CONSTANTS {
-        let part = format!("{tag:#06x} `{}`", hex(written));
-        assert!(remark.contains(&part), "no {part}: {remark}");
+    for (path, values) in PER_ORDINAL {
+        let name = constant_row(path);
+        let e = &held[&name];
+        let written: BTreeSet<String> = values.iter().map(|v| hex(v.as_bytes())).collect();
+        assert_eq!(e.values, written, "{name}: the premise");
+        e.check(&name);
+        let remark = row(&name).remark;
+        assert!(remark.contains(CARRIED_REMARK), "{name}: {remark}");
+    }
+}
+
+/// The sites that are not archive records each have a row, its remark saying
+/// how another value is handled.
+#[test]
+fn the_other_constants_have_rows() {
+    let listed = rows(generated());
+    for (handled, sites) in [
+        (CARRIED_REMARK, CARRIED_CONSTANTS),
+        (REPORTED_REMARK, REPORTED_CONSTANTS),
+    ] {
+        for (name, written) in sites {
+            let remark = &listed
+                .get(*name)
+                .unwrap_or_else(|| panic!("no row `{name}`"))
+                .remark;
+            assert!(remark.contains(handled), "{name}: {remark}");
+            if let Some(written) = written {
+                assert!(
+                    remark.starts_with(&format!("`{written}`")),
+                    "{name}: {remark}"
+                );
+            }
+        }
     }
 }
 
@@ -1001,9 +1205,9 @@ fn skipped(m: &Model) -> Vec<String> {
         .collect()
 }
 
-/// The writer takes these constants from its field list, so the reader
-/// compares against it: a record holding another value is one `Skipped`, the
-/// model is read in part and a write counts it in `UnreadRecords`.
+/// A rendering constant holding another value is reported as unusual and
+/// kept: the model is not read in part, a write to the same container says
+/// nothing, and one to the other counts it.
 #[test]
 fn another_value_in_a_rendering_constant_is_reported() {
     let other: [(u16, Vec<u8>); 4] = [
@@ -1026,30 +1230,33 @@ fn another_value_in_a_rendering_constant_is_reported() {
         let what = format!("{tag:#06x} of {name} at {path:04x?}");
         let file = with_constant(name, path, tag, value);
         let m = Model::parse(&file).expect("the file reads");
-        assert_eq!(
-            skipped(&m),
-            [format!("constant record {tag:#06x} holds another value")],
-            "{what}"
-        );
-        assert!(m.read_in_part(), "{what}");
-        for release in [Release::R2027, Release::R2017] {
+        let class = format!("constant 0x733c/{tag:#06x}");
+        assert_eq!(skipped(&m), Vec::<String>::new(), "{what}");
+        assert_eq!(unusual(&m), [(class, 1)], "{what}");
+        assert!(!m.read_in_part(), "{what}");
+        for (release, counted) in [(Release::R2027, 0), (Release::R2017, 1)] {
             let options = WriteOptions::new()
                 .release(release)
                 .env(WriteEnv::new(1_700_000_000, 7))
                 .unchecked();
             let notes = m.to_bytes(&options).expect("written").notes;
-            let of = |kind| {
-                notes
-                    .iter()
-                    .filter(|n| n.kind() == kind)
-                    .collect::<Vec<_>>()
-            };
-            let unread = of(NoteKind::UnreadRecords);
-            assert_eq!(unread.len(), 1, "{what} at {release:?}: {notes:?}");
-            assert_eq!(unread[0].count(), Some(1), "{what} at {release:?}");
-            assert_eq!(of(NoteKind::ReadInPart).len(), 1, "{what} at {release:?}");
+            let replaced = NoteKind::CarriedValueReplaced(CarriedFamily::Constant);
+            let count: usize = (notes.iter())
+                .filter(|n| n.kind() == replaced)
+                .filter_map(|n| n.count())
+                .sum();
+            assert_eq!(count, counted, "{what} at {release:?}: {notes:?}");
         }
     }
+}
+
+fn unusual(m: &Model) -> Vec<(String, usize)> {
+    (m.diagnostics().iter())
+        .filter_map(|d| match d {
+            Diagnostic::UnusualValue { class, count, .. } => Some((class.clone(), *count)),
+            _ => None,
+        })
+        .collect()
 }
 
 // --------- the undecoded bytes of the stream rendering block (rulings R22.7)
@@ -1200,4 +1407,514 @@ fn the_stream_rendering_constants_have_rows() {
         remark.starts_with(&format!("`{}`", hex(&TAIL))),
         "{name}: {remark}"
     );
+}
+
+// ------------------- the other constant rows, counted apart from the ledger
+
+/// The files and occurrences these tests find of each XML, stream-field,
+/// flag-bit and absent-record row.
+#[derive(Default)]
+struct Counts(BTreeMap<String, Expected>);
+
+impl Counts {
+    fn add(&mut self, name: &str, file: &str) {
+        self.0
+            .entry(name.into())
+            .or_default()
+            .add(file, String::new());
+    }
+}
+
+/// The release a stream field is first and last stored in (spec §14): a
+/// major version from `.0` to below `.1`.
+const EVERY: (u32, u32) = (0, 100);
+
+/// The stream rows one object of the struct `name` holds, from the census
+/// leaves of that object. `held` is each leaf of it by the rest of its path.
+fn object_rows(
+    name: &str,
+    held: &BTreeMap<String, LeafValue>,
+    major: u32,
+    material_images: &BTreeSet<u32>,
+    owner: u32,
+) -> Vec<&'static str> {
+    let int = |path: &str| match held.get(path) {
+        Some(LeafValue::Int(v)) => *v,
+        v => panic!("{name}.{path}: {v:?}"),
+    };
+    let textured = || int("texture?") == 1;
+    let from = |first: u32| (first, EVERY.1);
+    let mut out: Vec<(&'static str, (u32, u32))> = Vec::new();
+    match name {
+        "Material17" => {
+            out.push(("constant Material17.empty", EVERY));
+            if textured() {
+                out.push(("constant Texture17.c", EVERY));
+                out.push(("constant Texture17.attrs", from(6)));
+                out.push(("constant Texture17.b", from(17)));
+                if int("texture.embedded?") == 1 && int("texture.embedded.subtype") == 1 {
+                    out.push(("constant material Dib.quality", from(6)));
+                }
+            } else {
+                out.push(("constant Material17.solid_b", EVERY));
+            }
+        }
+        "Dib" if int("subtype") == 1 => {
+            let row = if material_images.contains(&owner) {
+                "constant material Dib.quality"
+            } else {
+                "constant Dib.quality"
+            };
+            out.push((row, from(6)));
+        }
+        "Layer17" => {
+            out.push(("constant Layer17.zero", from(4)));
+            for row in [
+                "constant Layer17.two",
+                "constant Layer17.empty",
+                "constant Layer17.kind",
+                "constant Layer17.colorize",
+                "constant Layer17.internal",
+            ] {
+                out.push((row, EVERY));
+            }
+        }
+        "LineStyle17" => {
+            out.push(("constant LineStyle17.zero", (0, 20)));
+            out.push(("constant LineStyle17.pid2", (0, 20)));
+            out.push(("constant LineStyle17.scales", EVERY));
+            out.push(("constant LineStyle17.name", EVERY));
+            out.push(("constant LineStyle17.pattern", EVERY));
+        }
+        "Curve17" => out.push(("constant Curve17.b", EVERY)),
+        "ArcCurve17" => {
+            out.push(("constant ArcCurve17.head[0]", EVERY));
+            out.push(("constant ArcCurve17.head[1..5]", EVERY));
+        }
+        "Dimension17" => {
+            out.push(("constant Anchor17.four", EVERY));
+            out.push(("constant Anchor17.four", EVERY));
+        }
+        "Text17" => {
+            for row in [
+                "constant Anchor17.four",
+                "constant Text17.one",
+                "constant Text17.a",
+                "constant Text17.b",
+                "constant Text17.tail",
+                "constant Text17.tail[1]",
+            ] {
+                out.push((row, EVERY));
+            }
+        }
+        "Ftc17" => out.push(("constant Ftc17.zero", EVERY)),
+        "Loop17" => out.push(("constant Loop17.c[0]", EVERY)),
+        "Scene17" => {
+            out.push(("constant Scene17.one", (0, 6)));
+            let flags = int("flags");
+            if flags & 4 != 0 {
+                out.push(("constant Shadow17.tail[13]", EVERY));
+            }
+            if flags & 8 != 0 {
+                out.push(("constant scene Axes17.shown", EVERY));
+            }
+            let thumbnail = int("thumb_flags[0]") == 1 && int("thumb_flags[1]") == 1;
+            let row = if thumbnail {
+                "constant Scene17.thumb_kind"
+            } else {
+                "constant Scene17.thumb_flags[1]"
+            };
+            out.push((row, from(8)));
+        }
+        "Style17" => {
+            out.push(("constant Style17.three", EVERY));
+            out.push(("constant Style17.empty", EVERY));
+        }
+        "Watermark17" => out.push(("constant Watermark17.zero", EVERY)),
+        "BackgroundImage17" => {
+            out.push(("constant BackgroundImage17.zero", from(7)));
+            out.push(("constant BackgroundImage17.zero2", from(7)));
+            out.push(("constant BackgroundImage17.one", EVERY));
+            out.push(("constant BackgroundImage17.tail", from(7)));
+        }
+        "Camera17" => {
+            out.push(("constant Camera17.one", from(4)));
+            out.push(("constant Camera17.body[105..129]", EVERY));
+        }
+        "AttrNamed" => out.push(("constant AttrNamed.four", EVERY)),
+        "Def17" => {
+            out.push(("constant Space.drawbase", EVERY));
+            out.push(("constant Space.groups", from(20)));
+            out.push(("constant Space.groups.3[4..6]", from(20)));
+        }
+        _ => {}
+    }
+    let drawn = [
+        "Edge17",
+        "Face17",
+        "Instance17",
+        "Dimension17",
+        "RadialDimension17",
+        "Polyline17",
+        "Text17",
+        "SectionPlane17",
+        "GuidePoint17",
+        "GuideLine17",
+    ];
+    if drawn.contains(&name) {
+        if name != "Instance17" {
+            out.push(("constant Drawbase.locked", from(5)));
+        }
+        if name != "Edge17" {
+            out.push(("constant Drawbase.soft", EVERY));
+            out.push(("constant Drawbase.smooth", EVERY));
+        }
+    }
+    out.into_iter()
+        .filter(|(_, (first, end))| (*first..*end).contains(&major))
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// The stream rows of one file.
+fn stream_counts(bytes: &[u8], file: &str, out: &mut Counts) {
+    let all = leaves(bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let mut objects: BTreeMap<u32, (String, BTreeMap<String, LeafValue>)> = BTreeMap::new();
+    let mut own: BTreeMap<String, LeafValue> = BTreeMap::new();
+    let mut material_images = BTreeSet::new();
+    for leaf in all {
+        let Some((name, rest)) = leaf.path.split_once('.') else {
+            continue;
+        };
+        if leaf.path == "Material17.texture.image" {
+            if let LeafValue::Ids(ids) = &leaf.value {
+                material_images.extend(ids.iter().copied().filter(|&id| id != 0));
+            }
+        }
+        match leaf.owner {
+            Some(owner) => {
+                let held = objects
+                    .entry(owner)
+                    .or_insert_with(|| (name.to_string(), BTreeMap::new()));
+                held.1.insert(rest.to_string(), leaf.value);
+            }
+            None => {
+                own.insert(rest.to_string(), leaf.value);
+            }
+        }
+    }
+    let version = match &own["version"] {
+        LeafValue::Str(v) => v.clone(),
+        v => panic!("{file}: version {v:?}"),
+    };
+    let major: u32 = (version.trim_start_matches('{').split('.').next())
+        .and_then(|m| m.parse().ok())
+        .unwrap_or_else(|| panic!("{file}: {version}"));
+
+    for (owner, (name, held)) in &objects {
+        for row in object_rows(name, held, major, &material_images, *owner) {
+            out.add(row, file);
+        }
+    }
+
+    // The fields between the objects.
+    for (row, first) in [
+        ("constant File17.doc_type", 0),
+        ("constant File17.b15", 0),
+        ("constant File17.options_name", 0),
+        ("constant File17.root[0]", 0),
+        ("constant File17.root[1]", 0),
+        ("constant File17.root[4]", 17),
+        ("constant File17.z70", 0),
+        ("constant File17.fonts_pre", 4),
+        ("constant File17.zero", 6),
+        ("constant File17.dimension_defaults", 0),
+        ("constant File17.text_defaults", 0),
+        ("constant File17.view_photo", 6),
+        ("constant File17.tail_count", 18),
+        ("constant Axes17.shown", 0),
+        ("constant Axes17.drawbase", 0),
+        ("constant Space.drawbase", 0),
+        ("constant Space.groups", 20),
+        ("constant Space.groups.3[4..6]", 20),
+    ] {
+        if major >= first {
+            out.add(row, file);
+        }
+    }
+    // A scene's axes drawbase is one more of the row.
+    for (name, held) in objects.values() {
+        if name == "Scene17" && matches!(held["flags"], LeafValue::Int(f) if f & 8 != 0) {
+            out.add("constant Axes17.drawbase", file);
+        }
+    }
+    if matches!(&own.get("line_styles"), Some(LeafValue::Ids(ids)) if !ids.is_empty()) {
+        out.add("constant line style list length", file);
+        out.add("constant line style list order", file);
+    }
+}
+
+/// The records in bytes the record tree keeps whole, by the frames of a
+/// record: tag, length, body.
+fn framed(mut bytes: &[u8], path: &mut Vec<u16>, f: &mut dyn FnMut(&[u16])) {
+    while bytes.len() >= 6 {
+        let tag = u16::from_le_bytes([bytes[0], bytes[1]]);
+        let len = u32::from_le_bytes(bytes[2..6].try_into().unwrap()) as usize;
+        let body = &bytes[6..6 + len];
+        path.push(tag);
+        f(path);
+        if matches!(
+            tag,
+            0x1964 | 0x4268 | 0x4844 | 0x55F0 | 0x59D8 | 0x5BCC | 0x5DC0
+        ) {
+            framed(body, path, f);
+        }
+        path.pop();
+        bytes = &bytes[6 + len..];
+    }
+}
+
+/// The path of every record of `rec` and below.
+fn record_paths(rec: &Record, path: &mut Vec<u16>, f: &mut dyn FnMut(&[u16])) {
+    path.push(rec.tag);
+    f(path);
+    match &rec.body {
+        Body::Kids(kids) => {
+            for k in kids {
+                record_paths(k, path, f);
+            }
+        }
+        // Polylines and radial dimensions.
+        Body::Leaf(b) if matches!(rec.tag, 0x1395 | 0x139A | 0x4844 | 0x5DC0) => framed(b, path, f),
+        _ => {}
+    }
+    path.pop();
+}
+
+/// How the records of a flag-bit or absent-record row end: the entity's
+/// drawing base, or the record that is not written.
+const RECORD_ROWS: &[(&str, &[u16])] = &[
+    ("flag bits on edge", &[0x138A, 0x0BB8, 0x07D0]),
+    ("flag bits on instance", &[0x138C, 0x1964, 0x07D0]),
+    ("flag bits on instance", &[0x138D, 0x1D4C, 0x1964, 0x07D0]),
+    ("flag bits on image", &[0x1390, 0x1F40, 0x1964, 0x07D0]),
+    ("flag bits on guide", &[0x1391, 0x4269, 0x4268, 0x07D0]),
+    (
+        "flag bits on guide point",
+        &[0x1392, 0x426C, 0x4268, 0x07D0],
+    ),
+    ("flag bits on polyline", &[0x1395, 0x4844, 0x07D0]),
+    ("flag bits on section plane", &[0x1393, 0x445C, 0x07D0]),
+    ("flag bits on text", &[0x1398, 0x55F0, 0x07D0]),
+    ("flag bits on dimension", &[0x1399, 0x5BCC, 0x59D8, 0x07D0]),
+    (
+        "flag bits on radial dimension",
+        &[0x139A, 0x5DC0, 0x59D8, 0x07D0],
+    ),
+    (
+        "constant 0x3c8f/0x32c8/0x05dc/0x05dd",
+        &[0x3C8F, 0x32C8, 0x05DC, 0x05DD],
+    ),
+    ("constant 0x3c8f/0x32c8/0x32cd", &[0x3C8F, 0x32C8, 0x32CD]),
+    ("constant 0x3c8f/0x32c8/0x32cf", &[0x3C8F, 0x32C8, 0x32CF]),
+];
+
+/// The start tags of `xml`: the element's local name, the tag, and the
+/// names of the elements it lies in.
+fn start_tags(xml: &str) -> Vec<(&str, &str, Vec<&str>)> {
+    let mut out = Vec::new();
+    let mut open: Vec<&str> = Vec::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let mut quoted = false;
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| {
+                quoted ^= c == '"';
+                c == '>' && !quoted
+            })
+            .map_or(rest.len() - 1, |(i, _)| i);
+        let tag = &rest[..=end];
+        rest = &rest[end + 1..];
+        if tag.starts_with("<?") || tag.starts_with("<!") {
+            continue;
+        }
+        if tag.starts_with("</") {
+            open.pop();
+            continue;
+        }
+        let full = tag[1..]
+            .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .next()
+            .unwrap_or_default();
+        let name = full.rsplit(':').next().unwrap_or(full);
+        out.push((name, tag, open.clone()));
+        if !tag.ends_with("/>") {
+            open.push(name);
+        }
+    }
+    out
+}
+
+/// The XML rows of one archive file, whose current-settings style is in the
+/// folder `current` and whose material list (`0x01f7`) names the folders
+/// `materials`: a `material.xml` in another folder is a layer color's.
+fn xml_counts(
+    document: &ArchiveDocument,
+    current: &str,
+    materials: &BTreeSet<String>,
+    file: &str,
+    out: &mut Counts,
+) {
+    let names: Vec<String> = document
+        .entry_names()
+        .into_iter()
+        .map(String::from)
+        .collect();
+    for entry in names {
+        let style = (entry.strip_prefix("styles/")).and_then(|n| n.strip_suffix("/style.xml"));
+        let material =
+            (entry.strip_prefix("materials/")).and_then(|n| n.strip_suffix("/material.xml"));
+        if style.is_none() && material.is_none() {
+            continue;
+        }
+        let xml = std::str::from_utf8(document.entry(&entry).unwrap()).expect("UTF-8");
+        let tags = start_tags(xml);
+        let has = |tag: &str, attribute: &str| tag.contains(&format!(" {attribute}=\""));
+        let textured = tags.iter().any(|(n, ..)| *n == "texture");
+        for (name, tag, within) in &tags {
+            let mut rows: Vec<&str> = Vec::new();
+            if let Some(folder) = style {
+                match *name {
+                    "screenimage" if has(tag, "info_found") => {
+                        rows.push("constant screenimage@info_found")
+                    }
+                    "hatch_pattern_settings" if folder == current && has(tag, "hasTexture") => {
+                        rows.push("constant hatch_pattern_settings@hasTexture")
+                    }
+                    "item" if folder != current && tag.contains(" id=\"7019\"") => {
+                        rows.push("constant style item 7019")
+                    }
+                    "image" if within.contains(&"nprEdge") && has(tag, "id") => {
+                        rows.push("constant nprEdge image@id")
+                    }
+                    _ => {}
+                }
+            } else if material.is_some_and(|f| !materials.contains(f)) {
+                match *name {
+                    "material" => {
+                        for (attribute, row) in [
+                            ("type", "constant layer material@type"),
+                            ("hasTexture", "constant layer material@hasTexture"),
+                            ("colorizeType", "constant layer material@colorizeType"),
+                            ("workflow", "constant layer material@workflow"),
+                        ] {
+                            if has(tag, attribute) {
+                                rows.push(row);
+                            }
+                        }
+                    }
+                    "pbrMR" => rows.push("constant layer material pbrMR"),
+                    "AttributeDictionaries" => rows.push("constant layer material dictionaries"),
+                    _ => {}
+                }
+            } else {
+                match *name {
+                    "material" if !textured && has(tag, "type") => {
+                        rows.push("constant material@type")
+                    }
+                    "image" if within.contains(&"texture") && has(tag, "id") => {
+                        rows.push("constant image@id")
+                    }
+                    _ => {}
+                }
+            }
+            for row in rows {
+                out.add(row, file);
+            }
+        }
+    }
+}
+
+/// Every XML, stream-field, flag-bit and absent-record row over the corpus.
+fn counted() -> Counts {
+    let mut out = Counts::default();
+    let root = corpus_root();
+    for path in skp_files(&root) {
+        let file = path.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(&path).expect("read a corpus file");
+        if skpwright::detect_container(&bytes) == Container::Stream {
+            stream_counts(&bytes, &file, &mut out);
+            continue;
+        }
+        let mut d = doc(&bytes);
+        let tree = d.tree().unwrap_or_else(|e| panic!("{file}: {e}"));
+        record_paths(&tree, &mut Vec::new(), &mut |at| {
+            for (row, end) in RECORD_ROWS {
+                if at.ends_with(end) {
+                    out.add(row, &file);
+                }
+            }
+        });
+        if tree
+            .path(&[0x0208, 0x4074, 0x4075])
+            .is_some_and(|l| !kids(l).is_empty())
+        {
+            out.add("constant line style list length", &file);
+            out.add("constant line style list order", &file);
+        }
+        let current = tree
+            .path(&[0x0206, 0x6978, 0x697B, 0x6B6C, 0x6B6F])
+            .map(Record::text)
+            .unwrap_or_default();
+        let mut materials = BTreeSet::new();
+        if let Some(list) = tree.path(&[0x01F7]) {
+            let mut records = Vec::new();
+            walk(list, &mut records);
+            materials.extend((records.iter().filter(|r| r.tag == 0x32CC)).map(|r| Record::text(r)));
+        }
+        xml_counts(&d, &current, &materials, &file, &mut out);
+    }
+    out
+}
+
+/// The files, occurrences and examples of the rows whose sites are not a
+/// record the writer writes, against a walk of the census leaves, the record
+/// tree and the XML documents. The distinct values of these rows are not
+/// checked.
+#[test]
+fn the_other_constant_rows_are_counted_over_the_corpus() {
+    let counts = counted();
+    let names: BTreeSet<&str> = (REPORTED_CONSTANTS.iter())
+        .chain(CARRIED_CONSTANTS)
+        .map(|(name, _)| *name)
+        // Among the constant records, counted there.
+        .filter(|n| !CONSTANTS.iter().any(|(p, _)| constant_row(p) == *n))
+        .collect();
+    let unknown: Vec<&String> = (counts.0.keys())
+        .filter(|k| !names.contains(k.as_str()))
+        .collect();
+    assert!(unknown.is_empty(), "rows not listed: {unknown:?}");
+    let listed = rows(generated());
+    let mut wrong = Vec::new();
+    let none = Expected::default();
+    for name in names {
+        let e = counts.0.get(name).unwrap_or(&none);
+        let got = &listed[name];
+        let examples = match &e.files[..e.files.len().min(2)] {
+            [] => "-".to_string(),
+            first => first.join(", "),
+        };
+        let want = (
+            e.files.len().to_string(),
+            e.occurrences.to_string(),
+            examples,
+        );
+        let found = (&got.files, &got.occurrences, &got.examples);
+        if found != (&want.0, &want.1, &want.2) {
+            wrong.push(format!("{name}: ledger {found:?}, here {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

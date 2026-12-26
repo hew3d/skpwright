@@ -781,18 +781,6 @@ pub(crate) fn pairs_of(dat: &[u8], meta: Option<&[u8]>, names: &[String]) -> [BT
 /// The top record of `meta/meta.dat` (§16.1).
 pub(crate) const META_TOP: u16 = 0x0064;
 
-/// The entries of the rendering record `0x733c` that the writer takes from
-/// its field list and no setting replaces, with the bytes it writes. A file
-/// holding another value loses it on a write, so the reader reports it.
-pub(crate) const RENDERING_CONSTANTS: &[(u16, &[u8])] = &[
-    (0x7364, &[1, 0, 0, 0]),
-    (0x7379, &[1]),
-    // 20 degrees as SketchUp stores it, one bit above
-    // `20.0f64.to_radians()`.
-    (0x737A, &0x3FD6_5718_4AE7_4488u64.to_le_bytes()),
-    (0x737B, &[1]),
-];
-
 /// A record at file level that the catalogue does not hold: of `model.dat`,
 /// or a child of the top record of `meta/meta.dat`.
 #[derive(Debug, Clone, PartialEq)]
@@ -828,16 +816,6 @@ pub(crate) fn scan(dat: &[u8], meta: Option<&[u8]>, names: &[String]) -> Outside
     let mut out = Outside::default();
     walk(dat, is_container, |f| {
         if known(MODEL_PAIRS, f.parent, f.tag) {
-            let other = f.parent == 0x733C
-                && RENDERING_CONSTANTS
-                    .iter()
-                    .any(|&(t, bytes)| t == f.tag && bytes != f.data);
-            if other {
-                out.skipped.push(skipped_as(
-                    format!("constant record {:#06x} holds another value", f.tag),
-                    f,
-                ));
-            }
             return true;
         }
         let file_level = match f.depth {

@@ -36,6 +36,7 @@ mod carchive;
 mod carried;
 mod census;
 mod coherent;
+mod constants;
 mod ctx;
 mod deflate;
 mod detach;
@@ -63,6 +64,7 @@ mod matwalk;
 mod mesh;
 mod model;
 mod note;
+mod patch;
 mod placement;
 mod public_model;
 mod raw_types;
@@ -74,6 +76,7 @@ mod rows;
 mod settings;
 mod stream_ar;
 mod stream_build;
+mod stream_constants;
 mod stream_defaults;
 mod stream_doc;
 mod stream_file;
@@ -195,6 +198,8 @@ pub mod unstable {
     pub use crate::builds::Build;
     pub use crate::carchive::{mfc_strlen, Stall};
     pub use crate::ctx::Ctx;
+    #[doc(hidden)]
+    pub use crate::patch::{patch_constant, read_constant};
     #[cfg(feature = "mutation")]
     pub use crate::release::mutation;
     pub use crate::revision::{ArchiveTarget, Revision};
@@ -840,6 +845,19 @@ pub enum Diagnostic {
         /// How many such bytes the strings hold.
         bytes: usize,
     },
+    /// `count` values of the class `class` differ from what SketchUp is
+    /// seen to write and no setting holds them; they are kept, and a write
+    /// gives them back while their owner is as read. `class` is the ledger's
+    /// row name; `at` is the offset of the first in `model.dat` or the
+    /// stream, 0 for one of `meta.dat` or an XML document. Informational.
+    UnusualValue {
+        /// The ledger's row name.
+        class: String,
+        /// Offset of the first occurrence.
+        at: usize,
+        /// How many values.
+        count: usize,
+    },
     /// A 2026-container file is two whole files back to back: the last is
     /// read, and the `len` bytes of the earlier one are ignored (candidate).
     /// Writing the model, or copying the file, gives the last one alone.
@@ -900,6 +918,7 @@ impl Diagnostic {
                 | Diagnostic::UnknownCodePage { .. }
                 | Diagnostic::UnreadValue { .. }
                 | Diagnostic::EarlierCopy { .. }
+                | Diagnostic::UnusualValue { .. }
         )
     }
 }

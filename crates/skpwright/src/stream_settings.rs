@@ -40,6 +40,8 @@ pub(crate) struct Settings17 {
     /// The grammar's: each saved style's record items, by its place in
     /// `styles`.
     pub(crate) style_items: Vec<Vec<crate::stream_file::StyleItem>>,
+    /// The grammar's: the slot of each of `styles`.
+    pub(crate) listed_styles: Vec<u32>,
     /// The grammar's: the current style's record.
     pub(crate) current_style: Option<CurrentStyle17>,
 }

@@ -546,7 +546,7 @@ impl RenderingOptions {
     /// the model gives none (the derived `Default`, all zero, is a
     /// wireframe without edges).
     pub fn sketchup_default() -> RenderingOptions {
-        RenderingOptions::from_2017(&crate::stream_build::RENDERING, 0)
+        RenderingOptions::from_2017(&crate::stream_build::rendering_block(), 0)
             .expect("the default document's block decodes")
     }
 

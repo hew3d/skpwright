@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use crate::model::Error;
 use crate::release::ClassVersions;
+use crate::stream_constants::Found;
 use crate::stream_file::{Body, Obj, Ptr};
 use crate::Release;
 
@@ -85,12 +86,12 @@ pub(crate) struct Frame {
 }
 
 /// A field of a display settings block that no setting holds, as a file
-/// holds it ([`crate::stream_build::RENDERING_UNDECODED`] and the tail
+/// holds it ([`crate::constants::rendering_fields`] and the tail
 /// after the view's block).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Constant {
-    /// Whose block: the view's or a scene's.
-    pub block: &'static str,
+    /// The slot of the scene whose block it is, 0 for the view's.
+    pub slot: u32,
     /// The field's offset in the 2017 block; the tail's is the block's
     /// length.
     pub off17: usize,
@@ -102,10 +103,11 @@ pub(crate) struct Constant {
 impl Constant {
     /// The bytes the writer writes there.
     pub fn written(&self) -> &'static [u8] {
-        use crate::stream_build::{RENDERING, RENDERING_TAIL};
-        match self.off17.checked_sub(RENDERING.len()) {
+        use crate::constants::{stream_literal, StreamField, RENDERING_TAIL};
+        match self.off17.checked_sub(crate::stream_file::RENDERING_LEN) {
             Some(at) => &RENDERING_TAIL[at..at + self.len],
-            None => &RENDERING[self.off17..self.off17 + self.len],
+            None => stream_literal(StreamField::RenderingView(self.off17), crate::Release::R6)
+                .expect("a rendering field the table holds"),
         }
     }
 }
@@ -131,6 +133,8 @@ pub(crate) struct Collected {
     /// The fields of the display settings blocks read that no setting
     /// holds, in file order.
     pub constants: Vec<Constant>,
+    /// The other fields that hold another value than the one written.
+    pub found: Found,
     /// The undecoded fields of objects that are not kept (D7).
     pub opaque: crate::stream_read::Opaque17,
 }
@@ -145,6 +149,7 @@ impl Collected {
             file: Frame::default(),
             records: HashMap::new(),
             constants: Vec::new(),
+            found: Found::new(release),
             opaque: Default::default(),
         }
     }
@@ -269,19 +274,20 @@ impl<'a> Ar<'a> {
         self.collected.is_some()
     }
 
-    /// A collector notes where the display settings block of `block`, which
-    /// starts at `start`, holds the fields no setting replaces.
-    pub fn rendering_constants(&mut self, block: &'static str, start: usize) {
+    /// A collector notes where the display settings block that starts at
+    /// `start`, the open scene's or the view's, holds the fields no setting replaces.
+    pub fn rendering_constants(&mut self, start: usize) {
+        let slot = self.open.last().map_or(0, |f| f.id);
         let parts = self.release.rendering_parts_in(self.classes);
         let Some(collected) = self.collected.as_mut() else {
             return;
         };
-        for (off17, len, _) in crate::stream_build::RENDERING_UNDECODED {
+        for (off17, len) in crate::constants::rendering_fields() {
             let mut held = start;
             for &(a, b) in parts {
                 if a <= off17 && off17 + len <= b {
                     collected.constants.push(Constant {
-                        block,
+                        slot,
                         off17,
                         at: held + off17 - a,
                         len,
@@ -297,11 +303,19 @@ impl<'a> Ar<'a> {
     pub fn rendering_tail_constant(&mut self, at: usize, len: usize) {
         if let Some(collected) = self.collected.as_mut() {
             collected.constants.push(Constant {
-                block: "view",
-                off17: crate::stream_build::RENDERING.len(),
+                slot: 0,
+                off17: crate::stream_file::RENDERING_LEN,
                 at,
                 len,
             });
+        }
+    }
+
+    /// A collector notes that the file's own field `field` starts here.
+    pub fn place(&mut self, field: crate::constants::StreamField) {
+        let at = self.pos();
+        if let Some(collected) = self.collected.as_mut() {
+            collected.found.place(field, at);
         }
     }
 
@@ -841,6 +855,7 @@ impl<'a> Ar<'a> {
             c.definitions.push(frame);
         }
         crate::stream_read::collect_opaque(&body, id, c.release, &mut c.opaque);
+        c.found.object(&body, id, at);
         if crate::stream_read::kept(&body) {
             c.records.insert(id, body);
         }
@@ -940,6 +955,7 @@ impl<'a> Ar<'a> {
             crate::stream_file::layout(self, &mut body)
                 .map_err(|e| e.prefixed(&format!("{class} in place at {at:#x}: ")))?;
             if let Some(c) = self.collected.as_mut() {
+                c.found.object(&body, id, at);
                 c.records.insert(id, body);
                 *p = Ptr::Ref(id);
             } else {

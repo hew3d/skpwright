@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::constants::Placed;
 use super::{Carried, LayerColour};
 use crate::{CarriedFamily, Note, NoteKind, RawModel};
 
@@ -65,7 +66,8 @@ pub(crate) fn notes_of(counts: &Counts) -> impl Iterator<Item = Note> + '_ {
 impl Carried {
     /// What of this, the carried values of `model`, an archive write of a
     /// row does not write as read, `written` being what that write takes;
-    /// `numbered` says whether the row numbers history entries. The
+    /// `numbered` says whether the row numbers history entries, and `placed`
+    /// are the constants in the file. The
     /// families counted where the values are written are not here: display
     /// records the current settings overrode, transparencies, documents,
     /// face bits, texts, undecoded fields and promo states.
@@ -74,6 +76,7 @@ impl Carried {
         model: &RawModel,
         written: &Carried,
         numbered: bool,
+        placed: &Placed,
     ) -> Vec<(CarriedFamily, usize)> {
         let history = model.save_history.len();
         let unnumbered = gone(&self.unnumbered, &written.unnumbered)
@@ -130,16 +133,18 @@ impl Carried {
                 CarriedFamily::DisplayRecord,
                 self.own_row_display().len() - written.own_row_display().len(),
             ),
+            (CarriedFamily::Constant, self.constants_lost(model, placed)),
         ]
     }
 
     /// What of this, the carried values of `model`, a stream write has no
     /// place for or does not write as read, `written` being those whose
-    /// owners are as read.
+    /// owners are as read and `placed` the constants written.
     pub(crate) fn lost_at_stream(
         &self,
         model: &RawModel,
         written: &Carried,
+        placed: &Placed,
     ) -> Vec<(CarriedFamily, usize)> {
         let strings = self.meta_strings.iter().filter(|s| !s.is_empty()).count();
         let lines = (self.line_colours.iter().flatten())
@@ -165,6 +170,7 @@ impl Carried {
             ),
             (CarriedFamily::DisplayRecord, display),
             (CarriedFamily::UndecodedField, entities),
+            (CarriedFamily::Constant, self.constants_lost(model, placed)),
         ]
     }
 }

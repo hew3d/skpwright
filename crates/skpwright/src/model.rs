@@ -763,7 +763,8 @@ impl RawModel {
         let print_options = r.print_options;
         let material_transparency = r.material_transparency;
         let definition_fields = r.opaque.definitions;
-        let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed))
+        let mut places = constants.asked();
+        let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed), &mut places)
             .ok_or("an instance names a definition the file does not hold")?;
         for (at, d) in m.definitions.iter().enumerate() {
             if let Some(&pid) = d.map_index.and_then(|slot| definition_pids.get(&slot)) {
@@ -804,7 +805,12 @@ impl RawModel {
             m.image_own.retain(|_, o| o != crate::ImageOwn::NONE);
         }
         m.diagnostics.insert(0, Diagnostic::WholeFile);
-        m.diagnostics.extend(constants);
+        let mut reader = crate::carried::constants::Reader::new();
+        constants.settle(&m, &places, &mut reader);
+        let mut carried = std::mem::take(&mut m.carried);
+        let found = reader.finish(&m, &mut carried);
+        m.carried = carried;
+        m.diagnostics.extend(found);
         if r.high_bytes > 0 {
             m.diagnostics.push(Diagnostic::UnknownCodePage {
                 at: r.high_first,
@@ -907,7 +913,7 @@ impl RawModel {
         match crate::walk2::walk(d) {
             Ok(cw) => {
                 let end = cw.end;
-                match Self::from_continuous(d, &hdr, cw, None) {
+                match Self::from_continuous(d, &hdr, cw, None, &mut Default::default()) {
                     Some(m) => Ok(m),
                     None => {
                         let mut m = Self::parse_byte_scan(d, hdr)?;
@@ -1065,11 +1071,13 @@ impl RawModel {
     /// allocation — 64 bytes per object, tens of millions of objects on a
     /// production model) is released as soon as the meshes and instances
     /// are built, before the material extractor copies every texture.
+    /// `places` is filled in for the slots it holds.
     fn from_continuous(
         d: &[u8],
         hdr: &header::Header,
         mut cw: crate::walk2::Continuous,
         mut typed: Option<Typed>,
+        places: &mut crate::stream_constants::Places,
     ) -> Option<RawModel> {
         use crate::carchive::Slot;
         use crate::entity::Entity;
@@ -1182,6 +1190,7 @@ impl RawModel {
         let owners =
             std::cell::RefCell::new(std::collections::HashMap::<usize, crate::Owner>::new());
         let run_index = std::cell::Cell::new(0usize);
+        let places = std::cell::RefCell::new(places);
         let run_of = |start: usize,
                       end: usize,
                       top_level: usize,
@@ -1254,6 +1263,14 @@ impl RawModel {
             }
             for (k, &slot) in mesh_slots.faces.iter().enumerate() {
                 own.insert(slot, crate::Owner::Face(ri, k));
+            }
+            if !places.borrow().is_empty() {
+                let mut places = places.borrow_mut();
+                for (slot, &outer) in mesh_slots.faces.iter().zip(&mesh_slots.outer_at) {
+                    if let Some(place) = places.get_mut(slot) {
+                        place.outer = outer;
+                    }
+                }
             }
             for (k, &slot) in mesh_slots.edges.iter().enumerate() {
                 own.insert(slot, crate::Owner::Edge(ri, k));
@@ -1713,6 +1730,10 @@ impl RawModel {
         }
         let owners = owners.into_inner();
         crate::census::read_owners(&owners);
+        let places = places.into_inner();
+        for (slot, place) in places.iter_mut() {
+            place.owner = owners.get(slot).copied();
+        }
         // Each run's entity list in the order read (C5), by the places the
         // runs gave the objects of its slots: definitions first, the root
         // last.
@@ -3001,6 +3022,7 @@ impl RawModel {
                             | Diagnostic::UnknownCodePage { .. }
                             | Diagnostic::UnreadValue { .. }
                             | Diagnostic::EarlierCopy { .. }
+                            | Diagnostic::UnusualValue { .. }
                     )
             })
             .cloned()
@@ -3055,6 +3077,12 @@ impl RawModel {
                         j.m_usize("definitions", *definitions);
                     }
                     Diagnostic::WholeFile => j.m_str("kind", "whole_file"),
+                    Diagnostic::UnusualValue { class, at, count } => {
+                        j.m_str("kind", "unusual_value");
+                        j.m_str("class", class);
+                        j.m_usize("at", *at);
+                        j.m_usize("count", *count);
+                    }
                     Diagnostic::EarlierCopy { len } => {
                         j.m_str("kind", "earlier_copy");
                         j.m_usize("len", *len);

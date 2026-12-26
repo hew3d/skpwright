@@ -949,9 +949,8 @@ newer release's additions would appear, is carried and written back
 with no diagnostic: a child of the top record of `model.dat` or of
 `meta/meta.dat`, a child of a settings section, or an archive entry
 whose name fits no known pattern. Any other unknown record is a
-`Skipped { class: "unknown … record 0x…" }`, and so are an entry in a
-known folder that nothing in the file names, and a display-settings
-constant that holds another value (`class` starts with `constant`).
+`Skipped { class: "unknown … record 0x…" }`, and so is an entry in a
+known folder that nothing in the file names.
 `Diagnostic::NewerRevision::unknown_records` counts the carried and the
 skipped records together. A write of a model with such a `Skipped`
 adds an `UnreadRecords` note with their count. A `material.xml` that is not UTF-8, an attribute value
@@ -960,6 +959,19 @@ entry cannot be read are each a `Skipped` too, and `verify` flags such a
 file. On a
 stream-container file the diagnostics are resyncs, skipped records, filtered runs and
 fallback decisions.
+
+Some records and fields have the same value in every file SketchUp was
+seen to write, and the writers write that value as a constant. A file
+that holds another value there is read whole and the value is kept: the
+model carries it, and `Diagnostic::UnusualValue { class, at, count }`
+names the constant, the first place it differs and how many values
+differ. An `UnusualValue` does not make `Model::read_in_part()` true.
+Some constants are not kept: one that names another object, one that
+follows from a value the model holds, the type and the texture flag of a
+layer's textured material, a string that is not valid UTF-16, and the
+differing values of two watermark records that are written as one.
+Another value there is a `Skipped` whose `class` starts with `constant`,
+counted in the `UnreadRecords` note of a write.
 
 An archive-container file's `model_guid` comes from `meta/meta.dat` and
 is new on every save, its geometry-run offsets are positions in the
@@ -1382,17 +1394,22 @@ answers for both.
 
 ### What a write keeps
 
-What `Model::write` does not carry: the undecoded records of
-`docs/SKP_FORMAT.md` §16.16 that are written at the constant values
-every corpus file shares, and, in an archive-container file, a stream-container definition's
-point (`DefinitionRef::point`, `DefinitionMut::set_point`), for which
-the archive container has no record; the write notes a point that is
-not zero. `docs/UNDECODED.md` lists each constant and each value
-carried or dropped without being understood, counted over the corpus.
-A file that holds another value in a constant's place loses it with no
-note, except in the display settings, where the reader reports it
-("Known limits" in `CHANGELOG.md`).
-A `Document` edit keeps all of them.
+`Model::write` keeps a value the writers would write as a constant: the
+undecoded records of `docs/SKP_FORMAT.md` §16.16 and the stream fields
+like them, which hold the same value in every corpus file. A file with
+another value in one of them keeps it through a write to the container
+it was read from, while the owner of the value is as read. A write to
+the other container, or after the owner changed, writes the constant and
+adds a `CarriedValueReplaced(CarriedFamily::Constant)` note with the
+count. Some constants are not kept, and the reader reports each
+(Diagnostics, above). `docs/UNDECODED.md` lists each constant and each
+value carried or dropped without being understood, counted over the
+corpus.
+
+One value has no place in the other container: a stream-container
+definition's point (`DefinitionRef::point`, `DefinitionMut::set_point`),
+for which the archive container has no record. The write notes a point
+that is not zero. A `Document` edit keeps everything.
 
 A model read from a file also carries values the public
 model has no field for: previews of materials and layers, option-set

@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::archive_tree::{Body, Record};
 use crate::carried::OpaqueField;
+use crate::constants::{Handling, Literal, StreamField, Written, ARCHIVE, STREAM, XML};
 use crate::settings::Camera;
-use crate::{Container, Diagnostic, Dictionary, Error, RawModel};
+use crate::{Container, Diagnostic, Dictionary, Error, RawModel, Release};
 
 const TABLE_HEAD: &str = "| Row | Files | Occurrences | Distinct values | Examples | Remark |\n\
                           |---|---|---|---|---|---|\n";
@@ -15,101 +16,40 @@ const TABLE_HEAD: &str = "| Row | Files | Occurrences | Distinct values | Exampl
 /// The standing row: what no count over files can find.
 const STANDING: &str = "fixed-length record lengths";
 
-/// The records the archive writer writes as a constant and no reader takes,
-/// as the end of the path that leads to each (its own tag last, its parents
-/// before it) and the bytes written. A change of a literal in the writer is a
-/// change here.
-const CONSTANTS: &[(&[u16], &[u8])] = &[
-    // The top record and the definition lists.
-    (&[0x01F4, 0x0063], &[0; 4]),
-    (&[0x01F4, 0x020A], b"meta/meta.dat"),
-    (&[0x01F4, 0x020F], &[0; 4]),
-    (&[0x01F4, 0x0214], &[0]),
-    (&[0x01F9, 0x0063], &[0; 4]),
-    (&[0x1770, 0x0063], &[0; 4]),
-    (&[0x1771, 0x0063], &[0; 4]),
-    // Entity containers and procedure results.
-    (&[0x1388, 0x139E], &[]),
-    (&[0x01F6, 0x1388, 0x07D0, 0x07D3], &[0x06]),
-    (&[0x13EC, 0x1388, 0x07D0, 0x07D3], &[0x06]),
-    (&[0x13EC, 0x1388, 0x139F], &[1]),
-    (&[0x4650, 0x07D0, 0x07D3], &[0x06]),
-    // Cameras.
-    (&[0x34BC, 0x34C6], &[1]),
-    (&[0x34BC, 0x34C7], &[0]),
-    (&[0x34BC, 0x34C8], &[]),
-    // Texts, curves, line styles.
-    (&[0x55F0, 0x55F6], &[1]),
-    (&[0x55F0, 0x55F8], &[0]),
-    (&[0x55F0, 0x55FB], &[1, 0, 0, 0]),
-    (&[0x4A38, 0x4A3A], &[0]),
-    (&[0x4076, 0x4079], &1.0f64.to_le_bytes()),
-    (&[0x4076, 0x407A], &1.0f64.to_le_bytes()),
-    (&[0x4076, 0x407C], &[0]),
-    // Materials, layers and the root layer folder.
-    // `0x32ca` of a layer's colour; a material's says whether it is an
-    // image's own.
-    (&[0x3C8F, 0x32C8, 0x32CA], &[1]),
-    (&[0x32C8, 0x32CB], &[]),
-    (&[0x3A9B, 0x3E80, 0x3E81], &[]),
-    (&[0x3A9B, 0x3E80, 0x3E82], &[0]),
-    (&[0x3A9B, 0x3E80, 0x3E84], &[]),
-    (&[0x3A9B, 0x3E80, 0x3E85], &[0]),
-    // Text and dimension defaults.
-    (&[0x57E4, 0x57E8], &[1, 0, 0, 0]),
-    (&[0x57E4, 0x57E9], &[0]),
-    (&[0x57E4, 0x57EB], &[1]),
-    (&[0x5FB4, 0x5FB7], &[1]),
-    (&[0x5FB4, 0x5FB8], &[5, 0, 0, 0]),
-    (&[0x5FB4, 0x5FB9], &[10, 0, 0, 0]),
-    (&[0x5FB4, 0x5FBA], &[1, 0, 0, 0]),
-    (&[0x5FB4, 0x5FBC], &[10, 0, 0, 0]),
-    (&[0x5FB4, 0x5FBE], &[0xFF, 0, 0, 0xFF]),
-    (&[0x5FB4, 0x5FC1], &0.6f64.to_le_bytes()),
-    (&[0x5FB4, 0x5FC3], &10.0f64.to_le_bytes()),
-    // Watermarks and matched photos.
-    (&[0x2EE0, 0x2EE2], &[0]),
-    (&[0x2AF8, 0x2AFA], &[0; 4]),
-    (&[0x2AF8, 0x2AFE], &[0; 4]),
-    (&[0x2904, 0x2906], &[1]),
-    (&[0x2904, 0x2909], &[0; 24]),
-    (&[0x2904, 0x290A], &[0; 8]),
-    (&[0x2904, 0x290B], &[0; 4]),
-    // Scenes.
-    (&[0x715B, 0x7B11], &[0; 4]),
-    (&[0x715B, 0x7B12], &1.0f32.to_le_bytes()),
-    (&[0x715B, 0x7B13], &1.0f32.to_le_bytes()),
-    (&[0x715B, 0x7B14], &[0]),
-    (&[0x715B, 0x7B15], &[0; 4]),
-    (&[0x715B, 0x7B16], &[0; 4]),
-    (&[0x7148, 0x715C], &[]),
-    // The list behind `0x0213`, and the behavior under `0x020e`.
-    (&[0x7D64, 0x7D65], &[]),
-    (&[0x020E, 0x1B58, 0x1B59], &[0; 4]),
-    (&[0x020E, 0x1B58, 0x1B5A], &[0; 4]),
-    (&[0x020E, 0x1B58, 0x1B5B], &[0]),
-    (&[0x020E, 0x1B58, 0x1B5C], &[0]),
-    (&[0x020E, 0x1B58, 0x1B5D], &[0]),
-    (&[0x020E, 0x1B58, 0x1B5E], &[0]),
-    // `meta/meta.dat`.
-    (&[0x0064, 0x0069], &[1]),
-    (&[0x0064, 0x0071], &[0]),
-    (&[0x0064, 0x0072], &[0]),
-    (&[0x0064, 0x0073], &[1, 0]),
-    (&[0x0064, 0x0079], &[0]),
-    (&[0x0067, 0x2328, 0x232C], &[90, 0, 0, 0]),
-    (&[0x0068, 0x2328, 0x232C], &[90, 0, 0, 0]),
-];
+/// The header of the whole document, between its title and its table.
+const HEADER: &str = "\
+This ledger lists every value Skpwright reads from a `.skp` file without knowing what it means. It is generated from the tables the readers and writers use, so a row exists for each value the code handles this way and for no other. Files, occurrences and distinct values are counted over the corpus.
 
-/// The row of the constants of the rendering record.
-const RENDERING_ROW: &str = "constant 0x733c rendering record";
+The first word of a row and the words of its remark say what happens to the value. A row marked \"opaque\", \"carried\" or \"field\" is a value the model holds for the file and writes back. A row marked \"constant\" or \"flag bits\" is a value the writers write as a constant, and its remark gives one of two outcomes. \"Kept while its owner is as read\": a file that holds another value keeps it through a write to the same container while its owner is unchanged, and a write that cannot keep it says so in a note (`docs/WRITING.md`). \"Reported as lost\": the value is one the writer does not keep (`docs/WRITING.md`), so another value there is reported when the file is read. \"Another value in N files\" counts the corpus files that differ from the constant.
 
-/// `constant`, the parent's tag and the record's.
-fn constant_row(path: &[u16]) -> String {
-    match *path {
-        [.., parent, tag] => format!("constant {parent:#06x}/{tag:#06x}"),
-        _ => String::new(),
+The ledger leaves out the bytes that neither the model nor the file decides:
+
+- the fields of the ZIP local and central headers, and the order of the archive entries;
+- the header's magic and version strings;
+- meta `0x6f`, `0x70`, `0x76` and `0x77`, and every other value the build table sets for the target release;
+- the prefix and indentation of a dictionary's XML;
+- the style items written for every style, and item 7010;
+- a value the writer adds where a file has none;
+- a stream field whose value follows from the release;
+- the persistent ids of the stream container's ancillary objects, written as 0;
+- the saved path a stream file stores as its document name.
+
+A row whose counts are all 0 is a value the code handles and no corpus file holds.
+";
+
+/// The classes of the three tables of [`crate::constants`], each once, in
+/// the order of the tables.
+fn constant_classes() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let all = (ARCHIVE.iter().map(|r| r.class))
+        .chain(XML.iter().map(|r| r.class))
+        .chain(STREAM.iter().map(|r| r.class));
+    for class in all {
+        if !out.contains(&class) {
+            out.push(class);
+        }
     }
+    out
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -148,77 +88,105 @@ fn rows() -> Vec<String> {
         "field Definition::point_m",
         "field Dictionary::flag",
     ];
-    let mut constants: Vec<String> = Vec::new();
-    for (path, _) in CONSTANTS {
-        let row = constant_row(path);
-        if !constants.contains(&row) {
-            constants.push(row);
-        }
-    }
-    constants.push(RENDERING_ROW.into());
-    constants.extend(stream_constants().map(|(off17, _)| stream_row(off17)));
     opaque
         .chain(carried.iter().map(|f| format!("carried {f}")))
         .chain(held.iter().chain(&fields).map(|n| n.to_string()))
-        .chain(constants)
+        .chain(constant_classes().into_iter().map(str::to_string))
         .collect()
 }
 
-fn stream_row(off17: usize) -> String {
-    format!("constant stream rendering +{off17}")
-}
-
-/// The undecoded fields of the stream rendering block and the tail after
-/// the view's, each with its remark.
-fn stream_constants() -> impl Iterator<Item = (usize, String)> {
-    use crate::stream_build::{RENDERING, RENDERING_TAIL, RENDERING_UNDECODED};
-    let fields = RENDERING_UNDECODED.into_iter().map(|(off17, len, tag)| {
-        let tag = tag.map_or(String::new(), |t| format!(", pairs with {t:#06x}"));
-        let written = hex(&RENDERING[off17..off17 + len]);
-        (
-            off17,
-            format!("`{written}`{tag}; another value is reported"),
-        )
-    });
-    let tail = format!(
-        "`{}` after the view's block, its first four bytes before release 6; another value is reported",
-        hex(&RENDERING_TAIL)
-    );
-    fields.chain([(RENDERING.len(), tail)])
-}
-
-/// The values of those fields in a stream file the grammar reads.
-fn scan_stream_constants(bytes: &[u8], add: &mut dyn FnMut(&str, String)) {
-    let Ok((_, collected)) = crate::stream_file::File17::collect(bytes) else {
-        return;
+/// What the writer writes at a site of `class`, as a remark opens with it.
+fn literal(class: &str) -> String {
+    if let Some(row) = ARCHIVE.iter().find(|r| r.class == class) {
+        return match row.written {
+            Written::Bytes(b) | Written::HatchBlock(b) => format!("`{}`", hex(b)),
+            Written::PerOrdinal(_) => "by position".into(),
+            Written::FlagBits { .. } => "bits clear".into(),
+            Written::Absent => "no record".into(),
+            Written::Derived => "derived by the writer".into(),
+        };
+    }
+    if let Some(row) = XML.iter().find(|r| r.class == class) {
+        return match row.value {
+            Some(_) if row.attribute.is_empty() => "the default hatch item".into(),
+            Some(value) => format!("`{value}`"),
+            None => "derived by the writer".into(),
+        };
+    }
+    let Some(row) = STREAM.iter().find(|r| r.class == class) else {
+        return String::new();
     };
-    for field in collected.constants {
-        if let Some(held) = bytes.get(field.at..field.at + field.len) {
-            add(&stream_row(field.off17), hex(held));
+    match row.literal {
+        Literal::PerOrdinal(_) => "by position".into(),
+        Literal::Derived => "derived by the writer".into(),
+        // The releases differ in the length they store; the longest first.
+        Literal::At(at) => {
+            let mut held: Vec<&[u8]> = Vec::new();
+            let stream = |r: &Release| r.container() == Container::Stream;
+            for release in Release::ALL.into_iter().filter(stream) {
+                if let Some(b) = at(release).filter(|b| !held.contains(b)) {
+                    held.push(b);
+                }
+            }
+            held.sort_by_key(|b| std::cmp::Reverse(b.len()));
+            let Some(longest) = held.first() else {
+                return String::new();
+            };
+            let shorter = if held.len() > 1 {
+                ", shorter in some releases"
+            } else {
+                ""
+            };
+            let own = match row.field {
+                StreamField::LayerZero | StreamField::LineStyleZero => {
+                    " or a reference to its owner's own attribute container, written as 0"
+                }
+                _ => "",
+            };
+            format!("`{}`{shorter}{own}", hex(longest))
         }
     }
 }
 
-/// The remark of the row `row`.
-fn remark(row: &str) -> String {
-    if let Some((_, remark)) = stream_constants().find(|(off17, _)| stream_row(*off17) == row) {
-        return remark;
+fn handling(class: &str) -> &'static str {
+    let carried = (ARCHIVE.iter().map(|r| (r.class, r.handling)))
+        .chain(XML.iter().map(|r| (r.class, r.handling)))
+        .chain(STREAM.iter().map(|r| (r.class, r.handling)))
+        .any(|(c, h)| c == class && h == Handling::Carry);
+    if carried {
+        "kept while its owner is as read"
+    } else {
+        "another value is reported as lost"
     }
-    if row == RENDERING_ROW {
-        let entries: Vec<String> = crate::archive_catalogue::RENDERING_CONSTANTS
-            .iter()
-            .map(|(tag, bytes)| format!("{tag:#06x} `{}`", hex(bytes)))
-            .collect();
-        return format!("{}; another value is reported", entries.join(", "));
+}
+
+/// The remark of the row `row`, which `other` files hold another value of.
+/// `unheld` says that no committed file holds the row at all.
+fn remark(row: &str, other: usize, unheld: bool) -> String {
+    if !constant_classes().contains(&row) {
+        return described(row).to_string();
     }
-    let constant = CONSTANTS.iter().find(|c| constant_row(c.0) == row);
-    match constant {
-        Some((_, bytes)) => format!(
-            "`{}` written as a constant; another value is lost with no note",
-            hex(bytes)
-        ),
-        None => described(row).to_string(),
+    let mut out = literal(row);
+    let off17 = row
+        .strip_prefix("constant stream rendering +")
+        .and_then(|n| n.parse::<usize>().ok());
+    if let Some(off17) = off17 {
+        if let Some(tag) = crate::constants::rendering_pair(off17) {
+            out.push_str(&format!(", pairs with {tag:#06x}"));
+        }
+        if off17 == crate::stream_file::RENDERING_LEN {
+            let at = out.find(", shorter").unwrap_or(out.len());
+            out.insert_str(at, " after the view's block");
+        }
     }
+    out.push_str(&format!(
+        "; {}; another value in {other} files",
+        handling(row)
+    ));
+    if unheld {
+        out.push_str("; no committed file; synthetic test only");
+    }
+    out
 }
 
 fn described(row: &str) -> &'static str {
@@ -270,6 +238,9 @@ struct Tally {
     occurrences: usize,
     values: BTreeSet<String>,
     examples: Vec<String>,
+    /// Files that hold another value than the one written, as reading
+    /// them reports.
+    other: usize,
 }
 
 /// What files hold of each row, added file by file.
@@ -282,9 +253,15 @@ impl Ledger {
     /// model shows. Both are errors.
     pub fn add(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         let mut found = Vec::new();
-        let scanned = scan(bytes, &mut |row, value| {
-            found.push((row.to_string(), value))
-        });
+        let mut other = BTreeSet::new();
+        let scanned = scan(
+            bytes,
+            &mut |row, value| found.push((row.to_string(), value)),
+            &mut other,
+        );
+        for class in other {
+            self.0.entry(class).or_default().other += 1;
+        }
         let mut met = BTreeSet::new();
         for (row, value) in found {
             let tally = self.0.entry(row.clone()).or_default();
@@ -307,7 +284,7 @@ impl Ledger {
 
     /// The whole document: every row, found or not.
     pub fn document(&self) -> String {
-        format!("# Undecoded ledger\n\n{}", self.render(true))
+        format!("# Undecoded ledger\n\n{HEADER}\n{}", self.render(true))
     }
 
     fn render(&self, whole: bool) -> String {
@@ -335,13 +312,13 @@ impl Ledger {
                 tally.occurrences,
                 tally.values.len(),
                 cell(&examples),
-                remark(name)
+                remark(name, tally.other, whole && tally.files == 0)
             ));
         }
         if whole {
             out.push_str(&format!(
                 "| {STANDING} | - | - | - | - | {} |\n",
-                remark(STANDING)
+                remark(STANDING, 0, false)
             ));
         }
         out
@@ -354,7 +331,11 @@ fn cell(text: &str) -> String {
 }
 
 /// The row and value of everything undecoded in one file.
-fn scan(bytes: &[u8], add: &mut dyn FnMut(&str, String)) -> Result<(), Error> {
+fn scan(
+    bytes: &[u8],
+    add: &mut dyn FnMut(&str, String),
+    other: &mut BTreeSet<String>,
+) -> Result<(), Error> {
     let model = RawModel::parse(bytes)?;
     model.carried.undecoded(add);
     for d in &model.definitions {
@@ -384,26 +365,28 @@ fn scan(bytes: &[u8], add: &mut dyn FnMut(&str, String)) -> Result<(), Error> {
         match d {
             Diagnostic::Skipped { class, .. } => {
                 add(&format!("skipped {class}"), format!("{d:?}"));
+                if let Some(constant) = class.strip_suffix(" holds another value") {
+                    other.insert(constant.to_string());
+                }
+            }
+            Diagnostic::UnusualValue { class, .. } => {
+                other.insert(class.clone());
             }
             Diagnostic::UnreadValue { bytes, .. } => add("unread value", format!("{bytes:?}")),
             _ => {}
         }
     }
-    if crate::detect_container(bytes) == Container::Stream {
-        scan_stream_constants(bytes, add);
-    } else {
+    for (class, value) in crate::patch::site_values(bytes)? {
+        add(class, hex(&value));
+    }
+    if crate::detect_container(bytes) == Container::Archive {
         let doc = crate::ArchiveDocument::open(bytes)?;
         let dat = doc
             .entry("model.dat")
             .ok_or_else(|| Error::damaged("2026 container without model.dat".into()))?;
-        // Every top-level record: the reader takes the first and does not
-        // refuse a file for the others, so neither does the ledger.
+        // Every top-level record, as `site_values` reads them.
         for tree in Record::parse_model_dat_all(dat)? {
             scan_records(&tree, add);
-            scan_constants(&tree, &mut Vec::new(), add);
-        }
-        if let Some(meta) = doc.entry("meta/meta.dat") {
-            scan_meta_constants(meta, &mut Vec::new(), add);
         }
     }
     Ok(())
@@ -476,63 +459,5 @@ fn scan_records(record: &Record, add: &mut dyn FnMut(&str, String)) {
         for kid in kids {
             scan_records(kid, add);
         }
-    }
-}
-
-/// Add the value of the record at `path` where it is one of [`CONSTANTS`].
-fn constant(path: &[u16], bytes: &[u8], add: &mut dyn FnMut(&str, String)) {
-    for (suffix, _) in CONSTANTS {
-        if path.ends_with(suffix) {
-            add(&constant_row(suffix), hex(bytes));
-        }
-    }
-}
-
-/// The constant records under `record`, `path` leading to it.
-fn scan_constants(record: &Record, path: &mut Vec<u16>, add: &mut dyn FnMut(&str, String)) {
-    path.push(record.tag);
-    if record.tag == 0x733c {
-        let entries: Vec<String> = crate::archive_catalogue::RENDERING_CONSTANTS
-            .iter()
-            .filter_map(|&(tag, _)| match record.path(&[tag]).map(|r| &r.body) {
-                Some(Body::Leaf(b)) => Some(format!("{tag:#06x} {}", hex(b))),
-                _ => None,
-            })
-            .collect();
-        if !entries.is_empty() {
-            add(RENDERING_ROW, entries.join(" "));
-        }
-    }
-    match &record.body {
-        Body::Leaf(b) => constant(path, b, add),
-        Body::Kids(kids) => {
-            for kid in kids {
-                scan_constants(kid, path, add);
-            }
-        }
-    }
-    path.pop();
-}
-
-/// The constant records of `meta/meta.dat`, whose records carry no mark of
-/// which hold others: those that lead to a constant are named.
-fn scan_meta_constants(bytes: &[u8], path: &mut Vec<u16>, add: &mut dyn FnMut(&str, String)) {
-    let mut rest = bytes;
-    while let [a, b, c, d, e, f, tail @ ..] = rest {
-        let tag = u16::from_le_bytes([*a, *b]);
-        let length = u32::from_le_bytes([*c, *d, *e, *f]) as usize;
-        let Some((body, after)) = tail.split_at_checked(length) else {
-            break;
-        };
-        path.push(tag);
-        // As deep as the record tree reads ([`Record::parse`]), so that
-        // nesting in a hostile file costs no stack.
-        if matches!(tag, 0x0064 | 0x0067 | 0x0068 | 0x2328) && path.len() <= 64 {
-            scan_meta_constants(body, path, add);
-        } else {
-            constant(path, body, add);
-        }
-        path.pop();
-        rest = after;
     }
 }

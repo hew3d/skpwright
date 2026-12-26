@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 use crate::archive_tree::Record;
 use crate::carried::{Carried, LayerColour, Transparency};
+use crate::constants;
 use crate::features::{base64, pattern_bytes, PbrMaterial, RenderHatch};
 use crate::settings::{RenderingOptions, RoKind, RoValue, Watermark, RO_FIELDS};
 
@@ -152,7 +153,7 @@ pub(crate) fn g_digits(v: f64, n: i32) -> String {
 /// The `<mat:pbrMR>` block (§16.6): the constant block of a plain
 /// material, or the one `p` describes. `x` and `y` are the material's own
 /// scale, which `p` may override.
-fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>, base_image: bool) -> String {
+fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>, base: Option<u32>) -> String {
     let d = PbrMaterial::default();
     let p = p.unwrap_or(&d);
     let (x, y) = match p.scale {
@@ -201,15 +202,16 @@ fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>, base_image: bool) -
     .into_iter()
     .filter_map(|(name, t)| t.as_ref().map(|t| (name, t)))
     .collect();
-    // A textured material's base image is id 1. A slot keeps its id unless
+    // A textured material's base image has the id `base`. A slot keeps its id unless
     // an earlier one has it; then it takes the next id above all the ids in
     // use, or the lowest one free where none is above, so every image id in
     // the document is distinct.
-    let mut claimed: Vec<u32> = if base_image { vec![1] } else { Vec::new() };
+    let mut claimed: Vec<u32> = base.into_iter().collect();
     let mut fresh = slots
         .iter()
         .map(|(_, t)| t.id)
         .chain([1])
+        .chain(base)
         .max()
         .unwrap_or(1);
     for &(name, t) in &slots {
@@ -270,6 +272,21 @@ fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>, base_image: bool) -
     out
 }
 
+/// Whether `block`, a `<mat:pbrMR>` element, is the one written for a
+/// material of scale 1 without physically based properties, at the rows
+/// with `roughness_texture_invert` or at those without.
+pub(crate) fn is_plain_pbr(block: &str) -> bool {
+    let squeezed = |s: &str| s.split_whitespace().collect::<String>();
+    static PLAIN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let plain = PLAIN.get_or_init(|| {
+        let rows = crate::Build::rows().iter().map(|b| b.row());
+        rows.filter(|r| r.since(PBR_SINCE))
+            .map(|r| squeezed(&pbr(r, "1", "1", None, None)))
+            .collect()
+    });
+    plain.contains(&squeezed(block))
+}
+
 /// The `workflow`, `pbrPromoState` and trailing attributes of
 /// `mat:material` for `p` (the plain values without it), and the `trans`
 /// text to use when the material is opaque.
@@ -316,7 +333,7 @@ fn row_extras(
     x: &str,
     y: &str,
     p: Option<&PbrMaterial>,
-    base_image: bool,
+    base: Option<u32>,
 ) -> (String, String, String, String) {
     let (workflow, promo, extra) = material_extras(p);
     let workflow = if row.since(WORKFLOW_SINCE) {
@@ -327,7 +344,7 @@ fn row_extras(
     let (promo, block) = if row.since(PBR_SINCE) {
         (
             format!(" pbrPromoState=\"{promo}\""),
-            pbr(row, x, y, p, base_image),
+            pbr(row, x, y, p, base),
         )
     } else {
         (String::new(), String::new())
@@ -338,6 +355,7 @@ fn row_extras(
 /// A solid material's document (§16.6), its opacity written as
 /// [`trans_attrs`] does (`pbrPromoState` is 0 without `pbr`, as the
 /// converted files have it).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn solid_material_xml(
     row: &Row,
     name: &str,
@@ -346,9 +364,20 @@ pub(crate) fn solid_material_xml(
     colorize_type: u32,
     pbr: Option<&PbrMaterial>,
     stored: Option<Transparency>,
+    kind: &str,
 ) -> String {
     let (trans, use_trans) = trans_attrs_for(opacity, pbr, stored);
-    solid_xml(row, name, rgb, &trans, use_trans, colorize_type, pbr, None)
+    // A solid's `hasTexture` follows from its being one.
+    solid_xml(
+        [kind, "0", &colorize_type.to_string()],
+        row,
+        name,
+        rgb,
+        &trans,
+        use_trans,
+        pbr,
+        None,
+    )
 }
 
 /// What was stored when read, else [`trans_attrs`], an opaque material
@@ -371,12 +400,14 @@ pub(crate) fn trans_attrs_for(
 /// The material document of the color of the layer `name`: what it stored
 /// beside its color where that is carried, else the derived opacity with
 /// the flag clear. A promo state is written where the row holds the
-/// attribute.
+/// attribute. `constants` are the document's `type`, `hasTexture` and
+/// `colorizeType`.
 pub(crate) fn layer_material_xml(
     row: &Row,
     name: &str,
     rgb: [u8; 3],
     stored: Option<LayerColour>,
+    constants: [&str; 3],
 ) -> String {
     let derived = || g17(crate::stream_defaults::layer_opacity(name));
     let (trans, flag, promo) = match stored {
@@ -386,28 +417,29 @@ pub(crate) fn layer_material_xml(
         None => (derived(), 0, None),
     };
     let name = format!("Layer_{name}");
-    solid_xml(row, &name, rgb, &trans, flag, 0, None, promo)
+    solid_xml(constants, row, &name, rgb, &trans, flag, None, promo)
 }
 
 /// `promo` is the promo state to write in place of that of `p`.
 #[allow(clippy::too_many_arguments)]
 fn solid_xml(
+    [kind, has_texture, colorize_type]: [&str; 3],
     row: &Row,
     name: &str,
     rgb: [u8; 3],
     trans: &str,
     use_trans: u8,
-    colorize_type: u32,
     p: Option<&PbrMaterial>,
     promo: Option<u32>,
 ) -> String {
-    let (workflow, held, extra, block) = row_extras(row, "1", "1", p, false);
+    let (workflow, held, extra, block) = row_extras(row, "1", "1", p, None);
     let promo = match promo {
         Some(n) if !held.is_empty() => format!(" pbrPromoState=\"{n}\""),
         _ => held,
     };
+    let [kind, has_texture, colorize_type] = [kind, has_texture, colorize_type].map(esc);
     format!(
-        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"0\"{workflow} colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\"{promo} hasTexture=\"0\"{extra}>\n{block}  </mat:material>\n</materialDocument>\n",
+        "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\"{workflow} colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\"{promo} hasTexture=\"{has_texture}\"{extra}>\n{block}  </mat:material>\n</materialDocument>\n",
         esc(name),
         rgb[0],
         rgb[1],
@@ -439,6 +471,7 @@ pub(crate) fn textured_material_xml(
     colorize_type: u32,
     p: Option<&PbrMaterial>,
     stored: Option<Transparency>,
+    image_id: &str,
 ) -> String {
     let kind = if colorized { 2 } else { 1 };
     let (trans, use_trans) = trans_attrs_for(opacity, p, stored);
@@ -448,7 +481,9 @@ pub(crate) fn textured_material_xml(
         None => image_path.to_string(),
     };
     let (x, y) = (g17(size_in.0), g17(size_in.1));
-    let (workflow, promo, extra, block) = row_extras(row, &x, &y, p, true);
+    let base = image_id.parse().unwrap_or(1);
+    let image_id = esc(image_id);
+    let (workflow, promo, extra, block) = row_extras(row, &x, &y, p, Some(base));
     let file_name = if row.since(WORKFLOW_SINCE) {
         format!(" file_name=\"{}\"", esc(file_name))
     } else {
@@ -458,7 +493,7 @@ pub(crate) fn textured_material_xml(
         "{MATERIAL_HEAD}  <mat:material name=\"{}\" type=\"{kind}\"{workflow} colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" colorizeType=\"{colorize_type}\" trans=\"{trans}\" useTrans=\"{use_trans}\"{promo} hasTexture=\"1\"{extra}>\n\
          \x20   <mat:texture textureFilename=\"{}\" xScale=\"{x}\" yScale=\"{y}\" avgColor=\"{}\">\n\
          \x20     <mat:images>\n\
-         \x20       <mat:image id=\"1\" path=\"{}\"{file_name}/>\n\
+         \x20       <mat:image id=\"{image_id}\" path=\"{}\"{file_name}/>\n\
          \x20     </mat:images>\n\
          \x20   </mat:texture>\n{block}  </mat:material>\n</materialDocument>\n",
         esc(name),
@@ -540,6 +575,10 @@ pub(crate) struct ViewSettings<'a> {
     pub(crate) section_fill_color: [u8; 4],
     /// Items 7019 and 7020, at rows of 27.
     pub(crate) hatch: &'a RenderHatch,
+    /// Item 7019 as it is written, in place of `hatch`.
+    pub(crate) hatch_item: Option<&'a str>,
+    /// `hasTexture` of the item written from `hatch`.
+    pub(crate) hatch_texture: &'a str,
     pub(crate) default_fill_style: bool,
 }
 
@@ -634,9 +673,7 @@ pub(crate) fn style_xml(
     ));
     let mut wrote_5001 = false;
     let mut wrote_strokes = strokes.is_none();
-    let mut hatch = view
-        .filter(|_| row.style_item(7019) != Held::No)
-        .map(|v| v.hatch);
+    let mut hatch = view.filter(|_| row.style_item(7019) != Held::No);
     for (id, ty, text) in &items {
         if *id > crate::stream_file::ITEM_STROKES && !wrote_strokes {
             out.push_str(&strokes_item(row, strokes.unwrap()));
@@ -647,8 +684,11 @@ pub(crate) fn style_xml(
             wrote_5001 = true;
         }
         if *id > 7019 {
-            if let Some(h) = hatch.take() {
-                out.push_str(&hatch_item(h));
+            if let Some(v) = hatch.take() {
+                match v.hatch_item {
+                    Some(item) => out.push_str(item),
+                    None => out.push_str(&hatch_item(v.hatch, v.hatch_texture)),
+                }
             }
         }
         out.push_str(&format!(
@@ -667,7 +707,8 @@ pub(crate) fn style_xml(
 
 /// Item 7019: the hatch of the section fill, the text form of `0x7388`
 /// (§16.22; `corpus/2027/n-base.skp`, `corpus/2027/g-render-hatch.skp`).
-fn hatch_item(h: &RenderHatch) -> String {
+fn hatch_item(h: &RenderHatch, has_texture: &str) -> String {
+    let has_texture = esc(has_texture);
     let pattern = if h.lines.is_empty() {
         " hasPat=\"0\"".to_string()
     } else {
@@ -678,7 +719,7 @@ fn hatch_item(h: &RenderHatch) -> String {
         )
     };
     format!(
-        "    <sty:item id=\"7019\">\n      <t:variant type=\"13\" xmlns:n1=\"http://sketchup.com/schemas/sketchup/1.0/hatchpattern\">\n        <n1:hatch_pattern_settings colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" hasTexture=\"0\" xScale=\"{}\" yScale=\"{}\" rotationAngle=\"{}\"{pattern}/>\n      </t:variant>\n    </sty:item>\n",
+        "    <sty:item id=\"7019\">\n      <t:variant type=\"13\" xmlns:n1=\"http://sketchup.com/schemas/sketchup/1.0/hatchpattern\">\n        <n1:hatch_pattern_settings colorRed=\"{}\" colorGreen=\"{}\" colorBlue=\"{}\" hasTexture=\"{has_texture}\" xScale=\"{}\" yScale=\"{}\" rotationAngle=\"{}\"{pattern}/>\n      </t:variant>\n    </sty:item>\n",
         h.color[0], h.color[1], h.color[2], h.x_scale, h.y_scale, h.rotation,
     )
 }
@@ -734,9 +775,9 @@ fn strokes_item(row: &Row, st: &crate::Strokes) -> String {
 }
 
 /// A watermark of a style document, its image's archive path, the
-/// `file_name` carried for it (without one the entry name is written) and
-/// its image's `id`.
-pub(crate) type WatermarkEntry<'a> = (Watermark, String, Option<&'a str>, u32);
+/// `file_name` carried for it (without one the entry name is written),
+/// its image's `id` and its `info_found`.
+pub(crate) type WatermarkEntry<'a> = (Watermark, String, Option<&'a str>, u32, &'a str);
 
 /// Item 5001: the watermark list, backgrounds before the `<MODEL SPACE>`
 /// separator and overlays after it.
@@ -753,7 +794,8 @@ fn watermark_item(row: &Row, watermarks: &[WatermarkEntry<'_>]) -> String {
         "        <n0:wmlist count=\"{}\">\n          <n0:screenimages>\n",
         watermarks.len() + 1
     ));
-    let image = |(w, path, file, id): &WatermarkEntry<'_>| {
+    let image = |(w, path, file, id, info_found): &WatermarkEntry<'_>| {
+        let info_found = esc(info_found);
         let file = file.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
         let (fitting, stretch) = fitting_of(w);
         let types = if row.since(FITTING_SINCE) {
@@ -767,7 +809,7 @@ fn watermark_item(row: &Row, watermarks: &[WatermarkEntry<'_>]) -> String {
             String::new()
         };
         format!(
-            "            <n0:screenimage name=\"{}\" info_found=\"0\" info_filename=\"{}\" info_time=\"{}\" position=\"{}\" tiled=\"{}\" stretched=\"{}\" maintainAR=\"{}\"{types} background=\"{}\" intensForAlpha=\"{}\" alphaScale=\"{}\" scale=\"{}\">\n\
+            "            <n0:screenimage name=\"{}\" info_found=\"{info_found}\" info_filename=\"{}\" info_time=\"{}\" position=\"{}\" tiled=\"{}\" stretched=\"{}\" maintainAR=\"{}\"{types} background=\"{}\" intensForAlpha=\"{}\" alphaScale=\"{}\" scale=\"{}\">\n\
              \x20             <n0:images>\n\
              \x20               <n0:image id=\"{id}\" path=\"{}\"{file}/>\n\
              \x20             </n0:images>\n\
@@ -946,7 +988,8 @@ pub(crate) fn meta_dat(
             // a JPEG preview, a3237a8d9887, 8e3af22b04c3, 6c67bbbfc922,
             // a1df89629111 and 4911b619fd8e
             // (corpus/saves-2021-2025.sha256).
-            kids.push(Record::u32(0x232C, 90));
+            let class = format!("constant {tag:#06x}/0x2328/0x232c");
+            kids.push(Record::leaf(0x232C, constants::archive_bytes(&class)));
         }
         Record::kids(tag, vec![Record::kids(0x2328, kids)])
     };
@@ -1013,23 +1056,26 @@ pub(crate) fn meta_dat(
         Record::string(0x0075, label),
         Record::u16(0x0076, row.m76),
         Record::u16(0x0077, carried.values.meta_77().unwrap_or(row.m77)),
-        Record::u16(0x0073, 1),
+        Record::leaf(0x0073, constants::archive_bytes("constant 0x0064/0x0073")),
         Record::u16(0x0074, row.revision),
         Record::leaf(0x0066, guid.to_vec()),
         image(0x0067, "meta/model_thumbnail.png", thumbnail),
         image(0x0068, "meta/preview_thumbnail.png", preview),
-        Record::u8(0x0069, 1),
+        Record::leaf(0x0069, constants::archive_bytes("constant 0x0064/0x0069")),
         meta_string(0),
         meta_string(1),
         meta_string(2),
         meta_string(3),
-        Record::u8(0x0071, 0),
+        Record::leaf(0x0071, constants::archive_bytes("constant 0x0064/0x0071")),
     ];
     if row.has(META_79) {
-        kids.push(Record::u8(0x0079, 0));
+        kids.push(Record::leaf(
+            0x0079,
+            constants::archive_bytes("constant 0x0064/0x0079"),
+        ));
     }
     kids.extend([
-        Record::u8(0x0072, 0),
+        Record::leaf(0x0072, constants::archive_bytes("constant 0x0064/0x0072")),
         Record::string(0x006D, unit_name),
         Record::u8(0x0070, row.m70),
         Record::string(0x006F, &path),

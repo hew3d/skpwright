@@ -107,10 +107,11 @@ fn a_file_with_nothing_undecoded_prints_no_row() {
         rows.retain(|name, _| !name.starts_with("constant "));
         assert_eq!(rows, BTreeMap::new(), "{file}");
     }
-    // A file of the 2021+ container holds records the writer writes as
-    // constants, which are always listed, and no other row.
+    // Of a file of the 2021+ container the rows of the constant tables are
+    // always listed: the records and XML values the writer writes as
+    // constants, and the flag bits it writes clear. There is no other row.
     let mut rows = undecoded(&corpus("2023/openskptestcube_1_2023.skp"));
-    rows.retain(|name, _| !name.starts_with("constant "));
+    rows.retain(|name, _| !name.starts_with("constant ") && !name.starts_with("flag bits on "));
     assert_eq!(rows, BTreeMap::new());
 }
 

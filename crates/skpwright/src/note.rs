@@ -128,6 +128,8 @@ carried_families! {
     FileLevelRecord: "file-level records",
     /// Archive entries.
     ArchiveEntry: "archive entries",
+    /// Values SketchUp normally writes as a constant.
+    Constant: "values SketchUp normally writes as a constant",
 }
 
 macro_rules! note_kinds {

@@ -4,8 +4,9 @@
 //! line, in the order `tools/saves_facts.py --list` writes them) must be
 //! found in the collection's `MANIFEST.tsv` by its hash, with that hash on
 //! the file, verify with no foreign stream, repack to its own bytes and
-//! read with no unknown record, no constant record holding another value and
-//! no unrecognized record or entry carried. A missing or changed file is one collected
+//! read with no unknown record, no constant read as lost (another value in
+//! a constant that is kept is no failure) and no unrecognized record or
+//! entry carried. A missing or changed file is one collected
 //! problem, reported with its hash and the path the manifest gives. Files
 //! the list does not name are ignored. Unset, the test passes without
 //! running.
@@ -37,7 +38,7 @@ fn check(path: &Path, hash: &str) -> Result<(), String> {
     let model = Model::parse(&data).map_err(|e| e.to_string())?;
     let unknown = model.diagnostics.iter().find(|d| {
         matches!(d, Diagnostic::Skipped { class, .. }
-            if class.starts_with("unknown ") || class.starts_with("constant record "))
+            if class.starts_with("unknown ") || class.starts_with("constant"))
     });
     if let Some(d) = unknown {
         return Err(format!("{d:?}"));

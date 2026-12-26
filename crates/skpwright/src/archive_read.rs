@@ -13,8 +13,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::archive_tree::Record;
+use crate::carried::constants::{Base, ConstOwner, MaterialXml};
+use crate::carried::entities::{odd_bits, odd_record, usual, Odds, FLAGS};
 use crate::carried::{Arcs, AsRead, Transparency};
 use crate::carried::{Carried, ImageSource, LayerColour, MaterialSource, Planes, Site};
+use crate::constants::{EntityKind, DRAWN_BITS, EDGE_BITS, INSTANCE_BITS};
 use crate::model::{Error, RawModel};
 use crate::zip::{Archive, Entries};
 use crate::{
@@ -261,6 +264,7 @@ const EDGE_USE_FORWARD: u16 = 0x0FA2;
 const EDGE_CURVE: u16 = 0x0BBB; // the owning curve, when a member
 const CURVE: u16 = 0x4A38;
 const CURVE_MEMBERS: u16 = 0x4A39;
+const CURVE_BYTE: u16 = 0x4A3A;
 const CURVE_FIRST: u16 = 0x4A3B; // the curve's first edge
 const CURVE_LAST: u16 = 0x4A3C; // the curve's last edge
 const ARC_CURVE: u16 = 0x4C2C; // wraps a curve + the arc frame
@@ -337,6 +341,8 @@ const OPTION_PAIRS: u16 = 0x61AC;
 const OPTION_KEY: u16 = 0x61AD;
 // Face texture placement (inside the face's attribute set).
 const TEXTURE: u16 = 0x2710;
+/// The empty record a texture placement starts with.
+const TEXTURE_HEAD: u16 = 0x36B0;
 const TEXTURE_FRONT: u16 = 0x2711;
 const TEXTURE_BACK: u16 = 0x2712;
 const TEXTURE_SIDE: u16 = 0x2713;
@@ -489,13 +495,14 @@ pub(crate) fn unescape(s: &str) -> String {
 }
 
 /// A layer as read: its id and its color material's, the layer, and the
-/// color material's preview, folder and what it stores beside its color.
+/// color material's preview, folder and what it stores beside its color,
+/// with whether it is textured.
 type ReadLayer = (
     [u32; 2],
     Layer,
     Option<Vec<u8>>,
     Option<String>,
-    Option<LayerColour>,
+    (Option<LayerColour>, Option<(MaterialXml, bool)>),
 );
 
 /// A material record (0x32c8) plus its `materials/<folder>/material.xml`.
@@ -560,6 +567,10 @@ fn material(
     };
     // The dictionaries' text is free, so the rest is read without them.
     let (xml, block) = crate::matdict::split(&xml);
+    let dictionaries = match &block {
+        Ok(Some(b)) => Some(b.text.to_string()),
+        _ => None,
+    };
     let unread = |what: &str| Diagnostic::Skipped {
         class: format!("material.xml attribute {what}"),
         at: rec.at,
@@ -697,7 +708,22 @@ fn material(
                 .unwrap_or(0),
             promo: a.get("pbrPromoState").and_then(|v| v.parse::<u32>().ok()),
         });
-    Ok((id, m, block, source, stored))
+    let held = |k: &str| a.get(k).cloned();
+    let pbr = xml.find("<mat:pbrMR").and_then(|start| {
+        const END: &str = "</mat:pbrMR>";
+        let len = xml[start..].find(END)? + END.len();
+        Some(xml[start..start + len].to_string())
+    });
+    let constants = MaterialXml {
+        kind: held("type"),
+        has_texture: held("hasTexture"),
+        colorize_type: held("colorizeType"),
+        workflow: held("workflow"),
+        image_id: xml_attrs(&xml, "<mat:image ").and_then(|mut i| i.remove("id")),
+        pbr,
+        dictionaries,
+    };
+    Ok((id, m, block, source, stored, constants))
 }
 
 /// A material record as read: its id, the material, the dictionaries of
@@ -709,6 +735,7 @@ type ReadMaterial = (
     Option<MaterialDictionaries>,
     MaterialSource,
     Option<LayerColour>,
+    MaterialXml,
 );
 
 /// The member a material record's preview (`0x32ce > 0x2134`) names.
@@ -774,14 +801,19 @@ impl Slots {
             h.flags & 0x01 != 0,
         ))
     }
-    /// Whether that element casts and receives shadows (§16.4).
-    pub(crate) fn shadows(&self, n: &Node<'_>) -> Result<(bool, bool), Error> {
+    /// Whether that element casts and receives shadows, and the bits of its
+    /// flags the model does not name (§16.4).
+    pub(crate) fn shadows(&self, n: &Node<'_>) -> Result<(bool, bool, u8), Error> {
         let h = drawing(n)?;
-        Ok((h.flags & 0x02 != 0, h.flags & 0x04 != 0))
+        let unnamed = h.flags & !DRAWN_BITS;
+        Ok((h.flags & 0x02 != 0, h.flags & 0x04 != 0, unnamed))
     }
 }
 
-fn texture(attrs: Option<Rec<'_>>) -> Result<Option<FaceTexture>, Error> {
+/// A face's texture placement and its record `0x36b0`.
+type ReadTexture<'a> = (FaceTexture, Option<Rec<'a>>);
+
+fn texture(attrs: Option<Rec<'_>>) -> Result<Option<ReadTexture<'_>>, Error> {
     let Some(a) = attrs else { return Ok(None) };
     let a = Node::of(a)?;
     let Some(t) = (match a.node(ATTR_ROOT)? {
@@ -815,7 +847,7 @@ fn texture(attrs: Option<Rec<'_>>) -> Result<Option<FaceTexture>, Error> {
     };
     let (front, front_extra, front_pins, ff) = side(TEXTURE_FRONT)?;
     let (back, back_extra, back_pins, bf) = side(TEXTURE_BACK)?;
-    Ok(Some(FaceTexture {
+    let placement = FaceTexture {
         front,
         back,
         front_extra,
@@ -823,7 +855,8 @@ fn texture(attrs: Option<Rec<'_>>) -> Result<Option<FaceTexture>, Error> {
         front_pins,
         back_pins,
         flags: [ff, bf],
-    }))
+    };
+    Ok(Some((placement, t.get(TEXTURE_HEAD))))
 }
 
 /// The placement an instance record (`0x1964`) holds.
@@ -866,10 +899,13 @@ const PROCEDURE_RESULT_ENTITIES: u16 = 0x13EC;
 
 /// The placements in the wrapper `w` (`0x13a4 > 0x13ec > 0x1388`). The
 /// inner container holds a bare drawing header, the placements and the
-/// container's usual bookkeeping; anything else is recorded.
+/// container's usual bookkeeping; anything else is recorded. Their values
+/// count on from `first`, the number of the container's own placements.
 fn procedure_results(
     w: Rec<'_>,
     s: &Slots,
+    first: usize,
+    odds: &mut Odds,
     diags: &mut Vec<Diagnostic>,
 ) -> Result<Vec<PlacedInstance>, Error> {
     const INNER: &[u16] = &[
@@ -878,18 +914,32 @@ fn procedure_results(
     let w = Node::of(w)?;
     report_unknown(&w, &[PROCEDURE_RESULT_ENTITIES], "procedure result", diags);
     let mut out = Vec::new();
+    let mut ordinal = first;
+    let mut place = |x: &Node<'_>, is_group: bool| -> Result<(), Error> {
+        let p = placement(x, is_group, s)?;
+        // One that names no definition is not taken into the model.
+        if s.definition_name.contains_key(&p.defref) {
+            let unnamed = drawing(x)?.flags & !INSTANCE_BITS;
+            if unnamed != 0 {
+                odd_bits(odds, EntityKind::Instance, ordinal, x, unnamed);
+            }
+            ordinal += 1;
+        }
+        out.push(p);
+        Ok(())
+    };
     for e in w.nodes(PROCEDURE_RESULT_ENTITIES)? {
         report_unknown(&e, &[ENTITIES], "procedure result", diags);
         for inner in e.nodes(ENTITIES)? {
             report_unknown(&inner, INNER, "procedure result", diags);
             if let Some(pool) = pool(&inner, COMPONENTS, diags) {
                 for x in pool.nodes(INSTANCE)? {
-                    out.push(placement(&x, false, s)?);
+                    place(&x, false)?;
                 }
             }
             if let Some(pool) = pool(&inner, GROUPS, diags) {
                 for g in pool.nodes(GROUP)? {
-                    out.push(placement(&g.need(INSTANCE)?, true, s)?);
+                    place(&g.need(INSTANCE)?, true)?;
                 }
             }
         }
@@ -898,7 +948,11 @@ fn procedure_results(
 }
 
 /// The snaps of an entity container.
-fn snaps(n: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Result<Vec<crate::Snap>, Error> {
+fn snaps(
+    n: &Node<'_>,
+    odds: &mut Odds,
+    diags: &mut Vec<Diagnostic>,
+) -> Result<Vec<crate::Snap>, Error> {
     let mut out = Vec::new();
     let Some(list) = pool(n, SNAPS, diags) else {
         return Ok(out);
@@ -918,6 +972,10 @@ fn snaps(n: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Result<Vec<crate::Snap>, 
             "snap",
             diags,
         );
+        let flags = sn.need(DRAWING)?.get(DRAWING_FLAGS);
+        if let Some(r) = flags.filter(|r| r.data != usual(EntityKind::Snap, FLAGS)) {
+            odd_record(odds, EntityKind::Snap, out.len(), r);
+        }
         let v = |tag: u16| f64s::<3>(sn.get(tag), sn.at);
         out.push(crate::Snap {
             twin: Default::default(),
@@ -972,6 +1030,8 @@ struct Built {
     /// The dictionaries of the container's objects, by the owner they
     /// get once the run has its index.
     dictionaries: Vec<(RunOwner, Dicts)>,
+    /// The values the writer emits otherwise.
+    odds: Odds,
 }
 
 /// The payload of a box `0x13a0` that is not six f64 values.
@@ -1271,6 +1331,7 @@ fn container(
     diags: &mut Vec<Diagnostic>,
 ) -> Result<Built, Error> {
     report_unknown(n, KNOWN_CONTAINER, "entity container", diags);
+    let mut odds = Odds::new();
     let mut owned: Vec<(RunOwner, Dicts)> = Vec::new();
     let mut own = |owner: RunOwner, attrs: Option<Rec<'_>>| {
         let d = read_dictionaries(attrs);
@@ -1303,8 +1364,15 @@ fn container(
     let mut curve_members = Vec::new();
     // The edge ids each curve names first and last (C6).
     let mut end_ids: Vec<Option<[u32; 2]>> = Vec::new();
+    let curve_byte = usual(EntityKind::Curve, CURVE_BYTE);
+    let odd_byte = |c: &Node<'_>, ordinal: usize, odds: &mut Odds| {
+        if let Some(r) = c.get(CURVE_BYTE).filter(|r| r.data != curve_byte) {
+            odd_record(odds, EntityKind::Curve, ordinal, r);
+        }
+    };
     if let Some(pool) = pool(n, PLAIN_CURVES, diags) {
         for c in pool.nodes(CURVE)? {
+            odd_byte(&c, curves.len(), &mut odds);
             let members = uint(c.get(CURVE_MEMBERS)).unwrap_or(0);
             own(RunOwner::Curve(curves.len()), attrs_of(&c));
             curve_index.insert(entity_id(&c)?, curves.len() as u32);
@@ -1321,6 +1389,7 @@ fn container(
         for a in pool.nodes(ARC_CURVE)? {
             let c = a.need(CURVE)?;
             let p: [f64; 16] = f64s(a.get(ARC_FRAME), a.at)?;
+            odd_byte(&c, curves.len(), &mut odds);
             let m = |v: [f64; 3]| v.map(|x| x * M_PER_INCH);
             own(RunOwner::Curve(curves.len()), attrs_of(&c));
             curve_index.insert(entity_id(&c)?, curves.len() as u32);
@@ -1364,6 +1433,15 @@ fn container(
             };
             sat += 2;
             ends.insert(h.id, (a, b));
+            if h.flags & !EDGE_BITS != 0 {
+                odd_bits(
+                    &mut odds,
+                    EntityKind::Edge,
+                    edges.len(),
+                    &e,
+                    h.flags & !EDGE_BITS,
+                );
+            }
             own(RunOwner::Edge(edges.len()), h.attrs);
             edges.push(MeshEdge {
                 pid: h.id,
@@ -1397,6 +1475,16 @@ fn container(
     if let Some(pool) = pool(n, SECTION_PLANES, diags) {
         for sp in pool.nodes(SECTION_PLANE)? {
             let h = drawing(&sp)?;
+            if h.flags & !DRAWN_BITS != 0 {
+                let unnamed = h.flags & !DRAWN_BITS;
+                odd_bits(
+                    &mut odds,
+                    EntityKind::SectionPlane,
+                    sections.len(),
+                    &sp,
+                    unnamed,
+                );
+            }
             own(RunOwner::SectionPlane(sections.len()), h.attrs);
             sections.push(SectionPlane {
                 pid: h.id,
@@ -1417,6 +1505,7 @@ fn container(
     let mut faces = Vec::new();
     let mut planes = Vec::new();
     let mut face_bits = Vec::new();
+    let texture_head = usual(EntityKind::Face, TEXTURE_HEAD);
     if let Some(pool) = pool(n, FACES, diags) {
         for f in pool.nodes(FACE)? {
             let h = drawing(&f)?;
@@ -1475,7 +1564,12 @@ fn container(
                 receives_shadows: h.flags & 0x04 != 0,
                 layer: s.layer(h.layer),
                 texture: match texture(h.attrs) {
-                    Ok(t) => t.map(Box::new),
+                    Ok(t) => t.map(|(t, head)| {
+                        if let Some(r) = head.filter(|r| r.data != texture_head) {
+                            odd_record(&mut odds, EntityKind::Face, faces.len(), r);
+                        }
+                        Box::new(t)
+                    }),
                     Err(_) => {
                         diags.push(Diagnostic::Skipped {
                             class: "face texture".into(),
@@ -1503,6 +1597,10 @@ fn container(
         let p = placement(x, is_group, s)?;
         con += 1;
         sat += usize::from(s.definition_name.contains_key(&p.defref));
+        if h.flags & !INSTANCE_BITS != 0 {
+            let unnamed = h.flags & !INSTANCE_BITS;
+            odd_bits(&mut odds, EntityKind::Instance, placed.len(), x, unnamed);
+        }
         own(RunOwner::Instance(placed.len()), h.attrs);
         placed.push(p.clone());
         instances.push((p, x.at, text(x.get(INSTANCE_NAME))));
@@ -1524,7 +1622,11 @@ fn container(
         for g in pool.nodes(GUIDE_LINE)? {
             let v: [f64; 8] = f64s(g.get(GUIDE_LINE_GEOMETRY), g.at)?;
             let (layer, material, hidden) = s.drawn(&g.need(GUIDE_BASE)?)?;
-            let (casts_shadows, receives_shadows) = s.shadows(&g.need(GUIDE_BASE)?)?;
+            let (casts_shadows, receives_shadows, unnamed) = s.shadows(&g.need(GUIDE_BASE)?)?;
+            if unnamed != 0 {
+                let base = g.need(GUIDE_BASE)?;
+                odd_bits(&mut odds, EntityKind::Guide, guides.len(), &base, unnamed);
+            }
             own(
                 RunOwner::Guide(guides.len()),
                 drawing(&g.need(GUIDE_BASE)?)?.attrs,
@@ -1551,7 +1653,17 @@ fn container(
             let p: [f64; 3] = f64s(g.get(GUIDE_POINT_POINT), g.at)?;
             let a: [f64; 3] = f64s(g.get(GUIDE_POINT_ANCHOR), g.at)?;
             let (layer, material, hidden) = s.drawn(&g.need(GUIDE_BASE)?)?;
-            let (casts_shadows, receives_shadows) = s.shadows(&g.need(GUIDE_BASE)?)?;
+            let (casts_shadows, receives_shadows, unnamed) = s.shadows(&g.need(GUIDE_BASE)?)?;
+            if unnamed != 0 {
+                let base = g.need(GUIDE_BASE)?;
+                odd_bits(
+                    &mut odds,
+                    EntityKind::GuidePoint,
+                    guide_points.len(),
+                    &base,
+                    unnamed,
+                );
+            }
             own(
                 RunOwner::GuidePoint(guide_points.len()),
                 drawing(&g.need(GUIDE_BASE)?)?.attrs,
@@ -1587,7 +1699,16 @@ fn container(
                 })
                 .collect();
             let (layer, material, hidden) = s.drawn(&pl)?;
-            let (casts_shadows, receives_shadows) = s.shadows(&pl)?;
+            let (casts_shadows, receives_shadows, unnamed) = s.shadows(&pl)?;
+            if unnamed != 0 {
+                odd_bits(
+                    &mut odds,
+                    EntityKind::Polyline,
+                    polylines.len(),
+                    &pl,
+                    unnamed,
+                );
+            }
             own(RunOwner::Polyline(polylines.len()), drawing(&pl)?.attrs);
             polylines.push(crate::Polyline {
                 twin: Default::default(),
@@ -1607,6 +1728,10 @@ fn container(
         for im in pool.nodes(IMAGE_PLACEMENT)? {
             let x = im.need(INSTANCE)?;
             let h = drawing(&x)?;
+            if h.flags & !INSTANCE_BITS != 0 {
+                let unnamed = h.flags & !INSTANCE_BITS;
+                odd_bits(&mut odds, EntityKind::Image, images.len(), &x, unnamed);
+            }
             own(RunOwner::Image(images.len()), h.attrs);
             images.push(crate::ImagePlacement {
                 pid: h.id,
@@ -1649,7 +1774,13 @@ fn container(
             .unwrap_or(0))
     };
     let top = n.get(ORDER).map(|r| id_list(r.data)).unwrap_or(0);
+    let snaps = snaps(n, &mut odds, diags)?;
+    let results = match n.get(PROCEDURE_RESULT) {
+        Some(w) => procedure_results(w, s, placed.len(), &mut odds, diags)?,
+        None => Vec::new(),
+    };
     Ok(Built {
+        odds,
         face_bits,
         bounds: (n.get(0x13A0)).and_then(|r| f64s::<6>(Some(r), r.off).ok()),
         odd_box: (n.get(0x13A0))
@@ -1700,13 +1831,10 @@ fn container(
         image_own,
         instances,
         instance_hatch,
-        snaps: snaps(n, diags)?,
+        snaps,
         order: n.get(ORDER).map(|r| packed_ids(r.data)).unwrap_or_default(),
         curve_ends,
-        results: match n.get(PROCEDURE_RESULT) {
-            Some(w) => procedure_results(w, s, diags)?,
-            None => Vec::new(),
-        },
+        results,
         guides,
         dictionaries: owned,
     })
@@ -2052,6 +2180,18 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     // model GUID (§16.1), new on every conversion.
     let meta = zip.read("meta/meta.dat").ok().flatten();
     let model_guid = meta.as_deref().and_then(meta_guid);
+    // The values the writer has a constant for.
+    let mut constants = crate::carried::constants::Reader::new();
+    constants.compare(Base::Top, &top, ConstOwner::File, 0);
+    if let Some(meta) = &meta {
+        constants.meta(meta);
+    }
+    let line_styles = (top.node(0x0208).ok().flatten())
+        .and_then(|s| s.node(0x4074).ok().flatten())
+        .and_then(|s| s.node(0x4075).ok().flatten());
+    if let Some(list) = line_styles {
+        constants.line_styles(&list);
+    }
     // What the catalogue does not hold (design D8): carried at file level,
     // skipped elsewhere.
     let listed = zip.list();
@@ -2097,7 +2237,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     if let Some(list) = list {
         for r in list.all(0x32C8) {
             let node = Node::of(r);
-            let Ok((id, m, block, source, _)) = node
+            let Ok((id, m, block, source, _, xml)) = node
                 .as_ref()
                 .map_err(|e| e.clone())
                 .and_then(|rec| material(zip, rec, &mut diagnostics))
@@ -2119,7 +2259,10 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 continue;
             };
             carried.read_material_source(materials.len(), &m, source);
+            let owner = ConstOwner::Material(materials.len());
+            constants.material(&xml, owner, matches!(m, Material::Solid { .. }));
             if let Ok(rec) = &node {
+                constants.compare(Base::Material, rec, owner, 0);
                 folder_materials
                     .entry(text(rec.get(0x32CC)))
                     .or_insert(materials.len());
@@ -2204,17 +2347,24 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 let mut folder = None;
                 let mut colour_id = 0;
                 let mut stored = None;
+                let mut xml = None;
+                let mut textured = false;
                 let rgba = match l.get(0x3C8F) {
                     Some(r) => match Node::of(r)?.node(0x32C8)? {
                         Some(m) => {
-                            let (cid, colour, _, _, kept) = material(zip, &m, &mut diagnostics)?;
+                            let (cid, colour, _, _, kept, held) =
+                                material(zip, &m, &mut diagnostics)?;
+                            xml = Some(held);
                             colour_id = cid;
                             stored = kept;
                             preview = material_preview(zip, &m, &mut diagnostics);
                             folder = Some(text(m.get(0x32CC)));
                             match colour {
                                 Material::Solid { rgba, .. } => [rgba[0], rgba[1], rgba[2], 255],
-                                Material::Textured { .. } => [0, 0, 0, 255],
+                                Material::Textured { .. } => {
+                                    textured = true;
+                                    [0, 0, 0, 255]
+                                }
                             }
                         }
                         None => [0, 0, 0, 255],
@@ -2230,10 +2380,10 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     },
                     preview,
                     folder,
-                    stored,
+                    (stored, xml.map(|xml| (xml, textured))),
                 ))
             })();
-            let Ok(([id, colour_id], layer, preview, folder, stored)) = layer else {
+            let Ok(([id, colour_id], layer, preview, folder, (stored, xml))) = layer else {
                 diagnostics.push(Diagnostic::Skipped {
                     class: "layer".into(),
                     at: r.off - 6,
@@ -2259,7 +2409,12 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 });
                 continue;
             };
+            let owner = ConstOwner::Layer(layers.len());
+            if let Some((xml, textured)) = &xml {
+                constants.layer_material(xml, owner, *textured);
+            }
             if let Ok(l) = Node::of(r) {
+                constants.compare(Base::Layer, &l, owner, 0);
                 let d = read_dictionaries(attrs_of(&l));
                 if !d.is_empty() {
                     dictionaries.push((crate::Owner::Layer(layers.len()), d));
@@ -2364,8 +2519,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     .and_then(|c| c.need(0x34BC).ok())
                     .and_then(|c| {
                         let camera = crate::archive_settings::camera(&c).ok()?;
+                        let owner = ConstOwner::Camera(Site::Definition(defs.len()));
+                        constants.compare(Base::DefinitionCamera, &c, owner, 0);
                         Some((camera, crate::archive_settings::camera_byte(&c)))
                     });
+                constants.compare(Base::Definition, &d, ConstOwner::Definition(defs.len()), 0);
                 let named = preview
                     .as_ref()
                     .and_then(|t| t.node(0x251C).ok().flatten())
@@ -2564,12 +2722,14 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 bytes: rec.data.len(),
             })
         };
+        let (map, mut odds) = (Some(*id as usize), Odds::new());
         match (
-            crate::archive_settings::texts(ents, &font_ids, Some(*id as usize), &slots),
-            crate::archive_settings::dimensions(ents, &font_ids, Some(*id as usize), &slots),
-            crate::archive_settings::radial_dimensions(ents, &font_ids, Some(*id as usize), &slots),
+            crate::archive_settings::texts(ents, &font_ids, map, &slots, &mut odds),
+            crate::archive_settings::dimensions(ents, &font_ids, map, &slots, &mut odds),
+            crate::archive_settings::radial_dimensions(ents, &font_ids, map, &slots, &mut odds),
         ) {
             (Ok(t), Ok(dm), Ok(rd)) => {
+                constants.entities(Some(definitions.len() - 1), odds);
                 for (x, d, records) in t {
                     if !d.is_empty() {
                         dictionaries.push((crate::Owner::Text(texts.len()), d));
@@ -2607,6 +2767,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         ) {
             Ok(mut b) => {
                 let at = definitions.len() - 1;
+                constants.entities(Some(at), std::mem::take(&mut b.odds));
                 snap_list.extend(b.snaps.drain(..).map(|s| crate::Snap {
                     definition: Some(at),
                     ..s
@@ -2644,6 +2805,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         }
         match container(&root, root.at, root.at, None, &slots, &mut diagnostics) {
             Ok(mut b) => {
+                constants.entities(None, std::mem::take(&mut b.odds));
                 // The model's snaps come before the definitions'.
                 snap_list.splice(0..0, b.snaps.drain(..));
                 take(b, &mut geometry, &mut dictionaries)
@@ -2655,12 +2817,14 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             }),
         }
 
+        let mut odds = Odds::new();
         match (
-            crate::archive_settings::texts(&root, &font_ids, None, &slots),
-            crate::archive_settings::dimensions(&root, &font_ids, None, &slots),
-            crate::archive_settings::radial_dimensions(&root, &font_ids, None, &slots),
+            crate::archive_settings::texts(&root, &font_ids, None, &slots, &mut odds),
+            crate::archive_settings::dimensions(&root, &font_ids, None, &slots, &mut odds),
+            crate::archive_settings::radial_dimensions(&root, &font_ids, None, &slots, &mut odds),
         ) {
             (Ok(t), Ok(dm), Ok(rd)) => {
+                constants.entities(None, odds);
                 for (x, d, records) in t {
                     if !d.is_empty() {
                         dictionaries.push((crate::Owner::Text(texts.len()), d));
@@ -2718,6 +2882,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         n.map(|c| {
             let n = c.need(0x34BC)?;
             let camera = crate::archive_settings::camera(&n)?;
+            constants.compare(Base::ViewCamera, &n, ConstOwner::Camera(Site::View), 0);
             carried.read_camera(
                 Site::View,
                 "",
@@ -2772,7 +2937,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             None
         }
     };
-    let st = match crate::archive_settings::styles(&top, zip, &mut carried) {
+    let st = match crate::archive_settings::styles(&top, zip, &mut carried, &mut constants) {
         Ok(st) => st,
         Err(_) => {
             lenient("styles", 0x0206, false);
@@ -2809,6 +2974,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         &layer_index,
         zip,
         &mut carried,
+        &mut constants,
         &mut unread_previews,
     ) {
         Ok(s) => s,
@@ -3066,6 +3232,10 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         diagnostics,
     };
     let mut carried = std::mem::take(&mut model.carried);
+    constants.photos(&top, &model.object_ids.photos);
+    constants.watermarks(&top, zip, &model);
+    let found = constants.finish(&model, &mut carried);
+    model.diagnostics.extend(found);
     carried.read_planes(planes);
     carried.read_arcs(arc_values);
     for (at, records) in text_records {

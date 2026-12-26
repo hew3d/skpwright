@@ -398,9 +398,8 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
 /// from: the structure the entities are grouped by, and everything that
 /// is no entity.
 pub(crate) struct Read17 {
-    /// One [`crate::Diagnostic::Skipped`] for each field of a display
-    /// settings block that holds another value than the one written.
-    pub constants: Vec<crate::Diagnostic>,
+    /// The fields that hold another value than the one written.
+    pub constants: crate::stream_constants::Gathered,
     /// Bytes of 0x80 and above in the strings of an 8-bit file (§2), of
     /// an unknown code page.
     pub high_bytes: usize,
@@ -519,6 +518,7 @@ fn definition_fields(records: &HashMap<u32, Body>) -> HashMap<usize, (Option<Lay
                 {
                     Some(Layer17 {
                         pre: Default::default(),
+                        zero: 0,
                         pid2: 0,
                         ..(**l).clone()
                     })
@@ -556,21 +556,9 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         attributes: owned,
         mut opaque,
         constants,
+        found,
         ..
     } = c;
-    // A field of a display settings block that no setting holds is not
-    // carried: another value there is lost by a write, and is reported.
-    let constants = (constants.iter())
-        .filter(|f| d.get(f.at..f.at + f.len) != Some(f.written()))
-        .map(|f| crate::Diagnostic::Skipped {
-            class: format!(
-                "constant {} rendering +{} holds another value",
-                f.block, f.off17
-            ),
-            at: f.at,
-            bytes: f.len,
-        })
-        .collect();
     opaque.definitions = definition_fields(&records);
     definitions.sort_by_key(|f| f.id);
 
@@ -717,6 +705,27 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
             (!dicts.is_empty()).then_some((owner as usize, dicts))
         })
         .collect();
+    let constants = {
+        let held = |c: &crate::stream_ar::Constant| d.get(c.at..c.at + c.len);
+        let definitions = definitions.iter().map(|d| d.id).collect();
+        crate::stream_constants::gather(
+            found,
+            &crate::stream_constants::Parts {
+                file: &f,
+                records: &records,
+                ids: &ids,
+                definitions,
+                styles: &settings.listed_styles,
+                attributes: &owned,
+                rendering: (constants.iter())
+                    .filter_map(|c| Some((*c, held(c).filter(|v| *v != c.written())?)))
+                    .collect(),
+                carried_copy: &|id| {
+                    (opaque.definitions.get(&(id as usize))).is_some_and(|(copy, _)| copy.is_some())
+                },
+            },
+        )
+    };
     let slack = (!f.slack.is_empty()).then(|| (d.len() - f.slack.len(), f.slack.len()));
     Ok(Read17 {
         constants,
@@ -998,6 +1007,16 @@ fn opacity(transparency: f64, flag: u8) -> f64 {
     }
 }
 
+/// The quality of the JPEG `image` of the material at slot `id`, where the
+/// image is written with the material: it is inside it then, and so after
+/// it; a shared one was written before.
+pub(crate) fn own_quality(id: u32, image: u32, records: &HashMap<u32, Body>) -> Option<u32> {
+    match records.get(&image)? {
+        Body::Dib(d) if image > id && d.subtype == 1 && d.quality <= 100 => Some(d.quality),
+        _ => None,
+    }
+}
+
 /// Every material, in the order the file holds them, and the slot of
 /// each; the persistent ids go to `object_ids`.
 fn materials(
@@ -1033,15 +1052,7 @@ fn materials(
             },
             Some(t) => {
                 let image = t.image.id();
-                // An image written with the material is inside it, and
-                // so after it; a shared one was written before.
-                let own = image.is_some_and(|i| i > *id);
-                let quality = image.and_then(|i| match records.get(&i) {
-                    Some(Body::Dib(d)) if own && d.subtype == 1 && d.quality <= 100 => {
-                        Some(d.quality)
-                    }
-                    _ => None,
-                });
+                let quality = image.and_then(|i| own_quality(*id, i, records));
                 let file_name = t.file_name.text();
                 Material::Textured {
                     name,
@@ -1133,7 +1144,7 @@ fn camera_of(p: &Ptr, records: &HashMap<u32, Body>, release: crate::Release) -> 
 /// block has no byte for (§14, [`crate::Release::rendering_parts`])
 /// read as the default document's.
 fn rendering(r: &Rendering17, release: crate::Release) -> Option<(RenderingOptions, bool)> {
-    let block = release.rendering_in(&r.fields.0, &crate::stream_build::RENDERING);
+    let block = release.rendering_in(&r.fields.0, &crate::stream_build::rendering_block());
     let shown = block.get(27).is_some_and(|&b| b != 0);
     let mut ro = RenderingOptions::from_2017(&block, 0)?;
     // What releases after 2017 add to the block (§14.5): from 2018 the
@@ -1394,6 +1405,7 @@ fn settings(
             items,
         });
     }
+    s.listed_styles.clone_from(&slot_of_style);
     let style_index = |p: &Ptr| -> Option<usize> {
         let id = p.id()?;
         slot_of_style.iter().position(|s| *s == id).or_else(|| {

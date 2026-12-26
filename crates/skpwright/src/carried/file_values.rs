@@ -46,7 +46,7 @@ fn image_of(watermark: &Watermark) -> Option<(usize, u32)> {
     watermark.image_bytes.as_deref().map(image_print)
 }
 
-fn watermark_fields(w: &Watermark) -> Print {
+pub(super) fn watermark_fields(w: &Watermark) -> Print {
     Print::of(&(
         &w.name,
         image_of(w),

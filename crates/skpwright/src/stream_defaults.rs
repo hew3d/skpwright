@@ -1,6 +1,7 @@
 //! What the committed files of a stream release hold where the writer has
 //! no value of the model to write.
 
+use crate::constants::{self, StreamField as F};
 use crate::stream_ar::S16;
 use crate::stream_file::{Layer17, Pre, Ptr};
 use crate::{Definition, DefinitionKind, RawModel, Release};
@@ -100,22 +101,33 @@ pub(crate) fn layer_opacity(name: &str) -> f64 {
     }
 }
 
+/// The second name of the record of the layer `name`.
+pub(crate) fn layer_internal(name: &S16) -> S16 {
+    let mut out = S16::new("Layer_");
+    out.0.extend(&name.0);
+    out
+}
+
 /// The layer record the writer makes of `l`, without the ids, attribute
 /// container, page behavior and line style it fills in where it writes a
 /// layer of the list.
-pub(crate) fn layer(l: &crate::Layer) -> Layer17 {
+pub(crate) fn layer(l: &crate::Layer, release: Release) -> Layer17 {
     Layer17 {
         pre: Pre::default(),
         name: S16::new(&l.name),
         hidden: (!l.visible) as u8,
-        zero: 0,
+        zero: u16::from_le_bytes(constants::stream_bytes(F::LayerZero, release)),
         pid2: 0,
-        internal: S16::new(&format!("Layer_{}", l.name)),
-        two: [0, 1],
+        internal: layer_internal(&S16::new(&l.name)),
+        two: constants::stream_bytes(F::LayerTwo, release),
         rgba: l.rgba,
-        empty: S16::default(),
-        kind: 0,
-        colorize: 0,
+        empty: S16::new(
+            constants::stream_literal(F::LayerEmpty, release)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .unwrap_or_default(),
+        ),
+        kind: u32::from_le_bytes(constants::stream_bytes(F::LayerKind, release)),
+        colorize: u32::from_le_bytes(constants::stream_bytes(F::LayerColorize, release)),
         opacity: layer_opacity(&l.name),
         use_opacity: 0,
         tail: 0,
@@ -136,7 +148,12 @@ pub(crate) fn default_layer() -> crate::Layer {
 /// definition's own copy of `Layer0` (§7.1), the record of the model's
 /// first layer.
 pub(crate) fn definition_layer(model: &RawModel, release: Option<Release>) -> Layer17 {
-    let mut copy = layer(model.layers.first().unwrap_or(&default_layer()));
+    // The table's layer fields are zero or fixed in every release that
+    // stores them, so a release the file does not name reads the same.
+    let mut copy = layer(
+        model.layers.first().unwrap_or(&default_layer()),
+        release.unwrap_or(Release::R6),
+    );
     // Every definition record of the committed files of releases 2018 to
     // 2020 holds 0.5 with the flag clear; those of 2017 are mixed.
     if matches!(

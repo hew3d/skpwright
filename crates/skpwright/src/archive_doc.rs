@@ -191,21 +191,21 @@ impl ArchiveDocument {
             .map(|e| e.content.as_slice())
     }
 
+    /// The name and the decoded bytes of the entry at `at` of
+    /// [`entry_names`](Self::entry_names).
+    pub(crate) fn entry_at(&self, at: usize) -> Option<(&str, &[u8])> {
+        let e = self.entries.get(at)?;
+        Some((&e.name, &e.content))
+    }
+
     /// Replace an entry's content, or add the entry. A new entry goes
     /// before `model.dat`, which SketchUp writes last.
     pub fn set_entry(&mut self, name: &str, content: Vec<u8>) {
-        self.source = None;
-        if let Some(e) = self.entries.iter_mut().find(|e| e.name == name) {
-            if e.content != content {
-                self.edited = true;
-                e.content = content;
-                e.raw = None;
-                if unreproduced(e.flags) {
-                    e.flags = flags_for(name);
-                }
-            }
+        if let Some(at) = self.entries.iter().position(|e| e.name == name) {
+            self.set_entry_at(at, content);
             return;
         }
+        self.source = None;
         self.edited = true;
         let e = Entry {
             name: name.to_string(),
@@ -216,6 +216,23 @@ impl ArchiveDocument {
         match self.entries.iter().position(|e| e.name == "model.dat") {
             Some(i) => self.entries.insert(i, e),
             None => self.entries.push(e),
+        }
+    }
+
+    /// Replace the content of the entry at `at` of
+    /// [`entry_names`](Self::entry_names), if there is one.
+    pub(crate) fn set_entry_at(&mut self, at: usize, content: Vec<u8>) {
+        self.source = None;
+        let Some(e) = self.entries.get_mut(at) else {
+            return;
+        };
+        if e.content != content {
+            self.edited = true;
+            e.content = content;
+            e.raw = None;
+            if unreproduced(e.flags) {
+                e.flags = flags_for(&e.name);
+            }
         }
     }
 

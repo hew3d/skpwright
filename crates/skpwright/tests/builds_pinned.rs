@@ -3,7 +3,8 @@
 //! a tag for the rule the file witnesses). With `SKPWRIGHT_BUILDS_DIR`
 //! naming the collection root (it holds a `MANIFEST.tsv` that maps hashes
 //! to paths), each file is found by its hash and must read whole by the
-//! grammar, repack to its own bytes, and show the rule it witnesses.
+//! grammar, repack to its own bytes, read with no constant lost and show the
+//! rule it witnesses.
 //! Unset, the tests pass without running.
 //!
 //! The witnesses (candidates: one file each):
@@ -99,6 +100,10 @@ fn reads_whole(tag: &str, d: &[u8]) -> Model {
         "{tag}: {:?}",
         m.diagnostics
     );
+    let lost: Vec<&Diagnostic> = (m.diagnostics.iter())
+        .filter(|d| matches!(d, Diagnostic::Skipped { class, .. } if class.starts_with("constant")))
+        .collect();
+    assert!(lost.is_empty(), "{tag}: {lost:?}");
     m
 }
 

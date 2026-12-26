@@ -149,6 +149,22 @@ pub(crate) fn summary(
                     "note: an attribute value of {bytes} bytes at 0x{at:x} is, or holds, a value of a type that is not read; it reads as nil, and a rebuilt 2026 write holds nil"
                 );
             }
+            skpwright::Diagnostic::UnusualValue { class, at, count } => {
+                let (values, are, they) = match count {
+                    1 => ("value", "is", "it is"),
+                    _ => ("values", "are", "they are"),
+                };
+                // One of an XML document or of `meta.dat` has no offset.
+                let place = match (at, count) {
+                    (0, _) => String::new(),
+                    (_, 1) => format!(" at 0x{at:x}"),
+                    _ => format!(", the first at 0x{at:x},"),
+                };
+                outln!(
+                    out,
+                    "note: {count} {values} of {class}{place} {are} not the one a file commonly holds; {they} kept as read"
+                );
+            }
             skpwright::Diagnostic::MalformedMeta { detail } => {
                 outln!(out, "note: {detail}");
             }
@@ -432,6 +448,27 @@ mod tests {
         let out = text(|o| summary("x.skp", &m, &data, o));
         assert!(
             out.contains("note: an attribute value of 9 bytes at 0x50"),
+            "{out}"
+        );
+        m.diagnostics.push(skpwright::Diagnostic::UnusualValue {
+            class: "constant 0x01f4/0x0063".into(),
+            at: 0x60,
+            count: 2,
+        });
+        let out = text(|o| summary("x.skp", &m, &data, o));
+        assert!(
+            out.contains("note: 2 values of constant 0x01f4/0x0063, the first at 0x60"),
+            "{out}"
+        );
+        // A value of an XML document or of `meta.dat` has no offset.
+        m.diagnostics.push(skpwright::Diagnostic::UnusualValue {
+            class: "constant material@type".into(),
+            at: 0,
+            count: 1,
+        });
+        let out = text(|o| summary("x.skp", &m, &data, o));
+        assert!(
+            out.contains("note: 1 value of constant material@type is not the one a file commonly holds; it is kept as read"),
             "{out}"
         );
     }

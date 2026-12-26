@@ -31,6 +31,8 @@
 //! ([`Carried::cut`], [`Model::carry`]). A material's hatch pattern counts
 //! as its own content, since its preview shows it.
 
+pub(crate) mod constants;
+pub(crate) mod entities;
 pub(crate) mod file_values;
 pub(crate) mod lost;
 
@@ -428,6 +430,22 @@ fn display_print(ro: Option<&RenderingOptions>, active: Option<&Style>) -> Optio
     ro.map(|r| Print::of(&(Print::rendering(r), items)))
 }
 
+/// The print of the camera at `site`, `None` where `model` has none.
+fn camera_print(model: &RawModel, site: Site) -> Option<Print> {
+    let (name, camera) = match site {
+        Site::View => ("", model.camera.as_ref()),
+        Site::Scene(i) => {
+            let s = model.scenes.get(i)?;
+            (s.name.as_str(), s.camera.as_ref())
+        }
+        Site::Definition(i) => {
+            let d = model.definitions.get(i)?;
+            (d.name.as_str(), d.thumbnail_camera.as_ref())
+        }
+    };
+    camera.map(|c| Print::camera(name, c))
+}
+
 /// [`display_print`] of what `model` holds.
 fn model_display_print(model: &RawModel) -> Option<Print> {
     let active = model.active_style.and_then(|i| model.styles.get(i));
@@ -821,38 +839,7 @@ fn material_preview_print(
     index: usize,
 ) -> Print {
     let (pbr, hatch) = material_features(features, index, false);
-    let own = match material {
-        Material::Solid {
-            name,
-            rgba,
-            opacity,
-            colorize_type,
-        } => Print::of(&(name, rgba, opacity, colorize_type)),
-        Material::Textured {
-            name,
-            texture,
-            applied_size_in,
-            jpeg_quality,
-            image_bytes,
-            avg_rgba,
-            colorized,
-            texture_avg_rgba,
-            colorize_type,
-            opacity,
-        } => {
-            let colour = (avg_rgba, texture_avg_rgba, colorized, colorize_type);
-            let image = image_bytes.as_deref().map(image_print);
-            Print::of(&(
-                name,
-                colour,
-                opacity,
-                texture,
-                applied_size_in,
-                jpeg_quality,
-                image,
-            ))
-        }
-    };
+    let own = constants::material_print(material);
     Print::of(&(own, pbr, hatch, dictionaries))
 }
 
@@ -1347,6 +1334,11 @@ pub struct Carried {
     /// The records and entries at file level that the catalogue does not
     /// hold (design D8).
     pub(crate) unrecognized: Unrecognized,
+    /// The values read where the writers emit a constant, each under its
+    /// owner.
+    constants: constants::Constants,
+    /// What else holds an object such a value is of.
+    constant_holders: constants::Holders,
 }
 
 /// The records of `model.dat` and `meta/meta.dat` at file level and the
@@ -2048,6 +2040,7 @@ impl Carried {
             .cut(|i| taken.definitions.moved(i), |i| taken.styles.moved(i));
         self.move_nested(|owner| taken.owner(owner));
         self.entity_order.cut(taken);
+        self.cut_constants(taken);
     }
 
     /// Give the nested blocks the owners `to` says; `None` drops one.
@@ -2409,6 +2402,7 @@ impl Carried {
         let documents = documents.chain(self.watermark_images.keys().map(|k| &k.0));
         within(documents.flatten(), styles, "style document")?;
         self.entity_order.check(model)?;
+        self.check_constants(model)?;
         for &(owner, position) in self.nested.keys() {
             let held: usize = model
                 .dictionaries
@@ -2434,20 +2428,8 @@ impl Carried {
     /// ([`unedited`](Self::unedited)).
     pub(crate) fn matching(&self, model: &RawModel) -> Carried {
         let mut c = self.clone();
-        retain(&mut c.cameras, |site| {
-            let (name, camera) = match *site {
-                Site::View => ("", model.camera.as_ref()),
-                Site::Scene(i) => {
-                    let s = model.scenes.get(i)?;
-                    (s.name.as_str(), s.camera.as_ref())
-                }
-                Site::Definition(i) => {
-                    let d = model.definitions.get(i)?;
-                    (d.name.as_str(), d.thumbnail_camera.as_ref())
-                }
-            };
-            camera.map(|c| Print::camera(name, c))
-        });
+        retain(&mut c.cameras, |&site| camera_print(model, site));
+        c.retain_constants(model);
         retain(&mut c.paint_flags, |site| {
             let (name, ro) = match *site {
                 Site::View => ("", model.rendering.as_ref()),
@@ -2619,6 +2601,7 @@ impl Carried {
         if !row.has(LAYER_PREVIEW) || !row.has(MATERIAL_THUMBNAIL) {
             self.layer_previews.clear();
         }
+        self.drop_constants_for(row);
     }
 
     /// The nested block of the dictionary at `index` of those of `owner`,
@@ -3162,6 +3145,7 @@ impl Carried {
         if let Some(word) = self.values.unwritten_dimension_word() {
             add("record 0x5fc5", format!("{word:?}"));
         }
+        self.undecoded_constants(add);
     }
 }
 

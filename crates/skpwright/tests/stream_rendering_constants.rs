@@ -1,8 +1,8 @@
 //! The bytes of the stream container's rendering block that no setting holds
-//! (§10.7; rulings R22.3, R22.7). The writer takes them from one table, so a
-//! file holding another value loses it on a write: the reader compares them
-//! and reports one `Skipped`, the model is read in part and a write counts it
-//! in `UnreadRecords`. The value is not carried.
+//! (§10.7). The writer takes them from one table: the reader compares them,
+//! reports another value as an `UnusualValue` and keeps it. A write of a
+//! stream release that stores the field holds it again, and a write of the
+//! 2021+ container counts it.
 
 #![cfg(feature = "unstable")]
 
@@ -10,7 +10,7 @@ mod common;
 
 use common::corpus_bytes;
 use skpwright::unstable::raw::RawModel;
-use skpwright::{Diagnostic, Model, NoteKind, Release, WriteEnv, WriteOptions};
+use skpwright::{CarriedFamily, Diagnostic, Model, NoteKind, Release, WriteEnv, WriteOptions};
 
 /// The f64 at +165 of every block of the committed files: it locates them.
 const SIGN: [u8; 8] = 0x3FD6_5718_4AE7_4488u64.to_le_bytes();
@@ -97,6 +97,16 @@ fn skipped(m: &Model) -> Vec<String> {
         .collect()
 }
 
+/// The classes of the values kept, each with its first offset and its count.
+fn unusual(m: &Model) -> Vec<(String, usize, usize)> {
+    (m.diagnostics().iter())
+        .filter_map(|d| match d {
+            Diagnostic::UnusualValue { class, at, count } => Some((class.clone(), *at, *count)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn options(release: Release) -> WriteOptions {
     WriteOptions::new()
         .release(release)
@@ -104,49 +114,46 @@ fn options(release: Release) -> WriteOptions {
         .unchecked()
 }
 
-/// One `Skipped` naming the block and the field's offset, the model read in
-/// part, one count in each write, and the value not carried: a 2017 write
-/// holds the constant again.
-fn reported(name: &str, block: usize, offset: usize, field: usize) {
+/// One `UnusualValue` naming the field's offset, at its place; the model not
+/// read in part; a 2017 write, and one of the file's own release, holding the
+/// value; a 2021+ write counting one constant.
+fn kept(name: &str, block: usize, offset: usize, field: usize) {
     let what = format!("+{offset} of block {block} of {name}");
-    let (file, _) = patched(name, block, offset);
+    let (file, at) = patched(name, block, offset);
     let m = Model::parse(&file).expect("the file reads");
-    let found = skipped(&m);
-    assert_eq!(found.len(), 1, "{what}: {found:?}");
-    assert!(
-        found[0].starts_with("constant ")
-            && found[0].contains("holds another value")
-            && found[0].contains("rendering")
-            && found[0].contains(&format!("+{field}")),
-        "{what}: {}",
-        found[0]
-    );
-    assert!(m.read_in_part(), "{what}");
-    for release in [Release::R2027, Release::R2017] {
+    let class = format!("constant stream rendering +{field}");
+    assert_eq!(unusual(&m), [(class, at - (offset - field), 1)], "{what}");
+    assert_eq!(skipped(&m), Vec::<String>::new(), "{what}");
+    assert!(!m.read_in_part(), "{what}");
+    let own = m.release().expect("a release");
+    // Before release 6 the tail is four bytes, and not the eight of 2017.
+    let crosses = field != 206 || own >= Release::R6;
+    for release in [own, Release::R2017, Release::R2027] {
         let written = m.to_bytes(&options(release)).expect("written");
-        let of = |kind| {
-            (written.notes.iter())
-                .filter(|n| n.kind() == kind)
-                .collect::<Vec<_>>()
-        };
-        let unread = of(NoteKind::UnreadRecords);
-        assert_eq!(
-            unread.len(),
-            1,
-            "{what} at {release:?}: {:?}",
-            written.notes
-        );
-        assert_eq!(unread[0].count(), Some(1), "{what} at {release:?}");
-        assert_eq!(of(NoteKind::ReadInPart).len(), 1, "{what} at {release:?}");
+        let count = |kind| written.notes.iter().filter(|n| n.kind() == kind).count();
+        assert_eq!(count(NoteKind::UnreadRecords), 0, "{what} at {release:?}");
+        assert_eq!(count(NoteKind::ReadInPart), 0, "{what} at {release:?}");
+        let lost: Vec<_> = (written.notes.iter())
+            .filter(|n| n.kind() == NoteKind::CarriedValueReplaced(CarriedFamily::Constant))
+            .map(|n| n.count())
+            .collect();
+        let holds = release == own || (release == Release::R2017 && crosses);
+        let expected = if holds { vec![] } else { vec![Some(1)] };
+        assert_eq!(lost, expected, "{what} at {release:?}");
         let back = Model::parse(&written.bytes).expect("reread");
-        assert!(skipped(&back).is_empty(), "{what} at {release:?}: carried");
+        assert_eq!(unusual(&back).len(), usize::from(holds), "{what}");
+        // The f64 at +165 locates the blocks.
+        if holds && field != 165 {
+            let of = |f: &[u8]| f[position(f, block, offset)];
+            assert_eq!(of(&written.bytes), of(&file), "{what} at {release:?}");
+        }
     }
 }
 
 /// Every field, in the view's block of a 2017 file; a byte inside a field of
 /// several names the field.
 #[test]
-fn another_value_in_the_view_block_is_reported() {
+fn another_value_in_the_view_block_is_kept() {
     let name = "2017/box.skp";
     for (offset, field) in [
         (55, 55),
@@ -158,37 +165,39 @@ fn another_value_in_the_view_block_is_reported() {
         (165 + 7, 165),
         (173, 173),
     ] {
-        reported(name, 0, offset, field);
+        kept(name, 0, offset, field);
     }
 }
 
 /// The f64 at +165 itself.
 #[test]
-fn another_f64_at_165_is_reported() {
+fn another_f64_at_165_is_kept() {
     let name = "2017/box.skp";
     let mut file = corpus_bytes(name);
     let at = position(&file, 0, 165);
     file[at..at + 8].copy_from_slice(&0.5f64.to_le_bytes());
     let m = Model::parse(&file).expect("the file reads");
-    let found = skipped(&m);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].contains("+165"), "{}", found[0]);
+    let class = "constant stream rendering +165".to_string();
+    assert_eq!(unusual(&m), [(class, at, 1)]);
+    let written = m.to_bytes(&options(Release::R2017)).expect("written");
+    let back = Model::parse(&written.bytes).expect("reread");
+    assert_eq!(unusual(&back).len(), 1, "written back");
 }
 
 /// The tail after the view's block: 8 bytes from release 6, 4 before.
 #[test]
-fn another_value_in_the_view_tail_is_reported() {
-    reported("2017/box.skp", 0, 206, 206);
-    reported("2017/box.skp", 0, 210, 206);
-    reported("5/box.skp", 0, 206, 206);
+fn another_value_in_the_view_tail_is_kept() {
+    kept("2017/box.skp", 0, 206, 206);
+    kept("2017/box.skp", 0, 210, 206);
+    kept("5/box.skp", 0, 206, 206);
 }
 
 /// A scene's block is built from the same table.
 #[test]
-fn another_value_in_a_scene_block_is_reported() {
+fn another_value_in_a_scene_block_is_kept() {
     let name = "2017/two-scenes.skp";
     assert!(blocks(&corpus_bytes(name)).len() > 1, "the premise");
-    reported(name, 1, 164, 164);
+    kept(name, 1, 164, 164);
 }
 
 /// The offsets are those of the 2017 block, whatever the release holds: the
@@ -196,11 +205,11 @@ fn another_value_in_a_scene_block_is_reported() {
 #[test]
 fn another_value_is_found_where_each_release_holds_it() {
     for name in ["3/box.skp", "5/box.skp", "8/box.skp"] {
-        reported(name, 0, 164, 164);
+        kept(name, 0, 164, 164);
     }
     for name in ["2018/box.skp", "2019/box.skp", "2020/box.skp"] {
-        reported(name, 0, 57, 57);
-        reported(name, 0, 164, 164);
+        kept(name, 0, 57, 57);
+        kept(name, 0, 164, 164);
     }
 }
 
@@ -238,8 +247,9 @@ fn no_committed_stream_file_is_reported() {
                 continue;
             }
             let m = Model::parse(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let constants: Vec<String> = skipped(&m)
-                .into_iter()
+            let constants: Vec<String> = (skipped(&m).into_iter())
+                .chain(unusual(&m).into_iter().map(|x| x.0))
+                .filter(|c| c.contains("rendering"))
                 .filter(|c| c.starts_with("constant "))
                 .collect();
             assert!(constants.is_empty(), "{}: {constants:?}", path.display());

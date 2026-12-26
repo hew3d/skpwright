@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::archive_read::{entity_id, pool, report_unknown, section, text, uint, Node, Rec};
-use crate::archive_settings::{ids, ids_checked};
+use crate::archive_settings::ids_checked;
 use crate::carried::Carried;
 use crate::features::{
     pattern_lines, unbase64, Crs, Environment, EnvironmentImage, HatchPattern, HatchTexture,
@@ -521,13 +521,9 @@ fn layer_features(
         crate::ObjectIds::push(&mut object_ids.layer_folders, at, id.unwrap_or(0));
     }
     // The root holds the folders and nothing else: a loose layer is in
-    // no list, and its own flags stay clear.
-    if !plain
-        || !ids(root.get(FOLDER_LAYERS)).is_empty()
-        || uint(root.get(FOLDER_HIDDEN)).unwrap_or(0) != 0
-        || uint(root.get(FOLDER_NEW_PAGES)).unwrap_or(0) != 0
-        || !text(root.get(FOLDER_NAME)).is_empty()
-    {
+    // no list, and its own flags stay clear. Another value of its records
+    // is carried ([`crate::carried::constants`]).
+    if !plain {
         skipped(diags, "layer folder root", root.at - 6, root.len + 6);
     }
     f.layer_folders = folders;

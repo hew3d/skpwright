@@ -300,22 +300,24 @@ revision and build: none of its setters adds a record its file lacks.
 
 ### Authoring from a `Model`
 
-`ArchiveDocument::from_model` emits every top-level section of §16.3 in the
-observed order, filling decoded fields from the `Model` and every
-undecoded field with the constant the corpus shows. An entity keeps its
-persistent id (so scene references written from the model still name
-it); materials, layers, fonts, styles, scenes, watermarks, line styles,
-definition containers and vertices without an id are numbered after the
-highest persistent id, each id written as narrow as its value (§16.2),
-with `0x01f5` past the last. A stream-container file can reuse a persistent id
-inside definitions: where ids collide, the model's own entity is the one
-scene references and anchors resolve to, vertices never satisfy a scene
-reference, and instance paths resolve through instances only.
+`ArchiveDocument::from_model` emits every top-level section of §16.3 in
+the observed order, filling decoded fields from the `Model` and every
+undecoded field with the value the model carries for it from the file it
+was read from, or else with the constant the corpus shows. An entity
+keeps its persistent id (so scene references written from the model
+still name it); materials, layers, fonts, styles, scenes, watermarks,
+line styles, definition containers and vertices without an id are
+numbered after the highest persistent id, each id written as narrow as
+its value (§16.2), with `0x01f5` past the last. A stream-container file
+can reuse a persistent id inside definitions: where ids collide, the
+model's own entity is the one scene references and anchors resolve to,
+vertices never satisfy a scene reference, and instance paths resolve
+through instances only.
 
 | section | source |
 |---|---|
 | attribute dictionaries `0x0209`, option sets `0x0200` | `Model::dictionaries` for the dictionaries; `units` and `animation` for `UnitsOptions`, `PageOptions` and `SlideshowOptions`. `Model::attributes`, the list of option-set entries a reader fills, is not written. A model with no dictionaries at all gets a `GeoReference` from `geo_located` and from the geo-location keys a caller put in `attributes`. The row decides which sets are written and in what order (below) |
-| camera `0x01fa`, rendering `0x01fb`, shadows `0x0204`, axes `0x01fc` | the typed settings; undecoded records at their constant values |
+| camera `0x01fa`, rendering `0x01fb`, shadows `0x0204`, axes `0x01fc` | the typed settings. An undecoded record is written with the value the file held while its owner is as read, else with its constant ("Values carried from a read file", below) |
 | line styles `0x0208` | the twelve stock patterns of every file |
 | hatch patterns `0x0211`, environments `0x0210`, procedure registry `0x0215`, coordinate reference system `0x0218` | `Model::features`. A row of 2027 writes `0x0211`, `0x0215` and `0x0218` for every model, empty without the feature; no other row writes them |
 | materials `0x01f7` | one `0x32c8` per material plus its `materials/<folder>/material.xml` and image entry; a folder as read while the owner's name is as read, else derived from the name (`SKP_FORMAT.md` §16.6), shared images referenced by archive path |
@@ -325,7 +327,7 @@ reference, and instance paths resolve through instances only.
 | the model's entities `0x01f6` | the root run |
 | styles `0x0206`, watermarks `0x0203` | `Model::styles` and their `styles/<name>/style.xml`, written from the rendering-option item table (§16.10); watermark images as entries, one for each distinct image, which a second record names by its path alone (`0x232d`). The description is the document's `desc` and the record's `0x6b6e` is empty, as in saves |
 | scenes `0x0207` | `Model::scenes` with their saved parts; the selected scene `0x6d62` only when `Model::selected_scene` names one |
-| `0x0205` classification, `0x020e`, `0x020c`, the constant records | omitted (classification) or constant |
+| `0x0205` classification, `0x020e`, `0x020c`, the constant records | classification is omitted. A constant record is written with the value the file held while its owner is as read, else with its constant |
 
 An entity container is written from a `GeometryRun`: vertices from the
 mesh, edges with their flags and curve membership, faces with loops
@@ -536,14 +538,31 @@ default, and a row or a container that has no place for a value leaves
 it out. A face's plane is the exception to the key: its fingerprint
 alone finds it.
 
-A value that is not written as read is counted. Each write gives one
-note per family of values, of kind `CarriedValueReplaced` with the
-`CarriedFamily` and the summed count: "2 display records of the file
-read are not in the written file as read: their owners changed, or the
-target has no place for them". Three cases give no count: the value
-written in its place is equal to the one read, the value is the one the
-writer gives an owner that carries nothing, or the value is a
-definition's own layer record at an archive write. That record is
+A constant is carried under the same rule with a wider owner for
+entities. The value of a scene, a material, a layer, a style or a
+definition belongs to that thing. A watermark's value belongs to the
+style that lists it; when that style is removed, it passes to the next
+style that lists the watermark, or to the current view. Two watermark
+records with the same name and image are written as one, so where their
+values differ, neither is kept: the constant is written and the values
+are reported. The value of an entity belongs to every entity of its kind
+in the same group or component, because most kinds have no name and no
+fingerprint of their own: it is written as read while that whole list is
+unchanged, and dropped when any entity of the kind is added, removed or
+edited there. It is counted while the list still holds an entity; when
+the last one is removed, the value goes with it.
+
+A value that is not written as read is counted, while its owner is still
+in the model. Each write gives one note per family of values, of kind
+`CarriedValueReplaced` with the `CarriedFamily` and the summed count: "2
+display records of the file read are not in the written file as read:
+their owners changed, or the target has no place for them". Four cases
+give no count: the value written in its place is equal to the one read,
+the value is the one the writer gives an owner that carries nothing, the
+value is a definition's own layer record at an archive write, or the
+owner is no longer in the model: a value goes with a removed scene,
+material, layer, style or definition, and with the last entity of its
+kind in a group or component. That record is
 content SketchUp does not use and its own conversion drops (2,589 of
 them are carried, from 30 files of the corpus); a stream write puts it
 back byte for byte.
@@ -598,6 +617,7 @@ the new number of dictionaries.
 | meta `0x77`, the dimension word `0x5fc5`, a procedure without `0x7ec6`, a style without `0x6b70`, a watermark without `0x2eee` and `0x2eef`, the entry name of a definition thumbnail | the model; the dimension defaults; the procedure; the style; the watermark; the definition's name and image | the row's value or record. Kept at the file's own build row alone |
 | stream files: a definition's own layer record and the 43 bytes after its timestamp, a guide line's four tail bytes, a loop's convexity byte, a saved style's items, the pairs of `PrintOptions`, an empty attribute container of releases 4 to 6 | the definition; the guide line; the face and the loop's place; the style; the model's options; the owner | the writer's encoding of the model (`stream_defaults.rs`). The reader keeps a field only where the file differs from that |
 | records and archive entries the catalogue does not hold | none: they belong to the file | left out |
+| a record, an XML value or a stream field the writers write as a constant (`UNDECODED.md`, rows marked "constant") | The owner of a scene's, material's, layer's, style's or definition's value is that thing; the owner of an entity's value is every entity of its kind in the same group or component. The value the file held is written while its owner is as read and the target is the container it was read from | the constant, with a `CarriedValueReplaced(Constant)` note that counts the values |
 
 Seven of these have conditions of their own.
 
@@ -727,7 +747,7 @@ from a `Model` does not.
 
 | what | written as |
 |---|---|
-| the camera's `0x34c6`, `0x34c7` and `0x34c8` in `0x34bc`, and the other records `UNDECODED.md` lists as constants | the constants. A file that holds another value loses it with no note |
+| a constant that names another object or follows from a value the model holds, the type and the texture flag of a layer's textured material, a string that is not valid UTF-16, the differing values of two watermark records written as one | the value the writer derives. A file with another value reads with a `Skipped` diagnostic and the write counts it in `UnreadRecords` |
 | an option set other than the five the rows hold | left out |
 | images attached to a style beyond its strokes and watermarks | left out |
 | a scene thumbnail that is not a PNG | left out |

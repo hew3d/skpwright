@@ -11,7 +11,7 @@ use skpwright::unstable::census::{
 };
 use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveTarget, Build};
-use skpwright::{Container, Note, NoteKind, Release, WriteEnv};
+use skpwright::{Container, Diagnostic, Note, NoteKind, Release, WriteEnv};
 
 // A path pattern in the constants below is a whole leaf path, in which `*`
 // matches any run of characters, none included.
@@ -926,17 +926,47 @@ pub enum Skip {
     /// The reader refused it.
     Refused(String),
     /// `read_in_part`: the write cannot hold what the read left out.
-    InPart,
+    InPart(Reported),
     /// The writer refused the model.
-    NotWritten(String),
+    NotWritten(String, Reported),
     /// A file has no leaves: the grammar refuses it.
-    NoLeaves(String),
+    NoLeaves(String, Reported),
+}
+
+/// What the read of a file says of its constants, by class. It is kept for
+/// a file that is skipped too.
+#[derive(Debug, Default, Clone)]
+pub struct Reported {
+    /// The values of each [`Diagnostic::UnusualValue`].
+    pub unusual: BTreeMap<String, usize>,
+    /// The [`Diagnostic::Skipped`] records whose class starts `constant`.
+    pub lost: BTreeMap<String, usize>,
+}
+
+impl Reported {
+    fn of(m: &Model) -> Reported {
+        let mut out = Reported::default();
+        for d in &m.diagnostics {
+            match d {
+                Diagnostic::UnusualValue { class, count, .. } => {
+                    *out.unusual.entry(class.clone()).or_insert(0) += count;
+                }
+                Diagnostic::Skipped { class, .. } if class.starts_with("constant") => {
+                    *out.lost.entry(class.clone()).or_insert(0) += 1;
+                }
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 /// A census of one file.
 pub struct Census {
     pub diffs: Vec<Difference>,
     pub notes: Vec<NoteKind>,
+    /// What the read of the source says of its constants.
+    pub reported: Reported,
     /// An archive file written at its own build row (`Build::of_model`
     /// found it): its version label compares equal.
     pub own_row: bool,
@@ -951,20 +981,22 @@ type Written = (Vec<u8>, Vec<Note>, WriteIds);
 /// `m` written as the file `like` was read from: at its own release, an
 /// archive file at its build row (as `examples/rebuild.rs` does).
 fn write_own(m: &Model, like: &Model) -> Result<Written, Skip> {
-    let refused = |e: skpwright::Error| Skip::NotWritten(e.to_string());
+    let refused = |e: skpwright::Error| Skip::NotWritten(e.to_string(), Reported::default());
     if like.container == Container::Archive {
         let target = match Build::of_model(like) {
             Some(b) => ArchiveTarget::Build(b),
-            None => ArchiveTarget::Release(
-                like.release()
-                    .ok_or_else(|| Skip::NotWritten(format!("no row for {}", like.version)))?,
-            ),
+            None => ArchiveTarget::Release(like.release().ok_or_else(|| {
+                Skip::NotWritten(format!("no row for {}", like.version), Reported::default())
+            })?),
         };
         m.to_archive_with_ids(target, env()).map_err(refused)
     } else {
-        let release = like
-            .release()
-            .ok_or_else(|| Skip::NotWritten(format!("no release for {}", like.version)))?;
+        let release = like.release().ok_or_else(|| {
+            Skip::NotWritten(
+                format!("no release for {}", like.version),
+                Reported::default(),
+            )
+        })?;
         m.to_stream_with_ids(release, env()).map_err(refused)
     }
 }
@@ -993,13 +1025,15 @@ fn chain(first: &IdMap, second: &IdMap) -> IdMap {
 /// replaced are matched per occurrence (X1).
 pub fn census(bytes: &[u8], via: bool, name: &str) -> Result<Census, Skip> {
     let m = Model::parse(bytes).map_err(|e| Skip::Refused(e.to_string()))?;
+    let reported = Reported::of(&m);
     if m.read_in_part() {
-        return Err(Skip::InPart);
+        return Err(Skip::InPart(reported));
     }
-    let source = leaves(bytes).map_err(|e| Skip::NoLeaves(e.to_string()))?;
-    let occ = occurrences(bytes).map_err(|e| Skip::NoLeaves(e.to_string()))?;
+    let no_leaves = |e: skpwright::Error| Skip::NoLeaves(e.to_string(), reported.clone());
+    let source = leaves(bytes).map_err(no_leaves)?;
+    let occ = occurrences(bytes).map_err(no_leaves)?;
     let (bytes_w, notes, ids) = if via {
-        let refused = |e: skpwright::Error| Skip::NotWritten(e.to_string());
+        let refused = |e: skpwright::Error| Skip::NotWritten(e.to_string(), reported.clone());
         let (b1, n1, i1) = if m.container == Container::Archive {
             m.to_stream_with_ids(Release::R2017, env())
                 .map_err(refused)?
@@ -1007,15 +1041,17 @@ pub fn census(bytes: &[u8], via: bool, name: &str) -> Result<Census, Skip> {
             m.to_archive_with_ids(ArchiveTarget::Release(Release::LATEST), env())
                 .map_err(refused)?
         };
-        let m1 = Model::parse(&b1).map_err(|e| Skip::NotWritten(format!("read back: {e}")))?;
-        let (b2, n2, i2) = write_own(&m1, &m)?;
+        let m1 = Model::parse(&b1)
+            .map_err(|e| Skip::NotWritten(format!("read back: {e}"), reported.clone()))?;
+        let (b2, n2, i2) = write_own(&m1, &m).map_err(|s| s.with(&reported))?;
         let notes = n1.into_iter().chain(n2).collect::<Vec<_>>();
         (b2, notes, chain(&per_occurrence(&i1, &occ), &i2.map))
     } else {
-        let (b, n, i) = write_own(&m, &m)?;
+        let (b, n, i) = write_own(&m, &m).map_err(|s| s.with(&reported))?;
         (b, n, per_occurrence(&i, &occ))
     };
-    let written = leaves(&bytes_w).map_err(|e| Skip::NoLeaves(format!("written: {e}")))?;
+    let written =
+        leaves(&bytes_w).map_err(|e| Skip::NoLeaves(format!("written: {e}"), reported.clone()))?;
     let notes: Vec<NoteKind> = notes.iter().map(Note::kind).collect();
     let mut diffs = compare(&source, &written, &ids, &notes);
     let own_row = !via && m.container == Container::Archive && Build::of_model(&m).is_some();
@@ -1036,8 +1072,26 @@ pub fn census(bytes: &[u8], via: bool, name: &str) -> Result<Census, Skip> {
     Ok(Census {
         diffs,
         notes,
+        reported,
         own_row,
     })
+}
+
+impl Skip {
+    /// The skip with what the read of the source says.
+    fn with(self, reported: &Reported) -> Skip {
+        match self {
+            Skip::NotWritten(why, _) => Skip::NotWritten(why, reported.clone()),
+            other => other,
+        }
+    }
+
+    pub fn reported(&self) -> Option<&Reported> {
+        match self {
+            Skip::Refused(_) => None,
+            Skip::InPart(r) | Skip::NotWritten(_, r) | Skip::NoLeaves(_, r) => Some(r),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the corpus

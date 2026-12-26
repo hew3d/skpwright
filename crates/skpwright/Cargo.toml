@@ -44,3 +44,7 @@ required-features = ["unstable"]
 [[example]]
 name = "census"
 required-features = ["unstable"]
+
+[[example]]
+name = "patch_constant"
+required-features = ["unstable"]

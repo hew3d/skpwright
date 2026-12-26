@@ -17,7 +17,9 @@ use crate::archive_build_features::style_constant;
 use crate::{Capability, Feature, MaterialId, Note, NoteKind, OwnerId, StyleId, Subject};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::carried::{OpaqueField, OpaqueValue};
+use crate::carried::constants::{ConstOwner, Placed, STROKES};
+use crate::carried::{OpaqueField, OpaqueValue, Site};
+use crate::constants::{self, EntityKind, OwnerKind, StreamField as F};
 use crate::entity_order::Listed;
 use crate::ids::{Claim, Claims};
 use crate::model::Error;
@@ -32,54 +34,50 @@ use crate::{
 
 const M_PER_INCH: f64 = 0.0254;
 
-/// The display settings block of a default document (§10.7).
-pub(crate) const RENDERING: [u8; RENDERING_LEN] = [
+/// The display settings block of a default document (§10.7), its tabled
+/// bytes zero until [`rendering_block`] writes them.
+const RENDERING_BASE: [u8; RENDERING_LEN] = [
     0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0xcc, 0xcc, 0xc9, 0xff, 0x00,
     0x00, 0x00, 0xff, 0x00, 0x01, 0xff, 0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x01,
     0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
     0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff,
     0xff, 0xa4, 0xb2, 0xbb, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xd0, 0x3f, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0xe0, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0xf0, 0xbf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0xbf, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xf0, 0xbf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0xbf, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x00, 0xc6, 0xcd, 0xd0, 0xff, 0x00, 0x00, 0x00,
     0x00, 0xd2, 0xd0, 0xb9, 0xff, 0x01, 0x00, 0x01, 0x32, 0x00, 0x00, 0x00, 0xff, 0x87, 0x00, 0xff,
     0x70, 0x69, 0x61, 0xff, 0x00, 0x00, 0x00, 0xff, 0x03, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x01, 0x88, 0x44, 0xe7, 0x4a, 0x18, 0x57, 0xd6, 0x3f, 0x01, 0xff, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00,
     0x00, 0xff, 0x01, 0xcd, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xe4, 0x3f, 0x00, 0x01, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0xf0, 0x3f, 0x01, 0x9a, 0x99, 0x99, 0x99, 0x99, 0x99, 0xe9, 0x3f,
 ];
 
-/// The fields of the display settings block that no setting holds, which
-/// are written from [`RENDERING`]: the offset in the 2017 block, the length,
-/// and the record of the 2021+ container the field pairs with. A reader
-/// reports another value there ([`crate::stream_ar::Constant`]).
-pub(crate) const RENDERING_UNDECODED: [(usize, usize, Option<u16>); 6] = [
-    (55, 1, None),
-    (57, 4, None),
-    (109, 4, Some(0x7364)),
-    (164, 1, Some(0x7379)),
-    (165, 8, Some(0x737A)),
-    (173, 1, Some(0x737B)),
-];
-
-/// The bytes after the view's display settings block (§4), from release 6;
-/// before it the first four. They count as offset [`RENDERING_LEN`] on.
-pub(crate) const RENDERING_TAIL: [u8; 8] = [0, 0, 0, 0, 1, 0, 0, 0];
+/// The display settings block of a default document: the modelled bytes of
+/// [`RENDERING_BASE`] and the fields the table holds.
+pub(crate) fn rendering_block() -> [u8; RENDERING_LEN] {
+    let mut block = RENDERING_BASE;
+    constants::rendering_overlay(&mut block);
+    block
+}
 
 /// Rendering offset of "shadows displayed" (§10.7), which lives in the
 /// display settings and not in the shadow record.
 const SHADOWS_DISPLAYED: usize = 27;
 
-/// The dimension defaults of a default document (§10.11).
-const DIMENSION_DEFAULTS: [u8; 61] = [
-    0, 1, 5, 0, 0, 0, 10, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 10, 0, 0, 0, 0, 255, 0, 0, 255, 1, 0,
-    51, 51, 51, 51, 51, 51, 227, 63, 0, 0, 0, 0, 0, 0, 0, 36, 64, 63, 63, 63, 255, 0, 0, 0, 255, 3,
-    0, 0, 0, 0, 0, 0,
+/// The dimension defaults of a default document (§10.11), its tabled bytes
+/// zero until [`dimension_defaults`] writes them.
+const DIMENSION_BASE: [u8; 61] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x3f,
+    0x3f, 0xff, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
-/// The text defaults of a default document (§10.11).
-const TEXT_DEFAULTS: [u8; 22] = [
-    2, 0, 0, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 1, 63, 63, 63, 255, 63, 63, 63, 255,
+/// The text defaults of a default document (§10.11), its tabled bytes zero
+/// until [`text_defaults`] writes them.
+const TEXT_BASE: [u8; 22] = [
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x3f,
+    0x3f, 0xff, 0x3f, 0x3f, 0x3f, 0xff,
 ];
 
 /// The items of a style (§10.8) with the values of the default style, in
@@ -223,34 +221,14 @@ impl Pids {
     }
 }
 
-/// The dash patterns every file of 2019 and later lists (§14): name and
-/// pattern.
-const LINE_STYLES: [(&str, &str); 12] = [
-    ("Solid Basic", "16.0"),
-    ("Short dash", "6.0, -6.0"),
-    ("Dash", "12.0, -6.0"),
-    ("Dot", "1.0, -6.0"),
-    ("Dash dot", "12.0, -6.0, 1.0, -6.0"),
-    ("Dash double-dot", "12.0, -6.0, 1.0, -6.0, 1.0, -6.0"),
-    (
-        "Dash triple-dot",
-        "12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
-    ),
-    ("Double-dash dot", "12.0, -6.0, 12.0, -6.0, 1.0, -6.0"),
-    (
-        "Double-dash double-dot",
-        "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0",
-    ),
-    (
-        "Double-dash triple-dot",
-        "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0",
-    ),
-    ("Long-dash dash", "36.0, -10.0, 12.0, -10.0"),
-    (
-        "Long-dash double-dash",
-        "36.0, -10.0, 12.0, -10.0, 12.0, -10.0",
-    ),
-];
+/// The quality of a JPEG (§8.1).
+#[derive(Clone, Copy)]
+enum Quality<'a> {
+    /// A material's own, where the model holds one.
+    Stored(Option<u32>),
+    /// The one kept for what holds the image, by the kind of its row.
+    Of(OwnerKind, &'a [(ConstOwner, u32)]),
+}
 
 struct Builder<'m> {
     model: &'m RawModel,
@@ -292,14 +270,21 @@ struct Builder<'m> {
     /// stream-container file can reuse an id across definitions, so an anchor is
     /// resolved in the run that holds it.
     runs: Vec<RunTable>,
-    /// Images already written, by content.
-    dib_of_image: HashMap<Vec<u8>, u32>,
+    /// Images already written, by content: the object and its quality.
+    dib_of_image: HashMap<Vec<u8>, (u32, u32)>,
     /// The model's dictionaries, by owner.
     dicts: HashMap<crate::Owner, Vec<crate::Dictionary>>,
     /// What the model carries, held to the model as it was handed over
     /// ([`crate::Carried::matching`]). The undecoded fields (D7) are read
     /// from it.
     carried: crate::Carried,
+    /// Whether it holds a constant of a stream file.
+    kept: bool,
+    /// The constants kept that the write has written.
+    placed: Placed,
+    /// What the release writes in the soft, smooth and locked bytes of a
+    /// drawing base that has no such setting.
+    drawn: [u8; 3],
     /// The undecoded fields of entities the write used.
     opaque_used: HashSet<(OpaqueField, u64, u32)>,
     /// The undecoded fields of owners no longer as read that are written
@@ -551,7 +536,7 @@ fn rendering(
 }
 
 fn rendering_full(ro: Option<&RenderingOptions>, shadows_displayed: bool) -> Rendering17 {
-    let mut fields = RENDERING.to_vec();
+    let mut fields = rendering_block().to_vec();
     if let Some(ro) = ro {
         for (f, (_, v)) in RO_FIELDS.iter().zip(ro.values()) {
             // `hidden_objects` shares its byte with `hidden_geometry`,
@@ -606,8 +591,9 @@ fn default_shadows() -> crate::ShadowInfo {
 }
 
 /// A shadow record (§10.9).
-fn shadow(s: &crate::ShadowInfo) -> Shadow17 {
+fn shadow(s: &crate::ShadowInfo, release: Release) -> Shadow17 {
     let mut tail = [0u8; 14];
+    tail[13..].copy_from_slice(&constants::stream_bytes::<1>(F::ShadowTail, release));
     tail[0] = s.north_displayed as u8;
     tail[1] = s.on_faces as u8;
     tail[2] = s.on_ground as u8;
@@ -629,8 +615,8 @@ fn shadow(s: &crate::ShadowInfo) -> Shadow17 {
     }
 }
 
-/// The axes (§10.10); `shown` is whether a scene displays them, and 0
-/// on the model's.
+/// The axes (§10.10) but their drawing base; `shown` is whether a scene
+/// displays them, and the table's on the model's.
 fn axes(a: Option<&crate::settings::Axes>, shown: u8) -> Axes17 {
     let mut out = Axes17 {
         shown,
@@ -700,7 +686,7 @@ fn named(d: &crate::Dictionary, release: Release, next_id: &mut u32, lost: &mut 
             })
             .collect(),
         tail: d.flag,
-        ..Default::default()
+        four: constants::stream_bytes(F::AttrNamedFour, release),
     };
     Ptr::new(id, Body::AttrNamed(body))
 }
@@ -870,6 +856,38 @@ fn images_with(model: &RawModel, f: impl Fn(&crate::ImageOwn) -> bool) -> usize 
                 .count()
         })
         .sum()
+}
+
+/// The number of edges each curve of `run` is written with.
+pub(crate) fn curve_members(run: &GeometryRun) -> Vec<u32> {
+    let mut members = vec![0u32; run.curves.len()];
+    for e in &run.mesh.edges {
+        if let Some(n) = e.curve.and_then(|c| members.get_mut(c as usize)) {
+            *n += 1;
+        }
+    }
+    for (n, c) in members.iter_mut().zip(&run.curves) {
+        if *n == 0 {
+            *n = c.members;
+        }
+    }
+    members
+}
+
+/// Whether a scene that saves its axes shows them. SketchUp turns a scene's
+/// axes on when this byte is set whatever the rendering options say
+/// (§10.10): the byte is the axes' visibility as the scene shows them.
+/// `settings` is whether the scene saves its display settings.
+pub(crate) fn scene_axes_shown(model: &RawModel, s: &Scene, settings: bool) -> bool {
+    (settings.then_some(s.rendering.as_ref()).flatten())
+        .or(model.rendering.as_ref())
+        .is_none_or(|r| r.model_axes)
+}
+
+/// The word that ends a file from 2018.
+pub(crate) fn tail_count(model: &RawModel) -> u32 {
+    let planes = model.geometry.iter().map(|r| r.sections.len() as u32);
+    1 + planes.sum::<u32>()
 }
 
 /// The materials of placed images, by index: an image's own material,
@@ -1350,37 +1368,233 @@ impl<'m> Builder<'m> {
         Some((id, path))
     }
 
+    /// The value kept for `field` of the first of `owners` that has one of
+    /// `len` bytes; `None` for the writer's own. The same value of the others
+    /// is written with it.
+    fn kept_constant(
+        &mut self,
+        field: F,
+        kind: OwnerKind,
+        owners: &[(ConstOwner, u32)],
+        len: Option<usize>,
+    ) -> Option<Vec<u8>> {
+        if !self.kept {
+            return None;
+        }
+        let held = |&(owner, place): &(ConstOwner, u32)| {
+            let (key, value) = self.carried.stream_constant(field, kind, owner, place)?;
+            len.is_none_or(|n| n == value.len()).then_some((key, value))
+        };
+        let value = owners.iter().find_map(held)?.1.to_vec();
+        let all: Vec<_> = (owners.iter().filter_map(held))
+            .filter(|(_, v)| *v == value)
+            .map(|(key, _)| key)
+            .collect();
+        self.placed.extend(all);
+        Some(value)
+    }
+
+    /// Write `field` of the object `owners` share in `out`: the value kept
+    /// for them, else the table's. A field the release does not store is left
+    /// as it is.
+    fn constant(
+        &mut self,
+        field: F,
+        kind: OwnerKind,
+        owners: &[(ConstOwner, u32)],
+        out: &mut [u8],
+    ) {
+        let Some(literal) = constants::stream_literal(field, self.release) else {
+            return;
+        };
+        let held = self.kept_constant(field, kind, owners, Some(literal.len()));
+        put(out, 0, held.as_deref().unwrap_or(literal));
+    }
+
+    /// [`constant`](Self::constant) for a number, 0 where the release does not
+    /// store it.
+    fn constant_u32(&mut self, field: F, kind: OwnerKind, owners: &[(ConstOwner, u32)]) -> u32 {
+        let mut out = [0; 4];
+        self.constant(field, kind, owners, &mut out);
+        u32::from_le_bytes(out)
+    }
+
+    /// The same of a byte.
+    fn constant_u8(&mut self, field: F, kind: OwnerKind, owner: ConstOwner) -> u8 {
+        let mut out = [0];
+        self.constant(field, kind, &[(owner, 0)], &mut out);
+        out[0]
+    }
+
+    /// The same of a string.
+    fn constant_text(&mut self, field: F, kind: OwnerKind, owner: ConstOwner) -> S16 {
+        let Some(literal) = constants::stream_literal(field, self.release) else {
+            return S16::default();
+        };
+        let held = self.kept_constant(field, kind, &[(owner, 0)], None);
+        S16::new(&String::from_utf8_lossy(held.as_deref().unwrap_or(literal)))
+    }
+
+    /// `base` with the bytes that are no setting of an entity of `kind`, the
+    /// one at `at` of its list in `container`.
+    fn drawn(
+        &mut self,
+        kind: EntityKind,
+        container: Option<usize>,
+        at: usize,
+        mut base: Drawbase,
+    ) -> Drawbase {
+        if !self.kept {
+            return base;
+        }
+        let owner = [(ConstOwner::Entities { container, kind }, at as u32)];
+        let row = OwnerKind::Entities(EntityKind::Drawn);
+        let mut byte = |field, out: &mut u8| {
+            self.constant(field, row, &owner, std::slice::from_mut(out));
+        };
+        if kind != EntityKind::Edge {
+            byte(F::DrawbaseSoft, &mut base.soft);
+            byte(F::DrawbaseSmooth, &mut base.smooth);
+        }
+        if !matches!(kind, EntityKind::Instance | EntityKind::Image) {
+            byte(F::DrawbaseLocked, &mut base.locked);
+        }
+        base
+    }
+
+    /// `out` with the bytes no camera setting holds.
+    fn camera_of(&mut self, mut out: Camera17, site: Site) -> Camera17 {
+        let owner = [(ConstOwner::Camera(site), 0)];
+        let mut one = out.one.to_le_bytes();
+        self.constant(F::CameraOne, OwnerKind::Camera, &owner, &mut one);
+        out.one = u16::from_le_bytes(one);
+        self.constant(
+            F::CameraBody,
+            OwnerKind::Camera,
+            &owner,
+            &mut out.body[105..129],
+        );
+        out
+    }
+
+    /// The fields of a display settings block that no setting holds, where
+    /// one is kept: the view's, or that of the scene `owner`.
+    fn rendering_kept(&mut self, fields: &mut [u8], owner: ConstOwner) {
+        if !self.kept {
+            return;
+        }
+        let parts = self.release.rendering_parts();
+        for (off, len) in constants::rendering_fields() {
+            let (field, kind) = match owner {
+                ConstOwner::File => (F::RenderingView(off), OwnerKind::File),
+                _ => (F::RenderingScene(off), OwnerKind::Scene),
+            };
+            let mut start = 0;
+            for &(a, b) in parts {
+                if a <= off && off + len <= b {
+                    let at = start + off - a;
+                    self.constant(field, kind, &[(owner, 0)], &mut fields[at..at + len]);
+                }
+                start += b - a;
+            }
+        }
+    }
+
+    /// The drawing base of the axes of `owner`.
+    fn axes_base(&mut self, field: F, kind: OwnerKind, owner: ConstOwner) -> Drawbase {
+        let mut out = [0u8; 6];
+        self.constant(field, kind, &[(owner, 0)], &mut out);
+        let [hidden, casts_shadows, receives_shadows, soft, smooth, locked] = out;
+        Drawbase {
+            material: Ptr::Null,
+            hidden,
+            casts_shadows,
+            receives_shadows,
+            soft,
+            smooth,
+            locked,
+            layer: Ptr::Null,
+        }
+    }
+
+    /// The last bytes of the group block of the space of `owner`, in
+    /// `groups`. One the release's build does not store is not written.
+    fn space_groups(&mut self, kind: OwnerKind, owner: ConstOwner, space: &mut Space) {
+        let mut out = [0u8; 2];
+        self.constant(F::SpaceGroupsTail, kind, &[(owner, 0)], &mut out);
+        let classes = crate::release::ClassVersions::of(self.release);
+        let stored = self.release.group_run_len_in(classes) - 4;
+        if out
+            .get(stored..)
+            .is_some_and(|past| past.iter().any(|&b| b != 0))
+        {
+            let held = (self.carried).stream_constant(F::SpaceGroupsTail, kind, owner, 0);
+            if let Some(key) = held.map(|(key, _)| key) {
+                self.placed.remove(&key);
+            }
+        }
+        space.groups.3[4..].copy_from_slice(&out);
+    }
+
     /// An image object, written once per distinct content: a material's
-    /// texture, which materials share (§8.1).
-    fn dib(&mut self, bytes: &[u8], quality: Option<u32>) -> Ptr {
-        if let Some(&id) = self.dib_of_image.get(bytes) {
+    /// texture, which materials share (§8.1), or a watermark's image, which
+    /// `owners` name.
+    fn dib(&mut self, bytes: &[u8], quality: Quality<'_>) -> Ptr {
+        if let Some(&(id, written)) = self.dib_of_image.get(bytes) {
+            if let Quality::Of(kind, owners) = quality {
+                self.quality_placed(kind, owners, written);
+            }
             return Ptr::Ref(id);
         }
         let id = self.id();
-        self.dib_of_image.insert(bytes.to_vec(), id);
-        self.own_dib(id, bytes, quality)
+        let new = self.own_dib(id, bytes, quality);
+        let written = match &new {
+            Ptr::New(o) => match &o.body {
+                Body::Dib(d) => d.quality,
+                _ => 0,
+            },
+            _ => 0,
+        };
+        self.dib_of_image.insert(bytes.to_vec(), (id, written));
+        new
+    }
+
+    /// The qualities kept for `owners` that are the one written are written.
+    fn quality_placed(&mut self, kind: OwnerKind, owners: &[(ConstOwner, u32)], written: u32) {
+        if !self.release.dib_has_quality() {
+            return;
+        }
+        for &(owner, place) in owners {
+            let held = (self.carried).stream_constant(F::DibQuality, kind, owner, place);
+            let same = held.filter(|(_, v)| **v == written.to_le_bytes());
+            self.placed.extend(same.map(|(key, _)| key));
+        }
     }
 
     /// An image object of its own, shared with nothing: a preview, a
     /// stroke or a photo. SketchUp frees such an image with its owner,
     /// and one owned twice is freed twice.
-    fn dib_alone(&mut self, bytes: &[u8]) -> Ptr {
+    fn dib_alone(&mut self, bytes: &[u8], kind: OwnerKind, owner: ConstOwner, place: u32) -> Ptr {
         let id = self.id();
-        self.own_dib(id, bytes, None)
+        self.own_dib(id, bytes, Quality::Of(kind, &[(owner, place)]))
     }
 
-    fn own_dib(&mut self, id: u32, bytes: &[u8], quality: Option<u32>) -> Ptr {
+    fn own_dib(&mut self, id: u32, bytes: &[u8], quality: Quality<'_>) -> Ptr {
         let subtype = crate::archive_xml::image_type(bytes);
+        let quality = match quality {
+            _ if subtype != 1 => 0,
+            Quality::Stored(Some(q)) => q,
+            Quality::Stored(None) => {
+                u32::from_le_bytes(constants::stream_bytes(F::DibQuality, self.release))
+            }
+            Quality::Of(kind, owners) => self.constant_u32(F::DibQuality, kind, owners),
+        };
         Ptr::new(
             id,
             Body::Dib(Dib {
                 subtype,
                 data: Blob(bytes.to_vec()),
-                quality: if subtype == 1 {
-                    quality.unwrap_or(70)
-                } else {
-                    0
-                },
+                quality,
             }),
         )
     }
@@ -1423,8 +1637,10 @@ impl<'m> Builder<'m> {
         for (index, mat) in model.materials.iter().enumerate() {
             let id = self.id();
             ids.push(id);
+            let owner = ConstOwner::Material(index);
             let mut m = Material17 {
                 opacity: 1.0,
+                empty: self.constant_text(F::MaterialEmpty, OwnerKind::Material, owner),
                 ..Default::default()
             };
             let (name, opacity) = match mat {
@@ -1466,7 +1682,7 @@ impl<'m> Builder<'m> {
                             // Before release 6 the image is held in the
                             // texture, without a quality (§14).
                             let (image, embedded) = if self.release.texture_image_object() {
-                                (self.dib(bytes, *jpeg_quality), None)
+                                (self.dib(bytes, Quality::Stored(*jpeg_quality)), None)
                             } else {
                                 let subtype = crate::archive_xml::image_type(bytes);
                                 let dib = Dib {
@@ -1478,7 +1694,7 @@ impl<'m> Builder<'m> {
                             };
                             m.texture = Some(Texture17 {
                                 attrs: Ptr::Null,
-                                b: 0,
+                                b: self.constant_u8(F::TextureB, OwnerKind::Material, owner),
                                 image,
                                 embedded,
                                 size_in: [size.0, size.1],
@@ -1524,6 +1740,9 @@ impl<'m> Builder<'m> {
                 }
             };
             m.name = S16::new(name);
+            if m.texture.is_none() {
+                m.solid_b = self.constant_u8(F::MaterialSolidB, OwnerKind::Material, owner);
+            }
             m.pre.attrs = self.container(crate::Owner::Material(index), Vec::new());
             m.pre.pid = self.pids.keep_object(self.claims.material(index));
             // The record stores the transparency; the flag says whether
@@ -1570,8 +1789,17 @@ impl<'m> Builder<'m> {
         out
     }
 
-    fn layer(&mut self, l: &crate::Layer) -> Layer17 {
-        crate::stream_defaults::layer(l)
+    fn layer(&mut self, index: usize, l: &crate::Layer) -> Layer17 {
+        let mut out = crate::stream_defaults::layer(l, self.release);
+        if self.kept {
+            let (kind, owner) = (OwnerKind::Layer, ConstOwner::Layer(index));
+            let owners = [(owner, 0)];
+            self.constant(F::LayerTwo, kind, &owners, &mut out.two);
+            out.empty = self.constant_text(F::LayerEmpty, kind, owner);
+            out.kind = self.constant_u32(F::LayerKind, kind, &owners);
+            out.colorize = self.constant_u32(F::LayerColorize, kind, &owners);
+        }
+        out
     }
 
     /// The value carried for `field` of the owner at `index` while the owner
@@ -1674,10 +1902,27 @@ impl<'m> Builder<'m> {
 
     /// The twelve stock dash patterns, each a new object.
     fn stock_styles(&mut self) -> Vec<Ptr> {
-        LINE_STYLES
+        let names = constants::stream_per_ordinal(F::LineStyleName);
+        let patterns = constants::stream_per_ordinal(F::LineStylePattern);
+        names
             .iter()
+            .zip(patterns)
             .enumerate()
             .map(|(k, (name, pattern))| {
+                let owner = [(ConstOwner::File, k as u32)];
+                let mut text = |field, stock: &[u8]| {
+                    let held = self.kept_constant(field, OwnerKind::File, &owner, None);
+                    S16::new(&String::from_utf8_lossy(held.as_deref().unwrap_or(stock)))
+                };
+                let name = text(F::LineStyleName, name);
+                let pattern = text(F::LineStylePattern, pattern);
+                let mut scales = [0; 24];
+                self.constant(F::LineStyleScales, OwnerKind::File, &owner, &mut scales);
+                let scale = |i: usize| {
+                    let mut b = [0; 8];
+                    b.copy_from_slice(&scales[8 * i..8 * i + 8]);
+                    f64::from_le_bytes(b)
+                };
                 let pid = self.object_pid(self.claims.line_style(k));
                 let id = self.id();
                 let attrs = self.container(crate::Owner::LineStyle(k), Vec::new());
@@ -1685,11 +1930,14 @@ impl<'m> Builder<'m> {
                     id,
                     Body::LineStyle(Box::new(crate::stream_file::LineStyle17 {
                         pre: Pre { attrs, pid },
-                        zero: 0,
+                        zero: u16::from_le_bytes(constants::stream_bytes(
+                            F::LineStyleZero,
+                            self.release,
+                        )),
                         pid2: pid,
-                        name: S16::new(name),
-                        pattern: S16::new(pattern),
-                        scales: [1.0; 3],
+                        name,
+                        pattern,
+                        scales: [scale(0), scale(1), scale(2)],
                     })),
                 )
             })
@@ -1739,7 +1987,7 @@ impl<'m> Builder<'m> {
             let extra: usize = self
                 .dicts
                 .iter()
-                .filter(|(o, _)| matches!(o, crate::Owner::LineStyle(k) if *k >= LINE_STYLES.len()))
+                .filter(|(o, _)| matches!(o, crate::Owner::LineStyle(k) if *k >= constants::stream_per_ordinal(F::LineStyleName).len()))
                 .map(|(o, d)| count_dictionaries(d) + self.cut.get(o).map_or(0, |c| c.dictionaries))
                 .sum();
             self.lost_dictionaries += extra;
@@ -1751,7 +1999,7 @@ impl<'m> Builder<'m> {
         for (index, l) in layers.iter().enumerate() {
             let id = self.id();
             self.layer_ids.push(id);
-            let mut body = self.layer(l);
+            let mut body = self.layer(index, l);
             // What its color material stored, from either container; the
             // promo state has no place here.
             if let Some(stored) = model.carried.layer_colour(index, l) {
@@ -1834,13 +2082,16 @@ impl<'m> Builder<'m> {
             material: self.material_ptr(material),
             hidden: hidden as u8,
             layer: self.layer_ptr(layer),
+            soft: self.drawn[0],
+            smooth: self.drawn[1],
+            locked: self.drawn[2],
             ..Default::default()
         }
     }
 
     /// The face's texture placement, a child of its attribute container
     /// (§9).
-    fn face_texture(&mut self, t: &crate::FaceTexture) -> Ptr {
+    fn face_texture(&mut self, t: &crate::FaceTexture, owner: ConstOwner, at: usize) -> Ptr {
         let mut k = [0.0f64; 24];
         k[..9].copy_from_slice(&t.front);
         k[9..12].copy_from_slice(&t.front_extra);
@@ -1848,7 +2099,11 @@ impl<'m> Builder<'m> {
         k[21..].copy_from_slice(&t.back_extra);
         let ftc = Ftc17 {
             pre: Pre::default(),
-            zero: 0,
+            zero: self.constant_u32(
+                F::FtcZero,
+                OwnerKind::Entities(EntityKind::Face),
+                &[(owner, at as u32)],
+            ),
             k,
             front_pins: t.front_pins.iter().take(4).copied().collect(),
             back_pins: t.back_pins.iter().take(4).copied().collect(),
@@ -1859,8 +2114,14 @@ impl<'m> Builder<'m> {
     }
 
     /// An anchor (§10.1) of an annotation in run `owner`; `None` when it
-    /// names an entity the file does not hold.
-    fn anchor(&mut self, a: &crate::settings::Anchor, owner: Option<usize>) -> Option<Anchor17> {
+    /// names an entity the file does not hold. `four` is the list of the
+    /// annotation and the anchor's place among those of the list.
+    fn anchor(
+        &mut self,
+        a: &crate::settings::Anchor,
+        owner: Option<usize>,
+        four: (ConstOwner, usize),
+    ) -> Option<Anchor17> {
         let located = a
             .entity
             .and_then(|p| self.locate(owner, p, a.kind == 2, &a.path));
@@ -1895,7 +2156,11 @@ impl<'m> Builder<'m> {
         };
         Some(Anchor17 {
             kind: a.kind,
-            four: 4,
+            four: self.constant_u32(
+                F::AnchorFour,
+                OwnerKind::Entities(EntityKind::Anchored),
+                &[(four.0, four.1 as u32)],
+            ),
             point,
             entity: resolved.map(Ptr::Ref).unwrap_or(Ptr::Null),
             second,
@@ -1904,7 +2169,6 @@ impl<'m> Builder<'m> {
         })
     }
 
-    /// The entity list of one run, and its active section plane.
     /// A run's relationships (§7.1), naming entities the run's list
     /// already holds; one whose entity the run lacks is left out.
     fn relationships(&mut self, run: &GeometryRun) -> Vec<Ptr> {
@@ -1937,8 +2201,12 @@ impl<'m> Builder<'m> {
         out
     }
 
-    fn entities(&mut self, run: &GeometryRun, is_root: bool) -> (Vec<Ptr>, Ptr) {
+    /// The entity list of one run, and its active section plane; `container`
+    /// is the definition whose list it is, `None` for the model's own.
+    fn entities(&mut self, run: &GeometryRun, container: Option<usize>) -> (Vec<Ptr>, Ptr) {
         let model = self.model;
+        let is_root = container.is_none();
+        let owner_of = |kind| ConstOwner::Entities { container, kind };
         let m = &run.mesh;
         let mut out: Vec<Ptr> = Vec::new();
         // The entity each of `out` is, for the order read (C5).
@@ -1946,12 +2214,7 @@ impl<'m> Builder<'m> {
         let ri = model.geometry.iter().position(|r| std::ptr::eq(r, run));
 
         // Curves, written inside their first member edge.
-        let mut members = vec![0u32; run.curves.len()];
-        for e in &m.edges {
-            if let Some(n) = e.curve.and_then(|c| members.get_mut(c as usize)) {
-                *n += 1;
-            }
-        }
+        let members = curve_members(run);
         let mut curves: Vec<Once> = Vec::with_capacity(run.curves.len());
         for (ci, (c, n)) in run.curves.iter().zip(&members).enumerate() {
             let pre = Pre {
@@ -1963,18 +2226,25 @@ impl<'m> Builder<'m> {
                     .pids
                     .keep(c.pid, ri.map(|r| crate::Owner::Curve(r, ci))),
             };
-            let count = if *n == 0 { c.members } else { *n };
+            let count = *n;
+            let owner = [(owner_of(EntityKind::Curve), ci as u32)];
+            let kind = OwnerKind::Entities(EntityKind::Curve);
             let body = match &c.arc {
                 None => Body::Curve(Curve17 {
                     pre,
                     ends: Default::default(),
-                    b: 0,
+                    b: {
+                        let mut b = [0];
+                        self.constant(F::CurveB, kind, &owner, &mut b);
+                        b[0]
+                    },
                     members: count,
                 }),
                 Some(a) => {
                     let mut p = arc_params(a);
                     p[10] = self.model.carried.arcs().end(c.pid, a);
                     let mut head = [0u8; 5];
+                    self.constant(F::ArcCurveHead0, kind, &owner, &mut head[..1]);
                     put(&mut head, 1, &count.to_le_bytes());
                     Body::ArcCurve(Box::new(ArcCurve17 {
                         pre,
@@ -2050,6 +2320,7 @@ impl<'m> Builder<'m> {
             drawbase.smooth = e.smooth as u8;
             drawbase.casts_shadows = e.casts_shadows as u8;
             drawbase.receives_shadows = e.receives_shadows as u8;
+            let drawbase = self.drawn(EntityKind::Edge, container, i, drawbase);
             keys.push(Listed::Edge(i));
             out.push(Ptr::new(
                 id,
@@ -2078,7 +2349,7 @@ impl<'m> Builder<'m> {
             let pid = self.pids.keep(f.pid, ri.map(|r| crate::Owner::Face(r, fi)));
             self.note_pid(f.pid, id, is_root, ri);
             let ftc = match &f.texture {
-                Some(t) => vec![self.face_texture(t)],
+                Some(t) => vec![self.face_texture(t, owner_of(EntityKind::Face), fi)],
                 None => Vec::new(),
             };
             let attrs = match ri {
@@ -2167,10 +2438,13 @@ impl<'m> Builder<'m> {
                 id,
                 Body::Face(Box::new(Face17 {
                     pre: Pre { attrs, pid },
-                    drawbase: Drawbase {
-                        casts_shadows: f.casts_shadows as u8,
-                        receives_shadows: f.receives_shadows as u8,
-                        ..self.drawbase(f.front_material.unwrap_or(0), f.hidden, f.layer)
+                    drawbase: {
+                        let base = Drawbase {
+                            casts_shadows: f.casts_shadows as u8,
+                            receives_shadows: f.receives_shadows as u8,
+                            ..self.drawbase(f.front_material.unwrap_or(0), f.hidden, f.layer)
+                        };
+                        self.drawn(EntityKind::Face, container, fi, base)
                     },
                     plane,
                     loops,
@@ -2270,6 +2544,10 @@ impl<'m> Builder<'m> {
                 drawbase.receives_shadows = receives as u8;
                 drawbase.locked = locked as u8;
             }
+            let drawbase = match k.checked_sub(run.placed.len()) {
+                None => self.drawn(EntityKind::Instance, container, k, drawbase),
+                Some(i) => self.drawn(EntityKind::Image, container, i, drawbase),
+            };
             let guid = own
                 .and_then(|(_, _, _, g)| crate::archive_build::guid_bytes(g))
                 .unwrap_or_else(|| crate::archive_build::random_guid(&mut self.seed));
@@ -2314,11 +2592,12 @@ impl<'m> Builder<'m> {
         let owns = |def_index: Option<usize>| {
             (is_root || run.def_index.is_some()) && def_index == run.def_index
         };
-        for (gi, g) in model
+        for (at, (gi, g)) in model
             .guides
             .iter()
             .enumerate()
             .filter(|(_, g)| owns(g.def_index))
+            .enumerate()
         {
             let id = self.id();
             let pid = self.pids.keep(g.pid, Some(crate::Owner::Guide(gi)));
@@ -2335,10 +2614,13 @@ impl<'m> Builder<'m> {
                         attrs: self.container(crate::Owner::Guide(gi), Vec::new()),
                         pid,
                     },
-                    drawbase: Drawbase {
-                        casts_shadows: g.casts_shadows as u8,
-                        receives_shadows: g.receives_shadows as u8,
-                        ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
+                    drawbase: {
+                        let base = Drawbase {
+                            casts_shadows: g.casts_shadows as u8,
+                            receives_shadows: g.receives_shadows as u8,
+                            ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
+                        };
+                        self.drawn(EntityKind::Guide, container, at, base)
                     },
                     params,
                     tail: {
@@ -2369,10 +2651,13 @@ impl<'m> Builder<'m> {
                         },
                         pid,
                     },
-                    drawbase: Drawbase {
-                        casts_shadows: g.casts_shadows as u8,
-                        receives_shadows: g.receives_shadows as u8,
-                        ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
+                    drawbase: {
+                        let base = Drawbase {
+                            casts_shadows: g.casts_shadows as u8,
+                            receives_shadows: g.receives_shadows as u8,
+                            ..self.drawbase(g.material.unwrap_or(0), g.hidden, g.layer)
+                        };
+                        self.drawn(EntityKind::GuidePoint, container, k, base)
                     },
                     point: g.twins.point.inches_of(g.point_m, inch),
                     anchor: g.twins.anchor.inches_of(g.anchor_m, inch),
@@ -2397,10 +2682,13 @@ impl<'m> Builder<'m> {
                         },
                         pid,
                     },
-                    drawbase: Drawbase {
-                        casts_shadows: p.casts_shadows as u8,
-                        receives_shadows: p.receives_shadows as u8,
-                        ..self.drawbase(p.material.unwrap_or(0), p.hidden, p.layer)
+                    drawbase: {
+                        let base = Drawbase {
+                            casts_shadows: p.casts_shadows as u8,
+                            receives_shadows: p.receives_shadows as u8,
+                            ..self.drawbase(p.material.unwrap_or(0), p.hidden, p.layer)
+                        };
+                        self.drawn(EntityKind::Polyline, container, k, base)
                     },
                     points: p.points_in(),
                 })),
@@ -2427,10 +2715,13 @@ impl<'m> Builder<'m> {
                         },
                         pid,
                     },
-                    drawbase: Drawbase {
-                        casts_shadows: s.casts_shadows as u8,
-                        receives_shadows: s.receives_shadows as u8,
-                        ..self.drawbase(s.material.unwrap_or(0), s.hidden, s.layer)
+                    drawbase: {
+                        let base = Drawbase {
+                            casts_shadows: s.casts_shadows as u8,
+                            receives_shadows: s.receives_shadows as u8,
+                            ..self.drawbase(s.material.unwrap_or(0), s.hidden, s.layer)
+                        };
+                        self.drawn(EntityKind::SectionPlane, container, k, base)
                     },
                     plane: s.plane,
                     names: if self.release.section_has_names() {
@@ -2442,13 +2733,14 @@ impl<'m> Builder<'m> {
                 })),
             ));
         }
-        for (xi, x) in model
+        for (at, (xi, x)) in model
             .texts
             .iter()
             .enumerate()
             .filter(|(_, x)| owns(x.def_index))
+            .enumerate()
         {
-            let Some(anchor) = self.anchor(&x.anchor, ri) else {
+            let Some(anchor) = self.anchor(&x.anchor, ri, (owner_of(EntityKind::Text), at)) else {
                 self.notes.push(Note::new(
                     NoteKind::DanglingTextAnchor,
                     format!(
@@ -2466,6 +2758,15 @@ impl<'m> Builder<'m> {
                 crate::Leader::ViewBased => 1,
                 crate::Leader::Pushpin => 2,
             };
+            let (kind, owner) = (
+                OwnerKind::Entities(EntityKind::Text),
+                [(owner_of(EntityKind::Text), at as u32)],
+            );
+            let one = self.constant_u32(F::TextOne, kind, &owner);
+            let ([mut a], [mut b], mut t) = ([0], [0], [0; 4]);
+            self.constant(F::TextA, kind, &owner, std::slice::from_mut(&mut a));
+            self.constant(F::TextB, kind, &owner, std::slice::from_mut(&mut b));
+            self.constant(F::TextTail, kind, &owner, &mut t);
             keys.push(Listed::Text(xi));
             out.push(Ptr::new(
                 id,
@@ -2474,10 +2775,13 @@ impl<'m> Builder<'m> {
                         attrs: self.container(crate::Owner::Text(xi), Vec::new()),
                         pid,
                     },
-                    drawbase: Drawbase {
-                        casts_shadows: x.casts_shadows as u8,
-                        receives_shadows: x.receives_shadows as u8,
-                        ..self.drawbase(x.material.unwrap_or(0), x.hidden, x.layer)
+                    drawbase: {
+                        let base = Drawbase {
+                            casts_shadows: x.casts_shadows as u8,
+                            receives_shadows: x.receives_shadows as u8,
+                            ..self.drawbase(x.material.unwrap_or(0), x.hidden, x.layer)
+                        };
+                        self.drawn(EntityKind::Text, container, at, base)
                     },
                     font: self.font_ptr(x.font),
                     screen: x.screen_position,
@@ -2485,24 +2789,29 @@ impl<'m> Builder<'m> {
                     leader_offset: x.leader_offset_in(),
                     view_direction: x.view_direction,
                     leader,
-                    one: 1,
-                    a: 1,
-                    b: 0,
+                    one,
+                    a,
+                    b,
                     arrow: x.arrow,
                     leader_shown: !x.leader_hidden as u8,
                     content: S16::new(&x.content),
-                    tail: [0, x.leader_hidden as u8, 0, 0, 0],
+                    tail: [t[0], x.leader_hidden as u8, t[1], t[2], t[3]],
                 })),
             ));
         }
-        for (di, d) in model
+        for (at, (di, d)) in model
             .dimensions
             .iter()
             .enumerate()
             .filter(|(_, d)| owns(d.def_index))
+            .enumerate()
         {
-            let (Some(start), Some(end)) = (self.anchor(&d.start, ri), self.anchor(&d.end, ri))
-            else {
+            // Its anchors are two of the list's.
+            let list = owner_of(EntityKind::Dimension);
+            let (Some(start), Some(end)) = (
+                self.anchor(&d.start, ri, (list, 2 * at)),
+                self.anchor(&d.end, ri, (list, 2 * at + 1)),
+            ) else {
                 self.notes.push(Note::new(
                     NoteKind::DanglingDimensionAnchor,
                     format!(
@@ -2523,10 +2832,13 @@ impl<'m> Builder<'m> {
                         attrs: self.container(crate::Owner::Dimension(di), Vec::new()),
                         pid,
                     },
-                    drawbase: Drawbase {
-                        casts_shadows: d.casts_shadows as u8,
-                        receives_shadows: d.receives_shadows as u8,
-                        ..self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer)
+                    drawbase: {
+                        let base = Drawbase {
+                            casts_shadows: d.casts_shadows as u8,
+                            receives_shadows: d.receives_shadows as u8,
+                            ..self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer)
+                        };
+                        self.drawn(EntityKind::Dimension, container, at, base)
                     },
                     text: S16::new(&d.text_override),
                     font: self.dimension_font(d.font),
@@ -2543,11 +2855,12 @@ impl<'m> Builder<'m> {
                 })),
             ));
         }
-        for (di, d) in model
+        for (at, (di, d)) in model
             .radial_dimensions
             .iter()
             .enumerate()
             .filter(|(_, d)| owns(d.def_index))
+            .enumerate()
         {
             // The measured edge, in the same entity list; without one,
             // the measured arc itself (§10.12).
@@ -2589,10 +2902,13 @@ impl<'m> Builder<'m> {
                         attrs: self.container(crate::Owner::RadialDimension(di), Vec::new()),
                         pid,
                     },
-                    drawbase: Drawbase {
-                        casts_shadows: d.casts_shadows as u8,
-                        receives_shadows: d.receives_shadows as u8,
-                        ..self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer)
+                    drawbase: {
+                        let base = Drawbase {
+                            casts_shadows: d.casts_shadows as u8,
+                            receives_shadows: d.receives_shadows as u8,
+                            ..self.drawbase(d.material.unwrap_or(0), d.hidden, d.layer)
+                        };
+                        self.drawn(EntityKind::RadialDimension, container, at, base)
                     },
                     text: S16::new(&d.text_override),
                     font: self.dimension_font(d.font),
@@ -2652,7 +2968,7 @@ impl<'m> Builder<'m> {
         };
         let empty = empty_run(d.map_index);
         let run = run_of(model, &self.run_of_def, d.map_index).unwrap_or(&empty);
-        let (entities, active_section) = self.entities(run, false);
+        let (entities, active_section) = self.entities(run, Some(index));
         let relationships = self.relationships(run);
         let ours = crate::stream_defaults::definition_middle(d);
         let mid = self
@@ -2665,7 +2981,10 @@ impl<'m> Builder<'m> {
         // such definitions hold.
         let (thumb, cam) = (self.id(), self.id());
         let image = match &d.thumbnail {
-            Some(bytes) => self.dib_alone(bytes),
+            Some(bytes) => {
+                let owner = ConstOwner::Definition(index);
+                self.dib_alone(bytes, OwnerKind::Definition, owner, 0)
+            }
             None => Ptr::Null,
         };
         let thumb_camera = d
@@ -2673,8 +2992,9 @@ impl<'m> Builder<'m> {
             .as_ref()
             .map(camera)
             .unwrap_or_else(empty_camera);
+        let thumb_camera = self.camera_of(thumb_camera, Site::Definition(index));
         let attrs = self.container(crate::Owner::Definition(index), Vec::new());
-        let body = Def17 {
+        let mut body = Def17 {
             space: Space {
                 pre: Pre {
                     attrs,
@@ -2702,6 +3022,8 @@ impl<'m> Builder<'m> {
                 }),
             ),
         };
+        let owner = ConstOwner::Definition(index);
+        self.space_groups(OwnerKind::Definition, owner, &mut body.space);
         Ptr::new(id, Body::Def(Box::new(body)))
     }
 
@@ -2711,6 +3033,7 @@ impl<'m> Builder<'m> {
     /// read ([`replayed`]); the watermark list and the strokes are the
     /// model's either way. `switches` is the display settings the current
     /// style's switches follow ([`follow_switches`]), `None` for a list
+    /// style. `owner` is the style of the list, or the file for the current
     /// style.
     #[allow(clippy::too_many_arguments)]
     fn style(
@@ -2722,6 +3045,7 @@ impl<'m> Builder<'m> {
         written: &mut HashMap<WatermarkKey, u32>,
         replay: Option<&StyleItems>,
         switches: Option<&RenderingOptions>,
+        owner: ConstOwner,
     ) -> (Style17, Vec<Ptr>) {
         let list = self.watermark_list(watermarks, written);
         let refs = list
@@ -2758,7 +3082,9 @@ impl<'m> Builder<'m> {
         }
         items.retain(|i| i.id != crate::stream_file::ITEM_STROKES);
         if let Some(st) = &s.strokes {
-            let images = st.images.iter().map(|b| self.dib_alone(b)).collect();
+            let images = (st.images.iter().enumerate())
+                .map(|(k, b)| self.dib_alone(b, OwnerKind::Style, owner, STROKES + k as u32))
+                .collect();
             let item = StyleItem {
                 id: crate::stream_file::ITEM_STROKES,
                 values: Vec::new(),
@@ -2784,6 +3110,8 @@ impl<'m> Builder<'m> {
             name: S16::new(&s.name),
             description: S16::new(&s.description),
             items,
+            empty: self.constant_text(F::StyleEmpty, OwnerKind::Style, owner),
+            three: self.constant_u32(F::StyleThree, OwnerKind::Style, &[(owner, 0)]),
             ..Default::default()
         };
         (body, refs)
@@ -3079,6 +3407,24 @@ pub(crate) fn style_items(
 }
 
 impl<'m> Builder<'m> {
+    /// The places of `w` among the watermarks of the styles, then among those
+    /// of the current settings: a watermark they share is one object.
+    fn watermark_places(&self, w: &crate::Watermark) -> Vec<(ConstOwner, u32)> {
+        if !self.kept {
+            return Vec::new();
+        }
+        let model = self.model;
+        let styles = (model.styles.iter().enumerate())
+            .map(|(i, s)| (ConstOwner::Style(i), &s.watermarks))
+            .chain([(ConstOwner::File, &model.watermarks)]);
+        styles
+            .flat_map(|(owner, list)| {
+                let same = list.iter().enumerate().filter(|(_, x)| *x == w);
+                same.map(move |(k, _)| (owner, k as u32))
+            })
+            .collect()
+    }
+
     /// A watermark list as item 5001 holds it: the background watermarks,
     /// a null for the model, the overlays; empty without watermarks.
     fn watermark_list(
@@ -3108,7 +3454,10 @@ impl<'m> Builder<'m> {
             }
             let id = b.id();
             written.insert(key, id);
-            let image = b.dib(bytes, None);
+            let owners = b.watermark_places(w);
+            let image = b.dib(bytes, Quality::Of(OwnerKind::Style, &owners));
+            let mut zero = [0];
+            b.constant(F::WatermarkZero, OwnerKind::Style, &owners, &mut zero);
             let pid = b.pids.keep_object(b.claims.watermark(w));
             // The control is hidden unless the image is stretched; the
             // byte then reads as unset and is written as the file held it.
@@ -3121,7 +3470,7 @@ impl<'m> Builder<'m> {
                         pid,
                         ..Default::default()
                     },
-                    zero: 0,
+                    zero: zero[0],
                     path: S16::new(&w.source_file),
                     time: crate::archive_xml::watermark_time(w),
                     position: w.position,
@@ -3174,6 +3523,7 @@ impl<'m> Builder<'m> {
         // the bits past them changed meaning at 2018 (§10.10).
         let flags = self.scene_flags(index, s);
         let has = |bit: u32| flags & bit != 0;
+        let (kind, owner) = (OwnerKind::Scene, ConstOwner::Scene(index));
         let mut body = Scene17 {
             name: S16::new(&s.name),
             description: S16::new(&s.description),
@@ -3207,6 +3557,8 @@ impl<'m> Builder<'m> {
             thumb: Blob(s.thumbnail.clone().unwrap_or_default()),
             ..Default::default()
         };
+        let one = std::slice::from_mut(&mut body.one);
+        self.constant(F::SceneOne, kind, &[(owner, 0)], one);
         // A release whose scenes store no thumbnail (§14) holds none of
         // these fields.
         if !self.release.scene_has_thumbnail() {
@@ -3220,7 +3572,7 @@ impl<'m> Builder<'m> {
             let image = if p.image.is_empty() {
                 Ptr::Null
             } else {
-                self.dib_alone(&p.image)
+                self.dib_alone(&p.image, kind, owner, 0)
             };
             let id = self.id();
             let held = model
@@ -3229,6 +3581,12 @@ impl<'m> Builder<'m> {
                 .position(|x| std::ptr::eq(x, s))
                 .map(|k| self.claims.photo(k));
             let pid = self.pids.keep_object(held.unwrap_or_default());
+            let owners = [(owner, 0)];
+            let zero = self.constant_u32(F::PhotoZero, kind, &owners);
+            let zero2 = self.constant_u32(F::PhotoZero2, kind, &owners);
+            let one = self.constant_u8(F::PhotoOne, kind, owner);
+            let mut tail = [0; 36];
+            self.constant(F::PhotoTail, kind, &owners, &mut tail);
             body.photo = Ptr::new(
                 id,
                 Body::BackgroundImage(Box::new(crate::stream_file::BackgroundImage17 {
@@ -3243,7 +3601,10 @@ impl<'m> Builder<'m> {
                     time: p.time,
                     scale: p.scale,
                     points: p.points.clone(),
-                    ..Default::default()
+                    zero,
+                    zero2,
+                    one,
+                    tail,
                 })),
             );
         }
@@ -3253,7 +3614,8 @@ impl<'m> Builder<'m> {
                 .clone()
                 .or_else(|| model.camera.clone())
                 .unwrap_or_default();
-            body.camera = Ptr::new(self.id(), Body::Camera(Box::new(camera(&c))));
+            let camera = self.camera_of(camera(&c), Site::Scene(index));
+            body.camera = Ptr::new(self.id(), Body::Camera(Box::new(camera)));
         }
         let shadows = s.shadows.as_ref().or(model.shadows.as_ref());
         if has(SceneProperties::STYLE_AND_FOG) {
@@ -3262,21 +3624,22 @@ impl<'m> Builder<'m> {
                 shadows.map(|x| x.displayed).unwrap_or(false),
                 self.release,
             );
+            self.rendering_kept(&mut body.rendering.fields.0, owner);
             body.style = style;
         }
         if has(SceneProperties::SHADOWS) {
-            body.shadow = shadow(shadows.unwrap_or(&default_shadows()));
+            body.shadow = shadow(shadows.unwrap_or(&default_shadows()), self.release);
+            self.constant(
+                F::ShadowTail,
+                kind,
+                &[(owner, 0)],
+                &mut body.shadow.tail[13..],
+            );
         }
         if has(SceneProperties::AXES) {
-            // SketchUp turns a scene's axes on when this byte is set
-            // whatever the rendering options say (§10.10): the byte is
-            // the axes' visibility as the scene shows them.
-            let shown = has(SceneProperties::STYLE_AND_FOG)
-                .then_some(s.rendering.as_ref())
-                .flatten()
-                .or(model.rendering.as_ref())
-                .is_none_or(|r| r.model_axes);
+            let shown = scene_axes_shown(model, s, has(SceneProperties::STYLE_AND_FOG));
             body.axes = axes(s.axes.as_ref().or(model.axes.as_ref()), shown as u8);
+            body.axes.drawbase = self.axes_base(F::AxesDrawbaseScene, kind, owner);
         }
         let refs = |b: &mut Builder, pids: &[u32], what: &str| -> Vec<Ptr> {
             pids.iter()
@@ -3334,6 +3697,23 @@ impl<'m> Builder<'m> {
             seed: u32::from_le_bytes(crate::env::random_bytes()),
             ..Default::default()
         };
+        let (kind, owner) = (OwnerKind::File, ConstOwner::File);
+        f.doc_type = self.constant_text(F::DocType, kind, owner);
+        f.options_name = self.constant_text(F::OptionsName, kind, owner);
+        for (field, k) in [(F::Root0, 0), (F::Root1, 1), (F::Root4, 4)] {
+            f.root[k] = self.constant_u32(field, kind, &[(owner, 0)]);
+        }
+        f.zero = self.constant_u32(F::Zero, kind, &[(owner, 0)]);
+        for (field, out) in [
+            (F::B15, &mut f.b15[..]),
+            (F::Z70, &mut f.z70[..]),
+            (
+                F::RenderingView(crate::stream_file::RENDERING_LEN),
+                &mut f.rendering_tail[..],
+            ),
+        ] {
+            self.constant(field, kind, &[(owner, 0)], out);
+        }
         f.root[2] = crate::stream_defaults::third_root_word(release);
         f.declared = crate::stream_defaults::declared_schemas(release)
             .iter()
@@ -3494,11 +3874,7 @@ impl<'m> Builder<'m> {
                 crate::PbrMaterial::has_content,
                 &format!("release {}", release.number()),
             ));
-        f.tail_count = 1 + model
-            .geometry
-            .iter()
-            .map(|r| r.sections.len() as u32)
-            .sum::<u32>();
+        f.tail_count = tail_count(model);
         let mut lost: Vec<&str> = model
             .rendering
             .iter()
@@ -3863,7 +4239,7 @@ impl<'m> Builder<'m> {
             ),
         );
         f.thumbnail = match &model.thumbnail {
-            Some(bytes) => self.dib_alone(bytes),
+            Some(bytes) => self.dib_alone(bytes, OwnerKind::File, ConstOwner::File, 0),
             None => self.png(128, 128),
         };
         let (u, a) = (&model.units, &model.animation);
@@ -3993,21 +4369,20 @@ impl<'m> Builder<'m> {
         };
         f.preview = match &model.preview {
             _ if !release.has_option_sets() => Ptr::Null,
-            Some(bytes) => self.dib_alone(bytes),
+            Some(bytes) => self.dib_alone(bytes, OwnerKind::File, ConstOwner::File, 1),
             None => self.png(128, 128),
         };
         let shadows = model.shadows.clone().unwrap_or_else(default_shadows);
-        f.camera = Ptr::new(
-            self.id(),
-            Body::Camera(Box::new(camera(
-                model.camera.as_ref().unwrap_or(&Default::default()),
-            ))),
-        );
+        let view = camera(model.camera.as_ref().unwrap_or(&Default::default()));
+        let view = self.camera_of(view, Site::View);
+        f.camera = Ptr::new(self.id(), Body::Camera(Box::new(view)));
         f.rendering = rendering(model.rendering.as_ref(), shadows.displayed, release);
+        self.rendering_kept(&mut f.rendering.fields.0, ConstOwner::File);
         f.rendering.pre.attrs = self.container(crate::Owner::RenderingOptions, Vec::new());
 
         // ---- the model
         f.space.pre.attrs = space_attrs;
+        self.space_groups(OwnerKind::File, ConstOwner::File, &mut f.space);
         f.space.materials_pre.attrs = self.container(crate::Owner::Materials, Vec::new());
         f.space.materials = self.materials();
         f.space.layers_pre.attrs = self.container(crate::Owner::Layers, Vec::new());
@@ -4055,13 +4430,13 @@ impl<'m> Builder<'m> {
             .iter()
             .find(|r| r.def_index.is_none())
             .unwrap_or(&empty);
-        let (entities, active) = self.entities(root, true);
+        let (entities, active) = self.entities(root, None);
         f.space.entities = entities;
         f.space.relationships = self.relationships(root);
         f.space.active_section = active;
 
         // ---- after the model
-        f.shadow = shadow(&shadows);
+        f.shadow = shadow(&shadows, release);
         f.shadow.pre.attrs = self.container(crate::Owner::ShadowInfo, Vec::new());
         let mut written = HashMap::new();
         let mut styles: Vec<crate::Style> = model.styles.clone();
@@ -4143,6 +4518,7 @@ impl<'m> Builder<'m> {
                 &mut written,
                 replay.as_ref(),
                 None,
+                ConstOwner::Style(i),
             );
             body.pre.attrs = self.container(crate::Owner::Style(i), Vec::new());
             // The default style made here has no id.
@@ -4211,13 +4587,21 @@ impl<'m> Builder<'m> {
             .and_then(|i| scene_ids.get(i))
             .map(|&id| Ptr::Ref(id))
             .unwrap_or(Ptr::Null);
-        f.axes = axes(model.axes.as_ref(), 0);
+        let shown = self.constant_u8(F::AxesShownModel, OwnerKind::File, ConstOwner::File);
+        f.axes = axes(model.axes.as_ref(), shown);
+        f.axes.drawbase = self.axes_base(F::AxesDrawbaseModel, OwnerKind::File, ConstOwner::File);
         f.axes.pre.attrs = self.container(crate::Owner::Axes, Vec::new());
 
+        let file = [(ConstOwner::File, 0)];
         let dd = model.dimension_defaults.clone();
         let td = model.text_defaults.clone();
         f.dimension_font = self.font_ptr(dd.as_ref().and_then(|d| d.font));
-        f.dimension_defaults = DIMENSION_DEFAULTS;
+        f.dimension_defaults = DIMENSION_BASE;
+        if let Some(table) = constants::stream_literal(F::DimensionDefaults, release) {
+            let mut held = table.to_vec();
+            self.constant(F::DimensionDefaults, OwnerKind::File, &file, &mut held);
+            constants::put_dimension_unmodelled(&mut f.dimension_defaults, &held);
+        }
         if let Some(d) = &dd {
             f.dimension_defaults[0] = d.aligned as u8;
             f.dimension_defaults[22] = d.highlight_non_associated as u8;
@@ -4233,7 +4617,10 @@ impl<'m> Builder<'m> {
             );
         }
         f.text_font = self.font_ptr(td.as_ref().and_then(|t| t.font));
-        f.text_defaults = TEXT_DEFAULTS;
+        let mut held = [0; 6];
+        self.constant(F::TextDefaults, OwnerKind::File, &file, &mut held);
+        f.text_defaults = TEXT_BASE;
+        constants::put_text_unmodelled(&mut f.text_defaults, &held);
         if let Some(t) = &td {
             put(&mut f.text_defaults, 0, &t.leader.to_le_bytes());
             put(&mut f.text_defaults, 9, &t.arrow.to_le_bytes());
@@ -4270,6 +4657,7 @@ impl<'m> Builder<'m> {
             &mut written,
             replay.as_ref(),
             model.rendering.as_ref(),
+            ConstOwner::File,
         );
         let mut body = body;
         body.pre.attrs = self.container(crate::Owner::CurrentStyle, Vec::new());
@@ -4353,7 +4741,7 @@ impl<'m> Builder<'m> {
             ));
         }
         let display = usize::from(held.loses_dimension_word(self.model, &Default::default()));
-        let lost = self.model.carried.lost_at_stream(self.model, &self.carried);
+        let lost = (self.model.carried).lost_at_stream(self.model, &self.carried, &self.placed);
         self.notes.extend(crate::carried::lost::notes_of(&lost));
         if display > 0 {
             self.notes
@@ -4570,6 +4958,10 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
             }
             by_owner
         },
+        kept: carried.holds_stream_constants(),
+        placed: Placed::new(),
+        drawn: [F::DrawbaseSoft, F::DrawbaseSmooth, F::DrawbaseLocked]
+            .map(|f| constants::stream_bytes::<1>(f, release)[0]),
         carried,
         opaque_used: HashSet::new(),
         reordered: false,
