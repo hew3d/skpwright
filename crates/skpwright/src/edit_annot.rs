@@ -4,7 +4,7 @@
 use crate::edit::gone;
 use crate::edit_draw::{drawn_mut, painted_mut};
 use crate::settings::{Anchor as RawAnchor, Font, Text};
-use crate::twin::{Length, Twin};
+use crate::twin::Length;
 use crate::{
     Anchor, Dimension, DimensionData, DimensionId, EdgeId, Entities, EntityId, Error, FontData,
     FontId, InstanceId, Leader, Model, RadialDimension, RadialDimensionData, RadialDimensionId,
@@ -594,10 +594,10 @@ impl TextMut<'_> {
     /// leader's offset are kept and read by the new leader, so set the
     /// offset after the leader.
     pub fn set_leader(&mut self, leader: Leader) -> Result<(), Error> {
+        // The twin of a pushpin's offset counts while the numbers keep
+        // their bits, so it holds again when the leader is a pushpin again.
         if self.held().leader != leader {
-            let raw = self.raw();
-            raw.leader = leader;
-            raw.twin = Twin::default();
+            self.raw().leader = leader;
         }
         Ok(())
     }

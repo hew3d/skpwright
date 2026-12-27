@@ -60,6 +60,21 @@ pub(crate) fn rendering_block() -> [u8; RENDERING_LEN] {
     block
 }
 
+/// The offset in the 2017 display-settings block of the endpoints length
+/// (`settings.rs`, `endpoints_length`). Releases 3 and 4 hold no endpoints
+/// part (§14, [`crate::Release::rendering_parts`]).
+pub(crate) const ENDPOINTS_LENGTH_OFF: usize = 51;
+
+/// The endpoints length a release without an endpoints part reads as
+/// (§14): SketchUp reads 5 where the block holds none, not the default
+/// document's 7.
+pub(crate) const ENDPOINTS_LENGTH_UNSTORED: u32 = 5;
+
+/// The arrow of a linear or radial dimension in a release before 6, which
+/// holds no arrow word (§10.11, §14): SketchUp reads 1, as a new dimension
+/// starts with (`values.rs`).
+pub(crate) const DIMENSION_ARROW_UNSTORED: u32 = 1;
+
 /// Rendering offset of "shadows displayed" (§10.7), which lives in the
 /// display settings and not in the shadow record.
 const SHADOWS_DISPLAYED: usize = 27;
@@ -262,6 +277,9 @@ struct Builder<'m> {
     cut: HashMap<crate::Owner, crate::Cut>,
     /// Dictionaries of a scene's sub-record the scene does not save.
     lost_unsaved: usize,
+    /// For a release before 4: each curve whose ends were read from such
+    /// a release, and the two edges to point it at, as object ids.
+    curve_names: Vec<[u32; 3]>,
     lost_placements: usize,
     /// Objects by persistent id, for scenes; the model's own entity wins
     /// over one inside a definition.
@@ -444,7 +462,10 @@ fn rendering_lost(ro: &RenderingOptions, release: Release) -> Vec<&'static str> 
             .iter()
             .any(|&(a, b)| (a..b).contains(&o))
     };
-    let default = RenderingOptions::sketchup_default();
+    let mut default = RenderingOptions::sketchup_default();
+    if !held(ENDPOINTS_LENGTH_OFF) {
+        default.endpoints_length = ENDPOINTS_LENGTH_UNSTORED;
+    }
     RO_FIELDS
         .iter()
         .zip(ro.values().into_iter().zip(default.values()))
@@ -1704,20 +1725,27 @@ impl<'m> Builder<'m> {
                             });
                             m.kind = if *colorized { 2 } else { 1 };
                         }
-                        None => self.notes.push(
-                            Note::new(
-                                NoteKind::MaterialWithoutImage,
-                                format!(
-                                    "material {name:?} has no image and is written as its color"
-                                ),
+                        None => {
+                            let alpha = if avg[3] == alpha_byte(*opacity) {
+                                ""
+                            } else {
+                                ", with the opacity's alpha in place of its own"
+                            };
+                            self.notes.push(
+                                Note::new(
+                                    NoteKind::MaterialWithoutImage,
+                                    format!(
+                                        "material {name:?} has no image and is written as its color{alpha}"
+                                    ),
+                                )
+                                .about(Subject::Owner(OwnerId::Material(MaterialId(index as u32)))),
                             )
-                            .about(Subject::Owner(OwnerId::Material(MaterialId(index as u32)))),
-                        ),
+                        }
                     }
-                    // A colourised texture holds its tint in both colours
-                    // (SketchUp takes the second for the material's); for
-                    // any other the second is the material's colour and the
-                    // first the image's average. A colourised texture's
+                    // A colourised texture holds its tint in both colours;
+                    // for any other the first is the image's average, which
+                    // SketchUp takes for the material's colour, and the
+                    // second the one carried beside it. A colourised texture's
                     // image average therefore has no place. Without a
                     // second colour, the first stands in for it, opaque. A
                     // colourised texture read from a stream file with two
@@ -1731,10 +1759,10 @@ impl<'m> Builder<'m> {
                         texture_avg_rgba.unwrap_or([avg[0], avg[1], avg[2], 0xFF])
                     };
                     m.rgba = second;
-                    // Without an image the record is a solid's, whose alpha
-                    // byte is the opacity's.
+                    // Without an image the record is a solid's: it holds the
+                    // material's colour, and the opacity's alpha byte.
                     if image_bytes.is_none() {
-                        m.rgba[3] = alpha_byte(*opacity);
+                        m.rgba = [avg[0], avg[1], avg[2], alpha_byte(*opacity)];
                     }
                     (name, *opacity)
                 }
@@ -2201,6 +2229,28 @@ impl<'m> Builder<'m> {
         out
     }
 
+    /// Keep the ends a file before release 4 named for the curves of the
+    /// run at `r`, written as `curves` and `edge_ids`.
+    fn name_curve_ends(&mut self, r: usize, run: &GeometryRun, curves: &[Once], edge_ids: &[u32]) {
+        let m = &run.mesh;
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); run.curves.len()];
+        for (i, e) in m.edges.iter().enumerate() {
+            if let Some(list) = e.curve.and_then(|c| members.get_mut(c as usize)) {
+                list.push(i);
+            }
+        }
+        let order = self.model.carried.entity_order();
+        for (ci, ((c, list), once)) in run.curves.iter().zip(&members).zip(curves).enumerate() {
+            let named = order
+                .pointer_ends(r, ci, &m.edges)
+                .and_then(|ends| crate::views_mesh::kept_ends(list, c.arc.as_ref(), m, ends));
+            if let Some((first, last)) = named {
+                self.curve_names
+                    .push([once.id, edge_ids[first], edge_ids[last]]);
+            }
+        }
+    }
+
     /// The entity list of one run, and its active section plane; `container`
     /// is the definition whose list it is, `None` for the model's own.
     fn entities(&mut self, run: &GeometryRun, container: Option<usize>) -> (Vec<Ptr>, Ptr) {
@@ -2340,6 +2390,12 @@ impl<'m> Builder<'m> {
             ));
         }
 
+        if self.release.curve_has_ends() {
+            if let Some(r) = ri {
+                self.name_curve_ends(r, run, &curves, &edge_ids);
+            }
+        }
+
         // Faces: loops of edge uses. A use runs along its edge when its
         // direction byte is 0 and against it when 1; the uses follow the
         // loop, counter-clockwise about the normal on the outer loop and
@@ -2387,10 +2443,11 @@ impl<'m> Builder<'m> {
                 // clockwise. A ring that bounds no area, or has a point that
                 // is not finite, is left as it is: stored so that the
                 // reader, which turns a ring by the sign of its sum alone,
-                // reads it back as held when it can. A ring whose sum is
-                // negative either way cannot be read back as held.
+                // reads it back as held when it can. A ring that the reader
+                // would turn either way cannot be read back as held.
                 let turn = if bounds_no_area(&ring, &m.vertices) {
-                    let read = |r: &[u32]| crate::mesh::turned_on_read(r, &m.vertices, &plane);
+                    let read =
+                        |r: &[u32]| crate::mesh::turned_on_read(r, &m.vertices, &plane, k != 0);
                     let mut back = ring.clone();
                     back.reverse();
                     read(&ring) && read(&back)
@@ -3883,12 +3940,32 @@ impl<'m> Builder<'m> {
             .collect();
         lost.sort_unstable();
         lost.dedup();
+        // A release with no endpoints part reads the length as 5 (§14), so
+        // a model's other length is not kept, and the note says so.
+        let endpoints = lost.contains(&"endpoints_length");
+        lost.retain(|name| *name != "endpoints_length");
+        let mut parts = Vec::new();
+        if endpoints {
+            parts.push(format!(
+                "the release stores no endpoints length, so the file reads it as {} and not the model's",
+                ENDPOINTS_LENGTH_UNSTORED
+            ));
+        }
         if !lost.is_empty() {
-            self.notes.push(Note::new(NoteKind::DisplaySettingsDefault, format!(
-                "display settings are not stored by release {}: {} are written as the default document's",
-                release.number(),
+            parts.push(format!(
+                "{} are written as the default document's",
                 lost.join(", ")
-            )));
+            ));
+        }
+        if !parts.is_empty() {
+            self.notes.push(Note::new(
+                NoteKind::DisplaySettingsDefault,
+                format!(
+                    "display settings are not stored by release {}: {}",
+                    release.number(),
+                    parts.join("; ")
+                ),
+            ));
         }
         // A release with styles holds section fill in them, and before 2018
         // a scene's block has no byte for its own, switch or colour.
@@ -4127,14 +4204,15 @@ impl<'m> Builder<'m> {
                 ),
             ));
         }
-        let dimension_style = model
-            .dimensions
+        let dimension_style = model.dimensions.iter().any(|d| {
+            d.font.is_some()
+                || d.aligned
+                || d.arrow != DIMENSION_ARROW_UNSTORED
+                || d.text_position != 0
+        }) || model
+            .radial_dimensions
             .iter()
-            .any(|d| d.font.is_some() || d.aligned || d.arrow != 0 || d.text_position != 0)
-            || model
-                .radial_dimensions
-                .iter()
-                .any(|d| d.font.is_some() || d.aligned || d.arrow != 0);
+            .any(|d| d.font.is_some() || d.aligned || d.arrow != DIMENSION_ARROW_UNSTORED);
         if dimension_style && !release.dimension_has_font() {
             self.notes.push(Note::new(NoteKind::ReleaseLacks(Capability::DimensionFonts), format!(
                 "dimension fonts, alignment, arrows and text positions are not stored by release {}",
@@ -4779,6 +4857,8 @@ impl<'m> Builder<'m> {
             };
             let first = census.then(|| crate::census::slot_map(&f, &written));
             f = File17::read(&bytes)?;
+            // The object ids of the file read back are its slots.
+            let slot = |id: u32| written.get(&id).map(|&s| s & 0x7FFF_FFFF);
             if release_pass {
                 let mut table = crate::stream_file::flatten(&mut f);
                 if !release.camera_is_object() {
@@ -4798,6 +4878,19 @@ impl<'m> Builder<'m> {
                 }
                 if release.curve_has_ends() {
                     crate::stream_file::link_curve_ends(&mut table);
+                    // Where the model holds the pointers read, those.
+                    for &[curve, a, z] in &self.curve_names {
+                        let (Some(curve), Some(a), Some(z)) = (slot(curve), slot(a), slot(z))
+                        else {
+                            continue;
+                        };
+                        let ends = match table.get_mut(&curve) {
+                            Some(Body::Curve(c)) => &mut c.ends,
+                            Some(Body::ArcCurve(c)) => &mut c.ends,
+                            _ => continue,
+                        };
+                        *ends = [Ptr::Ref(a), Ptr::Ref(z)];
+                    }
                 }
                 let (bytes, slots) = crate::stream_file::write_flat_slots(&f, table)?;
                 f = File17::read(&bytes)?;
@@ -4936,6 +5029,7 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
         lost_dictionaries: 0,
         lost_deep: 0,
         lost_unsaved: 0,
+        curve_names: Vec::new(),
         lost_placements: 0,
         cut,
         instance_names: model

@@ -242,7 +242,10 @@ fn content(m: &RawModel) -> Content {
         put("styles", format!("{st:?}"));
     }
     for x in &m.fonts {
-        put("fonts", format!("{x:?}"));
+        // A read font keeps its height's stored inches beside the meters.
+        let mut font = x.clone();
+        font.twin = Default::default();
+        put("fonts", format!("{font:?}"));
     }
     let mut folders: Vec<_> = m.features.layer_folders.iter().collect();
     while let Some(f) = folders.pop() {

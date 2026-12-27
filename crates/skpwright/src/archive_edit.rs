@@ -169,9 +169,11 @@ impl ArchiveDocument {
             let c = root
                 .path_mut(&[0x01FA, 0x34BC])
                 .ok_or_else(|| missing("camera"))?;
-            // Points are metres in the model and inches in the file; the
-            // reader divides by `INCH`, so the same division decides
-            // whether a stored value already means the requested one.
+            // Points are metres in the model and inches in the file. A
+            // camera holds the inches it was read or set with, which are
+            // what is stored. One without them, its meters those the
+            // reader takes from the record (by the same division), leaves
+            // the record as it is.
             let stored3 =
                 |c: &Record, tag: u16| -> Option<[f64; 3]> { c.get(tag)?.f64s().try_into().ok() };
             let stored1 =
@@ -181,12 +183,28 @@ impl ArchiveDocument {
                     .map(|s| if in_inches { s.map(|x| x / crate::INCH) } else { s } == want)
                     .unwrap_or(false)
             };
-            let v3 = |m: [f64; 3]| m.map(|x| x / M_PER_INCH);
-            if !same3(c, 0x34BD, camera.eye_m, true) {
-                put(c, Record::f64s_of(0x34BD, &v3(camera.eye_m)))?;
-            }
-            if !same3(c, 0x34BE, camera.target_m, true) {
-                put(c, Record::f64s_of(0x34BE, &v3(camera.target_m)))?;
+            let twins = &camera.twins;
+            for (tag, meters, inches, held) in [
+                (
+                    0x34BD,
+                    camera.eye_m,
+                    camera.eye_in(),
+                    twins.eye.current(&camera.eye_m),
+                ),
+                (
+                    0x34BE,
+                    camera.target_m,
+                    camera.target_in(),
+                    twins.target.current(&camera.target_m),
+                ),
+            ] {
+                let kept = match held {
+                    Some(held) => stored3(c, tag) == Some(held),
+                    None => same3(c, tag, meters, true),
+                };
+                if !kept {
+                    put(c, Record::f64s_of(tag, &inches))?;
+                }
             }
             let up = crate::archive_build::upright(camera);
             if !same3(c, 0x34BF, up, false) {
@@ -199,11 +217,13 @@ impl ArchiveDocument {
             if stored1(c, 0x34C4) != Some(camera.fov_deg) {
                 put(c, Record::f64(0x34C4, camera.fov_deg))?;
             }
-            if stored1(c, 0x34C3).map(|h| h / crate::INCH) != Some(camera.parallel_height_m) {
-                put(
-                    c,
-                    Record::f64(0x34C3, camera.parallel_height_m / M_PER_INCH),
-                )?;
+            let height = camera.parallel_height_m;
+            let kept = match twins.parallel_height.current(&height) {
+                Some(held) => stored1(c, 0x34C3) == Some(held),
+                None => stored1(c, 0x34C3).map(|h| h / crate::INCH) == Some(height),
+            };
+            if !kept {
+                put(c, Record::f64(0x34C3, camera.parallel_height_in()))?;
             }
             if flag(c, 0x34CA) != camera.two_point_perspective {
                 put(c, Record::u8(0x34CA, camera.two_point_perspective as u8))?;
@@ -226,6 +246,7 @@ impl ArchiveDocument {
                 "opacity {opacity} is not a number"
             )));
         }
+        let named = format!("<mat:material name=\"{}\"", esc(name));
         let entry = self
             .entry_names()
             .into_iter()
@@ -234,26 +255,60 @@ impl ArchiveDocument {
             .find(|n| {
                 self.entry(n)
                     .and_then(|x| std::str::from_utf8(x).ok())
-                    .map(|x| x.contains(&format!("<mat:material name=\"{}\"", esc(name))))
+                    .map(|x| x.contains(&named))
                     .unwrap_or(false)
             })
             .ok_or_else(|| missing(&format!("material {name:?}")))?;
         let xml = String::from_utf8_lossy(self.entry(&entry).unwrap()).into_owned();
         let mut out = xml.clone();
+        // A texture that is not colorized reads `avgColor` as its color
+        // (§16.6); the color attributes are its second color.
+        let tag = xml.find("<mat:material ").map_or("", |i| &xml[i..]);
+        let tag = &tag[..tag.find('>').unwrap_or(0)];
+        let average = (!tag.contains(" type=\"2\""))
+            .then(|| {
+                let i = xml.find(" avgColor=\"")?;
+                let value = &xml[i + " avgColor=\"".len()..];
+                value[..value.find('"')?].parse::<u32>().ok()
+            })
+            .flatten()
+            .map(u32::to_le_bytes);
+        // The color such a texture already reads moves neither place, as
+        // [`MaterialMut::set_color`](crate::MaterialMut::set_color).
+        let held = average.is_some_and(|a| a[..3] == rgb);
         let (trans, use_trans) = crate::archive_xml::trans_attrs(opacity);
-        for (attr, value) in [
-            ("colorRed", rgb[0].to_string()),
-            ("colorGreen", rgb[1].to_string()),
-            ("colorBlue", rgb[2].to_string()),
-            ("trans", trans),
-            ("useTrans", use_trans.to_string()),
-        ] {
+        let mut attrs = vec![("trans", trans), ("useTrans", use_trans.to_string())];
+        if !held {
+            attrs.extend([
+                ("colorRed", rgb[0].to_string()),
+                ("colorGreen", rgb[1].to_string()),
+                ("colorBlue", rgb[2].to_string()),
+            ]);
+            if let Some([.., alpha]) = average {
+                let value = u32::from_le_bytes([rgb[0], rgb[1], rgb[2], alpha]);
+                attrs.push(("avgColor", value.to_string()));
+            }
+        }
+        for (attr, value) in attrs {
             out = replace_attr(&out, attr, &value)
-                .ok_or_else(|| Error::damaged(format!("{entry}: no {attr} attribute")))?;
+                .or_else(|| add_attr(&out, &named, attr, &value))
+                .ok_or_else(|| Error::damaged(format!("{entry}: no material element")))?;
         }
         self.set_entry(&entry, out.into_bytes());
         Ok(())
     }
+}
+
+/// Add `attr="value"` to an element after `head`, its start through one of
+/// its attributes.
+fn add_attr(xml: &str, head: &str, attr: &str, value: &str) -> Option<String> {
+    let at = xml.find(head)? + head.len();
+    Some(format!(
+        "{} {attr}=\"{}\"{}",
+        &xml[..at],
+        esc(value),
+        &xml[at..]
+    ))
 }
 
 /// Replace the value of the first `attr="…"` in `xml`.

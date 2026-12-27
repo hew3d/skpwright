@@ -611,7 +611,7 @@ the new number of dictionaries.
 | a material's stored transparency and flag | the material's name, colors and opacity | derived from the opacity |
 | a layer color's opacity, flag and promo state | the layer's name and color | opacity 0 for `Layer0` and 0.5 for any other layer, flag clear; the promo state where the row holds the attribute |
 | the order of a container's entities (`0x138e`; the `entities` list of a stream file) | the entities, by their places in the model's lists | edges, faces, instances, then the annotations; an entity the list does not name follows in that order |
-| a curve's first and last edge `0x4a3b`, `0x4a3c` | the curve, while both edges are its members | derived |
+| a curve's first and last edge `0x4a3b`, `0x4a3c` | the curve, while both edges are its members: as read while the curve has the members read; after an edit of them, while the pair can be its ends (the first an edge the getter can start from; two different edges, at the two chain ends or, on a closed curve, neighbors) | derived |
 | a full circle's end angle equal to its start, and an arc's stored plane offset | the arc | 2π; the computed offset |
 | a container's flags and box, a face's flag bit `0x40`, a text's `0x55fe`, a text without `0x55ff` | the container's content; the face; the text | worked out again; the bit clear, and written at rows of 2027 alone; the writer's `0x55fe`; `0x55ff` present at every row but the file's own |
 | meta `0x77`, the dimension word `0x5fc5`, a procedure without `0x7ec6`, a style without `0x6b70`, a watermark without `0x2eee` and `0x2eef`, the entry name of a definition thumbnail | the model; the dimension defaults; the procedure; the style; the watermark; the definition's name and image | the row's value or record. Kept at the file's own build row alone |
@@ -866,9 +866,11 @@ Conventions the builder follows, each measured on SketchUp's files:
   view, as every group's definition and some components' do.
 - Persistent ids are kept where the model has them and they are free;
   the root header holds the next id after the highest.
-- A length is written as the very inches the reader turns into the
-  model's meters: the quotient, or the neighboring value when the
-  quotient misses by the last bit.
+- A length read from a file is written as the inches the file stored,
+  while the model still holds the value read. Any other length is
+  written as the very inches the reader turns into the model's meters:
+  the quotient, or the neighboring value when the quotient misses by
+  the last bit.
 
 Every field the model does not carry takes the value SketchUp writes in
 a default document (`corpus/2017/empty.skp`): the display settings
@@ -947,10 +949,14 @@ file"):
 Every length is written as the inch value its reader turns back into
 the very meters, and a vertex as the inches the file stored while they
 still give its meters (`Mesh::vertices_in`), so vertices keep their
-bits. One precision limit remains for a model read from a file: a
-camera, arc, guide, anchor or offset length can come back as the
-neighboring f64 of the one stored, where two stored values share a
-meter value. SketchUp reads both the same way. A solid material's color
+bits. A camera's eye, target and parallel height, the axes origin, a
+pushpin leader's offset, a definition's point, a guide, a guide point,
+an anchor, a dimension's offset, a polyline's points and a font's
+height are read with the inches the file stores and written back as
+those. One precision limit remains for a model read from a file: an arc
+length or a fog distance can come back as the neighboring f64 of the
+one stored, where two stored values share a meter value. SketchUp reads
+both the same way. A solid material's color
 alpha is written as the model holds it; a file of 2021 or later has no
 place for one, and a write there notes an alpha the opacity does not
 give.
@@ -1191,13 +1197,17 @@ oracle.
   when that edge's start vertex is ring[k]. The model's own container
   carries no entity id.
 - A curve is dropped silently when its first/last edge records do not
-  match it. A plain curve's members run in the edges' own start-to-end
-  direction from the edge whose start vertex is a chain end; an arc's
-  first and last are the edges at its start and end angle.
+  match it. The two records name the ends of the chain: for a plain
+  open curve the ends reached from the member stored first, through its
+  start vertex and then its end vertex; for a plain closed curve that
+  member and the other member at its start vertex; for an arc the edges
+  at its start and end angle (spec §6.4). SketchUp's own conversions
+  hold that pair. The web app also keeps an open curve whose two ends
+  are named the other way round, and writes them back as given.
 - An arc is also dropped, its edges kept, when its radius is not the
   length of its x axis, and in two of three probes whose angles were
-  not those of the chain's ends (spec §17.5). An elliptical or a
-  sheared arc is kept.
+  not those of the chain's ends, whichever edges its records name (spec
+  §17.5). An elliptical or a sheared arc is kept.
 - A face's loop wound against its stored normal is opened with the
   normal taken from the loop (one file, a candidate; spec §17.6). Both
   writers turn the loop to agree with the normal, so no written file

@@ -2052,6 +2052,21 @@ fn blank(m: &mut Model, field: &str) {
             m.scenes.iter_mut().for_each(|s| mark(&mut s.thumbnail));
         }
         "Definition::flag" => m.definitions.iter_mut().for_each(|d| d.flag = false),
+        // The API reads the average of such a texture as its color, and a
+        // color set or an average set holds that in both places.
+        "the second color of an uncolorized texture" => {
+            for material in &mut m.materials {
+                if let skpwright::unstable::raw::Material::Textured {
+                    colorized: false,
+                    avg_rgba: Some(first),
+                    texture_avg_rgba,
+                    ..
+                } = material
+                {
+                    *texture_avg_rgba = Some(*first);
+                }
+            }
+        }
         "GuidePoint::flag" => runs
             .flat_map(|r| &mut r.guide_points)
             .for_each(|g| g.flag = 1),

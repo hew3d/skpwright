@@ -533,19 +533,18 @@ fn a_textured_material_is_colorized_or_not() {
     }
 }
 
-/// The color and the average are two values, and both containers hold both,
-/// the average with all four channels.
+/// The color of a texture that is not colorized is its average, and both
+/// containers hold it with all four channels.
 #[test]
-fn an_average_color_set_leaves_the_color() {
+fn an_average_color_set_is_the_color() {
     let (mut m, id) = textured();
-    let color = m.material(id).unwrap().color();
     let average = Color::new(10, 20, 30, 136);
     m.material_mut(id)
         .unwrap()
         .set_texture_average(average)
         .unwrap();
     let r = m.material(id).unwrap();
-    assert_eq!((r.color(), r.texture_average()), (color, Some(average)));
+    assert_eq!((r.color(), r.texture_average()), (average, Some(average)));
     let options = WriteOptions::new()
         .release(Release::LATEST)
         .env(WriteEnv::new(1_700_000_000, 7))
@@ -562,14 +561,14 @@ fn an_average_color_set_leaves_the_color() {
         let r = only_material(&back);
         assert_eq!(
             (r.color(), r.texture_average()),
-            (color, Some(average)),
+            (average, Some(average)),
             "{release}"
         );
     }
 }
 
 #[test]
-fn a_color_set_leaves_the_average_and_takes_no_alpha() {
+fn a_color_set_is_the_average_too_and_takes_no_alpha() {
     let (mut m, id) = textured();
     let average = Color::new(10, 20, 30, 136);
     m.material_mut(id)
@@ -583,34 +582,32 @@ fn a_color_set_leaves_the_average_and_takes_no_alpha() {
         .unwrap();
     let want = Color::new(40, 50, 60, alpha);
     let r = m.material(id).unwrap();
-    assert_eq!((r.color(), r.texture_average()), (want, Some(average)));
+    assert_eq!((r.color(), r.texture_average()), (want, Some(want)));
     let back = reread(&m, Release::LATEST);
     let r = only_material(&back);
-    assert_eq!((r.color(), r.texture_average()), (want, Some(average)));
+    assert_eq!((r.color(), r.texture_average()), (want, Some(want)));
 }
 
-/// `pin-one.skp` holds a color and an average that differ, on a material
-/// that is not colorized.
+/// `pin-one.skp` holds a second color, 204,176,127, beside the average of
+/// its texture. The color read is the average, and stays through a rebuild.
 #[test]
-fn a_color_and_an_average_that_differ_survive_a_rebuild() {
+fn the_color_of_an_uncolorized_texture_survives_a_rebuild() {
     let source = read("2017/pin-one.skp");
-    let differing = |m: &Model| -> Vec<(Color, Color)> {
+    let textured = |m: &Model| -> Vec<(Color, Option<Color>)> {
         m.materials()
             .filter_map(|i| {
                 let r = m.material(i).unwrap();
-                let average = r.texture_average()?;
-                (!r.colorized() && r.color() != average).then(|| (r.color(), average))
+                r.texture()?;
+                Some((r.color(), r.texture_average()))
             })
             .collect()
     };
-    let want = [(
-        Color::new(204, 176, 127, 255),
-        Color::new(203, 176, 126, 255),
-    )];
-    assert_eq!(differing(&source), want);
+    let average = Color::new(203, 176, 126, 255);
+    let want = [(average, Some(average))];
+    assert_eq!(textured(&source), want);
     let rebuilt = rebuild::rebuild_through_api(&source).unwrap();
-    assert_eq!(differing(&rebuilt), want);
-    assert_eq!(differing(&reread(&rebuilt, Release::R2017)), want);
+    assert_eq!(textured(&rebuilt), want);
+    assert_eq!(textured(&reread(&rebuilt, Release::R2017)), want);
 }
 
 #[test]
@@ -664,8 +661,8 @@ fn a_solid_material_takes_neither() {
 
 // the alpha byte of a textured material's color
 
-/// `png-texture.skp` holds an image average whose alpha is 136, and a color
-/// of alpha 255, on a material of full opacity.
+/// `png-texture.skp` holds an image average whose alpha is 136, which is the
+/// alpha of the material's color, on a material of full opacity.
 #[test]
 fn a_textured_materials_color_alpha_survives_a_rebuild() {
     let source = read("2017/png-texture.skp");
@@ -676,11 +673,8 @@ fn a_textured_materials_color_alpha_survives_a_rebuild() {
             .map(|r| (r.color(), r.texture_average(), r.opacity()))
             .unwrap()
     };
-    let want = (
-        Color::new(112, 112, 112, 255),
-        Some(Color::new(112, 112, 112, 136)),
-        1.0,
-    );
+    let average = Color::new(112, 112, 112, 136);
+    let want = (average, Some(average), 1.0);
     assert_eq!(held(&source), want);
     let rebuilt = rebuild::rebuild_through_api(&source).unwrap();
     assert_eq!(held(&rebuilt), want);
@@ -689,24 +683,27 @@ fn a_textured_materials_color_alpha_survives_a_rebuild() {
     }
 }
 
-/// The alpha is set alone: the color, the opacity and the average stay, and
-/// a color set afterwards keeps it. The color attributes of an archive file
-/// hold no alpha, so the color reads opaque from there.
+/// The alpha is set alone: the rest of the color and the opacity stay, and
+/// a color set afterwards keeps it. It is the alpha of the average, which
+/// both containers hold.
 #[test]
 fn a_color_alpha_set_leaves_the_rest() {
     let (mut m, id) = textured();
-    let average = Color::new(10, 20, 30, 200);
     let mut x = m.material_mut(id).unwrap();
-    x.set_texture_average(average).unwrap();
+    x.set_texture_average(Color::new(10, 20, 30, 200)).unwrap();
     x.set_color_alpha(136).unwrap();
+    let want = Color::new(10, 20, 30, 136);
     let r = m.material(id).unwrap();
-    assert_eq!(r.color(), Color::new(1, 2, 3, 136));
-    assert_eq!((r.opacity(), r.texture_average()), (1.0, Some(average)));
-    for (release, alpha) in [(Release::R2017, 136), (Release::LATEST, 255)] {
+    assert_eq!((r.color(), r.texture_average()), (want, Some(want)));
+    assert_eq!(r.opacity(), 1.0);
+    for release in BOTH {
         let back = reread(&m, release);
         let r = only_material(&back);
-        assert_eq!(r.color(), Color::new(1, 2, 3, alpha), "{release}");
-        assert_eq!(r.texture_average(), Some(average), "{release}");
+        assert_eq!(
+            (r.color(), r.texture_average()),
+            (want, Some(want)),
+            "{release}"
+        );
         assert_eq!(r.opacity(), 1.0, "{release}");
     }
     let mut x = m.material_mut(id).unwrap();

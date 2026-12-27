@@ -21,7 +21,7 @@ A row whose counts are all 0 is a value the code handles and no corpus file hold
 | Row | Files | Occurrences | Distinct values | Examples | Remark |
 |---|---|---|---|---|---|
 | opaque DefinitionLayer | 30 | 2589 | 3 | 2013/annotation-order.skp, 2014/annotation-order.skp | a definition's own layer record: known content, unused by SketchUp, dropped by its own conversion |
-| opaque DefinitionMiddle | 3 | 3 | 2 | 2017/house-plus.skp, 2017/house.skp | the bytes of `Def17.mid` not as written (§7.1) |
+| opaque DefinitionMiddle | 0 | 0 | 0 | - | the bytes of `Def17.mid` not as written (§7.1) |
 | opaque GuideTail | 1 | 1 | 1 | 2018/annotation-order.skp | the bytes after a guide line's bounds (§10.3) |
 | opaque LoopConvex | 17 | 406 | 1 | 2013/annotation-order.skp, 2014/annotation-order.skp | a loop's convexity byte, where not as written (§6.3) |
 | opaque StyleItems | 2 | 2 | 2 | 2017/style-sketchy.skp, pairs/probe/style-f32-8.skp | a saved style's items, where not as written (§10.8) |
@@ -223,3 +223,87 @@ A row whose counts are all 0 is a value the code handles and no corpus file hold
 | constant stream rendering +173 | 373 | 422 | 1 | 2013/annotation-order.skp, 2013/box.skp | `01`, pairs with 0x737b; kept while its owner is as read; another value in 0 files |
 | constant stream rendering +206 | 373 | 373 | 2 | 2013/annotation-order.skp, 2013/box.skp | `0000000001000000` after the view's block, shorter in some releases; kept while its owner is as read; another value in 0 files |
 | fixed-length record lengths | - | - | - | - | records of fixed length are read with no check of their length; the catalogue holds pairs, not lengths |
+
+## Reported by SketchUp, not read
+
+Keys that SketchUp's content dumps report and no public getter gives, from `crates/skpwright/tests/read_truth_gaps.txt`.
+
+- `definition.point`: insertion point of a component, as SketchUp reports it
+- `dimension.text_position`: a second position of a dimension's text, as SketchUp reports it
+- `behavior.attributes`: dictionaries of a definition's behavior
+- `model_behavior.attributes`: dictionaries of the model's behavior
+- `loop.attributes`: dictionaries of a face loop
+- `texture.attributes`: dictionaries of a texture
+- `camera.focal_length`: focal length, derived from the field of view
+- `camera.fov_is_height`: whether the field of view is vertical
+- `camera.is_2d`: whether the camera is two-dimensional
+- `scene_camera.focal_length`: focal length of a scene's camera
+- `scene_camera.fov_is_height`: whether a scene's field of view is vertical
+- `scene_camera.is_2d`: whether a scene's camera is two-dimensional
+- `curve.is_polygon`: whether an arc is drawn as a polygon
+- `radial_arc.is_polygon`: whether a radial dimension's arc is drawn as a polygon
+- `radial_dimension.leader_break_point`: where a radial dimension's leader breaks
+- `radial_dimension.plane`: the plane of a radial dimension
+- `definition.casts_shadows`: whether a definition casts shadows
+- `definition.hidden`: whether a definition is hidden
+- `definition.internal`: the definition's internal flag
+- `definition.layer`: the definition's layer
+- `definition.material`: the definition's material
+- `definition.receives_shadows`: whether a definition receives shadows
+- `instance.glued_to`: the face an instance is glued to
+- `face.area`: the area of a face
+- `face.glued_instances`: the instances a face is glued to
+- `face.plane`: the plane of a face
+- `face.texture_projection_back`: back texture projection of a face
+- `face.texture_projection_front`: front texture projection of a face
+- `image.file_name`: the file name of an image
+- `image.normal`: the normal of an image's plane
+- `image.origin`: the origin of an image
+- `image.pixel_size`: the pixel size of an image
+- `image.rotation`: the rotation of an image
+- `texture.pixel_size`: the pixel size of a texture
+- `geo_location.LocationSource`: the source of a geo location
+- `model.active_path`: the open editing context
+- `model.active_style_changed`: whether the active style was modified
+- `model.classifications`: the schema names the model loads
+- `model.datum`: the geodetic datum
+- `model.description`: the model's description
+- `model.georeferenced`: whether the model is georeferenced
+- `model.name`: the model's name
+- `model.product_family`: the product family number
+- `model.styles_active_style`: the name of the active style
+- `model.tags`: the model's tags
+- `model.title`: the model's title
+- `model_behavior.always_faces_camera`: the model behavior's always-faces-camera flag
+- `model_behavior.cuts_opening`: the model behavior's cuts-opening flag
+- `model_behavior.glues_to_surface`: the model behavior's glues-to-surface flag
+- `model_behavior.no_scale_mask`: the model behavior's no-scale mask
+- `model_behavior.shadows_face_sun`: the model behavior's shadows-face-sun flag
+- `model_behavior.snap`: the model behavior's snap value
+- `material.colorize_deltas`: the colorize deltas of a material
+- `material.display_name`: the name a material is shown with
+- `material.material_type`: the type of a material
+- `material.use_alpha`: whether a material uses its alpha
+- `rendering.BandColor`: the band color of the rendering options
+- `rendering.FaceColorMode`: the face color mode of the rendering options
+- `rendering.SectionCutDrawEdges`: whether section cuts draw their edges
+- `rendering.ShowViewName`: whether the view name is shown
+- `scene_rendering.BandColor`: the band color of a scene's rendering options
+- `scene_rendering.FaceColorMode`: the face color mode of a scene's rendering options
+- `scene_rendering.SectionCutDrawEdges`: whether a scene's section cuts draw their edges
+- `scene_rendering.ShowViewName`: whether a scene's view name is shown
+- `scene.label`: the label of a scene
+- `shadows.DayOfYear`: the day of the year of the sun position
+- `shadows.SunDirection`: the sun direction
+- `shadows.SunRise`: the sunrise time
+- `shadows.SunRise_time_t`: the sunrise time as a time_t
+- `shadows.SunSet`: the sunset time
+- `shadows.SunSet_time_t`: the sunset time as a time_t
+- `scene_shadows.DayOfYear`: the day of the year of a scene's sun position
+- `scene_shadows.SunDirection`: a scene's sun direction
+- `scene_shadows.SunRise`: a scene's sunrise time
+- `scene_shadows.SunRise_time_t`: a scene's sunrise time as a time_t
+- `scene_shadows.SunSet`: a scene's sunset time
+- `scene_shadows.SunSet_time_t`: a scene's sunset time as a time_t
+- `text.has_leader`: whether a text has a leader
+- `text.line_weight`: the leader line weight of a text

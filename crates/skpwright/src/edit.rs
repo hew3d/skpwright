@@ -424,10 +424,13 @@ impl MaterialMut<'_> {
 
     /// Set the material's color; the tint of a colorized texture. The alpha
     /// is not taken: see [`set_opacity`](Self::set_opacity) and
-    /// [`set_color_alpha`](Self::set_color_alpha). A textured material's
+    /// [`set_color_alpha`](Self::set_color_alpha). A colorized texture's
     /// [`texture_average`](crate::MaterialRef::texture_average) is held
-    /// apart and does not follow; where it is not set, a write gives the
-    /// image this color as its average.
+    /// apart and does not follow. On a texture that is not colorized the
+    /// color is the average, so both change, as does the second color the
+    /// file holds; where no average is stored, a write gives the image this
+    /// color as its average. Setting the color the material has changes
+    /// nothing.
     pub fn set_color(&mut self, color: Color) -> Result<(), Error> {
         let held = self.model.material(self.id).map(|m| m.color());
         if held.is_some_and(|c| (c.r, c.g, c.b) == (color.r, color.g, color.b)) {
@@ -439,12 +442,29 @@ impl MaterialMut<'_> {
             return Ok(());
         }
         let alpha = held.map_or(255, |c| c.a);
-        self.put_texture_color([r, g, b, alpha]);
+        if let Material::Textured {
+            colorized,
+            avg_rgba,
+            texture_avg_rgba,
+            ..
+        } = self.raw()
+        {
+            if *colorized {
+                *avg_rgba = Some([r, g, b, alpha]);
+            } else {
+                // The second place keeps its own alpha.
+                let second = texture_avg_rgba.map_or(alpha, |c| c[3]);
+                *texture_avg_rgba = Some([r, g, b, second]);
+                if avg_rgba.is_some() {
+                    *avg_rgba = Some([r, g, b, alpha]);
+                }
+            }
+        }
         Ok(())
     }
 
     /// Write the color of a textured material into the raw field that
-    /// [`color`](crate::MaterialRef::color) reads.
+    /// [`color`](crate::MaterialRef::color) reads, and no other.
     fn put_texture_color(&mut self, color: [u8; 4]) {
         if let Material::Textured {
             colorized,
@@ -453,7 +473,7 @@ impl MaterialMut<'_> {
             ..
         } = self.raw()
         {
-            let held = if *colorized {
+            let held = if *colorized || avg_rgba.is_some() {
                 avg_rgba
             } else {
                 texture_avg_rgba
@@ -464,11 +484,15 @@ impl MaterialMut<'_> {
 
     /// Set the alpha of a textured material's stored color, which
     /// [`color`](crate::MaterialRef::color) returns; the opacity is held
-    /// apart. [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid
+    /// apart. On a texture that is not colorized it is the alpha of
+    /// [`texture_average`](crate::MaterialRef::texture_average) too.
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid
     /// material: its alpha is the byte a stream file stores, which
     /// [`set_opacity`](Self::set_opacity) sets to the one the opacity
-    /// gives. The 2026 container holds no alpha for a material's color: a
-    /// write there leaves it out with a note.
+    /// gives. The 2026 container holds the alpha of the average, which for
+    /// a texture that is not colorized is this color with or without a
+    /// stored average, and none for a colorized texture's tint: a write
+    /// there leaves that out with a note.
     pub fn set_color_alpha(&mut self, alpha: u8) -> Result<(), Error> {
         self.textured()?;
         let held = self.model.material(self.id).map(|m| m.color());
@@ -664,17 +688,17 @@ impl MaterialMut<'_> {
     }
 
     /// Set whether the texture is colorized;
-    /// [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid material. No
-    /// color moves: [`color`](crate::MaterialRef::color) and
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid material.
+    /// Turned on, [`color`](crate::MaterialRef::color) and
     /// [`texture_average`](crate::MaterialRef::texture_average) read as
-    /// before; set them afterwards.
+    /// before. Turned off, the color of the texture is its average, and the
+    /// tint is kept as the second color; where no average is stored, the
+    /// color stays the tint. Turned on, the second color a texture held is
+    /// not kept: a colorized texture's two places are the tint and the
+    /// average.
     pub fn set_colorized(&mut self, colorized: bool) -> Result<(), Error> {
         self.textured()?;
         if matches!(self.held(), Material::Textured { colorized: c, .. } if *c != colorized) {
-            let before = self
-                .model
-                .material(self.id)
-                .map(|m| (m.color(), m.texture_average()));
             let held = color_and_average(self.held());
             if let (
                 Some([color, average]),
@@ -693,35 +717,6 @@ impl MaterialMut<'_> {
                     (average, color)
                 };
             }
-            // A value the accessors reported before the toggle and would
-            // report differently now is stored in its field, so the toggle
-            // keeps what they report.
-            let now = self
-                .model
-                .material(self.id)
-                .map(|m| (m.color(), m.texture_average()));
-            if let (Some((color, average)), Some((now_color, now_average))) = (before, now) {
-                let (fix_color, fix_average) = (now_color != color, now_average != average);
-                if let Material::Textured {
-                    colorized,
-                    avg_rgba,
-                    texture_avg_rgba,
-                    ..
-                } = self.raw()
-                {
-                    let (color_field, average_field) = if *colorized {
-                        (avg_rgba, texture_avg_rgba)
-                    } else {
-                        (texture_avg_rgba, avg_rgba)
-                    };
-                    if fix_color {
-                        *color_field = Some([color.r, color.g, color.b, color.a]);
-                    }
-                    if fix_average {
-                        *average_field = average.map(|a| [a.r, a.g, a.b, a.a]);
-                    }
-                }
-            }
         }
         Ok(())
     }
@@ -729,15 +724,12 @@ impl MaterialMut<'_> {
     /// Set the average color of the texture's image
     /// ([`texture_average`](crate::MaterialRef::texture_average)), all four
     /// channels; [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid
-    /// material. The material's [`color`](crate::MaterialRef::color) is held
-    /// apart and does not follow.
+    /// material. A colorized texture's tint does not follow. On any other
+    /// texture this is also its [`color`](crate::MaterialRef::color).
     pub fn set_texture_average(&mut self, average: Color) -> Result<(), Error> {
         self.textured()?;
         let new = Some([average.r, average.g, average.b, average.a]);
-        let Some([color, held]) = color_and_average(self.held()) else {
-            return Ok(());
-        };
-        if held == new {
+        if color_and_average(self.held()).is_some_and(|[_, held]| held == new) {
             return Ok(());
         }
         if let Material::Textured {
@@ -747,14 +739,11 @@ impl MaterialMut<'_> {
             ..
         } = self.raw()
         {
-            if *colorized {
-                *texture_avg_rgba = new;
+            *if *colorized {
+                texture_avg_rgba
             } else {
-                // A color read from the average is held on its own first,
-                // or it would follow.
-                *texture_avg_rgba = Some(color.unwrap_or(NO_AVERAGE));
-                *avg_rgba = new;
-            }
+                avg_rgba
+            } = new;
         }
         Ok(())
     }

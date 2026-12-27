@@ -664,7 +664,7 @@ fn rendering_record(
         u32v(0x7352, 4),
         u8v(0x7353, 0),
         u32v(0x7354, 7),
-        u8v(0x7355, 0),
+        u8v(0x7355, (ro.profiles_only == Some(true)) as u8),
         u8v(0x7356, 0),
         col(0x7357, [0xCC, 0xCC, 0xC9, 0xFF]),
         col(0x7358, [0, 0, 0, 0xFF]),
@@ -1260,10 +1260,9 @@ fn container(
     for (c, &id) in run.curves.iter().zip(&cids) {
         t.note(c.pid, id, ri, is_root);
     }
-    // Member edges per curve, in chain order: a curve record names its
-    // first and last edge (§16.4), which SketchUp checks — a curve whose
-    // ends do not match is dropped on load. A plain curve's ends are
-    // those of its chain, an arc's those of its frame angles.
+    // Member edges per curve: a curve record names its first and last
+    // edge (§16.4), which SketchUp checks — a curve whose ends do not
+    // match is dropped on load.
     let mut member_idx: Vec<Vec<usize>> = vec![Vec::new(); run.curves.len()];
     for (i, e) in m.edges.iter().enumerate() {
         if let Some(c) = e.curve {
@@ -1272,29 +1271,25 @@ fn container(
             }
         }
     }
-    let members: Vec<Vec<u64>> = member_idx
-        .iter()
-        .map(|list| {
-            chain_edges(list, &m.edges)
-                .into_iter()
-                .map(|i| eids[i])
-                .collect()
-        })
-        .collect();
-    // The ends the file named, while both are members (C6).
+    // The ends a 2021+ file named (C6), as read while the curve has the
+    // members read. After an edit of them, and for the pointers of a
+    // release before 4, where the getter takes them and they can be ends.
     let stored = model.carried.entity_order();
     let arc_values = t.arcs.clone();
     let mut curve_record = |i: usize, c: &crate::Curve| {
-        let list = &members[i];
-        let ends = (stored.curve_ends(ri, i, &m.edges))
-            .map(|[first, last]| (eids[first], eids[last]))
-            .or_else(|| {
-                (c.arc.as_ref())
-                    .and_then(|a| arc_end_edges(&member_idx[i], a, m))
-                    .map(|(first, last)| (eids[first], eids[last]))
-            })
-            .or_else(|| list.first().copied().zip(list.last().copied()))
-            .unwrap_or((0, 0));
+        let list = &member_idx[i];
+        // Else the ends `CurveRef::edges` starts from, so that the file
+        // reads in the order the model does.
+        let named = ri.and_then(|r| {
+            let ends = stored.curve_first_ends(r, i, &m.edges)?;
+            if stored.as_read(r, i, list.len()) {
+                return Some((ends[0], ends[1]));
+            }
+            crate::views_mesh::kept_ends(list, c.arc.as_ref(), m, ends)
+        });
+        let ends = named
+            .or_else(|| crate::views_mesh::computed_ends(list, c.arc.as_ref(), m))
+            .map_or((0, 0), |(first, last)| (eids[first], eids[last]));
         let attrs = ri.and_then(|r| t.attributes(crate::Owner::Curve(r, i), None));
         let byte = t.constants.bytes(holder, EntityKind::Curve, 0x4A3A, i);
         Record::kids(
@@ -2474,93 +2469,6 @@ fn bounds_in(
     lo[0].is_finite().then_some([lo, hi])
 }
 
-/// The edges at an arc's start and end angle, which its curve record
-/// names first and last (§16.4) whichever way the edges run and wherever
-/// their storage starts. Each edge is placed by the parameter of its middle,
-/// counted from the middle of the sweep, so a frame a few degrees off its
-/// edges, or a full circle's seam, still finds the nearest edge.
-fn arc_end_edges(members: &[usize], arc: &crate::Arc, m: &crate::Mesh) -> Option<(usize, usize)> {
-    use std::f64::consts::{PI, TAU};
-    let mut sweep = (arc.end_rad - arc.start_rad).rem_euclid(TAU);
-    // A full circle's `(start + TAU) - start` is often a rounding step off
-    // one turn, which leaves a sweep of nearly 0.
-    const ROUNDING: f64 = 1e-9;
-    if !(ROUNDING..=TAU - ROUNDING).contains(&sweep) {
-        sweep = TAU;
-    }
-    let half = arc.start_rad + sweep / 2.0;
-    let place = |i: usize| -> f64 {
-        let e = &m.edges[i];
-        let (a, b) = (m.vertices[e.v0 as usize], m.vertices[e.v1 as usize]);
-        let middle: [f64; 3] = std::array::from_fn(|k| (a[k] + b[k]) / 2.0);
-        let angle = crate::mesh::arc_parameter(arc.center_m, arc.x_axis_m, arc.y_axis_m, middle);
-        (angle - half + PI).rem_euclid(TAU) - PI
-    };
-    let places = || members.iter().map(|&i| (place(i), i));
-    let first = places().min_by(|a, b| a.0.total_cmp(&b.0))?.1;
-    let last = places().max_by(|a, b| a.0.total_cmp(&b.0))?.1;
-    Some((first, last))
-}
-
-/// Order a curve's member edges along the chain they form, in the edges'
-/// own start-to-end direction (§16.4: a curve names its first and last
-/// edge, and SketchUp drops a curve whose chain does not run that way):
-/// the chain starts at the edge whose start vertex is a chain end, and
-/// each next edge is the one starting where the previous ended. A closed
-/// chain starts at the first member; edges that do not connect keep
-/// their order at the end.
-fn chain_edges(members: &[usize], edges: &[crate::MeshEdge]) -> Vec<usize> {
-    if members.len() < 2 {
-        return members.to_vec();
-    }
-    let mut degree: HashMap<u32, usize> = HashMap::new();
-    for &i in members {
-        *degree.entry(edges[i].v0).or_default() += 1;
-        *degree.entry(edges[i].v1).or_default() += 1;
-    }
-    let start = members
-        .iter()
-        .copied()
-        .find(|&i| degree[&edges[i].v0] == 1)
-        .or_else(|| members.iter().copied().find(|&i| degree[&edges[i].v1] == 1))
-        .unwrap_or(members[0]);
-    let mut used = vec![false; edges.len()];
-    let mut out = Vec::with_capacity(members.len());
-    let mut cur = start;
-    let mut at = if degree[&edges[start].v0] == 1 || degree[&edges[start].v1] != 1 {
-        edges[start].v0
-    } else {
-        edges[start].v1
-    };
-    loop {
-        used[cur] = true;
-        out.push(cur);
-        let e = &edges[cur];
-        at = if e.v0 == at { e.v1 } else { e.v0 };
-        // Prefer the edge that starts here; accept one that ends here.
-        let next = members
-            .iter()
-            .copied()
-            .find(|&i| !used[i] && edges[i].v0 == at)
-            .or_else(|| {
-                members
-                    .iter()
-                    .copied()
-                    .find(|&i| !used[i] && edges[i].v1 == at)
-            });
-        match next {
-            Some(n) => cur = n,
-            None => break,
-        }
-    }
-    for &i in members {
-        if !used[i] {
-            out.push(i);
-        }
-    }
-    out
-}
-
 /// A face (§16.4): plane, loops rebuilt from the rings, materials, and
 /// the texture placement in its attribute set, which starts with `head`.
 #[allow(clippy::too_many_arguments)]
@@ -2680,30 +2588,28 @@ fn face_record(
             .collect();
         Record::kids(0x1194, vec![Record::kids(0x1195, uses)])
     };
-    // A ring wound against the stored normal is turned, as the stream
-    // writer turns it, so that both containers hold the same face. A ring
-    // that bounds no area, or has a point that is not finite, is left as
-    // it is: the reader keeps the outer loop as stored and turns every
-    // hole, whatever its sum.
+    // A ring wound the wrong way about the stored normal is turned, as the
+    // stream writer turns it, so that both containers hold the same face:
+    // the outer loop counter-clockwise and a hole clockwise. A ring that
+    // bounds no area, or has a point that is not finite, is left as it is:
+    // the reader keeps every loop as stored, whatever its sum.
     let along = |ring: &[u32]| {
         if crate::stream_build::bounds_no_area(ring, &m.vertices) {
-            return true;
+            return None;
         }
         let w = crate::stream_build::newell(ring, &m.vertices);
         let n = f.normal;
         let d = w[0] * n[0] + w[1] * n[1] + w[2] * n[2];
-        d >= 0.0 || d.is_nan()
+        (!d.is_nan()).then_some(d)
     };
     let mut outer = f.outer.clone();
-    if !along(&outer) {
+    if along(&outer).is_some_and(|d| d < 0.0) {
         outer.reverse();
     }
     let mut loops = vec![loop_of(&outer)];
     for h in &f.holes {
-        // The reader reverses inner loops into its hole convention;
-        // storage order is the opposite.
         let mut r = h.clone();
-        if along(&r) {
+        if along(&r).is_some_and(|d| d > 0.0) {
             r.reverse();
         }
         loops.push(loop_of(&r));
@@ -3749,7 +3655,9 @@ fn build_document(
                         lost_alpha += 1;
                         alpha_subject = Some(index);
                     }
-                } else if texture_avg_rgba.is_some_and(|c| c[3] != 255) {
+                } else if avg_rgba.is_some() && texture_avg_rgba.is_some_and(|c| c[3] != 255) {
+                    // Without a first color the second is written as
+                    // `avgColor`, which holds its alpha.
                     lost_alpha += 1;
                     alpha_subject = Some(index);
                 }

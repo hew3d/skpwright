@@ -17,6 +17,7 @@ and the SDK's acceptance tests parse all of them.
 | [`saves-2021-2025.sha256`](saves-2021-2025.sha256) | The hashes of 267 more confirmed saves of 2021 to 2025 that are not committed. |
 | [`builds.sha256`](builds.sha256) | The hashes of five stream files that are not committed, each the one witness of a structure no committed file holds. See "Stream files pinned by hash" below. |
 | [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
+| [`truth/`](truth/) | What SketchUp Make 2017 reports about each stream-container file of releases 3 to 2017, of `pairs/make2017`, `pairs/make2017-older` and `pairs/anchors`, and about `third-party/theater-2017.skp`: 310 content dumps as gzipped JSON, every property the console offers, nothing cut short. The oracle for the public getters. See [`truth/README.md`](truth/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
 
 ## Checkpoint set

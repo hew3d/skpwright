@@ -275,7 +275,7 @@ fn a_loop_that_bounds_nothing_is_refused_and_adds_nothing() {
 }
 
 #[test]
-fn a_hole_given_in_either_direction_is_stored_counter_clockwise() {
+fn a_hole_given_in_either_direction_is_stored_clockwise() {
     let outer = [
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
@@ -299,7 +299,7 @@ fn a_hole_given_in_either_direction_is_stored_counter_clockwise() {
         assert_eq!(r.normal(), [0.0, 0.0, 1.0]);
         let holes: Vec<Vec<[f64; 3]>> = r.holes().map(|h| h.points().collect()).collect();
         assert_eq!(holes.len(), 1);
-        assert!(cyclic_eq(&holes[0], &ccw), "{holes:?}");
+        assert!(cyclic_eq(&holes[0], &cw), "{holes:?}");
         stored.push(holes[0].clone());
         for release in BOTH {
             let back = reread(&m, release);
@@ -312,7 +312,7 @@ fn a_hole_given_in_either_direction_is_stored_counter_clockwise() {
                 .unwrap()
                 .points()
                 .collect();
-            assert!(cyclic_eq(&got, &ccw), "{release}: {got:?}");
+            assert!(cyclic_eq(&got, &cw), "{release}: {got:?}");
         }
     }
     assert!(cyclic_eq(&stored[0], &stored[1]));
@@ -736,17 +736,24 @@ fn add_curve_refuses_what_is_not_one_chain() {
     assert_eq!(err.kind(), ErrorKind::InvalidInput, "an edge in a curve");
 }
 
+/// The members of the model's one curve in file order, which `add_curve`
+/// arranges and the writers keep; `CurveRef::edges` gives chain order.
+fn members_as_filed(m: &Model) -> Vec<EdgeId> {
+    let c = m.curves(Entities::Root).next().unwrap();
+    (m.edges(Entities::Root))
+        .filter(|&e| m.edge(e).unwrap().curve() == Some(c))
+        .collect()
+}
+
 /// The first end of the first member of the model's one curve.
 fn curve_start(m: &Model) -> [f64; 3] {
-    let c = m.curves(Entities::Root).next().unwrap();
-    let first = m.curve(c).unwrap().edges()[0];
+    let first = members_as_filed(m)[0];
     m.point(m.edge(first).unwrap().ends()[0]).unwrap()
 }
 
 /// The members of the model's one curve run from one to the next.
 fn runs_on(m: &Model) -> bool {
-    let c = m.curves(Entities::Root).next().unwrap();
-    let ends: Vec<_> = (m.curve(c).unwrap().edges().into_iter())
+    let ends: Vec<_> = (members_as_filed(m).into_iter())
         .map(|e| m.edge(e).unwrap().ends())
         .collect();
     ends.windows(2).all(|w| w[0][1] == w[1][0])
@@ -813,8 +820,18 @@ fn an_arc_that_starts_at_neither_end_of_its_chain_is_accepted() {
     let m = add_arc(&points, &far);
     assert!(runs_on(&m));
     assert!(near(curve_start(&m), points[6], 1e-9));
+    // `edges` starts by the arc rule instead, at the other end.
+    let edges_from_first = |m: &Model| {
+        let c = m.curves(Entities::Root).next().unwrap();
+        let first = m.curve(c).unwrap().edges()[0];
+        let ends = m.edge(first).unwrap().ends().map(|v| m.point(v).unwrap());
+        ends.iter().any(|&p| near(p, points[0], 1e-9))
+            && ends.iter().any(|&p| near(p, points[1], 1e-9))
+    };
+    assert!(edges_from_first(&m));
     for release in BOTH {
         read_back(&m, release, &far);
+        assert!(edges_from_first(&reread(&m, release)), "{release}");
     }
 }
 

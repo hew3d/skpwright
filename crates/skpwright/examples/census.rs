@@ -117,7 +117,26 @@ fn undecoded() {
             std::process::exit(1);
         }
     }
-    print!("{}", ledger.document());
+    print!("{}{}", ledger.document(), reported_not_read());
+}
+
+/// The keys of SketchUp's content dumps that no getter gives, as the
+/// section that follows the ledger's table.
+fn reported_not_read() -> String {
+    let mut out = String::from(
+        "\n## Reported by SketchUp, not read\n\n\
+         Keys that SketchUp's content dumps report and no public getter gives, \
+         from `crates/skpwright/tests/read_truth_gaps.txt`.\n\n",
+    );
+    for line in include_str!("../tests/read_truth_gaps.txt").lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, what) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        out.push_str(&format!("- `{key}`: {}\n", what.trim()));
+    }
+    out
 }
 
 fn main() {

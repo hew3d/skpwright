@@ -63,9 +63,9 @@ def sig_2026(c):
     faces = []
     for f in c["faces"].values():
         rings = [ring_2026(c, lp) for lp in f["loops"]]
-        # Inner loops are stored with the opposite sense to the 2017 mesh's
-        # hole rings (which follow the COLLADA export).
-        faces.append((ring_key(rings[0]), tuple(sorted(ring_key(r[::-1]) for r in rings[1:])),
+        # Every loop in the sense it is stored, as the 2017 mesh holds it:
+        # the outer loop counter-clockwise about the normal, a hole clockwise.
+        faces.append((ring_key(rings[0]), tuple(sorted(ring_key(r) for r in rings[1:])),
                       flags26(f["flags"])[2]))
     edges = []
     for e in c["edges"].values():

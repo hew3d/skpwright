@@ -2,7 +2,9 @@
 //! `Model::to_bytes` and `Model::write`, against the golden record of
 //! `crates/skpwright/tests/golden/write.json`, which holds, for 12 files
 //! and each of the 21 releases, the SHA-256 and the notes of what the
-//! writer produced at v0.8.0 for `WriteEnv::new(1700000000, 7)`.
+//! writer produces for `WriteEnv::new(1700000000, 7)`. The record is taken
+//! again when a change to the writer's output is intended, with every
+//! changed cell explained.
 
 use std::path::PathBuf;
 

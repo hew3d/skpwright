@@ -1,15 +1,17 @@
 //! What the public material accessors mean for a texture that is not
 //! colorized (spec §8.1, §16.6).
 //!
-//! The archive container names its two values: `colorRed/Green/Blue` is
-//! the material's color and `avgColor` the image's average. A stream file
-//! holds the average in its first place and the color in its second.
-//! `[Wood Floor Light]` of `house.skp` holds 203,176,126 as the average and
-//! 204,176,127 as the color, in both containers.
+//! The archive container names its two values: `colorRed/Green/Blue` and
+//! `avgColor`. A stream file holds `avgColor` in its first place and the
+//! color attributes in its second. `[Wood Floor Light]` of `house.skp`
+//! holds 203,176,126 in the first and 204,176,127 in the second, in both
+//! containers, and SketchUp reports the first as the material's color.
 //!
-//! `color()` and `set_color` are the color, `texture_average()` and
-//! `set_texture_average` the average. A colorized texture and a material
-//! without a texture hold what the accessors say already.
+//! So `color()` and `texture_average()` of such a texture are the first
+//! place, and the second is carried for a write. `set_color` stores its
+//! color in both places; `set_texture_average` and `set_color_alpha` store
+//! in the first alone. A colorized texture and a material without a texture
+//! hold what the accessors say already.
 #![cfg(feature = "unstable")]
 
 mod common;
@@ -22,7 +24,9 @@ use skpwright::{Color, Document, MaterialId, Model, NoteKind, Release, WriteEnv,
 const WOOD: &str = "[Wood Floor Light]";
 const HOUSES: [&str; 2] = ["2017/house.skp", "2026/house.skp"];
 
-const COLOR: [u8; 4] = [204, 176, 127, 255];
+/// The second place: the color attributes of an archive file.
+const SECOND: [u8; 4] = [204, 176, 127, 255];
+/// The first place, `avgColor`.
 const AVERAGE: [u8; 4] = [203, 176, 126, 255];
 const NEW: [u8; 4] = [40, 50, 60, 255];
 
@@ -119,14 +123,36 @@ fn edited(source: &str, edit: impl FnOnce(&mut skpwright::MaterialMut<'_>)) -> M
 // ----------------------------------------------------------------- reading
 
 #[test]
-fn an_uncolorized_texture_reads_its_color_and_its_average() {
+fn an_uncolorized_texture_reads_the_first_place_as_its_color() {
     for source in HOUSES {
+        let bytes = corpus_bytes(source);
+        assert_eq!(
+            places(&bytes, WOOD),
+            (Some(AVERAGE), Some(SECOND)),
+            "{source}"
+        );
         assert_eq!(
             accessors(&file(source), WOOD),
-            (color(COLOR), Some(color(AVERAGE))),
+            (color(AVERAGE), Some(color(AVERAGE))),
             "{source}"
         );
     }
+}
+
+/// The alpha is the first place's, which SketchUp reports.
+#[test]
+fn the_color_of_an_uncolorized_texture_has_the_alpha_of_the_first_place() {
+    let bytes = corpus_bytes("2017/png-texture.skp");
+    let (first, second) = places(&bytes, "TextureWithAlpha");
+    assert_eq!(
+        (first, second.map(|c| c[3])),
+        (Some([112, 112, 112, 136]), Some(255))
+    );
+    let held = color([112, 112, 112, 136]);
+    assert_eq!(
+        accessors(&file("2017/png-texture.skp"), "TextureWithAlpha"),
+        (held, Some(held))
+    );
 }
 
 /// The accessors agree with what the archive file names.
@@ -140,9 +166,8 @@ fn the_accessors_agree_with_the_attributes_of_every_uncolorized_texture() {
         if r.texture().is_none() || r.colorized() {
             continue;
         }
-        let (_, attrs, average) = attributes(&bytes, r.name());
-        let c = r.color();
-        assert_eq!([c.r, c.g, c.b], attrs, "{}", r.name());
+        let (_, _, average) = attributes(&bytes, r.name());
+        assert_eq!(r.color(), color(average), "{}", r.name());
         assert_eq!(r.texture_average(), Some(color(average)), "{}", r.name());
         seen += 1;
     }
@@ -152,14 +177,14 @@ fn the_accessors_agree_with_the_attributes_of_every_uncolorized_texture() {
 // ----------------------------------------------------------------- setting
 
 #[test]
-fn a_color_set_reaches_the_color_attributes() {
+fn a_color_set_reaches_the_color_attributes_and_avg_color() {
     for source in HOUSES {
         let m = edited(source, |x| x.set_color(color(NEW)).unwrap());
-        let want = (color(NEW), Some(color(AVERAGE)));
+        let want = (color(NEW), Some(color(NEW)));
         assert_eq!(accessors(&m, WOOD), want, "{source}");
         let bytes = written(&m, Release::LATEST);
         let (_, attrs, average) = attributes(&bytes, WOOD);
-        assert_eq!((attrs, average), (rgb(NEW), AVERAGE), "{source}");
+        assert_eq!((attrs, average), (rgb(NEW), NEW), "{source}");
         assert_eq!(
             accessors(&Model::parse(&bytes).unwrap(), WOOD),
             want,
@@ -169,43 +194,46 @@ fn a_color_set_reaches_the_color_attributes() {
 }
 
 #[test]
-fn a_color_set_reaches_the_second_place_of_a_stream_file() {
+fn a_color_set_reaches_both_places_of_a_stream_file() {
     for source in HOUSES {
         let m = edited(source, |x| x.set_color(color(NEW)).unwrap());
         let bytes = written(&m, Release::R2017);
-        assert_eq!(places(&bytes, WOOD), (Some(AVERAGE), Some(NEW)), "{source}");
+        assert_eq!(places(&bytes, WOOD), (Some(NEW), Some(NEW)), "{source}");
         assert_eq!(
             accessors(&Model::parse(&bytes).unwrap(), WOOD),
-            (color(NEW), Some(color(AVERAGE))),
+            (color(NEW), Some(color(NEW))),
             "{source}"
         );
     }
 }
 
-/// The color the average has already is a change of the color.
+/// Setting the color a material reads moves neither place; the value of the
+/// second place is a change.
 #[test]
-fn the_color_can_be_set_to_the_average() {
+fn only_a_change_of_the_color_moves_the_places() {
     for source in HOUSES {
-        let m = edited(source, |x| x.set_color(color(AVERAGE)).unwrap());
-        let bytes = written(&m, Release::R2017);
-        assert_eq!(
-            places(&bytes, WOOD),
-            (Some(AVERAGE), Some(AVERAGE)),
-            "{source}"
-        );
+        for (set, want) in [(AVERAGE, (AVERAGE, SECOND)), (SECOND, (SECOND, SECOND))] {
+            let m = edited(source, |x| x.set_color(color(set)).unwrap());
+            let bytes = written(&m, Release::R2017);
+            assert_eq!(
+                places(&bytes, WOOD),
+                (Some(want.0), Some(want.1)),
+                "{source}"
+            );
+        }
     }
 }
 
 #[test]
-fn an_average_set_reaches_the_average_and_leaves_the_color() {
+fn an_average_set_is_the_color_and_leaves_the_second_place() {
     for source in HOUSES {
         let m = edited(source, |x| x.set_texture_average(color(NEW)).unwrap());
-        let want = (color(COLOR), Some(color(NEW)));
+        let want = (color(NEW), Some(color(NEW)));
         assert_eq!(accessors(&m, WOOD), want, "{source}");
 
         let bytes = written(&m, Release::LATEST);
         let (_, attrs, average) = attributes(&bytes, WOOD);
-        assert_eq!((attrs, average), (rgb(COLOR), NEW), "{source}");
+        assert_eq!((attrs, average), (rgb(SECOND), NEW), "{source}");
         assert_eq!(
             accessors(&Model::parse(&bytes).unwrap(), WOOD),
             want,
@@ -213,7 +241,7 @@ fn an_average_set_reaches_the_average_and_leaves_the_color() {
         );
 
         let bytes = written(&m, Release::R2017);
-        assert_eq!(places(&bytes, WOOD), (Some(NEW), Some(COLOR)), "{source}");
+        assert_eq!(places(&bytes, WOOD), (Some(NEW), Some(SECOND)), "{source}");
     }
 }
 
@@ -230,29 +258,47 @@ fn set_color_and_set_material_color_write_the_same_attributes() {
     assert_eq!(attributes(&by_document, WOOD), attributes(&by_model, WOOD));
     assert_eq!(
         accessors(&Model::parse(&by_document).unwrap(), WOOD),
-        (color(NEW), Some(color(AVERAGE)))
+        (color(NEW), Some(color(NEW)))
     );
+}
+
+/// A color the material already reads changes no color attribute through
+/// either editor.
+#[test]
+fn the_color_the_material_reads_moves_no_attribute_through_either_editor() {
+    let bytes = corpus_bytes("2026/house.skp");
+    let mut document = Document::parse(&bytes).unwrap();
+    document
+        .set_material_color(WOOD, rgb(AVERAGE), 1.0)
+        .unwrap();
+    let by_document = document.to_bytes().unwrap();
+    assert_eq!(attributes(&by_document, WOOD), attributes(&bytes, WOOD));
+    let by_model = written(
+        &edited("2026/house.skp", |x| x.set_color(color(AVERAGE)).unwrap()),
+        Release::LATEST,
+    );
+    assert_eq!(attributes(&by_document, WOOD), attributes(&by_model, WOOD));
 }
 
 // ---------------------------------------------------------------- colorized
 
 #[test]
-fn a_toggle_to_colorized_moves_no_attribute() {
+fn a_toggle_to_colorized_takes_the_color_as_the_tint() {
     for source in HOUSES {
         let m = edited(source, |x| x.set_colorized(true).unwrap());
         let bytes = written(&m, Release::LATEST);
         assert_eq!(
             attributes(&bytes, WOOD),
-            ("2".to_string(), rgb(COLOR), AVERAGE),
+            ("2".to_string(), rgb(AVERAGE), AVERAGE),
             "{source}"
         );
     }
 }
 
-/// What the accessors report stays through a toggle, and a second toggle
-/// gives the file's own values back.
+/// What the accessors report stays through a toggle on and off again; the
+/// second place then holds the color they report.
 #[test]
-fn a_toggle_and_back_writes_the_values_of_the_file() {
+fn a_toggle_and_back_writes_what_the_accessors_report() {
     for source in HOUSES {
         let before = accessors(&file(source), WOOD);
         let mut m = edited(source, |x| x.set_colorized(true).unwrap());
@@ -264,13 +310,13 @@ fn a_toggle_and_back_writes_the_values_of_the_file() {
         let bytes = written(&m, Release::LATEST);
         assert_eq!(
             attributes(&bytes, WOOD),
-            ("1".to_string(), rgb(COLOR), AVERAGE),
+            ("1".to_string(), rgb(AVERAGE), AVERAGE),
             "{source}"
         );
         let bytes = written(&m, Release::R2017);
         assert_eq!(
             places(&bytes, WOOD),
-            (Some(AVERAGE), Some(COLOR)),
+            (Some(AVERAGE), Some(AVERAGE)),
             "{source}"
         );
     }
@@ -298,22 +344,20 @@ fn a_colorized_texture_reads_as_before() {
 
 // ------------------------------------------------------------- the image
 
-/// A material without a set color holds its color apart from its average
-/// all the same.
+/// The average of a material without a set color is its color too.
 #[test]
-fn an_average_set_on_a_new_texture_leaves_the_color() {
+fn an_average_set_on_a_new_texture_is_its_color() {
     let image = file("2026/house.skp");
     let image = image.material(id(&image, WOOD)).unwrap().texture().unwrap();
     let mut m = Model::new();
     let brick = m
         .add_textured_material("Brick", image.image().to_vec(), [10.0, 10.0])
         .unwrap();
-    let before = m.material(brick).unwrap().color();
     m.material_mut(brick)
         .unwrap()
         .set_texture_average(color(NEW))
         .unwrap();
-    assert_eq!(accessors(&m, "Brick"), (before, Some(color(NEW))));
+    assert_eq!(accessors(&m, "Brick"), (color(NEW), Some(color(NEW))));
 }
 
 /// A new image keeps the material's color and clears the average of the
@@ -329,7 +373,7 @@ fn a_new_image_keeps_the_color() {
         let m = edited(source, |x| {
             x.set_texture(Some((bytes, image.size()))).unwrap();
         });
-        assert_eq!(accessors(&m, WOOD), (color(COLOR), None), "{source}");
+        assert_eq!(accessors(&m, WOOD), (color(AVERAGE), None), "{source}");
     }
 }
 
@@ -337,31 +381,24 @@ fn a_new_image_keeps_the_color() {
 fn a_texture_taken_away_leaves_the_color() {
     for source in HOUSES {
         let m = edited(source, |x| x.set_texture(None).unwrap());
-        assert_eq!(accessors(&m, WOOD), (color(COLOR), None), "{source}");
+        assert_eq!(accessors(&m, WOOD), (color(AVERAGE), None), "{source}");
     }
 }
 
 // --------------------------------------------------------------- the alpha
 
-/// The alpha of the color of an uncolorized texture is that of the second
-/// place. An archive file has no place for it and the write says so.
+/// The alpha of the color of an uncolorized texture is that of the first
+/// place, which both containers hold.
 #[test]
-fn a_color_alpha_set_is_the_alpha_of_the_second_place() {
+fn a_color_alpha_set_is_the_alpha_of_the_first_place() {
     for source in HOUSES {
         let m = edited(source, |x| x.set_color_alpha(136).unwrap());
-        let [r, g, b, _] = COLOR;
+        let [r, g, b, _] = AVERAGE;
         let held = [r, g, b, 136];
-        assert_eq!(
-            accessors(&m, WOOD),
-            (color(held), Some(color(AVERAGE))),
-            "{source}"
-        );
+        let want = (color(held), Some(color(held)));
+        assert_eq!(accessors(&m, WOOD), want, "{source}");
         let bytes = written(&m, Release::R2017);
-        assert_eq!(
-            places(&bytes, WOOD),
-            (Some(AVERAGE), Some(held)),
-            "{source}"
-        );
+        assert_eq!(places(&bytes, WOOD), (Some(held), Some(SECOND)), "{source}");
 
         let options = WriteOptions::new()
             .release(Release::LATEST)
@@ -371,12 +408,66 @@ fn a_color_alpha_set_is_the_alpha_of_the_second_place() {
         assert!(
             out.notes
                 .iter()
-                .any(|n| n.kind() == NoteKind::MaterialColorAlpha),
+                .all(|n| n.kind() != NoteKind::MaterialColorAlpha),
             "{source}: {:?}",
             out.notes
         );
         let (_, attrs, average) = attributes(&out.bytes, WOOD);
-        assert_eq!((attrs, average), (rgb(COLOR), AVERAGE), "{source}");
+        assert_eq!((attrs, average), (rgb(SECOND), held), "{source}");
+        assert_eq!(
+            accessors(&Model::parse(&out.bytes).unwrap(), WOOD),
+            want,
+            "{source}"
+        );
+    }
+}
+
+/// The one color of a texture that stores no average is written as
+/// `avgColor`, alpha and all, so no alpha is lost.
+#[test]
+fn the_alpha_of_a_color_without_an_average_is_written_and_not_noted() {
+    let replaced = edited("2026/house.skp", |x| {
+        x.set_color_alpha(136).unwrap();
+        x.set_texture(Some((wood_image(), [10.0, 10.0]))).unwrap();
+    });
+    let mut built = Model::new();
+    let brick = built
+        .add_textured_material("Brick", wood_image(), [10.0, 10.0])
+        .unwrap();
+    let mut x = built.material_mut(brick).unwrap();
+    x.set_color(color(SET)).unwrap();
+    x.set_color_alpha(136).unwrap();
+    let [r, g, b, _] = AVERAGE;
+    let [sr, sg, sb, _] = SET;
+    let mut png = file("2017/png-texture.skp");
+    let clear = id(&png, "TextureWithAlpha");
+    png.material_mut(clear)
+        .unwrap()
+        .set_texture(Some((wood_image(), [10.0, 10.0])))
+        .unwrap();
+    for (m, name, want) in [
+        (replaced, WOOD, [r, g, b, 136]),
+        (built, "Brick", [sr, sg, sb, 136]),
+        (png, "TextureWithAlpha", [112, 112, 112, 136]),
+    ] {
+        assert_eq!(accessors(&m, name), (color(want), None), "{name}");
+        let options = WriteOptions::new()
+            .release(Release::LATEST)
+            .env(WriteEnv::new(1_700_000_000, 7))
+            .unchecked();
+        let out = m.to_bytes(&options).unwrap();
+        assert!(
+            out.notes
+                .iter()
+                .all(|n| n.kind() != NoteKind::MaterialColorAlpha),
+            "{name}: {:?}",
+            out.notes
+        );
+        assert_eq!(
+            accessors(&Model::parse(&out.bytes).unwrap(), name).0,
+            color(want),
+            "{name}"
+        );
     }
 }
 
@@ -445,7 +536,7 @@ fn a_read_texture_given_a_new_image_writes_its_color_as_the_average() {
         let m = edited(source, |x| {
             x.set_texture(Some((bytes, image.size()))).unwrap();
         });
-        writes_the_color_as_the_average(&m, WOOD, COLOR, source);
+        writes_the_color_as_the_average(&m, WOOD, AVERAGE, source);
     }
 }
 
@@ -491,16 +582,21 @@ fn colorized_without_color_attributes() -> Model {
     Model::parse(&d.write().unwrap()).unwrap()
 }
 
-/// The accessors and the color attributes stay through a toggle off, and
-/// through the toggle on again.
+/// Toggled off, the average is the color; the toggle on again keeps what
+/// the accessors report then.
 #[test]
-fn a_toggle_of_a_colorized_texture_without_a_tint_keeps_its_color() {
+fn a_toggle_of_a_colorized_texture_without_a_tint_takes_its_average() {
     const AVG: [u8; 4] = [192, 192, 192, 255];
     let mut m = colorized_without_color_attributes();
-    let held = (color(GREY), Some(color(AVG)));
-    assert_eq!(accessors(&m, "*1"), held, "the source");
+    assert_eq!(
+        accessors(&m, "*1"),
+        (color(GREY), Some(color(AVG))),
+        "the source"
+    );
     let tint = id(&m, "*1");
 
+    // Without the tint, the texture's color is its average.
+    let held = (color(AVG), Some(color(AVG)));
     for (colorized, kind) in [(false, "1"), (true, "2")] {
         m.material_mut(tint)
             .unwrap()
@@ -509,7 +605,7 @@ fn a_toggle_of_a_colorized_texture_without_a_tint_keeps_its_color() {
         assert_eq!(accessors(&m, "*1"), held, "colorized {colorized}");
         assert_eq!(
             attributes(&written(&m, Release::LATEST), "*1"),
-            (kind.to_string(), rgb(GREY), AVG),
+            (kind.to_string(), rgb(AVG), AVG),
             "colorized {colorized}"
         );
     }
@@ -518,7 +614,7 @@ fn a_toggle_of_a_colorized_texture_without_a_tint_keeps_its_color() {
 // --------------------------------------------------------------- the notes
 
 /// What a stream file holds for a textured material without its image is
-/// the second place, the material's color.
+/// the material's color.
 #[test]
 fn the_note_on_a_texture_without_its_image_names_the_color() {
     let mut raw = file("2017/house.skp").as_raw().clone();
@@ -537,6 +633,8 @@ fn the_note_on_a_texture_without_its_image_names_the_color() {
         .env(WriteEnv::new(1_700_000_000, 7))
         .unchecked();
     let out = Model::from_raw(raw).to_bytes(&options).unwrap();
+    let back = Model::parse(&out.bytes).unwrap();
+    assert_eq!(accessors(&back, WOOD), (color(AVERAGE), None));
     let notes: Vec<_> = out
         .notes
         .iter()

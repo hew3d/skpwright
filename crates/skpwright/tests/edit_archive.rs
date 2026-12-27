@@ -262,3 +262,127 @@ fn setting_the_camera_back_is_identity() {
     assert_eq!(diff.len(), 1, "{diff:?}");
     assert_eq!(diff[0].0.last(), Some(&0x34C4));
 }
+
+/// The setter stores the inches the camera holds, as the model writer
+/// does, also where they differ from the stored ones in the last bits.
+#[test]
+fn setting_the_camera_stores_the_inches_it_holds() {
+    let bytes = corpus("2026/box.skp");
+    // Neither length comes back from its meters.
+    let x = 5.67_f64;
+    let y = f64::from_bits(x.to_bits() + 1);
+    let mut doc = Document::open(&bytes).unwrap();
+    let mut cam = Model::parse(&bytes).unwrap().camera.unwrap();
+    for inches in [x, y] {
+        cam.set_eye_in([inches, 1.0, 2.0]);
+        cam.set_target_in([0.0, inches, 0.0]);
+        cam.set_parallel_height_in(inches);
+        doc.set_camera(&cam).unwrap();
+        let data = doc.entry("model.dat").unwrap();
+        let count = |v: [f64; 1]| {
+            let want = v[0].to_le_bytes();
+            data.windows(8).filter(|w| *w == want).count()
+        };
+        assert_eq!(count([inches]), 3, "{inches:?}");
+    }
+}
+
+/// A material whose document states no color takes the one set.
+#[test]
+fn a_material_without_color_attributes_takes_a_color() {
+    let bytes = corpus("2026/box.skp");
+    let mut doc = Document::open(&bytes).unwrap();
+    let entry = doc
+        .entry_names()
+        .into_iter()
+        .find(|n| n.starts_with("materials/") && n.ends_with("/material.xml"))
+        .unwrap()
+        .to_string();
+    let mut xml = String::from_utf8(doc.entry(&entry).unwrap().to_vec()).unwrap();
+    let held = xml.split(" name=\"").nth(1).unwrap();
+    let name = held[..held.find('"').unwrap()].to_string();
+    for attr in ["colorRed", "colorGreen", "colorBlue", "trans", "useTrans"] {
+        let key = format!(" {attr}=\"");
+        let start = xml.find(&key).unwrap();
+        let end = start + key.len() + xml[start + key.len()..].find('"').unwrap() + 1;
+        xml.replace_range(start..end, "");
+    }
+    doc.set_entry(&entry, xml.into_bytes());
+    doc.set_material_color(&name, [1, 2, 3], 0.25).unwrap();
+    // The document written finds its material again, open and reopened.
+    doc.set_material_color(&name, [4, 5, 6], 0.75).unwrap();
+    let mut doc = Document::open(&doc.write().unwrap()).unwrap();
+    doc.set_material_color(&name, [10, 20, 30], 0.5).unwrap();
+    let again = Model::parse(&doc.write().unwrap()).unwrap();
+    let got = again.materials.iter().find_map(|m| match m {
+        skpwright::unstable::raw::Material::Solid {
+            name: n,
+            rgba,
+            opacity,
+            ..
+        } if *n == name => Some(([rgba[0], rgba[1], rgba[2]], *opacity)),
+        _ => None,
+    });
+    let (rgb, opacity) = got.expect("the solid material");
+    assert_eq!(rgb, [10, 20, 30]);
+    assert!((opacity - 0.5).abs() < 1e-9, "{opacity}");
+}
+
+/// Where the value of the one record `tag` of `dat` naming one of `ids`
+/// is.
+fn one_naming(dat: &[u8], tag: u16, ids: &[u32]) -> std::ops::Range<usize> {
+    let mut at = dat.windows(2).enumerate().filter_map(|(i, w)| {
+        let len = u32::from_le_bytes(dat.get(i + 2..i + 6)?.try_into().ok()?) as usize;
+        let at =
+            (w == tag.to_le_bytes() && (1..=4).contains(&len)).then_some(i + 6..i + 6 + len)?;
+        ids.contains(&id_of(dat.get(at.clone())?)).then_some(at)
+    });
+    let found = at.next().expect("the record");
+    assert!(at.next().is_none(), "{tag:#06x} twice");
+    found
+}
+
+/// A record's value as an id.
+fn id_of(value: &[u8]) -> u32 {
+    let mut id = [0; 4];
+    id[..value.len()].copy_from_slice(value);
+    u32::from_le_bytes(id)
+}
+
+/// The ends a 2021+ file names for a curve are written back as read while
+/// the curve is as read, those the getter would reject too.
+#[test]
+fn the_ends_of_an_unedited_curve_are_written_as_read() {
+    let bytes = corpus("2026/arc.skp");
+    let model = Model::parse(&bytes).unwrap();
+    let root = (model.geometry.iter()).find(|r| r.def_index.is_none());
+    let edges: Vec<_> = (root.unwrap().mesh.edges.iter())
+        .filter(|e| e.curve.is_some())
+        .collect();
+    let ids: Vec<u32> = edges.iter().map(|e| e.pid).collect();
+    let shared = |v: u32| edges.iter().filter(|e| e.v0 == v || e.v1 == v).count() > 1;
+    let inner = |v0, v1| shared(v0) && shared(v1);
+    let mut ends = edges.iter().filter(|e| !inner(e.v0, e.v1)).map(|e| e.pid);
+    let (a, z) = (ends.next().unwrap(), ends.next().unwrap());
+    let mid = edges.iter().find(|e| inner(e.v0, e.v1)).unwrap().pid;
+    let named = |dat: &[u8]| [0x4A3B, 0x4A3C].map(|tag| id_of(&dat[one_naming(dat, tag, &ids)]));
+    // A first edge inside the open chain, a last one there, and one edge
+    // named twice.
+    for pair in [[mid, z], [a, mid], [a, a]] {
+        let mut doc = Document::open(&bytes).unwrap();
+        let mut dat = doc.entry("model.dat").unwrap().to_vec();
+        for (tag, pid) in [0x4A3B, 0x4A3C].into_iter().zip(pair) {
+            let at = one_naming(&dat, tag, &ids);
+            let width = at.len();
+            dat[at].copy_from_slice(&pid.to_le_bytes()[..width]);
+        }
+        doc.set_entry("model.dat", dat);
+        let written = skpwright::Model::parse(&doc.write().unwrap())
+            .unwrap()
+            .to_bytes(&skpwright::WriteOptions::new())
+            .unwrap()
+            .bytes;
+        let written = Document::open(&written).unwrap();
+        assert_eq!(named(written.entry("model.dat").unwrap()), pair);
+    }
+}

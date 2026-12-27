@@ -819,7 +819,8 @@ fn undecoded_fields_follow_their_definition() {
     let held = renamed.carried.matching(&renamed);
     assert!(held.opaque(field, at).is_none());
     assert!(held.opaque_dropped(field, at).is_some());
-    assert!(m.carried.opaque_count() > 0);
+    // The writer's own bytes are every counted field of this file.
+    assert_eq!(m.carried.opaque_count(), 0);
 }
 
 /// The loop byte of a face follows its new fingerprint.

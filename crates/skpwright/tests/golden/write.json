@@ -44,35 +44,36 @@
       },
       "2021": {
         "notes": [],
-        "sha256": "6533bfd7b009961e6a1c32e68e4952055aad3b93df4f55eae0d2bb0709ed71b4"
+        "sha256": "99e917ec6b46ae40d83ac27a832a6a1accbf25fe68c3dd72bd986ae476c2d047"
       },
       "2022": {
         "notes": [],
-        "sha256": "20c9ddf25e9657c70fc013cbabdd430fb85f8501cc32d3da9cc457c778de5896"
+        "sha256": "3cc52ae910093bb26d4e2a4bcbf47ef0ac8e437fbeaf0d9f74b0a23875e26f40"
       },
       "2023": {
         "notes": [],
-        "sha256": "b3d42451cdefcd1ba04cd3f03f4fab689cb1e1a4a6aa92fc483cfa26a3b888c6"
+        "sha256": "a8b0095308c978f267d65dba2b51b69ca4bc90dd31352d51b87e58f258679341"
       },
       "2024": {
         "notes": [],
-        "sha256": "4572a7838c6c9675d483e1d3739fc0da8fc3c7f837cffdbd77efe6247a09a14e"
+        "sha256": "99a6d966ab1f59f6b3962556afd42d2e6a24f40e1093c6719af57edaecad5cbf"
       },
       "2025": {
         "notes": [],
-        "sha256": "3eef656993f2934fcc4e95697f6e2dc386ef53487c29ba53dad942f8bc953c96"
+        "sha256": "e18082103687e626151ae2bf0a836c82f4db3481d6421758764a0b4857e7c7fe"
       },
       "2026": {
         "notes": [],
-        "sha256": "aa2da341417106b4a2f9a789b8554e46f039f1a5cf96af54463dc8cb983b9e3a"
+        "sha256": "77b482017266925d910ff8d4f1d65a9939a0eba2abf4cadef33e6ef6af5b4da8"
       },
       "2027": {
         "notes": [],
-        "sha256": "c63859e8425be9d9ce27a16e4de2cefe2bb8158b260a3d2de5fa3f26c1d7cc33"
+        "sha256": "3e4fa82e1650193ad4188ebdbe67306691745b949eac1b961591697e11af7b4b"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
@@ -88,6 +89,7 @@
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -141,96 +143,90 @@
           "instance identifiers are not stored by release 13; 66 instances are written without theirs",
           "classification schemas are not stored by release 13; 1 are left out"
         ],
-        "sha256": "c0901916a9bc584ba9ffec4ad88ac111746b12f95d6a57799c45f6b61149f704"
+        "sha256": "8f6397555990a5afde74c494accfb12728d0d07da11dc4043c02f4ecbd2eac4b"
       },
       "2014": {
         "notes": [
           "persistent ids are not stored by release 14; SketchUp assigns new ones"
         ],
-        "sha256": "b168064fdb740bd1daf4b47788438014a8d6b92ace2b39b27f322904e48cebfa"
+        "sha256": "fa58c84be2e99633d91f0089df19ccde34c8a249798c8fc8e439188708d8cdc4"
       },
       "2015": {
         "notes": [
           "persistent ids are not stored by release 15; SketchUp assigns new ones"
         ],
-        "sha256": "ec63e2f9167a52c5b5fd8aa34a337783d9cf818abe4bc442a16b2199e70523f1"
+        "sha256": "3036dc6481698ec22c220c145d563de59de1cf8250522e79b6430234480e2b66"
       },
       "2016": {
         "notes": [
           "persistent ids are not stored by release 16; SketchUp assigns new ones"
         ],
-        "sha256": "bf784f2e1f2c96098a265125ecedad98b0ad878740a6f47f87cb9ba2506e56cd"
+        "sha256": "b9c1f9fbb3b81b58202eaa060bb971d788c8674c4346a4ddd3efa03f5a2442f9"
       },
       "2017": {
         "notes": [],
-        "sha256": "12f1c1702768427961e5a8ca6450cad82ee5d81e4e3270890f37f3b5637dffeb"
+        "sha256": "f4bd97ba83190376fc8a61730dd2497b67fb3c557b0c19b467f96a3c8403d325"
       },
       "2018": {
         "notes": [],
-        "sha256": "0e62b1653c3a9fa96bb6393106b0b0ab5fed86006cff61fec2d9ff965faf2b1f"
+        "sha256": "0b0e92c82cdb353f94302740d2936f3150102a43a76c427076fca39b95c36a9b"
       },
       "2019": {
         "notes": [],
-        "sha256": "b2e5141fe0291dd2cd041d250e31893b71bee8b8eee99a201badd216ce6d3e5c"
+        "sha256": "6e9ae7a91d05df4f904d225b48e9bcd50e541a9deb0e17c340bc3f11c00df404"
       },
       "2020": {
         "notes": [],
-        "sha256": "efb34cc3f7a1496362f6076011adff37239e135178b163fa3a26d16da794ccc9"
+        "sha256": "484edff396414053faa9c89a9f1c0c26615a0145fa2eaf2271054c31b3f88a7b"
       },
       "2021": {
         "notes": [
-          "4 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "4 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "19f9ca57a4c9b87a028b05d1da147ff07cea378d70293613d5b29d85e77eb701"
+        "sha256": "f1c400576f4e45c5a95984d4d4db78ff7480cdda5d06307d5961e155dfc4c4ef"
       },
       "2022": {
         "notes": [
-          "4 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "4 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "41e765bcda1cc4266c864b696fc1bd8a8753388f73ace12a8ef9d403c99d8abb"
+        "sha256": "650fa978245891fac08b533271b3c9cb3f05453c9ef8cdc5270f689aa63b6188"
       },
       "2023": {
         "notes": [
-          "4 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "4 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "ab5ab570b9c471b6df4bedd98de77bcde3d34a4541539ad5ca65137ed5b5e786"
+        "sha256": "1bb7ad62cdb1266d4c7bd3c7f0857c5ed8106b66f5e686d70cad3593875c3d8f"
       },
       "2024": {
         "notes": [
-          "4 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "4 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "ee82c7d9afa4f35a9bd88aa5ac53c8cff1d970f82acfcbb0df6616585ca588df"
+        "sha256": "e34e05aeb9d7eff219d946b6c5614ab61f42c1718b599156e95eeb9de77cd2b6"
       },
       "2025": {
         "notes": [
-          "4 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "4 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "90a1522da4c8bf379bcac2710d018010c9efb475c20e4c1b287c2b80ed6b6158"
+        "sha256": "6cc34010161f8329dae8f9f7aeef2b04624ba962c80364b0690b69af89bbc349"
       },
       "2026": {
         "notes": [
-          "4 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "4 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "833ed7d6dcb3733eebb2e09edf46c8dcb4f70a25a34e3b80f1ac608bffe76d34"
+        "sha256": "f835c50dc79c61f58a3ae45763f6393e1e2d22003fefd59a7d9082a9c5460098"
       },
       "2027": {
         "notes": [
-          "4 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "4 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "6e61619ecf37f4a2e88874a1b31858b589b60ff9ec0aea92283c0a2d08945c14"
+        "sha256": "57de806308a83506c85729028f5a3a3363cb0c40414e4ecdfe43f17bf881e55e"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
           "instance identifiers are not stored by release 3; 66 instances are written without theirs",
           "scene thumbnails are not stored by release 3; 2 scenes are written without theirs",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the distance from a camera to its target is not stored by release 3; 3 cameras are written with the target one inch from the eye",
@@ -244,13 +240,14 @@
           "attribute dictionaries are not stored by release 3; 5 are left out",
           "texture placements are not stored by release 3; 36 faces are written without theirs"
         ],
-        "sha256": "65cd007cb227d242d5a0e0827fe7a8e10868cabca253a992e9f0dbcb2324c7fd"
+        "sha256": "4890a553fbc50f0413dff5120092d842a0e66963d13324f5ef00d176e61a86d2"
       },
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
           "instance identifiers are not stored by release 4; 66 instances are written without theirs",
           "scene thumbnails are not stored by release 4; 2 scenes are written without theirs",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -261,7 +258,7 @@
           "JPEG qualities are not stored by release 4",
           "classification schemas are not stored by release 4; 1 are left out"
         ],
-        "sha256": "9e1b550cca8fa2aacf0052e9b30d5e132381d1ddb08c4817cb3d4ee25d4be628"
+        "sha256": "113e41ffa5c0143c2f8aac191f467b9ec816eb595bd18153ec6782ebfc0442f0"
       },
       "5": {
         "notes": [
@@ -277,7 +274,7 @@
           "JPEG qualities are not stored by release 5",
           "classification schemas are not stored by release 5; 1 are left out"
         ],
-        "sha256": "1cf77ce0976d29dc0c9e35b988b53c107ee64b22231f12b16629b0786475aca6"
+        "sha256": "66920557d6a380a5c10bdff1747df7467fc878d821db25d1ad1066b28b71bca4"
       },
       "6": {
         "notes": [
@@ -289,7 +286,7 @@
           "dictionary flags are not stored by release 6",
           "classification schemas are not stored by release 6; 1 are left out"
         ],
-        "sha256": "5d89da4b082d229c2c1cf3b0d54338b8e94ef479528358323db986919fb100c2"
+        "sha256": "f61335940cddb9abc066630f8c9cd0eb5e026c90f3ffab3f9cc326b66ba9d0dd"
       },
       "7": {
         "notes": [
@@ -298,7 +295,7 @@
           "scene thumbnails are not stored by release 7; 2 scenes are written without theirs",
           "classification schemas are not stored by release 7; 1 are left out"
         ],
-        "sha256": "b03dbdd05d9a77526ddead23e088782a56c7dd64773710d31f4400952e039e3f"
+        "sha256": "c9f633c0b1a9a77ab76d458f6dbb879dd63fb8f5157e38ad87f50c64dc8b98e0"
       },
       "8": {
         "notes": [
@@ -306,7 +303,7 @@
           "instance identifiers are not stored by release 8; 66 instances are written without theirs",
           "classification schemas are not stored by release 8; 1 are left out"
         ],
-        "sha256": "fabfa00a1c391e3132d08b4a28a0d99aaa4576ec625b298ca499e626dbd35ddf"
+        "sha256": "cc7114172e967a949e613663187bf75c863bf9c3ce8b2c84394ab521c0d9427c"
       }
     },
     "corpus/2017/house.skp": {
@@ -316,95 +313,89 @@
           "instance identifiers are not stored by release 13; 65 instances are written without theirs",
           "classification schemas are not stored by release 13; 1 are left out"
         ],
-        "sha256": "d81cbf4d76175a044ef653ca8960e73dee0db9712eb2b42f8a2bb94ff541b799"
+        "sha256": "184f4ef4bdcc1cb6c15503fc1646bba23c98f820b1c0866ce3c1230f7b90bf12"
       },
       "2014": {
         "notes": [
           "persistent ids are not stored by release 14; SketchUp assigns new ones"
         ],
-        "sha256": "044b81fc037d76908e5216209ad6c56f78f8c0dfd0dfe1b4fbdb480ca3ddc232"
+        "sha256": "2e7ee902068630f63d9b2ef4a006e4d6c60f9cdc6c9d1bb2f2dd8e5d99c0843a"
       },
       "2015": {
         "notes": [
           "persistent ids are not stored by release 15; SketchUp assigns new ones"
         ],
-        "sha256": "6eaa29591d7cf09ad00dcdd640aae877d583a3fdc0275d98085002bb6f4aa228"
+        "sha256": "1ce75f6eef7ac16dbe5bf4e4a866774687b37cac214ac6f1d8483439d25b7ea3"
       },
       "2016": {
         "notes": [
           "persistent ids are not stored by release 16; SketchUp assigns new ones"
         ],
-        "sha256": "93774538da0e6669bf613d43ef24177b9d8cb23de978f492a97762f877b12297"
+        "sha256": "a08ffd7b1413b87c0397ff4794afdac6bef9e8006577e8c026efa57d579b0349"
       },
       "2017": {
         "notes": [],
-        "sha256": "229888d25a9b356efc08acaa216749096ee04d7e5905a676672ca40bdf4ba231"
+        "sha256": "eba3cadea95740ba72a0ba31408b9a2c9165d774792f206a52fcd7453e594a8f"
       },
       "2018": {
         "notes": [],
-        "sha256": "e32d5bf3b84f0ae91cb7e60b945373c5f6fb6aa99d83ceefc8f4211b23a5f940"
+        "sha256": "2ecbc11910441c73ef4f93e9c9c2bded60ebada07dacd103d0803467d8fabfe0"
       },
       "2019": {
         "notes": [],
-        "sha256": "e3e03f6c8bc06a0dae4468522cebae5ce2dc8ef902ee25d9f01d7dbd26efdb9f"
+        "sha256": "bb059b22c31f758864d07781a0056d202dee7c3598c0c4f53da96686ec458fae"
       },
       "2020": {
         "notes": [],
-        "sha256": "7eb4a28fab70ccad3ecf1cb77df4b2a0cb7b6616ee5a3fb8590debd41b70f288"
+        "sha256": "777f8cbce10ffdac2674e9be4e1eb0c7e27dfc293183437e7905417a14d1c9d8"
       },
       "2021": {
         "notes": [
-          "3 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "3 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "1087db88dbc8bdba6327c17a85c598981fa9dad9e5cfe0ea3cb76d2daf794cff"
+        "sha256": "2136ebec19bcb3df19443ca9331950073316f8d4f4ea1971b0707af60d018c79"
       },
       "2022": {
         "notes": [
-          "3 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "3 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "8a3c2b4303eead54c742c50980708cc19792255a64b3571f60a76b6cb6fb80fd"
+        "sha256": "61af65a955216b521ae1627f578df0b2693af556210d331685ff3148da305e83"
       },
       "2023": {
         "notes": [
-          "3 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "3 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "5fb00a0082aa9b69ee28fbf4095fd01f80ccd92c3ba1d01a6bc0de5215860f23"
+        "sha256": "b5aee6fafc4c8325c3d014d2d58d88257176eeee72eb9509f48629253469e8a4"
       },
       "2024": {
         "notes": [
-          "3 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "3 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "3f5bc977feefb0315565e79b715df84c232c6d5ac49777d7490f2607111df456"
+        "sha256": "2b50df22228249bb21c3a3976834e7da87b0d5c663ac4971ebc2006925f823a0"
       },
       "2025": {
         "notes": [
-          "3 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "3 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "e648835278a67f4e46a1f11325ce337ff96fbaec8872467ec32e5ff72f90ada5"
+        "sha256": "71489db4d78ecce38c5d5ca690d0bf9cc54a7a8761b8583e0ef576c211559e51"
       },
       "2026": {
         "notes": [
-          "3 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "3 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "a6ca9a7ca1ba317eff5d03348294971c3f1aa41461709316af1763fa6e874087"
+        "sha256": "bf90cd4628c7878203ad792cf9cd2eb3288dd56f95d2d82b9f51055143693424"
       },
       "2027": {
         "notes": [
-          "3 definition points are not stored by the 2026 container and are left out",
-          "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "3 definition points are not stored by the 2026 container and are left out"
         ],
-        "sha256": "98862f5e4003772ea2fe7b94365979048e00fd4208bfd04acf0871187dc8d1b4"
+        "sha256": "cf07d3241b74022c858bbc185d8416570c389465f6c0a5f9da70cb0f551d7ad3"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
           "instance identifiers are not stored by release 3; 65 instances are written without theirs",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
@@ -416,12 +407,13 @@
           "attribute dictionaries are not stored by release 3; 5 are left out",
           "texture placements are not stored by release 3; 36 faces are written without theirs"
         ],
-        "sha256": "667bb3efdb780235c1ba0da12caeb92a538e3cd8a832607689ae1c491cb3f968"
+        "sha256": "af0b242cd72e61ad537a02ae1231049e8edb525b14ade3b633271350cc03c7d6"
       },
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
           "instance identifiers are not stored by release 4; 65 instances are written without theirs",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -431,7 +423,7 @@
           "JPEG qualities are not stored by release 4",
           "classification schemas are not stored by release 4; 1 are left out"
         ],
-        "sha256": "8b35214f3fc882cfac418d61ab97f6e6c0f10c438c62fb1e1e4f397a40597fd2"
+        "sha256": "e13703cf515a71c5157add143e452aa9e6d1cb1742cecc5bcf1da56545388f79"
       },
       "5": {
         "notes": [
@@ -445,7 +437,7 @@
           "JPEG qualities are not stored by release 5",
           "classification schemas are not stored by release 5; 1 are left out"
         ],
-        "sha256": "5c3a13ced4d1bb4364a70b2786f3145c4f7c29c15ea03e8c94e40ae3bb26fc37"
+        "sha256": "a8ea73d982b2ff7f0b281ee9b88391db3c3c2e200092d6e9dba3d9dded0bbd52"
       },
       "6": {
         "notes": [
@@ -456,7 +448,7 @@
           "dictionary flags are not stored by release 6",
           "classification schemas are not stored by release 6; 1 are left out"
         ],
-        "sha256": "c25d4a8e5d4d2bfd1161730eb0d95c01e9179a684bf8cbe9041d6b7282ffbfe1"
+        "sha256": "385f3298bd361fbdbb33e4518e6eaaec539a51474f51c86446e6acbe6b5f4eab"
       },
       "7": {
         "notes": [
@@ -464,7 +456,7 @@
           "instance identifiers are not stored by release 7; 65 instances are written without theirs",
           "classification schemas are not stored by release 7; 1 are left out"
         ],
-        "sha256": "a4b6a48367db25f4eabc98ac0f9216a19a78e47d2e57b86bf6e3583d2380c41a"
+        "sha256": "86f371cc49962ad8a6022a5a84dc3e5a32cf58ec05e08b2a425c61f4c50fdd0c"
       },
       "8": {
         "notes": [
@@ -472,7 +464,7 @@
           "instance identifiers are not stored by release 8; 65 instances are written without theirs",
           "classification schemas are not stored by release 8; 1 are left out"
         ],
-        "sha256": "509a0b83f5bfada4bffd60eb30d572943354ba7a4e42ea710ff072286505114c"
+        "sha256": "7578a3f408c288d48480c76142e9306cec5a9874468745a811f90852612791ab"
       }
     },
     "corpus/2020/annotation-order.skp": {
@@ -482,96 +474,97 @@
           "instance identifiers are not stored by release 13; 146 instances are written without theirs",
           "classification schemas are not stored by release 13; 1 are left out"
         ],
-        "sha256": "d86dc79b08471fb3d2a504df6dd7e9bd4a0b986eb18c0382063a9b0665016c1e"
+        "sha256": "2431d5b925e46ae38bfbbdb1e32bbde9626214e076982a4cf0e6c66b083f65b2"
       },
       "2014": {
         "notes": [
           "persistent ids are not stored by release 14; SketchUp assigns new ones"
         ],
-        "sha256": "940a9d8e24e405e31b7724e274ee2c5b02ee1cbee6641fa4df2258213e7edb0f"
+        "sha256": "a86d5bcf387c8d6e7775442753f12762e8809b829d8aa3f5f6a1113e37c98100"
       },
       "2015": {
         "notes": [
           "persistent ids are not stored by release 15; SketchUp assigns new ones"
         ],
-        "sha256": "aaaf74fb7ac426979d1ce3d28dc73b3a6a6d9417ec86aa22c56608898f353a3b"
+        "sha256": "3622ea19bacb10d3e847c1fc49d6bdb0ccc963da7f246b0701663dc24619e79f"
       },
       "2016": {
         "notes": [
           "persistent ids are not stored by release 16; SketchUp assigns new ones"
         ],
-        "sha256": "5fb49a87ea3be3e4e470a4bc9bfff9bc477a0dcf146cd8170e19f1c50b0eb83c"
+        "sha256": "4940d49cbeeae492c9e75912434c51c5c355c4dd1322be4104c080894c547a78"
       },
       "2017": {
         "notes": [],
-        "sha256": "db3632108fc47bdb363503f1c7f50570a5b775138b528af8b95e5c656faad12f"
+        "sha256": "e7d2206fd8bdbd01ec957364cf7c1ccde4bdeecb3aa776478b16a333ffd33460"
       },
       "2018": {
         "notes": [],
-        "sha256": "70145487202a51b125efc53c76c48caa6f4fe8c458d09ff81db085241c57aca8"
+        "sha256": "91eb420ad7e51c48548fed48e986ef08eb39ac9458b79f6902f06577ecca2fa4"
       },
       "2019": {
         "notes": [],
-        "sha256": "2b038b7ae5ab39c20a7db732dad37de999ed5e32c499c38cd8dcf41db01c1e93"
+        "sha256": "e65916a59497aac2c3c022fbcc86504dbe2a011ef593ac63ea7d5222f720d95c"
       },
       "2020": {
         "notes": [],
-        "sha256": "df7fea99e8a9f13a576a7fbba35ba47f50f3de1246ad77f5e6744d0855f9d935"
+        "sha256": "2773dc08f2ff64295ab79e2281d55b089c60bbbaf4a43822777f2d4afb4f0812"
       },
       "2021": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "2739f8dfa168ede22b60148ade43bf468ad951932c3d9f8eefcb28051553bcc8"
+        "sha256": "03ef6e2b9b3ba31708245bb122c5b7024333f2cd93674155fd676393d9864f76"
       },
       "2022": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "1957e842bf4e097ec74dc032d3013fc6a2352dfb5e85a6162be6bb6567539f5b"
+        "sha256": "fb82310652a21e7cba399a545cd2422549047a1bc4db1e87cdd57acce859d45d"
       },
       "2023": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "1773871dd19a26bbb23771a9063ba217a0ad51db5dc89f07fb4448dc0ee9c241"
+        "sha256": "9d9c9a6056a181ff1844cae5a46f51104f52076a7a63fc8462cb1d96033fe233"
       },
       "2024": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "211cebc8570983e78bab6fe5462ea33e5c6e41c2b1f126f7165e518ee24ae77d"
+        "sha256": "c1235ce4f5492a7001d03077e48686334a661d77059747d32b6b7aa990c06dd4"
       },
       "2025": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "dd0fcce9174d3e5fa4adb93cab322cff33f45a32fa8abf670cf8a88cc5620ec9"
+        "sha256": "c89bd45b8dda7a7cbbdc709b9a3f62e6a93e05603b8a028243e995969d125b44"
       },
       "2026": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "13b2820bb68b479999a64a851141f8d454c5e426845291100f6241f034a437ae"
+        "sha256": "3834e44d8baf82ee22d8ae54332f9f0a90e8a0b6f2f5f7c74ada0b5d225ad4ce"
       },
       "2027": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "1e7a27e908c7e8d9b7faeb3ecc9eadcef465b916da5bdc5d3d8666ec3b78ada6"
+        "sha256": "11a7b165fc8d25281e74556bbb1bfd3416cc7cddcc1b5a86b812a25833cc2e40"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
           "instance identifiers are not stored by release 3; 146 instances are written without theirs",
           "scene thumbnails are not stored by release 3; 2 scenes are written without theirs",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the behavior word after a definition's bits is not stored by release 3",
@@ -587,13 +580,14 @@
           "attribute dictionaries are not stored by release 3; 184 are left out",
           "texture placements are not stored by release 3; 229 faces are written without theirs"
         ],
-        "sha256": "68edc629614dec2447098a5730290e83c47855570402c58f6a35258305430228"
+        "sha256": "2e3e8a28063540cb8121c36669430cef9e6b4296f039bfec55f96d161a0bf47f"
       },
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
           "instance identifiers are not stored by release 4; 146 instances are written without theirs",
           "scene thumbnails are not stored by release 4; 2 scenes are written without theirs",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -605,7 +599,7 @@
           "JPEG qualities are not stored by release 4",
           "classification schemas are not stored by release 4; 1 are left out"
         ],
-        "sha256": "63c61de9fbb11b0301badab1389eb12db6d6d8ff3becc226d063fbc8b302c293"
+        "sha256": "4278c17075f87c5eac29a464d5f1de0d63ee05df332fa9f06b582ec2d6243a75"
       },
       "5": {
         "notes": [
@@ -622,7 +616,7 @@
           "JPEG qualities are not stored by release 5",
           "classification schemas are not stored by release 5; 1 are left out"
         ],
-        "sha256": "efcae34b1a51f12835dc1eed0bcd61cac1cbe48427424c34598e6c44363041d6"
+        "sha256": "b3d521bdc663a7998758de0302e7deb2e2a006537d553680516756d35531aff1"
       },
       "6": {
         "notes": [
@@ -635,7 +629,7 @@
           "the behavior word after a definition's bits is not stored by release 6",
           "classification schemas are not stored by release 6; 1 are left out"
         ],
-        "sha256": "7f197996615ea33fca98ae6e2641722199d999959586c9f88fca456985ecc62e"
+        "sha256": "0ecc72bc730970b83484c7abd38cae4efc24a6ccc6c5239ae045e1b4ea6b3cb4"
       },
       "7": {
         "notes": [
@@ -644,7 +638,7 @@
           "scene thumbnails are not stored by release 7; 2 scenes are written without theirs",
           "classification schemas are not stored by release 7; 1 are left out"
         ],
-        "sha256": "dcc6472174495cccb0c14bbc8e3f3699c9a9723a76f9e290b6e7d9bc540405e3"
+        "sha256": "7105f20083b314ebaf24b69336fd618bf6a371873244100c6f2d4c33500056b3"
       },
       "8": {
         "notes": [
@@ -652,7 +646,7 @@
           "instance identifiers are not stored by release 8; 146 instances are written without theirs",
           "classification schemas are not stored by release 8; 1 are left out"
         ],
-        "sha256": "734abe27c00aa9d51f1689b5054a60cf628c674ffffc4e9c24ac6193c6e9c1f5"
+        "sha256": "b80de1c7d0b4e1833d2ad572de61327cb79c680bcee7e6d069ce49689b42a2d1"
       }
     },
     "corpus/2021/Bloc_parebaignoire_TO_STL.skp": {
@@ -663,85 +657,85 @@
           "display settings are not stored by release 13: hidden_objects are written as the default document's",
           "classification schemas are not stored by release 13; 1 are left out"
         ],
-        "sha256": "d06f7857840b8272170581023627deb9271f09c09711fd49119a1c7df7fdf9cf"
+        "sha256": "91c997c938ff562e290f33dfc003f15a80326f9db21854109724235356d59e65"
       },
       "2014": {
         "notes": [
           "persistent ids are not stored by release 14; SketchUp assigns new ones",
           "display settings are not stored by release 14: hidden_objects are written as the default document's"
         ],
-        "sha256": "def4dc5da5e9d72fa1a65a7f04243d2d6872252c6182feb1379fe22b0c8b54b8"
+        "sha256": "fca9adfcb0f7aa003833b624af2c9f5eb50490335c5c5ef39921f071a54b93ee"
       },
       "2015": {
         "notes": [
           "persistent ids are not stored by release 15; SketchUp assigns new ones",
           "display settings are not stored by release 15: hidden_objects are written as the default document's"
         ],
-        "sha256": "46df7d3d5d6a66d5127395510b1d493018a4e452baeaafd7b62077b2a120c75f"
+        "sha256": "ed78964762045956e924705c836848c32ba6537af1879a09f2d8b739f6a14e58"
       },
       "2016": {
         "notes": [
           "persistent ids are not stored by release 16; SketchUp assigns new ones",
           "display settings are not stored by release 16: hidden_objects are written as the default document's"
         ],
-        "sha256": "a5641fe06e1618744bdc92bf665ae20f023508a5c6a465e09fdc0e4feafd5210"
+        "sha256": "e1237c16189fd5305456c14577722aa918963693fa300ec947288cb4362dd79f"
       },
       "2017": {
         "notes": [
           "display settings are not stored by release 17: hidden_objects are written as the default document's"
         ],
-        "sha256": "9e129214ce72fac84c107f888f6ee5fef2ba4cdde2176fdc1e4c432155711274"
+        "sha256": "94a1ca4622dafd525bb42eac2ae90d3d420b9917e4ad9129939e13019962ec27"
       },
       "2018": {
         "notes": [
           "display settings are not stored by release 18: hidden_objects are written as the default document's"
         ],
-        "sha256": "19c5843a8edf79383684ea9dc0c94a74431386c2986551130b741440e546769d"
+        "sha256": "cea5b3c2050b3f3180c5aa9e07167167df4aee56218b9dd3de394492189000ef"
       },
       "2019": {
         "notes": [
           "display settings are not stored by release 19: hidden_objects are written as the default document's"
         ],
-        "sha256": "b9e44f31c23d6d6c19142b41ff22a53d9b5971a58ac03a8b3bab73408c413ecd"
+        "sha256": "d6a9f81b7671a5190d68c1b04123503025ad317e14d10422ae6fba36915fe43a"
       },
       "2020": {
         "notes": [],
-        "sha256": "b9643f1d5d691c7db93550eb4c1e0b7b4d958804fc511294461b93892d6ac016"
+        "sha256": "1c0d66eee929ad60c52c15bc83a9ba930687a2990305821708e7c10ea5da4382"
       },
       "2021": {
         "notes": [],
-        "sha256": "75e031cd4ae10353db619478a317f97716237044f7a83b6d3a6695235a457ea8"
+        "sha256": "259c76e16536410e0f00772e1f6a0d5bb9815a49d9bcf0f8c407cf8b80e60cff"
       },
       "2022": {
         "notes": [],
-        "sha256": "bd8649de44123b959695e911b037083e28da7bd5a7b9d8f777cde361e22024e0"
+        "sha256": "8b7e5671c384bd3fa06246fbb940e8d5a803194734d173b9de7a7e9437731b03"
       },
       "2023": {
         "notes": [],
-        "sha256": "ab7fe66f4e5cc2e9cf6c1b76a4f5c7a7dc30b303d49c99af39e5c16b656c3075"
+        "sha256": "1e53e2b6a8bb7199ea1ff697bf48d08768321f2b92e51d491b89af70ca9df181"
       },
       "2024": {
         "notes": [],
-        "sha256": "e62d1085343f450bf6e10fce8bca0a0e0ba1e1a0189f264944284e07f4be2eea"
+        "sha256": "8b72a7f3bceb41ac1da68c0998fa00a09d7ec8ce41049f12a69c5ca6b9ae8505"
       },
       "2025": {
         "notes": [],
-        "sha256": "c352eb5f6140d10ca7f2de8c5a7b883781c94ec15360f7f23914ed0aa1f23d0a"
+        "sha256": "f8bda930d86fd56fa0d3df28ea22b899b86e4a97f77bb4889bd6e7a6bfe5b719"
       },
       "2026": {
         "notes": [],
-        "sha256": "abb260360a3948c3d75ebd5d2ca8ea03ddddafb6544b5fca0511a8f14c9aef41"
+        "sha256": "3fd0de5a3fd20e58825e3a1a34502b3a6448ea36d27c63f1e8c9a91dc9c0b34b"
       },
       "2027": {
         "notes": [],
-        "sha256": "773c9a821701f03075c47725d2e31b6b10b3933359ba5262654bfee46099475c"
+        "sha256": "c006c2856f87434b053794c4bda5a74eced9eb65cebd0acce911a319b1a1c692"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
           "instance identifiers are not stored by release 3; 5 instances are written without theirs",
           "the modified flag of the current style are not stored by release 3; 1 written without them",
-          "display settings are not stored by release 3: hidden_objects are written as the default document's",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's; hidden_objects are written as the default document's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
@@ -752,14 +746,14 @@
           "classification schemas are not stored by release 3; 1 are left out",
           "attribute dictionaries are not stored by release 3; 6 are left out"
         ],
-        "sha256": "2c95977bf4ad7de90d3ce00db7e827f70ca76cdf65ac6b2def059b61e45667e9"
+        "sha256": "14ddf41df1c085e92a576e6630ae0384d3d1f12972996ff25896c9fa94a2ceb7"
       },
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
           "instance identifiers are not stored by release 4; 5 instances are written without theirs",
           "the modified flag of the current style are not stored by release 4; 1 written without them",
-          "display settings are not stored by release 4: hidden_objects are written as the default document's",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's; hidden_objects are written as the default document's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -768,7 +762,7 @@
           "JPEG qualities are not stored by release 4",
           "classification schemas are not stored by release 4; 1 are left out"
         ],
-        "sha256": "c7bb726627de7b30858a386b9e82d6881e01608a57591a06c8b0d76d1c383864"
+        "sha256": "3f5983f1d4f8982024c595d257cfb888c90e25b7e1ca06fd4a23ba42081bc892"
       },
       "5": {
         "notes": [
@@ -784,7 +778,7 @@
           "JPEG qualities are not stored by release 5",
           "classification schemas are not stored by release 5; 1 are left out"
         ],
-        "sha256": "7167c6e60e45f0e01d6f37f7e7900cb536e5f0616efcfc0da3a5b2c762a9d8d0"
+        "sha256": "34ca17739b1b81bd28e0d20f1650e4e4dacfca7cc7f783714a6630cf9e54df5f"
       },
       "6": {
         "notes": [
@@ -796,7 +790,7 @@
           "dictionary flags are not stored by release 6",
           "classification schemas are not stored by release 6; 1 are left out"
         ],
-        "sha256": "c3eedd94d91f9078a80d1fd9a251aab083305403b0a5f988fbe4c4c8ccfc205e"
+        "sha256": "c8e89ee37c288731893a010737e19101772102802a901f8b3c615178f859006b"
       },
       "7": {
         "notes": [
@@ -805,7 +799,7 @@
           "display settings are not stored by release 7: hidden_objects are written as the default document's",
           "classification schemas are not stored by release 7; 1 are left out"
         ],
-        "sha256": "d541d5c14c33d14b759631b392dc98aee53bba995842a6071817a452ced90bfd"
+        "sha256": "3b352f51d229f9fad226bb4a46b3b059ea0539ef3fba0d48bd0b740fb8f2449e"
       },
       "8": {
         "notes": [
@@ -814,7 +808,7 @@
           "display settings are not stored by release 8: hidden_objects are written as the default document's",
           "classification schemas are not stored by release 8; 1 are left out"
         ],
-        "sha256": "ca57d7dfaa9353e408cf21c3f58c587880bd849d88e1ac36581e73f74914b973"
+        "sha256": "86d5df8729374e9fbb101b4000c1cd936f026e8e4ec97b1ed3b23dfe351e3c94"
       }
     },
     "corpus/2023/Mesa.skp": {
@@ -824,7 +818,7 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "0271de1014105ea64dd5ae893ea59fe582e2aebfaebfa35dd398c8c64f2bb296"
+        "sha256": "561a5f0f5447967935f3b9682e2ebe80d98b90325c1d0dd5d95c1eaacf50ecae"
       },
       "2014": {
         "notes": [
@@ -832,7 +826,7 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "4a451473338d42bf2095029215e869c5722a16b74f1534774c364ac92aa7ffd6"
+        "sha256": "29752b995121e73db03fcd555b58c913a25ac89379d02e13de13ef1d2f36927c"
       },
       "2015": {
         "notes": [
@@ -840,7 +834,7 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "fb418d0382503d5a962007afdf0cc04f7071ec11c3ea9883da6f8ab0b6999343"
+        "sha256": "9777e2f9408abf674a880049f965ae6889440f756adbf1c7b3f829f236df9522"
       },
       "2016": {
         "notes": [
@@ -848,80 +842,80 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "5aaea3f95d8ca849f7684291641e66afc5c6bc32fd5449d92d64f8b57e109f1d"
+        "sha256": "b89335b87d3ca0989ac9864f442969a74b8dc3bb9e8496f37b59c4769ceadc4e"
       },
       "2017": {
         "notes": [
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "343b753e5296a96241be8053f19984a764760575188d9cf93b14f9c3d0ce6c00"
+        "sha256": "99b6affbbd9ca235df170a16f5c7e1b58662c1673210da542d5b11f48818f323"
       },
       "2018": {
         "notes": [
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "8a097ba86359bc136c2973b512358829340a7e313304df4be2be073a94513212"
+        "sha256": "6b3d486b7ebc3f8e591054d67a5284ccd0aaf857e0ed2595ca8ba7e64ba0e7d5"
       },
       "2019": {
         "notes": [
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "3d677d6e3dccbb7fadb10e27e676d06e0de4433b1b3f5468270afd07e0577ab1"
+        "sha256": "58f1bbc2c0c2491138000dacfe69333792133702f31f28f74b2d6db64e5b8d43"
       },
       "2020": {
         "notes": [
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "f83a369090877a30bf833c339640f85a51d19f6a602687a8243e996b82be133d"
+        "sha256": "8211d5aea2b13cfdbb007447838f684b159decad53c2c769857e945a448221b2"
       },
       "2021": {
         "notes": [
           "1 watermark image records of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "d7c17e245e3165a3ca9613649eb242d917707d7a2315907f3dcfa44e1ddb2270"
+        "sha256": "1c2f81dba0fd31a039eb5571b4115b18b55cb09a46d16d1a4eeead9be1d04f24"
       },
       "2022": {
         "notes": [
           "1 watermark image records of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "c216e5675907c9126a32fc09beb829c9d0e113b0e7788150c97c6d66cd99946b"
+        "sha256": "1ef7a98865e61b3ec241715ee0451f25d27fda83fe021f19e97372c2e9440954"
       },
       "2023": {
         "notes": [],
-        "sha256": "bdb1ca6c0d684a698834770dc585e90535ee8f6975719ac493da35b369c3e4da"
+        "sha256": "c9b57fd0584d0c0244fc7f377f2d8abd06079095c50739a436f2bdde75521aef"
       },
       "2024": {
         "notes": [
           "1 watermark image records of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "d8b3b1f730752604c3e0b32f68399cbd6c4d80c13800c168dcd1ae9a40e2206c"
+        "sha256": "a647f6f753f694207ba296cbd51146c820ddcb44062031922caf2342f7c657b5"
       },
       "2025": {
         "notes": [
           "1 watermark image records of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "d5c124caf86438331b99a32e3a63cd3a9485bd42f705e13809124dcbc0aabf0c"
+        "sha256": "74f469d046be8b83737494fc25cf05774cda4914e9f6363acb672e42bc601019"
       },
       "2026": {
         "notes": [
           "1 watermark image records of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "ca4173fd2601245aa201ba10d7258478e9bd6d905e62a54fc4b2e3ed0618c398"
+        "sha256": "20ff8cfb034047b0467d1006ffbabfe96cf6c42c99fb8e032b377ac8e4e15c1b"
       },
       "2027": {
         "notes": [
           "1 watermark image records of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "ebd32d6a782f7db94e309f3e9a20a32dc4cc217e257779ec563d626642d38f26"
+        "sha256": "ed81f6a39b604fef455e89c44a4628e8396ea4f4ce9194020dcabf20cc4fd907"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
-          "display settings are not stored by release 3: guides_hidden, model_axes are written as the default document's",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's; guides_hidden, model_axes are written as the default document's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the distance from a camera to its target is not stored by release 3; 2 cameras are written with the target one inch from the eye",
@@ -933,12 +927,12 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "ca9b29a71fea8c076ac90675f5675a6e5275172a3c49e3648180d355e9b16d57"
+        "sha256": "1016d30963d21689b97ec976495c280a9db4ed6ea8c55272ae246161eee11f23"
       },
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
-          "display settings are not stored by release 4: guides_hidden, model_axes are written as the default document's",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's; guides_hidden, model_axes are written as the default document's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -948,7 +942,7 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "a347457cb4ff591ea6a511c23a36deb9b9023f85289cca5dd607f087d43d310e"
+        "sha256": "a3cd20e1f953dfa273e67a8e1d21662474c475e0f43b778703da05933dd8e0e1"
       },
       "5": {
         "notes": [
@@ -963,7 +957,7 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "bb3802aea5f73cb527bc6bb6faac51d1c6a111a5829047518c6328d6d26e0850"
+        "sha256": "4304f9d06225c6295fcea78ecd8d0744a87c4a27e2ad6e43ba6fd6dafcb2497a"
       },
       "6": {
         "notes": [
@@ -974,7 +968,7 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "250f900ae5e2b4e7b05d5cfa778af19d787e6cb6722a65b4e5dee37b9209fea0"
+        "sha256": "aeb394f88c9326e5f48f1a135f0e881febb69ef2f0f1b009d2c80b18360550bf"
       },
       "7": {
         "notes": [
@@ -982,7 +976,7 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "bd8522ff180b54cfbf5b06b073d8c3da09969417a3c3dfcbe540b43f9acb1ac5"
+        "sha256": "260314cd60854b5dd109f4bcff7b4e5caa8329f19542b0c06b47c96f22117c45"
       },
       "8": {
         "notes": [
@@ -990,7 +984,7 @@
           "1 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "1 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "4b8046de191206d09b732994db7ef4a4103428fc8906fe9b4a8ef84cf0c057ee"
+        "sha256": "fd0a3a761fc1a3e963f3d1883ed14694f48e9807bd9151e9910a02788b27d779"
       }
     },
     "corpus/2025/material_folder_names_2025.skp": {
@@ -1094,7 +1088,7 @@
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
           "release 3 does not hold the promo state of materials and layer colors; 10 left out",
-          "display settings are not stored by release 3: endpoints_length are written as the default document's",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the distance from a camera to its target is not stored by release 3; 1 cameras are written with the target one inch from the eye",
@@ -1109,7 +1103,7 @@
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
           "release 4 does not hold the promo state of materials and layer colors; 10 left out",
-          "display settings are not stored by release 4: endpoints_length are written as the default document's",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -1168,86 +1162,87 @@
           "classification schemas are not stored by release 13; 1 are left out",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "53d937cd57cc0fad4d9ccd2ec459d62e4398bed207e015d3f435d8ccfcbcf8e4"
+        "sha256": "cd266bcc66d2c41d63a46557d8e79e715dcb2226bdab99765ab3bc8adf12e379"
       },
       "2014": {
         "notes": [
           "persistent ids are not stored by release 14; SketchUp assigns new ones",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "c5f1a94d4ce11a573aac1e5bafaef61055e607b1af4d70f07e4c78ba1458a5ab"
+        "sha256": "b1d12765b7283272740df6a9e861a689fab81eadc34349aed08ad1d388a4669f"
       },
       "2015": {
         "notes": [
           "persistent ids are not stored by release 15; SketchUp assigns new ones",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "812e33f172844e758943f080c2fac5113199b73cda5a6d959ea0c820d6a87ead"
+        "sha256": "c4c0f59483c7c4d7358d1b29553124999bc097b5478bf8a3dd66e5c336573690"
       },
       "2016": {
         "notes": [
           "persistent ids are not stored by release 16; SketchUp assigns new ones",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "b36e58f339f6fdd5fa461d2d07251775e34e217ba59c3736024ee5cd92adcf78"
+        "sha256": "e8559381ceb4552391ff209a14101cb70b34c85ef86a1a48d98b0b1c3a9d87cb"
       },
       "2017": {
         "notes": [
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "c9e65c120b0907df1cbfd0612ec6906f1db6eb88fd077b4cfe64685027ebceb8"
+        "sha256": "b2c0775d9160f96b2c49c0849ad2753520d1814dd855e6e6f7b65abda88e5ae9"
       },
       "2018": {
         "notes": [
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "3efd9ba986e8b8d76f145b657e971500f9d02a1cfb584be8817c855c42991e72"
+        "sha256": "c4039fb78cc4204de4884ae90d46255f2a6f9f942b1d23fe0dea27359ac80615"
       },
       "2019": {
         "notes": [
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "8ad8724ecaf58ef9b578dd5572950c411c6dea6b5bc483b2d3a2705f80f3d77c"
+        "sha256": "6721b9464f1082bef3a24044cdfb0dff670dced5e313539f3c3dfd709fdc12d7"
       },
       "2020": {
         "notes": [
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "e5d6d911cbd624f139f37587ca6082d7115afcae26b0a1921ab17a23c3312b36"
+        "sha256": "09ccc84a84be5ee67bbe936bfe4de92e92a7943b43937c72d685a4b1ce671032"
       },
       "2021": {
         "notes": [],
-        "sha256": "ca4b4f8c7862f9adf47f3ac867d053ea2604f273a76e9ad19830bf0132128e12"
+        "sha256": "5e741511517d077aba6f7160ea95c3599644a082c2c13cef93c991c8f34cc381"
       },
       "2022": {
         "notes": [],
-        "sha256": "d89e59fe605a8025653bcd96835db66dede427edccea9658dc9e6e6f7482820a"
+        "sha256": "ac4b242834c08e5ab4adfc8571f85c28800cdb3bdc59c3d273e4157c8e80007c"
       },
       "2023": {
         "notes": [],
-        "sha256": "7357e9c3ad8b781590581404462c0270d3899fa5d209dbec7141014109c806f6"
+        "sha256": "d852a85e55e957f3c775946826d93f4932b472046e20fc7bc90185a2d1695ceb"
       },
       "2024": {
         "notes": [],
-        "sha256": "fc1da701b5a28b0e4b4300866debcfcba3a9ad4a472081b4fe6aafbc55b996e4"
+        "sha256": "3ca537dbffa72c22cd4c7a9bfeff01690aeed0606ebd4702517974ef0462b1dc"
       },
       "2025": {
         "notes": [],
-        "sha256": "275d4edd0c50fbe74570a87f7d462adda5efa5402b0674d93f3218b4e7ae7407"
+        "sha256": "536c4db859f46074c0c255b4f345d50d18f7dd75ae1b47f6206af8375e14ef5b"
       },
       "2026": {
         "notes": [],
-        "sha256": "fa97e0d80bb59de01517c5c5776ceb50cf53c47a2019908249f2c664687efd6f"
+        "sha256": "674eb3d1568afa0c4be4cdcba80dd6f94601c855a27027d7e2701c119c8af412"
       },
       "2027": {
         "notes": [],
-        "sha256": "dfe1eb5d668eb40919f58d40d138e1abf110686a66913187fd369e6421bc4ae1"
+        "sha256": "c0c49c11a5843966fab97c893b2c75e4a1aacf282dcdeab94ba998a61857892a"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
           "instance identifiers are not stored by release 3; 66 instances are written without theirs",
           "scene thumbnails are not stored by release 3; 2 scenes are written without theirs",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the distance from a camera to its target is not stored by release 3; 3 cameras are written with the target one inch from the eye",
@@ -1262,13 +1257,14 @@
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "texture placements are not stored by release 3; 36 faces are written without theirs"
         ],
-        "sha256": "f3b1f6518eda9098f466afb48251846e9904bea46a389b0eee1fe554ea76509f"
+        "sha256": "b670e536eeda547f9d12a93373d2caa901bec865b14ca2c650b96aab83ea9bfd"
       },
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
           "instance identifiers are not stored by release 4; 66 instances are written without theirs",
           "scene thumbnails are not stored by release 4; 2 scenes are written without theirs",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -1280,7 +1276,7 @@
           "classification schemas are not stored by release 4; 1 are left out",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "761e2502d7510659c75251ae7a9a4da3e85d615bffe1e56bcad9cd6cac07b539"
+        "sha256": "e8e90478fb96bee6145e133f4de423097b8875a390a17c8323863760750ef961"
       },
       "5": {
         "notes": [
@@ -1297,7 +1293,7 @@
           "classification schemas are not stored by release 5; 1 are left out",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "8bb4822b5a76aef55a204ba3f663712edc61e566a6e2785d6b69cbc3f8c7ae4a"
+        "sha256": "1112e8bdec8b837747268b2821f8aa615ff08d079b9716eeaf80d5d534483205"
       },
       "6": {
         "notes": [
@@ -1310,7 +1306,7 @@
           "classification schemas are not stored by release 6; 1 are left out",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "582a91916662f42c597acffbe18ea1e5df6691544c6e4b62684ce515e1200f33"
+        "sha256": "37c97b3267f009f0ff76e1c8918c3860a1bff09a0aa96a0fb4a021e63b3a1d5e"
       },
       "7": {
         "notes": [
@@ -1320,7 +1316,7 @@
           "classification schemas are not stored by release 7; 1 are left out",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "c783c31079a699ebd0749d602c553f9cdce6f17b44f078fd304946831745a2fb"
+        "sha256": "214077f98fae1639ceaeee9769155f19b38805629ecfa64dbf009d6ea864d036"
       },
       "8": {
         "notes": [
@@ -1329,7 +1325,7 @@
           "classification schemas are not stored by release 8; 1 are left out",
           "2 paint flags of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "9d0e7541a309ca98a33fcc297f1d129f892dd9b8c29fc309c24314c0794a85ee"
+        "sha256": "c646a90af2b453eeb9c14482331e2c6c0472ece87a810adef958ea0a0275ac99"
       }
     },
     "corpus/2027/attr-nested.skp": {
@@ -1405,6 +1401,7 @@
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the behavior bits of definitions (always faces the camera, shadows face the sun) are not stored by release 3",
@@ -1420,6 +1417,7 @@
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -1469,108 +1467,108 @@
     "corpus/3/annotation-order.skp": {
       "2013": {
         "notes": [],
-        "sha256": "cf8d28c6f188f123946f3879c0f546bab5968ade66226ae7627ae1a598466b9f"
+        "sha256": "6177ea8a31be77585488369ea6aeee067bded352e08245d5c5fc7b8849d178e7"
       },
       "2014": {
         "notes": [],
-        "sha256": "73607699ba91dbde08aafe62771e55647bef09df06d769db70c4d1c6d705a5de"
+        "sha256": "fbdaf292e133dd95abe3f6fd28da022e6bdef27accb56174f9cfad928ff27948"
       },
       "2015": {
         "notes": [],
-        "sha256": "4f9d7fb53437b29c64985d3d5a7a507e28bf5c5f9b221f8f33d3d60b36e12cae"
+        "sha256": "a99f1dd14f076af6321c68279a13082634e52b4d4461abff49d9f19b455e49a9"
       },
       "2016": {
         "notes": [],
-        "sha256": "5551b3b4823d13aeabffded984466e67b3caf0208d77072f35454e2c3efec935"
+        "sha256": "2135ed57bb87747743ae4eda772a00c337fcaf9894d844a93679bd62e14cce95"
       },
       "2017": {
         "notes": [],
-        "sha256": "e439b7ed32453be56e533d1ae6246927dad5a6d50c365a741abd53e10343da70"
+        "sha256": "e88d0c74bd423b43528e458618dd58c67fdbc45183d3c65c0d411617212cfc51"
       },
       "2018": {
         "notes": [],
-        "sha256": "58939b2bb8eecc8443f2ef64e80865e784f0ab5f8d9f5866359ea9b39f1d5892"
+        "sha256": "d30873557e8fd9b93c8a00166d6c2ba058696dbfea5c83b7428328c9f1968e79"
       },
       "2019": {
         "notes": [],
-        "sha256": "2b5fd2ff06481056c7eecdb6d1e7d372f51cb7b50b87c5756d5547da5ae67de5"
+        "sha256": "c1643ce2b62eea985b5795cb34b86030dbef312da5fddac3473b109961ec66dc"
       },
       "2020": {
         "notes": [],
-        "sha256": "ef6ec36e750e4e8fca70b48bc5f65c403cc0eec759e727d297c195f3ba167afc"
+        "sha256": "ddba3a7559e06cb9d3c8824db9d4cd5a2f59d84076000c2328e88356d5cd477b"
       },
       "2021": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "c56386effe93fb2b53425d0082ef05b97617097fadf8aa7ba15da232d21ac16c"
+        "sha256": "d71cbe78488d4724decf7be853578a259bdd808c012a975603f0b9b395937428"
       },
       "2022": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "9d9772f09d3e54e2cb484ef2852f4cf93f4534a88b4596c08d655d2061fe49e9"
+        "sha256": "0650e2b8a5257dc59eff3f07f4a1f5efbcea531c1e543b99908f92e27cbad042"
       },
       "2023": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "1ddc2dd83b15e04cb259b340a741f8981163803b2824bf9a7263f37de07dbc06"
+        "sha256": "9d36ae6653feef48f319ebfc62f16eb870d445f2d66edf4addf3e9bdf546eb07"
       },
       "2024": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "cb9b813272bd977a607b471139d4e6c218052f3fa64b3c2fdf626398012f490b"
+        "sha256": "94c5d6c0665d65dac79360fa1f8a84d13df84d533f4b5b7ad070fbca045ac7fa"
       },
       "2025": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "5ef8c339da48a86ce96871680cd69480b802965c74c5d2537c63c9fd25d52542"
+        "sha256": "f99b54f608bbc226fe894c7eb7e00c92af5b9e3851bc1964f75d3ad4ca450e78"
       },
       "2026": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "1a54de88282a7c9a41ac481ec805560e501d5afa5c8b28928e637c68a3f3d598"
+        "sha256": "a344e2dfb45c9df22fb8d0cc9a0c9413c657edd0d1c9012f17f8bb0c6e715bbd"
       },
       "2027": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "20 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "bf61d2e1ccaaacca35383fc904bda42f79823eb17da5d11155cb6b7d815103a2"
+        "sha256": "329bf391a4d68eb5ebeac8c3d49ce2af130251a2af7d4e07447dc0beed0ee854"
       },
       "3": {
         "notes": [],
-        "sha256": "e137939fc4f1a64c2e039a4390cb1b6fcbe8e5c71f894d6f716000e0742576b2"
+        "sha256": "b826a4e69af0f7fae1d9d58423e570bc422bce21c11e00e978017ca95529f841"
       },
       "4": {
         "notes": [],
-        "sha256": "d12ff90728e85ea099f778a2cba559d07cb582d303eb60f035405197fb234b4c"
+        "sha256": "2e0ec714c1ffdaf9ca1aaae35e82b2a79febdae2561410978d5a0cb3950764af"
       },
       "5": {
         "notes": [],
-        "sha256": "0661c163c81e2bec4852411c8c7467d5e75530a34a8ec951409f0bf13edbe62b"
+        "sha256": "178b998b1d0717cda3d9d3b7a814098b931c964851d7d99465b0b05f9fddceed"
       },
       "6": {
         "notes": [],
-        "sha256": "2f716fe8d7a397610bee95940cc08bbea0328ae45b41baaeb87ed083e86358c7"
+        "sha256": "c3aeec7032f4f5f22773f70882f9abdf3430af1f8be975788c97fa210478d1f0"
       },
       "7": {
         "notes": [],
-        "sha256": "cf6ab1d5321c085d42071bef49dd18ae633b8824d1d3e979286ec5ec661dfd44"
+        "sha256": "36d4902ab5873776a359f1540e79e358daa0135f2d6ccb1aa71893033345031c"
       },
       "8": {
         "notes": [],
-        "sha256": "9182757c70007204942055e18c1d78a7b85aa69f19752a59f88cc8bb3df8694f"
+        "sha256": "539859e530c2ce165cfb81c9371c669128b0677ddf0053892c2c164248bf3117"
       }
     },
     "corpus/third-party/theater-2017.skp": {
@@ -1579,104 +1577,104 @@
           "persistent ids are not stored by release 13; SketchUp assigns new ones",
           "instance identifiers are not stored by release 13; 1186 instances are written without theirs"
         ],
-        "sha256": "2ef543d737fc04b6ade0a77a202d81c52a42a484d9f47ee543756a73852bc2f1"
+        "sha256": "2155e53ae0ca0995f2ff729759a03e443ded0059d2564359287fbac8e365b9cc"
       },
       "2014": {
         "notes": [
           "persistent ids are not stored by release 14; SketchUp assigns new ones"
         ],
-        "sha256": "dd7d78dba636308a65c2b5b9afede9328510396abc559e6d088203b8ded50195"
+        "sha256": "065752807689d63d38c8b777ea1e5e6eb8f337bef74bad07356da88653b4dcd1"
       },
       "2015": {
         "notes": [
           "persistent ids are not stored by release 15; SketchUp assigns new ones"
         ],
-        "sha256": "10a63593a34618f3f1823c7c2a87640bf126cbb31df65a48fda5c419dfde5b12"
+        "sha256": "02847ce0aa11a90a5e9047af8041fba8b961824521717bf38e2838b3070ad8ae"
       },
       "2016": {
         "notes": [
           "persistent ids are not stored by release 16; SketchUp assigns new ones"
         ],
-        "sha256": "cae7fd2b60965b915a5f105ec0331210d5653a79305f31bc75fb670be81dbb27"
+        "sha256": "dacbd3c315cf1eacc09e35619448f7a7f9f298ed4566fdf6bb48d59e4525aca4"
       },
       "2017": {
         "notes": [],
-        "sha256": "3180826946484da935cbd0dc40a2553e5c175572ba5e19a1b747efd7adba9a73"
+        "sha256": "2485963d853cef787b424351ae985432d0c3221f27b73d6d970cef83541fb2f9"
       },
       "2018": {
         "notes": [],
-        "sha256": "7ec1c676cd64385c33fc5b2deb148490d3b5581cca46a2d5a8d0ce6f19c375c7"
+        "sha256": "2c35a0f3900d748cd076196135ffd938604ce5b202b899994ca1fb64194ddbe0"
       },
       "2019": {
         "notes": [],
-        "sha256": "43d11f704b09de47a36411a1f289e5f7d6d9ba88c88e02d88c3a230881e77a37"
+        "sha256": "4e32e970e67c17b9b012735c41242afecd3d6b39b56c7344f4254ac1c99688da"
       },
       "2020": {
         "notes": [],
-        "sha256": "a52ffe2a541e296b41e2ce39e23c7863fdc2de0c0cb5218970772d11e631dfe4"
+        "sha256": "4d8425d7dd1b4c0ed1a5e0324c56d0c1cc3e8abdaf1c8ebe704fe1b4c048f83e"
       },
       "2021": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "41 definition points are not stored by the 2026 container and are left out",
-          "87 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "86 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "c0bed4be4fbacfbb32c54126a1565c25845387f976e2cbd3f340aeed808cf7d7"
+        "sha256": "d5658a988ca6b8628c9c3251a9e1a322d4dcc0ae2591bf2a405ac26c56324eaf"
       },
       "2022": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "41 definition points are not stored by the 2026 container and are left out",
-          "87 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "86 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "d857302365082774cc341af9d59b8c21edc9a3f9fceb62038203d8f88d93b485"
+        "sha256": "a98c3c6d1ec232debae9272eaa8b143e4f836a9080b24c65016700a247addcb1"
       },
       "2023": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "41 definition points are not stored by the 2026 container and are left out",
-          "87 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "86 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "494c8c626d9d92b6760aba3564d0626ec821b9cf68449f40fa48cd74fadfafb3"
+        "sha256": "bb3c42083263b05763edbd5cbc989f0c6652da6c470a8292a342d075defc6d7a"
       },
       "2024": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "41 definition points are not stored by the 2026 container and are left out",
-          "87 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "86 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "f089a5c9ad514ede5ddbd5c0d399a92c32e3b545e71d485a19ab798ea46c388a"
+        "sha256": "b615dd15e49baaa94e771880601cb32e3a9eaafd8f61328ea506cefe3aa214cd"
       },
       "2025": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "41 definition points are not stored by the 2026 container and are left out",
-          "87 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "86 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "afb3d5834ef18a654c418588a42e83cd4b87a9f7ae348c0b6192872f737e0c3d"
+        "sha256": "8ac2fd77763c863825832697ae618afd0c8061e1787eee83cf15d2d9e1ebb406"
       },
       "2026": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "41 definition points are not stored by the 2026 container and are left out",
-          "87 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "86 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "ba67c487a17e06180c9ce1929a1eb8dbac1837fdaa6675fad05783897bdc285a"
+        "sha256": "0d8283460070dd30678b728112321a3180045a9eaa2bbb252ada3d01c832ea11"
       },
       "2027": {
         "notes": [
           "1 materials have a color alpha, which material.xml does not hold, and it is left out",
           "41 definition points are not stored by the 2026 container and are left out",
-          "87 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
+          "86 undecoded fields of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "81762b94d80778945246daac4243a14f21bb49eb2ab9286ac46e0471e926be66"
+        "sha256": "27518c7f3927266f4af32a844f5664a544ef3869b4faa58e95bb987f8e5a6776"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
           "instance identifiers are not stored by release 3; 1186 instances are written without theirs",
           "the modified flag of the current style are not stored by release 3; 1 written without them",
-          "display settings are not stored by release 3: endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's; endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the behavior word after a definition's bits is not stored by release 3",
@@ -1689,14 +1687,14 @@
           "attribute dictionaries are not stored by release 3; 241 are left out",
           "texture placements are not stored by release 3; 2961 faces are written without theirs"
         ],
-        "sha256": "5c1d2e233ac7cc9609b1058439be743f4678a54c83bdf6f0df4a4f570ef05f1b"
+        "sha256": "4a218dc08e47caf270e80eef8a62450e5b874e9c95812535c1b9e93dfafe4161"
       },
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
           "instance identifiers are not stored by release 4; 1186 instances are written without theirs",
           "the modified flag of the current style are not stored by release 4; 1 written without them",
-          "display settings are not stored by release 4: endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's; endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -1706,7 +1704,7 @@
           "the screen-text font and color are not stored by release 4",
           "JPEG qualities are not stored by release 4"
         ],
-        "sha256": "42d8b693d08a649cee2072da18d011bc671c4f724a2d56675e8ad94e2c61f1ea"
+        "sha256": "bb433065cbfcf9fb8890e34e2b73024c1b59847cb099637614975d7862afa8b1"
       },
       "5": {
         "notes": [
@@ -1722,7 +1720,7 @@
           "the screen-text font and color are not stored by release 5",
           "JPEG qualities are not stored by release 5"
         ],
-        "sha256": "bfa494ae4a87bd194815cac17ff9bdf7c149d69611b2f2d614d6f505e2499e4d"
+        "sha256": "b4617088f72993d7f0216487fd3f83733d8d0e0d941b581ff06e4cd9c4874a15"
       },
       "6": {
         "notes": [
@@ -1734,21 +1732,21 @@
           "dictionary flags are not stored by release 6",
           "the behavior word after a definition's bits is not stored by release 6"
         ],
-        "sha256": "49abb6013abc01a2d9357d442f0a08b1093bf1255b202517d911b7905aad811e"
+        "sha256": "d645ffc1814b37802248d232db0ee652c0ebb35274b4ed3bb1f16ecc2892efae"
       },
       "7": {
         "notes": [
           "persistent ids are not stored by release 7; SketchUp assigns new ones",
           "instance identifiers are not stored by release 7; 1186 instances are written without theirs"
         ],
-        "sha256": "8e12596f2965b43c47bc9df993dc50123a775483216f04d700e617cdca924968"
+        "sha256": "ea7fe42fbeb7e54382117867d20b1d700f973a67994fdceecb1544d78a9ee536"
       },
       "8": {
         "notes": [
           "persistent ids are not stored by release 8; SketchUp assigns new ones",
           "instance identifiers are not stored by release 8; 1186 instances are written without theirs"
         ],
-        "sha256": "3b1f4d524d3e21c9a394d1ee2aa0f9cdbb9f9f94607f72ebecaf1b2649cabae6"
+        "sha256": "c9d5112ae92df23fb0ee8f2e358c3912693376f3f65610b3576f2a0aa4042ea2"
       }
     },
     "corpus/third-party/theater-2026.skp": {
@@ -1758,88 +1756,88 @@
           "instance identifiers are not stored by release 13; 1186 instances are written without theirs",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "d1bf4fcd37228270fe0c3c07cdc2524d7fc4938982d205b6411ab50ecf8b9ee0"
+        "sha256": "92d116455e59e48e08f5fad97d43d818c98ac143e1a4a79f95893a1baa6e50a5"
       },
       "2014": {
         "notes": [
           "persistent ids are not stored by release 14; SketchUp assigns new ones",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "1fd3334931ffa0780a5996b43775af0a1165743e830b476c4e7c3648455b2ad8"
+        "sha256": "e8f2f6ae27be34d0c6b3556d2ba0a3bd1dbb0f7e3b6d57ef0ee384623f2769d8"
       },
       "2015": {
         "notes": [
           "persistent ids are not stored by release 15; SketchUp assigns new ones",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "72130e2f281202719cf978b4add8e7becc5e64760854605c2fdd957fd64dacb1"
+        "sha256": "d27521dff293960dcbd1d45f010f79414bd0afa859421f3ab6bdd4c82aeac003"
       },
       "2016": {
         "notes": [
           "persistent ids are not stored by release 16; SketchUp assigns new ones",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "d83e4db38038e1733f1552c5b7aaab356c9b74d8bc344fe038cddb96a52f6f44"
+        "sha256": "5114e93e61f0b241b59ebde127f0055bdfd786c513ac4a85a37de9ff7b4b729e"
       },
       "2017": {
         "notes": [
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "91749464f2cc84ef3f10ef5632796cb494246c1b887f5a12a6954b86e9b5c06c"
+        "sha256": "7ae6562d43c5388390b973e13ecdff5b062d2c0ede02e12a95b7d31504c05028"
       },
       "2018": {
         "notes": [
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "43df2ebef5cb2b5d6e2a139faaf3155072a513c031c34d480a63311966ce5acd"
+        "sha256": "7edc6d8b81b013d1e0d376daec2ecc76a8eedf516a44f7d4ae993c46e3a21fdf"
       },
       "2019": {
         "notes": [
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "663121085bfe514aa8fccf7464fbd05125ca5a0a7c44ef685a28f83550d02346"
+        "sha256": "d1aad20d1006cc8c810d6f64ac4d767a2fe67c3f4a4fdd0a6798364b01356e45"
       },
       "2020": {
         "notes": [
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "8e962a87c6c24a9c154218277e5ab8dade649e213c7f73a016aa1f8993f03a63"
+        "sha256": "91fa5c89d174326870b45e2b68cbd6d952ebb6d9ab5f65d4ba769ed9b40c2cdb"
       },
       "2021": {
         "notes": [
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "2ea59d4ab7961dc83be7169b5f5361c355f1c4f7c86a527222711f7576ea5eab"
+        "sha256": "67795c7acc3ea7a084e4eb345875b04c9ba1cc67621b08b2c0928c5e1617ba72"
       },
       "2022": {
         "notes": [],
-        "sha256": "2e9a5699d1c3ab5bf958729133f87359b0ad657a07bf0e08770897bd86868b73"
+        "sha256": "3f43ba0123fb82955543cc30e77bc1850c2a93da4ac2a9f830c1170115217369"
       },
       "2023": {
         "notes": [],
-        "sha256": "51a947f5d4555182888524061e87f2f076c6b7a0176ef6ee4c93c995ffad53da"
+        "sha256": "e853fdfebc83d348a2fec61d8b6817bc1ecf105e5d0f1c64f49e473488abfeff"
       },
       "2024": {
         "notes": [],
-        "sha256": "aa060122fd1496a8b14244c0faee65e332c90cbffff148404dff82423731afcb"
+        "sha256": "c61e942e59345a3bb5d964e92e6b4e88090ca45976e843134897c3988b2b2195"
       },
       "2025": {
         "notes": [],
-        "sha256": "7f303e456c61af4f899da683b1c08ba3909d98a1da60241db89183ecdccd0c2d"
+        "sha256": "fa21296cb24c159a1b1be6cb3654be0c04cc5f361fccc10de687a110b7d34313"
       },
       "2026": {
         "notes": [],
-        "sha256": "e392d1b4a51887b26835fce2a078d8a604a30e4709bc4df7f5ed25a048bfdff0"
+        "sha256": "96e46a0997535ff516a059a67da96e5130721f5be91fc4d46089d670fc2b00df"
       },
       "2027": {
         "notes": [],
-        "sha256": "50024ec0bdfc55d9631da02dbb74f53cd57f787438f8dbab2ead1459d2127b2a"
+        "sha256": "b518a5c8249b208a2ba543e570b3d3562f98aa5686fb8903c91ca376e62dd851"
       },
       "3": {
         "notes": [
           "persistent ids are not stored by release 3; SketchUp assigns new ones",
           "instance identifiers are not stored by release 3; 1186 instances are written without theirs",
-          "display settings are not stored by release 3: endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "display settings are not stored by release 3: the release stores no endpoints length, so the file reads it as 5 and not the model's; endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
           "the document preview image is not stored by release 3",
           "the ModelProperties dictionary is not stored by release 3",
           "the behavior word after a definition's bits is not stored by release 3",
@@ -1853,13 +1851,13 @@
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them",
           "texture placements are not stored by release 3; 2961 faces are written without theirs"
         ],
-        "sha256": "b98827d3ff6e92ed6ead1f235c94b67ce2aef7cce0817c5240233c1f8cc99a88"
+        "sha256": "4c2bf776c1aca22ecba18ebdfb2f003385e21d3cfa9338405fedc776834452d5"
       },
       "4": {
         "notes": [
           "persistent ids are not stored by release 4; SketchUp assigns new ones",
           "instance identifiers are not stored by release 4; 1186 instances are written without theirs",
-          "display settings are not stored by release 4: endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
+          "display settings are not stored by release 4: the release stores no endpoints length, so the file reads it as 5 and not the model's; endpoints, fog_end_m, fog_start_m, model_axes, xray_opacity are written as the default document's",
           "the document preview image is not stored by release 4",
           "the ModelProperties dictionary is not stored by release 4",
           "dictionary flags are not stored by release 4",
@@ -1870,7 +1868,7 @@
           "JPEG qualities are not stored by release 4",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "4193871e7659419fdeadb6874cfcb2f5a46bb19875c3ddd13287cf4ec4678ebc"
+        "sha256": "21047463896dc27c6c4b75fb2acda7b08592393c8da4622d7a54349a38a68325"
       },
       "5": {
         "notes": [
@@ -1886,7 +1884,7 @@
           "JPEG qualities are not stored by release 5",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "8648cfba10ef1b3aef36039f9b7e14b09d1a39e5e4488d47b9698e15da2faed4"
+        "sha256": "4f6cc8fc19960a1ef4af169560d9564f742f826c9c7cab245f487dba5e6e3ead"
       },
       "6": {
         "notes": [
@@ -1899,7 +1897,7 @@
           "the behavior word after a definition's bits is not stored by release 6",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "9f302e4b3ab9f5ba800d5c6487bb5dea5ade8ba551dd0010bb106338ac943986"
+        "sha256": "4ab7c3963fefaea9716d5ba429db3a7d50a9e350514a266e419cec82cccd5a53"
       },
       "7": {
         "notes": [
@@ -1907,7 +1905,7 @@
           "instance identifiers are not stored by release 7; 1186 instances are written without theirs",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "9a50b40f4e6f156459b674a52e16f9009671c6459679e22c4fde8cddafae9a88"
+        "sha256": "952b942567aa867c6037f7e70505c0907a1144a65c05a69a953f37deb65c4510"
       },
       "8": {
         "notes": [
@@ -1915,7 +1913,7 @@
           "instance identifiers are not stored by release 8; 1186 instances are written without theirs",
           "31 camera bytes of the file read are not in the written file as read: their owners changed, or the target has no place for them"
         ],
-        "sha256": "8d4a35ef3b13cc25d67f004e2ab8b13f137f73180dd159e0fa84c66c55d03686"
+        "sha256": "29dfffeb7d694c9bbd3bba5d9d66215272267a7f8d7198e2cd83790240c10dd0"
       }
     }
   },

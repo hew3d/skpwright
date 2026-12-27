@@ -986,10 +986,11 @@ fn present(case: Case, m: &Model) -> (bool, String) {
             for c in containers(m) {
                 for id in m.curves(c) {
                     let curve = m.curve(id).expect("a curve");
-                    let ends: Vec<[P; 2]> = curve
-                        .edges()
-                        .iter()
-                        .map(|&e| {
+                    // In file order, which the condition is about.
+                    let ends: Vec<[P; 2]> = m
+                        .edges(c)
+                        .filter(|&e| m.edge(e).expect("an edge").curve() == Some(id))
+                        .map(|e| {
                             let ends = m.edge(e).expect("an edge").ends();
                             ends.map(|v| m.vertex(v).expect("a vertex").point())
                         })

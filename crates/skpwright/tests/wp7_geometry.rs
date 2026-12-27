@@ -67,10 +67,11 @@ fn inches_complete(run: &GeometryRun) {
     }
 }
 
-/// Every loop runs counter-clockwise about its face's normal.
+/// The outer loop runs counter-clockwise about its face's normal and each
+/// hole clockwise.
 fn wound(run: &GeometryRun) {
     for f in &run.mesh.faces {
-        for ring in std::iter::once(&f.outer).chain(&f.holes) {
+        for (k, ring) in std::iter::once(&f.outer).chain(&f.holes).enumerate() {
             let p: Vec<_> = ring
                 .iter()
                 .map(|&i| run.mesh.vertices[i as usize])
@@ -83,7 +84,10 @@ fn wound(run: &GeometryRun) {
                 n[2] += (a[0] - b[0]) * (a[1] + b[1]);
             }
             let dot: f64 = (0..3).map(|k| n[k] * f.normal[k]).sum();
-            assert!(dot > 0.0, "a loop against its normal");
+            assert!(
+                if k == 0 { dot > 0.0 } else { dot < 0.0 },
+                "loop {k} wound the wrong way about its normal"
+            );
         }
     }
 }

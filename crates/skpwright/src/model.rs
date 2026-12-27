@@ -12,6 +12,7 @@ use crate::settings::{
     Animation, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, RenderingOptions,
     Scene, ShadowInfo, Style, Text, TextDefaults, Units, Watermark,
 };
+use crate::twin::{GuidePointTwins, PointTwins, Twin};
 use crate::{
     extract, geometry_runs_with_diagnostics, header, AttrValue, Attribute, Definition, Diagnostic,
     GeometryRun, Guide, Image, Instance, Layer, Material, PlacedInstance, RunFilterReason,
@@ -437,6 +438,9 @@ pub(crate) struct Typed {
     /// The convexity byte of each face's loops in stored order, by the face's
     /// slot (D7).
     pub loop_flags: std::collections::HashMap<usize, Vec<u8>>,
+    /// The slots of the two edges each curve of a release before 4 points
+    /// to, by the curve's slot.
+    pub curve_ends: std::collections::HashMap<usize, [usize; 2]>,
 }
 
 /// What kind of failure an [`Error`] reports.
@@ -747,6 +751,7 @@ impl RawModel {
             classifications: r.classifications,
             features: r.features,
             guide_tails: r.opaque.guide_tails,
+            curve_ends: r.opaque.curve_ends,
             loop_flags: (r.opaque.face_loops.iter())
                 .filter_map(|(&face, loops)| {
                     let flags = loops.iter().map(|id| r.opaque.loops.get(id).copied());
@@ -1161,7 +1166,7 @@ impl RawModel {
                 thumbnail_camera,
                 flag: meta.flag,
                 point_m: meta.point_in.map(|x| x / INCH),
-                twin: Default::default(),
+                twin: Twin::new(meta.point_in, meta.point_in.map(|x| x / INCH)),
             });
         }
         definition_links.sort_unstable();
@@ -1179,6 +1184,11 @@ impl RawModel {
         let loop_flags = (typed.as_mut())
             .map(|t| std::mem::take(&mut t.loop_flags))
             .unwrap_or_default();
+        let curve_ends = (typed.as_mut())
+            .map(|t| std::mem::take(&mut t.curve_ends))
+            .unwrap_or_default();
+        // The same, as places among each run's edges, by run and curve.
+        let pointer_ends_read = std::cell::RefCell::new(Vec::new());
         // The loops whose convexity byte is not the writer's own (D7), by the
         // face's fingerprint and the loop's place in the model.
         let loop_flags_read = std::cell::RefCell::new(Vec::new());
@@ -1217,10 +1227,12 @@ impl RawModel {
                     stipple,
                 }) = s
                 {
+                    let point = [params[0], params[1], params[2]];
+                    let point_m = point.map(|x| x / INCH);
                     guides.push(Guide {
-                        twin: Default::default(),
+                        twin: Twin::new(point, point_m),
                         def_index,
-                        point_m: [params[0] / INCH, params[1] / INCH, params[2] / INCH],
+                        point_m,
                         direction: [params[3], params[4], params[5]],
                         pid: *pid,
                         bounds: [params[6], params[7]],
@@ -1286,6 +1298,15 @@ impl RawModel {
             }
             for (k, &slot) in curve_slots.iter().enumerate() {
                 own.insert(slot, crate::Owner::Curve(ri, k));
+                if let Some(ends) = curve_ends.get(&slot) {
+                    let place = |e: usize| match own.get(&e) {
+                        Some(&crate::Owner::Edge(r, k)) if r == ri => Some(k),
+                        _ => None,
+                    };
+                    if let (Some(a), Some(z)) = (place(ends[0]), place(ends[1])) {
+                        pointer_ends_read.borrow_mut().push((ri, k, [a, z]));
+                    }
+                }
             }
             for (k, (slot, _)) in slots()
                 .filter(|(_, s)| matches!(s, Slot::Object(Entity::InstancePlaced { .. })))
@@ -1482,7 +1503,10 @@ impl RawModel {
                             drawn,
                             flag,
                         }) => Some(crate::GuidePoint {
-                            twins: Default::default(),
+                            twins: GuidePointTwins::read(
+                                (points_in[0], points_in[0].map(|x| x / INCH)),
+                                (points_in[1], points_in[1].map(|x| x / INCH)),
+                            ),
                             pid: *pid,
                             point_m: points_in[0].map(|x| x / INCH),
                             anchor_m: points_in[1].map(|x| x / INCH),
@@ -1502,16 +1526,20 @@ impl RawModel {
                             pid,
                             points_in,
                             drawn,
-                        }) => Some(crate::Polyline {
-                            twin: Default::default(),
-                            pid: *pid,
-                            points_m: points_in.iter().map(|p| p.map(|x| x / INCH)).collect(),
-                            layer: drawn.layer,
-                            material: (drawn.material != 0).then_some(drawn.material),
-                            hidden: drawn.hidden,
-                            casts_shadows: drawn.casts_shadows,
-                            receives_shadows: drawn.receives_shadows,
-                        }),
+                        }) => {
+                            let points_m: Vec<[f64; 3]> =
+                                points_in.iter().map(|p| p.map(|x| x / INCH)).collect();
+                            Some(crate::Polyline {
+                                twin: PointTwins::new(points_in, &points_m),
+                                pid: *pid,
+                                points_m,
+                                layer: drawn.layer,
+                                material: (drawn.material != 0).then_some(drawn.material),
+                                hidden: drawn.hidden,
+                                casts_shadows: drawn.casts_shadows,
+                                receives_shadows: drawn.receives_shadows,
+                            })
+                        }
                         _ => None,
                     })
                     .collect(),
@@ -1756,6 +1784,9 @@ impl RawModel {
                 }
             }
             entity_order.read_list(cw.defs.len(), list(&cw.roots, cw.defs.len()));
+        }
+        for (run, curve, ends) in pointer_ends_read.into_inner() {
+            entity_order.read_pointer_ends(run, curve, ends);
         }
         let mut dictionaries: Vec<crate::Attributes> = Vec::new();
         if let Some(t) = typed.as_mut() {

@@ -567,3 +567,23 @@ fn a_solid_writes_the_alpha_byte_it_holds_to_a_stream_file() {
         assert_eq!(held, [100, 255], "{release:?}");
     }
 }
+
+/// The note on a texture without its image says where the color's alpha
+/// is not kept.
+#[test]
+fn the_note_on_a_texture_without_its_image_names_the_lost_alpha() {
+    for (alpha, lost) in [(128, true), (255, false)] {
+        let color = [40, 50, 60, alpha];
+        let mut material = textured("bare", false, color, Some(color));
+        let Material::Textured { image_bytes, .. } = &mut material else {
+            unreachable!()
+        };
+        *image_bytes = None;
+        let m = with_materials(vec![material]);
+        for release in releases(Container::Stream) {
+            let (_, notes) = written(&m, release, NoteKind::MaterialWithoutImage);
+            let said = notes[0].message().contains("alpha");
+            assert_eq!(said, lost, "{release:?}: {}", notes[0].message());
+        }
+    }
+}

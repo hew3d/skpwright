@@ -12,3 +12,4 @@ crates/skpwright/tests/oracle.json -text
 # Read by bash on the Windows release runners, which must see LF.
 *.sh text eol=lf
 *.pc.in text eol=lf
+corpus/truth/**/*.gz binary

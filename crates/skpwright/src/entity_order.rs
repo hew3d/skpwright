@@ -95,6 +95,9 @@ impl Listed {
     }
 }
 
+/// The ends a record names for a curve, and the number of edges it had.
+type StoredEnds = ([usize; 2], usize);
+
 /// The entity lists and curve ends as read, shared by the copies a writer
 /// takes.
 #[derive(Debug, Clone, Default)]
@@ -102,8 +105,13 @@ pub(crate) struct EntityOrder {
     /// Each run's list, by the run's place in `geometry`.
     lists: Arc<BTreeMap<usize, Vec<Listed>>>,
     /// The first and last edge of each curve, as places in its run's
-    /// edges, by the run's place and the curve's.
-    curve_ends: Arc<BTreeMap<(usize, usize), [usize; 2]>>,
+    /// edges, by the run's place and the curve's, and the number of edges
+    /// the curve had when read.
+    curve_ends: Arc<BTreeMap<(usize, usize), StoredEnds>>,
+    /// The two edges each curve of a release before 4 points to, keyed as
+    /// `curve_ends`. The order a getter gives follows them, and the 2021+
+    /// writer names them, where the first can start the curve.
+    pointer_ends: Arc<BTreeMap<(usize, usize), [usize; 2]>>,
     /// The curves an edit made in a run with a list, by the run's place and
     /// the curve's: the list names their members in an order of the file
     /// read, not of the curve.
@@ -119,9 +127,21 @@ impl EntityOrder {
     }
 
     /// The first and last edge of the curve at `curve` of the run at `run`,
-    /// as read.
-    pub(crate) fn read_curve_ends(&mut self, run: usize, curve: usize, ends: [usize; 2]) {
-        Arc::make_mut(&mut self.curve_ends).insert((run, curve), ends);
+    /// as read, a curve of `members` edges.
+    pub(crate) fn read_curve_ends(
+        &mut self,
+        run: usize,
+        curve: usize,
+        ends: [usize; 2],
+        members: usize,
+    ) {
+        Arc::make_mut(&mut self.curve_ends).insert((run, curve), (ends, members));
+    }
+
+    /// The two edges the curve at `curve` of the run at `run` points to,
+    /// as read from a release before 4.
+    pub(crate) fn read_pointer_ends(&mut self, run: usize, curve: usize, ends: [usize; 2]) {
+        Arc::make_mut(&mut self.pointer_ends).insert((run, curve), ends);
     }
 
     /// An edit made the curve at `curve` of the run at `run`.
@@ -151,13 +171,50 @@ impl EntityOrder {
         curve: usize,
         edges: &[crate::MeshEdge],
     ) -> Option<[usize; 2]> {
-        let ends = *self.curve_ends.get(&(run?, curve))?;
+        let (ends, _) = *self.curve_ends.get(&(run?, curve))?;
+        let member = |k: usize| edges.get(k).is_some_and(|e| e.curve == Some(curve as u32));
+        ends.iter().all(|&k| member(k)).then_some(ends)
+    }
+
+    /// Whether the curve at `curve` of the run at `run`, now of `members`
+    /// edges, has the members it was read with and stored ends. An edit
+    /// gives a curve read no new member, so their number tells.
+    pub(crate) fn as_read(&self, run: usize, curve: usize, members: usize) -> bool {
+        let read = self.curve_ends.get(&(run, curve));
+        read.is_some_and(|&(_, n)| n == members)
+    }
+
+    /// The first and last edge the file names for a curve, by a 2021+
+    /// record or the pointers of a release before 4, while both are its
+    /// members.
+    pub(crate) fn curve_first_ends(
+        &self,
+        run: usize,
+        curve: usize,
+        edges: &[crate::MeshEdge],
+    ) -> Option<[usize; 2]> {
+        self.curve_ends(Some(run), curve, edges)
+            .or_else(|| self.pointer_ends(run, curve, edges))
+    }
+
+    /// The two edges the pointers of a release before 4 name for a curve,
+    /// while both are its members.
+    pub(crate) fn pointer_ends(
+        &self,
+        run: usize,
+        curve: usize,
+        edges: &[crate::MeshEdge],
+    ) -> Option<[usize; 2]> {
+        let ends = *self.pointer_ends.get(&(run, curve))?;
         let member = |k: usize| edges.get(k).is_some_and(|e| e.curve == Some(curve as u32));
         ends.iter().all(|&k| member(k)).then_some(ends)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.lists.is_empty() && self.curve_ends.is_empty() && self.made.is_empty()
+        self.lists.is_empty()
+            && self.curve_ends.is_empty()
+            && self.pointer_ends.is_empty()
+            && self.made.is_empty()
     }
 
     /// Follow a removal: each run, entity and edge goes where `taken` puts
@@ -220,27 +277,8 @@ impl EntityOrder {
                 }
             }
         }
-        if self.curve_ends.keys().any(|&(r, _)| changes(r)) {
-            let held = std::mem::take(Arc::make_mut(&mut self.curve_ends));
-            let ends = Arc::make_mut(&mut self.curve_ends);
-            for ((r, c), [a, b]) in held {
-                if !changes(r) {
-                    ends.insert((r, c), [a, b]);
-                    continue;
-                }
-                let moved = |o: Owner| to(o);
-                let (Some(Owner::Curve(cr, c)), Some(Owner::Edge(ar, a)), Some(Owner::Edge(br, b))) = (
-                    moved(Owner::Curve(r, c)),
-                    moved(Owner::Edge(r, a)),
-                    moved(Owner::Edge(r, b)),
-                ) else {
-                    continue;
-                };
-                if cr == ar && cr == br {
-                    ends.insert((cr, c), [a, b]);
-                }
-            }
-        }
+        follow_ends(&mut self.curve_ends, &changes, &to, |v| &mut v.0);
+        follow_ends(&mut self.pointer_ends, &changes, &to, |v| v);
         if self.made.iter().any(|&(r, _)| changes(r)) {
             let held = std::mem::take(Arc::make_mut(&mut self.made));
             let made = Arc::make_mut(&mut self.made);
@@ -267,7 +305,8 @@ impl EntityOrder {
                 ));
             }
         }
-        for (&(r, c), ends) in self.curve_ends.iter() {
+        let stored = self.curve_ends.iter().map(|(k, v)| (k, &v.0));
+        for (&(r, c), ends) in stored.chain(self.pointer_ends.iter()) {
             let run = model.geometry.get(r);
             let held = run.is_some_and(|run| {
                 c < run.curves.len() && ends.iter().all(|&e| e < run.mesh.edges.len())
@@ -286,6 +325,38 @@ impl EntityOrder {
             }
         }
         Ok(())
+    }
+}
+
+/// [`EntityOrder::follow`] for one map of curve ends.
+fn follow_ends<V: Copy>(
+    map: &mut Arc<BTreeMap<(usize, usize), V>>,
+    changes: &impl Fn(usize) -> bool,
+    to: &impl Fn(Owner) -> Option<Owner>,
+    ends_of: impl Fn(&mut V) -> &mut [usize; 2],
+) {
+    if !map.keys().any(|&(r, _)| changes(r)) {
+        return;
+    }
+    let held = std::mem::take(Arc::make_mut(map));
+    let ends = Arc::make_mut(map);
+    for ((r, c), mut value) in held {
+        if !changes(r) {
+            ends.insert((r, c), value);
+            continue;
+        }
+        let [a, b] = *ends_of(&mut value);
+        let (Some(Owner::Curve(cr, c)), Some(Owner::Edge(ar, a)), Some(Owner::Edge(br, b))) = (
+            to(Owner::Curve(r, c)),
+            to(Owner::Edge(r, a)),
+            to(Owner::Edge(r, b)),
+        ) else {
+            continue;
+        };
+        if cr == ar && cr == br {
+            *ends_of(&mut value) = [a, b];
+            ends.insert((cr, c), value);
+        }
     }
 }
 

@@ -419,10 +419,11 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
                 let dr = [dx, dy, dz];
                 let mag = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
                 if pt.iter().all(|x| x.abs() < 1e5) && (mag - 1.0).abs() < 1e-6 {
+                    let point_m = pt.map(|x| x / INCH);
                     out.push(Guide {
-                        twin: Default::default(),
+                        twin: crate::twin::Twin::new(pt, point_m),
                         def_index: None,
-                        point_m: [pt[0] / INCH, pt[1] / INCH, pt[2] / INCH],
+                        point_m,
                         direction: dr,
                         pid: 0,
                         bounds: [

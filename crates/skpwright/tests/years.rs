@@ -434,7 +434,8 @@ fn rendering_as_held_by(ro: &mut skpwright::RenderingOptions, release: Release) 
         ro.depth_cue = d.depth_cue;
         ro.depth_cue_width = d.depth_cue_width;
         ro.endpoints = d.endpoints;
-        ro.endpoints_length = d.endpoints_length;
+        // SketchUp reads 5 where a release holds no endpoints length (§14).
+        ro.endpoints_length = 5;
         ro.locked_color = d.locked_color;
     }
 }
@@ -530,10 +531,10 @@ fn as_held_by(mut m: Model, release: Release) -> Model {
     }
     if !release.dimension_has_font() {
         for d in &mut m.dimensions {
-            (d.font, d.aligned, d.arrow, d.text_position) = (None, false, 0, 0);
+            (d.font, d.aligned, d.arrow, d.text_position) = (None, false, 1, 0);
         }
         for d in &mut m.radial_dimensions {
-            (d.font, d.aligned, d.arrow) = (None, false, 0);
+            (d.font, d.aligned, d.arrow) = (None, false, 1);
         }
     }
     if !release.has_screen_text() {
@@ -875,10 +876,10 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
     let dimension_style = m
         .dimensions
         .iter()
-        .any(|d| d.font.is_some() || d.aligned || d.arrow != 0 || d.text_position != 0)
+        .any(|d| d.font.is_some() || d.aligned || d.arrow != 1 || d.text_position != 0)
         || m.radial_dimensions
             .iter()
-            .any(|d| d.font.is_some() || d.aligned || d.arrow != 0);
+            .any(|d| d.font.is_some() || d.aligned || d.arrow != 1);
     if dimension_style && !release.dimension_has_font() {
         v.push("dimension fonts, alignment, arrows and text positions are not stored");
     }

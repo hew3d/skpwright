@@ -184,11 +184,12 @@ fn materials_agree_with_the_raw_model() {
                     assert_eq!(r.jpeg_quality(), *jpeg_quality, "{name} {n}");
                     assert_eq!(r.colorized(), *colorized, "{name} {n}");
                     // The raw fields are positional: a colorized
-                    // texture's color is the first, any other's the second.
+                    // texture's color is the first, any other's too, or the
+                    // second where there is no first.
                     let (held, average) = if *colorized {
                         (avg_rgba, texture_avg_rgba)
                     } else {
-                        (texture_avg_rgba, avg_rgba)
+                        (&avg_rgba.or(*texture_avg_rgba), avg_rgba)
                     };
                     assert_eq!(r.texture_average(), average.map(color), "{name} {n}");
                     if let Some(c) = held {

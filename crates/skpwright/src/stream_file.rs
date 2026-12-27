@@ -2879,8 +2879,10 @@ pub(crate) fn link_curve_ends(table: &mut std::collections::HashMap<u32, Body>) 
 /// - A plain closed curve: the chain cut at the lowest-id member's start
 ///   vertex, so that member, then the other member at that vertex.
 /// - An arc: the edges at its start and end angle ([`arc_end_edges`]),
-///   as the 2021+ writer names them (§16.4). On SketchUp's release 3
-///   arcs, whose edges all run along the sweep, the two rules agree.
+///   as the 2021+ writer names them too (§16.4), but for an open arc with
+///   one of them inside its chain, where that writer names the chain's
+///   ends. On SketchUp's release 3 arcs, whose edges all run along the
+///   sweep, the two rules agree.
 pub(crate) fn curve_ends(
     table: &std::collections::HashMap<u32, Body>,
 ) -> std::collections::HashMap<u32, (u32, u32)> {
@@ -2911,12 +2913,38 @@ pub(crate) fn curve_ends(
             continue;
         };
         members.sort_unstable();
-        let ends = arc
-            .and_then(|p| arc_end_edges(members, &p, &points))
-            .unwrap_or_else(|| chain_ends(members));
-        out.insert(*id, ends);
+        out.insert(*id, ends_of(members, arc.as_ref(), &points));
     }
     out
+}
+
+/// The first and last edge of one curve by the rule of [`curve_ends`]:
+/// `members` are its edges as (id, vertex ids), in id order and not
+/// empty, `arc` the 14 f64 of an arc and `points` the vertices.
+pub(crate) fn ends_of(
+    members: &[(u32, [u32; 2])],
+    arc: Option<&[f64; 14]>,
+    points: &std::collections::HashMap<u32, [f64; 3]>,
+) -> (u32, u32) {
+    arc.and_then(|p| arc_end_edges(members, p, points))
+        .unwrap_or_else(|| chain_ends(members))
+}
+
+/// The walk of a curve's chain: at each vertex, the place in its list of
+/// members before which all are used. A member once used stays used, so
+/// a vertex met many times is not searched from its start again.
+#[derive(Default)]
+pub(crate) struct Untaken(std::collections::HashMap<u32, usize>);
+
+impl Untaken {
+    /// The first member of `on`, the list of vertex `v`, not yet `used`.
+    pub(crate) fn at(&mut self, v: u32, on: &[usize], used: &[bool]) -> Option<usize> {
+        let from = self.0.entry(v).or_insert(0);
+        while on.get(*from).is_some_and(|&i| used[i]) {
+            *from += 1;
+        }
+        on.get(*from).copied()
+    }
 }
 
 /// The ends of a plain curve's chain ([`curve_ends`]), `members` in id
@@ -2925,7 +2953,7 @@ pub(crate) fn curve_ends(
 /// chain branches the walk takes the lowest-id member. No committed
 /// file holds either: SketchUp's release 3 saves say nothing of them
 /// (`every_corpus_model_written_as_release_3_names_its_curve_ends`).
-fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
+pub(crate) fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
     let mut at_vertex: std::collections::HashMap<u32, Vec<usize>> = Default::default();
     for (i, (_, v)) in members.iter().enumerate() {
         at_vertex.entry(v[0]).or_default().push(i);
@@ -2946,10 +2974,11 @@ fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
     // walk's end again, so that a curve of two or more members names
     // two edges, as every such curve of SketchUp's saves does.
     let mut used = vec![false; members.len()];
+    let mut untaken = Untaken::default();
     let mut walk = |side: usize| {
         let (mut cur, mut at) = (0, first.1[side]);
         used[0] = true;
-        while let Some(&i) = at_vertex[&at].iter().find(|&&i| !used[i]) {
+        while let Some(i) = untaken.at(at, &at_vertex[&at], &used) {
             used[i] = true;
             let v = members[i].1;
             at = if v[0] == at { v[1] } else { v[0] };
@@ -2962,8 +2991,7 @@ fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
     (a, z)
 }
 
-/// The edges at an arc's start and end angle (as `archive_build`'s
-/// `arc_end_edges` finds them), from the 14 f64 of a `CArcCurve` (§6.4:
+/// The edges at an arc's start and end angle, from the 14 f64 of a `CArcCurve` (§6.4:
 /// center, normal, x axis, start and end angle, y axis): each edge is
 /// placed by the parameter of its middle, counted from the middle of the
 /// sweep, so a full circle's seam still finds the nearest edge. An edge
@@ -3627,7 +3655,7 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.path())
-            .filter(|d| d.is_dir() && !["model", "pairs"].iter().any(|n| d.ends_with(n)))
+            .filter(|d| d.is_dir() && !["model", "pairs", "truth"].iter().any(|n| d.ends_with(n)))
             .collect();
         dirs.sort();
         let (mut files, mut curves) = (0, 0);

@@ -33,11 +33,11 @@ fn color([r, g, b, a]: [u8; 4]) -> Color {
     Color { r, g, b, a }
 }
 
-/// The color and the average of a textured material as stored, each in the
-/// raw field that means it. The raw fields are positional: a colorized
-/// texture's color is the first and its average the second, any other's the
-/// other way round. A texture that is not colorized and holds no second
-/// color takes the first for its color. `None` for a solid material.
+/// The color and the average of a textured material as stored. The raw
+/// fields are positional: a colorized texture's color is the first and its
+/// average the second. Any other texture's color and average are both the
+/// first; one that holds no first takes the second for its color. `None`
+/// for a solid material.
 pub(crate) fn color_and_average(material: &Material) -> Option<[Option<[u8; 4]>; 2]> {
     match *material {
         Material::Solid { .. } => None,
@@ -49,7 +49,7 @@ pub(crate) fn color_and_average(material: &Material) -> Option<[Option<[u8; 4]>;
         } => Some(if colorized {
             [avg_rgba, texture_avg_rgba]
         } else {
-            [texture_avg_rgba.or(avg_rgba), avg_rgba]
+            [avg_rgba.or(texture_avg_rgba), avg_rgba]
         }),
     }
 }
@@ -318,8 +318,12 @@ impl<'a> MaterialRef<'a> {
     }
 
     /// The material's color; the tint of a colorized texture. A texture
-    /// that is not colorized and stores no color of its own reads its
-    /// image's average here, which a write also stores as the color.
+    /// that is not colorized is drawn in its image, and its color is the
+    /// stored average of the image, as SketchUp reports it: equal to
+    /// [`texture_average`](Self::texture_average), alpha included. Such a
+    /// file holds a second color beside the average, which can differ from
+    /// it by rounding; a write keeps it, and it is the color only where no
+    /// average is stored.
     pub fn color(&self) -> Color {
         match self.material {
             Material::Solid { rgba, .. } => color(*rgba),
@@ -384,8 +388,9 @@ impl<'a> MaterialRef<'a> {
     }
 
     /// The average color of the texture's image, as stored; `None` for a
-    /// solid material and where none is held. It can differ from
-    /// [`color`](Self::color), also on a texture that is not colorized.
+    /// solid material and where none is held. On a colorized texture it
+    /// differs from [`color`](Self::color), the tint; on any other it is
+    /// the color.
     pub fn texture_average(&self) -> Option<Color> {
         color_and_average(self.material)
             .and_then(|[_, average]| average)

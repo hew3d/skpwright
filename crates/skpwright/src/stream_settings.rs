@@ -10,6 +10,7 @@ use crate::extract::{
     camera_at, f64le, mfc_str_at, mfc_str_end_at, u16le, u32le, viewpage_tag_before,
 };
 use crate::settings::*;
+use crate::twin::Twin;
 use crate::INCH;
 
 /// Everything this module decodes.
@@ -130,9 +131,10 @@ fn document_tail(
     if !(unit(x) && unit(y) && unit(z)) {
         return None;
     }
+    let origin = v(ax + 13)?;
     s.axes = Some(Axes {
-        twin: Default::default(),
-        origin_m: m3(v(ax + 13)?),
+        twin: Twin::new(origin, m3(origin)),
+        origin_m: m3(origin),
         x,
         y,
         z,
@@ -204,14 +206,15 @@ fn font_ref(
     let name = mfc_str_at(d, body + 3)?;
     let j = mfc_str_end_at(d, body + 3)?;
     let t = d.get(j..j + 15)?;
+    let height_in = f64::from_le_bytes(t[7..15].try_into().ok()?);
     s.fonts.push(Font {
-        twin: Default::default(),
+        twin: Twin::new(height_in, height_in / INCH),
         family: name,
         bold: t[0] != 0,
         italic: t[1] != 0,
         size_pt: u32::from_le_bytes([t[2], t[3], t[4], t[5]]),
         model_height: t[6] != 0,
-        height_m: f64::from_le_bytes(t[7..15].try_into().ok()?) / INCH,
+        height_m: height_in / INCH,
     });
     Some((Some(s.fonts.len() - 1), j + 15))
 }
@@ -772,8 +775,8 @@ fn scene_at(
         };
         let o = v(j + 13)?;
         axes = Some(Axes {
-            twin: Default::default(),
-            origin_m: [o[0] / INCH, o[1] / INCH, o[2] / INCH],
+            twin: Twin::new(o, m3(o)),
+            origin_m: m3(o),
             x: v(j + 37)?,
             y: v(j + 61)?,
             z: v(j + 85)?,
@@ -909,6 +912,16 @@ fn m3(v: [f64; 3]) -> [f64; 3] {
     [v[0] / INCH, v[1] / INCH, v[2] / INCH]
 }
 
+/// The meters of an anchor's point: an edge's anchor (kind 5) keeps its
+/// first component, the parameter along the edge, as it is.
+fn anchor_m(kind: u32, p: [f64; 3]) -> [f64; 3] {
+    if kind == 5 {
+        [p[0], p[1] / INCH, p[2] / INCH]
+    } else {
+        m3(p)
+    }
+}
+
 /// Fonts, texts and dimensions from the continuous walk's map.
 pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
     let mut font_index = std::collections::HashMap::new();
@@ -924,7 +937,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
         {
             font_index.insert(slot, s.fonts.len());
             s.fonts.push(Font {
-                twin: Default::default(),
+                twin: Twin::new(*height_in, height_in / INCH),
                 family: name.clone(),
                 bold: *bold,
                 italic: *italic,
@@ -951,16 +964,12 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
     // path there (a malformed file), and a writer follows what it has.
     let path_of = |path: &[Child]| path.iter().map_while(pid_of).collect::<Vec<u32>>();
     let anchor = |kind: u32, p: [f64; 3], entity: &Child, path: &[Child]| Anchor {
-        twin: Default::default(),
+        twin: Twin::new(p, anchor_m(kind, p)),
         path: path_of(path),
         second: None,
         second_path: Vec::new(),
         kind,
-        point_m: if kind == 5 {
-            [p[0], p[1] / INCH, p[2] / INCH]
-        } else {
-            m3(p)
-        },
+        point_m: anchor_m(kind, p),
         entity: match entity {
             Child::Obj(slot) => match map.get(*slot) {
                 Some(Slot::Object(e)) => e.pid(),
@@ -978,7 +987,11 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                     _ => Leader::None,
                 };
                 s.texts.push(Text {
-                    twin: Default::default(),
+                    twin: if leader_kind == Leader::Pushpin {
+                        Twin::new(t.leader_offset, m3(t.leader_offset))
+                    } else {
+                        Default::default()
+                    },
                     pid: *pid,
                     def_index: None, // set by the caller from the map slot
                     content: t.content.clone(),
@@ -1037,7 +1050,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
             }
             Slot::Object(Entity::Dimension { pid, body: dm }) => {
                 s.dimensions.push(Dimension {
-                    twin: Default::default(),
+                    twin: Twin::new(dm.offset, dm.offset / INCH),
                     pid: *pid,
                     def_index: None, // set by the caller from the map slot
                     text_override: dm.text_override.clone(),

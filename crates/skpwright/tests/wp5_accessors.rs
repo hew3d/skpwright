@@ -206,7 +206,10 @@ fn mesh_elements_agree() {
                     .filter(|(_, e)| e.curve == Some(i as u32))
                     .map(|(&id, _)| id)
                     .collect();
-                assert_eq!(r.edges(), members, "{name}");
+                // The same edges; `edges` gives them in chain order.
+                let held = r.edges();
+                assert_eq!(held.len(), members.len(), "{name}");
+                assert!(members.iter().all(|e| held.contains(e)), "{name}");
                 assert_eq!(r.persistent_id(), c.pid, "{name}");
                 match (&c.arc, r.arc()) {
                     (None, None) => {}

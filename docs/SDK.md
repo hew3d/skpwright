@@ -203,9 +203,12 @@ Every length the API takes or returns is `f64` inches, the unit the
 file stores. `METERS_PER_INCH` (0.0254) and `INCHES_PER_METER` are the
 conversion constants. A coordinate set through the API is written with
 exactly the bits given, in both containers, and a vertex reads back
-with those bits. Other lengths (a camera's eye, a guide's point, an
-arc's center) are stored with the given bits too, and read back from a
-file to within 8 units in the last place: the readers keep them in
+with those bits. Other lengths are stored with the given bits too. A
+camera's eye, target and parallel height, the axes origin, a guide, a
+guide point, a pushpin leader's offset, an anchor, a dimension's
+offset, a polyline's points and a font's height read back from a file
+as the inches it stores. An arc's lengths and the fog distances read
+back to within 8 units in the last place: the readers keep them in
 another unit, and two neighboring inch values can share one stored
 form.
 
@@ -240,11 +243,15 @@ fn main() -> Result<(), skpwright::Error> {
 }
 ```
 
-A face is an outer `Loop` and the loops of its holes. Every loop, outer
-or hole, runs counter-clockwise about the face's normal. An edge has
-two ends (`EdgeRef::ends`), the soft, smooth and hidden flags, and the
+A face is an outer `Loop` and the loops of its holes. The outer loop
+runs counter-clockwise about the face's normal and each hole clockwise,
+as the file stores them and as SketchUp gives them. An edge has two
+ends (`EdgeRef::ends`), the soft, smooth and hidden flags, and the
 curve it belongs to, if any. A curve's members are the edges that name
-it (`CurveRef::edges`), and a curve that is an arc also holds a
+it. `CurveRef::edges` gives them in chain order from the curve's first
+end, the same in both containers: the end a 2021+ file names, and in a
+stream file the end SketchUp starts from. A closed curve runs from its
+first edge away from its last. A curve that is an arc also holds a
 `CurveArc`.
 
 A section plane holds a unit normal and an offset in inches
@@ -484,7 +491,8 @@ do not follow.
 `Model::new()` is an empty model with the default layer. Geometry
 comes from points: `add_face` takes the outer loop and the loops of
 the holes, welds each point to the vertex at exactly the same place,
-and creates the edges that are not there yet.
+and creates the edges that are not there yet. A hole may be given
+in either direction; the face holds it clockwise about its normal.
 
 ```rust,no_run
 use skpwright::{Camera, Color, Entities, Model, Release, Transform, WriteOptions};
@@ -596,24 +604,28 @@ Materials: `add_material(name, color)` makes a solid one, with the
 color's alpha as its opacity. `add_textured_material(name, image,
 size)` takes a PNG, JPEG, BMP or TIFF and the size in inches one
 repeat covers. A textured material holds a color, the average color of
-its image and a colorized flag, each stored on its own: `set_color`
-sets the color's three channels, `set_color_alpha` its alpha,
-`set_texture_average` the average's four channels and `set_colorized`
-the flag. No one of them moves another's value, and the last three
-return `InvalidInput` on a solid material. `color()` is the material's
-color, which is the tint when the texture is colorized, and
-`texture_average()` the average of the image; a file of either
-container holds both, and they can differ by rounding. A texture that
-stores no color of its own reads its image's average as `color()`, and
-a write stores that value as the color. A color set on a texture built
-through the API leaves the average to the writer, which puts the color
-there. The alpha of `color()` is the stored byte, not the opacity: a
-stream-container file holds it for a solid and for a textured material
-and SketchUp's files show it apart from the opacity (255 beside an
-opacity of 0.5 on a glass of `corpus/third-party/theater-2017.skp`). An
-archive-container file has no place for it: a solid read from one holds
-the byte its opacity gives, and a write to one notes an alpha the
-opacity does not give. `set_pbr`
+its image and a colorized flag. On a colorized texture the color is the
+tint and the average is held apart: `set_color` sets the tint's three
+channels, `set_texture_average` the average's four, and neither moves
+the other. On a texture that is not colorized the color is the stored
+average, alpha included, as SketchUp reports it: `color()` equals
+`texture_average()`, and either setter changes both. `set_color_alpha`
+sets the alpha of the color and `set_colorized` the flag. Turned off,
+the color becomes the average; turned on, both read as before. Those
+two and `set_texture_average` return `InvalidInput` on a solid
+material. A file holds a second color beside the average of a texture
+that is not colorized, and the two can differ by rounding. No getter
+gives the second: a write of a model read from a file keeps it,
+`set_color` sets it too, and it is the color only where the file stores
+no average. A color set on a texture built through the API leaves the
+average to the writer, which puts the color there. The alpha of
+`color()` is the stored byte, not the opacity: a stream-container file
+holds it for a solid and for a textured material, and SketchUp's files
+show it apart from the opacity (255 beside an opacity of 0.5 on a glass
+of `corpus/third-party/theater-2017.skp`). An archive-container file
+holds it for a texture's average and nowhere else: a solid read from
+one holds the byte its opacity gives, and a write to one notes an alpha
+it has no place for. `set_pbr`
 refuses a texture whose `path` leaves the
 material's folder; `PbrTexture::default()` has an empty path, which is
 not valid, so give one such as `ao.png`. A path that collides with

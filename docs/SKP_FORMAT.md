@@ -484,7 +484,12 @@ A use runs along its edge, from the edge's start vertex to its end
 vertex, when its direction byte is 0, and against it when the byte is 1.
 The outer loop runs counter-clockwise about the plane normal and a hole
 clockwise (15,729 loops of box, house, feature-pack, face-with-hole and
-theater-2017, none otherwise).
+theater-2017, none otherwise). `corpus/2017/face-with-hole.skp` holds
+the outer loop's flag `01` at 0x124d1 and the hole's `00` at 0x12502.
+SketchUp Make 2017's content dumps (`corpus/truth`) give the loops the
+same way: each of the 631 holes of the 310 dumped files runs clockwise
+about the face normal the dump gives, and none of the 63,667 outer
+loops does.
 
 ### 6.4 Curve records
 
@@ -499,6 +504,28 @@ theater-2017, none otherwise).
 The member edges of a curve need not be adjacent in the list, nor in
 chain order (249 of the 1,516 curves of box, house, feature-pack and the
 arc and curve corpus files are neither).
+
+A curve has a first and a last edge, though releases 4 to 2020 store
+neither. They are the pair the rule of §14.4 (`curve_has_ends`) gives
+from the stored order: for a plain open curve, the two ends of the
+chain reached from the member stored first, through its start vertex
+and then through its end vertex; for a plain closed curve, that member
+and the other member at its start vertex; for an arc, the edges at its
+start and end angle. Two observations fix this. The first edge in
+SketchUp Make 2017's content dump is the first of that pair for every
+curve of the dumped files of releases 4 to 2017 (`corpus/truth`). And
+each conversion of a 2017 corpus file, with `theater-2026`, stores that
+pair in `0x4a3b` and `0x4a3c` for every curve of its original (§16.4).
+A release 3 file differs for some curves (§14.4).
+
+The dumps give a closed arc an end angle one turn greater than the
+stored one, in all 455 cases of the dumped files: 4π where the file
+stores 0 and 2π (`corpus/2017/annotation-order.skp`: start at 0x1e8cb,
+end `18 2d 44 54 fb 21 19 40` at 0x1e8d3), 2π where it stores 0 and 0.
+The conversion stores one turn for the same arc (`model.dat` of
+`corpus/2026/annotation-order.skp`: end 2π at 0x34b5), so the added
+turn is in what SketchUp reports and not in what it writes. Why it
+reports it is not known (**candidate** for the rule).
 
 ## 7. Components, groups, and instances
 
@@ -523,8 +550,11 @@ u8                0 or 1                     [0x1582]: equal to the
                   96) on a group of `house`, (59.5, 42, −1.5625) and
                   (−121, 0, 84) on its window and door components. Not
                   the axes origin: Change Axes leaves it at zero
-                  (`component-axes-moved`). The 2026 conversion drops
-                  it (no counterpart); meaning undecoded
+                  (`component-axes-moved`). Not the insertion point
+                  either: SketchUp Make 2017's content dump of
+                  `house` reports that as zero for the window
+                  component. The 2026 conversion drops it (no
+                  counterpart); meaning undecoded
                   (`Definition::point_m`)
 3 bytes           zero in every observed definition (2 before 2017: §14 R2)
 u8                glues to a surface          [0x1b5b]
@@ -540,6 +570,10 @@ CThumbnail        object (§10.6)
 The 43 bytes between the timestamp and the thumbnail have this length
 in all 3,872 definitions of the corpus and the production models (42
 before 2017: §14 R2).
+
+The insertion point in the content dumps (`corpus/truth`) is zero on
+3,057 of the 3,098 dumped definitions and below 1e-6 in on the rest,
+whatever point the file stores.
 
 `CRelationship` (schema 0): preamble + two object pointers. A
 container lists its relationships by count: none on nearly every
@@ -651,12 +685,11 @@ utf16                      texture filename        [textureFilename]
 4 bytes                    the texture's average color RGBA [texture avgColor]
 1 byte                     1 on the material of a placed image (§10.4),
                            0 on every other
-4 bytes                    the material's color RGBA [colorRed/Green/Blue]
+4 bytes                    a second color RGBA     [colorRed/Green/Blue]
 utf16                      empty in every observed file
 u32                        type: 1 textured, 2 a colorized texture,
                            whose two colors above both hold the tint
-                           (SketchUp Make 2017 takes the second for the
-                           material's color)               [type]
+                                                           [type]
 u32                        colorize type           [colorizeType]
 f64                        transparency 0..1, as for solids [trans]
 1 byte                     use-transparency flag, as for solids
@@ -677,6 +710,15 @@ which the conversion writes as `colorRed/Green/Blue`; its `avgColor` is a
 value neither place holds (`feature-pack`'s `*1`: 204, 165, 165 at
 0x120c3 and 0x120c8 of the 2017 file, `avgColor` 192, 192, 192 in the
 2026 one). Every other field matches exactly.
+
+The color of a textured material is the first of the two, alpha
+included. SketchUp Make 2017's content dumps (`corpus/truth`) report
+203, 176, 126 for that material of `house`, and 112, 112, 112, 136 for
+`TextureWithAlpha` of `corpus/2017/png-texture.skp`, which holds
+`70 70 70 88` at 0x4513 and `70 70 70 ff` at 0x4518. Every textured
+material of the dumps reports its first color. On a colorized texture
+the two are equal, so the dumps do not say which one SketchUp takes
+there.
 
 The record ends at the flag byte; the next record's tag follows
 directly. The material region's slot arithmetic is therefore exact on an
@@ -874,6 +916,14 @@ CSkFont:
   u8                    sized in model units (the font dialog's Height) [0x5019]
   f64                   that height, inches (10.0 until set)     [0x501a]
 ```
+
+The text position is 3, the dialog's Outside (§10.11), in each of the
+16 linear dimensions of the dumped files of releases 6 to 2017.
+SketchUp Make 2017's content dumps (`corpus/truth`) report an aligned
+text position of 2 for all of them, beside a second position value, 1,
+that no decoded byte holds. So a stored 3 is reported as 2. What a
+stored 0 and 1 are reported as is a **candidate**: no dumped file holds
+a dimension set to Above or to Centered.
 
 Anchor kinds: 0 no anchor (SketchUp draws a dimension end of kind 0 at
 the origin, whatever its point, so a writer gives a point kind 1); 1 a
@@ -1140,6 +1190,15 @@ of one model (§14). The u32 at +113 is 1 under a sketchy-edge style and
 0 otherwise: `corpus/2017/style-sketchy.skp` holds 1 at 0x2a36 and
 `corpus/2017/box.skp` 0 at 0x2249, and their 2026 twins hold `0x7342` 1
 and 0 (the record at 0x54b in both).
+
+A fog color of four zero bytes is one never chosen:
+`corpus/2017/box.skp` holds `00 00 00 00` at 0x2230. SketchUp Make
+2017's content dumps (`corpus/truth`) report the background color for
+it while fog uses the background, 204, 204, 201 for `box` and 18, 52,
+86 for `pairs/make2017/style-background-color`. With fog not using the
+background and no color chosen (`pairs/make2017/style-fog-on-usebg-off`)
+the dump reports 204, 204, 201 too, which is that file's background, so
+whether that is the background or a fixed default is a **candidate**.
 
 Evidence: each position was found by a one-change pair saved in
 SketchUp Make 2017 (Styles, Fog, View ▸ Component Edit, Model Info ▸
@@ -2156,7 +2215,9 @@ bumps `CComponentBehavior` 3 → 4, `CConstructionLine` 0 → 1, `CCurve`
   second triple being the unit view direction, not the target
   (`corpus/3/box.skp` 0xd3b: (−0.123, 0.952, −0.282), the direction to
   the release 4 file's target). The model reads the target one inch
-  along it.
+  along it. SketchUp works out a target on opening the file: its content
+  dump of `corpus/3/box.skp` gives one 41.27 in from the eye, along the
+  stored direction.
 - **`rendering_parts`, release 3 (`CRenderingOptions` 22).** +0..+44,
   +56..+86, +121..+124 and +129..+173 (125 bytes): the 4 bytes between
   the sky and ground colors are absent too (`corpus/3/box.skp`: sky
@@ -2207,7 +2268,19 @@ bumps `CComponentBehavior` 3 → 4, `CConstructionLine` 0 → 1, `CCurve`
   run both ways are kept: five have a start vertex at both free ends
   (0xffd, 0x12e3, 0x3e83, 0x424a, 0x5392) and one has one of each
   (0x5b92). Its closed curve is kept too (0x1af4). That SketchUp drops
-  exactly this shape is a **candidate**: two curves show it.
+  exactly this shape is a **candidate**: two curves show it. The
+  content dumps of the release 3 set (`corpus/truth/3`) agree. Each of
+  the 11 files loses the same two curves of the template figure, and
+  none of the 1,931 open curves the dumps keep has an end vertex at
+  both free ends. The dumps add a second **candidate**: for one kept
+  curve, the figure's six-edge curve whose edges run both ways,
+  SketchUp starts at the other end from the first pointer. The
+  first pointer of `corpus/3/box.skp` names the edge at x = 7.632 in,
+  and the dump's first edge is the one at x = 6.295 in, the end whose
+  free vertex is the start vertex of its edge. In the release 4 file,
+  which stores no pointers, the dump starts the same curve at x =
+  7.632. A release 3 file of four open curves, one for each combination
+  of free vertices, would settle both.
 - **The scene list's preamble (§4, `has_attributes`).** The document's
   shadow record holds 13 bytes after the north vector in every release, a
   scene's 14; the scene list's entity preamble follows the document's,
@@ -2254,22 +2327,46 @@ comparisons set them aside; a writer keeps what the model holds):
   rounds the view direction in its last bit; records differ in order
   and not in content.
 
-**Model-level defaults for fields a release lacks.** A reader gives
-the `Model` the value of the default document for what the file cannot
-hold, so releases read alike: no preview image or `ModelProperties`
-(3 to 6), `anti_aliased_textures` unset (3 to 6), no styles, active style
-or style watermarks (3 to 5), no matched photos (3 to 5: photo width,
-height and time 0 in 6), no screen font or color and no JPEG qualities
-(3 to 5), dimension fonts, alignment, arrows and text positions at their
-defaults (3 to 5), fonts without model height, no two-point perspective,
+**Model-level defaults for fields a release lacks.** A reader gives the
+`Model` the value of the default document for what the file cannot hold,
+so releases read alike: no preview image or `ModelProperties` (3 to 6),
+`anti_aliased_textures` unset (3 to 6), no styles, active style or style
+watermarks (3 to 5), no matched photos (3 to 5: photo width, height and
+time 0 in 6), no screen font or color and no JPEG qualities (3 to 5),
+dimension fonts, alignment and text positions at their defaults and
+arrows 1 (3 to 5), fonts without model height, no two-point perspective,
 a camera unzoomed (zoom 1), no dictionaries (3), instance names empty,
 nothing locked (3 and 4), depth-cue, endpoint and locked-color settings
-at the default document's, x-ray opacity and the fields past +178 as the
-default document's (6), `back_edges` false and the photo settings on at
-1.0 and 0.8 (7), scene thumbnails none (3 to 7), a guide unbounded (3), a
-camera target one inch along its direction (3), dictionary flags and
-`Behavior::extra` 0 (3 to 6). A writer for the release says what it
-drops in a note and writes the rest.
+at the default document's but for the endpoints length, which is 5 (3
+and 4), x-ray opacity and the fields past +178 as the default document's
+(6), `back_edges` false and the photo settings on at 1.0 and 0.8 (7),
+scene thumbnails none (3 to 7), a guide unbounded (3), a camera target
+one inch along its direction (3), dictionary flags and `Behavior::extra`
+0 (3 to 6). A writer for the release says what it drops in a note and
+writes the rest.
+
+Two of these values are not the default document's, because SketchUp
+Make 2017 reports another for a file that cannot hold the field
+(`corpus/truth`). The endpoints length (+51, §10.7) of a release 3 or 4
+file is 5, where the default document holds 7: all 21 dumped files of
+the two releases report 5, and a release 5 file, which stores it,
+reports what it holds (7 in `corpus/5/box.skp`). The arrow of a
+dimension, linear or radial, of releases 3 to 5 is 1, the value a new
+dimension has from release 6: `annotation-order` of each of the three
+releases reports 1 for its linear and for its radial dimension. The text
+position of those dimensions is a **candidate**: the model reads 0, and
+the dumps do not settle it (§10.1).
+
+Three more things SketchUp does on opening an older file show in the
+dumps and are not read from the file. A release 3 file gains a model
+dictionary `GSU_ContributorsInfo`, which none of the 11 files holds. A
+file of releases 3 to 5 gains a style named `Style`. And the template
+figure's definition reports shadows facing the sun in the release 5
+files alone, though its behavior byte is `01` in releases 4, 5 and 6
+(`corpus/4/box.skp`, `corpus/5/box.skp`, `corpus/6/box.skp`: the same
+bytes from the definition's timestamp to its thumbnail). What sets it
+for release 5 is not known (**candidate**: one definition, in 9
+files).
 
 **Candidates.** The grammar fixes a place or a reading for each of
 these, and the corpus cannot tell it from another: the place of the 4
@@ -2692,6 +2789,11 @@ Unknown bytes inside otherwise-exact records:
 - CLayer: the two bytes after the internal name; the second pid field's
   role; the color transparency, which the flag never applies (§8.3).
 - CCurve's u8; what a CRelationship means (§6.4, §7.1).
+- What SketchUp's content dumps show and no stored value explains: the
+  turn added to a closed arc's end angle (§6.4), the curves a release 3
+  file loses and the one it starts at its other end (§14.4), the sun
+  flag of a release 5 definition (§14.4), and what a dimension's second
+  text position is (§10.1).
 - The last two bytes of CConstructionLine's 4-byte tail (§10.3).
 - Which of the two places SketchUp displays the X-ray opacity from. The
   web app's download of `corpus/2013/box.skp`
@@ -2999,7 +3101,7 @@ drawing-element header (its id is the id instances refer to) and pools:
 | `0x1393` section planes | `0x445c` | drawing element, plane `0x445d` (4 f64), name `0x445e`, symbol `0x445f`, hatch pattern id `0x4460` when one is set (§16.19) |
 | `0x1394` | — | id of the active section plane (present only while one is active; read as `GeometryRun::active_section`) |
 | `0x1395` 3D polylines | `0x4844` | drawing element, points `0x4845` (n × 3 f64, inches; §10.13) |
-| `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), `0x4a3a` u8 0, first and last member edge `0x4a3b` / `0x4a3c`. A plain curve's run in chain order: the members run in the edges' own start-to-end direction from the edge whose start vertex is a chain end (a closed chain from its first edge). An arc's are the edges at its start and end angle (`0x4c2d`), whichever way they run and wherever their storage starts (`corpus/2021/battery_door.skp`: a full circle whose first edge is not its first stored one). SketchUp drops a curve whose ends do not match (a written file re-saved, `docs/WRITING.md`) |
+| `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), `0x4a3a` u8 0, first and last member edge `0x4a3b` / `0x4a3c`. They are the pair of §6.4: each conversion of a 2017 corpus file, with `theater-2026`, stores for every curve the pair that rule gives from the stored order of its original (11,225 curves), and the first is the edge SketchUp's content dump of the original starts the curve with. An arc's are the edges at its start and end angle (`0x4c2d`), whichever way they run and wherever their storage starts (`corpus/2021/battery_door.skp`: a full circle whose first edge is not its first stored one). The direction of the member edges does not decide the pair: the web app kept all 88 curves of the template figure with the two ends of three open curves named in either order, and its download names them in the order given. SketchUp drops a curve whose two edges do not match it (a written file re-saved, `docs/WRITING.md`), and an arc whose angles are not those of its chain's ends whichever edges are named (§17.5) |
 | `0x1397` arc curves | `0x4c2c` | curve `0x4a38`, arc frame `0x4c2d` (16 f64): center, unit normal, plane offset (−normal·center), the radius-scaled x axis, the y axis (normal × x), the radius, and the start and end angles from the x axis (radians; a full circle ends at 0 or 2π). The 2017 body (§6.4) holds center, normal, x, start, end, y |
 | `0x1398` texts | `0x55f0` | §16.13 |
 | `0x1399` dimensions | `0x5bcc` | §16.13 |
@@ -3021,8 +3123,11 @@ dimensions, the circle, polyline and radial dimension last).
 A face's loops: `0x0dae > 0x1194` (loop) `> 0x1195 > 0x0fa0` (edge use:
 edge id `0x0fa1`, forward flag `0x0fa2`). The first loop is the outer
 boundary. Each use contributes its edge's start vertex when forward,
-else its end vertex; outer rings then match the 2017 mesh (and COLLADA)
-winding exactly, and inner loops run opposite to it. Equivalently, use
+else its end vertex. Every loop then runs as the stream container
+stores it (§6.3): the outer loop counter-clockwise about the plane
+normal, as the COLLADA export winds it, and a hole clockwise
+(`face-with-hole` of 2026, the two theater files and every committed
+save of 2021 to 2025). Equivalently, use
 *k* names the edge from ring[k−1] to ring[k] and is forward when that
 edge's start vertex is ring[k]; SketchUp refuses a file whose loops
 break this ("not a SketchUp model", `docs/WRITING.md`). The model's
@@ -3094,11 +3199,18 @@ bytes is not known.
 
 Its `material.xml` holds the rest, on one `<mat:material>` element:
 
-- `name`: the original name (`*N` kept);
+- `name`: the original name (`*N` kept; SketchUp shows such a name as
+  `Material<N>`: all 113 of them in the content dumps of the stream
+  files, `corpus/truth`);
 - `colorRed`/`colorGreen`/`colorBlue`; `trans` is the transparency, as
   in §8.1: the opacity is one minus `trans` when `useTrans` is `1`, else
-  1. No separate color alpha is stored (a 2017 file's
-  stored alpha byte is not carried over; §8.1);
+  1. No separate color alpha is stored for a solid material (a 2017
+  file's stored alpha byte is not carried over; §8.1): `*4` of
+  `corpus/2017/feature-pack.skp` holds 255 at 0xc1fb and `*14` of
+  `corpus/2017/house-plus.skp` 127 at 0xc561, both at an opacity of 0.5,
+  and their conversions hold the same attributes but for the name and
+  the color. A textured material keeps the alpha of its first color in
+  `avgColor`, and none for its second;
 - `hasTexture="1"` with `<mat:texture textureFilename xScale yScale
   avgColor>`: the applied size in inches is (`xScale`, `yScale`);
   `avgColor` packs the average color as `0xAABBGGRR`. For a colorized
@@ -3107,7 +3219,11 @@ Its `material.xml` holds the rest, on one `<mat:material>` element:
   `colorRed/Green/Blue` and `avgColor` are two values that can differ by
   rounding (`corpus/2026/house.skp` at 0x17429: 204, 176, 127 and 203,
   176, 126, as the two colors of the same material in
-  `corpus/2017/house.skp`);
+  `corpus/2017/house.skp`), and `avgColor`, with its alpha, is the
+  material's color, as the first color is in a stream file (§8.1). That
+  is a **candidate** for this container: it is taken from the stream
+  originals, and no report by SketchUp of a 2021+ file's color was
+  observed;
 - `<mat:image path>`: `./<file>` relative to the material's folder, or
   archive-rooted (`materials/<other>/<file>`) when another material owns
   the bytes. Two materials with identical images can also each hold
@@ -5345,6 +5461,12 @@ and of `p17-far-end` (2.9 rad off) and keeps the edges of both as plain
 edges. It keeps `p17-inside` (0.6 rad off) exactly as written. No rule
 in one number fits the three; what the web app tests is not known.
 
+Which edges the curve record names as its first and last (§16.4) does
+not decide it. `p17-far-end` was given to the web app twice, once
+naming the two edges the angles pick, which lie inside the chain, and
+once naming the chain's two end edges. The download of each holds the 4
+edges and 5 vertices and no curve.
+
 **An arc that is not circular**, with a short y axis or with axes 60°
 apart, is kept by both, frame and angles as written.
 
@@ -5354,8 +5476,8 @@ drops the curve and keeps its edges.
 
 ### 17.6 A loop wound against its normal
 
-Skpwright's reader turns a face's loop to agree with the stored normal,
-so a model never holds the two against each other. `p09-opposite` was
+Skpwright's stream reader turns a face's loop to agree with the stored
+normal; its archive reader gives the loop as stored. `p09-opposite` was
 meant to hold a normal opposite its loop and is withdrawn from the
 series, because the two files written for it did not hold the same
 face:

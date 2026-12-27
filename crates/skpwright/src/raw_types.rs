@@ -36,7 +36,7 @@ pub struct Definition {
     /// Axes leaves it); its meaning is not decoded. An archive-container file has no
     /// place for it.
     pub point_m: [f64; 3],
-    /// The inches given for `point_m`, when a caller set them.
+    /// The inches of `point_m` as read, or as a caller set them.
     pub twin: Twin<[f64; 3]>,
     /// A flag both containers store with a definition (§7.1, `0x1582`),
     /// set on some definitions and clear on others; its meaning is not
@@ -163,9 +163,10 @@ pub enum Material {
         /// own average.
         colorized: bool,
         /// The second color of the material. For a texture that is not
-        /// colorized it is the material's color (`colorRed/Green/Blue` in
-        /// a 2021+ file), which can differ from the image's average by
-        /// rounding. For a colorized one it is the average color of the
+        /// colorized it is `colorRed/Green/Blue` of a 2021+ file, which can
+        /// differ from the image's average by rounding; SketchUp reports
+        /// the average as the material's color, and so does
+        /// [`MaterialRef::color`](crate::MaterialRef::color). For a colorized one it is the average color of the
         /// image itself (`avgColor`); a release-2017 file has no place for
         /// that beside a tint: it holds the tint in both of its colors
         /// (§8.1) and reads back with the tint here. A 2021+ document
@@ -346,7 +347,7 @@ pub struct GuidePoint {
     pub pid: u32,
     pub point_m: [f64; 3],
     pub anchor_m: [f64; 3],
-    /// The inches given for the lengths above, when a caller set them.
+    /// The inches of the lengths above as read, or as a caller set them.
     pub twins: GuidePointTwins,
     /// The layer's archive slot (0 = the default layer); link via
     /// `RawModel::layer_of`.
@@ -514,7 +515,7 @@ pub struct Guide {
     /// guides by class name.
     pub def_index: Option<usize>,
     pub point_m: [f64; 3],
-    /// The inches given for `point_m`, when a caller set them.
+    /// The inches of `point_m` as read, or as a caller set them.
     pub twin: Twin<[f64; 3]>,
     pub direction: [f64; 3],
     /// Persistent id; 0 on the byte-scan fallback.

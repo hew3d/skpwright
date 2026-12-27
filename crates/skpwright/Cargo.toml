@@ -35,7 +35,8 @@ mutation = ["unstable"]
 unstable = []
 
 [dev-dependencies]
-serde_json = "1"
+# `float_roundtrip` reads each number of a dump to the double it prints.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [[example]]
 name = "probes"

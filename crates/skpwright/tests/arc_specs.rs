@@ -248,7 +248,8 @@ fn arcs_that_are_no_circle_are_written_for_2017_as_one_chain() {
 }
 
 /// The circular arcs of the committed files are written for 2017 byte for
-/// byte as they were before `add_curve` took other arcs. An arc that is no
+/// byte as `golden/arcs-2017.txt` records, so that a change to how
+/// `add_curve` takes other arcs does not move them. An arc that is no
 /// circle may be ordered otherwise, so its curve is written as a plain one
 /// for this; every other byte of the file is held.
 #[test]

@@ -379,13 +379,36 @@ fn renaming_another_definition_keeps_a_middle() {
     assert_eq!(written["Group#4"], held["Group#4"]);
 }
 
-/// `Group#4` of `house.skp` holds 0 where the writer writes 1.
+/// `house.skp` with 2 in the glues-to-surface byte of `Group#4`'s middle,
+/// which reads as true and which the writer writes as 1.
+fn house_with_an_odd_middle() -> Vec<u8> {
+    let mut source = corpus_bytes(HOUSE);
+    let middle: Vec<u8> = middles(&source)["Group#4"]
+        .iter()
+        .map(|v| match v {
+            LeafValue::Int(n) => *n as u8,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let at: Vec<usize> = (source.windows(middle.len()).enumerate())
+        .filter(|(_, w)| *w == middle)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 1, "one place holds the middle");
+    source[at[0] + 28] = 2;
+    source
+}
+
 #[test]
 fn a_renamed_definition_takes_the_writers_middle() {
-    let source = corpus_bytes(HOUSE);
-    assert_eq!(middles(&source)["Group#4"][17], LeafValue::Int(0));
+    let source = house_with_an_odd_middle();
+    assert_eq!(middles(&source)["Group#4"][28], LeafValue::Int(2));
+    let held = middles(&source);
+    let other = held.keys().find(|n| *n != "Group#4").unwrap();
+    let kept = middles(&renamed(&source, other));
+    assert_eq!(kept["Group#4"][28], LeafValue::Int(2));
     let written = middles(&renamed(&source, "Group#4"));
-    assert_eq!(written["renamed"][17], LeafValue::Int(1));
+    assert_eq!(written["renamed"][28], LeafValue::Int(1));
 }
 
 /// A carried middle must not hide an edit to the behavior stored in it.
@@ -637,6 +660,6 @@ fn an_edited_owner_gets_one_undecoded_note() {
 /// The archive container has no place for these fields.
 #[test]
 fn an_archive_write_gets_one_undecoded_note() {
-    let m = Model::parse(&corpus_bytes(HOUSE)).unwrap();
+    let m = Model::parse(&house_with_an_odd_middle()).unwrap();
     assert_eq!(undecoded(&write(&m, Release::R2021).1), 1);
 }

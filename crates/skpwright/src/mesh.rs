@@ -3,9 +3,10 @@
 //! holes), and edges with their flags — everything a mesh importer consumes.
 //!
 //! Winding: each loop's ring is recovered by chaining its edge-uses through
-//! shared endpoints, then oriented so the ring's Newell normal agrees with
-//! the face plane's normal (the plane is decoded data; the ring order is
-//! derived, so the plane is the authority).
+//! shared endpoints, then oriented against the face plane's normal: the
+//! outer ring's Newell normal agrees with it and a hole's opposes it (the
+//! plane is decoded data; the ring order is derived, so the plane is the
+//! authority).
 
 use crate::carchive::{Child, Slot};
 use crate::entity::Entity;
@@ -43,8 +44,8 @@ impl Mesh {
     }
 }
 
-/// A face as ordered vertex-index rings. Ring orientation is
-/// counter-clockwise around `normal`.
+/// A face as ordered vertex-index rings: the outer ring counter-clockwise
+/// around `normal` and each hole clockwise, as the file stores them.
 #[derive(Debug, Clone)]
 pub struct MeshFace {
     /// The entity's persistent id (§4i).
@@ -561,10 +562,18 @@ pub(crate) fn build_ranges(
             continue; // unresolved loop — leave the face out rather than guess
         }
         let plane_n = normalize([plane[0], plane[1], plane[2]]);
+        // Each ring as a hole would be read: clockwise about the normal.
+        let as_hole: Vec<bool> = (rings.iter())
+            .map(|r| turned_on_read(r, &mesh.vertices, plane, true))
+            .collect();
+        // Each ring counter-clockwise, as an outer one, to measure it.
+        let mut as_outer = Vec::with_capacity(rings.len());
         for ring in &mut rings {
-            if turned_on_read(ring, &mesh.vertices, plane) {
+            let turned = turned_on_read(ring, &mesh.vertices, plane, false);
+            if turned {
                 ring.reverse();
             }
+            as_outer.push(turned);
         }
         // The outer ring encloses the largest area; holes are the rest, in
         // serialization order.
@@ -581,6 +590,13 @@ pub(crate) fn build_ranges(
             })
             .map(|(i, _)| i)
             .unwrap();
+        // A hole is turned from the outer direction to the stored one when
+        // the two reads of it differ.
+        for (k, ring) in rings.iter_mut().enumerate() {
+            if k != outer_at && as_outer[k] != as_hole[k] {
+                ring.reverse();
+            }
+        }
         let outer = rings.remove(outer_at);
         slots_of.faces.push(i);
         slots_of.planes.push(**plane);
@@ -640,12 +656,25 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
 }
 
 /// Whether the stream reader turns `ring` of a face whose plane is
-/// `plane` (`[A, B, C, D]`) to run counter-clockwise about its normal: when
-/// its Newell sum points against that normal. The sign is taken as summed,
-/// so a ring that bounds no area may be turned either way, or not at all.
-pub(crate) fn turned_on_read(ring: &[u32], verts: &[[f64; 3]], plane: &[f64; 4]) -> bool {
+/// `plane` (`[A, B, C, D]`): an outer ring to run counter-clockwise about
+/// its normal, when its Newell sum points against that normal, and a
+/// `hole` clockwise, when its sum points along it. A hole that bounds no
+/// area keeps the direction it is stored in. The sign of an outer ring is
+/// taken as summed, so one that bounds no area may be turned either way,
+/// or not at all.
+pub(crate) fn turned_on_read(
+    ring: &[u32],
+    verts: &[[f64; 3]],
+    plane: &[f64; 4],
+    hole: bool,
+) -> bool {
     let plane_n = normalize([plane[0], plane[1], plane[2]]);
-    dot(newell(ring, verts), plane_n) < 0.0
+    let along = dot(newell(ring, verts), plane_n);
+    if hole {
+        along > 0.0 && !crate::stream_build::bounds_no_area(ring, verts)
+    } else {
+        along < 0.0
+    }
 }
 
 /// Newell's method: robust polygon normal from an ordered ring.

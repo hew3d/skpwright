@@ -22,7 +22,10 @@ from three kinds of evidence:
    model's content scripted in SketchUp's Ruby console serves the same
    role. Both describe the model, not the file: the console drives
    SketchUp as the menus would, and nothing from the API's names or
-   documentation is cited as evidence for a byte layout.
+   documentation is cited as evidence for a byte layout. A second set
+   of dumps, one for every stream-container file up to 2017
+   ([`corpus/truth/`](../corpus/truth/)), is the oracle for the public
+   getters ("The content dumps" below).
 3. **Public MFC `CArchive` knowledge.** The container is a standard MFC
    object stream; its tag protocol and string encodings are documented
    public behavior, which converted decoding from guessing into walking
@@ -216,6 +219,12 @@ The current test suite is the acceptance record
   format's own `CVersionMap` inventory.
 - Every remaining unknown byte range is cataloged in `SKP_FORMAT.md`
   §15.
+- The public getters give what SketchUp Make 2017 reports for each of
+  the 310 stream-container files of releases 3 to 2017 that have a
+  content dump, value by value, and for 217 conversions of those files
+  against the dump of the original. `read_truth_coverage.txt` names
+  what is compared and what is not, and seven mismatches are held as
+  named candidates ("The content dumps").
 - Every corpus file of every release reproduces byte for byte through
   the whole-file grammar, the checkpoint sets of 2018, 2019 and 2020
   included, and every corpus model of either container writes as a 2026
@@ -559,6 +568,57 @@ owner, and the per-page rendering and shadow settings.
 2017 models, `tests/years.rs`) and `SKPWRIGHT_TWINS27_DIR`
 (its 2026-container saves of the same models, `tests/twins27.rs`) name
 local evidence that is not committed.
+
+## The content dumps
+
+`corpus/truth` holds what SketchUp Make 2017 reports about each
+stream-container corpus file of releases 3 to 2017, the one-change
+pairs it saved and `theater-2017`: 310 dumps, one gzipped JSON file
+each. [`corpus/truth/README.md`](../corpus/truth/README.md) describes
+them, and the docstring of `tools/truth_check.py` is their format.
+`python3 tools/truth_check.py corpus/truth` checks the set and needs no
+build.
+
+`cargo test --release -p skpwright --test read_truth` compares the
+dumps with the stable public API. One table (`tests/read_truth/`, a
+module per group of kinds) has a row per dump key: the getter, how the
+two values are compared, and the first release that stores the field.
+The default comparison is equality of bits. A row that allows a
+difference says why, with the largest difference measured over all
+dumps.
+
+A mismatch ends in one of these, and none is passed over:
+
+| outcome | where it is recorded |
+|---|---|
+| the reader was wrong | fixed, with a test of its own |
+| SketchUp changes the content on open | `REPAIRED`, with the `FindingKind` that `validate` gives for it |
+| SketchUp works the value out or assigns it on open | a rule on the row, with the reason |
+| the file's release does not store the field | the first release on the row |
+| seen exactly, on too few objects to prove a rule | `CANDIDATES`, with its count and the file that would settle it |
+| not explained | `UNEXPLAINED`, which is empty |
+
+`REPAIRED` is empty too. Three lists beside the table keep the result
+readable:
+
+- `crates/skpwright/tests/read_truth_coverage.txt`: one line per
+  public getter or field, `checked <kind>.<key>` or `unchecked
+  <reason>`. A table row without a line fails the test, and so does a
+  `checked` line that never compared a value in a full run.
+- `crates/skpwright/tests/read_truth_gaps.txt`: the dump keys no getter
+  gives. A dump key that is in neither the table nor this file fails
+  the test. `docs/UNDECODED.md` prints the file as its second section.
+- `CONVERTED` (`tests/read_truth/conversions.rs`): what a conversion to
+  another release or container is known to change, by key, with the
+  reason.
+
+To add a getter to the check, add a row to the module of its kind and
+change its coverage line to `checked`. A dump for a new file is made
+by the console script that made the others, which is not in this
+repository; the checker's docstring is the contract a script must
+meet. The output is gzipped as the README says and the checker run. A
+change to what the script writes raises its number and means every
+dump is made again.
 
 ## The census
 

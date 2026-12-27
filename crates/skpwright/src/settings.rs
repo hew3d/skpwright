@@ -56,7 +56,7 @@ pub struct Camera {
     pub fov_deg: f64,
     /// View height in meters (parallel-projection cameras).
     pub parallel_height_m: f64,
-    /// The inches given for the lengths above, when a caller set them.
+    /// The inches of the lengths above as read, or as a caller set them.
     pub twins: CameraTwins,
     pub two_point_perspective: bool,
     pub description: String,
@@ -93,14 +93,22 @@ impl Camera {
         };
         let v3 = |o: usize| -> Option<[f64; 3]> { Some([f(o)?, f(o + 8)?, f(o + 16)?]) };
         let m = |v: [f64; 3]| [v[0] / INCH, v[1] / INCH, v[2] / INCH];
+        let (eye, target) = (v3(body)?, v3(body + 24)?);
+        let parallel_height = f(body + 97)?;
+        let (eye_m, target_m) = (m(eye), m(target));
+        let parallel_height_m = parallel_height / INCH;
         Some(Camera {
-            twins: Default::default(),
-            eye_m: m(v3(body)?),
-            target_m: m(v3(body + 24)?),
+            twins: CameraTwins::read(
+                (eye, eye_m),
+                (target, target_m),
+                (parallel_height, parallel_height_m),
+            ),
+            eye_m,
+            target_m,
             up: v3(body + 48)?,
             perspective: *d.get(body + 88)? != 0,
             fov_deg: f(body + 89)?,
-            parallel_height_m: f(body + 97)? / INCH,
+            parallel_height_m,
             two_point_perspective: *d.get(tail + 8)? != 0,
             description,
             undecoded: [f(body + 72)?, f(body + 80)?],
@@ -1179,6 +1187,16 @@ impl Anchor {
             .unwrap_or_else(|| m.map(inch))
     }
 
+    /// Count a kind 5 anchor's edge parameter from the other end. The
+    /// two lengths beside it keep the inches held for them.
+    pub(crate) fn turn_parameter(&mut self) {
+        let held = self.twin.current(&self.point_m);
+        self.point_m[0] = 1.0 - self.point_m[0];
+        if let Some([_, a, b]) = held {
+            self.twin = Twin::new([self.point_m[0], a, b], self.point_m);
+        }
+    }
+
     unstable_pub! {
         /// Set the point in inches; a writer stores exactly these. For
         /// kind 5 the first component is the edge parameter, stored as
@@ -1219,7 +1237,7 @@ pub struct Text {
     /// Model-space offset for a pushpin leader, screen-space for a
     /// view-based one.
     pub leader_offset: [f64; 3],
-    /// The inches given for `leader_offset`, when a caller set them.
+    /// The inches of `leader_offset` as read, or as a caller set them.
     pub twin: Twin<[f64; 3]>,
     pub leader: Leader,
     /// 0 none, 1 slash, 2 dot, 3 closed, 4 open.

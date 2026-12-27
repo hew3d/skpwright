@@ -447,8 +447,16 @@ fn the_committed_ledger_is_the_generated_one() {
 }
 
 #[test]
-fn the_document_is_one_heading_and_one_table() {
-    let document = generated();
+fn the_document_is_one_heading_one_table_and_the_reported_keys() {
+    let (document, reported) = generated()
+        .split_once("\n## Reported by SketchUp, not read\n")
+        .expect("the reported keys");
+    let listed: Vec<&str> = reported.lines().filter(|l| l.starts_with("- `")).collect();
+    let keys = include_str!("read_truth_gaps.txt")
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
+    assert_eq!(listed.len(), keys.count());
+    assert!(reported.lines().all(|l| !l.starts_with(['|', '#'])));
     assert!(document.ends_with('\n') && !document.ends_with("\n\n"));
     let lines: Vec<&str> = document.lines().collect();
     assert_eq!(lines[..2], [HEADING, ""]);
@@ -686,12 +694,7 @@ fn the_undecoded_stream_fields_are_counted_over_the_corpus() {
             2589,
             "2013/annotation-order.skp, 2014/annotation-order.skp",
         ),
-        (
-            "opaque DefinitionMiddle",
-            3,
-            3,
-            "2017/house-plus.skp, 2017/house.skp",
-        ),
+        ("opaque DefinitionMiddle", 0, 0, "-"),
         ("opaque GuideTail", 1, 1, "2018/annotation-order.skp"),
         (
             "opaque LoopConvex",

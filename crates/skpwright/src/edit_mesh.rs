@@ -346,8 +346,10 @@ impl Model {
     /// vertices at exactly the same place.
     ///
     /// The front of the face is the side from which the outer loop runs
-    /// counter-clockwise; a hole may run either way. Repeated and closing
-    /// points are dropped. A loop of fewer than three points or of no area
+    /// counter-clockwise; a hole may run either way and is kept clockwise
+    /// about the normal, as a face read from a file holds it. Repeated and
+    /// closing points are dropped. A loop of fewer than three points or of
+    /// no area
     /// is [`ErrorKind::InvalidInput`](crate::ErrorKind). Nothing else is
     /// checked: not that the points are in one plane, that a loop does not
     /// cross itself, or that a hole lies in the outer loop.
@@ -364,8 +366,8 @@ impl Model {
         for hole in holes {
             let mut hole = cleaned(hole)?;
             match turn(&hole, normal) {
-                t if t > 0.0 => {}
-                t if t < 0.0 => hole.reverse(),
+                t if t < 0.0 => {}
+                t if t > 0.0 => hole.reverse(),
                 _ => {
                     return Err(Error::invalid_input(
                         "a hole bounds no area of the face".into(),
@@ -404,6 +406,11 @@ impl Model {
     /// nearer its start angle, a closed one from the vertex nearest it
     /// toward increasing parameter; a plain curve runs the way most of its
     /// edges do.
+    ///
+    /// [`CurveRef::edges`](crate::CurveRef::edges) takes an arc's ends by
+    /// the rule a file follows: for an arc whose start angle falls inside
+    /// its chain it starts where that rule puts the first end, which can
+    /// be the end opposite the one the chain was filed from.
     pub fn add_curve(
         &mut self,
         within: Entities,
@@ -630,7 +637,7 @@ impl Model {
         let dimensions: Vec<[bool; 2]> = (self.raw.dimensions.iter())
             .map(|d| [&d.start, &d.end].map(|a| names(d.def_index, a)))
             .collect();
-        let turn = |a: &mut crate::settings::Anchor| a.point_m[0] = 1.0 - a.point_m[0];
+        let turn = |a: &mut crate::settings::Anchor| a.turn_parameter();
         if texts.contains(&true) {
             let held = self.raw.texts.iter_mut().zip(&texts);
             held.filter(|x| *x.1).for_each(|x| turn(&mut x.0.anchor));
@@ -848,7 +855,8 @@ impl FaceMut<'_> {
         };
         let normal = unit_normal(&points(&self.held().outer))?;
         let holes = self.held().holes.iter();
-        let against: Vec<bool> = holes.map(|h| turn(&points(h), normal) < 0.0).collect();
+        // A hole is kept clockwise about the normal.
+        let against: Vec<bool> = holes.map(|h| turn(&points(h), normal) > 0.0).collect();
         if self.held().normal.same_bits(&normal) && !against.contains(&true) {
             return Ok(());
         }
@@ -860,5 +868,33 @@ impl FaceMut<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Anchor, Entities, Model};
+
+    /// Turning the edge under an anchor changes the parameter and leaves
+    /// the anchor's two lengths as they are.
+    #[test]
+    fn turning_an_edge_keeps_the_lengths_of_an_anchor_on_it() {
+        // Does not come back from its meters.
+        let x = 1.27199999999997_f64;
+        let mut m = Model::new();
+        let e = m
+            .add_edge(Entities::Root, [0.0; 3], [1.0, 0.0, 0.0])
+            .unwrap();
+        let anchor = Anchor::OnEdge {
+            entity: e.into(),
+            path: Vec::new(),
+            parameter: 0.25,
+        };
+        m.add_text(Entities::Root, "note", anchor, Default::default())
+            .unwrap();
+        m.raw.texts[0].anchor.set_point_in([0.25, x, x]);
+        m.turn_parameters(&[e]);
+        let got = m.raw.texts[0].anchor.point_in();
+        assert_eq!(got.map(f64::to_bits), [0.75, x, x].map(f64::to_bits));
     }
 }

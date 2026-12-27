@@ -1,0 +1,99 @@
+# Dump keys that SketchUp reports and no public getter gives, one per line:
+# the key, then what it is. A key here is decoded later (1.1 or 1.2), not closed
+# by this list. Read by tests/read_truth.rs.
+#
+# A definition's insertion point: DefinitionRef::point's meaning is not decoded
+# and the dumps disagree with it on 8 rows (2017/house, house-plus, mixed-definition).
+definition.point           insertion point of a component, as SketchUp reports it
+# A dimension's second position value: the getter is compared with
+# aligned_text_position, a candidate mapping (spec §10.1).
+dimension.text_position    a second position of a dimension's text, as SketchUp reports it
+# Attributes of the behavior and of the model's behavior: all empty in every dump.
+behavior.attributes        dictionaries of a definition's behavior
+model_behavior.attributes  dictionaries of the model's behavior
+loop.attributes            dictionaries of a face loop
+texture.attributes         dictionaries of a texture
+# Camera.
+camera.focal_length        focal length, derived from the field of view
+camera.fov_is_height       whether the field of view is vertical
+camera.is_2d               whether the camera is two-dimensional
+scene_camera.focal_length  focal length of a scene's camera
+scene_camera.fov_is_height whether a scene's field of view is vertical
+scene_camera.is_2d         whether a scene's camera is two-dimensional
+# Curves and radial dimensions.
+curve.is_polygon           whether an arc is drawn as a polygon
+radial_arc.is_polygon      whether a radial dimension's arc is drawn as a polygon
+radial_dimension.leader_break_point where a radial dimension's leader breaks
+radial_dimension.plane     the plane of a radial dimension
+# Definition and placement flags, and the definition's own material and layer.
+definition.casts_shadows   whether a definition casts shadows
+definition.hidden          whether a definition is hidden
+definition.internal        the definition's internal flag
+definition.layer           the definition's layer
+definition.material        the definition's material
+definition.receives_shadows whether a definition receives shadows
+instance.glued_to         the face an instance is glued to
+# Faces.
+face.area                  the area of a face
+face.glued_instances       the instances a face is glued to
+face.plane                 the plane of a face
+face.texture_projection_back  back texture projection of a face
+face.texture_projection_front front texture projection of a face
+# Images.
+image.file_name            the file name of an image
+image.normal               the normal of an image's plane
+image.origin               the origin of an image
+image.pixel_size           the pixel size of an image
+image.rotation             the rotation of an image
+texture.pixel_size         the pixel size of a texture
+# Geo location and the model.
+geo_location.LocationSource the source of a geo location
+model.active_path          the open editing context
+model.active_style_changed whether the active style was modified
+model.classifications      the schema names the model loads
+model.datum                the geodetic datum
+model.description          the model's description
+model.georeferenced        whether the model is georeferenced
+model.name                 the model's name
+model.product_family       the product family number
+model.styles_active_style  the name of the active style
+model.tags                 the model's tags
+model.title                the model's title
+# The model's behavior (no model-level behavior is public; all dumps hold the defaults).
+model_behavior.always_faces_camera  the model behavior's always-faces-camera flag
+model_behavior.cuts_opening         the model behavior's cuts-opening flag
+model_behavior.glues_to_surface     the model behavior's glues-to-surface flag
+model_behavior.no_scale_mask        the model behavior's no-scale mask
+model_behavior.shadows_face_sun     the model behavior's shadows-face-sun flag
+model_behavior.snap                 the model behavior's snap value
+# Material.
+material.colorize_deltas   the colorize deltas of a material
+material.display_name      the name a material is shown with
+material.material_type     the type of a material
+material.use_alpha         whether a material uses its alpha
+# Rendering and scene settings the console reports.
+rendering.BandColor        the band color of the rendering options
+rendering.FaceColorMode    the face color mode of the rendering options
+rendering.SectionCutDrawEdges whether section cuts draw their edges
+rendering.ShowViewName     whether the view name is shown
+scene_rendering.BandColor  the band color of a scene's rendering options
+scene_rendering.FaceColorMode the face color mode of a scene's rendering options
+scene_rendering.SectionCutDrawEdges whether a scene's section cuts draw their edges
+scene_rendering.ShowViewName whether a scene's view name is shown
+scene.label                the label of a scene
+# Shadows and the sun, for the model and for a scene.
+shadows.DayOfYear          the day of the year of the sun position
+shadows.SunDirection       the sun direction
+shadows.SunRise            the sunrise time
+shadows.SunRise_time_t     the sunrise time as a time_t
+shadows.SunSet             the sunset time
+shadows.SunSet_time_t      the sunset time as a time_t
+scene_shadows.DayOfYear    the day of the year of a scene's sun position
+scene_shadows.SunDirection a scene's sun direction
+scene_shadows.SunRise      a scene's sunrise time
+scene_shadows.SunRise_time_t a scene's sunrise time as a time_t
+scene_shadows.SunSet       a scene's sunset time
+scene_shadows.SunSet_time_t a scene's sunset time as a time_t
+# Text.
+text.has_leader            whether a text has a leader
+text.line_weight           the leader line weight of a text

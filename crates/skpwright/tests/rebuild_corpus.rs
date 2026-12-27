@@ -40,6 +40,10 @@ const EXCLUDED: &[(&str, &str)] = &[
     ("RawModel::app_session_count", "a count of sessions"),
     ("RawModel::revision", "the target's, not the content's"),
     ("thumbnails and previews", "compared by presence"),
+    (
+        "the second color of an uncolorized texture",
+        "no public accessor: the color is the average",
+    ),
     ("Definition::flag", "undecoded, no public accessor"),
     ("GuidePoint::flag", "undecoded, no public accessor"),
     ("Dimension::undecoded", "undecoded, no public accessor"),

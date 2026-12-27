@@ -177,8 +177,14 @@ fn every_mesh_element_of_every_committed_file_is_consistent() {
                         );
                     }
                     let sum = newell(&points);
-                    // every loop, hole or outer, runs counter-clockwise
-                    assert!(dot(sum, normal) >= -1e-6, "{name}: loop {i} of {f:?}");
+                    // the outer loop runs counter-clockwise, a hole clockwise
+                    let along = dot(sum, normal);
+                    let wound = if i == 0 {
+                        along >= -1e-6
+                    } else {
+                        along <= 1e-6
+                    };
+                    assert!(wound, "{name}: loop {i} of {f:?}");
                 }
                 assert_eq!(m.entities_of(EntityId::Face(f)), Some(c), "{name}");
             }

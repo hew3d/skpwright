@@ -25,6 +25,7 @@ use crate::stream_file::{
     Shadow17, Style17, StyleVal, Watermark17, ITEM_WATERMARKS,
 };
 use crate::stream_settings::Settings17;
+use crate::twin::Twin;
 use crate::walk2::{Continuous, DefSpan};
 use crate::{AttrValue, Attribute, Image, Material, INCH, MAX_NESTING};
 
@@ -297,7 +298,11 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             pid: pid(&v.pre),
             body: Box::new(RadialDimensionBody {
                 drawn: drawn(&v.drawbase),
-                arrow: v.arrow,
+                arrow: if release.dimension_has_font() {
+                    v.arrow
+                } else {
+                    crate::stream_build::DIMENSION_ARROW_UNSTORED
+                },
                 text_override: v.text.text(),
                 font: child(&v.font),
                 aligned: v.aligned != 0,
@@ -316,7 +321,11 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             pid: pid(&v.pre),
             body: Box::new(DimensionBody {
                 drawn: drawn(&v.drawbase),
-                arrow: v.arrow,
+                arrow: if release.dimension_has_font() {
+                    v.arrow
+                } else {
+                    crate::stream_build::DIMENSION_ARROW_UNSTORED
+                },
                 text_override: v.text.text(),
                 font: child(&v.font),
                 anchors: [
@@ -476,6 +485,9 @@ pub(crate) struct Opaque17 {
     pub loops: HashMap<u32, u8>,
     /// The slots of each face's loops in stored order, by the face's slot.
     pub face_loops: HashMap<usize, Vec<u32>>,
+    /// The slots of the two edges each curve of a release before 4 points
+    /// to (§14), by the curve's slot.
+    pub curve_ends: HashMap<usize, [usize; 2]>,
 }
 
 /// Keep the undecoded fields of `body`, the object at slot `id`, that the
@@ -489,6 +501,8 @@ pub(crate) fn collect_opaque(body: &Body, id: u32, release: crate::Release, out:
             let loops = f.loops.iter().filter_map(Ptr::id).collect();
             out.face_loops.insert(id as usize, loops);
         }
+        Body::Curve(c) => collect_ends(&c.ends, id, out),
+        Body::ArcCurve(c) => collect_ends(&c.ends, id, out),
         _ => {}
     }
     if let Body::GuideLine(g) = body {
@@ -498,6 +512,13 @@ pub(crate) fn collect_opaque(body: &Body, id: u32, release: crate::Release, out:
         {
             out.guide_tails.insert(id as usize, g.tail);
         }
+    }
+}
+
+fn collect_ends(ends: &[Ptr; 2], id: u32, out: &mut Opaque17) {
+    if let (Some(first), Some(last)) = (ends[0].id(), ends[1].id()) {
+        out.curve_ends
+            .insert(id as usize, [first as usize, last as usize]);
     }
 }
 
@@ -1147,6 +1168,15 @@ fn rendering(r: &Rendering17, release: crate::Release) -> Option<(RenderingOptio
     let block = release.rendering_in(&r.fields.0, &crate::stream_build::rendering_block());
     let shown = block.get(27).is_some_and(|&b| b != 0);
     let mut ro = RenderingOptions::from_2017(&block, 0)?;
+    // A release with no endpoints part reads its length as SketchUp does,
+    // not as the default document's, which the block was filled from.
+    let endpoints_held = release
+        .rendering_parts()
+        .iter()
+        .any(|&(a, b)| (a..b).contains(&crate::stream_build::ENDPOINTS_LENGTH_OFF));
+    if !endpoints_held {
+        ro.endpoints_length = crate::stream_build::ENDPOINTS_LENGTH_UNSTORED;
+    }
     // What releases after 2017 add to the block (§14.5): from 2018 the
     // section fill colour and switch, from 2020 a hidden-objects switch
     // apart from the hidden-geometry one. A block that holds the bytes a
@@ -1192,7 +1222,7 @@ fn shadow(s: &Shadow17, displayed: bool) -> ShadowInfo {
 
 fn axes(a: &Axes17) -> Axes {
     Axes {
-        twin: Default::default(),
+        twin: Twin::new(a.origin, a.origin.map(|x| x / INCH)),
         origin_m: a.origin.map(|x| x / INCH),
         x: a.x,
         y: a.y,

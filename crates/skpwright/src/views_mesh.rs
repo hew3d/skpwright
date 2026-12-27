@@ -1,6 +1,8 @@
 //! The views of mesh elements, curves and the other lists of a container:
 //! section planes, guide points and polylines.
 
+use std::collections::HashMap;
+
 use crate::handles::Container;
 use crate::stream_build::{inch, inch_v};
 use crate::tables::Elem;
@@ -334,7 +336,8 @@ impl<'a> FaceRef<'a> {
         self.ring(&self.face.outer)
     }
 
-    /// The loops of the holes, each counter-clockwise about the normal too.
+    /// The loops of the holes, each clockwise about the normal, as the file
+    /// stores them and SketchUp gives them.
     pub fn holes(&self) -> impl Iterator<Item = Loop<'a>> + 'a {
         let face = *self;
         face.face.holes.iter().map(move |h| face.ring(h))
@@ -413,13 +416,28 @@ impl CurveRef<'_> {
         self.curve.pid
     }
 
-    /// The member edges, in file order.
+    /// The member edges, in chain order from the curve's first end: the
+    /// one the file names, else for a plain open curve the chain end
+    /// reached through the start vertex of the member stored first, for a
+    /// plain closed curve that member, and for an arc the edge at its
+    /// start angle. A closed curve runs from there away from its last
+    /// edge. Edges off that chain follow in file order.
     pub fn edges(&self) -> Vec<EdgeId> {
         let Some(run) = self.model.tables.run(self.within.entities()) else {
             return Vec::new();
         };
-        let held = self.model.raw.curve_edges(run, self.position).iter();
-        held.map(|&at| self.model.edge_at(self.within, at))
+        let Some(held) = self.model.raw.geometry.get(run) else {
+            return Vec::new();
+        };
+        let members = self.model.raw.curve_edges(run, self.position);
+        let named = self.model.raw.carried.entity_order().curve_first_ends(
+            run,
+            self.position,
+            &held.mesh.edges,
+        );
+        chain_order(members, self.curve.arc.as_ref(), &held.mesh, named)
+            .into_iter()
+            .map(|at| self.model.edge_at(self.within, at))
             .collect()
     }
 
@@ -427,6 +445,169 @@ impl CurveRef<'_> {
     pub fn arc(&self) -> Option<CurveArc> {
         self.curve.arc.as_ref().map(CurveArc::of)
     }
+}
+
+/// A curve's edges as (place among the members, vertex ids), which is
+/// how [`crate::stream_file::ends_of`] takes them, and the members at
+/// each vertex.
+#[allow(clippy::type_complexity)]
+fn held_by(
+    members: &[usize],
+    mesh: &crate::Mesh,
+) -> (Vec<(u32, [u32; 2])>, HashMap<u32, Vec<usize>>) {
+    let held: Vec<(u32, [u32; 2])> = (members.iter().enumerate())
+        .map(|(k, &at)| (k as u32, [mesh.edges[at].v0, mesh.edges[at].v1]))
+        .collect();
+    let mut at_vertex: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (k, (_, v)) in held.iter().enumerate() {
+        at_vertex.entry(v[0]).or_default().push(k);
+        if v[1] != v[0] {
+            at_vertex.entry(v[1]).or_default().push(k);
+        }
+    }
+    (held, at_vertex)
+}
+
+/// The first and last edge of a curve whose file names none, by the rule
+/// of [`crate::stream_file::curve_ends`]: what [`CurveRef::edges`] starts
+/// from and what the 2021+ writer names (§16.4). `members` are the places
+/// of its edges in file order; `None` for a curve without any.
+///
+/// An arc whose frame is off its chain can put the start or end angle
+/// inside an open one; the plain chain rule names the ends then. On a chain that is
+/// not simple its ends can be inside the chain too.
+pub(crate) fn computed_ends(
+    members: &[usize],
+    arc: Option<&crate::Arc>,
+    mesh: &crate::Mesh,
+) -> Option<(usize, usize)> {
+    if members.is_empty() {
+        return None;
+    }
+    let (held, at_vertex) = held_by(members, mesh);
+    let closed = at_vertex.values().all(|on| on.len() != 1);
+    let points = (held.iter())
+        .flat_map(|(_, v)| *v)
+        .map(|v| (v, mesh.vertices[v as usize]))
+        .collect();
+    // As the file's 14 f64; the rule holds in any unit of length.
+    let params = arc.map(|a| {
+        let mut p = [0.0; 14];
+        p[0..3].copy_from_slice(&a.center_m);
+        p[3..6].copy_from_slice(&a.normal);
+        p[6..9].copy_from_slice(&a.x_axis_m);
+        p[9] = a.start_rad;
+        p[10] = a.end_rad;
+        p[11..14].copy_from_slice(&a.y_axis_m);
+        p
+    });
+    let (mut first, mut last) = crate::stream_file::ends_of(&held, params.as_ref(), &points);
+    let at_end = |k: u32| held[k as usize].1.iter().any(|v| at_vertex[v].len() == 1);
+    if !closed && !(at_end(first) && at_end(last)) {
+        (first, last) = crate::stream_file::chain_ends(&held);
+    }
+    Some((members[first as usize], members[last as usize]))
+}
+
+/// Whether the edge at `edge` can be the first of the curve whose edges
+/// are at `members`: any member of a closed curve, a member at a chain
+/// end of an open one. A first edge a file names is taken only then, by
+/// [`CurveRef::edges`] and, for the pointers of a release before 4, by
+/// the 2021+ writer.
+pub(crate) fn can_start(members: &[usize], edge: usize, mesh: &crate::Mesh) -> bool {
+    let (held, at_vertex) = held_by(members, mesh);
+    members.binary_search(&edge).is_ok_and(|k| {
+        at_vertex.values().all(|on| on.len() != 1)
+            || held[k].1.iter().any(|v| at_vertex[v].len() == 1)
+    })
+}
+
+/// The first and last edge a writer names for the curve whose edges are
+/// at `members`, where the file names `named` and
+/// [`CurveRef::edges`] takes its first: the pair itself where both can be
+/// the curve's ends, else the ends of the order the getter gives, so that
+/// the file written reads in that order. `None` where the getter does not
+/// take the named first edge.
+pub(crate) fn kept_ends(
+    members: &[usize],
+    arc: Option<&crate::Arc>,
+    mesh: &crate::Mesh,
+    named: [usize; 2],
+) -> Option<(usize, usize)> {
+    let [first, last] = named;
+    if !can_start(members, first, mesh) {
+        return None;
+    }
+    // Two edges of the curve, at its two chain ends or, on a closed
+    // curve, neighbors.
+    let ends = |e: usize| [mesh.edges[e].v0, mesh.edges[e].v1];
+    let fits = members.len() == 1
+        || first != last
+            && can_start(members, last, mesh)
+            && (!is_closed(members, mesh) || ends(first).iter().any(|v| ends(last).contains(v)));
+    if fits {
+        return Some((first, last));
+    }
+    let order = chain_order(members, arc, mesh, Some(named));
+    Some((*order.first()?, *order.last()?))
+}
+
+fn is_closed(members: &[usize], mesh: &crate::Mesh) -> bool {
+    let (_, at_vertex) = held_by(members, mesh);
+    at_vertex.values().all(|on| on.len() != 1)
+}
+
+/// The places of a curve's edges in chain order ([`CurveRef::edges`]).
+/// `members` are the places in file order; `named` the first and last
+/// edge the file names. Named ends that do not fit the chain (a first
+/// edge inside an open one) give way to the rule.
+fn chain_order(
+    members: &[usize],
+    arc: Option<&crate::Arc>,
+    mesh: &crate::Mesh,
+    named: Option<[usize; 2]>,
+) -> Vec<usize> {
+    if members.len() < 2 {
+        return members.to_vec();
+    }
+    let (held, at_vertex) = held_by(members, mesh);
+    let place = |edge: usize| members.binary_search(&edge).ok();
+    let named = named
+        .filter(|&[a, _]| can_start(members, a, mesh))
+        .and_then(|[a, z]| Some((place(a)?, place(z)?)));
+    let Some((first, last)) = named.or_else(|| {
+        let (a, z) = computed_ends(members, arc, mesh)?;
+        Some((place(a)?, place(z)?))
+    }) else {
+        return members.to_vec();
+    };
+    // The side of the first edge to leave by: away from a chain end, and
+    // on a closed curve away from the last edge.
+    let [v0, v1] = held[first].1;
+    let alone = |v: u32| at_vertex[&v].len() == 1;
+    let to_last = |v: u32| at_vertex[&v].iter().any(|&k| k != first && k == last);
+    let mut at = if alone(v0) {
+        v1
+    } else if alone(v1) || (to_last(v1) && !to_last(v0)) {
+        v0
+    } else {
+        v1
+    };
+    let mut used = vec![false; held.len()];
+    let mut untaken = crate::stream_file::Untaken::default();
+    let mut order = Vec::with_capacity(held.len());
+    let mut next = Some(first);
+    while let Some(k) = next {
+        used[k] = true;
+        order.push(members[k]);
+        next = untaken.at(at, &at_vertex[&at], &used);
+        if let Some(i) = next {
+            let v = held[i].1;
+            at = if v[0] == at { v[1] } else { v[0] };
+        }
+    }
+    order.extend((0..held.len()).filter(|&k| !used[k]).map(|k| members[k]));
+    order
 }
 
 /// A section plane.
@@ -548,4 +729,446 @@ view_debug!(PolylineRef, "persistent_id": |v| v.persistent_id());
 /// default layer.
 pub(crate) fn data_layer(model: &Model, layer: LayerId) -> Option<LayerId> {
     (layer != model.default_layer()).then_some(layer)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use super::{chain_order, computed_ends};
+    use crate::Model;
+
+    type Point = [i64; 3];
+    type Edge = [Point; 2];
+
+    /// An edge by where its ends are, to a micrometre.
+    fn placed(model: &Model, run: usize, edge: usize) -> Edge {
+        let mesh = &model.raw.geometry[run].mesh;
+        let e = &mesh.edges[edge];
+        let mut ends =
+            [e.v0, e.v1].map(|v| mesh.vertices[v as usize].map(|x| (x * 1e6).round() as i64));
+        ends.sort_unstable();
+        ends
+    }
+
+    /// Each 2017 file that has a 2026 twin, with the twin.
+    fn twins() -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        let mut pairs: Vec<_> = std::fs::read_dir(corpus.join("2026"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "skp"))
+            .map(|twin| {
+                (
+                    corpus.join("2017").join(twin.file_name().unwrap()),
+                    twin.clone(),
+                )
+            })
+            .filter(|(original, _)| original.exists())
+            .collect();
+        // The web app's conversion kept beside the 2027 files.
+        pairs.push((
+            corpus.join("2017/attr-nested.skp"),
+            corpus.join("2027/attr-nested.skp"),
+        ));
+        pairs.push((
+            corpus.join("third-party/theater-2017.skp"),
+            corpus.join("third-party/theater-2026.skp"),
+        ));
+        pairs
+    }
+
+    /// The first and last edge of every curve, by its member edges:
+    /// the ones the file names when `stored`, else the ones computed.
+    fn ends(model: &Model, stored: bool, file: &Path) -> BTreeMap<Vec<Edge>, Vec<[Edge; 2]>> {
+        let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (run, held) in model.raw.geometry.iter().enumerate() {
+            for (k, curve) in held.curves.iter().enumerate() {
+                let members = model.raw.curve_edges(run, k);
+                if members.is_empty() {
+                    continue;
+                }
+                let [first, last] = if stored {
+                    let order = model.raw.carried.entity_order();
+                    order
+                        .curve_ends(Some(run), k, &held.mesh.edges)
+                        .unwrap_or_else(|| panic!("{file:?}: a curve without stored ends"))
+                } else {
+                    let order = chain_order(members, curve.arc.as_ref(), &held.mesh, None);
+                    [order[0], order[order.len() - 1]]
+                };
+                let mut key: Vec<Edge> = members.iter().map(|&e| placed(model, run, e)).collect();
+                key.sort_unstable();
+                // A circle's last edge is the other neighbor of its first.
+                out.entry(key)
+                    .or_default()
+                    .push([placed(model, run, first), placed(model, run, last)]);
+            }
+        }
+        out.values_mut().for_each(|v| v.sort_unstable());
+        out
+    }
+
+    #[test]
+    fn a_closed_curve_runs_away_from_the_last_edge_it_is_named() {
+        let edge = |v0, v1| crate::MeshEdge {
+            v0,
+            v1,
+            curve: Some(0),
+            ..Default::default()
+        };
+        let mesh = crate::Mesh {
+            vertices: vec![[0.0; 3]; 4],
+            edges: vec![edge(0, 1), edge(1, 2), edge(2, 3), edge(3, 0)],
+            ..Default::default()
+        };
+        let order = |named| chain_order(&[0, 1, 2, 3], None, &mesh, named);
+        assert_eq!(order(None), [0, 1, 2, 3]);
+        assert_eq!(order(Some([0, 1])), [0, 3, 2, 1]);
+        assert_eq!(order(Some([2, 1])), [2, 3, 0, 1]);
+    }
+
+    /// The 2021+ writer's `0x4a3b` and `0x4a3c` of a 2017 file name the
+    /// edges its twin, saved by SketchUp, names.
+    #[test]
+    fn a_2017_file_written_as_the_latest_release_names_the_ends_its_twin_names() {
+        let (mut curves, mut wrong) = (0, Vec::new());
+        for (original, twin) in twins() {
+            let bytes = Model::read(&original)
+                .unwrap()
+                .to_bytes(&crate::WriteOptions::new())
+                .unwrap()
+                .bytes;
+            let want = ends(&Model::read(&twin).unwrap(), true, &twin);
+            let got = ends(&Model::parse(&bytes).unwrap(), true, &original);
+            for (members, stored) in &want {
+                curves += stored.len();
+                if got.get(members) != Some(stored) {
+                    wrong.push((original.clone(), members.len()));
+                }
+            }
+            assert_eq!(got.len(), want.len(), "{twin:?}");
+        }
+        assert!(curves > 0);
+        assert!(wrong.is_empty(), "{} of {curves}: {wrong:?}", wrong.len());
+    }
+
+    /// The members of each curve of a file, with the first and last edge
+    /// `edges()` lists.
+    fn listed(bytes: &[u8]) -> Vec<(Vec<Edge>, [Edge; 2])> {
+        let model = Model::parse(bytes).unwrap();
+        let mut out = Vec::new();
+        let containers = std::iter::once(crate::Entities::Root).chain(
+            model
+                .definitions()
+                .map(|d| model.definition(d).unwrap().entities()),
+        );
+        for within in containers {
+            for c in model.curves(within) {
+                let order: Vec<Edge> = (model.curve(c).unwrap().edges().into_iter())
+                    .map(|e| {
+                        let mut ends = model
+                            .edge(e)
+                            .unwrap()
+                            .ends()
+                            .map(|v| model.point(v).unwrap().map(|x| (x * 1e6).round() as i64));
+                        ends.sort_unstable();
+                        ends
+                    })
+                    .collect();
+                let mut members = order.clone();
+                members.sort_unstable();
+                out.push((members, [order[0], order[order.len() - 1]]));
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// `corpus/3/render-aa-off.skp` with the two edge pointers of one
+    /// plain curve replaced by what `pick` gives from the pointers and the
+    /// curve's members as (id, vertex ids).
+    fn repointed(
+        pick: impl Fn([u32; 2], &[(u32, [u32; 2])]) -> Option<[u32; 2]>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        use crate::stream_file::{flatten, write_flat_slots, Body, File17, Ptr};
+
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/3/render-aa-off.skp");
+        let data = std::fs::read(&p).unwrap();
+        let mut f = File17::read(&data).unwrap();
+        let mut table = flatten(&mut f);
+        let mut on: BTreeMap<u32, Vec<(u32, [u32; 2])>> = BTreeMap::new();
+        for (&id, b) in table.iter() {
+            if let Body::Edge(e) = b {
+                if let (Some(c), Some(v0), Some(v1)) = (e.curve.id(), e.v0.id(), e.v1.id()) {
+                    on.entry(c).or_default().push((id, [v0, v1]));
+                }
+            }
+        }
+        let (id, ends) = (on.iter_mut())
+            .find_map(|(&id, members)| {
+                members.sort_unstable();
+                let Body::Curve(c) = &table[&id] else {
+                    return None;
+                };
+                let held = [c.ends[0].id()?, c.ends[1].id()?];
+                Some((id, pick(held, members)?))
+            })
+            .expect("a plain curve to repoint");
+        let Some(Body::Curve(curve)) = table.get_mut(&id) else {
+            unreachable!()
+        };
+        curve.ends = ends.map(Ptr::Ref);
+        (data, write_flat_slots(&f, table).unwrap().0)
+    }
+
+    fn latest(bytes: &[u8]) -> Vec<u8> {
+        Model::parse(bytes)
+            .unwrap()
+            .to_bytes(&crate::WriteOptions::new())
+            .unwrap()
+            .bytes
+    }
+
+    /// A release before 4 names two edges in each curve (§14); a file
+    /// that names them the other way round is read the other way round,
+    /// and a write as the latest release keeps that order.
+    #[test]
+    fn a_release_3_curve_starts_at_the_edge_its_pointers_name() {
+        // A curve of one edge names it twice.
+        let (data, swapped) = repointed(|[a, z], _| (a != z).then_some([z, a]));
+        let (before, after) = (listed(&data), listed(&swapped));
+        assert_eq!(before.len(), after.len());
+        let changed: Vec<_> = (before.iter().zip(&after))
+            .filter(|(a, b)| a != b)
+            .collect();
+        let [(a, b)] = changed[..] else {
+            panic!("{} curves changed", changed.len());
+        };
+        // It now runs from the edge it named last.
+        assert_eq!(a.0, b.0);
+        assert_eq!(b.1, [a.1[1], a.1[0]]);
+        assert_eq!(listed(&latest(&swapped)), after);
+    }
+
+    /// Pointers to edges inside an open curve are not read as its ends,
+    /// and a write does not name them.
+    #[test]
+    fn a_release_3_curve_pointing_inside_its_chain_is_written_with_its_ends() {
+        let (_, patched) = repointed(|_, members| {
+            let shared = |v: u32| members.iter().filter(|m| m.1.contains(&v)).count() > 1;
+            let mut inside = members.iter().filter(|m| m.1.into_iter().all(shared));
+            let (a, z) = (inside.next()?, inside.next()?);
+            // A closed curve has no end to be inside of.
+            let open = members.iter().any(|m| !m.1.into_iter().all(shared));
+            open.then_some([a.0, z.0])
+        });
+        let file = Path::new("repointed");
+        let want = ends(&Model::parse(&patched).unwrap(), false, file);
+        let got = ends(&Model::parse(&latest(&patched)).unwrap(), true, file);
+        assert_eq!(got, want);
+    }
+
+    /// The first and last edge each curve's record names in `bytes`, and
+    /// whether each pair is what a curve of that chain can name: two chain
+    /// ends of an open one, two neighbors of a closed one.
+    fn named_fit(bytes: &[u8]) -> Vec<bool> {
+        let model = Model::parse(bytes).unwrap();
+        let mut out = Vec::new();
+        for (run, held) in model.raw.geometry.iter().enumerate() {
+            for k in 0..held.curves.len() {
+                let members = model.raw.curve_edges(run, k);
+                let order = model.raw.carried.entity_order();
+                let Some([a, z]) = order.curve_first_ends(run, k, &held.mesh.edges) else {
+                    continue;
+                };
+                let ends = |e: usize| [held.mesh.edges[e].v0, held.mesh.edges[e].v1];
+                let on = |v: u32| members.iter().filter(|&&e| ends(e).contains(&v)).count();
+                let open = members
+                    .iter()
+                    .any(|&e| ends(e).into_iter().any(|v| on(v) == 1));
+                let at_end = |e: usize| ends(e).into_iter().any(|v| on(v) == 1);
+                let meet = ends(a).into_iter().any(|v| ends(z).contains(&v));
+                out.push(
+                    (a != z || members.len() == 1)
+                        && if open { at_end(a) && at_end(z) } else { meet },
+                );
+            }
+        }
+        out
+    }
+
+    fn written_as(bytes: &[u8], release: crate::Release) -> Vec<u8> {
+        Model::parse(bytes)
+            .unwrap()
+            .to_bytes(&crate::WriteOptions::new().release(release))
+            .unwrap()
+            .bytes
+    }
+
+    /// An edit that opens a closed curve leaves the ends the file named
+    /// inside the chain; a write names the chain's ends.
+    #[test]
+    fn a_curve_opened_by_an_edit_is_written_with_its_chain_ends() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2026/circle.skp");
+        let mut model = Model::read(&p).unwrap();
+        let curve = model.curves(crate::Entities::Root).next().unwrap();
+        let edge = model.curve(curve).unwrap().edges()[5];
+        model.remove_edge(edge).unwrap();
+        let bytes = model.to_bytes(&crate::WriteOptions::new()).unwrap().bytes;
+        let fit = named_fit(&bytes);
+        assert!(!fit.is_empty());
+        assert!(fit.iter().all(|&x| x), "{fit:?}");
+        let order = |m: &Model| {
+            let c = m.curves(crate::Entities::Root).next().unwrap();
+            (m.curve(c).unwrap().edges().into_iter())
+                .map(|e| m.edge(e).unwrap().persistent_id())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&Model::parse(&bytes).unwrap()), order(&model));
+    }
+
+    /// One pointer of a release before 4 at a chain end and the other
+    /// inside, or both at one edge: a write names two ends of the chain
+    /// and keeps the order, in either container.
+    #[test]
+    fn a_release_3_curve_with_one_bad_pointer_is_written_with_its_ends() {
+        let inside = |held: [u32; 2], members: &[(u32, [u32; 2])]| {
+            let shared = |v: u32| members.iter().filter(|m| m.1.contains(&v)).count() > 1;
+            let open = members.iter().any(|m| !m.1.into_iter().all(shared));
+            let inner = members.iter().find(|m| m.1.into_iter().all(shared))?;
+            open.then_some([held[0], inner.0])
+        };
+        let twice = |held: [u32; 2], _: &[(u32, [u32; 2])]| {
+            (held[0] != held[1]).then_some([held[0], held[0]])
+        };
+        for patched in [repointed(inside).1, repointed(twice).1] {
+            let want = listed(&patched);
+            for release in [crate::Release::LATEST, crate::Release::R3] {
+                let bytes = written_as(&patched, release);
+                let fit = named_fit(&bytes);
+                assert!(fit.iter().all(|&x| x), "{release}: {fit:?}");
+                assert_eq!(listed(&bytes), want, "{release}");
+            }
+        }
+    }
+
+    /// The pointers read from a release before 4 are the ones written
+    /// back, so the file written reads in the same order.
+    #[test]
+    fn named_curve_ends_are_written_as_release_3() {
+        let (_, swapped) = repointed(|[a, z], _| (a != z).then_some([z, a]));
+        let want = listed(&swapped);
+        assert_eq!(listed(&written_as(&swapped, crate::Release::R3)), want);
+    }
+
+    /// A curve that passes through one vertex many times: petals of two
+    /// edges each on one hub. The walk takes time linear in its edges.
+    #[test]
+    fn a_curve_through_one_vertex_many_times_is_walked_in_linear_time() {
+        const PETALS: u32 = 300_000;
+        let edge = |v0, v1| crate::MeshEdge {
+            v0,
+            v1,
+            curve: Some(0),
+            ..Default::default()
+        };
+        // Hub 0; petal p is hub - (p + 1) - hub.
+        let mesh = crate::Mesh {
+            vertices: vec![[0.0; 3]; PETALS as usize + 1],
+            edges: (1..=PETALS)
+                .flat_map(|p| [edge(0, p), edge(p, 0)])
+                .collect(),
+            ..Default::default()
+        };
+        let members: Vec<usize> = (0..2 * PETALS as usize).collect();
+        let started = std::time::Instant::now();
+        let order = chain_order(&members, None, &mesh, Some([0, 1]));
+        let elapsed = started.elapsed();
+        // From the first petal's second end back to the hub, then each
+        // other petal in file order.
+        let mut want = vec![0, 1];
+        want.extend(2..members.len());
+        assert_eq!(order.len(), want.len());
+        println!("{} edges in {elapsed:?}", members.len());
+        assert!(elapsed.as_secs() < 5, "{elapsed:?}");
+        assert_eq!(order, want);
+
+        // A tail on the hub makes the chain open, so the rule walks it.
+        let mut mesh = mesh;
+        mesh.vertices.push([0.0; 3]);
+        mesh.edges.insert(0, edge(PETALS + 1, 0));
+        let members: Vec<usize> = (0..mesh.edges.len()).collect();
+        let started = std::time::Instant::now();
+        let ends = computed_ends(&members, None, &mesh);
+        let elapsed = started.elapsed();
+        println!("ends of {} edges in {elapsed:?}", members.len());
+        assert!(elapsed.as_secs() < 5, "{elapsed:?}");
+        assert_eq!(ends, Some((0, members.len() - 1)));
+    }
+
+    /// An arc whose sweep wraps beside the far end of its chain places one
+    /// end on a chain end and the other inside: the chain's ends are
+    /// named then.
+    #[test]
+    fn an_arc_with_one_end_inside_its_chain_takes_the_chain_ends() {
+        let at = |k: u32| {
+            let t = f64::from(k) * std::f64::consts::FRAC_PI_4;
+            [t.cos(), t.sin(), 0.0]
+        };
+        let mesh = crate::Mesh {
+            vertices: (0..5).map(at).collect(),
+            edges: (0..4)
+                .map(|k| crate::MeshEdge {
+                    v0: k,
+                    v1: k + 1,
+                    curve: Some(0),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let arc = crate::Arc {
+            x_axis_m: [1.0, 0.0, 0.0],
+            y_axis_m: [0.0, 1.0, 0.0],
+            radius_m: 1.0,
+            start_rad: -1.6,
+            end_rad: 0.6,
+            ..Default::default()
+        };
+        assert_eq!(
+            computed_ends(&[0, 1, 2, 3], Some(&arc), &mesh),
+            Some((0, 3))
+        );
+    }
+
+    #[test]
+    fn the_order_computed_from_a_2017_file_ends_where_its_2026_twin_says() {
+        let read = |p: &Path| Model::read(p).unwrap();
+        let (mut curves, mut wrong) = (0, Vec::new());
+        for (original, twin) in twins() {
+            let want = ends(&read(&twin), true, &twin);
+            let got = ends(&read(&original), false, &original);
+            for (members, stored) in &want {
+                curves += stored.len();
+                if got.get(members) != Some(stored) {
+                    wrong.push((
+                        twin.clone(),
+                        members.len(),
+                        stored.clone(),
+                        got.get(members).cloned(),
+                    ));
+                }
+            }
+            assert_eq!(got.len(), want.len(), "{twin:?}");
+        }
+        assert!(curves > 500, "{curves}");
+        assert!(
+            wrong.is_empty(),
+            "{} of {curves}: {:#?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(5)]
+        );
+    }
 }

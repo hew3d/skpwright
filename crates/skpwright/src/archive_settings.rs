@@ -10,11 +10,22 @@ use crate::carried::{Carried, Document as CarriedDocument, Site, TextRecords, Wa
 use crate::constants::{EntityKind, XmlDocument};
 use crate::model::Error;
 use crate::settings::*;
+use crate::twin::{CameraTwins, Twin};
 use crate::zip::Entries;
 use crate::INCH;
 
 fn m3(v: [f64; 3]) -> [f64; 3] {
     [v[0] / INCH, v[1] / INCH, v[2] / INCH]
+}
+
+/// The meters of an anchor's point: an edge's anchor (kind 5) keeps its
+/// first component, the parameter along the edge, as it is.
+fn anchor_m(kind: u32, p: [f64; 3]) -> [f64; 3] {
+    if kind == 5 {
+        [p[0], p[1] / INCH, p[2] / INCH]
+    } else {
+        m3(p)
+    }
 }
 
 fn f64_at(r: Option<Rec<'_>>) -> Option<f64> {
@@ -54,14 +65,23 @@ pub(crate) fn ids_checked(r: Option<Rec<'_>>) -> (Vec<u32>, bool) {
 
 /// A `0x34bc` camera record (§16.9).
 pub(crate) fn camera(n: &Node<'_>) -> Result<Camera, Error> {
+    let eye = f64s::<3>(n.get(0x34BD), n.at)?;
+    let target = f64s::<3>(n.get(0x34BE), n.at)?;
+    let parallel_height = f64_at(n.get(0x34C3)).unwrap_or(0.0);
+    let (eye_m, target_m) = (m3(eye), m3(target));
+    let parallel_height_m = parallel_height / INCH;
     Ok(Camera {
-        twins: Default::default(),
-        eye_m: m3(f64s::<3>(n.get(0x34BD), n.at)?),
-        target_m: m3(f64s::<3>(n.get(0x34BE), n.at)?),
+        twins: CameraTwins::read(
+            (eye, eye_m),
+            (target, target_m),
+            (parallel_height, parallel_height_m),
+        ),
+        eye_m,
+        target_m,
         up: f64s::<3>(n.get(0x34BF), n.at)?,
         perspective: flag(n.get(0x34C2)),
         fov_deg: f64_at(n.get(0x34C4)).unwrap_or(0.0),
-        parallel_height_m: f64_at(n.get(0x34C3)).unwrap_or(0.0) / INCH,
+        parallel_height_m,
         two_point_perspective: flag(n.get(0x34CA)),
         description: String::new(),
         undecoded: [
@@ -663,9 +683,10 @@ pub(crate) fn styles(
 }
 
 pub(crate) fn axes(n: &Node<'_>) -> Result<Axes, Error> {
+    let origin = f64s::<3>(n.get(0x4651), n.at)?;
     Ok(Axes {
-        twin: Default::default(),
-        origin_m: m3(f64s::<3>(n.get(0x4651), n.at)?),
+        twin: Twin::new(origin, m3(origin)),
+        origin_m: m3(origin),
         x: f64s::<3>(n.get(0x4652), n.at)?,
         y: f64s::<3>(n.get(0x4653), n.at)?,
         z: f64s::<3>(n.get(0x4654), n.at)?,
@@ -923,14 +944,15 @@ pub(crate) fn fonts(top: &Node<'_>) -> Result<(Vec<Font>, HashMap<u32, usize>), 
     };
     for f in sec.need(0x4E20)?.need(0x4E21)?.nodes(0x5014)? {
         by_id.insert(entity_id(&f)?, out.len());
+        let height_in = f64_at(f.get(0x501A));
         out.push(Font {
-            twin: Default::default(),
+            twin: height_in.map_or_else(Default::default, |h| Twin::new(h, h / INCH)),
             family: text(f.get(0x5015)),
             bold: flag(f.get(0x5016)),
             italic: flag(f.get(0x5017)),
             size_pt: uint(f.get(0x5018)).unwrap_or(0),
             model_height: flag(f.get(0x5019)),
-            height_m: f64_at(f.get(0x501A)).map_or(Font::DEFAULT_HEIGHT_M, |h| h / INCH),
+            height_m: height_in.map_or(Font::DEFAULT_HEIGHT_M, |h| h / INCH),
         });
     }
     Ok((out, by_id))
@@ -957,13 +979,9 @@ fn anchor(n: Option<Node<'_>>, at: usize) -> Result<Anchor, Error> {
     let (entity, path) = target(0x520B)?;
     let (second, second_path) = target(0x520C)?;
     Ok(Anchor {
-        twin: Default::default(),
+        twin: Twin::new(p, anchor_m(kind, p)),
         kind,
-        point_m: if kind == 5 {
-            [p[0], p[1] / INCH, p[2] / INCH]
-        } else {
-            m3(p)
-        },
+        point_m: anchor_m(kind, p),
         entity,
         path,
         second,
@@ -1017,7 +1035,11 @@ pub(crate) fn texts(
         let derived = records.tail && records.word == Some(leader_hidden as u32);
         out.push((
             Text {
-                twin: Default::default(),
+                twin: if leader == Leader::Pushpin {
+                    Twin::new(off, m3(off))
+                } else {
+                    Default::default()
+                },
                 layer,
                 material,
                 hidden,
@@ -1070,9 +1092,10 @@ pub(crate) fn dimensions(
         }
         let dicts =
             crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&base));
+        let offset = f64_at(d.get(0x5BD2)).unwrap_or(0.0);
         out.push((
             Dimension {
-                twin: Default::default(),
+                twin: Twin::new(offset, offset / INCH),
                 layer,
                 material,
                 hidden,
@@ -1086,7 +1109,7 @@ pub(crate) fn dimensions(
                 end: anchor(d.node(0x5BCE)?, d.at)?,
                 normal: f64s::<3>(d.get(0x5BCF), d.at)?,
                 x_axis: f64s::<3>(d.get(0x5BD0), d.at)?,
-                offset_m: f64_at(d.get(0x5BD2)).unwrap_or(0.0) / INCH,
+                offset_m: offset / INCH,
                 text_position: uint(d.get(0x5BD4)).unwrap_or(0),
                 variant: uint(d.get(0x5BD1)).unwrap_or(1),
                 undecoded: f64_at(d.get(0x5BD3)).unwrap_or(0.0),

@@ -4,8 +4,11 @@
 //! writer that converts them back can miss the caller's value by the last
 //! bits. A twin beside the meters keeps the inches. It counts only while
 //! the meters still have the bits it was set with: an edit of the meters
-//! alone makes it stale, and the writers then convert as they do for a
-//! model read from a file. The readers fill no twin.
+//! alone makes it stale, and the writers then convert the meters. The
+//! readers set the twins of a camera, the axes origin, a pushpin leader's
+//! offset, a definition's point, a guide, a guide point, an anchor, a
+//! dimension's offset, a polyline's points and a font's height to the
+//! stored inches.
 
 /// A length, or three of them, compared by bits.
 pub trait Length: Copy {
@@ -33,8 +36,8 @@ impl Length for [f64; 3] {
     }
 }
 
-/// The inches given for a field in meters, with the meters stored for
-/// them; empty by default. Two twins always compare equal: the meters
+/// The inches given or read for a field in meters, with the meters stored
+/// for them; empty by default. Two twins always compare equal: the meters
 /// beside them are what a struct's equality is about.
 #[derive(Debug, Clone, Copy)]
 pub struct Twin<T> {
@@ -128,6 +131,22 @@ pub struct CameraTwins {
     pub(crate) direction: Direction,
 }
 
+impl CameraTwins {
+    /// The twins of a camera read from a file, each as (inches, meters).
+    pub(crate) fn read(
+        eye: ([f64; 3], [f64; 3]),
+        target: ([f64; 3], [f64; 3]),
+        parallel_height: (f64, f64),
+    ) -> CameraTwins {
+        CameraTwins {
+            eye: Twin::new(eye.0, eye.1),
+            target: Twin::new(target.0, target.1),
+            parallel_height: Twin::new(parallel_height.0, parallel_height.1),
+            direction: Direction::default(),
+        }
+    }
+}
+
 /// The view direction a file of release 3 holds in place of the target,
 /// with the eye and target read from it. Like a [`Twin`] it counts while
 /// both keep their bits, and always compares equal.
@@ -172,6 +191,20 @@ pub struct ArcTwins {
 pub struct GuidePointTwins {
     pub(crate) point: Twin<[f64; 3]>,
     pub(crate) anchor: Twin<[f64; 3]>,
+}
+
+impl GuidePointTwins {
+    /// The twins of a guide point read from a file, each as (inches,
+    /// meters).
+    pub(crate) fn read(
+        point: ([f64; 3], [f64; 3]),
+        anchor: ([f64; 3], [f64; 3]),
+    ) -> GuidePointTwins {
+        GuidePointTwins {
+            point: Twin::new(point.0, point.1),
+            anchor: Twin::new(anchor.0, anchor.1),
+        }
+    }
 }
 
 #[cfg(test)]

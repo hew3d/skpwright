@@ -59,6 +59,7 @@ corpus/2021/ … 2025/ third-party saves of SketchUp 2021 to 2025, whole and unm
 corpus/saves-2021-2025.sha256   hashes of 267 more confirmed saves of 2021 to 2025, not committed (opt-in test, SKPWRIGHT_SAVES21_DIR)
 corpus/builds.sha256   hashes of five stream files of unusual builds, not committed (opt-in test, SKPWRIGHT_BUILDS_DIR)
 corpus/model/        ground truth keyed by 2017 file name: .dae (COLLADA), .json (content dump)
+corpus/truth/        what SketchUp Make 2017 reports about each stream file of releases 3 to 2017, the Make 2017 pairs and theater-2017: 310 gzipped content dumps, the oracle for the public getters (README; format in tools/truth_check.py)
 corpus/third-party/  the benchmark model in both containers (stream and 2026)
 corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
 probes/              what SketchUp did with invalid content: the manifest of probe files and SketchUp's saves that show a change (README; spec §17). Outside corpus/ so that nothing walking the corpus reads a broken file
@@ -86,6 +87,10 @@ scripts/dist/        release build and publish scripts (docs/DEVELOPMENT.md, "Re
   record, or as nested XML for a material (§16.8, §16.6). They read into
   `Dictionary::children`, 16 levels at most.
 - Coordinates are f64 inches; `1 m = 39.37007874015748"`.
+- A face's outer loop runs counter-clockwise about its normal and a hole
+  clockwise, in both containers and in the `Model`. A curve's members
+  are given in chain order from its first end, which a 2021+ file names
+  and a stream file implies (spec §6.3, §6.4).
 - Class tags are per-file (lazy inline definition) — never hardcode them.
 - Scale escalations exist and must stay exercised: `7F FF` big-tag past
   0x7FFF slots, u16→u32 prelude decl, 255-char string escalation, pid
@@ -141,6 +146,12 @@ scripts/dist/        release build and publish scripts (docs/DEVELOPMENT.md, "Re
 
 ## Method
 
+- A getter is right when it gives what SketchUp reports for the file
+  (`corpus/truth`). A dump is no evidence for a byte layout: a fix found
+  through one still cites the corpus file and offset. A mismatch is
+  fixed, given a rule with its reason on the table row, or listed as a
+  named candidate; none is left unexplained (`docs/DEVELOPMENT.md`,
+  "The content dumps").
 - Diff minimal pairs, but byte-diffs only align for same-length in-place
   edits; structural changes shift all later offsets — anchor on typed
   exact coordinates searched as f64 inches instead.
@@ -213,7 +224,14 @@ rebuild in either container, an edit, a move and a rename; and the
 blocks and the material XML generated from the trees equal those the
 twin stores. The web app opened that file written for 2027, written
 back as 2017, and the twin with an edited entry, with no error or
-integrity warning, and each download holds every level.
+integrity warning, and each download holds every level. The public
+getters give what SketchUp Make 2017 reports for each of the 310 dumped
+stream files, value by value, and for 217 conversions of them against
+the original's dump (`tests/read_truth.rs`); `read_truth_coverage.txt`
+lists each getter as checked or not, with the reason,
+`read_truth_gaps.txt` the 79 values SketchUp reports that no getter
+gives, and the test's `CANDIDATES` the seven mismatches whose rule is
+not proven (`corpus/truth/README.md`).
 Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Driving the SketchUp web app
@@ -260,6 +278,7 @@ or macOS. What works, and what to watch:
 - Mutation matrix (release rules vs the checkpoint sets): `cargo test --release -p skpwright --features mutation --test mutation`
 - Mutation matrix (build-table rules vs the saves of 2021 to 2025): `cargo test --release -p skpwright --features mutation --test mutation_builds`
 - Verify grammar + reference parser: `./scripts/verify.sh`
+- Getters against SketchUp's content dumps: `python3 tools/truth_check.py corpus/truth` (the dumps; no build), `cargo test --release -p skpwright --test read_truth` (`SKPWRIGHT_TRUTH_REPORT=<file>` lists every mismatch, `SKPWRIGHT_TRUTH_ONLY=<dir/name,...>` restricts the files)
 - Analyze bytes: `python3 tools/skptool.py <cmd> corpus/2017/<file>.skp`
   (Python tooling is stdlib-only)
 - Test against local production-scale files (never committed): `SKPWRIGHT_EXTERNAL_MODELS=<dir> cargo test --workspace --release --exclude skpwright-api-tests`

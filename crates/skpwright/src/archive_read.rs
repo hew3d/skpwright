@@ -19,6 +19,7 @@ use crate::carried::{Arcs, AsRead, Transparency};
 use crate::carried::{Carried, ImageSource, LayerColour, MaterialSource, Planes, Site};
 use crate::constants::{EntityKind, DRAWN_BITS, EDGE_BITS, INSTANCE_BITS};
 use crate::model::{Error, RawModel};
+use crate::twin::{GuidePointTwins, PointTwins, Twin};
 use crate::zip::{Archive, Entries};
 use crate::{
     AttrValue, Attribute, Definition, Diagnostic, FaceTexture, GeometryRun, Guide, Image, Instance,
@@ -1544,18 +1545,14 @@ fn container(
                 });
                 continue;
             }
+            // The loops as stored: the outer one first, counter-clockwise
+            // about the normal, and the holes clockwise.
             let outer = rings.remove(0);
-            // Inner loops run opposite to the reader's hole convention
-            // (which follows the COLLADA export, like the 2017 path).
-            let holes = rings.into_iter().map(|mut r| {
-                r.reverse();
-                r
-            });
             own(RunOwner::Face(faces.len()), h.attrs);
             let face = MeshFace {
                 pid: h.id,
                 outer,
-                holes: holes.collect(),
+                holes: rings,
                 normal: [plane[0], plane[1], plane[2]],
                 front_material: s.material(h.material),
                 back_material: s.material(uint(f.get(FACE_BACK_MATERIAL))),
@@ -1631,15 +1628,17 @@ fn container(
                 RunOwner::Guide(guides.len()),
                 drawing(&g.need(GUIDE_BASE)?)?.attrs,
             );
+            let point = [v[0], v[1], v[2]];
+            let point_m = point.map(|x| x / INCH);
             guides.push(Guide {
-                twin: Default::default(),
+                twin: Twin::new(point, point_m),
                 layer,
                 material,
                 hidden,
                 casts_shadows,
                 receives_shadows,
                 def_index: def.map(|d| d as usize),
-                point_m: [v[0] / INCH, v[1] / INCH, v[2] / INCH],
+                point_m,
                 direction: [v[3], v[4], v[5]],
                 pid: drawing(&g.need(GUIDE_BASE)?)?.id,
                 bounds: [v[6], v[7]],
@@ -1668,16 +1667,17 @@ fn container(
                 RunOwner::GuidePoint(guide_points.len()),
                 drawing(&g.need(GUIDE_BASE)?)?.attrs,
             );
+            let (point_m, anchor_m) = (p.map(|x| x * M_PER_INCH), a.map(|x| x * M_PER_INCH));
             guide_points.push(crate::GuidePoint {
-                twins: Default::default(),
+                twins: GuidePointTwins::read((p, point_m), (a, anchor_m)),
                 layer,
                 material,
                 hidden,
                 casts_shadows,
                 receives_shadows,
                 pid: drawing(&g.need(GUIDE_BASE)?)?.id,
-                point_m: p.map(|x| x * M_PER_INCH),
-                anchor_m: a.map(|x| x * M_PER_INCH),
+                point_m,
+                anchor_m,
                 flag: uint(g.get(GUIDE_POINT_FLAG)).map_or(1, |v| v as u8),
             });
         }
@@ -1689,15 +1689,16 @@ fn container(
             if data.len() % 24 != 0 {
                 return Err(err(pl.at, "polyline points are not whole 3-f64 points"));
             }
-            let points_m = data
+            let points_in: Vec<[f64; 3]> = data
                 .as_chunks::<24>()
                 .0
                 .iter()
                 .map(|c| {
                     let f = |k: usize| f64::from_le_bytes(c[k * 8..k * 8 + 8].try_into().unwrap());
-                    [f(0) / INCH, f(1) / INCH, f(2) / INCH]
+                    [f(0), f(1), f(2)]
                 })
                 .collect();
+            let points_m: Vec<[f64; 3]> = points_in.iter().map(|p| p.map(|x| x / INCH)).collect();
             let (layer, material, hidden) = s.drawn(&pl)?;
             let (casts_shadows, receives_shadows, unnamed) = s.shadows(&pl)?;
             if unnamed != 0 {
@@ -1711,7 +1712,7 @@ fn container(
             }
             own(RunOwner::Polyline(polylines.len()), drawing(&pl)?.attrs);
             polylines.push(crate::Polyline {
-                twin: Default::default(),
+                twin: PointTwins::new(&points_in, &points_m),
                 pid: drawing(&pl)?.id,
                 points_m,
                 layer,
@@ -2658,8 +2659,16 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 image_own.insert((run, k), o);
             }
         }
-        for (k, ends) in b.curve_ends {
-            entity_order.read_curve_ends(run, k, ends);
+        if !b.curve_ends.is_empty() {
+            let mut members = vec![0; b.run.curves.len()];
+            for c in b.run.mesh.edges.iter().filter_map(|e| e.curve) {
+                if let Some(n) = members.get_mut(c as usize) {
+                    *n += 1;
+                }
+            }
+            for (k, ends) in b.curve_ends {
+                entity_order.read_curve_ends(run, k, ends, members[k]);
+            }
         }
         if !b.order.is_empty() {
             order_ids.push((run, b.order));

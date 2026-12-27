@@ -50,8 +50,8 @@ fn turn(run: &GeometryRun, ring: &[u32]) -> f64 {
 }
 
 /// Write `raw` to each container and read it back: the normal is `z` up,
-/// and the outer loop and the hole both run counter-clockwise about it, as
-/// a face read from a file holds them.
+/// the outer loop runs counter-clockwise about it and the hole clockwise,
+/// as a face read from a file holds them.
 #[track_caller]
 fn agrees(raw: RawModel, z: f64) {
     let m = Model::from_raw(raw);
@@ -72,7 +72,7 @@ fn agrees(raw: RawModel, z: f64) {
         );
         assert_eq!(face.holes.len(), 1, "{release:?}");
         assert!(turn(run, &face.outer) * z > 0.0, "{release:?}: outer");
-        assert!(turn(run, &face.holes[0]) * z > 0.0, "{release:?}: hole");
+        assert!(turn(run, &face.holes[0]) * z < 0.0, "{release:?}: hole");
     }
 }
 

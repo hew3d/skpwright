@@ -1,0 +1,817 @@
+Animation::delay_s checked animation.delay_s
+Animation::loop_slideshow checked animation.loop_slideshow
+Animation::transition_s checked animation.transition_s
+Animation::transitions checked animation.transitions
+Axes::origin checked axes.origin
+Axes::x checked axes.x
+Axes::y checked axes.y
+Axes::z checked axes.z
+Behavior::always_faces_camera checked behavior.always_faces_camera
+Behavior::cuts_opening checked behavior.cuts_opening
+Behavior::extra checked behavior.no_scale_mask
+Behavior::glue_plane checked behavior.snap
+Behavior::glues_to_surface checked behavior.glues_to_surface
+Behavior::shadows_face_sun checked behavior.shadows_face_sun
+Camera::aspect_ratio checked camera.aspect_ratio
+Camera::description checked camera.description
+Camera::eye checked camera.eye
+Camera::fov_deg checked camera.fov_deg
+Camera::image_width checked camera.image_width
+Camera::offset_2d checked camera.offset_2d
+Camera::parallel_height checked camera.parallel_height
+Camera::parallel_height checked scene_camera.parallel_height (absence only), closed by 2017/scene-parallel.skp: a scene with a parallel camera
+Camera::perspective checked camera.perspective
+Camera::scale_2d checked camera.scale_2d
+Camera::target checked camera.target
+Camera::two_point_perspective unchecked not offered by the console
+Camera::up checked camera.up
+Capability::describe unchecked container fact
+CarriedFamily::describe unchecked not a stored value
+Classification::data unchecked post-2017
+Classification::name unchecked post-2017
+Classification::source_path unchecked post-2017
+ClassificationRef::data unchecked post-2017
+ClassificationRef::name unchecked post-2017
+Color::a checked material.color
+Color::b checked material.color
+Color::g checked material.color
+Color::r checked material.color
+Crs::calibration_file_name unchecked post-2017
+Crs::description unchecked post-2017
+Crs::eastings unchecked post-2017
+Crs::geodetic_datum unchecked post-2017
+Crs::height unchecked post-2017
+Crs::map_projection unchecked post-2017
+Crs::map_unit unchecked post-2017
+Crs::map_unit_meters unchecked post-2017
+Crs::map_zone unchecked post-2017
+Crs::name unchecked post-2017
+Crs::northings unchecked post-2017
+Crs::scale unchecked post-2017
+Crs::tgl_id unchecked post-2017
+Crs::unknown unchecked post-2017
+Crs::vertical_datum unchecked post-2017
+Crs::x_axis unchecked post-2017
+CurrentStyle::description unchecked post-2017
+CurrentStyle::modified unchecked post-2017
+CurrentStyle::name unchecked post-2017
+CurveArc::center checked curve.center
+CurveArc::end_rad checked curve.end_rad
+CurveArc::normal checked curve.normal
+CurveArc::radius checked curve.radius
+CurveArc::start_rad checked curve.start_rad
+CurveArc::x_axis checked curve.x_axis
+CurveArc::y_axis checked curve.y_axis
+CurveRef::arc checked curve.center
+CurveRef::edges checked curve.member_count
+CurveRef::edges checked curve.first_edge
+CurveRef::persistent_id checked curve.persistent_id
+DefinitionRef::behavior checked definition.behavior
+DefinitionRef::description checked definition.description
+DefinitionRef::description checked group.description
+DefinitionRef::description checked instance.description
+DefinitionRef::entities checked definition.entities
+DefinitionRef::guid checked definition.guid
+DefinitionRef::instances checked instance.definition
+DefinitionRef::kind checked definition.kind
+DefinitionRef::name checked definition.name
+DefinitionRef::point unchecked meaning not decoded: the console's insertion point differs from the stored one in some files (read_truth_gaps.txt)
+DefinitionRef::source_path checked definition.source_path
+DefinitionRef::thumbnail unchecked binary
+DefinitionRef::thumbnail_camera unchecked not offered by the console
+DefinitionRef::timestamp unchecked not offered by the console
+Diagnostic::is_desync unchecked not a stored value
+Dictionary::children checked dictionary.children
+Dictionary::entries checked dictionary.entries
+Dictionary::flag unchecked not offered by the console
+Dictionary::name checked dictionary.name
+DimensionData::aligned checked dimension.aligned
+DimensionData::arrow checked dimension.arrow
+DimensionData::casts_shadows checked dimension.casts_shadows
+DimensionData::font unchecked not offered by the console
+DimensionData::hidden checked dimension.hidden
+DimensionData::layer checked dimension.layer
+DimensionData::material checked dimension.material
+DimensionData::normal checked dimension.plane
+DimensionData::offset checked dimension.offset_vector  # its length, and its sign on the basis of the normal and `x_axis`
+DimensionData::receives_shadows checked dimension.receives_shadows
+DimensionData::text_override unchecked no in-scope file holds it, closed by 2017/dimension-text.skp: a linear and a radial dimension with overridden text
+DimensionData::text_position checked dimension.aligned_text_position
+DimensionData::variant unchecked not offered by the console
+DimensionData::x_axis unchecked not offered by the console
+DimensionDefaults::aligned unchecked not offered by the console
+DimensionDefaults::arrow unchecked not offered by the console
+DimensionDefaults::color unchecked not offered by the console
+DimensionDefaults::font unchecked not offered by the console
+DimensionDefaults::hide_foreshortened unchecked not offered by the console
+DimensionDefaults::hide_small unchecked not offered by the console
+DimensionDefaults::highlight_non_associated unchecked not offered by the console
+DimensionDefaults::radius_prefix unchecked not offered by the console
+DimensionDefaults::text_position unchecked not offered by the console
+DimensionRef::aligned checked dimension.aligned
+DimensionRef::arrow checked dimension.arrow
+DimensionRef::data checked dimension.kind
+DimensionRef::end checked anchor.attached  # the path: only that it ends in the definition attached to, and the point carried through it
+DimensionRef::end checked anchor.point
+DimensionRef::font unchecked not offered by the console
+DimensionRef::material checked dimension.material
+DimensionRef::normal checked dimension.plane
+DimensionRef::offset checked dimension.offset_vector  # its length, and its sign on the basis of the normal and `x_axis`
+DimensionRef::persistent_id checked dimension.persistent_id
+DimensionRef::start checked anchor.attached  # the path: only that it ends in the definition attached to, and the point carried through it
+DimensionRef::start checked anchor.point
+DimensionRef::text_override unchecked no in-scope file holds it, closed by 2017/dimension-text.skp: a linear and a radial dimension with overridden text
+DimensionRef::text_position checked dimension.aligned_text_position
+DimensionRef::variant unchecked not offered by the console
+DimensionRef::x_axis unchecked not offered by the console
+Document::container unchecked container fact
+Document::from_model unchecked write or check API
+Document::model checked model.guid
+Document::notes unchecked not a stored value
+Document::release unchecked container fact
+Document::repack unchecked write or check API
+Document::revision unchecked container fact
+Document::to_bytes unchecked write or check API
+Document::verify unchecked write or check API
+Document::version unchecked container fact
+Document::write unchecked write or check API
+EdgeRef::casts_shadows checked edge.casts_shadows
+EdgeRef::curve checked edge.curve
+EdgeRef::ends checked edge.start
+EdgeRef::ends checked edge.end
+EdgeRef::hidden checked edge.hidden
+EdgeRef::layer checked edge.layer
+EdgeRef::material checked edge.material
+EdgeRef::persistent_id checked edge.persistent_id
+EdgeRef::receives_shadows checked edge.receives_shadows
+EdgeRef::smooth checked edge.smooth
+EdgeRef::soft checked edge.soft
+Environment::description unchecked post-2017
+Environment::hdr unchecked post-2017
+Environment::ibl_enabled unchecked post-2017
+Environment::ibl_filename unchecked post-2017
+Environment::image unchecked post-2017
+Environment::name unchecked post-2017
+Environment::other_attrs unchecked post-2017
+Environment::reflection_gain unchecked post-2017
+Environment::rotation_angle unchecked post-2017
+Environment::shadow_light_enabled unchecked post-2017
+Environment::shadow_light_position unchecked post-2017
+Environment::skybox_enabled unchecked post-2017
+Environment::skybox_gain unchecked post-2017
+Environment::thumbnail unchecked post-2017
+EnvironmentImage::file_name unchecked post-2017
+EnvironmentImage::id unchecked post-2017
+EnvironmentImage::path unchecked post-2017
+EnvironmentRef::data unchecked post-2017
+EnvironmentRef::name unchecked post-2017
+Error::io_kind unchecked not a stored value
+Error::kind unchecked not a stored value
+FaceRef::back_material checked face.back_material
+FaceRef::casts_shadows checked face.casts_shadows
+FaceRef::front_material checked face.front_material
+FaceRef::hidden checked face.hidden
+FaceRef::holes checked face.holes
+FaceRef::layer checked face.layer
+FaceRef::normal checked face.normal
+FaceRef::outer checked face.outer
+FaceRef::persistent_id checked face.persistent_id
+FaceRef::receives_shadows checked face.receives_shadows
+FaceRef::texture checked loop.uv_front
+FaceTexture::back checked loop.uv_back
+FaceTexture::back_extra unchecked not offered by the console
+FaceTexture::back_pins unchecked not offered by the console
+FaceTexture::flags unchecked not offered by the console
+FaceTexture::front checked loop.uv_front
+FaceTexture::front_extra unchecked not offered by the console
+FaceTexture::front_pins unchecked not offered by the console
+Feature::describe unchecked post-2017
+Feature::since unchecked post-2017
+FileInfo::container unchecked container fact
+FileInfo::guid checked model.guid
+FileInfo::release unchecked container fact
+FileInfo::revision unchecked container fact
+FileInfo::version unchecked container fact
+Finding::effect unchecked write or check API
+Finding::in_archive unchecked write or check API
+Finding::in_stream unchecked write or check API
+Finding::kind unchecked write or check API
+Finding::message unchecked write or check API
+Finding::subject unchecked write or check API
+FindingKind::describe unchecked write or check API
+FontData::bold unchecked not offered by the console
+FontData::family unchecked not offered by the console
+FontData::height unchecked not offered by the console
+FontData::italic unchecked not offered by the console
+FontData::model_height unchecked not offered by the console
+FontData::size_pt unchecked not offered by the console
+FontRef::bold unchecked not offered by the console
+FontRef::data unchecked not offered by the console
+FontRef::family unchecked not offered by the console
+FontRef::height unchecked not offered by the console
+FontRef::italic unchecked not offered by the console
+FontRef::model_height unchecked not offered by the console
+FontRef::size_pt unchecked not offered by the console
+GeoLocation::latitude checked geo_location.Latitude
+GeoLocation::longitude checked geo_location.Longitude
+GeoLocation::model_translation checked geo_location.ModelTranslationX
+GeoLocation::model_translation checked geo_location.ModelTranslationY
+GeoLocation::north_angle checked geo_location.GeoReferenceNorthAngle
+GeoLocation::uses_georeferencing checked geo_location.UsesGeoReferencing
+GuideData::bounds checked guide.start (absence only), closed by 2017/guide-ends.skp: a guide with ends
+GuideData::bounds checked guide.end (absence only), closed by 2017/guide-ends.skp: a guide with ends
+GuideData::casts_shadows checked guide.casts_shadows
+GuideData::hidden checked guide.hidden
+GuideData::layer checked guide.layer
+GuideData::material checked guide.material (absence only), closed by 2017/painted-drawing.skp: a painted guide, guide point, polyline, section plane and image, if SketchUp paints them
+GuideData::receives_shadows checked guide.receives_shadows
+GuideData::stipple unchecked 2018 to 2020 only
+GuidePointRef::anchor unchecked not offered by the console
+GuidePointRef::casts_shadows checked guide_point.casts_shadows
+GuidePointRef::hidden checked guide_point.hidden
+GuidePointRef::layer checked guide_point.layer
+GuidePointRef::material checked guide_point.material (absence only), closed by 2017/painted-drawing.skp: a painted guide, guide point, polyline, section plane and image, if SketchUp paints them
+GuidePointRef::persistent_id checked guide_point.persistent_id
+GuidePointRef::point checked guide_point.point
+GuidePointRef::receives_shadows checked guide_point.receives_shadows
+GuideRef::bounds checked guide.start (absence only), closed by 2017/guide-ends.skp: a guide with ends
+GuideRef::bounds checked guide.end (absence only), closed by 2017/guide-ends.skp: a guide with ends
+GuideRef::data checked guide.kind
+GuideRef::direction checked guide.direction
+GuideRef::material checked guide.material (absence only), closed by 2017/painted-drawing.skp: a painted guide, guide point, polyline, section plane and image, if SketchUp paints them
+GuideRef::persistent_id checked guide.persistent_id
+GuideRef::point checked guide.point
+GuideRef::stipple unchecked 2018 to 2020 only
+HatchLine::angle unchecked post-2017
+HatchLine::dashes unchecked post-2017
+HatchLine::offset unchecked post-2017
+HatchLine::origin unchecked post-2017
+HatchLine::shift unchecked post-2017
+HatchPattern::color unchecked post-2017
+HatchPattern::lines unchecked post-2017
+HatchPattern::name unchecked post-2017
+HatchPattern::pat_name unchecked post-2017
+HatchPattern::rotation unchecked post-2017
+HatchPattern::texture unchecked post-2017
+HatchPattern::thumbnail unchecked post-2017
+HatchPattern::x_scale unchecked post-2017
+HatchPattern::y_scale unchecked post-2017
+HatchPatternRef::data unchecked post-2017
+HatchPatternRef::name unchecked post-2017
+HatchTexture::file_name unchecked post-2017
+HatchTexture::id unchecked post-2017
+HatchTexture::path unchecked post-2017
+HatchTexture::png unchecked post-2017
+ImageRef::casts_shadows checked image.casts_shadows
+ImageRef::definition checked image.definition
+ImageRef::guid unchecked not offered by the console
+ImageRef::hidden checked image.hidden
+ImageRef::image unchecked binary
+ImageRef::layer checked image.layer
+ImageRef::locked unchecked not offered by the console
+ImageRef::material checked image.material (absence only), closed by 2017/painted-drawing.skp: a painted guide, guide point, polyline, section plane and image, if SketchUp paints them
+ImageRef::name unchecked not offered by the console
+ImageRef::persistent_id checked image.persistent_id
+ImageRef::receives_shadows checked image.receives_shadows
+ImageRef::size checked image.size
+ImageRef::transform checked image.transform
+InstanceRef::casts_shadows checked instance.casts_shadows
+InstanceRef::casts_shadows checked group.casts_shadows
+InstanceRef::definition checked instance.definition
+InstanceRef::definition checked group.definition
+InstanceRef::guid checked instance.guid
+InstanceRef::guid checked group.guid
+InstanceRef::hatch unchecked post-2017
+InstanceRef::hidden checked instance.hidden
+InstanceRef::hidden checked group.hidden
+InstanceRef::is_group checked instance.kind
+InstanceRef::is_group checked group.kind
+InstanceRef::layer checked instance.layer
+InstanceRef::layer checked group.layer
+InstanceRef::locked checked instance.locked
+InstanceRef::locked checked group.locked
+InstanceRef::material checked instance.material
+InstanceRef::material checked group.material
+InstanceRef::name checked instance.name
+InstanceRef::name checked group.name
+InstanceRef::persistent_id checked instance.persistent_id
+InstanceRef::persistent_id checked group.persistent_id
+InstanceRef::receives_shadows checked instance.receives_shadows
+InstanceRef::receives_shadows checked group.receives_shadows
+InstanceRef::transform checked instance.transform
+InstanceRef::transform checked group.transform
+LayerFolderRef::folders unchecked post-2017
+LayerFolderRef::hidden unchecked post-2017
+LayerFolderRef::hidden_on_new_pages unchecked post-2017
+LayerFolderRef::layers unchecked post-2017
+LayerFolderRef::name unchecked post-2017
+LayerFolderRef::parent unchecked post-2017
+LayerRef::color checked layer.color
+LayerRef::folder unchecked post-2017
+LayerRef::line_style unchecked post-2017
+LayerRef::name checked layer.name
+LayerRef::page_behavior checked layer.page_behavior
+LayerRef::visible checked layer.visible
+Loop::is_empty unchecked derived
+Loop::len unchecked derived
+Loop::points checked loop.points
+Loop::vertices checked loop.points
+MatchPhoto::height unchecked not offered by the console
+MatchPhoto::image unchecked not offered by the console
+MatchPhoto::path unchecked not offered by the console
+MatchPhoto::points unchecked not offered by the console
+MatchPhoto::scale unchecked not offered by the console
+MatchPhoto::time unchecked not offered by the console
+MatchPhoto::width unchecked not offered by the console
+MaterialRef::color checked material.color
+MaterialRef::colorize_type checked material.colorize_type
+MaterialRef::colorized checked material.colorized
+MaterialRef::hatch unchecked post-2017
+MaterialRef::jpeg_quality unchecked not offered by the console
+MaterialRef::name checked material.name
+MaterialRef::opacity checked material.opacity
+MaterialRef::pbr unchecked post-2017
+MaterialRef::texture checked material.texture
+MaterialRef::texture_average checked texture.texture_average
+Model::active_layer checked model.active_layer
+Model::active_section_plane checked model.active_section_plane
+Model::active_section_plane checked section_plane.active
+Model::active_style checked model.active_style
+Model::active_style checked style.active
+Model::animation checked model.animation
+Model::anti_aliased_textures checked model.anti_aliased_textures
+Model::attributes checked model.attributes
+Model::attributes checked model.model_attributes
+Model::attributes checked layer.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked material.attributes
+Model::attributes checked definition.attributes
+Model::attributes checked style.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked scene.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked edge.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked edge.vertex_attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked face.attributes
+Model::attributes checked curve.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked group.attributes
+Model::attributes checked instance.attributes
+Model::attributes checked image.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked text.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked dimension.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked radial_dimension.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked section_plane.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked guide.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked guide_point.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked polyline.attributes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked owner_attributes.rendering_options (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked owner_attributes.shadow_info (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked owner_attributes.axes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked owner_attributes.materials (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked owner_attributes.layers (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked owner_attributes.definitions (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked owner_attributes.scenes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked owner_attributes.styles (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked scene_owner_attributes.rendering_options (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked scene_owner_attributes.shadow_info (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::attributes checked scene_owner_attributes.axes (absence only), closed by 2017/attr-owners.skp: a dictionary on every owner that takes one
+Model::axes checked model.axes
+Model::camera checked model.camera
+Model::classification unchecked post-2017
+Model::classifications unchecked post-2017
+Model::container unchecked container fact
+Model::coordinate_reference unchecked post-2017
+Model::current_environment unchecked post-2017
+Model::current_material checked model.current_material
+Model::current_style unchecked post-2017
+Model::curve checked curve.kind
+Model::curves checked curve.kind
+Model::default_layer unchecked derived
+Model::definition checked definition.name
+Model::definition_count unchecked derived
+Model::definitions checked definition.name
+Model::diagnostics unchecked not a stored value
+Model::dimension checked dimension.kind
+Model::dimension_defaults unchecked not offered by the console
+Model::dimensions checked dimension.kind
+Model::edge checked edge.kind
+Model::edges checked edge.kind
+Model::effective_material unchecked derived
+Model::entities_of checked definition.entities
+Model::environment unchecked post-2017
+Model::environments unchecked post-2017
+Model::face checked face.kind
+Model::faces checked face.kind
+Model::features_used unchecked post-2017
+Model::font unchecked not offered by the console
+Model::fonts unchecked not offered by the console
+Model::geo_location checked model.geo_location
+Model::geometry_run_count unchecked container fact
+Model::guid checked model.guid
+Model::guide checked guide.kind
+Model::guide_point checked guide_point.kind
+Model::guide_points checked guide_point.kind
+Model::guides checked guide.kind
+Model::hatch_pattern unchecked post-2017
+Model::hatch_patterns unchecked post-2017
+Model::image checked image.kind
+Model::images checked image.kind
+Model::instance checked instance.kind
+Model::instances checked instance.kind
+Model::layer checked layer.name
+Model::layer_folder unchecked post-2017
+Model::layer_folders unchecked post-2017
+Model::layers checked layer.name
+Model::layers_visible unchecked derived
+Model::material checked material.name
+Model::materials checked material.name
+Model::mesh_json unchecked write or check API
+Model::min_revision unchecked container fact
+Model::placement_count unchecked derived
+Model::point checked vertex.point
+Model::polyline checked polyline.kind
+Model::polylines checked polyline.kind
+Model::preview unchecked binary
+Model::procedure unchecked post-2017
+Model::procedure_kinds unchecked post-2017
+Model::procedures unchecked post-2017
+Model::radial_dimension checked radial_dimension.kind
+Model::radial_dimensions checked radial_dimension.kind
+Model::read_in_part unchecked not a stored value
+Model::relationships unchecked not offered by the console
+Model::release unchecked container fact
+Model::render_hatch unchecked post-2017
+Model::rendering checked model.rendering
+Model::revision unchecked container fact
+Model::save_history unchecked container fact
+Model::scene checked scene.name
+Model::scenes checked scene.name
+Model::section_plane checked section_plane.kind
+Model::section_planes checked section_plane.kind
+Model::selected_scene checked model.selected_scene
+Model::shadows checked model.shadows
+Model::snap unchecked post-2017
+Model::snaps unchecked post-2017
+Model::style checked style.name
+Model::style_modified unchecked post-2017
+Model::styles checked style.name
+Model::text checked text.kind
+Model::text_defaults unchecked not offered by the console
+Model::texts checked text.kind
+Model::thumbnail unchecked binary
+Model::to_bytes unchecked write or check API
+Model::to_json unchecked write or check API
+Model::units checked model.units
+Model::uv_map unchecked derived
+Model::validate unchecked write or check API
+Model::version unchecked container fact
+Model::vertex checked vertex.point
+Model::vertices checked vertex.point
+Model::walk unchecked derived
+Model::watermark unchecked not offered by the console
+Model::watermarks unchecked not offered by the console
+Model::write unchecked write or check API
+Note::count unchecked not a stored value
+Note::kind unchecked not a stored value
+Note::message unchecked not a stored value
+Note::subject unchecked not a stored value
+NoteKind::describe unchecked not a stored value
+PageExtras::delay_s unchecked no in-scope file holds it, closed by 2017/scene-times.skp: a scene with its own transition and delay times
+PageExtras::display_name unchecked post-2017
+PageExtras::hidden_layer_folders unchecked post-2017
+PageExtras::transition_s unchecked no in-scope file holds it, closed by 2017/scene-times.skp: a scene with its own transition and delay times
+PbrMaterial::base_color_factor unchecked post-2017
+PbrMaterial::enable_metalness unchecked post-2017
+PbrMaterial::enable_normal unchecked post-2017
+PbrMaterial::enable_occlusion unchecked post-2017
+PbrMaterial::enable_roughness unchecked post-2017
+PbrMaterial::metallic unchecked post-2017
+PbrMaterial::metallic_factor unchecked post-2017
+PbrMaterial::normal unchecked post-2017
+PbrMaterial::normal_map_style unchecked post-2017
+PbrMaterial::normal_scale unchecked post-2017
+PbrMaterial::occlusion unchecked post-2017
+PbrMaterial::occlusion_strength unchecked post-2017
+PbrMaterial::other_elements unchecked post-2017
+PbrMaterial::other_material_attrs unchecked post-2017
+PbrMaterial::other_pbr_attrs unchecked post-2017
+PbrMaterial::promo_state unchecked post-2017
+PbrMaterial::roughness unchecked post-2017
+PbrMaterial::roughness_factor unchecked post-2017
+PbrMaterial::roughness_texture_invert unchecked post-2017
+PbrMaterial::scale unchecked post-2017
+PbrMaterial::trans_unused unchecked post-2017
+PbrMaterial::workflow unchecked post-2017
+PbrTexture::file_name unchecked post-2017
+PbrTexture::id unchecked post-2017
+PbrTexture::other_attrs unchecked post-2017
+PbrTexture::path unchecked post-2017
+PbrTexture::png unchecked post-2017
+PolylineRef::casts_shadows checked polyline.casts_shadows
+PolylineRef::hidden checked polyline.hidden
+PolylineRef::layer checked polyline.layer
+PolylineRef::material checked polyline.material (absence only), closed by 2017/painted-drawing.skp: a painted guide, guide point, polyline, section plane and image, if SketchUp paints them
+PolylineRef::persistent_id checked polyline.persistent_id
+PolylineRef::points unchecked not offered by the console
+PolylineRef::receives_shadows checked polyline.receives_shadows
+ProcedureData::flags unchecked post-2017
+ProcedureData::name unchecked post-2017
+ProcedureData::parameters unchecked post-2017
+ProcedureData::results unchecked post-2017
+ProcedureData::version unchecked post-2017
+ProcedureKind::description unchecked post-2017
+ProcedureKind::name unchecked post-2017
+ProcedureRef::data unchecked post-2017
+ProcedureRef::definition unchecked post-2017
+ProcedureRef::flags unchecked post-2017
+ProcedureRef::name unchecked post-2017
+ProcedureRef::parameters unchecked post-2017
+ProcedureRef::results unchecked post-2017
+ProcedureRef::version unchecked post-2017
+ProcedureResult::casts_shadows unchecked post-2017
+ProcedureResult::definition unchecked post-2017
+ProcedureResult::guid unchecked post-2017
+ProcedureResult::hidden unchecked post-2017
+ProcedureResult::is_group unchecked post-2017
+ProcedureResult::layer unchecked post-2017
+ProcedureResult::locked unchecked post-2017
+ProcedureResult::material unchecked post-2017
+ProcedureResult::receives_shadows unchecked post-2017
+ProcedureResult::transform unchecked post-2017
+RadialDimensionData::aligned checked radial_dimension.aligned
+RadialDimensionData::arrow checked radial_dimension.arrow
+RadialDimensionData::casts_shadows checked radial_dimension.casts_shadows
+RadialDimensionData::diameter unchecked not offered by the console
+RadialDimensionData::font unchecked not offered by the console
+RadialDimensionData::hidden checked radial_dimension.hidden
+RadialDimensionData::layer checked radial_dimension.layer
+RadialDimensionData::leader checked radial_dimension.leader_points
+RadialDimensionData::material checked radial_dimension.material
+RadialDimensionData::receives_shadows checked radial_dimension.receives_shadows
+RadialDimensionData::text_override unchecked no in-scope file holds it, closed by 2017/dimension-text.skp: a linear and a radial dimension with overridden text
+RadialDimensionRef::aligned checked radial_dimension.aligned
+RadialDimensionRef::arc unchecked no in-scope file holds it, closed by 2017/dimension-radial-arc.skp: a radial dimension that holds its arc and names no edge
+RadialDimensionRef::arrow checked radial_dimension.arrow
+RadialDimensionRef::data checked radial_dimension.kind
+RadialDimensionRef::diameter unchecked not offered by the console
+RadialDimensionRef::edge checked radial_dimension.arc_edges
+RadialDimensionRef::edge checked radial_dimension.arc
+RadialDimensionRef::font unchecked not offered by the console
+RadialDimensionRef::leader checked radial_dimension.leader_points
+RadialDimensionRef::material checked radial_dimension.material
+RadialDimensionRef::persistent_id checked radial_dimension.persistent_id
+RadialDimensionRef::text_override unchecked no in-scope file holds it, closed by 2017/dimension-text.skp: a linear and a radial dimension with overridden text
+Release::container unchecked container fact
+Release::holds unchecked container fact
+Release::holds_feature unchecked container fact
+Release::name unchecked container fact
+RenderHatch::color unchecked post-2017
+RenderHatch::lines unchecked post-2017
+RenderHatch::pat_name unchecked post-2017
+RenderHatch::rotation unchecked post-2017
+RenderHatch::texture_slots unchecked post-2017
+RenderHatch::x_scale unchecked post-2017
+RenderHatch::y_scale unchecked post-2017
+RenderingOptions::active_section_color checked rendering.SectionActiveColor
+RenderingOptions::ambient_occlusion unchecked not offered by the console
+RenderingOptions::ambient_occlusion_color unchecked not offered by the console
+RenderingOptions::ambient_occlusion_color_enabled unchecked not offered by the console
+RenderingOptions::ambient_occlusion_distance unchecked not offered by the console
+RenderingOptions::ambient_occlusion_intensity unchecked not offered by the console
+RenderingOptions::ambient_occlusion_multiplier unchecked not offered by the console
+RenderingOptions::back_color checked rendering.FaceBackColor
+RenderingOptions::back_edges checked rendering.DrawBackEdges
+RenderingOptions::background checked rendering.BackgroundColor
+RenderingOptions::background_photo unchecked not offered by the console
+RenderingOptions::background_photo_opacity unchecked not offered by the console
+RenderingOptions::color_by_layer checked rendering.DisplayColorByLayer
+RenderingOptions::component_axes checked rendering.DisplayInstanceAxes
+RenderingOptions::dashes unchecked not offered by the console
+RenderingOptions::default_section_fill_style unchecked not offered by the console
+RenderingOptions::depth_cue checked rendering.DrawDepthQue
+RenderingOptions::depth_cue_width checked rendering.DepthQueWidth
+RenderingOptions::display_dimensions checked rendering.DisplayDims
+RenderingOptions::display_text checked rendering.DisplayText
+RenderingOptions::edge_color checked rendering.ForegroundColor
+RenderingOptions::edge_color_mode checked rendering.EdgeColorMode
+RenderingOptions::edge_type checked rendering.EdgeType
+RenderingOptions::edges checked rendering.EdgeDisplayMode
+RenderingOptions::edges_mode checked rendering.EdgeDisplayMode
+RenderingOptions::endpoints checked rendering.DrawLineEnds
+RenderingOptions::endpoints_length checked rendering.LineEndWidth
+RenderingOptions::extension checked rendering.ExtendLines
+RenderingOptions::extension_length checked rendering.LineExtension
+RenderingOptions::face_style checked rendering.RenderMode
+RenderingOptions::fade_rest_of_model checked rendering.InactiveFade
+RenderingOptions::fade_similar_components checked rendering.InstanceFade
+RenderingOptions::fog checked rendering.DisplayFog
+RenderingOptions::fog_color checked rendering.FogColor
+RenderingOptions::fog_end_m checked rendering.FogEndDist
+RenderingOptions::fog_start_m checked rendering.FogStartDist
+RenderingOptions::fog_uses_background checked rendering.FogUseBkColor
+RenderingOptions::foreground_photo unchecked not offered by the console
+RenderingOptions::foreground_photo_opacity unchecked not offered by the console
+RenderingOptions::front_color checked rendering.FaceFrontColor
+RenderingOptions::ground checked rendering.DrawGround
+RenderingOptions::ground_color checked rendering.GroundColor
+RenderingOptions::ground_from_below checked rendering.DrawUnderground
+RenderingOptions::ground_transparency checked rendering.GroundTransparency
+RenderingOptions::guides_color checked rendering.ConstructionColor
+RenderingOptions::guides_hidden checked rendering.HideConstructionGeometry
+RenderingOptions::hidden_geometry checked rendering.DrawHidden
+RenderingOptions::hidden_objects checked rendering.DrawHidden
+RenderingOptions::hide_rest_of_model checked rendering.InactiveHidden
+RenderingOptions::hide_similar_components checked rendering.InstanceHidden
+RenderingOptions::horizon_color checked rendering.HorizonColor
+RenderingOptions::inactive_section_color checked rendering.SectionInactiveColor
+RenderingOptions::jitter checked rendering.JitterEdges
+RenderingOptions::locked_color checked rendering.LockedColor
+RenderingOptions::material_transparency checked rendering.MaterialTransparency
+RenderingOptions::model_axes checked rendering.DisplaySketchAxes
+RenderingOptions::profiles checked rendering.DrawSilhouettes
+RenderingOptions::profiles_only unchecked post-2017: first stored in the 2021 container (record 0x733c, child 0x7355), not in the stream layout (spec §16.10)
+RenderingOptions::profiles_width checked rendering.SilhouetteWidth
+RenderingOptions::section_cut_color checked rendering.SectionDefaultCutColor
+RenderingOptions::section_cut_width checked rendering.SectionCutWidth
+RenderingOptions::section_cuts checked rendering.DisplaySectionCuts
+RenderingOptions::section_display checked rendering.DisplaySectionPlanes
+RenderingOptions::section_fill unchecked not offered by the console
+RenderingOptions::section_fill_color unchecked not offered by the console
+RenderingOptions::section_planes checked rendering.DisplaySectionPlanes
+RenderingOptions::selected_color checked rendering.HighlightColor
+RenderingOptions::sky checked rendering.DrawHorizon
+RenderingOptions::sky_color checked rendering.SkyColor
+RenderingOptions::style_view unchecked derived
+RenderingOptions::textures checked rendering.Texture
+RenderingOptions::transparency_quality checked rendering.TransparencySort
+RenderingOptions::watermarks checked rendering.DisplayWatermarks
+RenderingOptions::xray checked rendering.ModelTransparency
+RenderingOptions::xray_opacity unchecked not offered by the console
+SaveEntry::app unchecked container fact
+SaveEntry::build unchecked container fact
+SaveEntry::time unchecked container fact
+SceneProperties::0 unchecked container fact
+SceneProperties::has unchecked container fact
+SceneRef::active_section_planes unchecked not offered by the console
+SceneRef::axes checked scene.axes
+SceneRef::camera checked scene.camera
+SceneRef::description checked scene.description
+SceneRef::environment unchecked post-2017
+SceneRef::hidden_entities checked scene.hidden_entities
+SceneRef::hidden_layers checked scene.hidden_layers
+SceneRef::in_animation unchecked not offered by the console
+SceneRef::match_photo unchecked not offered by the console
+SceneRef::name checked scene.name
+SceneRef::page_extras unchecked post-2017
+SceneRef::rendering checked scene.rendering
+SceneRef::saved checked saved.camera
+SceneRef::saved checked saved.rendering_options
+SceneRef::saved checked saved.style
+SceneRef::saved checked saved.shadow_info
+SceneRef::saved checked saved.axes
+SceneRef::saved checked saved.hidden
+SceneRef::saved checked saved.hidden_layers
+SceneRef::saved checked saved.section_planes
+SceneRef::saves_environment unchecked post-2017
+SceneRef::shadows checked scene.shadows
+SceneRef::stream_flags unchecked container fact
+SceneRef::style checked scene.style_name
+SceneRef::style_name checked scene.style_name
+SceneRef::thumbnail unchecked binary
+SectionPlaneRef::casts_shadows checked section_plane.casts_shadows
+SectionPlaneRef::hatch unchecked post-2017
+SectionPlaneRef::hidden checked section_plane.hidden
+SectionPlaneRef::layer checked section_plane.layer
+SectionPlaneRef::material checked section_plane.material (absence only), closed by 2017/painted-drawing.skp: a painted guide, guide point, polyline, section plane and image, if SketchUp paints them
+SectionPlaneRef::name unchecked 2018 to 2020 only
+SectionPlaneRef::persistent_id checked section_plane.persistent_id
+SectionPlaneRef::plane checked section_plane.plane
+SectionPlaneRef::receives_shadows checked section_plane.receives_shadows
+SectionPlaneRef::symbol unchecked 2018 to 2020 only
+ShadowInfo::city checked shadows.City
+ShadowInfo::country checked shadows.Country
+ShadowInfo::dark checked shadows.Dark
+ShadowInfo::daylight_saving checked shadows.DaylightSavings
+ShadowInfo::displayed checked shadows.DisplayShadows
+ShadowInfo::from_edges checked shadows.EdgesCastShadows
+ShadowInfo::latitude checked shadows.Latitude
+ShadowInfo::light checked shadows.Light
+ShadowInfo::longitude checked shadows.Longitude
+ShadowInfo::north checked shadows.NorthAngle
+ShadowInfo::north_displayed checked shadows.DisplayNorth
+ShadowInfo::on_faces checked shadows.DisplayOnAllFaces
+ShadowInfo::on_ground checked shadows.DisplayOnGroundPlane
+ShadowInfo::time checked shadows.ShadowTime
+ShadowInfo::time checked shadows.ShadowTime_time_t
+ShadowInfo::tz_offset_h checked shadows.TZOffset
+ShadowInfo::use_sun_for_shading checked shadows.UseSunForAllShading
+SnapData::kind unchecked post-2017
+SnapData::normal unchecked post-2017
+SnapData::position unchecked post-2017
+SnapData::third_axis unchecked post-2017
+SnapData::x_axis unchecked post-2017
+SnapRef::data unchecked post-2017
+SnapRef::definition unchecked post-2017
+SnapRef::kind unchecked post-2017
+SnapRef::normal unchecked post-2017
+SnapRef::persistent_id unchecked post-2017
+SnapRef::position unchecked post-2017
+SnapRef::third_axis unchecked post-2017
+SnapRef::x_axis unchecked post-2017
+Strokes::dropout_length unchecked not offered by the console
+Strokes::fade_factor unchecked not offered by the console
+Strokes::halo unchecked not offered by the console
+Strokes::halo_length unchecked not offered by the console
+Strokes::images unchecked not offered by the console
+Strokes::lengths unchecked not offered by the console
+Strokes::variants unchecked not offered by the console
+Strokes::width unchecked not offered by the console
+StyleItem::id unchecked not offered by the console
+StyleItem::value unchecked not offered by the console
+StyleRef::description checked style.description
+StyleRef::guid unchecked not offered by the console
+StyleRef::items unchecked not offered by the console
+StyleRef::name checked style.name
+StyleRef::settings unchecked not offered by the console
+StyleRef::strokes unchecked not offered by the console
+StyleRef::watermarks unchecked not offered by the console
+TextData::arrow checked text.arrow
+TextData::casts_shadows checked text.casts_shadows
+TextData::font unchecked not offered by the console
+TextData::hidden checked text.hidden
+TextData::layer checked text.layer
+TextData::leader checked text.leader
+TextData::leader_hidden checked text.leader_hidden
+TextData::leader_offset checked text.leader_offset
+TextData::material checked text.material
+TextData::receives_shadows checked text.receives_shadows
+TextData::screen_position unchecked not offered by the console
+TextData::view_direction unchecked not offered by the console
+TextDefaults::arrow unchecked not offered by the console
+TextDefaults::font unchecked not offered by the console
+TextDefaults::leader unchecked not offered by the console
+TextDefaults::leader_text_color unchecked not offered by the console
+TextDefaults::screen_font unchecked not offered by the console
+TextDefaults::screen_text_color unchecked not offered by the console
+TextRef::anchor checked text_anchor.point  # the attached entity and path are not offered
+TextRef::arrow checked text.arrow
+TextRef::content checked text.content
+TextRef::data checked text.kind
+TextRef::font unchecked not offered by the console
+TextRef::leader checked text.leader
+TextRef::leader_hidden checked text.leader_hidden
+TextRef::leader_offset checked text.leader_offset
+TextRef::material checked text.material
+TextRef::persistent_id checked text.persistent_id
+TextRef::screen_position unchecked not offered by the console
+TextRef::view_direction unchecked not offered by the console
+TextureRef::file_name checked texture.file_name
+TextureRef::image unchecked binary
+TextureRef::size checked texture.size
+Transform::0 checked instance.transform
+Transform::apply unchecked derived
+Transform::then unchecked derived
+Transform::to_matrix checked instance.transform
+Units::angle_precision checked units.AnglePrecision
+Units::angle_snap checked units.AngleSnapEnabled
+Units::area_precision unchecked not offered by the console
+Units::area_unit unchecked not offered by the console
+Units::force_inch_display checked units.ForceInchDisplay
+Units::length_format checked units.LengthFormat
+Units::length_precision checked units.LengthPrecision
+Units::length_snap checked units.LengthSnapEnabled
+Units::length_snap_length checked units.LengthSnapLength
+Units::length_unit checked units.LengthUnit
+Units::snap_angle checked units.SnapAngle
+Units::suppress_units_display checked units.SuppressUnitsDisplay
+Units::volume_precision unchecked not offered by the console
+Units::volume_unit unchecked not offered by the console
+UvMap::apply unchecked derived
+VertexRef::persistent_id checked edge.vertex_persistent_ids
+VertexRef::point checked vertex.point
+Visit::instance unchecked derived
+Visit::path unchecked derived
+Visit::recursive unchecked derived
+Visit::transform unchecked derived
+Walk::truncated unchecked derived
+Watermark::background unchecked not offered by the console
+Watermark::blend unchecked not offered by the console
+Watermark::image_bytes unchecked not offered by the console
+Watermark::keep_aspect_ratio unchecked not offered by the console
+Watermark::mask unchecked not offered by the console
+Watermark::name unchecked not offered by the console
+Watermark::position unchecked not offered by the console
+Watermark::scale unchecked not offered by the console
+Watermark::source_file unchecked not offered by the console
+Watermark::stretched unchecked not offered by the console
+Watermark::tiled unchecked not offered by the console
+Watermark::time unchecked not offered by the console
+WatermarkRef::data unchecked not offered by the console
+WatermarkRef::name unchecked not offered by the console
+WriteEnv::system unchecked write or check API
+WriteOptions::env unchecked write or check API
+WriteOptions::new unchecked write or check API
+WriteOptions::release unchecked write or check API
+WriteOptions::unchecked unchecked write or check API
+Written::bytes unchecked write or check API
+Written::notes unchecked write or check API
+skpwright::repack unchecked write or check API
+skpwright::verify unchecked write or check API
+verify::verify unchecked write or check API
