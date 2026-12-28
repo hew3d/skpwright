@@ -75,6 +75,11 @@ pub struct RawModel {
     /// axes, shadow settings, line styles, scenes, layer folders, hatch
     /// patterns) are owners too, `Owner::CurrentStyle` and the like.
     pub dictionaries: Vec<crate::Attributes>,
+    /// The texture placements of the edges that hold any, by
+    /// [`Owner::Edge`](crate::Owner), in the order the file holds them; a
+    /// face's are in [`MeshFace::textures`](crate::raw::MeshFace). What
+    /// moves an edge in its list moves its key here.
+    pub edge_textures: std::collections::BTreeMap<crate::Owner, Vec<crate::FaceTexture>>,
     /// The classification schemas stored with the model, in order.
     pub classifications: Vec<crate::Classification>,
     pub images: Vec<Image>,
@@ -205,6 +210,7 @@ impl Default for RawModel {
             guides: Vec::new(),
             attributes: Vec::new(),
             dictionaries: Vec::new(),
+            edge_textures: Default::default(),
             classifications: Vec::new(),
             images: Vec::new(),
             thumbnail: None,
@@ -333,16 +339,29 @@ fn slots_of<'a>(
 /// normal, x axis, start and end angle, y axis.
 pub(crate) fn arc_of(p: &[f64; 14]) -> crate::Arc {
     let m = |v: [f64; 3]| v.map(|x| x / INCH);
-    let x = [p[6], p[7], p[8]];
+    let (center, x, y) = (
+        [p[0], p[1], p[2]],
+        [p[6], p[7], p[8]],
+        [p[11], p[12], p[13]],
+    );
+    let radius = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+    let (center_m, x_axis_m, y_axis_m, radius_m) = (m(center), m(x), m(y), radius / INCH);
+    let (start_rad, end_rad) = (p[9], crate::archive_read::full_circle_end(p[9], p[10]));
     crate::Arc {
-        twins: Default::default(),
-        center_m: m([p[0], p[1], p[2]]),
+        twins: crate::twin::ArcTwins::read(
+            (center, center_m),
+            (x, x_axis_m),
+            (y, y_axis_m),
+            (radius, radius_m),
+            ([p[9], p[10]], [start_rad, end_rad]),
+        ),
+        center_m,
         normal: [p[3], p[4], p[5]],
-        x_axis_m: m(x),
-        y_axis_m: m([p[11], p[12], p[13]]),
-        radius_m: (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() / INCH,
-        start_rad: p[9],
-        end_rad: crate::archive_read::full_circle_end(p[9], p[10]),
+        x_axis_m,
+        y_axis_m,
+        radius_m,
+        start_rad,
+        end_rad,
     }
 }
 
@@ -418,6 +437,8 @@ pub(crate) struct Typed {
     /// The dictionaries of every object that holds any, by the object's
     /// slot, and the model's own.
     pub dictionaries: Vec<(usize, Vec<crate::Dictionary>)>,
+    /// The texture placements of each edge that holds any, by its slot.
+    pub edge_placements: std::collections::HashMap<usize, Vec<crate::FaceTexture>>,
     pub model_dictionaries: Vec<crate::Dictionary>,
     /// The dictionaries of the display settings record.
     pub rendering_dictionaries: Vec<crate::Dictionary>,
@@ -675,6 +696,9 @@ impl RawModel {
         }
         let mut m = Self::parse_stream(d)?;
         m.carried.read_stream_definitions(m.definitions.len());
+        let mut carried = std::mem::take(&mut m.carried);
+        carried.read_watermark_times(&m, &[]);
+        m.carried = carried;
         Ok(m)
     }
 
@@ -739,6 +763,7 @@ impl RawModel {
             active_layer: r.active_layer,
             current_material: r.current_material,
             dictionaries: r.dictionaries,
+            edge_placements: r.edge_placements,
             model_dictionaries: r.model_dictionaries,
             rendering_dictionaries: r.rendering_dictionaries,
             settings_dictionaries: r.settings_dictionaries,
@@ -764,10 +789,16 @@ impl RawModel {
         let mut object_ids = r.ids;
         let definition_pids = r.definition_pids;
         let hidden_aspect = r.hidden_aspect;
+        let image_copies = r.image_copies;
+        let watermark_records = r.watermark_records;
         let layer_colours = r.layer_colours;
-        let print_options = r.print_options;
+        let option_sets = r.option_sets;
+        let early_map = r.early_map;
         let material_transparency = r.material_transparency;
         let definition_fields = r.opaque.definitions;
+        let space_materials = r.opaque.space_materials;
+        let space_definitions = r.opaque.space_definitions;
+        let eight_bit = r.eight_bit;
         let mut places = constants.asked();
         let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed), &mut places)
             .ok_or("an instance names a definition the file does not hold")?;
@@ -777,14 +808,25 @@ impl RawModel {
             }
         }
         m.object_ids = object_ids;
-        m.keep_opaque(&definition_fields);
+        m.units = Units::from_option_sets(&option_sets);
+        m.keep_opaque(&definition_fields, &space_materials, &space_definitions);
         m.keep_styles(&style_items, current_style);
+        m.keep_views();
+        let mut carried = std::mem::take(&mut m.carried);
+        carried.read_definition_ids(&m);
+        carried.read_watermark_records(&m, &watermark_records);
+        m.carried = carried;
         m.carried.read_hidden_aspect(hidden_aspect);
+        m.carried.read_image_copies(image_copies);
         let mut values = std::mem::take(&mut m.carried.values);
         values.settle_containers(&m);
+        values.eight_bit = eight_bit;
         m.carried.values = values;
         m.carried
-            .read_print_options(print_options, &m.attributes, &m.units, &m.animation);
+            .read_stream_option_sets(option_sets, &m.attributes, &m.units, &m.animation);
+        if let Some(map) = early_map {
+            m.carried.read_early_display(map, m.rendering.as_ref());
+        }
         if material_transparency.len() == m.materials.len() {
             for (k, stored) in material_transparency.into_iter().enumerate() {
                 m.carried.read_transparency(k, &m.materials[k], stored);
@@ -831,12 +873,20 @@ impl RawModel {
 
     /// Keep the undecoded fields of the definitions (D7) that differ from
     /// what the writer writes for the model as read: `fields` holds each
-    /// definition's own layer record and middle by its slot.
+    /// definition's own layer list and middle by its slot, `space_materials`
+    /// the material its space names, `space_definitions` the slots of the
+    /// definitions its space lists.
     fn keep_opaque(
         &mut self,
-        fields: &std::collections::HashMap<usize, (Option<crate::stream_file::Layer17>, [u8; 43])>,
+        fields: &std::collections::HashMap<
+            usize,
+            (Option<crate::carried::DefinitionLayer>, [u8; 43]),
+        >,
+        space_materials: &std::collections::HashMap<usize, usize>,
+        space_definitions: &std::collections::HashMap<usize, Vec<usize>>,
     ) {
-        use crate::carried::{definition_print, OpaqueField, OpaqueValue};
+        use crate::carried::constants::definition_print as space_print;
+        use crate::carried::{definition_print, DefinitionLayer, OpaqueField, OpaqueValue};
         use crate::stream_defaults as defaults;
         if fields.is_empty() {
             return;
@@ -848,14 +898,48 @@ impl RawModel {
                 continue;
             };
             let print = definition_print(d);
-            if let Some(copy) = copy.as_ref().filter(|&c| *c != layer) {
-                let value = OpaqueValue::Layer(Box::new(copy.clone()));
+            let writers = DefinitionLayer {
+                layer: Some(layer.clone()),
+                null_active: false,
+            };
+            let list = match copy {
+                Some(copy) if *copy == writers => None,
+                Some(copy) => Some(OpaqueValue::Layer(Box::new(copy.clone()))),
+                None => Some(OpaqueValue::LayerNotKept),
+            };
+            if let Some(value) = list {
                 carried.read_opaque(OpaqueField::DefinitionLayer, at, print, value);
             }
             if *mid != defaults::definition_middle(d) {
                 let value = OpaqueValue::Bytes(Box::new(*mid));
                 carried.read_opaque(OpaqueField::DefinitionMiddle, at, print, value);
             }
+            let material = d.map_index.and_then(|slot| space_materials.get(&slot));
+            if let Some(&k) = material.filter(|&&k| k < self.materials.len()) {
+                let value = OpaqueValue::Material(Some(k));
+                carried.read_opaque(OpaqueField::SpaceMaterial, at, space_print(d), value);
+            }
+            let listed = d.map_index.and_then(|slot| space_definitions.get(&slot));
+            if let Some(listed) = listed {
+                let place = |slot: &usize| {
+                    let mut held = self.definitions.iter();
+                    held.position(|d| d.map_index == Some(*slot))
+                };
+                let value = OpaqueValue::Definitions(listed.iter().map(place).collect());
+                carried.read_opaque(OpaqueField::SpaceDefinitions, at, space_print(d), value);
+            }
+        }
+        self.carried = carried;
+    }
+
+    /// Keep what a stream file holds of its cameras and scene words that the
+    /// writer would replace.
+    fn keep_views(&mut self) {
+        let mut carried = std::mem::take(&mut self.carried);
+        carried.read_camera_ups(self);
+        let newer = |r| (crate::Release::R2018..=crate::Release::R2020).contains(&r);
+        if self.release().is_some_and(newer) {
+            carried.read_scene_words(self);
         }
         self.carried = carried;
     }
@@ -886,6 +970,16 @@ impl RawModel {
             }
         }
         let index = self.active_style.filter(|&i| i < self.styles.len());
+        if let Some(cur) = &current {
+            carried.read_current_identity(
+                &self.styles,
+                index,
+                &self.features,
+                cur.name.clone(),
+                cur.guid.clone(),
+                &cur.strokes,
+            );
+        }
         if let (Some(cur), Some(s)) = (current, self.styles.get(index.unwrap_or(0))) {
             let settings = self.rendering.as_ref().unwrap_or(&s.settings);
             // A stream write gives the current style the settings' switches;
@@ -1013,7 +1107,7 @@ impl RawModel {
         let mut carried = crate::Carried::default();
         for &(k, flag) in &s17.scene_flags {
             if let Some(scene) = s17.scenes.get(k) {
-                carried.read_scene_flag(k, &scene.name, flag);
+                carried.read_scene_flag(k, &scene.name, scene.thumbnail.as_deref(), flag);
             }
         }
         Ok(RawModel {
@@ -1035,6 +1129,7 @@ impl RawModel {
             guides: extract::guides(d),
             attributes,
             dictionaries: Vec::new(),
+            edge_textures: Default::default(),
             classifications: Vec::new(),
             images: extract::images(d),
             thumbnail: None,
@@ -1189,11 +1284,27 @@ impl RawModel {
             .unwrap_or_default();
         // The same, as places among each run's edges, by run and curve.
         let pointer_ends_read = std::cell::RefCell::new(Vec::new());
+        // The texture placements of the edges, by slot and then by owner.
+        let edge_placements = std::cell::RefCell::new(
+            (typed.as_mut())
+                .map(|t| std::mem::take(&mut t.edge_placements))
+                .unwrap_or_default(),
+        );
+        let edge_textures = std::cell::RefCell::new(std::collections::BTreeMap::new());
         // The loops whose convexity byte is not the writer's own (D7), by the
         // face's fingerprint and the loop's place in the model.
         let loop_flags_read = std::cell::RefCell::new(Vec::new());
+        // The loops whose stored uses are not the writer's own (D7), and the
+        // number of the last face that has one.
+        let loop_uses_read = std::cell::RefCell::new((0, Vec::new()));
+        // Where each face left out is, and the slots of the edges left out.
+        let skipped_faces = std::cell::RefCell::new(Vec::new());
+        let endless = std::cell::RefCell::new(std::collections::BTreeSet::new());
         let image_own17 = std::cell::RefCell::new(std::collections::BTreeMap::new());
         let planes = std::cell::RefCell::new(crate::carried::Planes::default());
+        let face_keys = std::cell::RefCell::new(crate::carried::FaceKeys::default());
+        // The runs whose active section plane has the id 0, and its place.
+        let unnamed_sections = std::cell::RefCell::new(Vec::new());
         let arcs = std::cell::RefCell::new(crate::carried::Arcs::default());
         // The owner each slot's dictionaries belong to (§10.5), as the
         // runs are built.
@@ -1206,6 +1317,7 @@ impl RawModel {
                       top_level: usize,
                       frame: Option<usize>,
                       def_index: Option<usize>,
+                      active_slot: Option<usize>,
                       ranges: &[(usize, usize)]|
          -> GeometryRun {
             let slots = || slots_of(map, ranges);
@@ -1246,18 +1358,18 @@ impl RawModel {
                 }
             }
             drop(guides);
-            let (mesh, mesh_slots) = crate::mesh::build_ranges(map, Some(1), ranges);
-            for (face, &plane) in mesh.faces.iter().zip(&mesh_slots.planes) {
-                let print = crate::carried::Planes::print(face, &mesh.vertices);
-                planes.borrow_mut().read(print, plane);
+            let (mut mesh, mesh_slots) = crate::mesh::build_ranges(map, Some(1), ranges);
+            let keys = face_keys.borrow_mut().run(&mesh);
+            for (&key, &plane) in keys.iter().zip(&mesh_slots.planes) {
+                planes.borrow_mut().read(key, plane);
             }
-            for ((face, &slot), &outer_at) in
-                (mesh.faces.iter().zip(&mesh_slots.faces)).zip(&mesh_slots.outer_at)
+            for (((face, &slot), &outer_at), &key) in (mesh.faces.iter().zip(&mesh_slots.faces))
+                .zip(&mesh_slots.outer_at)
+                .zip(&keys)
             {
                 let Some(stored) = loop_flags.get(&slot) else {
                     continue;
                 };
-                let print = crate::carried::Planes::print(face, &mesh.vertices);
                 let rings = std::iter::once(&face.outer).chain(&face.holes);
                 for (k, ring) in rings.enumerate() {
                     // Where the loop is stored: the outer one was taken out.
@@ -1269,10 +1381,21 @@ impl RawModel {
                     let ours =
                         crate::stream_defaults::loop_convex(ring, &mesh.vertices, face.normal);
                     if let Some(&c) = stored.get(at).filter(|&&c| c != ours) {
-                        loop_flags_read.borrow_mut().push((print, k as u32, c));
+                        loop_flags_read.borrow_mut().push((key, k as u32, c));
                     }
                 }
             }
+            if !edge_placements.borrow().is_empty() {
+                let mut found = edge_placements.borrow_mut();
+                let edges = mesh_slots.edges.iter().enumerate();
+                let held = edges
+                    .filter_map(|(k, slot)| Some((crate::Owner::Edge(ri, k), found.remove(slot)?)));
+                edge_textures.borrow_mut().extend(held);
+            }
+            let (last, kept) = &mut *loop_uses_read.borrow_mut();
+            crate::carried::loop_uses::keep(&mut mesh, &mesh_slots.uses, last, kept);
+            skipped_faces.borrow_mut().extend(mesh_slots.skipped_faces);
+            endless.borrow_mut().extend(mesh_slots.endless);
             for (k, &slot) in mesh_slots.faces.iter().enumerate() {
                 own.insert(slot, crate::Owner::Face(ri, k));
             }
@@ -1348,6 +1471,21 @@ impl RawModel {
                 let (sat, con) = crate::walk2::resolve_range(map, lo, hi);
                 (acc.0 + sat, acc.1 + con)
             });
+            // The active section plane, which the list's tail names by slot
+            // (§4l); a slot that is not one of the list's own planes is not
+            // an active plane.
+            let active_section = active_slot.and_then(|active| {
+                slots()
+                    .filter_map(|(slot, s)| match s {
+                        Slot::Object(Entity::SectionPlane { pid, .. }) => Some((slot, *pid)),
+                        _ => None,
+                    })
+                    .enumerate()
+                    .find_map(|(at, (slot, pid))| (slot == active).then_some((at, pid)))
+            });
+            if let Some((at, 0)) = active_section {
+                unnamed_sections.borrow_mut().push((ri, at));
+            }
             // Placed images, with what each holds beside its placement.
             let (images, image_own): (Vec<_>, Vec<_>) = slots()
                 .filter_map(|(_, s)| match s {
@@ -1453,7 +1591,7 @@ impl RawModel {
                         _ => None,
                     })
                     .collect(),
-                active_section: None, // set below for the root run (§4l); definition tails undecoded
+                active_section: active_section.map(|(_, pid)| pid),
                 relationships: slots()
                     .filter_map(|(_, s)| match s {
                         Slot::Object(Entity::Relationship { a, b, .. }) => {
@@ -1578,6 +1716,7 @@ impl RawModel {
                 top_level,
                 frame,
                 Some(ds.slot),
+                ds.active_slot,
                 &ranges[i],
             ));
         }
@@ -1585,28 +1724,19 @@ impl RawModel {
         // the count u32): `scene()` treats instances whose transform lies
         // outside every run as scene roots, and the root list's named
         // groups/instances are exactly those.
-        let mut root = run_of(
+        let root = run_of(
             cw.root_list_at,
             cw.root_list_at,
             cw.roots.len(),
             Some(cw.roots.len()),
             None,
+            cw.root_active_slot,
             &if cw.root_members.is_empty() {
                 vec![(cw.root_slot_floor, map.len())]
             } else {
                 cw.root_members.clone()
             },
         );
-        // §4l: the root tail's first pointer names the root list's active
-        // section plane by map slot; a slot that is not one of the root
-        // list's own planes is not an active plane.
-        root.active_section = cw
-            .root_active_slot
-            .and_then(|slot| match map.get(slot) {
-                Some(Slot::Object(Entity::SectionPlane { pid, .. })) => Some(*pid),
-                _ => None,
-            })
-            .filter(|pid| root.sections.iter().any(|s| s.pid == *pid));
         geometry.push(root);
 
         // A definition placed by a CGroup is a group's, one placed by a
@@ -1683,17 +1813,6 @@ impl RawModel {
         // Texts and dimensions belong to the definition whose slot range
         // holds them (§4s: each definition's subtree is contiguous).
         {
-            let mut slot_of_pid: std::collections::HashMap<u32, usize> = Default::default();
-            for (slot, e) in map.iter().enumerate() {
-                if let Slot::Object(
-                    Entity::Text { pid, .. }
-                    | Entity::Dimension { pid, .. }
-                    | Entity::RadialDimension { pid, .. },
-                ) = e
-                {
-                    slot_of_pid.entry(*pid).or_insert(slot);
-                }
-            }
             // Every range with the definition it belongs to, by its
             // first slot: the ranges do not overlap.
             let mut owned: Vec<(usize, usize, usize)> = ranges
@@ -1702,38 +1821,38 @@ impl RawModel {
                 .flat_map(|(r, ds)| r.iter().map(move |&(lo, hi)| (lo, hi, ds.slot)))
                 .collect();
             owned.sort_unstable();
-            let owner = |pid: u32| -> Option<usize> {
-                let slot = *slot_of_pid.get(&pid)?;
+            let owner = |slot: usize| -> Option<usize> {
                 let at = owned
                     .partition_point(|&(lo, _, _)| lo <= slot)
                     .checked_sub(1)?;
                 let (_, hi, def) = owned[at];
                 (slot < hi).then_some(def)
             };
-            for t in &mut s17.texts {
-                t.def_index = owner(t.pid);
-            }
-            for dm in &mut s17.dimensions {
-                dm.def_index = owner(dm.pid);
-            }
-            for dm in &mut s17.radial_dimensions {
-                dm.def_index = owner(dm.pid);
-            }
-            // Texts and dimensions own dictionaries by their place in the
-            // model's lists, which is the map's order.
+            // The model's lists hold the texts and dimensions in the map's
+            // order. A persistent id does not tell one from another: a file
+            // may give it to several.
             let mut own = owners.borrow_mut();
             let (mut ti, mut di, mut rdi) = (0, 0, 0);
             for (slot, e) in map.iter().enumerate() {
                 match e {
                     Slot::Object(Entity::Text { .. }) => {
+                        if let Some(x) = s17.texts.get_mut(ti) {
+                            x.def_index = owner(slot);
+                        }
                         own.insert(slot, crate::Owner::Text(ti));
                         ti += 1;
                     }
                     Slot::Object(Entity::Dimension { .. }) => {
+                        if let Some(x) = s17.dimensions.get_mut(di) {
+                            x.def_index = owner(slot);
+                        }
                         own.insert(slot, crate::Owner::Dimension(di));
                         di += 1;
                     }
                     Slot::Object(Entity::RadialDimension { .. }) => {
+                        if let Some(x) = s17.radial_dimensions.get_mut(rdi) {
+                            x.def_index = owner(slot);
+                        }
                         own.insert(slot, crate::Owner::RadialDimension(rdi));
                         rdi += 1;
                     }
@@ -1766,6 +1885,15 @@ impl RawModel {
         // runs gave the objects of its slots: definitions first, the root
         // last.
         let mut entity_order = crate::entity_order::EntityOrder::default();
+        // The edges without vertices of each list, by their places in it.
+        let mut endless = endless.into_inner();
+        let mut endless_at: Vec<(usize, u32, crate::carried::EndlessEdge)> = Vec::new();
+        // Placements still held are those no edge of a run took.
+        let with_attributes: std::collections::HashSet<usize> = (typed.iter())
+            .filter(|_| !endless.is_empty())
+            .flat_map(|t| (t.dictionaries.iter().map(|d| d.0)).chain(t.empty_containers.clone()))
+            .chain(edge_placements.borrow().keys().copied())
+            .collect();
         {
             use crate::carchive::Child;
             let list = |children: &[Child], run: usize| -> Vec<crate::entity_order::Listed> {
@@ -1777,17 +1905,92 @@ impl RawModel {
                     .filter_map(|&o| crate::entity_order::Listed::of(o, run))
                     .collect()
             };
+            let mut take_endless = |children: &[Child], run: usize| {
+                if endless.is_empty() {
+                    return;
+                }
+                for (place, c) in children.iter().enumerate() {
+                    let (Child::Obj(slot) | Child::Ref(slot)) = c else {
+                        continue;
+                    };
+                    let Some(Slot::Object(Entity::Edge {
+                        pid,
+                        material,
+                        flags,
+                        layer,
+                        v0: Child::Null,
+                        v1: Child::Null,
+                        curve: Child::Null,
+                        ..
+                    })) = map.get(*slot)
+                    else {
+                        continue;
+                    };
+                    if !with_attributes.contains(slot) && endless.remove(slot) {
+                        let edge = crate::carried::EndlessEdge {
+                            pid: *pid,
+                            flags: *flags,
+                            layer: *layer,
+                            material: *material,
+                        };
+                        endless_at.push((run, place as u32, edge));
+                    }
+                }
+            };
             for (run, ds) in cw.defs.iter().enumerate() {
                 if let Some(Slot::Object(Entity::ComponentDef { entities, .. })) = map.get(ds.slot)
                 {
                     entity_order.read_list(run, list(entities, run));
+                    take_endless(entities, run);
                 }
             }
             entity_order.read_list(cw.defs.len(), list(&cw.roots, cw.defs.len()));
+            take_endless(&cw.roots, cw.defs.len());
         }
         for (run, curve, ends) in pointer_ends_read.into_inner() {
             entity_order.read_pointer_ends(run, curve, ends);
         }
+        // The edges of each run that no entity list names and a face uses:
+        // each is stored in the first use that names it.
+        let mut unlisted: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        if typed.is_some() {
+            use crate::carchive::Child;
+            use crate::entity_order::Listed;
+            for (r, run) in geometry.iter().enumerate() {
+                let named: std::collections::HashSet<usize> = (entity_order.list(Some(r)).iter())
+                    .filter_map(|l| match l {
+                        Listed::Edge(k) => Some(*k),
+                        _ => None,
+                    })
+                    .collect();
+                if named.len() < run.mesh.edges.len() {
+                    let others = (0..run.mesh.edges.len()).filter(|k| !named.contains(k));
+                    unlisted.insert(r, others.collect());
+                }
+            }
+            if !unlisted.is_empty() {
+                let used: std::collections::HashSet<crate::Owner> = (map.iter())
+                    .filter_map(|s| match s {
+                        Slot::Object(Entity::EdgeUse {
+                            edge: Child::Obj(i) | Child::Ref(i),
+                            ..
+                        }) => owners.get(i).copied(),
+                        _ => None,
+                    })
+                    .collect();
+                unlisted.retain(|&r, places| {
+                    places.retain(|&k| used.contains(&crate::Owner::Edge(r, k)));
+                    !places.is_empty()
+                });
+            }
+        }
+        // The others hold what is not carried: they are left out.
+        let skipped_edges: Vec<usize> = (endless.iter())
+            .filter_map(|&slot| match map.get(slot) {
+                Some(Slot::Object(Entity::Edge { at, .. })) => Some(*at as usize),
+                _ => None,
+            })
+            .collect();
         let mut dictionaries: Vec<crate::Attributes> = Vec::new();
         if let Some(t) = typed.as_mut() {
             let model_own = std::mem::take(&mut t.model_dictionaries);
@@ -1840,6 +2043,17 @@ impl RawModel {
             }
         };
         diagnostics.insert(0, Diagnostic::ContinuousWalk { base: cw.base });
+        diagnostics.extend(
+            skipped_faces
+                .into_inner()
+                .into_iter()
+                .map(crate::skipped_face),
+        );
+        diagnostics.extend(skipped_edges.into_iter().map(|at| Diagnostic::Skipped {
+            class: "edge".into(),
+            at,
+            bytes: 0,
+        }));
         if let Some(t) = typed.as_ref() {
             let slots = t
                 .slot_cuts
@@ -1907,6 +2121,7 @@ impl RawModel {
                 carried.read_opaque_entity(crate::carried::OpaqueField::GuideTail, print, 0, value);
             }
         }
+        carried.read_loop_uses(loop_uses_read.into_inner().1);
         for (print, place, c) in loop_flags_read.into_inner() {
             let value = crate::carried::OpaqueValue::Bytes([c].into());
             let field = crate::carried::OpaqueField::LoopConvex;
@@ -1914,13 +2129,13 @@ impl RawModel {
         }
         for &(k, flag) in &s17.scene_flags {
             if let Some(scene) = s17.scenes.get(k) {
-                carried.read_scene_flag(k, &scene.name, flag);
+                carried.read_scene_flag(k, &scene.name, scene.thumbnail.as_deref(), flag);
             }
         }
         for (index, material) in materials.iter().enumerate() {
             carried.read_stream_places(index, material);
         }
-        Some(RawModel {
+        let mut model = RawModel {
             carried,
             object_ids: Default::default(),
             image_own: image_own17.into_inner(),
@@ -1939,6 +2154,7 @@ impl RawModel {
             guides,
             attributes,
             dictionaries,
+            edge_textures: edge_textures.into_inner(),
             classifications: typed
                 .as_mut()
                 .map(|t| std::mem::take(&mut t.classifications))
@@ -1975,7 +2191,31 @@ impl RawModel {
             layer_links,
             material_links,
             diagnostics,
-        })
+        };
+        let unnamed_sections = unnamed_sections.into_inner();
+        if !endless_at.is_empty() || !unlisted.is_empty() {
+            let prints = crate::archive_build::container_prints(&model);
+            for (run, place, edge) in endless_at {
+                let field = crate::carried::OpaqueField::EdgeWithoutVertices;
+                let value = crate::carried::OpaqueValue::Edge(edge);
+                let carried = &mut model.carried;
+                carried.read_opaque_entity(field, prints[run], place, value);
+            }
+            for (run, places) in unlisted {
+                let mesh = &model.geometry[run].mesh;
+                let edges =
+                    crate::carried::entities::edges_print(mesh, Some(run), &model.edge_textures);
+                let field = crate::carried::OpaqueField::UnlistedEdges;
+                let value = crate::carried::UnlistedEdges { edges, places };
+                let value = crate::carried::OpaqueValue::Unlisted(Box::new(value));
+                let carried = &mut model.carried;
+                carried.read_opaque_entity(field, prints[run], 0, value);
+            }
+        }
+        let mut carried = std::mem::take(&mut model.carried);
+        carried.read_active_sections(&model, &unnamed_sections);
+        model.carried = carried;
+        Some(model)
     }
 
     /// The scene hierarchy (Phase 3.3): one [`Node`] per top-level
@@ -2365,6 +2605,7 @@ impl RawModel {
                     geometry,
                     materials,
                     layers,
+                    edge_textures,
                     active_layer,
                     current_material,
                     scenes,
@@ -2576,6 +2817,8 @@ impl RawModel {
     pub(crate) fn max_pid(&self) -> u32 {
         self.entity_pids()
             .chain(self.object_ids.all())
+            .chain(self.carried.endless_edges().map(|e| e.pid))
+            .chain(self.carried.definition_layer_ids())
             .max()
             .unwrap_or(0)
     }
@@ -2727,7 +2970,7 @@ impl RawModel {
                     }
                     j.end_arr();
                 }
-                if let Some(t) = &f.texture {
+                if let Some(t) = f.textures.first() {
                     for (name, pins) in [("pins_front", &t.front_pins), ("pins_back", &t.back_pins)]
                     {
                         if !pins.is_empty() {
@@ -4595,7 +4838,8 @@ mod tests {
                     casts_shadows: true,
                     receives_shadows: true,
                     layer: 0,
-                    texture: None,
+                    textures: Box::default(),
+                    held: Default::default(),
                 }],
                 edges: vec![],
                 vertices_in: vec![],
@@ -4686,7 +4930,8 @@ mod tests {
                     casts_shadows: true,
                     receives_shadows: true,
                     layer: 0,
-                    texture: None,
+                    textures: Box::default(),
+                    held: Default::default(),
                 }],
                 edges: vec![],
                 vertices_in: vec![],

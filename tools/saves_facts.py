@@ -352,6 +352,8 @@ def rule_values(row):
         parent, tag = keys[0]
         v[name] = True if has(row, parent, tag) else False if parent_present(row, parent) else None
     v["layer-preview"] = row.get("layer_preview")
+    faces, bit = row.get("face_bit_40") or (0, 0)
+    v["face-bit-40"] = bit > 0 if faces else None
     cds = [e["cd"] is not None for e in meta["history"]]
     v["history-build"] = all(cds) if all(cds) or not any(cds) else "mixed"
     return v
@@ -442,7 +444,7 @@ def tables(rows, files):
         for b, rs in ((b, builds[b]) for b in order)
     }
 
-    names = ["meta-79", "is-live"] + [n for n, _ in RECORD_RULES] + ["layer-preview", "history-build"]
+    names = ["meta-79", "is-live"] + [n for n, _ in RECORD_RULES] + ["layer-preview", "face-bit-40", "history-build"]
     t["rules_by_build"] = {
         b: {n: counted(r["rules"][n] for r in builds[b]) for n in names} for b in order
     }
@@ -671,7 +673,7 @@ def main(argv):
     with open(os.path.join(outdir, "tables.json"), "w", encoding="utf-8") as f:
         json.dump(t, f, indent=1, sort_keys=False)
     columns = ["path", "sha256", "license", "allowed", "size", "label", "revision", "line", "why"]
-    rule_names = ["meta-79", "is-live"] + [n for n, _ in RECORD_RULES] + ["layer-preview", "history-build"]
+    rule_names = ["meta-79", "is-live"] + [n for n, _ in RECORD_RULES] + ["layer-preview", "face-bit-40", "history-build"]
     with open(os.path.join(outdir, "rows.tsv"), "w", encoding="utf-8") as f:
         f.write("\t".join(columns + rule_names) + "\n")
         for r in rows:

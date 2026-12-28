@@ -102,6 +102,8 @@ pub(crate) struct Meta {
     pub(crate) revision: Option<u16>,
     /// `0x77`, likewise.
     pub(crate) m77: Option<u16>,
+    /// `0x70`, when the record is there and holds one byte.
+    pub(crate) m70: Option<u8>,
     pub(crate) history: Vec<SaveEntry>,
     /// The strings `0x6a`, `0x6b`, `0x6c` and `0x6e`, as their bytes;
     /// empty where the record is absent.
@@ -148,6 +150,9 @@ pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
     out.m77 = (top.get(0x77))
         .and_then(|r| <[u8; 2]>::try_from(r.data).ok())
         .map(u16::from_le_bytes);
+    out.m70 = (top.get(0x70))
+        .and_then(|r| <[u8; 1]>::try_from(r.data).ok())
+        .map(|[b]| b);
     out.strings =
         [0x6A, 0x6B, 0x6C, 0x6E].map(|tag| top.get(tag).map_or_else(Vec::new, |r| r.data.to_vec()));
     let list = match top.node(0x78) {

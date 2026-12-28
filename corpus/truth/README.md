@@ -1,6 +1,6 @@
 # corpus/truth: what SketchUp holds for each stream file
 
-One content dump per stream-container corpus file, 310 in all. A dump is
+One content dump per stream-container corpus file, 313 in all. A dump is
 what SketchUp Make 2017 (17.3.116) reports about the file after opening
 it: every layer, material, style, scene, definition and entity, with
 each property the Ruby console offers for it. The dumps are the oracle
@@ -17,7 +17,7 @@ A specification claim still cites a corpus file and an offset.
 
 | directory | dumps |
 |---|---|
-| `2017/` | 93 |
+| `2017/` | 96 |
 | `3/` | 11 |
 | `4/` to `8/`, `2013/` to `2016/` | 10 each |
 | `pairs/make2017/` | 107 |
@@ -25,11 +25,11 @@ A specification claim still cites a corpus file and an offset.
 | `pairs/anchors/` | 2 |
 | `third-party/` | 1, `theater-2017` |
 
-Every `.skp` directly in those corpus directories has a dump.
-`excluded.txt` lists a file that has none, with the reason; it is
-empty. A dump over 5,000,000 bytes would be named in `pinned.sha256`
+Every `.skp` directly in those corpus directories has a dump or a line
+in `excluded.txt`, which lists each file that has none, each with the
+reason; it lists none. A dump over 5,000,000 bytes would be named in `pinned.sha256`
 and kept out of the repository; none is that large. The dumps take
-25.8 MB, the largest 2.1 MB (`theater-2017`).
+26.0 MB, the largest 2.1 MB (`theater-2017`).
 
 The files of 2018 to 2020 and of the 2021+ container have no dump: Make
 2017 does not open them. A conversion of a dumped file is compared with
@@ -80,7 +80,7 @@ then made again: the checker refuses a set with two numbers.
 `python3 tools/truth_check.py corpus/truth` checks every dump against
 the format, the scope against `excluded.txt`, and the geometry of each
 dump against the older dump in [`../model/`](../model/) where one
-exists. It prints `310 dumps (0 pinned), 25776406 bytes, script 1, 0
+exists. It prints `313 dumps (0 pinned), 25977450 bytes, script 1, 0
 failures`.
 
 `cargo test --release -p skpwright --test read_truth` runs the
@@ -101,7 +101,7 @@ comparison. It uses the stable public API alone.
   `crates/skpwright/tests/read_truth_coverage.txt` to the table.
 
 `read_truth_coverage.txt` has one line per public getter or field:
-`checked <kind>.<key>`, or `unchecked <reason>`. Of its 817 lines 421
+`checked <kind>.<key>`, or `unchecked <reason>`. Of its 819 lines 421
 are checked. A line marked `(absence only)` is checked only in that
 SketchUp and the getter both give nothing, because no dumped file holds
 a value. `read_truth_gaps.txt` lists the 79 dump keys that no getter

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::archive_read::{attrs_of, entity_id, read_dictionaries, Dicts, Node, Rec};
+use crate::archive_read::{attrs_of, entity_id, owned_dictionaries, Dicts, Node, Rec};
 use crate::archive_tree::Record;
 use crate::Owner;
 
@@ -45,10 +45,7 @@ pub(crate) fn read(
         let Some(Ok(n)) = rec.map(Node::of) else {
             return;
         };
-        let d = read_dictionaries(attrs_of(&n));
-        if !d.is_empty() {
-            out.push((owner, d));
-        }
+        out.extend(owned_dictionaries(attrs_of(&n)).map(|d| (owner, d)));
     };
     for (owner, [sec, list]) in LISTS {
         add(owner, node(top, sec).and_then(|s| s.get(list)));

@@ -220,7 +220,7 @@ The current test suite is the acceptance record
 - Every remaining unknown byte range is cataloged in `SKP_FORMAT.md`
   §15.
 - The public getters give what SketchUp Make 2017 reports for each of
-  the 310 stream-container files of releases 3 to 2017 that have a
+  the 313 stream-container files of releases 3 to 2017 that have a
   content dump, value by value, and for 217 conversions of those files
   against the dump of the original. `read_truth_coverage.txt` names
   what is compared and what is not, and seven mismatches are held as
@@ -313,6 +313,11 @@ The current test suite is the acceptance record
   option sets in its own order and drops an empty `PrintOptions`, from
   an original save too, so the order written is not something this
   check shows.
+- SketchUp web app check of a GIF texture under a `.gif` entry: a 2027
+  conversion of one stream file outside the corpus was opened from the
+  device, with no alert and no integrity warning, and the texture showed
+  in the Materials panel. No face was inspected. The download stores the
+  same bytes under `.jpg` (`SKP_FORMAT.md` §8.2).
 
 A third-party file is added to the corpus only under MIT, Apache-2.0,
 BSD-2-Clause, BSD-3-Clause, CC0-1.0, CC-BY-4.0 or GPL-3.0, whole and
@@ -428,7 +433,18 @@ Each listed file must be there with its hash, verify, reproduce byte for
 byte and read with no unknown record; a missing or changed file fails
 the test, which gives its hash, and files the list does not hold are
 ignored. Unset,
-the test passes without running. A spec claim cites committed files and
+the test passes without running. The 92 confirmed saves of 2026 behind
+the counts of the release 26 rows are pinned the same way in
+`corpus/saves-2026.sha256` and read from the same collection:
+
+```sh
+SKPWRIGHT_SAVES21_DIR=/path/to/collection cargo test --release -p skpwright --features unstable --test saves26
+```
+
+It counts by build what the saves hold (the face bit `0x40`, meta
+`0x70`, `0x76` and `0x77`, section `0x0213`, style items 8101 and 8104,
+the option sets in file order) and compares the counts with those the
+spec states (§16.27). A spec claim cites committed files and
 offsets. A count over the pinned saves is written as "N of 267 confirmed
 saves outside the corpus"; a pinned file is never named, and the saved
 path a third-party file stores is never quoted.
@@ -573,7 +589,7 @@ local evidence that is not committed.
 
 `corpus/truth` holds what SketchUp Make 2017 reports about each
 stream-container corpus file of releases 3 to 2017, the one-change
-pairs it saved and `theater-2017`: 310 dumps, one gzipped JSON file
+pairs it saved and `theater-2017`: 313 dumps, one gzipped JSON file
 each. [`corpus/truth/README.md`](../corpus/truth/README.md) describes
 them, and the docstring of `tools/truth_check.py` is their format.
 `python3 tools/truth_check.py corpus/truth` checks the set and needs no
@@ -632,17 +648,102 @@ its own build row.
 
 `cargo test --release -p skpwright --features unstable --test census_corpus`
 runs it over every `.skp` under `corpus/`. A difference fails the test
-unless it is identity (a GUID, a save time), rounding within `ROUNDING`,
+unless it is identity (a GUID, a save time), rounding on a path that
+`ROUNDING` lists (none; an entry takes a design ruling),
 counted by a note of the write, or listed by name in `ALLOWED`
 (`tests/common/census.rs`). `ALLOWED` holds edited probes and saves
 that SketchUp itself refuses.
+
+A named difference is one the census passes because a table in
+`tests/common/census.rs` names its path and gives the reason. There are
+four kinds. Identity is a value that belongs to the save and not to the
+model: a GUID, a version label, a thumbnail added where the file held
+none, and in the save history what the write sets there. The source's
+last history entry decides that: where it names the writing application
+its time alone may change, and where it names another one entry of the
+application's own may be added. Every other entry is compared whole.
+Rounding is an f64 within `ROUNDING` of the source. Order is a list
+whose order the format does not fix (`ORDER_FREE`). Spelling is two
+encodings of one value: a full circle's end angle of 2π or one with the
+same bits as its start, a watermark list that is empty or holds only the
+model marker, an empty `PrintOptions` set. An order or spelling entry is
+added only with proof that both sides decode to equal values. Two f64
+are equal when their bits are. Every difference that is not named and
+not counted by a note is a loss, and nothing excuses a loss: `ALLOWED`
+names no file outside the corpus, and the exceptions list below cannot
+hold one. A value the reader reports lost is no exception: where the
+written file holds another, it is a loss.
+
+An object with no persistent id is compared under a stand-in, a hash cut
+to a small range, so two objects can be given one number. The number
+alone never pairs two objects: they pair by whole content (their own
+leaves, what they hold and what refers to them), then by the leaf that
+refers to them, and definitions and their own layers by name and content,
+not by the order they are written in. A build with no row is a label and,
+where the label also names a build with one, a revision
+(`UNLISTED_BUILDS`).
 
 `cargo run --release -p skpwright --features unstable --example census -- [--via] [--summary] PATH...`
 prints the comparison for any file or directory: one line per
 difference, then an aggregate by class, path and kind, then the kinds
 of the notes the writes returned. `--via` first writes each file
 through the other container and reads it again. That mode reports and
-is not a test.
+is not a test. To check one file alone, run the example on it;
+`--summary` prints the aggregate, the notes and the number of files of
+each outcome.
+
+### The census over a directory
+
+A collection of files that cannot be committed is checked by an opt-in
+test. Build the example, then name the root of the collection:
+
+```sh
+cargo build --release -p skpwright --features unstable --example census
+SKPWRIGHT_CENSUS_DIR=<root> cargo test --release -p skpwright --features unstable --test census_collection
+```
+
+The test runs the example once for every `.skp` under the root, one
+file per process, so that one large file cannot take the run down.
+Unset, it passes without running. On Linux with `systemd-run` each
+process runs under a memory limit and a time limit. Without
+`systemd-run` only the time limit applies, and the test says so.
+
+| variable | default | what it sets |
+|---|---|---|
+| `SKPWRIGHT_CENSUS_BIN` | `target/release/examples/census` | the example to run |
+| `SKPWRIGHT_CENSUS_MEMORY` | `8G` | the memory limit of one process |
+| `SKPWRIGHT_CENSUS_TIMEOUT` | 1200 | the time limit of one process, in seconds |
+| `SKPWRIGHT_CENSUS_SCRATCH` | the system's temporary directory | where a process keeps its leaves while it compares. Not a tmpfs: its pages count against the memory limit |
+| `SKPWRIGHT_CENSUS_JOBS` | 1 | processes at once. Each may use the whole memory limit |
+| `SKPWRIGHT_CENSUS_TRACE` | unset | set, the example prints the memory used after each pass |
+
+Each file ends in one of eight outcomes, and the test prints the total of
+each: compared with no loss, loss, read in part, compared with named
+differences, read whole and not written, not SketchUp, refused, over the
+limit. A file read in part is compared like any other, and a loss in it
+is a loss. The test fails on a loss, and passes a file that compares
+with no loss or is not SketchUp. A file with one of the other five
+outcomes fails unless `crates/skpwright/tests/census_exceptions.txt`
+lists its SHA-256 with that outcome. A line is the hash, the outcome
+(`in-part`, `named`, `not-written`, `refused` or `over-limit`) and the
+reason. A listed file that ends in another outcome fails too, so a line
+is removed when its file compares, or when a write of it starts to
+succeed. For a failing file the test prints the hash and the first five
+loss lines, never a name.
+
+`crates/skpwright/tests/census_differences.txt` lists the differences
+excused in an `in-part` or a `named` file: the file's hash, then each
+difference with its kind, its number and its leaf path. The number of a
+`shortened` list is the number of ids it lost. Any other difference in
+the file is a loss. So is a listed path that no longer differs, or that
+differs by another number.
+
+`corpus/real-files.sha256` pins 44 files of such a collection, each the
+witness of one rule (spec §18). With the same `SKPWRIGHT_CENSUS_DIR`,
+which must then hold a `MANIFEST.tsv` that maps hashes to paths,
+`cargo test --release -p skpwright --features unstable --test real_files`
+finds each by its hash, writes it back at its own release and checks
+the value its line is about before and after.
 
 `census -- catalogue PATH...` prints the tables of
 `archive_catalogue.rs`: every (parent, tag) pair of `model.dat` and

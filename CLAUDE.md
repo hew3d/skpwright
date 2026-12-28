@@ -57,9 +57,11 @@ corpus/2017/         authored minimal pairs (README lists purposes)
 corpus/3/ … 8/ 2013/ … 2016/ 2018/ … 2020/   SketchUp releases 3 to 8 and 2013–2016, 2018–2020 saves, one directory per release, each holding the checkpoint set (corpus/README.md)
 corpus/2021/ … 2025/ third-party saves of SketchUp 2021 to 2025, whole and unmodified, under their own licenses (each README lists origin, license, hash, label, revision, rules witnessed)
 corpus/saves-2021-2025.sha256   hashes of 267 more confirmed saves of 2021 to 2025, not committed (opt-in test, SKPWRIGHT_SAVES21_DIR)
+corpus/saves-2026.sha256   hashes of the 92 confirmed saves of 2026 behind the release 26 rows, not committed (opt-in test saves26, SKPWRIGHT_SAVES21_DIR)
+corpus/real-files.sha256   hashes of 44 files that witness a candidate rule of spec §18, not committed (opt-in test real_files, SKPWRIGHT_CENSUS_DIR)
 corpus/builds.sha256   hashes of five stream files of unusual builds, not committed (opt-in test, SKPWRIGHT_BUILDS_DIR)
 corpus/model/        ground truth keyed by 2017 file name: .dae (COLLADA), .json (content dump)
-corpus/truth/        what SketchUp Make 2017 reports about each stream file of releases 3 to 2017, the Make 2017 pairs and theater-2017: 310 gzipped content dumps, the oracle for the public getters (README; format in tools/truth_check.py)
+corpus/truth/        what SketchUp Make 2017 reports about each stream file of releases 3 to 2017, the Make 2017 pairs and theater-2017: 313 gzipped content dumps, the oracle for the public getters (README; format in tools/truth_check.py)
 corpus/third-party/  the benchmark model in both containers (stream and 2026)
 corpus/pairs/        the one-change pairs the spec cites as Make 2017 / web-app pairs (README maps each)
 probes/              what SketchUp did with invalid content: the manifest of probe files and SketchUp's saves that show a change (README; spec §17). Outside corpus/ so that nothing walking the corpus reads a broken file
@@ -109,7 +111,8 @@ scripts/dist/        release build and publish scripts (docs/DEVELOPMENT.md, "Re
 - The 2021+ container's open gate is the model-revision record (meta
   `0x74`): <=18 opens in SketchUp 2027, >=19 is refused. Header version
   strings/labels and meta `0x76`/`0x77` are ignored (spec §16.27;
-  `corpus/2027/rev-*`, `n-*`).
+  `corpus/2027/rev-*`, `n-*`). Meta `0x73` is a second gate: 1 opens, 1000
+  is refused (two files).
 - The 2021+ container has one record layout. Releases differ by BUILD,
   not by revision alone, in which records, meta values, XML names and
   style items a file holds (revision 17 names two record sets). The
@@ -186,10 +189,9 @@ byte for byte from it, and parses zero-desync on the continuous path;
 space; the third-party benchmark matches its export exactly (vertices,
 face rings, materials, all textured faces' UVs); the spec's class
 catalogue is machine-checked against `CVersionMap`. Every release's committed files read whole by the one grammar and write
-back byte for byte, the written files of every release up to 2017 were
-opened and re-saved by SketchUp Make 2017 with matching content, and the
+back byte for byte, the written files of every release up to 2017 were opened and re-saved by SketchUp Make 2017, and each re-save differs from the written file only where Make 2017 changes a file SketchUp itself saved: the style, model dictionaries and flags it adds to a file of releases 3 to 6, the instance GUID, dimension font and scene style it fills in, a texture's average color it recomputes, and the curves it drops from a release 3 file; the
 mutation test shows the committed files detect every per-release rule
-that reading them or writing them back consults. Every 2017 corpus file but `section-plane-deactivated.skp` and `attr-nested.skp` has a 2026 twin, and every
+that reading them or writing them back consults. Every 2017 corpus file but `section-plane-deactivated.skp`, `attr-nested.skp`, `component-glued.skp`, `print-scale.skp` and `watermark-times.skp` has a 2026 twin. Every
 twin (and theater-2026) reads equivalent to its 2017 original (geometry, scene, materials, layers,
 UVs, scenes, guides, document settings, and `attributes` apart from the
 area and volume keys and the engineering length format the conversion
@@ -225,13 +227,19 @@ blocks and the material XML generated from the trees equal those the
 twin stores. The web app opened that file written for 2027, written
 back as 2017, and the twin with an edited entry, with no error or
 integrity warning, and each download holds every level. The public
-getters give what SketchUp Make 2017 reports for each of the 310 dumped
+getters give what SketchUp Make 2017 reports for each of the 313 dumped
 stream files, value by value, and for 217 conversions of them against
 the original's dump (`tests/read_truth.rs`); `read_truth_coverage.txt`
 lists each getter as checked or not, with the reason,
 `read_truth_gaps.txt` the 79 values SketchUp reports that no getter
 gives, and the test's `CANDIDATES` the seven mismatches whose rule is
-not proven (`corpus/truth/README.md`).
+not proven (`corpus/truth/README.md`). The census
+(`tests/census_corpus.rs`) writes every committed file at its own
+release, an archive file at its own build row, and compares it with the
+original leaf by leaf: no file differs but by a named difference or by a
+value the write reports in a note. The same check over a collection of
+real files is opt-in (`tests/census_collection.rs`), and what a rewrite
+still does not keep is listed in spec §18.1.
 Remaining unknowns: `docs/SKP_FORMAT.md` §15, §16.16.
 
 ## Driving the SketchUp web app
@@ -283,6 +291,9 @@ or macOS. What works, and what to watch:
   (Python tooling is stdlib-only)
 - Test against local production-scale files (never committed): `SKPWRIGHT_EXTERNAL_MODELS=<dir> cargo test --workspace --release --exclude skpwright-api-tests`
 - Test against the pinned saves of 2021 to 2025 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --features unstable --test saves21 --test integrity_word --test nested_dictionaries`
+- Test against the pinned saves of 2026 (never committed): `SKPWRIGHT_SAVES21_DIR=<collection root> cargo test --release -p skpwright --features unstable --test saves26`
+- Census of the corpus (each file against its rewrite at its own release): `cargo test --release -p skpwright --features unstable --test census_corpus`; one file or directory by hand: `cargo run --release -p skpwright --features unstable --example census -- [--via] [--summary] PATH...`
+- Census of a collection (never committed; Linux: one file per process, memory limit through `systemd-run`): `cargo build --release -p skpwright --features unstable --example census`, then `SKPWRIGHT_CENSUS_DIR=<root> cargo test --release -p skpwright --features unstable --test census_collection` (limits and exceptions in `docs/DEVELOPMENT.md`, "The census over a directory"; `--test real_files` reads the 44 pinned witnesses under the same variable)
 - Test against the five pinned stream files (never committed): `SKPWRIGHT_BUILDS_DIR=<collection root> cargo test --release -p skpwright --features unstable --test builds_pinned` (and `--lib builds_tests` for the in-crate half)
 - Compare the content of two files: `cargo run --release -p skpwright --features unstable --example compare -- [--saved] [--list] A B`
 - Bindings (outside the workspace; relock both after a version change): `cargo test --locked --release --manifest-path bindings/wasm/Cargo.toml`, `node bindings/wasm/build.mjs`, `node --test bindings/wasm/test/*.test.mjs`; `maturin build --release --locked --manifest-path bindings/python/Cargo.toml --out target/wheels`, install the wheel, `pytest bindings/python/tests`

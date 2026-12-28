@@ -206,11 +206,10 @@ exactly the bits given, in both containers, and a vertex reads back
 with those bits. Other lengths are stored with the given bits too. A
 camera's eye, target and parallel height, the axes origin, a guide, a
 guide point, a pushpin leader's offset, an anchor, a dimension's
-offset, a polyline's points and a font's height read back from a file
-as the inches it stores. An arc's lengths and the fog distances read
-back to within 8 units in the last place: the readers keep them in
-another unit, and two neighboring inch values can share one stored
-form.
+offset, an arc's center, axes and radius, a polyline's points, a font's
+height and a snap's position read back from a file as the inches it
+stores. The fog distances are given in meters; the inches a file stores
+for them are written back while the meters are as read.
 
 ```rust,no_run
 use skpwright::{Entities, Model};
@@ -254,11 +253,40 @@ stream file the end SketchUp starts from. A closed curve runs from its
 first edge away from its last. A curve that is an arc also holds a
 `CurveArc`.
 
+Real files hold loops SketchUp's tools do not draw, and the readers
+keep them. A loop can run out and back along one edge, so one vertex
+appears twice in it. A hole can have two corners and bound no area;
+`validate` reports its face as `FaceWithoutArea`, and a write goes
+through. So it does where the edge has no length and the two corners
+are one vertex. In a stream file the outer loop is the one the file marks as
+outer, also where a hole has more area. A loop is given as the file
+stores it: `validate` reports an outer loop that runs against the
+normal as `NormalDisagrees`, and does not check a hole's direction. A
+loop's edges need not join into a ring: `validate` reports such a loop as
+`OpenLoop`. A write keeps it while the loop and its edges are as read.
+Once they are not, the write leaves its face out, with a note. A face
+stored with no loop at all is left out, with `Diagnostic::Skipped { class: "face" }`.
+
+A face holds a list of texture placements. `FaceRef::textures()`
+returns them in file order as `&[FaceTexture]`, and
+`FaceRef::texture()` returns the first, or `None` for a face with
+none. Nearly every face holds one or none; files outside the corpus
+hold up to four. An edge can hold placements too:
+`EdgeRef::textures()` returns them, an empty slice for nearly every
+edge. Which placement of several SketchUp applies, and what a placement
+on an edge does, is not established, so the API gives the list as
+stored and attaches no meaning to its order. `uv_map` and the JSON
+surfaces use a face's first placement.
+
 A section plane holds a unit normal and an offset in inches
 (`SectionPlaneRef::plane`), in the frame of its own entity list.
 `model.active_section_plane(within)` is the plane that cuts that list.
-The archive container records it for every list; a stream file records
-the root's only.
+Both containers record it for every list, the model's and each
+definition's. A stream file can name as active a plane whose persistent
+id is 0; `active_section_plane` returns `None` for that list, a write
+back to the stream container keeps the plane active while the list's
+planes are as read, and `set_active_section_plane(within, None)` clears
+it.
 
 An instance or a mesh element has a persistent id
 (`persistent_id()`), which is what a `Document` setter takes. Ids are 0
@@ -342,7 +370,9 @@ item: `RenderingOptions::fog_start_m` and `fog_end_m` are meters, a
 text's leader offset is screen space unless its leader is a pushpin,
 `Units::length_snap_length` is in the unit the file stores, and the
 coordinate reference's eastings, northings and height pass through as
-stored.
+stored. The `Units` of a stream file come from its `UnitsOptions` set
+alone: a few real files repeat a unit key in `NamedOptions` with
+another value, and which of the two SketchUp obeys is not established.
 
 ```rust,no_run
 fn main() -> Result<(), skpwright::Error> {
@@ -431,7 +461,9 @@ scenes that lose a set flag.
 container's file ties together, as handles, and `add_relationship` adds
 a pair. What a relationship means is not decoded. A stored pair whose
 id names no entity, or more than one, is not listed and stays in the
-file.
+file. `relationships(Entities::Root)` is filled from a stream file as
+from an archive file: real stream files tie entities of the model's
+own list together.
 
 `SceneMut::set_saved(properties)` sets the word `saved()` returns, for
 what the part setters cannot say: one of the three hidden bits without
@@ -590,19 +622,40 @@ x axis (`ArcRadiusMismatch`).
 
 `FaceMut::reverse()` flips a face so that it looks the same from each
 physical side: the normal is negated, the loops reversed, the two
-sides' materials swapped, and the texture placement carried to the
-other side. SketchUp's own Reverse Faces keeps each material on its
-side instead. `set_point` moves a vertex and leaves normals alone;
-`recompute_normal` takes the normal from the outer loop.
+sides' materials swapped, and every texture placement carried to the
+other side. A textured face with no placement gains one, the identity.
+SketchUp's own Reverse Faces keeps each material on its side instead.
+`set_point` moves a vertex and leaves normals alone; `recompute_normal`
+takes the normal from the outer loop.
 
 `FaceTexture::fit(normal, pairs, size)` returns the matrix that puts
 three or more points of a face at given UV coordinates (move, scale,
 rotate, shear). A four-pin perspective placement can be read and
 copied; it is not computed.
 
+`FaceMut::set_textures(list)` stores the list as given, and an empty
+list removes every placement. `FaceMut::set_texture(Some(t))` replaces
+the first placement, or adds it to a face with none, and leaves the
+others; `set_texture(None)` removes them all. `EdgeMut::set_textures(list)`
+does for an edge what `set_textures` does for a face, and takes a
+placement with pins. A list or a placement equal bit for bit to the
+one held changes nothing. None of the four checks the numbers:
+`validate` reports a number that is not finite in any placement of a
+face or an edge as `NonFiniteValue`. An edge's placements follow the
+edge through the calls that move, merge or remove it, as its
+dictionaries do. `add_edge` along a face does not split the face, so
+the face keeps its placements.
+
+Both writers write every placement of a face and of an edge, in list
+order. A stream release without attribute containers holds none: the
+write leaves them out and its `ReleaseLacks(Capability::TexturePosition)`
+note counts placements, on faces and edges. The stream container
+stores at most four pins a side: a write to it keeps the first four of
+each, and its `TexturePins` note counts the pins left out.
+
 Materials: `add_material(name, color)` makes a solid one, with the
 color's alpha as its opacity. `add_textured_material(name, image,
-size)` takes a PNG, JPEG, BMP or TIFF and the size in inches one
+size)` takes a PNG, JPEG, BMP, TIFF or GIF and the size in inches one
 repeat covers. A textured material holds a color, the average color of
 its image and a colorized flag. On a colorized texture the color is the
 tint and the average is held apart: `set_color` sets the tint's three
@@ -962,7 +1015,15 @@ with no diagnostic: a child of the top record of `model.dat` or of
 `meta/meta.dat`, a child of a settings section, or an archive entry
 whose name fits no known pattern. Any other unknown record is a
 `Skipped { class: "unknown … record 0x…" }`, and so is an entry in a
-known folder that nothing in the file names.
+known folder that nothing in the file names. A face or an edge the
+reader cannot build is a `Skipped` of class `face` or `edge`: a face
+with no loop or with a loop of fewer than three uses that does not
+close, a stream edge whose
+ends do not resolve, an archive edge without both ends. A placement
+record that does not read is one of class `face texture` or
+`edge texture`, and a value the reader does not keep inside an edge's
+placement or a face's second is one of class `undecoded placement`.
+Each makes `read_in_part()` true.
 `Diagnostic::NewerRevision::unknown_records` counts the carried and the
 skipped records together. A write of a model with such a `Skipped`
 adds an `UnreadRecords` note with their count. A `material.xml` that is not UTF-8, an attribute value
@@ -978,6 +1039,9 @@ that holds another value there is read whole and the value is kept: the
 model carries it, and `Diagnostic::UnusualValue { class, at, count }`
 names the constant, the first place it differs and how many values
 differ. An `UnusualValue` does not make `Model::read_in_part()` true.
+The attribute dictionaries of a layer color's material and a watermark
+record's background byte that disagrees with its place in the list are
+two such values: each is kept and reported this way.
 Some constants are not kept: one that names another object, one that
 follows from a value the model holds, the type and the texture flag of a
 layer's textured material, a string that is not valid UTF-16, and the
@@ -1058,7 +1122,8 @@ archive-container file:
 | `ZeroLengthEdge` | an edge's two ends are one vertex | `Altered` | `Altered` |
 | `CoincidentVertices` | two vertices of an entity list have bit-equal points | `Kept` | `Kept` |
 | `FaceWithoutArea` | a loop bounds no area | `Altered` | `Kept` |
-| `NormalDisagrees` | the stored normal leans more than 2e-3 in from the outer loop's across the face | `Altered` | `Altered` |
+| `NormalDisagrees` | the stored normal leans more than 2e-3 in from the outer loop's across the face, or the outer loop is stored running against it | `Altered` | `Altered` |
+| `OpenLoop` | the edge uses of a loop read from a file do not close | `NotObserved` | `NotObserved` |
 | `NonFiniteValue` | a number is NaN or infinite | by value, below | |
 | `SingularTransform` | an instance's transform has an axis of no length or a determinant near zero | `Kept` | `Kept` |
 | | an image's transform is singular in the same way | `NotObserved` | `NotObserved` |
@@ -1169,7 +1234,7 @@ says what was lost: `ReleaseLacks(Capability)` and
 `ReleaseLacksFeature(Feature)` for content the release does not hold,
 `SketchUpAlters(FindingKind)` for a condition SketchUp changes on
 opening, `CarriedValueReplaced(CarriedFamily)` for values of the file
-read that are not in the written file as read, and 56 kinds without a
+read that are not in the written file as read, and 57 kinds without a
 payload, such as `ArcRadius`, `StyleSettings`, `ReadInPart` and
 `UnreadRecords`. `count()` is the number of things lost where the
 message gives one, and `subject()` the one material, layer, scene,
@@ -1404,6 +1469,11 @@ whether every index, slot and id in a raw model names something.
 for a model as read and not for one built or changed in code; `walk`
 answers for both.
 
+In `unstable::raw`, `MeshFace::textures` is a boxed slice of
+`FaceTexture`, empty for a face with no placement; it replaces
+`MeshFace::texture`. `RawModel::edge_textures` maps an `Owner::Edge` to
+the edge's placements, and `Owner` is `Ord`.
+
 ### What a write keeps
 
 `Model::write` keeps a value the writers would write as a constant: the
@@ -1424,8 +1494,13 @@ for which the archive container has no record. The write notes a point
 that is not zero. A `Document` edit keeps everything.
 
 A model read from a file also carries values the public
-model has no field for: previews of materials and layers, option-set
-order, a few bytes of the cameras and display settings, the stored
+model has no field for: previews of materials and layers, the option
+sets a file holds and their order, the values a build's saves differ in
+(meta `0x70`, the items of a style document, a face's undecoded flag
+bit), a loop's stored edge uses where its corners do not give them,
+edges a stream file stores without ends or outside every list, a stream
+camera's up vector as stored, a few bytes of the cameras and display
+settings, the stored
 bytes of each dictionary's nested dictionaries, the order of each
 container's entities, the persistent ids of materials, layers, styles,
 scenes and the other objects that have one, and the records and archive
@@ -1440,6 +1515,23 @@ changed or the target has no place for it, is counted in a
 carries nothing, so its writes hold the writer's defaults and give no
 such note
 (`docs/WRITING.md`, "Values carried from a read file").
+
+A write renders no image. The model's thumbnail and preview, and the
+thumbnails of definitions and scenes, are the images the file held or
+the caller set, and a write keeps a stored one while the image itself
+is as read. After an edit of the geometry the written file still shows
+the old picture until SketchUp saves it again; `set_thumbnail` and
+`set_preview` replace the model's two. A model with neither is written
+with a flat placeholder.
+
+A model read from a file of 2021 to 2027 and written at that file's
+release keeps what saves of one build differ in: meta `0x70`, the
+option sets the file held and their order, the items of each style
+document while the style is as read, and bit `0x40` of each face that
+had it. A new face is written with the bit clear. The desktop builds of
+2026 are known to the build table and are written only for a model
+read from a file of that build; `Release::R2026` otherwise writes the
+web app's build, as before.
 
 A `Dictionary` holds its nested dictionaries in `children`, each a
 `Dictionary` with its own name, entries, flag and children, in stored
@@ -1508,6 +1600,14 @@ A write adds a note when it cannot keep something the model held:
 - characters XML 1.0 cannot carry, in any text that goes into one of the
   file's XML documents, counted in a note;
 - `PrintOptions` pairs at a release whose files hold four option sets;
+- the option sets of a stream file written to another release or to the
+  archive container: the `Print.*` pairs of `NamedOptions` and an
+  `AxisOptions` set stay at the release they were read from, and one
+  note counts the sets;
+- texture placements written to a stream release without attribute
+  containers, counted over faces and edges;
+- a model thumbnail or preview that is a JPEG, written to a release
+  other than 2025 and other than the one it was read from;
 - a section hatch color that differs from `section_fill_color`, which
   is the value written;
 - a scene's own default section fill style, which no file holds;
@@ -2061,9 +2161,9 @@ placements, styles, preview image and so on; `docs/SKP_FORMAT.md`
   by SketchUp 2027 (`corpus/2027`). The files of 2021 to 2025 are saves
   by third parties, picked from the confirmed saves of each release
   (spec §16), and the 2025 files come from one source.
-- **Evidence depth.** Release 2017 has 93 authored minimal pairs, COLLADA
+- **Evidence depth.** Release 2017 has 96 authored minimal pairs, COLLADA
   oracles and production-scale third-party models; 2026 has a twin of
-  every 2017 file but two plus a production model, and the post-2017
+  every 2017 file but five plus a production model, and the post-2017
   features have one-change files of their own; each other
   stream-container release has ten
   committed files (the checkpoint set, `corpus/README.md`; eleven from

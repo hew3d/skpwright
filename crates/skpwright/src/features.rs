@@ -631,7 +631,7 @@ pub struct Snap {
     pub pid: u32,
     /// `0x7531`.
     pub position_m: [f64; 3],
-    /// The inches given for `position_m`, when a caller set them.
+    /// The inches of `position_m` as read, or as a caller set them.
     pub twin: Twin<[f64; 3]>,
     /// `0x7532`.
     pub normal: [f64; 3],

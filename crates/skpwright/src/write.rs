@@ -169,7 +169,7 @@ fn archive_target(model: &RawModel, release: Release) -> crate::ArchiveTarget {
         || (holds_more(model, public_row, own_row)
             && !holds_more(model, own_row, public_row)
             && model.carried.own_row_display_count(model) == 0
-            && !model.carried.values.needs_own_row(model, public_row.m77))
+            && !model.carried.values.needs_own_row(model, public_row))
     {
         return public_target;
     }

@@ -91,13 +91,28 @@ impl ConstKey {
             TableId::Archive(i) => ARCHIVE[i].path.contains(&WATERMARK),
             TableId::Xml(i) => XML[i].element == "screenimage",
             TableId::Stream(i) => match STREAM[i].field {
-                StreamField::WatermarkZero => true,
-                StreamField::DibQuality => {
+                StreamField::WatermarkZero | StreamField::WatermarkBackground => true,
+                StreamField::DibQuality | StreamField::DibSubtype => {
                     STREAM[i].owner == OwnerKind::Style && self.ordinal < STROKES
                 }
                 _ => false,
             },
         }
+    }
+
+    /// The field, of a value of the stream container.
+    fn stream_field(&self) -> Option<StreamField> {
+        match self.table {
+            TableId::Stream(i) => Some(STREAM[i].field),
+            TableId::Archive(_) | TableId::Xml(_) => None,
+        }
+    }
+
+    /// Whether `value` is a quality any JPEG may have, of a material that
+    /// shares its image with the one that holds it: nothing unusual.
+    fn is_shared_quality(&self, value: &[u8]) -> bool {
+        self.stream_field() == Some(StreamField::DibQualityMaterial)
+            && shared_quality(value).is_some()
     }
 }
 
@@ -110,6 +125,12 @@ pub(super) type Holders = BTreeMap<ConstKey, Vec<(ConstKey, Print)>>;
 
 /// The keys of the values a write has written.
 pub(crate) type Placed = BTreeSet<ConstKey>;
+
+/// The quality `value` holds, up to 100.
+fn shared_quality(value: &[u8]) -> Option<u32> {
+    let quality = u32::from_le_bytes(value.try_into().ok()?);
+    (quality <= 100).then_some(quality)
+}
 
 const WATERMARK: u16 = 0x2EE0;
 const LINE_STYLE: u16 = 0x4076;
@@ -148,22 +169,7 @@ fn scene_print(model: &RawModel, scene: &Scene) -> Print {
         .iter()
         .map(|&i| model.layers.get(i).map(|l| &l.name))
         .collect();
-    let photo = match_photo.as_ref().map(
-        |MatchPhoto {
-             path,
-             image,
-             width,
-             height,
-             time,
-             scale,
-             points,
-         }| {
-            Print::of(&(
-                (path, image_print(image), width, height),
-                (time, scale, points),
-            ))
-        },
-    );
+    let photo = match_photo.as_ref().map(photo_print);
     Print::of(&(
         (name, description, saved, stream_flags, camera),
         (rendering.as_ref().map(Print::rendering), style, shadows),
@@ -173,8 +179,32 @@ fn scene_print(model: &RawModel, scene: &Scene) -> Print {
     ))
 }
 
+fn photo_print(photo: &MatchPhoto) -> Print {
+    let MatchPhoto {
+        path,
+        image,
+        width,
+        height,
+        time,
+        scale,
+        points,
+    } = photo;
+    Print::of(&(
+        (path, image_print(image), width, height),
+        (time, scale, points),
+    ))
+}
+
+/// Of the section planes of the model, in every container: their number, and
+/// the name and the symbol of each, in their order.
+fn sections_print(model: &RawModel) -> Print {
+    let planes = model.geometry.iter().flat_map(|r| &r.sections);
+    let names: Vec<_> = planes.map(|s| (&s.name, &s.symbol)).collect();
+    Print::of(&(names.len(), names))
+}
+
 /// Of a definition; `map_index` is an id.
-fn definition_print(definition: &Definition) -> Print {
+pub(crate) fn definition_print(definition: &Definition) -> Print {
     let Definition {
         name,
         guid,
@@ -247,12 +277,27 @@ fn owner_print(model: &RawModel, key: &ConstKey) -> Option<Print> {
             let watermark = model.watermarks.get(key.ordinal as usize)?;
             Some(file_values::watermark_fields(watermark))
         }
-        ConstOwner::File => match key.table {
-            TableId::Stream(i) if STREAM[i].field == StreamField::DibQuality => {
+        ConstOwner::File => match key.stream_field() {
+            Some(StreamField::DibQuality | StreamField::DibSubtype) => {
                 file_image(model, key.ordinal).map(|b| Print::of(&image_print(b)))
+            }
+            Some(StreamField::TailCount) => Some(sections_print(model)),
+            // The view shows the photo of the selected scene.
+            Some(StreamField::ViewPhoto) => {
+                let scene = model.scenes.get(model.selected_scene?)?;
+                let photo = scene.match_photo.as_ref()?;
+                Some(Print::of(&(&scene.name, photo_print(photo))))
             }
             _ => Some(Print::of(&())),
         },
+        ConstOwner::Material(i) if key.stream_field() == Some(StreamField::DibSubtype) => {
+            match model.materials.get(i)? {
+                Material::Textured { image_bytes, .. } => {
+                    image_bytes.as_deref().map(|b| Print::of(&image_print(b)))
+                }
+                Material::Solid { .. } => None,
+            }
+        }
         ConstOwner::Scene(i) => model.scenes.get(i).map(|s| scene_print(model, s)),
         ConstOwner::Definition(i) => model.definitions.get(i).map(definition_print),
         ConstOwner::Material(i) => model.materials.get(i).map(material_print),
@@ -320,7 +365,8 @@ impl<'a> Prints<'a> {
     /// The print of the owner of `key`, `None` where the model does not hold
     /// it, or an entity at that place of its list.
     pub(super) fn of(&mut self, key: &ConstKey) -> Option<Print> {
-        if key.owner == ConstOwner::File {
+        // Of these the print is of a part that goes by the field.
+        if key.owner == ConstOwner::File || key.stream_field() == Some(StreamField::DibSubtype) {
             return owner_print(self.model, key);
         }
         if let ConstOwner::Entities { .. } = key.owner {
@@ -528,6 +574,16 @@ impl Reader {
         self.lost.push(another_value(class, at, bytes));
     }
 
+    /// A texture placement's value that is not kept: on an edge, or on a
+    /// face's second or later placement.
+    pub(crate) fn lost_placement(&mut self, at: usize, bytes: usize) {
+        self.lost.push(Diagnostic::Skipped {
+            class: "undecoded placement".into(),
+            at,
+            bytes,
+        });
+    }
+
     /// Compare the tabled records of `owner`, read from `node`.
     pub(crate) fn compare(&mut self, base: Base, node: &Node<'_>, owner: ConstOwner, ordinal: u32) {
         let at = Base::ALL.iter().position(|b| *b == base).unwrap_or(0);
@@ -664,6 +720,27 @@ impl Reader {
         }
     }
 
+    /// Compare the mark `0x32ca` of each material, by its index, with the
+    /// one its place in the model gives it.
+    pub(crate) fn image_marks(&mut self, model: &RawModel, marks: &[(usize, Rec<'_>)]) {
+        if marks.is_empty() {
+            return;
+        }
+        let row = (ARCHIVE.iter()).position(|r| r.class == "constant 0x32c8/0x32ca");
+        let Some(row) = row else { return };
+        let shown = crate::stream_build::image_materials(model);
+        for &(index, mark) in marks {
+            if mark.data != [u8::from(shown.contains(&index))] {
+                let key = ConstKey {
+                    table: TableId::Archive(row),
+                    owner: ConstOwner::Material(index),
+                    ordinal: 0,
+                };
+                self.keep(key, mark.off - 6, mark.data);
+            }
+        }
+    }
+
     /// Compare the photo records of `0x0201`, each for the scenes that name
     /// it: `photos` holds the id of each scene's.
     pub(crate) fn photos(&mut self, top: &Node<'_>, photos: &[(usize, u32)]) {
@@ -693,9 +770,10 @@ impl Reader {
         }
     }
 
-    /// Compare the document of a layer's color material. Its workflow,
-    /// physically based block and dictionaries are written from no value of
-    /// the layer. A layer has no texture, so the type and the flag of a
+    /// Compare the document of a layer's color material. Its workflow
+    /// and physically based block are written from no value of the layer; its
+    /// dictionaries are kept as text, the public model having no owner for
+    /// them. A layer has no texture, so the type and the flag of a
     /// `textured` one, which say it has, are lost with it.
     pub(crate) fn layer_material(&mut self, xml: &MaterialXml, owner: ConstOwner, textured: bool) {
         use XmlDocument::LayerMaterial as D;
@@ -857,6 +935,10 @@ impl Reader {
                 }
                 continue;
             };
+            if key.is_shared_quality(&value) {
+                carried.constants.insert(key, Kept { print, value });
+                continue;
+            }
             let i = seen.iter().position(|s| s.class == class);
             let i = i.unwrap_or_else(|| {
                 seen.push(Seen {
@@ -959,6 +1041,43 @@ impl Carried {
         }
     }
 
+    /// Keep the constants of the entities of `was` for `now`, which is `was`
+    /// without some faces: `face` tells where that at a run and place went,
+    /// `None` for one taken, whose constants go. One whose list was not as
+    /// read stays as it is.
+    pub(super) fn constants_outlast(
+        &mut self,
+        was: &RawModel,
+        now: &RawModel,
+        face: impl Fn(usize, usize) -> Option<usize>,
+    ) {
+        let of_entities = |k: &ConstKey| matches!(k.owner, ConstOwner::Entities { .. });
+        if !self.constants.keys().any(of_entities) {
+            return;
+        }
+        let lists = Lists::of(was);
+        let (mut before, mut after) = (Prints::new(was), Prints::new(now));
+        for (mut key, mut kept) in std::mem::take(&mut self.constants) {
+            if of_entities(&key) && before.of(&key) == Some(kept.print) {
+                if let ConstOwner::Entities {
+                    container,
+                    kind: EntityKind::Face,
+                } = key.owner
+                {
+                    let run = lists.run_of(was, container);
+                    let Some(to) = run.and_then(|r| face(r, key.ordinal as usize)) else {
+                        continue;
+                    };
+                    key.ordinal = to as u32;
+                }
+                if let Some(print) = after.of(&key) {
+                    kept.print = print;
+                }
+            }
+            self.constants.insert(key, kept);
+        }
+    }
+
     /// Drop the constants whose record the build `row` does not hold.
     pub(super) fn drop_constants_for(&mut self, row: &Row) {
         self.constants.retain(|key, _| match key.table {
@@ -999,8 +1118,8 @@ impl Carried {
     pub(super) fn undecoded_constants(&self, add: &mut dyn FnMut(&str, String)) {
         for (key, kept) in &self.constants {
             let counted = matches!(key.table, TableId::Archive(i)
-                if matches!(ARCHIVE[i].written, Written::Bytes(_)));
-            if !counted {
+                if matches!(ARCHIVE[i].written, Written::Bytes(_) | Written::Derived));
+            if !counted && !key.is_shared_quality(&kept.value) {
                 add(key.table.class(), format!("{:?}", kept.value));
             }
         }
@@ -1176,6 +1295,16 @@ impl Carried {
             .unwrap_or_else(|| crate::constants::xml_value(document, element, attribute))
     }
 
+    /// The dictionary block kept for the material of the layer `owner`.
+    pub(crate) fn layer_dictionaries(&self, owner: ConstOwner) -> Option<&str> {
+        let key = ConstKey {
+            table: TableId::xml(XmlDocument::LayerMaterial, "AttributeDictionaries", ""),
+            owner,
+            ordinal: 0,
+        };
+        std::str::from_utf8(&self.constants.get(&key)?.value).ok()
+    }
+
     /// The XML values of `owner` in `document` that `written` says of an
     /// element and a place are in the document written.
     pub(crate) fn placed_xml(
@@ -1220,6 +1349,15 @@ impl Carried {
             ordinal,
         };
         Some((key, &self.constants.get(&key)?.value))
+    }
+
+    /// The quality of the image of the material at `index`, which the
+    /// material shares with the one that holds it, and its key.
+    pub(crate) fn shared_quality(&self, index: usize) -> Option<(ConstKey, u32)> {
+        let owner = ConstOwner::Material(index);
+        let field = StreamField::DibQualityMaterial;
+        let (key, value) = self.stream_constant(field, OwnerKind::Material, owner, 0)?;
+        Some((key, shared_quality(value)?))
     }
 
     /// How many constants held for `model` are not among those `placed` in

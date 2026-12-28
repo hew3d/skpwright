@@ -111,7 +111,7 @@ fn bits(v: &Lengths) -> Vec<(&'static str, Vec<u64>)> {
 /// The lengths of the files whose doubles are all zero bits. Almost any run
 /// of bytes holds those, so the search below cannot witness them; their
 /// number is fixed, so that a getter that gives zero for another is told.
-const ALL_ZERO: usize = 1449;
+const ALL_ZERO: usize = 1458;
 
 #[test]
 fn the_stored_inches_are_given_and_written_back() {

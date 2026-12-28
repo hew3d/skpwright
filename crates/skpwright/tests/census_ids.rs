@@ -17,7 +17,7 @@ const STREAM: &str = "2017/box.skp";
 const STREAM_2013: &str = "2013/box.skp";
 
 fn env() -> WriteEnv {
-    WriteEnv::new(0, 0)
+    WriteEnv::new(0x7357_C10C, 0)
 }
 
 fn owners(leaves: &[Leaf]) -> BTreeSet<u32> {
@@ -142,4 +142,88 @@ fn a_stream_write_without_ids_maps_slots() {
             "vertex {v:#x} -> {w:#x}"
         );
     }
+}
+
+/// A stream file in which a definition and an edge hold one persistent id:
+/// the file and the id. The definition's preamble, which holds the id 0 in
+/// a written file, is given the edge's id in place.
+fn definition_holding_an_edges_id() -> (Vec<u8>, u32) {
+    let mut m = skpwright::Model::parse(&corpus_bytes("2017/blank-template-box.skp")).unwrap();
+    m.clear(skpwright::Entities::Root).unwrap();
+    m.remove_unplaced_groups();
+    let d = m
+        .add_definition("Holder", skpwright::DefinitionKind::Component)
+        .unwrap();
+    for within in [
+        skpwright::Entities::Definition(d),
+        skpwright::Entities::Root,
+    ] {
+        m.add_edge(within, [0.0; 3], [10.0, 0.0, 0.0]).unwrap();
+    }
+    let options = skpwright::WriteOptions::new()
+        .release(Release::R2017)
+        .env(env())
+        .unchecked();
+    let bytes = m.to_bytes(&options).unwrap().bytes;
+    let held = leaves(&bytes).unwrap();
+    let pid = ids_at(&held, "Edge17.pre.pid")[0];
+    assert!(pid != 0 && pid < 0x1_0000);
+    let [lo, hi, ..] = pid.to_le_bytes();
+    let encoded = match hi {
+        0 => vec![0x01, lo],
+        _ => vec![0x03, lo, hi],
+    };
+    for at in (0..bytes.len()).filter(|&at| bytes[at] == 0) {
+        let mut out = bytes.clone();
+        out.splice(at..=at, encoded.iter().copied());
+        let Ok(got) = leaves(&out) else { continue };
+        if got.len() == held.len()
+            && ids_at(&got, "Def17.space.pre.pid") == [pid]
+            && ids_at(&got, "Edge17.pre.pid") == ids_at(&held, "Edge17.pre.pid")
+        {
+            return (out, pid);
+        }
+    }
+    panic!("no preamble of the definition");
+}
+
+/// The first id of each leaf at `path`, in file order.
+fn ids_at(leaves: &[Leaf], path: &str) -> Vec<u32> {
+    leaves
+        .iter()
+        .filter(|l| l.path == path)
+        .map(|l| match &l.value {
+            LeafValue::Ids(v) => v[0],
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A definition as read writes the id it holds, though an edge holds it too;
+/// the edge keeps it, and neither write is a renumbering.
+#[test]
+fn a_stream_write_keeps_a_definition_id_an_edge_holds() {
+    let (bytes, pid) = definition_holding_an_edges_id();
+    let m = Model::parse(&bytes).unwrap();
+    let (written, _, ids) = m.to_stream_with_ids(Release::R2017, env()).unwrap();
+    assert_eq!(ids.map, BTreeMap::new());
+    let out = leaves(&written).unwrap();
+    assert_eq!(ids_at(&out, "Def17.space.pre.pid"), [pid]);
+    assert!(ids_at(&out, "Edge17.pre.pid").contains(&pid));
+}
+
+/// A definition changed since it was read gives the id up to the edge.
+#[test]
+fn a_renamed_definition_gives_up_an_id_an_edge_holds() {
+    let (bytes, pid) = definition_holding_an_edges_id();
+    let mut m = skpwright::Model::parse(&bytes).unwrap();
+    let id = m.definitions().next().unwrap();
+    m.definition_mut(id).unwrap().set_name("renamed").unwrap();
+    let options = skpwright::WriteOptions::new()
+        .release(Release::R2017)
+        .env(env())
+        .unchecked();
+    let out = leaves(&m.to_bytes(&options).unwrap().bytes).unwrap();
+    assert_ne!(ids_at(&out, "Def17.space.pre.pid"), [pid]);
+    assert!(ids_at(&out, "Edge17.pre.pid").contains(&pid));
 }

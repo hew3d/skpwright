@@ -15,7 +15,9 @@ use crate::{Entities, EntityId, Error, Model, Owner, OwnerId, RawModel, Watermar
 /// watermark images, environments and hatch patterns (§5.1, §16). Each
 /// list is keyed by the owner's place in its list, in order, and holds no
 /// 0; a watermark image is keyed by its name and image, which make it one
-/// record, however many styles show it. Not API: see
+/// record of a 2021+ file, however many styles show it. A stream file can
+/// hold several records of one name and image, whose ids stand in file
+/// order; which was whose is carried (`carried::WatermarkRecord`). Not API: see
 /// [`RawModel::object_ids`](crate::RawModel::object_ids).
 ///
 /// An id is content: it stays with its owner through an edit of the owner
@@ -90,14 +92,14 @@ impl ObjectIds {
         keyed(&self.hatch_patterns, at)
     }
 
-    /// Record the id of a watermark image, unless one is held for it.
+    /// Record the id of a watermark image, unless it is held for it.
     pub(crate) fn push_watermark(&mut self, watermark: &Watermark, id: u32) {
         self.push_watermark_print(watermark_print(None, watermark), id);
     }
 
     /// [`push_watermark`](Self::push_watermark) by the watermark's print.
     pub(crate) fn push_watermark_print(&mut self, print: crate::carried::Print, id: u32) {
-        if id != 0 && !self.watermarks.iter().any(|x| x.0 == print) {
+        if id != 0 && !self.watermarks.contains(&(print, id)) {
             self.watermarks.push((print, id));
         }
     }
@@ -192,8 +194,10 @@ macro_rules! claims {
 }
 
 impl<'m> Claims<'m> {
-    pub(crate) fn of(model: &'m RawModel) -> Claims<'m> {
-        let mut taken: HashSet<u32> = model.entity_pids().collect();
+    /// The claims of the objects of `model`, written with the entities it
+    /// lists and others of the ids `more`.
+    pub(crate) fn of(model: &'m RawModel, more: impl Iterator<Item = u32>) -> Claims<'m> {
+        let mut taken: HashSet<u32> = model.entity_pids().chain(more).collect();
         let mut kept = model.object_ids.clone();
         for id in kept.all_mut() {
             if *id != 0 && !taken.insert(*id) {
@@ -232,6 +236,17 @@ impl<'m> Claims<'m> {
         Claim {
             held: self.held.watermark(watermark),
             kept: self.kept.watermark(watermark),
+        }
+    }
+
+    /// Of a watermark whose own record held the id `held`, 0 for none.
+    pub(crate) fn watermark_record(&self, watermark: &Watermark, held: u32) -> Claim {
+        let print = watermark_print(None, watermark);
+        let mut ids = self.held.watermarks.iter().zip(&self.kept.watermarks);
+        let kept = ids.find(|(was, _)| **was == (print, held));
+        Claim {
+            held,
+            kept: kept.map_or(0, |(_, now)| now.1),
         }
     }
 }
@@ -380,8 +395,10 @@ fn count(m: &RawModel) -> Pids {
             *pids.held[space].entry(id).or_insert(0) += 1;
         }
     }
-    // A new entity takes no id of an object that is not one.
-    pids.greatest = pids.greatest.max(m.object_ids.max());
+    // A new entity takes no id of an object that is not one, nor of an edge
+    // the model does not list.
+    let endless = m.carried.endless_edges().map(|e| e.pid).max();
+    pids.greatest = (pids.greatest.max(m.object_ids.max())).max(endless.unwrap_or(0));
     pids
 }
 
@@ -558,7 +575,7 @@ impl Model {
     /// vertex. Nothing more changes once the greatest id is in use.
     pub fn make_persistent_ids_unique(&mut self) -> usize {
         // The fingerprints of carried values are taken anew once, at the end.
-        self.carry(Model::renew_pids)
+        self.carry(|m| m.carry_loops(Model::renew_pids))
     }
 
     fn renew_pids(&mut self) -> usize {
@@ -1225,6 +1242,7 @@ mod tests {
             guides: _,
             attributes: _,
             dictionaries: _,
+            edge_textures: _,
             classifications: _,
             images: _,
             thumbnail: _,

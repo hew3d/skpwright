@@ -13,9 +13,13 @@ const FILES: [&str; 4] = [
     "2027/attr-nested.skp",
 ];
 
-fn file(name: &str) -> RawModel {
+fn file_bytes(name: &str) -> Vec<u8> {
     let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
-    RawModel::parse(&std::fs::read(corpus.join(name)).unwrap()).unwrap()
+    std::fs::read(corpus.join(name)).unwrap()
+}
+
+fn file(name: &str) -> RawModel {
+    RawModel::parse(&file_bytes(name)).unwrap()
 }
 
 /// Every owner a dictionary can have but the settings and lists, a few of
@@ -150,9 +154,10 @@ fn filled(name: &str, bare: bool) -> Model {
 
     let mut c = Carried::default();
     let mut planes = Planes::default();
+    let mut keys = FaceKeys::default();
     for run in &m.geometry {
-        for face in &run.mesh.faces {
-            planes.read(Planes::print(face, &run.mesh.vertices), [1.0; 4]);
+        for key in keys.run(&run.mesh) {
+            planes.read(key, [1.0; 4]);
         }
     }
     c.read_planes(planes);
@@ -299,8 +304,8 @@ fn matched(m: &RawModel) -> BTreeMap<(&'static str, String), String> {
     if c.option_sets.is_some() {
         put("option_sets", String::new(), String::new());
     }
-    if c.print_options.is_some() {
-        put("print_options", String::new(), String::new());
+    if c.stream_option_sets.is_some() {
+        put("stream_option_sets", String::new(), String::new());
     }
     if let Some(k) = &c.display_records {
         put("display_records", String::new(), format!("{:?}", k.value));
@@ -457,15 +462,10 @@ fn an_id_given_to_an_owner_leaves_its_values() {
         });
         // Every plane is still found.
         let found = |m: &Model| -> usize {
-            let runs = m.raw.geometry.iter();
             let planes = &m.raw.carried.planes;
-            runs.map(|r| {
-                let faces = r.mesh.faces.iter();
-                faces
-                    .filter(|f| planes.get(f, &r.mesh.vertices).is_some())
-                    .count()
-            })
-            .sum()
+            let keys = FaceKeys::of(&m.raw);
+            let faces = keys.iter().flatten();
+            faces.filter(|&&key| planes.get(key).is_some()).count()
         };
         let faces: usize = m.raw.geometry.iter().map(|r| r.mesh.faces.len()).sum();
         assert_eq!((found(&m), found(&all)), (faces, faces), "{name}");
@@ -794,9 +794,14 @@ fn every_undecoded_field_is_listed_once() {
         let _ = match field {
             OpaqueField::DefinitionLayer
             | OpaqueField::DefinitionMiddle
+            | OpaqueField::EdgeWithoutVertices
             | OpaqueField::GuideTail
             | OpaqueField::LoopConvex
-            | OpaqueField::StyleItems => field.owner(),
+            | OpaqueField::LoopUses
+            | OpaqueField::SpaceDefinitions
+            | OpaqueField::SpaceMaterial
+            | OpaqueField::StyleItems
+            | OpaqueField::UnlistedEdges => field.owner(),
         };
     }
 }
@@ -823,16 +828,40 @@ fn undecoded_fields_follow_their_definition() {
     assert_eq!(m.carried.opaque_count(), 0);
 }
 
-/// The loop byte of a face follows its new fingerprint.
+/// The loop bytes of a face follow its new fingerprint.
 #[test]
-fn loop_flags_follow_their_face() {
-    let mut c = Carried::default();
+fn loop_values_follow_their_face() {
     let field = OpaqueField::LoopConvex;
     let value = OpaqueValue::Bytes(Box::new([0u8]));
+    let mut c = Carried::default();
     c.read_opaque_entity(field, 1, 1, value.clone());
     c.follow_plane(1, 2, 2, || false);
     assert_eq!(c.opaque_entity(field, 2, 1), Some(&value));
     assert!(c.opaque_entity(field, 1, 1).is_none());
+}
+
+/// An edge without vertices holds its slots and its id: a new layer does not
+/// take the slot of a removed one it was on, nor a new entity its id.
+#[test]
+fn an_edge_without_vertices_holds_its_slots_and_its_id() {
+    let mut m = Model::parse(&file_bytes("2017/blank-template-box.skp")).unwrap();
+    let layer = m.add_layer("Gone").unwrap();
+    let slot = m.layer_slot(layer).unwrap();
+    let edge = EndlessEdge {
+        pid: m.raw.max_pid() + 40,
+        flags: 0x06,
+        layer: slot,
+        material: 0,
+    };
+    let print = crate::archive_build::container_prints(&m.raw)[0];
+    let field = OpaqueField::EdgeWithoutVertices;
+    (m.raw.carried).read_opaque_entity(field, print, 0, OpaqueValue::Edge(edge));
+    m.forget_pids();
+    assert_eq!(m.raw.max_pid(), edge.pid);
+    assert_eq!(m.next_pid().unwrap(), edge.pid + 1);
+    m.remove_layer(layer).unwrap();
+    let held = *m.raw.carried.endless_edges().next().unwrap();
+    assert_eq!(held, EndlessEdge { layer: 0, ..edge });
 }
 
 /// Arcs without an id are told apart by their circles: center, radius and
@@ -866,4 +895,221 @@ fn concentric_circles_without_ids_are_told_apart() {
         arc: Some(wider),
     });
     assert_eq!(arcs.circles_lost(&m), 1);
+}
+
+/// Of faces of one print, the one that gets an id of its own and those after
+/// it keep their values.
+#[test]
+fn a_face_of_a_shared_print_leaves_with_its_values() {
+    let mut keys = FaceKeys::default();
+    let held: Vec<u64> = (0..3).map(|_| keys.next(1)).collect();
+    let field = OpaqueField::LoopConvex;
+    let value = |n: usize| OpaqueValue::Bytes([n as u8].into());
+    let mut c = Carried::default();
+    let (mut planes, mut as_read) = (Planes::default(), AsRead::default());
+    for (n, &key) in held.iter().enumerate() {
+        planes.read(key, [n as f64; 4]);
+        if n != 1 {
+            as_read.read_face_bits(key, 0x40 + n as u8);
+        }
+        c.read_opaque_entity(field, key, 1, value(n));
+    }
+    c.read_planes(planes);
+    c.read_as_read(as_read);
+    c.follow_shared(1, (1, 3), 9, 2);
+    for (key, n) in [(held[0], 0), (9, 1), (held[1], 2)] {
+        assert_eq!(c.planes.get(key), Some([n as f64; 4]));
+        let bits = if n == 1 { 0 } else { 0x40 + n as u8 };
+        assert_eq!(c.as_read.face_bits(key), bits);
+        assert_eq!(c.opaque_entity(field, key, 1), Some(&value(n)));
+    }
+    assert!(c.planes.get(held[2]).is_none());
+    assert!(c.opaque_entity(field, held[2], 1).is_none());
+}
+
+/// `2017/nested-3-deep.skp`, whose definition at `lister` of the file's list
+/// lists the one at `listed` in its own space.
+fn with_own_list(lister: usize, listed: usize) -> Vec<u8> {
+    use crate::stream_file::{Body, File17, Ptr};
+    let mut f = File17::read(&file_bytes("2017/nested-3-deep.skp")).unwrap();
+    let list = &mut f.space.definitions;
+    let id = list[listed].id().unwrap();
+    let mut table = crate::stream_file::flatten(&mut f);
+    let at = f.space.definitions[lister].id().unwrap();
+    let Some(Body::Def(d)) = table.get_mut(&at) else {
+        panic!("a definition");
+    };
+    d.space.definitions.push(Ptr::Ref(id));
+    crate::stream_file::write_flat_slots(&f, table).unwrap().0
+}
+
+/// For each definition by name, the names its own space lists.
+fn own_lists(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
+    use crate::stream_file::{Body, File17};
+    let (_, c) = File17::collect(bytes).unwrap();
+    let def = |id: &u32| match c.records.get(id) {
+        Some(Body::Def(d)) => Some(d),
+        _ => None,
+    };
+    let mut out: Vec<_> = (c.records.keys())
+        .filter_map(def)
+        .map(|d| {
+            let ids = d.space.definitions.iter().filter_map(|p| p.id());
+            let names = ids.filter_map(|id| Some(def(&id)?.name.text())).collect();
+            (d.name.text(), names)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn undecoded_replaced(notes: &[Note]) -> usize {
+    let kind = crate::NoteKind::CarriedValueReplaced(CarriedFamily::UndecodedField);
+    let mut of_kind = notes.iter().filter(|n| n.kind() == kind);
+    of_kind.next().map_or(0, |n| n.count().unwrap_or(0))
+}
+
+#[test]
+fn a_definitions_own_definition_list_follows_its_definitions() {
+    let options = crate::WriteOptions::new()
+        .release(crate::Release::R2017)
+        .unchecked();
+    let last = (file("2017/nested-3-deep.skp").definitions.len()) - 1;
+    let bytes = with_own_list(last, 0);
+    let read = own_lists(&bytes);
+    assert_eq!(read.iter().filter(|x| !x.1.is_empty()).count(), 1);
+    let mut m = Model::parse(&bytes).unwrap();
+    let written = m.to_bytes(&options).unwrap();
+    assert_eq!(own_lists(&written.bytes), read);
+    assert_eq!(undecoded_replaced(&written.notes), 0);
+
+    // The one listed renamed is still listed; the lister renamed is not as
+    // read.
+    let ids: Vec<_> = m.definitions().collect();
+    let named = |m: &Model, name: &str| {
+        let mut ids = ids.iter().copied();
+        ids.find(|&id| m.definition(id).unwrap().name() == name)
+            .unwrap()
+    };
+    let (lister, listed) = read.iter().find(|x| !x.1.is_empty()).unwrap().clone();
+    let (lister, listed) = (named(&m, &lister), named(&m, &listed[0]));
+    m.definition_mut(listed).unwrap().set_name("fresh").unwrap();
+    let written = m.to_bytes(&options).unwrap();
+    let lists = own_lists(&written.bytes);
+    assert!(lists.iter().any(|x| x.1 == ["fresh"]), "{lists:?}");
+
+    let mut without = m.clone();
+    without.remove_definition(listed).unwrap();
+    let written = without.to_bytes(&options).unwrap();
+    assert!(own_lists(&written.bytes).iter().all(|x| x.1.is_empty()));
+    assert_eq!(undecoded_replaced(&written.notes), 1);
+
+    m.definition_mut(lister).unwrap().set_name("other").unwrap();
+    let written = m.to_bytes(&options).unwrap();
+    assert!(own_lists(&written.bytes).iter().all(|x| x.1.is_empty()));
+    assert_eq!(undecoded_replaced(&written.notes), 1);
+}
+
+/// A list no order can put after its definitions: the lister is placed in
+/// the one it lists.
+#[test]
+fn a_definition_list_that_names_its_holder_is_left_out_and_counted() {
+    let last = (file("2017/nested-3-deep.skp").definitions.len()) - 1;
+    let m = Model::parse(&with_own_list(0, last)).unwrap();
+    let options = crate::WriteOptions::new()
+        .release(crate::Release::R2017)
+        .unchecked();
+    let written = m.to_bytes(&options).unwrap();
+    assert!(own_lists(&written.bytes).iter().all(|x| x.1.is_empty()));
+    assert_eq!(undecoded_replaced(&written.notes), 1);
+}
+
+/// `2017/nested-3-deep.skp` with its definitions listed the other way
+/// round, so that each holds the one it places inside its own entity list,
+/// and with another opacity on each definition's own layer.
+fn holding_each_other() -> Vec<u8> {
+    use crate::stream_file::{Body, File17};
+    let mut f = File17::read(&file_bytes("2017/nested-3-deep.skp")).unwrap();
+    let mut table = crate::stream_file::flatten(&mut f);
+    f.space.definitions.reverse();
+    for (n, p) in f.space.definitions.iter().enumerate() {
+        let Some(Body::Def(d)) = table.get(&p.id().unwrap()) else {
+            panic!("a definition");
+        };
+        let layer = d.space.layers[0].id().unwrap();
+        let Some(Body::Layer(l)) = table.get_mut(&layer) else {
+            panic!("a layer");
+        };
+        l.opacity = (n + 1) as f64 / 8.0;
+    }
+    crate::stream_file::write_flat_slots(&f, table).unwrap().0
+}
+
+/// The opacity of each definition's own layer, by the definition's name, in
+/// the order the file lists the definitions.
+fn own_opacities(bytes: &[u8]) -> Vec<(String, f64)> {
+    use crate::stream_file::{Body, File17};
+    let (f, c) = File17::collect(bytes).unwrap();
+    let ids = f.space.definitions.iter().map(|p| p.id().unwrap());
+    ids.map(|id| {
+        let Some(Body::Def(d)) = c.records.get(&id) else {
+            panic!("a definition");
+        };
+        let Some(Body::Layer(l)) = c.records.get(&d.space.layers[0].id().unwrap()) else {
+            panic!("a layer");
+        };
+        (d.name.text(), l.opacity)
+    })
+    .collect()
+}
+
+/// The write puts a nested definition before the one that holds it. The
+/// layer carried for each is found by its place in the model, which that
+/// order does not change.
+#[test]
+fn definitions_inside_others_keep_their_own_layers() {
+    let bytes = holding_each_other();
+    let mut read = own_opacities(&bytes);
+    assert!(read.len() > 2);
+    let m = Model::parse(&bytes).unwrap();
+    let names: Vec<&str> = m.raw.definitions.iter().map(|d| d.name.as_str()).collect();
+    let listed: Vec<&str> = read.iter().map(|x| x.0.as_str()).collect();
+    assert_eq!(names, listed, "the holder is read first");
+
+    let options = crate::WriteOptions::new()
+        .release(crate::Release::R2017)
+        .unchecked();
+    let written = m.to_bytes(&options).unwrap();
+    let mut now = own_opacities(&written.bytes);
+    assert_ne!(now, read, "written in another order");
+    let by_name = |v: &mut Vec<(String, f64)>| v.sort_by(|a, b| a.0.cmp(&b.0));
+    by_name(&mut now);
+    by_name(&mut read);
+    assert_eq!(now, read);
+    assert_eq!(undecoded_replaced(&written.notes), 0);
+}
+
+/// A carried layer that is not written is counted: of a renamed definition,
+/// and of definitions that changed places in the list of the model.
+#[test]
+fn an_own_layer_that_is_dropped_is_counted() {
+    let bytes = holding_each_other();
+    let options = crate::WriteOptions::new()
+        .release(crate::Release::R2017)
+        .unchecked();
+    let mut m = Model::parse(&bytes).unwrap();
+    let first = m.definitions().next().unwrap();
+    m.definition_mut(first).unwrap().set_name("fresh").unwrap();
+    let written = m.to_bytes(&options).unwrap();
+    assert_eq!(undecoded_replaced(&written.notes), 1);
+
+    let mut swapped = RawModel::parse(&bytes).unwrap();
+    swapped.definitions.swap(0, 1);
+    for link in &mut swapped.definition_links {
+        link.1 = [1, 0].get(link.1).copied().unwrap_or(link.1);
+    }
+    let env = crate::WriteEnv::new(1_700_000_000, 7);
+    let release = crate::Release::R2017;
+    let (_, notes, _) = swapped.to_stream_with_ids(release, env).unwrap();
+    assert_eq!(undecoded_replaced(&notes), 2);
 }

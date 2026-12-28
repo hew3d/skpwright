@@ -15,6 +15,9 @@
 use crate::builds;
 use crate::release::Release;
 
+/// The class of the dictionary block of a layer color's material.
+pub(crate) const LAYER_DICTIONARIES: &str = "layer material dictionaries";
+
 /// What a reader does with a value that differs from the row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handling {
@@ -176,6 +179,9 @@ pub(crate) enum StreamField {
     StyleThree,
     StyleEmpty,
     WatermarkZero,
+    /// `Watermark17.background`, which the writer takes from the
+    /// watermark's side of the list.
+    WatermarkBackground,
     PhotoZero,
     PhotoZero2,
     PhotoOne,
@@ -197,6 +203,8 @@ pub(crate) enum StreamField {
     /// The last two bytes of `Space.groups`; a file stores the second from
     /// `CLayerGroup` 3.
     SpaceGroupsTail,
+    /// The six bytes of a space's drawing base, its material and its layer
+    /// left out.
     SpaceDrawbase,
     AttrNamedFour,
     /// The quality of a JPEG no material holds. The owner is that of the
@@ -204,8 +212,12 @@ pub(crate) enum StreamField {
     /// current settings' watermarks), a definition (its thumbnail), a scene
     /// (its photo) or a style (its watermarks and stroke images).
     DibQuality,
-    /// The quality of a material's JPEG that is shared or above 100.
+    /// The quality of a material's JPEG that the material itself does not
+    /// hold: one another material's record holds too, or one above 100.
     DibQualityMaterial,
+    /// An image's subtype where its first bytes tell another or none. The
+    /// owner is that of the image, as of [`Self::DibQuality`], or a material.
+    DibSubtype,
     AxesShownModel,
     AxesDrawbaseModel,
     AxesDrawbaseScene,
@@ -223,7 +235,10 @@ pub(crate) enum StreamField {
     DimensionDefaults,
     /// The bytes of `text_defaults` no setting holds.
     TextDefaults,
+    /// A null pointer where the selected scene has a photo; another object is
+    /// reported.
     ViewPhoto,
+    /// The word that ends a file of releases 2018 to 2020.
     TailCount,
     /// The field of the view's rendering block at this offset of the 2017
     /// block, the tail after it counting from the block's length.
@@ -679,6 +694,13 @@ pub(crate) const ARCHIVE: &[ArchiveConstant] = &[
         at!(top; 0x01F8, 0x3A98, 0x3A99, 0x3C8C, 0x3C8F, 0x32C8, 0x32CB),
         &[],
         Layer,
+    ),
+    // 1 where the material is a placed image's own.
+    row(
+        "constant 0x32c8/0x32ca",
+        at!(top; 0x01F7, 0x30D4, 0x30D5, 0x32C8, 0x32CA),
+        Written::Derived,
+        Material,
     ),
     bytes(
         "constant 0x32c8/0x32cb",
@@ -1340,13 +1362,13 @@ pub(crate) const XML: &[XmlConstant] = &[
         ReportOnly,
     ),
     xml(
-        "constant layer material dictionaries",
+        LAYER_DICTIONARIES,
         LayerMaterial,
         "AttributeDictionaries",
         "",
         None,
         Layer,
-        ReportOnly,
+        Carry,
     ),
 ];
 
@@ -1465,7 +1487,7 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         F::TextureC,
         Literal::Derived,
         Material,
-        ReportOnly,
+        Carry,
     ),
     // The place of an attribute pointer: a second id follows (§8.3). A
     // back-reference to the layer's own container is expected too.
@@ -1509,7 +1531,7 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         F::LayerInternal,
         Literal::Derived,
         Layer,
-        ReportOnly,
+        Carry,
     ),
     // A back-reference to the style's own attribute container is expected
     // too (§16.8); the writer writes 0 for it.
@@ -1629,7 +1651,7 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         F::TextTailHidden,
         Literal::Derived,
         Entities(E::Text),
-        ReportOnly,
+        Carry,
     ),
     stream(
         "constant Ftc17.zero",
@@ -1684,6 +1706,13 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         "constant Watermark17.zero",
         F::WatermarkZero,
         when!(has_styles, Z1),
+        Style,
+        Carry,
+    ),
+    stream(
+        "watermark background byte",
+        F::WatermarkBackground,
+        Literal::Derived,
         Style,
         Carry,
     ),
@@ -1793,14 +1822,14 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         F::SpaceDrawbase,
         Literal::Derived,
         Definition,
-        ReportOnly,
+        Carry,
     ),
     stream(
         "constant Space.drawbase",
         F::SpaceDrawbase,
         Literal::Derived,
         File,
-        ReportOnly,
+        Carry,
     ),
     stream(
         "constant AttrNamed.four",
@@ -1838,11 +1867,46 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         Carry,
     ),
     stream(
+        "constant Dib.subtype",
+        F::DibSubtype,
+        Literal::Derived,
+        File,
+        Carry,
+    ),
+    stream(
+        "constant Dib.subtype",
+        F::DibSubtype,
+        Literal::Derived,
+        Definition,
+        Carry,
+    ),
+    stream(
+        "constant Dib.subtype",
+        F::DibSubtype,
+        Literal::Derived,
+        Scene,
+        Carry,
+    ),
+    stream(
+        "constant Dib.subtype",
+        F::DibSubtype,
+        Literal::Derived,
+        Style,
+        Carry,
+    ),
+    stream(
+        "constant Dib.subtype",
+        F::DibSubtype,
+        Literal::Derived,
+        Material,
+        Carry,
+    ),
+    stream(
         "constant material Dib.quality",
         F::DibQualityMaterial,
         Literal::Derived,
         Material,
-        ReportOnly,
+        Carry,
     ),
     stream(
         "constant Axes17.shown",
@@ -1970,14 +2034,14 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         F::ViewPhoto,
         Literal::Derived,
         File,
-        ReportOnly,
+        Carry,
     ),
     stream(
         "constant File17.tail_count",
         F::TailCount,
         Literal::Derived,
         File,
-        ReportOnly,
+        Carry,
     ),
     R55[0],
     R55[1],

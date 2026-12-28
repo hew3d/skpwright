@@ -43,12 +43,18 @@ pub(crate) struct Settings17 {
     pub(crate) style_items: Vec<Vec<crate::stream_file::StyleItem>>,
     /// The grammar's: the slot of each of `styles`.
     pub(crate) listed_styles: Vec<u32>,
+    /// The grammar's: the slot of the record of each watermark, by the style
+    /// that lists it, `None` for the current settings, and its place there.
+    pub(crate) watermark_slots: Vec<((Option<usize>, usize), u32)>,
     /// The grammar's: the current style's record.
     pub(crate) current_style: Option<CurrentStyle17>,
 }
 
 /// The current style's record (§10.8) as the grammar read it.
 pub(crate) struct CurrentStyle17 {
+    pub(crate) name: String,
+    /// In hex, as [`crate::Style::guid`] is.
+    pub(crate) guid: String,
     /// Its items as stored.
     pub(crate) held: Vec<crate::stream_file::StyleItem>,
     /// The display settings with the fields its items set.

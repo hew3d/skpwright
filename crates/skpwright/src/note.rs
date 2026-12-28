@@ -282,12 +282,17 @@ note_kinds! {
     /// texture, which a stream-container file has no place for beside the
     /// tint.
     TextureAverageColor: "average colors of textures",
+    /// Texture pins past the four that a stream-container file holds on each
+    /// side of a placement.
+    TexturePins: "texture pins past four a side",
     /// Images without a path.
     ImageWithoutPath: "images without a path",
     /// The engineering length format.
     EngineeringLengthFormat: "the engineering length format",
     /// Records and archive entries that were not read.
     UnreadRecords: "records that were not read",
+    /// Images whose first bytes tell no known format, written as JPEGs.
+    UnknownImageFormat: "images of an unknown format, written as JPEGs",
 }
 
 /// The kinds of [`NoteKind::ALL`].
@@ -330,6 +335,15 @@ impl NoteKind {
     pub const ALL: &'static [NoteKind] = &all_kinds();
 }
 
+/// The note of a write that leaves out the watermark `name`, for which the
+/// model holds no image.
+pub(crate) fn watermark_without_image(name: &str) -> Note {
+    Note::new(
+        NoteKind::WatermarkWithoutImage,
+        format!("watermark {name:?} has no image and is left out"),
+    )
+}
+
 #[cfg(test)]
 mod note_kind_tests {
     use super::*;
@@ -346,7 +360,7 @@ mod note_kind_tests {
         );
         let distinct: HashSet<NoteKind> = NoteKind::ALL.iter().copied().collect();
         assert_eq!(distinct.len(), NoteKind::ALL.len());
-        assert_eq!(PLAIN.len(), 56);
+        assert_eq!(PLAIN.len(), 58);
         for kind in NoteKind::ALL {
             assert!(!kind.describe().is_empty());
             assert!(!kind.describe().ends_with('.'));

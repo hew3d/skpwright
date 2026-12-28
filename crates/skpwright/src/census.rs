@@ -36,10 +36,14 @@
 //! pattern. Stream
 //! container: the persistent id of the object the field is in; an object
 //! with none (a material at 2017, an image) has a stand-in, [`SYNTHETIC`]
-//! plus its class and its ordinal among the objects of that class in the
-//! file. In a release that stores no persistent ids every object's owner id
-//! is [`LOCAL`] plus its store-map slot, the id the reader gives it; so is
+//! derived from a holder's identity and the field that points at it (for a
+//! named object, from its class and name; a dictionary also its name, a
+//! placement its position among the placements), the least of those over its
+//! holders. In a release that stores no persistent ids every entity's owner id
+//! is [`LOCAL`] plus its store-map slot, the id the reader gives it (a
+//! dictionary container, dictionary or placement is derived as above); so is
 //! that of an object whose id another object holds too ([`occurrences`]).
+//! An option set of an archive file is owned by a stand-in for its name.
 //!
 //! # Values
 //!
@@ -55,6 +59,7 @@
 //! their table. A tag of unknown type is an [`LeafValue::Int`] up to 8
 //! bytes (little-endian, unsigned) and [`LeafValue::Bytes`] past that.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -128,9 +133,23 @@ pub const LOCAL: u32 = 0x8000_0000;
 
 /// The leaves of a file of either container, in file order.
 pub fn leaves(bytes: &[u8]) -> Result<Vec<Leaf>, Error> {
+    let mut out = Vec::new();
+    leaves_into(bytes, &IdMap::new(), &mut |l| out.push(l))?;
+    Ok(out)
+}
+
+/// [`leaves`], each leaf handed to `sink` as it is made. `numbering` renames
+/// the ids of holders before the stand-in ids of the objects they hold are
+/// derived: for a written file, the written id of each entity to the
+/// source's, so that the two files derive one stand-in for one object.
+pub fn leaves_into(
+    bytes: &[u8],
+    numbering: &IdMap,
+    sink: &mut dyn FnMut(Leaf),
+) -> Result<(), Error> {
     match crate::detect_container(bytes) {
-        Container::Stream => stream_leaves(bytes),
-        Container::Archive => archive_leaves(bytes),
+        Container::Stream => stream_leaves(bytes, numbering, sink),
+        Container::Archive => archive_leaves(bytes, sink),
         Container::Unknown => Err(Error::not_sketchup("not a .skp file".into())),
     }
 }
@@ -315,16 +334,11 @@ pub struct Occurrence {
 /// persistent id, with the entity the reader made of each. Empty for an
 /// archive file and for a release that stores no ids.
 pub fn occurrences(bytes: &[u8]) -> Result<Vec<Occurrence>, Error> {
-    if crate::detect_container(bytes) != Container::Stream {
-        return Ok(Vec::new());
-    }
-    let f = File17::read(bytes)?;
-    if !f.release.has_pids() {
-        return Ok(Vec::new());
-    }
-    let mut s = Stream::new(&f);
-    s.file(&f);
-    let pid_of = pids_by_slot(&f);
+    Ok(parse_with_occurrences(bytes)?.1)
+}
+
+/// The model of `bytes` and its [`occurrences`], from one parse.
+pub fn parse_with_occurrences(bytes: &[u8]) -> Result<(crate::RawModel, Vec<Occurrence>), Error> {
     struct Restore(Option<HashMap<usize, crate::Owner>>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -339,18 +353,27 @@ pub fn occurrences(bytes: &[u8]) -> Result<Vec<Occurrence>, Error> {
         .with(|r| r.borrow_mut().take())
         .unwrap_or_default();
     drop(restore);
-    read?;
+    let model = read?;
+    if crate::detect_container(bytes) != Container::Stream {
+        return Ok((model, Vec::new()));
+    }
+    let mut f = File17::read(bytes)?;
+    if !f.release.has_pids() {
+        return Ok((model, Vec::new()));
+    }
+    let pid_of = pids_by_slot(&mut f);
+    let ident = identities(&f, &pid_of, &IdMap::new());
     let mut out: Vec<Occurrence> = placed
         .into_iter()
         .filter_map(|(slot, entity)| {
             let slot = u32::try_from(slot).ok()?;
-            let owner = *s.ident.get(&slot)?;
+            let owner = *ident.get(&slot)?;
             let pid = *pid_of.get(&slot)?;
             (owner != pid).then_some(Occurrence { entity, owner, pid })
         })
         .collect();
     out.sort_by_key(|o| o.owner);
-    Ok(out)
+    Ok((model, out))
 }
 
 /// The id map of a write of a stream file's model, per occurrence: `ids`
@@ -390,8 +413,30 @@ pub fn per_occurrence(ids: &WriteIds, occ: &[Occurrence]) -> IdMap {
     out
 }
 
+/// As [`per_occurrence`], with the written file's [`occurrences`]: a source
+/// occurrence whose entity is a written occurrence maps to that one's owner,
+/// so that objects that keep one shared id are not paired at random; those
+/// with no id and the others as [`per_occurrence`] maps them.
+pub fn per_occurrence_written(
+    ids: &WriteIds,
+    source: &[Occurrence],
+    written: &[Occurrence],
+) -> IdMap {
+    let mut out = per_occurrence(ids, source);
+    let by_entity: HashMap<crate::Owner, u32> =
+        written.iter().map(|o| (o.entity, o.owner)).collect();
+    // An object with no id is named by what it is, the same in both files;
+    // its place in the model is not its identity.
+    for o in source.iter().filter(|o| o.pid != 0) {
+        if let Some(&w) = by_entity.get(&o.entity) {
+            out.insert(o.owner, w);
+        }
+    }
+    out
+}
+
 /// The persistent id the preamble of each object holds, by slot.
-fn pids_by_slot(f: &File17) -> HashMap<u32, u32> {
+fn pids_by_slot(f: &mut File17) -> HashMap<u32, u32> {
     fn visit(p: &mut Ptr, out: &mut HashMap<u32, u32>) {
         if let Ptr::New(o) = p {
             if let Some(pre) = o.body.pre() {
@@ -402,9 +447,8 @@ fn pids_by_slot(f: &File17) -> HashMap<u32, u32> {
             }
         }
     }
-    let mut f = f.clone();
     let mut out = HashMap::new();
-    for p in crate::stream_file::file_ptrs(&mut f) {
+    for p in crate::stream_file::file_ptrs(f) {
         visit(p, &mut out);
     }
     out
@@ -439,68 +483,309 @@ pub(crate) fn slot_map(built: &File17, slots: &HashMap<u32, u32>) -> IdMap {
 
 // ---------------------------------------------------------------- stream
 
-fn stream_leaves(bytes: &[u8]) -> Result<Vec<Leaf>, Error> {
-    let f = File17::read(bytes)?;
-    let mut s = Stream::new(&f);
+fn stream_leaves(bytes: &[u8], numbering: &IdMap, sink: &mut dyn FnMut(Leaf)) -> Result<(), Error> {
+    let mut f = File17::read(bytes)?;
+    let pid_of = pids_by_slot(&mut f);
+    let ident = identities(&f, &pid_of, numbering);
+    drop(pid_of);
+    let mut s = Stream::new(&f, Walk::Emit { ident, sink });
     s.file(&f);
-    let Stream {
-        mut out,
-        ident,
-        pending,
-        ..
-    } = s;
-    for (leaf, k, slot) in pending {
-        if let LeafValue::Ids(ids) = &mut out[leaf].value {
-            // A reference names an object the file holds (the grammar
-            // refuses one that does not).
-            ids[k] = ident.get(&slot).copied().unwrap_or(u32::MAX);
-        }
+    Ok(())
+}
+
+/// The owner id of every object of the file, by slot (design D12): an
+/// identity-only walk, then the stand-in of each object the file does not
+/// name by an id.
+fn identities(f: &File17, pid_of: &HashMap<u32, u32>, numbering: &IdMap) -> HashMap<u32, u32> {
+    let mut count: HashMap<u32, u32> = HashMap::new();
+    for &pid in pid_of.values().filter(|&&p| p != 0) {
+        *count.entry(pid).or_default() += 1;
     }
-    Ok(out)
-}
-
-struct Stream {
-    out: Vec<Leaf>,
-    path: String,
-    owner: Option<u32>,
-    /// Object id (store-map slot) to owner id.
-    ident: HashMap<u32, u32>,
-    ordinal: HashMap<&'static str, u32>,
-    /// References to resolve once every object has its owner id: the leaf,
-    /// the position in its list, the slot.
-    pending: Vec<(usize, usize, u32)>,
-    /// Whether display-settings blocks have the 2017 layout, so that the
-    /// display settings' table names their bytes.
-    named_rendering: bool,
-    /// A release that stores no persistent ids (§14): an object's owner id
-    /// is its store-map slot, as the reader's entity id is.
-    slots: bool,
-    /// The persistent ids more than one object holds: such an object's
-    /// owner id is its slot, as in a release without ids, so that each is
-    /// its own owner (`per_occurrence` maps it).
-    shared: std::collections::HashSet<u32>,
-}
-
-impl Stream {
-    fn new(f: &File17) -> Stream {
-        let mut count: HashMap<u32, u32> = HashMap::new();
-        for pid in pids_by_slot(f).into_values().filter(|&p| p != 0) {
-            *count.entry(pid).or_default() += 1;
-        }
-        Stream {
-            out: Vec::new(),
-            path: "File17".to_string(),
-            owner: None,
-            ident: HashMap::new(),
-            ordinal: HashMap::new(),
-            pending: Vec::new(),
-            named_rendering: f.display_release() >= crate::Release::R2017,
-            slots: !f.release.has_pids(),
+    let mut s = Stream::new(
+        f,
+        Walk::Identify(Graph {
             shared: count
                 .into_iter()
                 .filter(|&(_, n)| n > 1)
                 .map(|(p, _)| p)
                 .collect(),
+            slots: !f.release.has_pids(),
+            ..Graph::default()
+        }),
+    );
+    s.file(f);
+    let Walk::Identify(g) = s.walk else {
+        unreachable!()
+    };
+    g.resolve(numbering)
+}
+
+/// The walk of a stream file: to learn who holds what, or to emit leaves.
+enum Walk<'a> {
+    Identify(Graph),
+    Emit {
+        ident: HashMap<u32, u32>,
+        sink: &'a mut dyn FnMut(Leaf),
+    },
+}
+
+/// What the identity walk learns of the objects.
+#[derive(Default)]
+struct Graph {
+    /// The persistent ids more than one object holds: such an object's
+    /// owner id is its slot, as in a release without ids, so that each is
+    /// its own owner (`per_occurrence` maps it).
+    shared: std::collections::HashSet<u32>,
+    /// A release that stores no persistent ids (§14).
+    slots: bool,
+    /// Objects the file names: slot to owner id.
+    fixed: HashMap<u32, u32>,
+    /// Objects it does not: slot to what their stand-in is made of.
+    loose: HashMap<u32, Loose>,
+    /// The holders of the loose objects that have no name of their own:
+    /// (object, holder slot or 0 for the file, hash of the field, position).
+    held: Vec<(u32, u32, u64, u32)>,
+}
+
+struct Loose {
+    class: &'static str,
+    /// A hash of the object's name, where the class has one.
+    name: Option<u64>,
+    /// Whether the name alone identifies it (its holders do not).
+    by_name: bool,
+    placement: bool,
+    /// The holder that writes it: the first to point at it. Pointers back
+    /// from what it holds come later.
+    born: Option<u32>,
+}
+
+/// The classes whose objects have a name that identifies them among their
+/// class, whoever holds them.
+fn own_name(b: &Body) -> Option<String> {
+    Some(match b {
+        Body::Material(v) => v.name.text(),
+        Body::Layer(v) => v.name.text(),
+        Body::Def(v) => v.name.text(),
+        Body::Style(v) => v.name.text(),
+        Body::LineStyle(v) => v.name.text(),
+        Body::LayerGroup(v) => v.name.text(),
+        Body::Scene(v) => v.name.text(),
+        Body::Font(v) => format!("{}\u{0}{}", v.name.text(), hex(&v.tail)),
+        Body::Watermark(v) => format!("{}\u{0}{}", v.name.text(), v.time),
+        _ => return None,
+    })
+}
+
+fn mix(parts: &[u64]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for p in parts {
+        for b in p.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    // FNV's low bits are weak; the ids are its remainder.
+    h ^= h >> 31;
+    h = h.wrapping_mul(0x7fb5_d329_728e_a185);
+    h ^ (h >> 27)
+}
+
+/// The stand-ins of one class: the range [`SYNTHETIC`] to [`LOCAL`] is cut
+/// into 64, one for each class, so that two stand-ins tell whether they are
+/// of one class.
+const CLASS_BITS: u32 = 23;
+const STAND_INS: u32 = 1 << CLASS_BITS;
+
+/// The stand-ins given so far, each by the hash of what names an object: the
+/// place of its class's range it hashes to, or the next free one. Equal hashes must
+/// come one after another, in the order of the objects.
+#[derive(Default)]
+struct StandIns {
+    taken: std::collections::HashSet<u32>,
+    /// The last class and hash, and where the next of them starts to look.
+    last: Option<(u32, u64, u32)>,
+}
+
+impl StandIns {
+    fn give(&mut self, class: &str, hash: u64) -> u32 {
+        let class = CLASSES.iter().position(|c| *c == class).unwrap_or(63) as u32;
+        let mut at = match self.last {
+            Some((c, h, next)) if (c, h) == (class, hash) => next,
+            _ => (hash % u64::from(STAND_INS)) as u32,
+        };
+        let mut tries = 0;
+        while !self.taken.insert(class << CLASS_BITS | at) {
+            at = (at + 1) % STAND_INS;
+            tries += 1;
+            assert!(
+                tries < STAND_INS,
+                "more than {STAND_INS} objects of one class"
+            );
+        }
+        self.last = Some((class, hash, (at + 1) % STAND_INS));
+        SYNTHETIC + (class << CLASS_BITS | at)
+    }
+}
+
+impl Graph {
+    fn add(&mut self, o: &Obj, own_layer: bool) {
+        let slot = o.id;
+        let pre = o.body.pre();
+        let dependent = matches!(
+            o.body,
+            Body::AttrContainer(_) | Body::AttrNamed(_) | Body::Ftc(_)
+        ) || pre.is_none();
+        let fixed = match pre {
+            _ if self.slots && !dependent => Some(LOCAL + (slot & 0x7FFF_FFFF)),
+            _ if self.slots => None,
+            Some(pre) if pre.pid == 0 => None,
+            Some(pre) if self.shared.contains(&pre.pid) => Some(LOCAL + (slot & 0x7FFF_FFFF)),
+            Some(pre) => Some(pre.pid),
+            None => None,
+        };
+        match fixed {
+            Some(id) => {
+                self.fixed.insert(slot, id);
+            }
+            None => {
+                let name = match &o.body {
+                    Body::AttrNamed(v) => Some(hash(v.name.text().as_bytes())),
+                    b => own_name(b).map(|n| hash(n.as_bytes())),
+                };
+                self.loose.insert(
+                    slot,
+                    Loose {
+                        class: o.body.class_name(),
+                        name,
+                        by_name: name.is_some()
+                            && !matches!(o.body, Body::AttrNamed(_))
+                            && !(own_layer && matches!(o.body, Body::Layer(_))),
+                        placement: matches!(o.body, Body::Ftc(_)),
+                        born: None,
+                    },
+                );
+            }
+        }
+    }
+
+    /// The object in `slot` is pointed at by `holder` through the field.
+    fn hold(&mut self, slot: u32, holder: u32, field: u64, at: u32) {
+        if let Some(l) = self.loose.get_mut(&slot).filter(|l| !l.by_name) {
+            l.born.get_or_insert(holder);
+            self.held.push((slot, holder, field, at));
+        }
+    }
+
+    /// The owner id of every object. A stand-in is made of the holder's, so
+    /// objects are resolved in layers: those held by named objects first.
+    fn resolve(mut self, numbering: &IdMap) -> HashMap<u32, u32> {
+        // A slot of the written file that the numbering does not take back
+        // to the source is no slot of the source: it is put past every id,
+        // so that no stand-in is made of the source's object there.
+        let renamed = |id: u32| match numbering.get(&id) {
+            Some(&s) => u64::from(s),
+            None if id >= LOCAL && !numbering.is_empty() => u64::from(id) | 1 << 32,
+            None => u64::from(id),
+        };
+        let mut out = std::mem::take(&mut self.fixed);
+        let mut stand_ins = StandIns::default();
+        // Named objects, in the order of their names' hashes.
+        let mut named: Vec<(u64, u32)> = self
+            .loose
+            .iter()
+            .filter(|(_, l)| l.by_name)
+            .map(|(&slot, l)| (mix(&[hash(l.class.as_bytes()), l.name.unwrap_or(0)]), slot))
+            .collect();
+        named.sort_unstable();
+        for (h, slot) in named {
+            out.insert(slot, stand_ins.give(self.loose[&slot].class, h));
+        }
+        self.held.sort_unstable();
+        let mut left: Vec<u32> = self
+            .loose
+            .keys()
+            .copied()
+            .filter(|s| !out.contains_key(s))
+            .collect();
+        left.sort_unstable();
+        while !left.is_empty() {
+            let mut ready: Vec<(u64, u32)> = Vec::new();
+            let mut later = Vec::new();
+            for &slot in &left {
+                let l = &self.loose[&slot];
+                // An object waits for the one that writes it only: what it
+                // holds itself may point back at it.
+                let waits = l
+                    .born
+                    .is_some_and(|h| self.loose.contains_key(&h) && !out.contains_key(&h));
+                if waits {
+                    later.push(slot);
+                    continue;
+                }
+                let from = self.held.partition_point(|h| h.0 < slot);
+                let mut least: Option<u64> = None;
+                for &(_, holder, field, at) in self.held[from..].iter().take_while(|h| h.0 == slot)
+                {
+                    let id = match holder {
+                        0 => Some(0),
+                        h => out.get(&h).map(|&i| renamed(i)),
+                    };
+                    let Some(id) = id else { continue };
+                    // A placement is told by its place among the
+                    // placements, another object by its name, else by its
+                    // place in the field.
+                    let disc = match (l.placement, l.name) {
+                        (false, Some(n)) => n,
+                        _ => u64::from(at),
+                    };
+                    let h = mix(&[hash(l.class.as_bytes()), id, field, disc]);
+                    least = Some(least.map_or(h, |x| x.min(h)));
+                }
+                let h = least.unwrap_or_else(|| mix(&[hash(l.class.as_bytes())]));
+                ready.push((h, slot));
+            }
+            if ready.is_empty() {
+                // Objects that hold each other: by class alone.
+                ready = later
+                    .drain(..)
+                    .map(|s| (mix(&[hash(self.loose[&s].class.as_bytes())]), s))
+                    .collect();
+            }
+            ready.sort_unstable();
+            for (h, slot) in ready {
+                out.insert(slot, stand_ins.give(self.loose[&slot].class, h));
+            }
+            left = later;
+        }
+        out
+    }
+}
+
+struct Stream<'a> {
+    walk: Walk<'a>,
+    path: String,
+    owner: Option<u32>,
+    /// The slot of the object being walked, 0 outside one.
+    holder: u32,
+    /// The release whose layout the display-settings blocks have.
+    display: crate::Release,
+    /// Whether they hold the whole 2017 block, so that the display
+    /// settings' table names their bytes.
+    named_rendering: bool,
+    /// Whether they hold the fog's lengths where the 2017 layout does.
+    fog_in_place: bool,
+}
+
+impl<'a> Stream<'a> {
+    fn new(f: &File17, walk: Walk<'a>) -> Stream<'a> {
+        Stream {
+            walk,
+            path: "File17".to_string(),
+            owner: None,
+            holder: 0,
+            display: f.display_release(),
+            named_rendering: f.display_release() >= crate::Release::R2017,
+            fog_in_place: f.display_release() >= crate::Release::R6,
         }
     }
 }
@@ -556,14 +841,17 @@ fn le_u32(b: &[u8], at: usize) -> u32 {
         .map_or(0, u32::from_le_bytes)
 }
 
-impl Stream {
+impl Stream<'_> {
     fn put(&mut self, name: &str, value: LeafValue) {
+        let Walk::Emit { sink, .. } = &mut self.walk else {
+            return;
+        };
         let path = if name.is_empty() {
             self.path.clone()
         } else {
             format!("{}.{name}", self.path)
         };
-        self.out.push(Leaf {
+        sink(Leaf {
             path,
             owner: self.owner,
             value,
@@ -614,51 +902,64 @@ impl Stream {
         self.ptrs(name, std::slice::from_ref(p));
     }
     fn ptrs(&mut self, name: &str, v: &[Ptr]) {
-        let leaf = self.out.len();
-        let mut ids = Vec::with_capacity(v.len());
-        for (k, p) in v.iter().enumerate() {
-            ids.push(match p {
-                Ptr::Null => 0,
-                Ptr::Ref(slot) => {
-                    self.pending.push((leaf, k, *slot));
-                    0
+        match &mut self.walk {
+            Walk::Identify(g) => {
+                let field = mix(&[hash(self.path.as_bytes()), hash(name.as_bytes())]);
+                // The definition's own layers, all named as the default
+                // one: told apart by the definition that holds them.
+                let own_layers = self.path == "Def17.space" && name == "layers";
+                let mut placements = 0;
+                for (k, p) in v.iter().enumerate() {
+                    let slot = match p {
+                        Ptr::Null => continue,
+                        Ptr::Ref(slot) => *slot,
+                        Ptr::New(o) => {
+                            g.add(o, own_layers);
+                            o.id
+                        }
+                    };
+                    let at = match g.loose.get(&slot) {
+                        Some(l) if l.placement => {
+                            placements += 1;
+                            placements - 1
+                        }
+                        _ => k as u32,
+                    };
+                    g.hold(slot, self.holder, field, at);
                 }
-                Ptr::New(o) => self.identity(o),
-            });
+            }
+            Walk::Emit { ident, .. } => {
+                let ids = v
+                    .iter()
+                    .map(|p| match p {
+                        Ptr::Null => 0,
+                        // A reference names an object the file holds (the
+                        // grammar refuses one that does not).
+                        Ptr::Ref(slot) => ident.get(slot).copied().unwrap_or(u32::MAX),
+                        Ptr::New(o) => ident.get(&o.id).copied().unwrap_or(u32::MAX),
+                    })
+                    .collect();
+                self.put(name, LeafValue::Ids(ids));
+            }
         }
-        self.put(name, LeafValue::Ids(ids));
         for p in v {
             if let Ptr::New(o) = p {
                 self.object(o);
             }
         }
     }
-    fn identity(&mut self, o: &Obj) -> u32 {
-        if let Some(&id) = self.ident.get(&o.id) {
-            return id;
-        }
-        let id = match o.body.pre() {
-            _ if self.slots => LOCAL + (o.id & 0x7FFF_FFFF),
-            Some(pre) if self.shared.contains(&pre.pid) => LOCAL + (o.id & 0x7FFF_FFFF),
-            Some(pre) if pre.pid != 0 => pre.pid,
-            _ => {
-                let class = o.body.class_name();
-                let k = CLASSES.iter().position(|c| *c == class).unwrap_or(63) as u32;
-                let n = self.ordinal.entry(class).or_insert(0);
-                *n += 1;
-                SYNTHETIC + (k << 20) + (*n & 0xF_FFFF)
-            }
-        };
-        self.ident.insert(o.id, id);
-        id
-    }
     fn object(&mut self, o: &Obj) {
-        let id = self.identity(o);
+        let id = match &self.walk {
+            Walk::Emit { ident, .. } => ident.get(&o.id).copied(),
+            Walk::Identify(_) => None,
+        };
         let path = std::mem::replace(&mut self.path, struct_name(&o.body).to_string());
-        let owner = self.owner.replace(id);
+        let owner = std::mem::replace(&mut self.owner, id);
+        let holder = std::mem::replace(&mut self.holder, o.id);
         self.body(&o.body);
         self.path = path;
         self.owner = owner;
+        self.holder = holder;
     }
 
     fn pre(&mut self, name: &str, v: &Pre) {
@@ -895,15 +1196,39 @@ impl Stream {
     }
     fn rendering(&mut self, v: &Rendering17) {
         let Rendering17 { pre, fields } = v;
-        let named = self.named_rendering;
+        let (named, display) = (self.named_rendering, self.display);
+        let fog = self.fog_in_place;
         self.within("rendering", |s| {
             s.pre("pre", pre);
             let b = &fields.0;
             if !named || b.len() < RENDERING_LEN {
-                s.bytes("fields", b);
+                // From release 6 on the block holds the fog's two lengths at
+                // their 2017 offsets: they are one f64 each, not eight bytes.
+                if fog && b.len() >= 109 {
+                    for (i, x) in b.iter().enumerate() {
+                        match i {
+                            93 => s.float("fog_start_m", le_f64(b, i)),
+                            101 => s.float("fog_end_m", le_f64(b, i)),
+                            94..=100 | 102..=108 => {}
+                            _ => s.int(&format!("fields[{i}]"), *x),
+                        }
+                    }
+                } else {
+                    s.bytes("fields", b);
+                }
                 return;
             }
-            let mut covered = vec![false; b.len()];
+            // Releases after 2017 insert bytes (§14.5): a byte is named by
+            // its place in the 2017 block, an inserted one by its place
+            // after that block, in the order the releases added them.
+            let mut place: Vec<usize> = (display.rendering_parts().iter())
+                .flat_map(|&(from, to)| from..to)
+                .collect();
+            let known = place.iter().max().map_or(0, |last| last + 1);
+            place.extend(known..known + b.len().saturating_sub(place.len()));
+            let block: std::collections::BTreeMap<usize, u8> =
+                place.into_iter().zip(b.iter().copied()).collect();
+            let mut covered = std::collections::BTreeSet::new();
             for f in RO_FIELDS {
                 let Some(off) = f.off17 else { continue };
                 let n = match f.kind {
@@ -911,22 +1236,21 @@ impl Stream {
                     RoKind::U32 | RoKind::Rgba | RoKind::F32 => 4,
                     RoKind::F64 => 8,
                 };
-                let Some(v) = b.get(off..off + n) else {
-                    continue;
-                };
-                covered[off..off + n].iter_mut().for_each(|c| *c = true);
+                let v: Option<Vec<u8>> = (off..off + n).map(|at| block.get(&at).copied()).collect();
+                let Some(v) = v else { continue };
+                covered.extend(off..off + n);
                 let value = match f.kind {
                     RoKind::Bool => LeafValue::Int(v[0] as i128),
-                    RoKind::U32 | RoKind::Rgba => LeafValue::Int(le_u32(v, 0) as i128),
+                    RoKind::U32 | RoKind::Rgba => LeafValue::Int(le_u32(&v, 0) as i128),
                     RoKind::F32 => {
                         LeafValue::Float(f32::from_le_bytes([v[0], v[1], v[2], v[3]]) as f64)
                     }
-                    RoKind::F64 => LeafValue::Float(le_f64(v, 0)),
+                    RoKind::F64 => LeafValue::Float(le_f64(&v, 0)),
                 };
                 s.put(f.name, value);
             }
-            for (i, x) in b.iter().enumerate() {
-                if !covered[i] {
+            for (i, x) in &block {
+                if !covered.contains(i) {
                     s.int(&format!("fields[{i}]"), *x);
                 }
             }
@@ -1529,6 +1853,10 @@ impl Stream {
 
     fn option_sets(&mut self, v: &[OptionSet]) {
         for OptionSet { name, entries } in v {
+            // A set with no entries has a leaf, so that its removal shows.
+            if entries.is_empty() {
+                self.int(&format!("option_sets[{}]", name.text()), 0);
+            }
             self.entries(&format!("option_sets[{}].entries", name.text()), entries);
         }
     }
@@ -1646,13 +1974,30 @@ impl Stream {
 
 // ---------------------------------------------------------------- archive
 
-fn archive_leaves(bytes: &[u8]) -> Result<Vec<Leaf>, Error> {
+/// Where the archive walks put their leaves.
+trait Sink {
+    fn push(&mut self, leaf: Leaf);
+}
+
+impl Sink for Vec<Leaf> {
+    fn push(&mut self, leaf: Leaf) {
+        Vec::push(self, leaf);
+    }
+}
+
+impl<F: FnMut(Leaf) + ?Sized> Sink for &mut F {
+    fn push(&mut self, leaf: Leaf) {
+        self(leaf);
+    }
+}
+
+fn archive_leaves(bytes: &[u8], sink: &mut dyn FnMut(Leaf)) -> Result<(), Error> {
     let doc = crate::ArchiveDocument::open(bytes)?;
-    let mut out = vec![Leaf {
+    sink(Leaf {
         path: "header/version".to_string(),
         owner: None,
         value: LeafValue::Str(doc.version().to_string()),
-    }];
+    });
     let names: Vec<String> = doc.entry_names().into_iter().map(String::from).collect();
     // Every top-level record: the reader takes the first and does not
     // refuse a file for the others, so neither does the census.
@@ -1666,10 +2011,52 @@ fn archive_leaves(bytes: &[u8]) -> Result<Vec<Leaf>, Error> {
             folders.entry(folder).or_insert(id);
         }
     }
+    // A reference to a binary entry is read as the entry's content: the
+    // entry's name is free as long as every reference finds the same bytes
+    // (design "After the diagnosis", entry names). A reference that names
+    // nothing stays the string.
+    let entries: HashMap<&str, String> = names
+        .iter()
+        .filter(|n| !n.ends_with(".dat") && !n.ends_with(".xml"))
+        .map(|n| {
+            let data = doc.entry(n).unwrap_or_default();
+            let to = format!("@entry {} {:x}", data.len(), hash(data));
+            (n.as_str(), to)
+        })
+        .collect();
     for name in &names {
+        // A record names an entry by its whole name; an XML image by `path`,
+        // relative to the document's folder. `file_name` and the other
+        // names a getter returns are not references and stay as written: so
+        // does the `path` of a physically based material's slot, a hatch
+        // pattern and an environment, which leaves the image of a material's
+        // plain texture and those of a style.
+        let folder = name.rsplit_once('/').map_or("", |x| x.0);
+        let is_xml = name.ends_with(".xml");
+        let entries = &entries;
+        let mut resolve = |mut l: Leaf| {
+            if let LeafValue::Str(s) = &l.value {
+                let to = if !is_xml {
+                    entries.get(s.as_str())
+                } else if l.path.ends_with("@path")
+                    && (folder.starts_with("styles/") || l.path.contains("/images/image"))
+                {
+                    let file = s.strip_prefix("./").unwrap_or(s);
+                    entries.get(format!("{folder}/{file}").as_str())
+                } else {
+                    None
+                };
+                if let Some(to) = to {
+                    l.value = LeafValue::Str(to.clone());
+                }
+            }
+            sink(l);
+        };
+        let mut sink: &mut dyn FnMut(Leaf) = &mut resolve;
         if name == "model.dat" {
             for tree in &trees {
-                records(&mut out, &mut name.clone(), tree, None, 0);
+                let mut sets = OptionSets::default();
+                records(&mut sink, &mut name.clone(), tree, None, 0, &mut sets);
             }
             continue;
         }
@@ -1682,23 +2069,36 @@ fn archive_leaves(bytes: &[u8]) -> Result<Vec<Leaf>, Error> {
             Some((path, id)) => (path, Some(id)),
             None => (name.clone(), None),
         };
-        let start = out.len();
+        let mut any = false;
+        let mut owned = |mut l: Leaf| {
+            any = true;
+            if owner.is_some() {
+                l.owner = owner;
+            }
+            sink(l);
+        };
+        let mut owned: &mut dyn FnMut(Leaf) = &mut owned;
         if name.ends_with(".dat") {
-            dat_records(&mut out, &mut path, data, 0);
+            dat_records(&mut owned, &mut path, data, 0);
         } else if name.ends_with(".xml") {
-            xml(&mut out, &mut path, &String::from_utf8_lossy(data), &[], "");
-        } else {
-            out.push(Leaf {
+            xml(
+                &mut owned,
+                &mut path,
+                &String::from_utf8_lossy(data),
+                &[],
+                "",
+            );
+        }
+        // Another entry, and one that holds nothing its name promises.
+        if !any {
+            sink(Leaf {
                 path,
-                owner: None,
+                owner,
                 value: bytes_value(data),
             });
         }
-        if owner.is_some() {
-            out[start..].iter_mut().for_each(|l| l.owner = owner);
-        }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The archive folders that belong to one owner (X5): `materials/<f>/` of
@@ -1709,12 +2109,14 @@ fn archive_leaves(bytes: &[u8]) -> Result<Vec<Leaf>, Error> {
 /// this. Each to the owner's persistent id.
 fn folder_owners(tree: &Record) -> HashMap<String, u32> {
     let mut out = HashMap::new();
-    let mut stack = vec![(tree.clone(), 0)];
+    // Records the walk parsed itself are owned; the tree's are borrowed, so
+    // that no level is copied.
+    let mut stack: Vec<(Cow<Record>, usize)> = vec![(Cow::Borrowed(tree), 0)];
     while let Some((r, depth)) = stack.pop() {
-        let r = match &r.body {
+        let r: Cow<Record> = match &r.body {
             RBody::Leaf(b) if READ_AS_RECORDS.contains(&r.tag) && depth <= MAX_DEPTH => {
                 match descend(r.tag, b) {
-                    Some(d) => d,
+                    Some(d) => Cow::Owned(d),
                     None => continue,
                 }
             }
@@ -1753,8 +2155,16 @@ fn folder_owners(tree: &Record) -> HashMap<String, u32> {
                 }
             }
         }
-        if let RBody::Kids(kids) = &r.body {
-            stack.extend(kids.iter().map(|k| (k.clone(), depth + 1)));
+        match r {
+            Cow::Borrowed(Record {
+                body: RBody::Kids(kids),
+                ..
+            }) => stack.extend(kids.iter().map(|k| (Cow::Borrowed(k), depth + 1))),
+            Cow::Owned(Record {
+                body: RBody::Kids(kids),
+                ..
+            }) => stack.extend(kids.into_iter().map(|k| (Cow::Owned(k), depth + 1))),
+            _ => {}
         }
     }
     out
@@ -1812,7 +2222,7 @@ const META_CONTAINERS: &[u16] = &[0x0064, 0x0067, 0x0068, 0x0078, 0x00C8, 0x00C9
 /// The records of a `.dat` entry other than `model.dat`: `meta/meta.dat`,
 /// whose containers are its own. Bytes that do not tile as records are one
 /// leaf.
-fn dat_records(out: &mut Vec<Leaf>, path: &mut String, data: &[u8], depth: usize) {
+fn dat_records(out: &mut dyn Sink, path: &mut String, data: &[u8], depth: usize) {
     let mut i = 0;
     while i < data.len() {
         let n = path.len();
@@ -1854,7 +2264,24 @@ fn own_id(r: &Record) -> Option<u32> {
     None
 }
 
-fn records(out: &mut Vec<Leaf>, path: &mut String, r: &Record, owner: Option<u32>, depth: usize) {
+/// The stand-ins of the option sets walked, by name.
+#[derive(Default)]
+struct OptionSets {
+    stand_ins: StandIns,
+}
+
+/// The option set record (`0x61a8 > 0x61a9`): its name is `0x61ab`.
+const OPTION_SET_LIST: u16 = 0x61A9;
+const OPTION_SET_NAME: u16 = 0x61AB;
+
+fn records(
+    out: &mut dyn Sink,
+    path: &mut String,
+    r: &Record,
+    owner: Option<u32>,
+    depth: usize,
+    sets: &mut OptionSets,
+) {
     let n = path.len();
     let _ = write!(path, "/{:04x}", r.tag);
     match &r.body {
@@ -1862,7 +2289,7 @@ fn records(out: &mut Vec<Leaf>, path: &mut String, r: &Record, owner: Option<u32
             match descend(r.tag, b) {
                 Some(d) => {
                     path.truncate(n);
-                    return records(out, path, &d, owner, depth + 1);
+                    return records(out, path, &d, owner, depth + 1, sets);
                 }
                 None => record_leaf(out, path, r.tag, b, owner),
             }
@@ -1871,7 +2298,18 @@ fn records(out: &mut Vec<Leaf>, path: &mut String, r: &Record, owner: Option<u32
         RBody::Kids(kids) => {
             let owner = own_id(r).or(owner);
             for k in kids {
-                records(out, path, k, owner, depth + 1);
+                // An option set is named, not placed: its leaves are owned
+                // by a stand-in of its name, so that the order of the sets
+                // carries nothing.
+                let set = (r.tag == OPTION_SET_LIST)
+                    .then(|| k.get(OPTION_SET_NAME))
+                    .flatten()
+                    .and_then(|name| match &name.body {
+                        RBody::Leaf(b) => Some(mix(&[hash(b"option set"), hash(b)])),
+                        RBody::Kids(_) => None,
+                    });
+                let owner = set.map(|h| sets.stand_ins.give("option set", h)).or(owner);
+                records(out, path, k, owner, depth + 1, sets);
             }
         }
     }
@@ -1947,7 +2385,7 @@ fn id_list(b: &[u8]) -> Option<Vec<u32>> {
     Some(ids)
 }
 
-fn record_leaf(out: &mut Vec<Leaf>, path: &str, tag: u16, b: &[u8], owner: Option<u32>) {
+fn record_leaf(out: &mut (impl Sink + ?Sized), path: &str, tag: u16, b: &[u8], owner: Option<u32>) {
     let mut push = |path: String, value: LeafValue| out.push(Leaf { path, owner, value });
     let k = kind(tag);
     match k {
@@ -2027,7 +2465,7 @@ fn ns(uri: &str) -> String {
 /// themselves (`@xmlns`, `@xmlns:p`) are leaves, which the census holds to
 /// be encoding. `scope` is the declarations in scope, innermost last.
 fn xml(
-    out: &mut Vec<Leaf>,
+    out: &mut dyn Sink,
     path: &mut String,
     s: &str,
     scope: &[(String, String)],

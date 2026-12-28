@@ -76,7 +76,7 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
                     }
                 }
             }
-            Entity::Loop { edge_uses } => {
+            Entity::Loop { edge_uses, .. } => {
                 for c in edge_uses {
                     if let Child::Obj(i) = c {
                         stack.push(*i);

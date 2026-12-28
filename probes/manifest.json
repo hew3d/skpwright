@@ -1558,7 +1558,7 @@
    "release": "2017",
    "made": "raw",
    "written": false,
-   "reason": "a normal opposite its loop cannot express a disagreement: both writers and the reader wind a loop to agree with its normal, so it is the same face wound the other way",
+   "reason": "a normal opposite its loop cannot express a disagreement: both writers wind a loop to agree with its normal, so it is the same face wound the other way",
    "earlier_file": {
     "note": "written and run before the probe was dropped from the series; the archive writer then kept the ring as given and has since been changed to wind it with the normal, so the generator no longer makes this file",
     "sha256": "4b706558b4d67cfbc5c277149c784d4cb3a60d35bb8240275da4ec8fa833ab42",
@@ -1587,7 +1587,7 @@
    "release": "latest",
    "made": "raw",
    "written": false,
-   "reason": "a normal opposite its loop cannot express a disagreement: both writers and the reader wind a loop to agree with its normal, so it is the same face wound the other way",
+   "reason": "a normal opposite its loop cannot express a disagreement: both writers wind a loop to agree with its normal, so it is the same face wound the other way",
    "earlier_file": {
     "note": "written and run before the probe was dropped from the series; the archive writer then kept the ring as given and has since been changed to wind it with the normal, so the generator no longer makes this file",
     "sha256": "116f418ebb734b55fc46c65aead689e15af361d1927025df7836d4abdc4b1520",

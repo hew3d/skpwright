@@ -181,7 +181,15 @@ fn view_and_scene_photos(bytes: &[u8]) -> (String, Vec<String>) {
             .map(|s| s.split_once(' ').unwrap().1.to_string())
             .collect::<Vec<_>>()
     };
-    (ids(view).remove(0), ids(under(bytes, "Scene17.photo")))
+    // In the order of the scenes, which is the file's: a stand-in id says
+    // nothing of place.
+    let photos = leaves(bytes)
+        .unwrap()
+        .iter()
+        .filter(|l| l.path == "Scene17.photo")
+        .map(|l| format!("{:?}", l.value))
+        .collect();
+    (ids(view).remove(0), photos)
 }
 
 #[test]

@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::archive_tree::{Body, Record};
 use crate::carried::OpaqueField;
-use crate::constants::{Handling, Literal, StreamField, Written, ARCHIVE, STREAM, XML};
+use crate::constants::{
+    Handling, Literal, StreamField, Written, ARCHIVE, LAYER_DICTIONARIES, STREAM, XML,
+};
 use crate::settings::Camera;
 use crate::{Container, Diagnostic, Dictionary, Error, RawModel, Release};
 
@@ -26,7 +28,7 @@ The ledger leaves out the bytes that neither the model nor the file decides:
 
 - the fields of the ZIP local and central headers, and the order of the archive entries;
 - the header's magic and version strings;
-- meta `0x6f`, `0x70`, `0x76` and `0x77`, and every other value the build table sets for the target release;
+- meta `0x6f`, `0x76` and `0x77`, `0x70` where it is the one the build table gives, and every other value the build table sets for the target release;
 - the prefix and indentation of a dictionary's XML;
 - the style items written for every style, and item 7010;
 - a value the writer adds where a file has none;
@@ -77,6 +79,20 @@ fn rows() -> Vec<String> {
         "record 0x55ff",
         "face bit 0x40",
         "unread value",
+        "stream option pair",
+        "early display block",
+        "camera up as read",
+        "stream scene word",
+        "current style identity",
+        "shared definition id",
+        "active section place",
+        "meta 0x70",
+        "style item set",
+        "option set order",
+        "8-bit strings",
+        "container without 0x139e",
+        "definition without 0x1585",
+        "dimension without 0x59da",
     ];
     let fields = [
         "field Definition::flag",
@@ -87,6 +103,7 @@ fn rows() -> Vec<String> {
         "field Behavior::extra",
         "field Definition::point_m",
         "field Dictionary::flag",
+        "field SaveEntry::build",
     ];
     opaque
         .chain(carried.iter().map(|f| format!("carried {f}")))
@@ -110,6 +127,7 @@ fn literal(class: &str) -> String {
         return match row.value {
             Some(_) if row.attribute.is_empty() => "the default hatch item".into(),
             Some(value) => format!("`{value}`"),
+            None if class == LAYER_DICTIONARIES => "no block".into(),
             None => "derived by the writer".into(),
         };
     }
@@ -192,13 +210,97 @@ fn remark(row: &str, other: usize, unheld: bool) -> String {
 fn described(row: &str) -> &'static str {
     match row {
         "opaque DefinitionLayer" => {
-            "a definition's own layer record: known content, unused by SketchUp, \
-             dropped by its own conversion"
+            "a definition's own layer list, its ids and a null active layer included: known \
+             content, unused by SketchUp, dropped by its own conversion"
+        }
+        "stream option pair" => {
+            "a pair of a stream option set other than the page, slideshow and units sets (§10.5)"
+        }
+        "camera up as read" => {
+            "a camera of a stream file whose up vector leans into its line of sight (§10.6)"
+        }
+        "stream scene word" => {
+            "the saved word of a scene of 2018 to 2020 that is not the one the writer derives \
+             (§10.10)"
+        }
+        "current style identity" => {
+            "the name, GUID or strokes of a stream file's current style where they are not the \
+             active style's (§10.8)"
+        }
+        "shared definition id" => {
+            "the persistent id of a stream file's definition that an entity or an earlier object \
+             holds too (§7.1)"
+        }
+        "skipped undecoded placement" => {
+            "a `0x36b0` other than the written one in an edge's texture placement, or in a \
+             face's second or later one, of the 2021+ container; not kept (§16.7)"
+        }
+        "field SaveEntry::build" => {
+            "the number `0xcd` of a save-history entry of a desktop build, kept as read when \
+             written at that build (§16.27)"
+        }
+        "active section place" => {
+            "the place of an active section plane without a persistent id in a stream file's \
+             entity list (§10.3)"
+        }
+        "meta 0x70" => {
+            "meta `0x70` other than the build table's for the file's build, or of a build with no \
+             row: undecoded, kept as read at the file's own build (§16.27)"
+        }
+        "style item set" => {
+            "a style document of a 2021+ file that lacks an item every save of its build holds, \
+             or holds one none does: described, the set kept while the style is as read, at the \
+             file's own build (§16.14)"
+        }
+        "option set order" => {
+            "other option sets, or another order of them, than the writer gives a new file: \
+             described, kept while the options are as read, at the file's own release or build \
+             (§10.5, §16.12)"
+        }
+        "8-bit strings" => {
+            "the 8-bit string form of a release 3 file (§2, candidate), written back at the \
+             file's own release while every character fits a byte"
+        }
+        "container without 0x139e" => {
+            "an entity container of a 2021+ file that lacks the empty record `0x139e` its \
+             build's saves hold: undecoded, left out at the file's own build while the \
+             definition is as read (§16.27)"
+        }
+        "definition without 0x1585" => {
+            "a definition of a 2021+ file without the record of its preview: described, left \
+             out at the file's own build while the definition is as read (§16.5)"
+        }
+        "dimension without 0x59da" => {
+            "a dimension of a 2021+ file that names no font: described, left out at the \
+             file's own build while the dimension is as read (§16.13)"
+        }
+        "early display block" => {
+            "the 179-byte display blocks and inventory of an early build of release 7 (§14, \
+             candidate)"
         }
         "opaque DefinitionMiddle" => "the bytes of `Def17.mid` not as written (§7.1)",
+        "opaque EdgeWithoutVertices" => {
+            "an edge without vertices (§6.2), which the model does not list"
+        }
         "opaque GuideTail" => "the bytes after a guide line's bounds (§10.3)",
         "opaque LoopConvex" => "a loop's convexity byte, where not as written (§6.3)",
+        "opaque LoopUses" => {
+            "a loop's edge uses, where their edges or direction bytes do not follow from \
+             its vertices (§6.3)"
+        }
+        "opaque SpaceDefinitions" => {
+            "the definition list of a definition's own space (§7.1), kept while the definition \
+             is as read, without a definition the model no longer holds"
+        }
+        "opaque SpaceMaterial" => {
+            "the material that the drawing base of a definition's space names (§5.1), kept \
+             while the definition is as read and the model holds the material"
+        }
         "opaque StyleItems" => "a saved style's items, where not as written (§10.8)",
+        "opaque UnlistedEdges" => {
+            "the edges of a container that no entity list names, stored only in a face's edge \
+             uses (§5.3)"
+        }
         "carried CameraByte" => "`0x34ce` of a camera (§16.9)",
         "carried MetaString" => "meta `0x6a`, `0x6b`, `0x6c`, `0x6e` (§16.1)",
         "carried DisplayRecord" => {
@@ -215,7 +317,8 @@ fn described(row: &str) -> &'static str {
         "record 0x55ff" => "a text without the empty record `0x55ff` (§16.13)",
         "record 0x5fc5" => "a dimension-defaults word other than the written one (§16.13)",
         "scene thumbnail flag" => {
-            "the flag other than 1 of a scene without a thumbnail (§10.10, §16.15, candidate)"
+            "the thumbnail flag of a scene other than 1, kept while the scene's name and \
+             thumbnail are as read (§10.10, §16.15, candidate)"
         }
         "unread value" => "an attribute value of a type not taken, read as nil and dropped",
         "field Camera::undecoded" => {
@@ -338,6 +441,15 @@ fn scan(
 ) -> Result<(), Error> {
     let model = RawModel::parse(bytes)?;
     model.carried.undecoded(add);
+    if let Some(v) = model.carried.values.unusual_meta_70(&model) {
+        add("meta 0x70", v.to_string());
+    }
+    for set in model.carried.values.unusual_style_sets(&model) {
+        add("style item set", set);
+    }
+    if let Some(names) = model.carried.unusual_option_sets(&model) {
+        add("option set order", names);
+    }
     for d in &model.definitions {
         if !d.flag {
             add("field Definition::flag", "false".into());
@@ -361,6 +473,15 @@ fn scan(
         }
     }
     scan_fields(&model, add);
+    // The writer keeps these as read; no meaning is read from them.
+    let build = crate::Build::of_model(&model).or_else(|| crate::Build::of_unlisted(&model));
+    if build.is_some_and(|b| !b.row().web) {
+        for (i, e) in model.save_history.iter().enumerate() {
+            if !model.carried.had_no_number(i) {
+                add("field SaveEntry::build", format!("{:#x}", e.build));
+            }
+        }
+    }
     for d in &model.diagnostics {
         match d {
             Diagnostic::Skipped { class, .. } => {

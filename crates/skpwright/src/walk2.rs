@@ -44,6 +44,9 @@ pub struct DefSpan {
     /// The slot ranges of the definition's own objects, when the reader
     /// knows them; empty for the range up to the next definition.
     pub members: Vec<(usize, usize)>,
+    /// The slot of the definition's active section plane, when the reader
+    /// knows it.
+    pub active_slot: Option<usize>,
 }
 
 /// A completed continuous walk: the ONE global store map plus the section
@@ -222,6 +225,7 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
                     start,
                     end: ar.pos,
                     members: Vec::new(),
+                    active_slot: None,
                 });
             }
             Ok(_) => {} // purged slot (null tag / stray back-ref)
@@ -252,6 +256,7 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
                     start,
                     end: ar.pos,
                     members: Vec::new(),
+                    active_slot: None,
                 });
             }
             Ok(_) => {

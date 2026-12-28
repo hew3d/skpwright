@@ -611,6 +611,10 @@ impl Model {
         for held in &mut self.raw.dictionaries {
             held.owner = to(held.owner);
         }
+        if !self.raw.edge_textures.is_empty() {
+            let held = std::mem::take(&mut self.raw.edge_textures);
+            self.raw.edge_textures = held.into_iter().map(|(o, t)| (to(o), t)).collect();
+        }
         self.raw.carried.move_nested(|owner| Some(to(owner)));
         self.raw.carried.move_listed(|owner| Some(to(owner)));
         Ok(())
@@ -736,18 +740,30 @@ impl EdgeMut<'_> {
         }
         Ok(())
     }
+
+    /// Set the texture placements of the edge, the list stored as given; an
+    /// empty one removes them all. A list equal bit for bit to the held one
+    /// changes nothing. See [`EdgeRef::textures`](crate::EdgeRef::textures).
+    pub fn set_textures(&mut self, textures: Vec<FaceTexture>) -> Result<(), Error> {
+        let owner = Owner::Edge(self.run, self.at);
+        let held = self.model.raw.edge_textures.get(&owner);
+        if same_textures(held.map_or(&[], Vec::as_slice), &textures) {
+            return Ok(());
+        }
+        self.model.changed = true;
+        let all = &mut self.model.raw.edge_textures;
+        if textures.is_empty() {
+            all.remove(&owner);
+        } else {
+            all.insert(owner, textures);
+        }
+        Ok(())
+    }
 }
 
-/// Whether two placements hold the same bits.
-fn same_texture(a: &FaceTexture, b: &FaceTexture) -> bool {
-    let bits = |t: &FaceTexture| -> Vec<u64> {
-        let sides = t.front.iter().chain(&t.back);
-        let extra = t.front_extra.iter().chain(&t.back_extra);
-        let pins = t.front_pins.iter().chain(&t.back_pins).flatten();
-        let all = sides.chain(extra).chain(pins);
-        all.map(|x| x.to_bits()).collect()
-    };
-    a.flags == b.flags && a.front_pins.len() == b.front_pins.len() && bits(a) == bits(b)
+/// Whether two lists of placements hold the same bits.
+fn same_textures(a: &[FaceTexture], b: &[FaceTexture]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.bits() == b.bits())
 }
 
 impl FaceMut<'_> {
@@ -784,17 +800,32 @@ impl FaceMut<'_> {
         Ok(())
     }
 
-    /// Set how the textures of both sides are placed, stored as given;
-    /// `None` for an unpositioned face. [`FaceTexture::fit`] gives the
-    /// matrix of a side.
+    /// Set how the textures of both sides are placed, stored as given: the
+    /// first placement is replaced, or added to a face with none, and any
+    /// others stay. `None` removes every placement, for an unpositioned
+    /// face. [`FaceTexture::fit`] gives the matrix of a side.
     pub fn set_texture(&mut self, texture: Option<FaceTexture>) -> Result<(), Error> {
-        let same = match (&self.held().texture, &texture) {
-            (None, None) => true,
-            (Some(a), Some(b)) => same_texture(a, b),
-            _ => false,
+        let Some(texture) = texture else {
+            return self.set_textures(Vec::new());
         };
-        if !same {
-            self.raw().texture = texture.map(Box::new);
+        let held = &self.held().textures;
+        if held.first().is_some_and(|t| t.bits() == texture.bits()) {
+            return Ok(());
+        }
+        match self.raw().textures.first_mut() {
+            Some(first) => *first = texture,
+            None => self.raw().textures = Box::new([texture]),
+        }
+        Ok(())
+    }
+
+    /// Set every texture placement of the face, the list stored as given;
+    /// an empty one removes them all. A list equal bit for bit to the held
+    /// one changes nothing. See
+    /// [`FaceRef::textures`](crate::FaceRef::textures).
+    pub fn set_textures(&mut self, textures: Vec<FaceTexture>) -> Result<(), Error> {
+        if !same_textures(&self.held().textures, &textures) {
+            self.raw().textures = textures.into();
         }
         Ok(())
     }
@@ -817,8 +848,8 @@ impl FaceMut<'_> {
     pub fn reverse(&mut self) -> Result<(), Error> {
         let textured = self.textured();
         let face = self.raw();
-        if textured && face.texture.is_none() {
-            face.texture = Some(Box::new(FaceTexture::identity()));
+        if textured && face.textures.is_empty() {
+            face.textures = Box::new([FaceTexture::identity()]);
         }
         face.normal = face.normal.map(|x| -x);
         face.outer.reverse();
@@ -827,7 +858,7 @@ impl FaceMut<'_> {
         // Both sides are placed in one frame, taken from the front normal,
         // and turning the normal turns its u axis alone.
         // A placement belongs to its physical side, painted or not.
-        if let Some(t) = &mut face.texture {
+        for t in &mut face.textures {
             for matrix in [&mut t.front, &mut t.back] {
                 for k in [0, 3, 6] {
                     matrix[k] = -matrix[k];

@@ -124,7 +124,7 @@ fn a_cube_of_six_faces_welds() {
         (f.front_material, f.back_material, f.layer),
         (None, None, 0)
     );
-    assert!(f.texture.is_none());
+    assert!(f.textures.is_empty());
     for release in [Release::R2017, Release::LATEST] {
         let read = write(&m, release);
         let t = &read.geometry[0].mesh;
@@ -378,37 +378,6 @@ fn arc_of(a: &Arc) -> CurveArc {
     out.radius = a.radius_m / 0.0254;
     out.start_rad = a.start_rad;
     out.end_rad = a.end_rad;
-    out
-}
-
-/// `arc_of` with the lengths in the inches the writer of `release` takes
-/// for them: the stream writer's divide by the reader's inches per meter,
-/// the archive writer's by the meters per inch, each moved to the neighbor
-/// that reads back as the very meters.
-fn arc_as_written(a: &Arc, release: Release) -> CurveArc {
-    let inches = |m: f64| {
-        let stream = release == Release::R2017;
-        let read = |x: f64| if stream { x / S } else { x * 0.0254 };
-        let guess = if stream { m * S } else { m / 0.0254 };
-        if read(guess) == m {
-            return guess;
-        }
-        (1..=4u64)
-            .flat_map(|d| {
-                [
-                    guess.to_bits().wrapping_add(d),
-                    guess.to_bits().wrapping_sub(d),
-                ]
-            })
-            .map(f64::from_bits)
-            .find(|&x| read(x) == m)
-            .unwrap_or(guess)
-    };
-    let mut out = arc_of(a);
-    out.center = a.center_m.map(inches);
-    out.x_axis = a.x_axis_m.map(inches);
-    out.y_axis = a.y_axis_m.map(inches);
-    out.radius = inches(a.radius_m);
     out
 }
 
@@ -675,14 +644,16 @@ fn curves_rebuilt_from_shuffled_edges_read_back_the_same() {
                 own.geometry[0].curves.push(run.curves[c].clone());
             }
             let own = Model::from_raw(own);
+            // The arcs in the inches the file stores.
+            let stored: Vec<Option<CurveArc>> = (own.curves(Entities::Root))
+                .map(|c| own.curve(c).unwrap().arc())
+                .collect();
             for release in [Release::R2017, Release::LATEST] {
                 let mut m = Model::from_raw(bare(mesh.clone()));
                 let all: Vec<_> = m.edges(Entities::Root).collect();
-                for &c in &kept {
+                for (&c, arc) in kept.iter().zip(&stored) {
                     let edges: Vec<_> = members[c].iter().map(|&i| all[i]).collect();
-                    let arc = run.curves[c].arc.as_ref();
-                    let arc = arc.map(|a| arc_as_written(a, release));
-                    m.add_curve(Entities::Root, &edges, arc)
+                    m.add_curve(Entities::Root, &edges, arc.clone())
                         .unwrap_or_else(|e| panic!("{name}: {e}"));
                 }
                 let got = curve_records(&write(&m, release));
@@ -1298,10 +1269,10 @@ fn reverse_twice_restores_the_face() {
                         (f.front_material, f.back_material),
                         (g.front_material, g.back_material)
                     );
-                    let held = |t: &Option<Box<FaceTexture>>| {
-                        t.as_deref().cloned().unwrap_or_else(FaceTexture::identity)
+                    let held = |t: &[FaceTexture]| {
+                        t.first().cloned().unwrap_or_else(FaceTexture::identity)
                     };
-                    let (a, b) = (held(&f.texture), held(&g.texture));
+                    let (a, b) = (held(&f.textures), held(&g.textures));
                     for (x, y) in a
                         .front
                         .iter()

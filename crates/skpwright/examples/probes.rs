@@ -304,8 +304,8 @@ fn half_chain(start: f64) -> Vec<P> {
 fn unwritten(case: Case) -> Option<&'static str> {
     (case == Case::Normal(180.0)).then_some(
         "not written: a normal opposite its loop cannot express a disagreement: both \
-         writers and the reader wind a loop to agree with its normal, so it is the \
-         same face wound the other way",
+         writers wind a loop to agree with its normal, so it is the same face wound \
+         the other way",
     )
 }
 

@@ -214,7 +214,7 @@ pub mod unstable {
         //! take it: [`RawModel`] and every struct it is made of, with their
         //! public fields, mixed units and file-shaped linkage.
 
-        pub use crate::carried::Carried;
+        pub use crate::carried::{Carried, HeldLoops};
         pub use crate::features::{
             Features, LayerFolder, PageEnvironment, PageExtras, Procedure, ProcedureResult, Snap,
         };
@@ -230,7 +230,7 @@ pub mod unstable {
             Anchor, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, Scene,
             Style, Text, TextDefaults,
         };
-        pub use crate::twin::{ArcTwins, CameraTwins, GuidePointTwins, PointTwins, Twin};
+        pub use crate::twin::{ArcTwins, CameraTwins, FogTwins, GuidePointTwins, PointTwins, Twin};
     }
 
     pub mod undecoded {
@@ -244,8 +244,9 @@ pub mod unstable {
         //! A file as typed leaves, for comparing what a write kept.
 
         pub use crate::census::{
-            catalogue, leaves, occurrences, per_occurrence, IdMap, Leaf, LeafValue, Occurrence,
-            Replaced, WriteIds, LOCAL, SYNTHETIC,
+            catalogue, leaves, leaves_into, occurrences, parse_with_occurrences, per_occurrence,
+            per_occurrence_written, IdMap, Leaf, LeafValue, Occurrence, Replaced, WriteIds, LOCAL,
+            SYNTHETIC,
         };
     }
 
@@ -511,7 +512,7 @@ impl Dictionary {
 /// What owns a set of dictionaries: the model or an object of it, named
 /// by its place in the model's lists: a position in the file as read, not
 /// a handle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owner {
     /// The model itself.
     Model,
@@ -927,6 +928,16 @@ impl Diagnostic {
     }
 }
 
+/// A stream face at the offset `at` that is left out: it has no loop, or one
+/// of fewer than three uses that do not close (§6.3). Its length is not known.
+pub(crate) fn skipped_face(at: usize) -> Diagnostic {
+    Diagnostic::Skipped {
+        class: "face".into(),
+        at,
+        bytes: 0,
+    }
+}
+
 /// Whether the file is in the 8-bit string form (§2).
 #[doc(hidden)]
 pub(crate) fn is_8bit_form(d: &[u8]) -> bool {
@@ -998,6 +1009,8 @@ pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec
             continue;
         }
         diagnostics.extend(run.diagnostics.iter().cloned());
+        let (mesh, slots) = mesh::build(&run.map, res.base);
+        diagnostics.extend(slots.skipped_faces.into_iter().map(skipped_face));
         out.push(GeometryRun {
             start: run.start,
             end: run.end,
@@ -1020,7 +1033,7 @@ pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec
                 polylines: run.count("CPolyline3d"),
             },
             resolved: (sat, con),
-            mesh: mesh::build(&run.map, res.base),
+            mesh,
             placed: run
                 .map
                 .iter()

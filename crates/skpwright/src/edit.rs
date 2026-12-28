@@ -97,6 +97,7 @@ pub(crate) fn named_slots(m: &RawModel) -> [HashSet<u16>; 2] {
     results.for_each(|x| name(Some(x.material), x.layer));
     (m.instances.iter()).for_each(|x| name(x.material, x.layer.unwrap_or(0)));
     (m.image_own.values()).for_each(|x| name(Some(x.material), 0));
+    (m.carried.endless_edges()).for_each(|x| name(Some(x.material), x.layer));
     [materials, layers]
 }
 
@@ -117,17 +118,19 @@ pub(crate) fn unlinked(m: &RawModel) -> [HashSet<u16>; 2] {
 
 /// The file name extension of an image, by its first bytes.
 pub(crate) fn image_extension(image: &[u8]) -> Result<&'static str, Error> {
-    let starts: [(&[u8], &str); 5] = [
+    let starts: [(&[u8], &str); 7] = [
         (b"\x89PNG\r\n\x1a\n", "png"),
         (b"\xff\xd8\xff", "jpg"),
         (b"BM", "bmp"),
         (b"II*\0", "tif"),
         (b"MM\0*", "tif"),
+        (b"GIF87a", "gif"),
+        (b"GIF89a", "gif"),
     ];
     let found = starts.iter().find(|s| image.starts_with(s.0));
     found
         .map(|s| s.1)
-        .ok_or_else(|| Error::invalid_input("the image is no PNG, JPEG, BMP or TIFF".into()))
+        .ok_or_else(|| Error::invalid_input("the image is no PNG, JPEG, BMP, TIFF or GIF".into()))
 }
 
 pub(crate) fn material_name(m: &Material) -> &str {
@@ -195,7 +198,7 @@ impl Model {
         })
     }
 
-    /// Add a textured material: a PNG, JPEG, BMP or TIFF image applied at
+    /// Add a textured material: a PNG, JPEG, BMP, TIFF or GIF image applied at
     /// `size` inches. The file name it stores is the material's name with
     /// the format's extension, and its color is the writers' default until
     /// [`MaterialMut::set_color`]. A width or a height that is not finite and

@@ -573,9 +573,10 @@ fn as_held_by(mut m: Model, release: Release) -> Model {
         m.geo_located = false;
         for r in &mut m.geometry {
             for f in &mut r.mesh.faces {
-                f.texture = None;
+                f.textures = Box::default();
             }
         }
+        m.edge_textures.clear();
     }
     if !release.definition_has_bits() {
         for d in &mut m.definitions {
@@ -849,7 +850,8 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
         if m.geometry
             .iter()
             .flat_map(|r| &r.mesh.faces)
-            .any(|f| f.texture.is_some())
+            .any(|f| !f.textures.is_empty())
+            || !m.edge_textures.is_empty()
         {
             v.push("texture placements are not stored");
         }
@@ -937,6 +939,10 @@ fn downgrade_notes(m: &Model, release: Release) -> Vec<&'static str> {
             .any(|s| s.stream_flags & 0x180 != 0 && s.saved.0 & 16 == 0)
     {
         v.push("scenes hold flags of releases up to 2017 that SketchUp replaces");
+    }
+    // The option sets as read are written at the release read only.
+    if release != Release::R2017 && m.attributes.iter().any(|a| a.key.starts_with("Print.")) {
+        v.push("1 option sets of the file read are not in the written file");
     }
     v
 }

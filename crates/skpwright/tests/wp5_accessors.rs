@@ -174,7 +174,7 @@ fn mesh_elements_agree() {
                 assert_eq!(r.casts_shadows(), f.casts_shadows, "{name}");
                 assert_eq!(r.receives_shadows(), f.receives_shadows, "{name}");
                 assert_eq!(r.persistent_id(), f.pid, "{name}");
-                let texture = f.texture.as_deref();
+                let texture = f.textures.first();
                 assert_eq!(format!("{:?}", r.texture()), format!("{texture:?}"));
                 for (side, slot) in [
                     (Side::Front, f.front_material),

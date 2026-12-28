@@ -2,7 +2,7 @@
 //! `materials/<folder>/thumbnail.jpg`, §16.6) and of a layer's color
 //! material is written again while the material or layer at its index is as
 //! read: a material's at releases from 2024 on, a layer's only at rows whose
-//! own saves hold layer previews, the web rows. No confirmed save of a
+//! own saves hold layer previews, web rows and desktop ones of 26. No save of a
 //! desktop row of 24, 25 or 27 holds one. Everything here is read from
 //! written bytes.
 //!
@@ -749,15 +749,15 @@ fn without_layer_previews(file: &[u8]) -> Vec<u8> {
 }
 
 /// Every row that has material previews writes the layers' too where the
-/// table says its saves hold them, which web rows alone do, and none of
-/// them elsewhere.
+/// table says its saves hold them, which web rows and four desktop builds
+/// of 26 do, and none of them elsewhere.
 #[test]
-fn layer_previews_are_written_at_web_rows_only() {
+fn layer_previews_are_written_at_the_rows_whose_saves_hold_them() {
     let file = torch();
     let m = parse(&file);
     let want = previews(&file);
     assert!(want.layers.iter().any(Option::is_some));
-    let (mut web_rows, mut desktop_rows) = (Vec::new(), Vec::new());
+    let (mut with, mut desktop_rows) = (Vec::new(), Vec::new());
     let mut wrong = Vec::new();
     for &b in Build::rows() {
         let out = to(&m, ArchiveTarget::Build(b));
@@ -769,9 +769,8 @@ fn layer_previews_are_written_at_web_rows_only() {
         let name = format!("{} {}", row.label, if row.web { "web" } else { "desktop" });
         let got = previews(&out);
         assert_eq!(got.materials, want.materials, "{name}: materials");
-        assert!(row.web || !row.rules.layer_preview, "{name}");
         let expected = if row.rules.layer_preview {
-            web_rows.push(name.clone());
+            with.push(name.clone());
             want.clone()
         } else {
             desktop_rows.push(name.clone());
@@ -781,7 +780,15 @@ fn layer_previews_are_written_at_web_rows_only() {
             wrong.push(name);
         }
     }
-    assert_eq!(web_rows, ["24.0.0 web", "26.2.0 web"]);
+    let want_with = [
+        "24.0.0 web",
+        "26.1.188 desktop",
+        "26.1.189 desktop",
+        "26.2.0 web",
+        "26.2.242 desktop",
+        "26.2.243 desktop",
+    ];
+    assert_eq!(with, want_with);
     assert!(desktop_rows.iter().any(|r| r == "24.0.595 desktop"));
     assert!(desktop_rows.iter().any(|r| r == "27.0.267 desktop"));
     assert!(wrong.is_empty(), "layer previews wrong at {wrong:?}");

@@ -30,6 +30,9 @@ impl Model {
             && self.raw.dictionaries_of(raw_owner).is_empty()
             && owner_exists(&self.raw, raw_owner)
         {
+            if raw_owner == Owner::Model {
+                self.edit_carried(|carried, _| carried.drop_stream_option_sets());
+            }
             let entry = Attributes {
                 owner: raw_owner,
                 dictionaries,
@@ -86,6 +89,9 @@ impl Model {
                     dictionaries,
                 },
             );
+        }
+        if raw_owner == Owner::Model {
+            self.edit_carried(|carried, _| carried.drop_stream_option_sets());
         }
         // A nested block stays with a dictionary given again in its place.
         self.raw.carried.cut_dictionaries(raw_owner, &[], left);

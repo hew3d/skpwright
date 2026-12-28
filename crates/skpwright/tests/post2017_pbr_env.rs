@@ -2,6 +2,9 @@
 //! 2027 corpus (`corpus/2027`): the authored values, the lossless
 //! document round trip and the model-to-file-to-model round trip.
 
+#[path = "common/census.rs"]
+mod census;
+
 use std::path::PathBuf;
 
 use skpwright::unstable::raw::{Features, PageEnvironment, RawModel as Model};
@@ -2309,4 +2312,72 @@ fn slot_ids_at_the_largest_number_still_give_distinct_image_ids() {
         }
     }
     assert!(repeated.is_empty(), "an id twice: {repeated:#?}");
+}
+
+/// A physically based material of 2025 with an occlusion map, which only
+/// the rows of 2026 and later hold: a write at the file's own row leaves
+/// the map out with a note, and changes nothing else of the material.
+#[test]
+fn an_occlusion_map_in_a_file_of_2025() {
+    let path = corpus("x").with_file_name("../2025/material_folder_names_2025.skp");
+    let file = std::fs::read(path).unwrap();
+    let losses = |file: &[u8]| {
+        let census = census::census(file, false, "an occlusion map")
+            .unwrap_or_else(|skip| panic!("not compared: {skip:?}"));
+        let mut lost: Vec<(&str, String)> = (census.diffs.iter())
+            .filter(|d| d.class == census::Class::Loss && d.path.starts_with("materials/"))
+            .map(|d| {
+                let leaf = d.path.rsplit_once("/pbrMR/").map_or(
+                    d.path.rsplit_once('/').expect("a folder").1,
+                    |(_, below)| below,
+                );
+                (d.kind(), leaf.to_string())
+            })
+            .collect();
+        lost.sort_unstable();
+        (lost, census.notes)
+    };
+    assert_eq!(losses(&file).0, []);
+
+    let doc = Document::open(&file).unwrap();
+    let name = (doc.entry_names().into_iter())
+        .find(|n| n.ends_with("/material.xml") && !n.contains("/Layer_"))
+        .expect("a material")
+        .to_string();
+    let png = doc.entry("meta/model_thumbnail.png").expect("a PNG");
+    let on = patched(
+        &file,
+        &name,
+        "<mat:enable_occlusion>0<",
+        "<mat:enable_occlusion>1<",
+        &[],
+    );
+    let map = format!(
+        "{}occlusion.png",
+        name.strip_suffix("material.xml").unwrap()
+    );
+    let edited = patched(
+        &on,
+        &name,
+        "<mat:metallicFactor>",
+        "<mat:occlusion_texture id=\"5\" path=\"./occlusion.png\" \
+         file_name=\"occlusion.png\"/>\n      <mat:metallicFactor>",
+        &[(&map, png)],
+    );
+    let (lost, notes) = losses(&edited);
+    let lost: Vec<(&str, &str)> = lost.iter().map(|(k, p)| (*k, p.as_str())).collect();
+    assert_eq!(
+        lost,
+        [
+            ("changed", "enable_occlusion#text"),
+            ("removed", "occlusion.png"),
+            ("removed", "occlusion_texture[5]@file_name"),
+            ("removed", "occlusion_texture[5]@id"),
+            ("removed", "occlusion_texture[5]@path"),
+        ]
+    );
+    assert!(
+        notes.contains(&skpwright::NoteKind::PbrAttributes),
+        "{notes:?}"
+    );
 }

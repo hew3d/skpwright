@@ -99,6 +99,8 @@ impl Carried {
                 .filter(|&&i| i < model.styles.len() && !written.values.bare_style(i)),
         );
         let current = self.current_text.is_some() && written.current_text.is_none();
+        // A 2021+ file's current-settings record takes the active style's.
+        let identity = usize::from(self.current_identity().is_some());
         // A layer color's values that are not the ones written for it: the
         // derived opacity with the flag clear. Its promo state is counted
         // with those of materials.
@@ -129,6 +131,7 @@ impl Carried {
             (CarriedFamily::UndecodedField, flags + blank),
             (CarriedFamily::StyleText, texts.len() + usize::from(current)),
             (CarriedFamily::MaterialSource, colours),
+            (CarriedFamily::WorkingStyle, identity),
             (
                 CarriedFamily::DisplayRecord,
                 self.own_row_display().len() - written.own_row_display().len(),
@@ -157,7 +160,11 @@ impl Carried {
             + self.as_read.texts_held(model)
             + self.as_read.lost(model)
             + self.blank_page_names.len()
-            + gone(&self.scene_flags, &written.scene_flags).count();
+            + gone(&self.scene_flags, &written.scene_flags).count()
+            // A stream scene with a thumbnail has the flag 1.
+            + (written.scene_flags.keys())
+                .filter(|&&i| model.scenes.get(i).is_some_and(|s| s.thumbnail.is_some()))
+                .count();
         vec![
             (CarriedFamily::CameraByte, self.cameras.len()),
             (CarriedFamily::PaintFlag, self.paint_flags.len()),

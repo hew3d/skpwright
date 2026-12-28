@@ -9,15 +9,17 @@ and the SDK's acceptance tests parse all of them.
 | directory | contents |
 |---|---|
 | [`2027/`](2027/) | Files saved by SketchUp 2027, each adding one feature of the 2026 container that did not exist in 2017 (hatch patterns, layer folders, physically based materials, environments and others) to one base model. Purposes in [`2027/README.md`](2027/README.md). |
-| [`2026/`](2026/) | The 2026 corpus: every 2017 corpus model saved by the SketchUp web app (`{26.2.0}`), the 2026 container. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
-| [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. |
+| [`2026/`](2026/) | The 2026 corpus: the 2017 corpus models saved by the SketchUp web app (`{26.2.0}`), the 2026 container. Five 2017 files have no twin here: `section-plane-deactivated.skp`, `attr-nested.skp`, `print-scale.skp`, `component-glued.skp` and `watermark-times.skp`. Each file reads equivalent to its 2017 original, and the COLLADA-oracle tests run on both containers. |
+| [`2017/`](2017/) | SketchUp 2017 (v17.3.116) files authored as minimal pairs, each isolating one format feature. Three of them witness values a rewrite keeps, which real files outside the corpus hold: `print-scale.skp` (the `Print.*` pairs of `NamedOptions`), `component-glued.skp` (a relationship of the model's own list; COLLADA export in [`model/`](model/)) and `watermark-times.skp` (two watermarks of one image, `watermark-source.png`, that differ in load time). |
 | [`3/`](3/) … [`8/`](8/), [`2013/`](2013/) … [`2016/`](2016/) | SketchUp releases 3 to 8 and 2013–2016 saves, one directory per release: whole-file read and write coverage for every release (the grammar of spec §14 holds 3 to 8 and 2013–2020). Each holds the checkpoint set below, written by SketchUp Make 2017 from the same-named 2017 models; `3/` holds one more file, `attr-nested.skp` ([`3/README.md`](3/README.md)). |
 | [`2018/`](2018/), [`2019/`](2019/), [`2020/`](2020/) | SketchUp 2018, 2019 and 2020 saves (spec §14.5), the checkpoint set below written by SketchUp 2027 with its save-copy option for the release, from the same-named 2017 models. |
 | [`2021/`](2021/) … [`2025/`](2025/) | SketchUp 2021 to 2025 saves by third parties, the 2026 container, whole and unmodified: 6, 5, 4, 4 and 6 files. Each directory's README lists origin, author, license, sha256, label, revision and the build-table rules each file witnesses. See "Saves of 2021 to 2025" below. |
 | [`saves-2021-2025.sha256`](saves-2021-2025.sha256) | The hashes of 267 more confirmed saves of 2021 to 2025 that are not committed. |
+| [`saves-2026.sha256`](saves-2026.sha256) | The hashes of the 92 confirmed saves of 2026 behind the counts of the release 26 rows, not committed. |
+| [`real-files.sha256`](real-files.sha256) | The hashes of 44 files that are not committed, each a witness of a rule the spec states as a candidate (spec §18). A line is a sha256, two spaces and a tag for the rule. |
 | [`builds.sha256`](builds.sha256) | The hashes of five stream files that are not committed, each the one witness of a structure no committed file holds. See "Stream files pinned by hash" below. |
 | [`model/`](model/) | Ground truth keyed by 2017 file name: `.dae` (SketchUp's COLLADA export) and `.json` (SketchUp's content dump). Serves every year's twin. See [`model/README.md`](model/README.md). |
-| [`truth/`](truth/) | What SketchUp Make 2017 reports about each stream-container file of releases 3 to 2017, of `pairs/make2017`, `pairs/make2017-older` and `pairs/anchors`, and about `third-party/theater-2017.skp`: 310 content dumps as gzipped JSON, every property the console offers, nothing cut short. The oracle for the public getters. See [`truth/README.md`](truth/README.md). |
+| [`truth/`](truth/) | What SketchUp Make 2017 reports about each stream-container file of releases 3 to 2017, of `pairs/make2017`, `pairs/make2017-older` and `pairs/anchors`, and about `third-party/theater-2017.skp`: 313 content dumps as gzipped JSON, every property the console offers, nothing cut short. The oracle for the public getters. See [`truth/README.md`](truth/README.md). |
 | [`third-party/`](third-party/) | A full-scale real production model used as the stress/validation benchmark. |
 
 ## Checkpoint set
@@ -117,6 +119,14 @@ name. `crates/skpwright/tests/saves21.rs` reads the saves when
 `SKPWRIGHT_SAVES21_DIR` names the root of the collection they were
 measured in, finding each by its hash in the collection's
 `MANIFEST.tsv` (`docs/DEVELOPMENT.md`).
+
+`saves-2026.sha256` pins the 92 confirmed saves of 2026, of which 28
+are of the web build `{26.2.0}` and 64 of seven desktop builds. The
+spec cites a count over them as "N of 92" (§16). The list has the same
+form, one sha256 per line and no file name.
+`crates/skpwright/tests/saves26.rs` reads the saves under the same
+`SKPWRIGHT_SAVES21_DIR`, counts by build what each holds, and compares
+the counts with those behind the rows of release 26 (spec §16.27).
 
 ## Stream files pinned by hash
 

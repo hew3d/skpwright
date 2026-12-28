@@ -422,7 +422,7 @@ pub struct TextureRef<'a> {
 }
 
 impl<'a> TextureRef<'a> {
-    /// The image, a PNG or a JPEG; empty when the file's was not read.
+    /// The bytes of the image; empty when the file's was not read.
     pub fn image(&self) -> &'a [u8] {
         self.image
     }
@@ -747,7 +747,7 @@ impl<'a> ImageRef<'a> {
         model.material(model.material_of_slot(slot)?)?.texture()
     }
 
-    /// The image, a PNG or a JPEG; empty when the file's was not read.
+    /// The bytes of the image; empty when the file's was not read.
     pub fn image(&self) -> &'a [u8] {
         self.texture().map_or(&[], |t| t.image())
     }

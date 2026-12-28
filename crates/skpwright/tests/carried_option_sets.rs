@@ -378,7 +378,8 @@ fn four_sets_keep_their_order_only_at_a_row_of_four() {
 }
 
 /// A set the row writes and the source lacks is added with the default
-/// contents; the others are the source's. No observed save lacks one.
+/// contents, at another row than the source's own, which keeps the sets as
+/// read; the others are the source's. No observed save lacks one.
 #[test]
 fn a_missing_common_set_is_added() {
     let whole = option_sets(&corpus_bytes("2026/box.skp"));
@@ -393,6 +394,10 @@ fn a_missing_common_set_is_added() {
     let keys = |s: &Set| s.pairs.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
     for r in RELEASES {
         let got = option_sets(&write(&m, r).0);
+        if r == Release::R2026 {
+            assert_eq!(got, source, "its own row");
+            continue;
+        }
         assert_eq!(names(&got), row_order(r), "{r:?}");
         let added = set(&got, SLIDESHOW);
         assert_eq!(keys(added), keys(set(&whole, SLIDESHOW)), "{r:?}");

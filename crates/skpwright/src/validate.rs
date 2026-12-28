@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 
+use crate::carried::loop_uses::LoopsNow;
 use crate::edit_mesh::{edges_to_first, newell, NO_AREA};
 use crate::handles::Container as Within;
 use crate::mesh::{arc_parameter, dot};
@@ -146,6 +147,8 @@ pub enum FindingKind {
     FaceWithoutArea,
     /// A face whose stored normal is not that of its outer loop.
     NormalDisagrees,
+    /// A face loop whose edge uses do not close.
+    OpenLoop,
     /// A number that is infinite or not a number.
     NonFiniteValue,
     /// A placement whose transform flattens what it places.
@@ -182,6 +185,7 @@ impl FindingKind {
         FindingKind::CoincidentVertices,
         FindingKind::FaceWithoutArea,
         FindingKind::NormalDisagrees,
+        FindingKind::OpenLoop,
         FindingKind::NonFiniteValue,
         FindingKind::SingularTransform,
         FindingKind::SelfPlacement,
@@ -207,6 +211,7 @@ impl FindingKind {
             FindingKind::CoincidentVertices => "vertices at the point of another",
             FindingKind::FaceWithoutArea => "faces that bound no area",
             FindingKind::NormalDisagrees => "face normals that disagree with their loops",
+            FindingKind::OpenLoop => "loops that do not close",
             FindingKind::NonFiniteValue => "values that are not finite",
             FindingKind::SingularTransform => "placements with a singular transform",
             FindingKind::SelfPlacement => "definitions that place themselves",
@@ -270,6 +275,7 @@ const EFFECTS: &[(FindingKind, Case, Effect, Effect)] = {
         // p09-0.001deg kept by both; p09-0.1deg, p09-1deg, p09-5deg,
         // p09-30deg recomputed by both
         (K::NormalDisagrees, Case::Only, Altered, Altered),
+        // A loop that does not close has no row: no probe holds one.
         // p10-vertex (NaN)
         (K::NonFiniteValue, Case::Vertex, Refused, Refused),
         // p10-instance (NaN)
@@ -439,6 +445,14 @@ fn control_characters(
     }
 }
 
+/// The uses read for the loops of a model.
+struct Loops {
+    now: LoopsNow,
+    /// The faces whose outer loop is stored against the normal
+    /// ([`Model::loops_against`]).
+    against: HashSet<(usize, usize)>,
+}
+
 fn non_finite(out: &mut Vec<Finding>, case: Case, subject: Subject, what: &str) {
     out.push(finding(
         FindingKind::NonFiniteValue,
@@ -482,15 +496,7 @@ impl Model {
     /// 2017 or later fails that check; one of an earlier release is
     /// checked on what was read.
     pub fn validate(&self) -> Vec<Finding> {
-        // The model as the archive writer checks it: a slot path read from a
-        // file follows what it named there.
-        let followed = if self.raw.carried.has_slot_owners() {
-            let carried = self.raw.carried.matching(&self.raw);
-            crate::archive_build_features::follow_slot_paths(&self.raw, &carried)
-        } else {
-            std::borrow::Cow::Borrowed(&*self.raw)
-        };
-        if let Err(e) = crate::archive_build::validate(&followed) {
+        if let Err(e) = crate::archive_build::validate_followed(&self.raw) {
             return vec![Finding {
                 kind: FindingKind::Unwritable,
                 subject: Subject::Model,
@@ -500,17 +506,51 @@ impl Model {
             }];
         }
         let mut out = Vec::new();
-        self.check_entities(&mut out, Entities::Root);
+        let loops = self.raw.carried.loops_now(&self.raw);
+        let read = Loops {
+            against: self.loops_against(&loops),
+            now: loops,
+        };
+        self.check_entities(&mut out, Entities::Root, &read);
         for d in self.definitions() {
-            self.check_entities(&mut out, Entities::Definition(d));
+            self.check_entities(&mut out, Entities::Definition(d), &read);
         }
         self.check_owners(&mut out);
         self.check_settings(&mut out);
         out
     }
 
+    /// The faces, by run and place, whose outer loop is written with uses read
+    /// from a file that run against the face's normal. The ring alone does not
+    /// tell: one made in code is turned to the normal when it is written.
+    fn loops_against(&self, held: &LoopsNow) -> HashSet<(usize, usize)> {
+        let mut out = HashSet::new();
+        if held.is_empty() {
+            return out;
+        }
+        for (r, run) in self.raw.geometry.iter().enumerate() {
+            let mesh = &run.mesh;
+            for (i, face) in mesh.faces.iter().enumerate() {
+                let Some(uses) = held.uses((r, i), 0) else {
+                    continue;
+                };
+                let ends = uses.iter().map(|&(e, way)| {
+                    let e = &mesh.edges[e as usize];
+                    ([e.v0, e.v1], way)
+                });
+                let ring = crate::mesh::ring_of_uses(&ends.collect::<Vec<_>>());
+                if ring.is_some_and(|ring| {
+                    crate::archive_build::wound_against(&ring, false, face.normal, &mesh.vertices)
+                }) {
+                    out.insert((r, i));
+                }
+            }
+        }
+        out
+    }
+
     /// The findings of one entity list, list by list.
-    fn check_entities(&self, out: &mut Vec<Finding>, within: Entities) {
+    fn check_entities(&self, out: &mut Vec<Finding>, within: Entities, read: &Loops) {
         let run = self
             .tables
             .run(within)
@@ -521,7 +561,7 @@ impl Model {
                 .collect();
             self.check_vertices(out, within, run, &points);
             self.check_edges(out, within, run, &points);
-            self.check_faces(out, within, run, &points);
+            self.check_faces(out, within, (at, run), &points, read);
             self.check_curves(out, within, at, run);
         }
         self.check_guides(out, within);
@@ -596,9 +636,17 @@ impl Model {
         run: &GeometryRun,
         points: &[[f64; 3]],
     ) {
+        // An edge's placements are in a table of the model, by the run.
+        let placed = Some(&self.raw.edge_textures).filter(|held| !held.is_empty());
+        let placed = placed.and_then(|held| Some((held, self.tables.run(within)?)));
         for (position, edge) in run.mesh.edges.iter().enumerate() {
             let subject =
                 || Subject::Owner(OwnerId::Edge(self.edge_at(Within::of(within), position)));
+            let held = placed.and_then(|(held, r)| held.get(&crate::Owner::Edge(r, position)));
+            if held.is_some_and(|held| !held.iter().all(texture_finite)) {
+                let what = "an edge's texture placement";
+                non_finite(out, Case::Other, subject(), what);
+            }
             if edge.v0 == edge.v1 {
                 out.push(finding(
                     FindingKind::ZeroLengthEdge,
@@ -629,8 +677,9 @@ impl Model {
         &self,
         out: &mut Vec<Finding>,
         within: Entities,
-        run: &GeometryRun,
+        (run_at, run): (usize, &GeometryRun),
         points: &[[f64; 3]],
+        read: &Loops,
     ) {
         let mut seen: HashMap<Vec<u32>, usize> = HashMap::with_capacity(run.mesh.faces.len());
         for (position, face) in run.mesh.faces.iter().enumerate() {
@@ -639,8 +688,22 @@ impl Model {
             if !finite(&face.normal) {
                 non_finite(out, Case::Other, subject, "a face's normal");
             }
-            if face.texture.as_deref().is_some_and(|t| !texture_finite(t)) {
+            if !face.textures.iter().all(texture_finite) {
                 non_finite(out, Case::Other, subject, "a face's texture placement");
+            }
+            for at in 0..=face.holes.len() {
+                if read.now.is_open((run_at, position), at) {
+                    let which = match at {
+                        0 => "outer loop".to_string(),
+                        k => format!("hole {k}"),
+                    };
+                    out.push(finding(
+                        FindingKind::OpenLoop,
+                        Case::Only,
+                        subject,
+                        format!("the edge uses of a face's {which} do not close"),
+                    ));
+                }
             }
             let ring = |r: &[u32]| -> Option<Vec<[f64; 3]>> {
                 r.iter().map(|&i| points.get(i as usize).copied()).collect()
@@ -689,7 +752,14 @@ impl Model {
                     ),
                 );
             }
-            if let Some((lean, angle)) = plane.lean {
+            // A normal opposite the loop's leans nowhere across a flat face.
+            if read.against.contains(&(run_at, position)) {
+                push(
+                    out,
+                    FindingKind::NormalDisagrees,
+                    "a face's outer loop is stored running against the face's normal".into(),
+                );
+            } else if let Some((lean, angle)) = plane.lean {
                 if lean > NORMAL_OFF {
                     push(
                         out,

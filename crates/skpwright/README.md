@@ -67,8 +67,7 @@ releases 2021 to 2027 (`{21.x}` to `{27.x}`), which share the archive
 container, a ZIP archive of tagged records that the format
 specification calls the 2026 container; both read and written. All
 produce the same `Model`, and `Model::release()` reports which release a
-model was read from. Every 2017 corpus file but `section-plane-deactivated.skp`
-and `attr-nested.skp` has a 2026 twin that reads equivalent to it, and the COLLADA-oracle
+model was read from. Every 2017 corpus file but five has a 2026 twin that reads equivalent to it, and the COLLADA-oracle
 tests run on both containers. Production-scale models read on both paths
 (a 464 MB release-2017 house in 12 s and 2 GB, a local model outside the
 repository); a process too small to hold a model gets a named

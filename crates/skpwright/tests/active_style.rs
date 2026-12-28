@@ -425,7 +425,9 @@ fn a_document_of_zero_settings_is_not_a_missing_document() {
 
     for target in [row(Release::R2027), ArchiveTarget::ByContent] {
         let [s, _] = documents(&write(&m, target));
-        assert_eq!(s[&2001], "0", "{target:?}");
+        // The file's own row, by content, keeps the items the document holds.
+        let want = (target != ArchiveTarget::ByContent).then_some("0");
+        assert_eq!(s.get(&2001).map(|v| v.as_str()), want, "{target:?}");
     }
 }
 

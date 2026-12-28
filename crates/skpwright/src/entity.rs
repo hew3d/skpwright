@@ -71,6 +71,8 @@ pub enum Entity {
         attrs: Child,
     },
     Loop {
+        /// The byte 1 of a face's outer loop (§6.3), 0 on a hole.
+        outer: bool,
         edge_uses: Vec<Child>,
     },
     EdgeUse {
@@ -723,7 +725,7 @@ fn r_cedgeuse(ar: &mut CArchive) -> Result<Entity, Stall> {
 }
 
 fn r_cloop(ar: &mut CArchive) -> Result<Entity, Stall> {
-    ar.take(5)?; // loop base (00 00 00 01 01)
+    let outer = ar.take(5)?[3] == 1; // loop base (00 00 00 01 01)
     let mut edge_uses = Vec::new();
     loop {
         let eu = ar.read_object()?; // null-terminated CEdgeUse list
@@ -732,7 +734,7 @@ fn r_cloop(ar: &mut CArchive) -> Result<Entity, Stall> {
         }
         edge_uses.push(eu);
     }
-    Ok(Entity::Loop { edge_uses })
+    Ok(Entity::Loop { outer, edge_uses })
 }
 
 fn r_cface(ar: &mut CArchive) -> Result<Entity, Stall> {

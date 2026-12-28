@@ -575,6 +575,12 @@ impl<'a> Checker<'a> {
                 a.owner
             );
         }
+        for &owner in self.m.edge_textures.keys() {
+            ensure!(
+                matches!(owner, Owner::Edge(..)) && owner_exists(self.m, owner),
+                "the edge placements of {owner:?}, which is no edge of the model"
+            );
+        }
         Ok(())
     }
 

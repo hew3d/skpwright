@@ -146,6 +146,7 @@ EdgeRef::persistent_id checked edge.persistent_id
 EdgeRef::receives_shadows checked edge.receives_shadows
 EdgeRef::smooth checked edge.smooth
 EdgeRef::soft checked edge.soft
+EdgeRef::textures unchecked not offered by the console
 Environment::description unchecked post-2017
 Environment::hdr unchecked post-2017
 Environment::ibl_enabled unchecked post-2017
@@ -178,6 +179,7 @@ FaceRef::outer checked face.outer
 FaceRef::persistent_id checked face.persistent_id
 FaceRef::receives_shadows checked face.receives_shadows
 FaceRef::texture checked loop.uv_front
+FaceRef::textures unchecked not offered by the console
 FaceTexture::back checked loop.uv_back
 FaceTexture::back_extra unchecked not offered by the console
 FaceTexture::back_pins unchecked not offered by the console

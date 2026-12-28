@@ -747,6 +747,10 @@ impl<'a> Rebuild<'a> {
                 ),
                 ("EdgeMut::set_layer", x.set_layer(layer)),
                 ("EdgeMut::set_material", x.set_material(material)),
+                (
+                    "EdgeMut::set_textures",
+                    x.set_textures(e.textures().to_vec()),
+                ),
             ];
             self.calls(results);
         }
@@ -762,7 +766,10 @@ impl<'a> Rebuild<'a> {
             let results = [
                 ("FaceMut::set_front_material", x.set_front_material(front)),
                 ("FaceMut::set_back_material", x.set_back_material(back)),
-                ("FaceMut::set_texture", x.set_texture(f.texture().cloned())),
+                (
+                    "FaceMut::set_textures",
+                    x.set_textures(f.textures().to_vec()),
+                ),
                 ("FaceMut::set_hidden", x.set_hidden(f.hidden())),
                 (
                     "FaceMut::set_casts_shadows",

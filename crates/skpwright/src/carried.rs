@@ -31,17 +31,22 @@
 //! ([`Carried::cut`], [`Model::carry`]). A material's hatch pattern counts
 //! as its own content, since its preview shows it.
 
+pub(crate) mod absent;
 pub(crate) mod constants;
 pub(crate) mod entities;
 pub(crate) mod file_values;
+pub(crate) mod loop_uses;
 pub(crate) mod lost;
 
-use crate::stream_file::Entry;
+use crate::stream_file::{Entry, OptionSet};
 use crate::{CarriedFamily, Note, NoteKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{self, Debug, Write};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hasher};
 use std::sync::Arc;
+
+pub use loop_uses::HeldLoops;
+pub(crate) use loop_uses::LoopUses;
 
 use crate::archive_tree::Record;
 use crate::builds::{Row, BOX_FLAG, HISTORY_BUILD, LAYER_PREVIEW, MATERIAL_THUMBNAIL, PAINT_FLAG};
@@ -115,8 +120,9 @@ impl Print {
 
 /// The plane `[A, B, C, D]` (inches) of each face as read, which the model
 /// holds only in part: it has no offset `D`, and the stream reader
-/// normalizes `[A, B, C]`. Kept under a hash of the face's persistent id,
-/// vertices and normal, so that a built or edited face finds none.
+/// normalizes `[A, B, C]`. Kept under the face's key ([`FaceKeys`]): a hash
+/// of its persistent id, vertices and normal, so that a built or edited face
+/// finds none, and its ordinal among the faces of that hash.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Planes(HashMap<u64, [f64; 4], BuildHasherDefault<DefaultHasher>>);
 
@@ -139,17 +145,20 @@ impl Planes {
         hash.finish()
     }
 
-    /// The plane read for `face`, while its vertices and normal are as read.
-    pub(crate) fn get(&self, face: &MeshFace, vertices: &[[f64; 3]]) -> Option<[f64; 4]> {
-        if self.0.is_empty() {
-            return None;
-        }
-        self.0.get(&Planes::print(face, vertices)).copied()
+    /// The plane read for the face of `key`.
+    pub(crate) fn get(&self, key: u64) -> Option<[f64; 4]> {
+        self.0.get(&key).copied()
     }
 
-    /// `print` is that of the face `plane` was read for.
-    pub(crate) fn read(&mut self, print: u64, plane: [f64; 4]) {
-        self.0.entry(print).or_insert(plane);
+    /// Whether more than one face of the fingerprint `print` was read. Both
+    /// readers read a plane for every face.
+    fn shares(&self, print: u64) -> bool {
+        self.0.contains_key(&FaceKeys::key(print, 1))
+    }
+
+    /// `key` is that of the face `plane` was read for.
+    pub(crate) fn read(&mut self, key: u64, plane: [f64; 4]) {
+        self.0.entry(key).or_insert(plane);
     }
 
     /// The face of `print` has another one, with the plane it had.
@@ -157,6 +166,60 @@ impl Planes {
         if let Some(&plane) = self.0.get(&print) {
             self.0.insert(now, plane);
         }
+    }
+}
+
+/// The key of each face of a model for the values read for it: its
+/// [`Planes::print`] with its ordinal among the faces of that print, counted
+/// over the runs in order and the faces of each in order. Faces of one print
+/// are coincident and share an id; once one is removed, those after it take
+/// the ordinal before theirs, and may take each other's values.
+#[derive(Default)]
+pub(crate) struct FaceKeys(HashMap<u64, u32, BuildHasherDefault<DefaultHasher>>);
+
+impl FaceKeys {
+    /// The key of the face at `ordinal` of those of `print`: `print` itself
+    /// for the first.
+    fn key(print: u64, ordinal: u32) -> u64 {
+        match ordinal {
+            0 => print,
+            n => Print::of(&(print, n)).0,
+        }
+    }
+
+    /// The keys of the faces of `mesh`, that of the next run.
+    pub(crate) fn run(&mut self, mesh: &crate::Mesh) -> Vec<u64> {
+        (mesh.faces.iter())
+            .map(|f| self.next(Planes::print(f, &mesh.vertices)))
+            .collect()
+    }
+
+    /// The key of the next face, whose print is `print`.
+    pub(crate) fn next(&mut self, print: u64) -> u64 {
+        let ordinal = self.0.entry(print).or_default();
+        let key = FaceKeys::key(print, *ordinal);
+        *ordinal += 1;
+        key
+    }
+
+    /// The keys of the faces of each run of `model`, by which to find what
+    /// was read for them. Where one face of a print was read, a copy
+    /// made of it since has its key, and its values.
+    pub(crate) fn of(model: &RawModel) -> Vec<Vec<u64>> {
+        let mut keys = FaceKeys::default();
+        let planes = &model.carried.planes;
+        let mut key = |print| match planes.shares(print) {
+            true => keys.next(print),
+            false => print,
+        };
+        (model.geometry.iter())
+            .map(|run| {
+                let faces = run.mesh.faces.iter();
+                faces
+                    .map(|f| key(Planes::print(f, &run.mesh.vertices)))
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -204,9 +267,20 @@ impl Arcs {
         }
     }
 
+    /// As [`Arcs::end`], bit for bit: the stored end where that is known,
+    /// which can differ from the start in the sign of a zero, and which
+    /// tells an arc from another of its print that was stored otherwise.
+    pub(crate) fn stored_end(&self, pid: u32, arc: &crate::Arc) -> f64 {
+        let held = [arc.start_rad, arc.end_rad];
+        match arc.twins.angles.current(&held) {
+            Some([start, end]) if start != end => end,
+            Some([_, end]) if self.end(pid, arc) == end => end,
+            _ => self.end(pid, arc),
+        }
+    }
+
     /// Every offset read is kept, not only one that differs from the
-    /// computed one: that is computed from inches derived again from
-    /// meters, which need not give the same bits.
+    /// computed one: the two can differ in their last bits.
     pub(crate) fn read_offset(&mut self, pid: u32, arc: &crate::Arc, offset: f64) {
         self.offsets
             .entry(Arcs::offset_print(pid, arc))
@@ -266,7 +340,7 @@ pub(crate) fn text_print(x: &crate::Text) -> u64 {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AsRead {
     /// The bits of a face's flags `0x07d3` that the reader does not name,
-    /// under its [`Planes::print`].
+    /// under its key ([`FaceKeys`]).
     faces: HashMap<u64, u8, BuildHasherDefault<DefaultHasher>>,
     /// Under [`text_print`].
     texts: HashMap<u64, TextRecords, BuildHasherDefault<DefaultHasher>>,
@@ -281,13 +355,9 @@ pub(crate) struct AsRead {
 }
 
 impl AsRead {
-    /// The unnamed flag bits read for `face`, while it is as read.
-    pub(crate) fn face_bits(&self, face: &MeshFace, vertices: &[[f64; 3]]) -> u8 {
-        if self.faces.is_empty() {
-            return 0;
-        }
-        let print = Planes::print(face, vertices);
-        self.faces.get(&print).copied().unwrap_or(0)
+    /// The unnamed flag bits read for the face of `key`.
+    pub(crate) fn face_bits(&self, key: u64) -> u8 {
+        self.faces.get(&key).copied().unwrap_or(0)
     }
 
     pub(crate) fn text(&self, x: &crate::Text) -> Option<TextRecords> {
@@ -302,13 +372,9 @@ impl AsRead {
         if self.faces.is_empty() {
             return 0;
         }
-        (model.geometry.iter())
-            .flat_map(|run| {
-                let vertices = &run.mesh.vertices;
-                (run.mesh.faces.iter()).map(move |f| self.face_bits(f, vertices))
-            })
-            .filter(|&bits| bits != 0)
-            .count()
+        let keys = FaceKeys::of(model);
+        let bits = keys.iter().flatten().map(|&key| self.face_bits(key));
+        bits.filter(|&bits| bits != 0).count()
     }
 
     /// How many texts of `model` hold records read here.
@@ -326,8 +392,8 @@ impl AsRead {
         self.containers.get(&print).copied()
     }
 
-    pub(crate) fn read_face_bits(&mut self, print: u64, bits: u8) {
-        self.faces.entry(print).or_insert(bits);
+    pub(crate) fn read_face_bits(&mut self, key: u64, bits: u8) {
+        self.faces.entry(key).or_insert(bits);
     }
 
     pub(crate) fn read_text(&mut self, x: &crate::Text, records: TextRecords) {
@@ -352,6 +418,17 @@ impl AsRead {
         self.odd_boxes.get(&print).map(Vec::as_slice)
     }
 
+    /// The container of `before` is one of `after` without a face that is not
+    /// written.
+    fn outlast(&mut self, before: u64, after: u64) {
+        if let Some(&bounds) = self.containers.get(&before) {
+            self.containers.insert(after, bounds);
+        }
+        if let Some(odd) = self.odd_boxes.get(&before).cloned() {
+            self.odd_boxes.insert(after, odd);
+        }
+    }
+
     /// Whether the records the writer gives the text of `model` with the
     /// id of `read` are those read.
     fn written_alike(&self, model: &RawModel, read: &TextRecords) -> bool {
@@ -370,12 +447,7 @@ impl AsRead {
     pub(crate) fn lost(&self, model: &RawModel) -> usize {
         let mut lost = 0;
         if !self.faces.is_empty() {
-            let held: HashSet<u64> = (model.geometry.iter())
-                .flat_map(|run| {
-                    let vertices = &run.mesh.vertices;
-                    (run.mesh.faces.iter()).map(move |f| Planes::print(f, vertices))
-                })
-                .collect();
+            let held: HashSet<u64> = FaceKeys::of(model).into_iter().flatten().collect();
             lost += self.faces.keys().filter(|k| !held.contains(k)).count();
         }
         if !self.texts.is_empty() {
@@ -455,6 +527,131 @@ fn model_display_print(model: &RawModel) -> Option<Print> {
 /// Keep the entries whose owner `now` still has the fingerprint.
 fn retain<K: Ord, T>(map: &mut BTreeMap<K, Kept<T>>, now: impl Fn(&K) -> Option<Print>) {
     map.retain(|key, kept| now(key) == Some(kept.print));
+}
+
+/// The guid and the watermarks of a document: a saved style's own, without a
+/// guid those of the current settings.
+fn watermark_list(model: &RawModel, document: Document) -> Option<(Option<&str>, &[Watermark])> {
+    Some(match document {
+        Some(i) => {
+            let style = model.styles.get(i)?;
+            (Some(style.guid.as_str()), &style.watermarks)
+        }
+        None => (None, &model.watermarks),
+    })
+}
+
+/// The value of each watermark by its document and place.
+type OfWatermarks<T> = BTreeMap<(Document, usize), Kept<T>>;
+
+/// Key the values `held` of the current view's watermarks by where these are
+/// in `list`, as `places` says. What has no place keeps its key.
+fn place_current<T: Clone>(
+    held: &mut OfWatermarks<T>,
+    list: &[Watermark],
+    places: impl Fn(&[(usize, Kept<T>)], Option<&str>, &[Watermark]) -> Vec<Option<usize>>,
+) {
+    let mut read = Vec::new();
+    held.retain(|&(document, i), kept| {
+        if document.is_none() {
+            read.push((i, kept.clone()));
+        }
+        document.is_some()
+    });
+    let places = places(&read, None, list);
+    let mut unplaced = Vec::new();
+    for ((i, kept), place) in read.into_iter().zip(places) {
+        match place {
+            Some(place) => drop(held.insert((None, place), kept)),
+            None if i < list.len() => unplaced.push((i, kept)),
+            None => {}
+        }
+    }
+    for (i, kept) in unplaced {
+        held.entry((None, i)).or_insert(kept);
+    }
+}
+
+/// Move the value of each watermark to the place the watermark has now in the
+/// list of its document, as `places` says.
+fn follow_watermarks<T>(
+    held: &mut OfWatermarks<T>,
+    model: &RawModel,
+    places: impl Fn(&[(usize, Kept<T>)], Option<&str>, &[Watermark]) -> Vec<Option<usize>>,
+) {
+    let mut documents: BTreeMap<Document, Vec<(usize, Kept<T>)>> = BTreeMap::new();
+    for ((document, i), kept) in std::mem::take(held) {
+        documents.entry(document).or_default().push((i, kept));
+    }
+    for (document, read) in documents {
+        let Some((guid, list)) = watermark_list(model, document) else {
+            continue;
+        };
+        let places = places(&read, guid, list);
+        for ((_, kept), place) in read.into_iter().zip(places) {
+            if let Some(place) = place {
+                held.insert((document, place), kept);
+            }
+        }
+    }
+}
+
+/// Where the values `read` from a list of watermarks, that of the style
+/// `guid`, belong in `list`, by name and image ([`places`]).
+fn places_by_name<T>(
+    read: &[(usize, Kept<T>)],
+    guid: Option<&str>,
+    list: &[Watermark],
+) -> Vec<Option<usize>> {
+    let now: Vec<Print> = list.iter().map(|w| watermark_print(guid, w)).collect();
+    let was: Vec<(usize, Print)> = read.iter().map(|(i, k)| (*i, k.print)).collect();
+    places(&was, &now)
+}
+
+/// [`places_by_name`] of the records kept of watermarks, which have their
+/// name and image in common. A record belongs to a watermark equal to it in
+/// all, the one at its place before another. Those left belong to the
+/// watermarks edited since, which equal none of `known`.
+fn record_places(
+    read: &[(usize, Kept<(WatermarkRecord, Print)>)],
+    guid: Option<&str>,
+    list: &[Watermark],
+    known: &[(Print, WatermarkRecord, Print)],
+) -> Vec<Option<usize>> {
+    let wholes: Vec<Print> = list.iter().map(whole_watermark_print).collect();
+    let mut out = vec![None; read.len()];
+    let mut used = vec![false; list.len()];
+    for (out, (i, kept)) in out.iter_mut().zip(read) {
+        if wholes.get(*i) == Some(&kept.value.1) {
+            *out = Some(*i);
+            used[*i] = true;
+        }
+    }
+    for (out, (_, kept)) in out.iter_mut().zip(read).filter(|(out, _)| out.is_none()) {
+        *out = (0..list.len()).find(|&at| !used[at] && wholes[at] == kept.value.1);
+        if let Some(at) = *out {
+            used[at] = true;
+        }
+    }
+    let left: Vec<usize> = (0..read.len()).filter(|&k| out[k].is_none()).collect();
+    let was: Vec<(usize, Print)> = (left.iter())
+        .map(|&k| (read[k].0, read[k].1.print))
+        .collect();
+    // The print of a whole watermark is that of no name and image.
+    let now: Vec<Print> = (list.iter().zip(&wholes))
+        .map(|(w, whole)| {
+            let as_read = known.iter().any(|(_, _, read)| read == whole);
+            if as_read {
+                *whole
+            } else {
+                watermark_print(guid, w)
+            }
+        })
+        .collect();
+    for (k, place) in left.into_iter().zip(places(&was, &now)) {
+        out[k] = place;
+    }
+    out
 }
 
 /// Where each of the values read from a list belongs in the list as it is
@@ -590,6 +787,57 @@ pub(crate) struct MaterialBlock {
     pub(crate) held: usize,
 }
 
+/// The load times a file holds of one watermark name and image, which the
+/// saved styles and the current view can list at a time each.
+#[derive(Debug, Clone, Default)]
+struct WatermarkTimes {
+    /// Of the watermarks of the model.
+    listed: BTreeSet<u32>,
+    /// Of the one record of a 2021+ file (`0x2ee3`).
+    record: Option<u32>,
+}
+
+/// Which record of a stream file (§10.8) the watermark at a place of a list
+/// was, where the file holds several of one name and image.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WatermarkRecord {
+    /// What tells the record from the others: its slot.
+    pub(crate) slot: u32,
+    pub(crate) pid: u32,
+    /// How many image records of the same bytes are before its own.
+    pub(crate) copy: u32,
+    /// Of a watermark of the current style: the slot of the record the view's
+    /// own list names in its place, which is equal and can be another.
+    pub(crate) viewed: Option<u32>,
+}
+
+/// Which of the image records of the same bytes that of each material is,
+/// asked in the order of the materials.
+pub(crate) struct ImageCopies<'a> {
+    read: &'a HashMap<Print, Vec<u32>>,
+    /// How many materials of a name and image have been asked for.
+    given: HashMap<Print, usize>,
+}
+
+impl ImageCopies<'_> {
+    /// That of the next material of the name `name` with the image `bytes`:
+    /// 0 for the first record, and for one the file did not hold. Of more
+    /// materials than the file held, the last share a record.
+    pub(crate) fn next_of(&mut self, name: &str, bytes: &[u8]) -> u32 {
+        if self.read.is_empty() {
+            return 0;
+        }
+        let print = image_holder_print(name, bytes);
+        let Some(copies) = self.read.get(&print) else {
+            return 0;
+        };
+        let given = self.given.entry(print).or_default();
+        let copy = copies.get(*given).or(copies.last());
+        *given += 1;
+        copy.copied().unwrap_or(0)
+    }
+}
+
 /// What a watermark's `<n0:image>` says beyond the model.
 #[derive(Debug, Clone)]
 pub(crate) struct WatermarkImage {
@@ -667,10 +915,19 @@ pub(crate) struct LayerColour {
 struct ReadSource {
     source: MaterialSource,
     image: Option<(usize, u32)>,
+    /// Of the texture's name.
+    texture: Print,
 }
 
 /// The name of a material, which its source belongs to: the paths are
 /// those read, whatever becomes of the images.
+fn texture_print(material: &Material) -> Print {
+    match material {
+        Material::Solid { .. } => Print::of(&()),
+        Material::Textured { texture, .. } => Print::of(texture),
+    }
+}
+
 fn name_print(material: &Material) -> Print {
     let (Material::Solid { name, .. } | Material::Textured { name, .. }) = material;
     Print::of(name)
@@ -978,6 +1235,19 @@ pub(crate) fn watermark_print_of(
     Print::of(&(guid, name, image))
 }
 
+/// What the place of a material's image among equal ones belongs to.
+pub(crate) fn image_holder_print(name: &str, image: &[u8]) -> Print {
+    Print::of(&(name, image_print(image)))
+}
+
+/// Of all a watermark holds but its side, which its place in a list decides.
+pub(crate) fn whole_watermark_print(watermark: &Watermark) -> Print {
+    let mut w = watermark.clone();
+    w.background = false;
+    let image = w.image_bytes.take().as_deref().map(image_print);
+    Print::of(&(w, image))
+}
+
 /// What a style record's items belong to (§10.8): the style's settings,
 /// items, strokes and watermarks, and its guid; not its name.
 pub(crate) fn style_items_print(style: &Style) -> Print {
@@ -1023,7 +1293,73 @@ fn current_guid_print(
     Some(Print::of(&(index, &style.guid, &features.current_style)))
 }
 
+/// What the name, GUID and strokes of a stream file's current style belong
+/// to: the active style and the current-settings record as
+/// [`current_guid_print`] has them, or where no style is active the first
+/// style, whose place the writer gives the record.
+fn current_identity_print(
+    styles: &[Style],
+    active: Option<usize>,
+    features: &Features,
+) -> Option<Print> {
+    match active {
+        Some(_) => current_guid_print(styles, active, features),
+        None => {
+            let first = styles.first().map(|s| &s.guid);
+            Some(Print::of(&(first, &features.current_style)))
+        }
+    }
+}
+
+/// The name and the strokes of `style`, each apart.
+fn name_and_strokes(style: Option<&Style>) -> [Print; 2] {
+    let (name, strokes) = (style.map(|s| &s.name), style.map(|s| &s.strokes));
+    [Print::of(&name), Print::of(&strokes)]
+}
+
+/// The name, GUID and strokes of a current style's record, each `None`
+/// where it is the active style's.
+#[derive(Debug, Clone)]
+pub(crate) struct CurrentIdentity {
+    /// Of the active style as read ([`name_and_strokes`]): once one is
+    /// changed the record takes it from the style.
+    style: [Print; 2],
+    pub(crate) name: Option<String>,
+    pub(crate) guid: Option<String>,
+    pub(crate) strokes: Option<Option<crate::Strokes>>,
+}
+
+/// What a camera's up vector as read belongs to: the bits of the camera's
+/// eye, target and up.
+fn up_print(camera: &Camera) -> Print {
+    let bits = |v: [f64; 3]| v.map(f64::to_bits);
+    Print::of(&(bits(camera.eye_m), bits(camera.target_m), bits(camera.up)))
+}
+
+/// What the stored word of the scene at `index` belongs to: its saved
+/// properties and stream flags, and whether it saves the environment, which
+/// a setter changes without changing the word.
+fn word_print(model: &RawModel, index: usize) -> Option<Print> {
+    let scene = model.scenes.get(index)?;
+    let unsaved = (model.features.scene_environment.iter()).any(|(i, p)| *i == index && !p.saved);
+    Some(Print::of(&(scene.saved.0, scene.stream_flags, unsaved)))
+}
+
+/// The camera of `site` in `model`.
+fn camera_at(model: &RawModel, site: Site) -> Option<&Camera> {
+    match site {
+        Site::View => model.camera.as_ref(),
+        Site::Scene(i) => model.scenes.get(i)?.camera.as_ref(),
+        Site::Definition(i) => model.definitions.get(i)?.thumbnail_camera.as_ref(),
+    }
+}
+
 /// What the text of a saved style's record belongs to.
+/// What a scene's thumbnail flag belongs to: its name and its thumbnail.
+fn scene_flag_print(name: &str, thumbnail: Option<&[u8]>) -> Print {
+    Print::of(&(name, thumbnail.map(image_print)))
+}
+
 fn style_text_print(style: &Style) -> Print {
     Print::of(&(&style.guid, &style.description))
 }
@@ -1101,12 +1437,18 @@ pub(crate) struct NestedBlock {
 /// `stream_build.rs`, through `Builder::opaque` or `Builder::opaque_entity`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum OpaqueField {
-    /// A definition's own copy of `Layer0` (§7.1), whole but for its ids,
-    /// attribute container and line style (rulings R2.4).
+    /// A definition's own layer list (§7.1): its one layer, whole but for
+    /// its attribute container and line style (rulings R2.4), or none, and
+    /// whether its active layer is null.
     DefinitionLayer,
     /// The 43 bytes `Def17.mid` (§7.1), where the writer's encoding of the
     /// definition's flag, point, behavior and kind differs.
     DefinitionMiddle,
+    /// An edge whose two vertices are null (§6.2), which the model does not
+    /// list: the fingerprint is that of its container
+    /// (`archive_build::container_prints`), the place its own in the
+    /// container's entity list, counted over every record of it.
+    EdgeWithoutVertices,
     /// The four bytes after a guide line's bounds (§10.3), which the reader
     /// turns into a dash pattern.
     GuideTail,
@@ -1114,17 +1456,41 @@ pub(crate) enum OpaqueField {
     /// flag differs; the reader keeps no such flag. The other byte, the
     /// outer loop's, follows the loop's place.
     LoopConvex,
+    /// The edge uses of a face's loop (§6.3, §16.4), where the edges and
+    /// direction bytes are not those the writer finds from the loop's
+    /// vertices: the number of the face ([`HeldLoops`]) stands for its
+    /// fingerprint, the place is the loop's. Used while the loop and its own
+    /// edges are as read.
+    LoopUses,
+    /// The definition list of a definition's own space (§7.1), which refers
+    /// to definitions the model's list holds too: their indices, in order,
+    /// which follow them. Written while the definition is as read, with
+    /// those the model still holds.
+    SpaceDefinitions,
+    /// The material that the drawing base of a definition's space names
+    /// (§5.1), which the model gives no definition. It is kept by the index
+    /// of the material and follows it; written while the definition is as
+    /// read and the model holds the material.
+    SpaceMaterial,
     /// The items of a saved style's record (§10.8), where they are not the
     /// writer's for the style as read: the value types of its colors, or a
     /// value the settings do not hold (rulings C3). The archive goes by an
     /// item's id and value, which the style's settings and items hold.
     StyleItems,
+    /// The edges of a container that no entity list names (§5.3), each
+    /// stored only in the first face use that names it: the fingerprint is
+    /// that of the container (`archive_build::container_prints`), the place
+    /// 0; used while the edges of the run are as read too. The model lists
+    /// them like any other edge.
+    UnlistedEdges,
 }
 
 /// What an [`OpaqueField`] is keyed by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpaqueOwner {
-    /// A definition, by its index; fingerprint [`definition_print`].
+    /// A definition, by its index; fingerprint [`definition_print`], and of
+    /// the fields of its space that of the bytes beside them
+    /// ([`constants::definition_print`]).
     Definition,
     /// An entity, by its fingerprint and a place within it.
     Entity,
@@ -1138,15 +1504,27 @@ impl OpaqueField {
     pub(crate) const ALL: &'static [OpaqueField] = &[
         OpaqueField::DefinitionLayer,
         OpaqueField::DefinitionMiddle,
+        OpaqueField::EdgeWithoutVertices,
         OpaqueField::GuideTail,
         OpaqueField::LoopConvex,
+        OpaqueField::LoopUses,
+        OpaqueField::SpaceDefinitions,
+        OpaqueField::SpaceMaterial,
         OpaqueField::StyleItems,
+        OpaqueField::UnlistedEdges,
     ];
 
     pub(crate) fn owner(self) -> OpaqueOwner {
         match self {
-            OpaqueField::DefinitionLayer | OpaqueField::DefinitionMiddle => OpaqueOwner::Definition,
-            OpaqueField::GuideTail | OpaqueField::LoopConvex => OpaqueOwner::Entity,
+            OpaqueField::DefinitionLayer
+            | OpaqueField::DefinitionMiddle
+            | OpaqueField::SpaceDefinitions
+            | OpaqueField::SpaceMaterial => OpaqueOwner::Definition,
+            OpaqueField::EdgeWithoutVertices
+            | OpaqueField::GuideTail
+            | OpaqueField::LoopConvex
+            | OpaqueField::LoopUses
+            | OpaqueField::UnlistedEdges => OpaqueOwner::Entity,
             OpaqueField::StyleItems => OpaqueOwner::Style,
         }
     }
@@ -1155,13 +1533,77 @@ impl OpaqueField {
 /// The value of an [`OpaqueField`] as read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum OpaqueValue {
-    /// A layer record, with its ids, attribute container and line style
-    /// cleared.
-    Layer(Box<crate::stream_file::Layer17>),
+    /// A definition's layer list.
+    Layer(Box<DefinitionLayer>),
+    /// A definition's layer list that is not kept: of two layers or more, or
+    /// of one with an attribute container or a line style. The writer writes
+    /// its own and says so.
+    LayerNotKept,
     /// Bytes as stored.
     Bytes(Box<[u8]>),
     /// A style record's items.
     Items(Box<crate::stream_build::StyleItems>),
+    /// An edge without vertices.
+    Edge(EndlessEdge),
+    /// The edge uses of a loop.
+    Uses(Box<LoopUses>),
+    /// A material, by its index; `None` once it was removed.
+    Material(Option<usize>),
+    /// Definitions, by index; `None` for one the model does not hold, or no
+    /// longer.
+    Definitions(Vec<Option<usize>>),
+    /// The edges no entity list names.
+    Unlisted(Box<UnlistedEdges>),
+}
+
+/// A definition's own layer list as stored (§7.1).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DefinitionLayer {
+    /// The one layer of the list, with no attribute container, no line
+    /// style and `zero` cleared; `None` for an empty list.
+    pub layer: Option<crate::stream_file::Layer17>,
+    /// The active layer is null rather than the layer of the list.
+    pub null_active: bool,
+}
+
+/// The fields of an edge without vertices as stored: such an edge holds no
+/// curve and no attribute container.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EndlessEdge {
+    pub pid: u32,
+    /// As of `Entity::Edge`: hidden, the shadows, soft, smooth.
+    pub flags: u8,
+    /// Slots, as of an edge of a mesh.
+    pub layer: u16,
+    pub material: u16,
+}
+
+/// An edge without vertices to be written, in the entity list it was read
+/// in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EndlessAt {
+    /// The fingerprint of the list's container.
+    pub print: u64,
+    pub place: u32,
+    pub edge: EndlessEdge,
+}
+
+/// The edges of a container that no entity list names.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UnlistedEdges {
+    /// Of the edges of the run ([`entities::edges_print`]), which `places`
+    /// index.
+    pub edges: Print,
+    /// In ascending order.
+    pub places: Vec<usize>,
+}
+
+/// The edges to leave out of the entity list of a run.
+#[derive(Debug, Clone)]
+pub(crate) struct UnlistedAt {
+    /// The fingerprint of the list's container.
+    pub print: u64,
+    pub places: Vec<usize>,
 }
 
 impl OpaqueValue {
@@ -1169,7 +1611,14 @@ impl OpaqueValue {
     pub(crate) fn bytes_or<const N: usize>(&self, or: [u8; N]) -> [u8; N] {
         match self {
             OpaqueValue::Bytes(b) => (**b).try_into().unwrap_or(or),
-            OpaqueValue::Layer(_) | OpaqueValue::Items(_) => or,
+            OpaqueValue::Layer(_)
+            | OpaqueValue::LayerNotKept
+            | OpaqueValue::Items(_)
+            | OpaqueValue::Edge(_)
+            | OpaqueValue::Uses(_)
+            | OpaqueValue::Material(_)
+            | OpaqueValue::Definitions(_)
+            | OpaqueValue::Unlisted(_) => or,
         }
     }
 }
@@ -1220,6 +1669,12 @@ pub struct Carried {
     /// The watermarks a stream file holds the keep-aspect-ratio byte of
     /// set while they are not stretched (§10.8).
     hidden_aspect: Vec<Print>,
+    /// How many image records of the same bytes are before that of a
+    /// watermark or of each material of one name and image, where any is.
+    image_copies: HashMap<Print, Vec<u32>>,
+    /// The load times read of each watermark's name and image, by its
+    /// [`watermark_print`].
+    watermark_times: HashMap<Print, WatermarkTimes>,
     /// The face planes (§5.2, §16.4 `0x0dad`), shared by the copies a writer
     /// takes.
     planes: Arc<Planes>,
@@ -1241,10 +1696,29 @@ pub struct Carried {
     /// The scenes whose page display name `0x7153` is stored
     /// empty (§16.15); the fingerprint is of the scene's name.
     blank_page_names: BTreeMap<Site, Kept<()>>,
+    /// The cameras of a stream file (§10.6) whose up vector the writers
+    /// would turn upright; the fingerprint is [`up_print`].
+    camera_ups: BTreeMap<Site, Kept<()>>,
+    /// The saved word of each scene of a stream file of 2018 to 2020
+    /// (§10.10) that is not the one the writer derives; the fingerprint is
+    /// [`word_print`].
+    scene_words: BTreeMap<usize, Kept<u32>>,
+    /// What the current style's record of a stream file (§10.8) holds that
+    /// is not the active style's; the fingerprint is [`current_guid_print`].
+    current_identity: Option<Kept<CurrentIdentity>>,
+    /// The persistent id of each definition of a stream file (§7.1) that an
+    /// entity or an earlier object holds too; the fingerprint is
+    /// [`definition_print`].
+    definition_ids: BTreeMap<usize, Kept<u32>>,
+    /// The place in its run's section planes of each active one of a stream
+    /// file whose id is 0 (§10.3), which `GeometryRun::active_section` cannot
+    /// name: by its container, the index of a definition or `None` for the
+    /// model's own; the fingerprint is of the container's section planes
+    /// without their ids ([`entities::Lists::sections_print`]).
+    active_sections: BTreeMap<Option<usize>, Kept<usize>>,
     /// The thumbnail flag `0x7157` (§16.15), the first thumbnail byte of a
-    /// stream scene (§10.10, **candidate**), of each scene read without a
-    /// thumbnail, where it is not the 1 written without one; the fingerprint
-    /// is of the scene's name.
+    /// stream scene (§10.10, **candidate**), of each scene where it is not
+    /// the 1 the writer gives; the fingerprint is [`scene_flag_print`].
     scene_flags: BTreeMap<usize, Kept<u8>>,
     /// The records `(tag, bytes)` of the view's display settings whose
     /// values the current-settings document overrides (§16.14), as read;
@@ -1263,9 +1737,13 @@ pub struct Carried {
     /// The option sets `0x61aa` (§16.12) in file order, each beside its
     /// name; the fingerprint is of the model's options.
     option_sets: Option<Kept<Vec<(String, Record)>>>,
-    /// The pairs of a stream file's `PrintOptions` (§10.5), where it holds
-    /// any; the fingerprint is of the model's options.
-    print_options: Option<Kept<Vec<Entry>>>,
+    /// The option sets of a stream file (§10.5) as read, in file order; the
+    /// fingerprint is of the model's options.
+    stream_option_sets: Option<Kept<Vec<OptionSet>>>,
+    /// The inventory of a release 7 file of the early build, whose display
+    /// blocks are the shorter ones (§14); the fingerprint is of the view's
+    /// rendering options.
+    early_display: Option<Kept<Vec<(String, u32)>>>,
     /// The color `0x407b` of each line style, in list order (§16.14);
     /// `None` for a style read without one.
     line_colours: Vec<Option<[u8; 4]>>,
@@ -1293,7 +1771,14 @@ pub struct Carried {
     active_style: BTreeMap<usize, Kept<RenderingOptions>>,
     /// The `file_name` and `id` of each watermark image of a style document
     /// (§16.14), by document and place in its list.
-    watermark_images: BTreeMap<(Document, usize), Kept<WatermarkImage>>,
+    watermark_images: OfWatermarks<WatermarkImage>,
+    /// The record of each watermark of a stream file that holds another of
+    /// its name and image, by document and place in its list, beside the
+    /// [`whole_watermark_print`].
+    watermark_records: OfWatermarks<(WatermarkRecord, Print)>,
+    /// Every one of those as read, by document and place, whatever became of
+    /// the lists: the watermark's [`watermark_print`] and the same value.
+    watermarks_read: Vec<(Print, WatermarkRecord, Print)>,
     /// The items of each style document that hold a color as variant type
     /// 5 (§16.14); the fingerprint is the style's guid.
     old_colours: BTreeMap<Document, Kept<BTreeSet<u32>>>,
@@ -1491,6 +1976,157 @@ impl Carried {
         }
     }
 
+    /// Keeps which cameras of `model`, read from a stream file, have an up
+    /// vector the writers would replace. One that is not finite is not kept:
+    /// a write reports it and stores another.
+    pub(crate) fn read_camera_ups(&mut self, model: &RawModel) {
+        let scenes = (0..model.scenes.len()).map(Site::Scene);
+        let definitions = (0..model.definitions.len()).map(Site::Definition);
+        for site in [Site::View].into_iter().chain(scenes).chain(definitions) {
+            let Some(camera) = camera_at(model, site) else {
+                continue;
+            };
+            let upright = crate::archive_build::upright(camera);
+            if camera.up.iter().all(|x| x.is_finite())
+                && upright.map(f64::to_bits) != camera.up.map(f64::to_bits)
+            {
+                let print = up_print(camera);
+                self.camera_ups.insert(site, Kept { print, value: () });
+            }
+        }
+    }
+
+    /// Keeps the saved words of the scenes of `model`, read from a stream
+    /// file of 2018 to 2020, that the writer would not derive.
+    pub(crate) fn read_scene_words(&mut self, model: &RawModel) {
+        for (i, scene) in model.scenes.iter().enumerate() {
+            let value = scene.saved.0;
+            if model.newer_scene_word(i, true) == value {
+                continue;
+            }
+            if let Some(print) = word_print(model, i) {
+                self.scene_words.insert(i, Kept { print, value });
+            }
+        }
+    }
+
+    /// `name`, `guid` and `strokes` are those of the current style's record
+    /// of a stream file whose styles are `styles`.
+    pub(crate) fn read_current_identity(
+        &mut self,
+        styles: &[Style],
+        active: Option<usize>,
+        features: &Features,
+        name: String,
+        guid: String,
+        strokes: &Option<crate::Strokes>,
+    ) {
+        let style = styles.get(active.unwrap_or(0));
+        let value = CurrentIdentity {
+            style: name_and_strokes(style),
+            name: style.is_none_or(|s| name != s.name).then_some(name),
+            guid: style.is_none_or(|s| guid != s.guid).then_some(guid),
+            strokes: style
+                .is_none_or(|s| *strokes != s.strokes)
+                .then(|| strokes.clone()),
+        };
+        if value.name.is_none() && value.guid.is_none() && value.strokes.is_none() {
+            return;
+        }
+        if let Some(print) = current_identity_print(styles, active, features) {
+            self.current_identity = Some(Kept { print, value });
+        }
+    }
+
+    /// Keeps the ids of the definitions of `model`, read from a stream file,
+    /// that the writer would give to another holder.
+    pub(crate) fn read_definition_ids(&mut self, model: &RawModel) {
+        let claims = crate::ids::Claims::of(model, std::iter::empty());
+        for (i, d) in model.definitions.iter().enumerate() {
+            let claim = claims.definition(i);
+            if claim.held != claim.kept {
+                let (print, value) = (definition_print(d), claim.held);
+                self.definition_ids.insert(i, Kept { print, value });
+            }
+        }
+    }
+
+    /// Keeps the active section planes `found` in the runs of `model`, by
+    /// their places, whose id is 0.
+    pub(crate) fn read_active_sections(&mut self, model: &RawModel, found: &[(usize, usize)]) {
+        if found.is_empty() {
+            return;
+        }
+        let lists = entities::Lists::of(model);
+        for &(run, value) in found {
+            let Some(container) = lists.container_of(model, run) else {
+                continue;
+            };
+            if let Some(print) = lists.sections_print(model, container) {
+                self.active_sections
+                    .insert(container, Kept { print, value });
+            }
+        }
+    }
+
+    /// The id the definition at `index` was read with and another holds too;
+    /// in a copy [`matching`](Self::matching) made, while it is as read.
+    pub(crate) fn definition_id(&self, index: usize) -> Option<u32> {
+        self.definition_ids.get(&index).map(|k| k.value)
+    }
+
+    /// The place of the active section plane of each run of `model` whose
+    /// active plane has the id 0; in a copy [`matching`](Self::matching)
+    /// made, while the section planes of the container are as read.
+    pub(crate) fn active_sections_of(&self, model: &RawModel) -> BTreeMap<usize, usize> {
+        if self.active_sections.is_empty() {
+            return BTreeMap::new();
+        }
+        let lists = entities::Lists::of(model);
+        (self.active_sections.iter())
+            .filter_map(|(&container, kept)| {
+                let run = lists.run_of(model, container)?;
+                let unnamed = model.geometry.get(run)?.active_section == Some(0);
+                unnamed.then_some((run, kept.value))
+            })
+            .collect()
+    }
+
+    /// Whether anything is kept by the key of a face.
+    pub(crate) fn has_face_values(&self) -> bool {
+        !self.planes.0.is_empty()
+            || !self.as_read.faces.is_empty()
+            || !self.opaque.entities.is_empty()
+    }
+
+    /// Whether the camera at `site` is written with the up vector it holds:
+    /// in a copy [`matching`](Self::matching) made.
+    pub(crate) fn holds_up(&self, site: Site) -> bool {
+        self.camera_ups.contains_key(&site)
+    }
+
+    /// The stored word of the scene at `index`, in a copy
+    /// [`matching`](Self::matching) made, while the scene is as read.
+    pub(crate) fn scene_word(&self, index: usize) -> Option<u32> {
+        self.scene_words.get(&index).map(|k| k.value)
+    }
+
+    /// The current style's own name, GUID and strokes; in a copy
+    /// [`matching`](Self::matching) made, only while their owner is as read.
+    pub(crate) fn current_identity(&self) -> Option<&CurrentIdentity> {
+        self.current_identity.as_ref().map(|k| &k.value)
+    }
+
+    /// Whether `written`, what a write takes of this, lacks one of them.
+    pub(crate) fn loses_identity(&self, written: &Carried) -> bool {
+        let held = |c: &Carried| {
+            c.current_identity().map_or([false; 3], |i| {
+                [i.name.is_some(), i.guid.is_some(), i.strokes.is_some()]
+            })
+        };
+        held(self) != held(written)
+    }
+
     /// `name` is that of the scene the settings belong to.
     pub(crate) fn read_paint_flag(
         &mut self,
@@ -1512,11 +2148,17 @@ impl Carried {
             .insert(Site::Scene(index), Kept { print, value: () });
     }
 
-    /// The scene at `index`, called `name`, has no thumbnail and stores
-    /// `flag` as its thumbnail flag.
-    pub(crate) fn read_scene_flag(&mut self, index: usize, name: &str, flag: u8) {
+    /// The scene at `index`, called `name` and with the image `thumbnail`,
+    /// stores `flag` as its thumbnail flag.
+    pub(crate) fn read_scene_flag(
+        &mut self,
+        index: usize,
+        name: &str,
+        thumbnail: Option<&[u8]>,
+        flag: u8,
+    ) {
         if flag != 1 {
-            let print = Print::of(&name);
+            let print = scene_flag_print(name, thumbnail);
             self.scene_flags.insert(index, Kept { print, value: flag });
         }
     }
@@ -1622,21 +2264,43 @@ impl Carried {
         }
     }
 
-    /// `entries` are those of the `PrintOptions` of the stream file `model`
-    /// was read from.
-    pub(crate) fn read_print_options(
+    /// `sets` are the option sets of the stream file the model was read
+    /// from; there may be none.
+    pub(crate) fn read_stream_option_sets(
         &mut self,
-        entries: Vec<Entry>,
+        sets: Vec<OptionSet>,
         attributes: &[Attribute],
         units: &Units,
         animation: &Animation,
     ) {
-        if !entries.is_empty() {
-            let print = options_print(attributes, units, animation);
-            self.print_options = Some(Kept {
-                print,
-                value: entries,
-            });
+        let print = options_print(attributes, units, animation);
+        self.stream_option_sets = Some(Kept { print, value: sets });
+    }
+
+    /// `map` is the inventory of a file of the early build of release 7,
+    /// whose view's display settings are `rendering`.
+    pub(crate) fn read_early_display(
+        &mut self,
+        map: Vec<(String, u32)>,
+        rendering: Option<&RenderingOptions>,
+    ) {
+        if let Some(ro) = rendering {
+            let print = Print::rendering(ro);
+            self.early_display = Some(Kept { print, value: map });
+        }
+    }
+
+    /// The inventory of the early build, while the view's display settings
+    /// are as read: in a copy [`matching`](Self::matching) made.
+    pub(crate) fn early_map(&self) -> Option<&[(String, u32)]> {
+        self.early_display.as_ref().map(|k| k.value.as_slice())
+    }
+
+    /// The options of the model changed by a call that set them: the stream
+    /// option sets no longer stand for them. The pairs still count as read.
+    pub(crate) fn drop_stream_option_sets(&mut self) {
+        if let Some(kept) = &mut self.stream_option_sets {
+            kept.print = Print::of(&());
         }
     }
 
@@ -1686,7 +2350,11 @@ impl Carried {
             index,
             Kept {
                 print,
-                value: ReadSource { source, image },
+                value: ReadSource {
+                    source,
+                    image,
+                    texture: texture_print(material),
+                },
             },
         );
     }
@@ -1917,6 +2585,127 @@ impl Carried {
         })
     }
 
+    pub(crate) fn read_image_copies(&mut self, copies: HashMap<Print, Vec<u32>>) {
+        self.image_copies = copies;
+    }
+
+    /// Which image record that of each material is.
+    pub(crate) fn material_image_copies(&self) -> ImageCopies<'_> {
+        ImageCopies {
+            read: &self.image_copies,
+            given: HashMap::new(),
+        }
+    }
+
+    /// Which of the image records of the same bytes that of `watermark` is:
+    /// 0 for the first, and for one the file did not hold.
+    pub(crate) fn watermark_image_copy(&self, watermark: &Watermark) -> u32 {
+        if self.image_copies.is_empty() {
+            return 0;
+        }
+        let copies = self.image_copies.get(&whole_watermark_print(watermark));
+        copies.and_then(|c| c.first()).copied().unwrap_or(0)
+    }
+
+    /// `records` are those of the watermarks of `model` by document and place,
+    /// kept where a name and image has several.
+    pub(crate) fn read_watermark_records(
+        &mut self,
+        model: &RawModel,
+        records: &[((Document, usize), WatermarkRecord)],
+    ) {
+        let mut read = Vec::with_capacity(records.len());
+        let mut slots: HashMap<Print, HashSet<u32>> = HashMap::new();
+        let mut wholes: HashMap<u32, Print> = HashMap::new();
+        for &((document, i), record) in records {
+            let Some((guid, list)) = watermark_list(model, document) else {
+                continue;
+            };
+            if let Some(w) = list.get(i) {
+                let shared = watermark_print(None, w);
+                slots.entry(shared).or_default().insert(record.slot);
+                let print = watermark_print(guid, w);
+                let whole = whole_watermark_print(w);
+                wholes.insert(record.slot, whole);
+                let value = (record, whole);
+                read.push(((document, i), shared, Kept { print, value }));
+            }
+        }
+        for (_, _, Kept { value, .. }) in &mut read {
+            let (record, whole) = value;
+            let differs = |slot: &mut u32| wholes.get(slot) != Some(whole);
+            record.viewed.take_if(differs);
+        }
+        read.retain(|(_, shared, _)| slots[shared].len() > 1);
+        read.sort_by_key(|r| r.0);
+        for (place, shared, kept) in read {
+            let (record, whole) = kept.value;
+            self.watermarks_read.push((shared, record, whole));
+            self.watermark_records.insert(place, kept);
+        }
+    }
+
+    /// Give each watermark of `model` the record it was read from: one equal
+    /// to a record read is of that, wherever it is listed now, and an edited
+    /// one is of its own unless another watermark is equal to that still.
+    fn follow_watermark_records(&mut self, model: &RawModel) {
+        let known = &self.watermarks_read;
+        if known.is_empty() {
+            return;
+        }
+        let records = &mut self.watermark_records;
+        follow_watermarks(records, model, |read, guid, list| {
+            record_places(read, guid, list, known)
+        });
+        let mut held = HashSet::new();
+        let documents = (0..model.styles.len()).map(Some).chain([None]);
+        for document in documents {
+            let Some((guid, list)) = watermark_list(model, document) else {
+                continue;
+            };
+            for (i, w) in list.iter().enumerate() {
+                let whole = whole_watermark_print(w);
+                let own = (records.get(&(document, i))).filter(|k| k.value.1 == whole);
+                if let Some(own) = own {
+                    held.insert(own.value.0.slot);
+                } else if let Some(&(_, record, _)) = known.iter().find(|r| r.2 == whole) {
+                    held.insert(record.slot);
+                    let print = watermark_print(guid, w);
+                    let value = (record, whole);
+                    records.insert((document, i), Kept { print, value });
+                }
+            }
+        }
+        records.retain(|&(document, i), kept| {
+            let (record, whole) = &kept.value;
+            let list = watermark_list(model, document).map_or(&[][..], |l| l.1);
+            !held.contains(&record.slot)
+                || (list.get(i)).is_some_and(|w| whole_watermark_print(w) == *whole)
+        });
+    }
+
+    /// Whether the file held several records of the name and image of
+    /// `watermark`.
+    pub(crate) fn has_watermark_records(&self, watermark: &Watermark) -> bool {
+        !self.watermarks_read.is_empty() && {
+            let print = watermark_print(None, watermark);
+            self.watermarks_read.iter().any(|r| r.0 == print)
+        }
+    }
+
+    /// The record the watermark at `index` of the list of `document` was
+    /// read from ([`matching`](Self::matching)), and whether it is all as
+    /// read.
+    pub(crate) fn watermark_record(
+        &self,
+        document: Document,
+        index: usize,
+        watermark: &Watermark,
+    ) -> Option<(WatermarkRecord, bool)> {
+        let (record, whole) = self.watermark_records.get(&(document, index))?.value;
+        Some((record, whole_watermark_print(watermark) == whole))
+    }
+
     pub(crate) fn read_hidden_aspect(&mut self, prints: Vec<Print>) {
         self.hidden_aspect = prints;
     }
@@ -1930,29 +2719,70 @@ impl Carried {
                 .contains(&watermark_print(None, watermark))
     }
 
+    /// The times of the watermarks of `model` as read, and those of the
+    /// `records` of a 2021+ file, each with its name and image. Of two
+    /// records of one name and image the first counts, as one is written.
+    pub(crate) fn read_watermark_times(
+        &mut self,
+        model: &RawModel,
+        records: &[crate::archive_settings::RecordTime],
+    ) {
+        for w in file_values::every_watermark(model) {
+            let times = self.watermark_times.entry(watermark_print(None, w));
+            times.or_default().listed.insert(w.time);
+        }
+        for (name, image, time) in records {
+            let print = watermark_print_of(None, name, *image);
+            if let Some(times) = self.watermark_times.get_mut(&print) {
+                times.record.get_or_insert(*time);
+            }
+        }
+    }
+
+    /// The times read of `watermark`'s name and image, while its own is one
+    /// of them.
+    fn times_as_read(&self, watermark: &Watermark) -> Option<&WatermarkTimes> {
+        if self.watermark_times.is_empty() {
+            return None;
+        }
+        (self.watermark_times.get(&watermark_print(None, watermark)))
+            .filter(|t| t.listed.contains(&watermark.time))
+    }
+
+    /// The load time to write for `watermark`: its own, a 0 the file read
+    /// holds too. A 0 no file gave is the time of writing.
+    pub(crate) fn watermark_time(&self, watermark: &Watermark) -> u32 {
+        if watermark.time != 0 || self.times_as_read(watermark).is_some() {
+            watermark.time
+        } else {
+            crate::env::now_secs()
+        }
+    }
+
+    /// `watermark` with the time to write.
+    pub(crate) fn timed(&self, watermark: &Watermark) -> Watermark {
+        Watermark {
+            time: self.watermark_time(watermark),
+            ..watermark.clone()
+        }
+    }
+
+    /// The load time to write in the record of `watermark`'s name and image:
+    /// that of the record read, while the watermark's time is as read.
+    pub(crate) fn watermark_record_time(&self, watermark: &Watermark) -> u32 {
+        self.times_as_read(watermark)
+            .and_then(|t| t.record)
+            .unwrap_or_else(|| self.watermark_time(watermark))
+    }
+
     /// Key what was read of the current view's watermarks by where they are
     /// now, before one is removed. What has no place keeps its key.
     pub(crate) fn place_watermarks(&mut self, list: &[Watermark]) {
-        let mut read = Vec::new();
-        self.watermark_images.retain(|&(document, i), kept| {
-            if document.is_none() {
-                read.push((i, kept.clone()));
-            }
-            document.is_some()
+        place_current(&mut self.watermark_images, list, places_by_name);
+        let known = &self.watermarks_read;
+        place_current(&mut self.watermark_records, list, |read, guid, list| {
+            record_places(read, guid, list, known)
         });
-        let now: Vec<Print> = list.iter().map(|w| watermark_print(None, w)).collect();
-        let was: Vec<(usize, Print)> = read.iter().map(|(i, k)| (*i, k.print)).collect();
-        let mut unplaced = Vec::new();
-        for ((i, kept), place) in read.into_iter().zip(places(&was, &now)) {
-            match place {
-                Some(place) => drop(self.watermark_images.insert((None, place), kept)),
-                None if i < now.len() => unplaced.push((i, kept)),
-                None => {}
-            }
-        }
-        for (i, kept) in unplaced {
-            self.watermark_images.entry((None, i)).or_insert(kept);
-        }
     }
 
     /// `taken` was taken out of a model, which is `model` now: the values
@@ -1978,12 +2808,25 @@ impl Carried {
                 })
             };
             rekey(&mut self.cameras, site);
+            rekey(&mut self.camera_ups, site);
             rekey(&mut self.paint_flags, site);
             rekey(&mut self.blank_page_names, site);
             rekey(&mut self.thumbnail_names, |i| taken.definitions.moved(i));
         }
         if !taken.definitions.is_empty() {
             rekey(&mut self.stream_definitions, |i| taken.definitions.moved(i));
+            rekey(&mut self.definition_ids, |i| taken.definitions.moved(i));
+            rekey(&mut self.active_sections, |container| match container {
+                Some(i) => taken.definitions.moved(i).map(Some),
+                None => Some(None),
+            });
+            for kept in self.opaque.owned.values_mut() {
+                if let OpaqueValue::Definitions(held) = &mut kept.value {
+                    for i in held {
+                        *i = i.and_then(|i| taken.definitions.moved(i));
+                    }
+                }
+            }
         }
         if !taken.definitions.is_empty() || !taken.styles.is_empty() {
             rekey(&mut self.opaque.owned, |(field, i)| match field.owner() {
@@ -1994,6 +2837,7 @@ impl Carried {
         }
         if !taken.scenes.is_empty() {
             rekey(&mut self.scene_flags, |i| taken.scenes.moved(i));
+            rekey(&mut self.scene_words, |i| taken.scenes.moved(i));
         }
         if !taken.materials.is_empty() {
             let material = |i| taken.materials.moved(i);
@@ -2002,6 +2846,11 @@ impl Carried {
             rekey(&mut self.material_sources, material);
             rekey(&mut self.material_transparency, material);
             rekey(&mut self.material_folders, material);
+            for kept in self.opaque.owned.values_mut() {
+                if let OpaqueValue::Material(held) = &mut kept.value {
+                    *held = held.and_then(material);
+                }
+            }
         }
         if !taken.layers.is_empty() {
             rekey(&mut self.layer_previews, |i| taken.layers.moved(i));
@@ -2017,10 +2866,12 @@ impl Carried {
             rekey(&mut self.active_style, style);
             rekey(&mut self.style_texts, style);
             rekey(&mut self.old_colours, document);
-            rekey(&mut self.watermark_images, |(d, i)| match d {
+            let place = |(d, i): (Document, usize)| match d {
                 None => Some((None, taken.watermarks.moved(i)?)),
                 Some(_) => Some((document(d)?, i)),
-            });
+            };
+            rekey(&mut self.watermark_images, place);
+            rekey(&mut self.watermark_records, place);
         }
         if active {
             // These belong to the active style.
@@ -2109,7 +2960,7 @@ impl Carried {
         let now = || options_print(&model.attributes, &model.units, &model.animation);
         self.option_sets.as_ref().is_some_and(|k| k.print == now())
             || self
-                .print_options
+                .stream_option_sets
                 .as_ref()
                 .is_some_and(|k| k.print == now())
     }
@@ -2120,7 +2971,7 @@ impl Carried {
         if let Some(kept) = &mut self.option_sets {
             kept.print = print;
         }
-        if let Some(kept) = &mut self.print_options {
+        if let Some(kept) = &mut self.stream_option_sets {
             kept.print = print;
         }
     }
@@ -2172,9 +3023,51 @@ impl Carried {
         }
     }
 
+    /// The face at the ordinal `at` of the `of` faces of the fingerprint
+    /// `print` in the model, each of `loops` loops, has the fingerprint `now`,
+    /// which no other has. It keeps its values, and those after it theirs, at
+    /// the ordinals they have now.
+    fn follow_shared(&mut self, print: u64, (at, of): (u32, u32), now: u64, loops: usize) {
+        let keys: Vec<u64> = (at..of).map(|n| FaceKeys::key(print, n)).collect();
+        // The value at each key goes to the one before, the first to `now`.
+        fn shift<T>(keys: &[u64], now: u64, mut change: impl FnMut(u64, Option<T>) -> Option<T>) {
+            let mut value = None;
+            for &key in keys.iter().rev() {
+                value = change(key, value);
+            }
+            change(now, value);
+        }
+        if keys.iter().any(|k| self.planes.0.contains_key(k)) {
+            let planes = &mut Arc::make_mut(&mut self.planes).0;
+            shift(&keys, now, |k, v| match v {
+                Some(v) => planes.insert(k, v),
+                None => planes.remove(&k),
+            });
+        }
+        if keys.iter().any(|k| self.as_read.faces.contains_key(k)) {
+            let faces = &mut Arc::make_mut(&mut self.as_read).faces;
+            shift(&keys, now, |k, v| match v {
+                Some(v) => faces.insert(k, v),
+                None => faces.remove(&k),
+            });
+        }
+        let field = OpaqueField::LoopConvex;
+        for place in 0..loops as u32 {
+            let held = &self.opaque.entities;
+            if !keys.iter().any(|&k| held.contains_key(&(field, k, place))) {
+                continue;
+            }
+            let entities = Arc::make_mut(&mut self.opaque.entities);
+            shift(&keys, now, |k, v| match v {
+                Some(v) => entities.insert((field, k, place), v),
+                None => entities.remove(&(field, k, place)),
+            });
+        }
+    }
+
     /// The face of the fingerprint `print` ([`Planes::print`]), of `loops`
-    /// loops, has the fingerprint `now`. Its values stay under `print` too
-    /// while `still_held` says another face has that fingerprint: a face
+    /// loops, has the fingerprint `now`; it was the only one read of its own.
+    /// Its values stay under `print` too while `still_held` says another face has that fingerprint: a face
     /// that shared the id and kept it keeps its values.
     pub(crate) fn follow_plane(
         &mut self,
@@ -2187,10 +3080,10 @@ impl Carried {
             Arc::make_mut(&mut self.planes).follow(print, now);
         }
         let field = OpaqueField::LoopConvex;
-        let convex = |place: u32| (field, print, place);
-        let any = self.as_read.faces.contains_key(&print)
-            || (0..loops as u32).any(|p| self.opaque.entities.contains_key(&convex(p)));
-        if !any {
+        let held: Vec<u32> = (0..loops as u32)
+            .filter(|&place| self.opaque.entities.contains_key(&(field, print, place)))
+            .collect();
+        if held.is_empty() && !self.as_read.faces.contains_key(&print) {
             return;
         }
         let keep = still_held();
@@ -2201,11 +3094,12 @@ impl Carried {
             }
             faces.insert(now, bits);
         }
-        for place in 0..loops as u32 {
-            if let Some(v) = self.opaque.entities.get(&convex(place)).cloned() {
+        for place in held {
+            let was = (field, print, place);
+            if let Some(v) = self.opaque.entities.get(&was).cloned() {
                 let entities = Arc::make_mut(&mut self.opaque.entities);
                 if !keep {
-                    entities.remove(&convex(place));
+                    entities.remove(&was);
                 }
                 entities.insert((field, now, place), v);
             }
@@ -2254,7 +3148,28 @@ impl Model {
         let was_text = text(&self.raw);
         let was = print(&self.raw);
         let was_arc = curve(&self.raw);
-        let out = self.carry_of(|m, o| o == owner || is_fragile(m, o), change);
+        // Among the faces of one fingerprint, its ordinal and their number.
+        let shared = match (owner, was) {
+            (Owner::Face(r, i), Some((print, _))) if self.raw.carried.planes.shares(print) => {
+                let runs = &self.raw.geometry;
+                let pid = runs[r].mesh.faces[i].pid;
+                let mut held = (0, 0);
+                for (n, run) in runs.iter().enumerate() {
+                    for (k, f) in run.mesh.faces.iter().enumerate() {
+                        if f.pid == pid && Planes::print(f, &run.mesh.vertices) == print {
+                            held.0 += u32::from((n, k) < (r, i));
+                            held.1 += 1;
+                        }
+                    }
+                }
+                Some(held)
+            }
+            _ => None,
+        };
+        let out = self.carry_of(
+            |m, o| o == owner || is_fragile(m, o),
+            |m| m.carry_loops(change),
+        );
         if let (Some(was), Some(now)) = (was_text, text(&self.raw)) {
             if let Some(&records) = self.raw.carried.as_read.texts.get(&was) {
                 // A text that shared the id and kept it keeps its records.
@@ -2267,7 +3182,9 @@ impl Model {
             }
         }
         if let (Some((was, loops)), Some((now, _))) = (was, print(&self.raw)) {
-            if was != now {
+            if let Some(shared) = shared.filter(|_| was != now) {
+                (self.raw.carried).follow_shared(was, shared, now, loops);
+            } else if was != now {
                 let raw = &mut *self.raw;
                 let geometry = &raw.geometry;
                 let still_held = || {
@@ -2347,6 +3264,7 @@ impl Carried {
         }
         let (materials, styles) = (model.materials.len(), model.styles.len());
         let sites = self.cameras.keys().chain(self.paint_flags.keys());
+        let sites = sites.chain(self.camera_ups.keys());
         for site in sites.chain(self.blank_page_names.keys()) {
             match site {
                 Site::View => {}
@@ -2359,7 +3277,21 @@ impl Carried {
             }
         }
         within(self.scene_flags.keys(), model.scenes.len(), "scene flag")?;
-        for &(field, i) in self.opaque.owned.keys() {
+        within(self.scene_words.keys(), model.scenes.len(), "scene word")?;
+        within(
+            self.definition_ids.keys(),
+            model.definitions.len(),
+            "definition id",
+        )?;
+        within(
+            self.active_sections.keys().flatten(),
+            model.definitions.len(),
+            "active section place",
+        )?;
+        for (&(field, i), kept) in &self.opaque.owned {
+            if let OpaqueValue::Material(held) = &kept.value {
+                within(held.iter(), materials, "space material")?;
+            }
             let len = match field.owner() {
                 OpaqueOwner::Definition => model.definitions.len(),
                 OpaqueOwner::Style => model.styles.len(),
@@ -2400,6 +3332,7 @@ impl Carried {
         )?;
         let documents = self.old_colours.keys();
         let documents = documents.chain(self.watermark_images.keys().map(|k| &k.0));
+        let documents = documents.chain(self.watermark_records.keys().map(|k| &k.0));
         within(documents.flatten(), styles, "style document")?;
         self.entity_order.check(model)?;
         self.check_constants(model)?;
@@ -2429,6 +3362,19 @@ impl Carried {
     pub(crate) fn matching(&self, model: &RawModel) -> Carried {
         let mut c = self.clone();
         retain(&mut c.cameras, |&site| camera_print(model, site));
+        retain(&mut c.camera_ups, |&site| {
+            camera_at(model, site).map(up_print)
+        });
+        retain(&mut c.scene_words, |&i| word_print(model, i));
+        retain(&mut c.definition_ids, |&i| {
+            model.definitions.get(i).map(definition_print)
+        });
+        if !c.active_sections.is_empty() {
+            let lists = entities::Lists::of(model);
+            retain(&mut c.active_sections, |&container| {
+                lists.sections_print(model, container)
+            });
+        }
         c.retain_constants(model);
         retain(&mut c.paint_flags, |site| {
             let (name, ro) = match *site {
@@ -2446,8 +3392,8 @@ impl Carried {
             Site::View | Site::Definition(_) => None,
         });
         retain(&mut c.scene_flags, |&i| {
-            let s = model.scenes.get(i).filter(|s| s.thumbnail.is_none());
-            s.map(|s| Print::of(&s.name.as_str()))
+            let s = model.scenes.get(i);
+            s.map(|s| scene_flag_print(&s.name, s.thumbnail.as_deref()))
         });
         let view = model.rendering.as_ref().map(Print::rendering);
         if c.display_records
@@ -2466,8 +3412,17 @@ impl Carried {
         if c.option_sets.as_ref().is_some_and(|k| k.print != options) {
             c.option_sets = None;
         }
-        if c.print_options.as_ref().is_some_and(|k| k.print != options) {
-            c.print_options = None;
+        if c.stream_option_sets
+            .as_ref()
+            .is_some_and(|k| k.print != options)
+        {
+            c.stream_option_sets = None;
+        }
+        if c.early_display
+            .as_ref()
+            .is_some_and(|k| Some(k.print) != view)
+        {
+            c.early_display = None;
         }
         retain(&mut c.unnumbered, |&i| {
             model.save_history.get(i).map(Print::of)
@@ -2481,7 +3436,8 @@ impl Carried {
                 material_preview_print(m, &d, &model.features, i)
             })
         });
-        c.follow_watermarks(model);
+        follow_watermarks(&mut c.watermark_images, model, places_by_name);
+        c.follow_watermark_records(model);
         c.values.retain(model);
         c.thumbnail_names
             .retain(|&i, k| file_values::thumbnail_print(model, i) == Some(k.print));
@@ -2502,6 +3458,14 @@ impl Carried {
         let now = current_guid_print(&model.styles, model.active_style, &model.features);
         if let Some(k) = c.current_guid.take_if(|k| Some(k.print) != now) {
             c.current_guid_dropped = Some(k.value);
+        }
+        let now = current_identity_print(&model.styles, model.active_style, &model.features);
+        c.current_identity.take_if(|k| Some(k.print) != now);
+        if let Some(k) = &mut c.current_identity {
+            let style = model.styles.get(model.active_style.unwrap_or(0));
+            let [name, strokes] = name_and_strokes(style);
+            k.value.name.take_if(|_| k.value.style[0] != name);
+            k.value.strokes.take_if(|_| k.value.style[1] != strokes);
         }
         if let Some(w) = c.working.as_deref_mut() {
             w.active_changed = w
@@ -2537,31 +3501,6 @@ impl Carried {
             }
         }
         c
-    }
-
-    /// Move what was read of each watermark image to the place its watermark
-    /// has now in the list of its document ([`places`]).
-    fn follow_watermarks(&mut self, model: &RawModel) {
-        let mut documents: BTreeMap<Document, Vec<(usize, Kept<WatermarkImage>)>> = BTreeMap::new();
-        for ((document, i), kept) in std::mem::take(&mut self.watermark_images) {
-            documents.entry(document).or_default().push((i, kept));
-        }
-        for (document, read) in documents {
-            let (guid, list) = match document {
-                Some(s) => match model.styles.get(s) {
-                    Some(style) => (Some(style.guid.as_str()), &style.watermarks),
-                    None => continue,
-                },
-                None => (None, &model.watermarks),
-            };
-            let now: Vec<Print> = list.iter().map(|w| watermark_print(guid, w)).collect();
-            let was: Vec<(usize, Print)> = read.iter().map(|(i, k)| (*i, k.print)).collect();
-            for ((_, kept), place) in read.into_iter().zip(places(&was, &now)) {
-                if let Some(place) = place {
-                    self.watermark_images.insert((document, place), kept);
-                }
-            }
-        }
     }
 
     /// Keep the nested blocks whose dictionary and owner are as read.
@@ -2671,12 +3610,12 @@ impl Carried {
         (kept.print != layer_preview_print(layer)).then_some(kept.value)
     }
 
-    /// The thumbnail flag of `scene`, the one at `index`, which holds no
-    /// thumbnail: as read while its name is, else 1.
+    /// The thumbnail flag of `scene`, the one at `index`: as read while its
+    /// name and thumbnail are, else 1.
     pub(crate) fn scene_flag(&self, index: usize, scene: &Scene) -> u8 {
         self.scene_flags
             .get(&index)
-            .filter(|k| k.print == Print::of(&scene.name.as_str()))
+            .filter(|k| k.print == scene_flag_print(&scene.name, scene.thumbnail.as_deref()))
             .map_or(1, |k| k.value)
     }
 
@@ -2723,6 +3662,22 @@ impl Carried {
             return None;
         }
         read.source.image.as_ref().map(|i| i.file_name.as_str())
+    }
+
+    /// Where the image of `material` was read from, while the material holds
+    /// the image and the texture name read with it.
+    fn stored_image(&self, index: usize, material: &Material) -> Option<&ImageSource> {
+        let read = self.source(index, material)?;
+        let as_read =
+            read.image == material_image_print(material) && read.texture == texture_print(material);
+        read.source.image.as_ref().filter(|_| as_read)
+    }
+
+    /// The `file_name` to write for the image of `material`: the one read,
+    /// where there was one.
+    pub(crate) fn stored_file_name(&self, index: usize, material: &Material) -> Option<&str> {
+        let image = self.stored_image(index, material)?;
+        Some(image.file_name.as_str()).filter(|name| !name.is_empty())
     }
 
     pub(crate) fn has_slot_owners(&self) -> bool {
@@ -2847,10 +3802,25 @@ impl Carried {
         &self.meta_strings
     }
 
+    /// The option sets read from a stream file; empty where none are
+    /// carried.
+    pub(crate) fn stream_option_sets(&self) -> &[OptionSet] {
+        self.stream_option_sets.as_ref().map_or(&[], |k| &k.value)
+    }
+
+    /// Whether option sets, or an empty list of them, read from a stream
+    /// file are carried.
+    pub(crate) fn has_stream_option_sets(&self) -> bool {
+        self.stream_option_sets.is_some()
+    }
+
     /// The pairs of `PrintOptions` read from a stream file; empty where
     /// none are carried.
-    pub(crate) fn print_options(&self) -> &[Entry] {
-        self.print_options.as_ref().map_or(&[], |k| &k.value)
+    pub(crate) fn print_options(&self) -> Vec<Entry> {
+        (self.stream_option_sets().iter())
+            .filter(|s| s.name.text() == "PrintOptions")
+            .flat_map(|s| s.entries.clone())
+            .collect()
     }
 
     /// Whether a pair the option sets of the file held, by its set and key,
@@ -2861,9 +3831,10 @@ impl Carried {
         let sets = (self.option_sets.iter()).flat_map(|k| &k.value);
         let archive =
             sets.flat_map(|(name, set)| option_keys(set).map(move |key| (name.clone(), key)));
-        let stream = (self.print_options.iter())
-            .flat_map(|k| &k.value)
-            .map(|e| ("PrintOptions".to_string(), e.key.text()));
+        let stream = (self.stream_option_sets().iter()).flat_map(|s| {
+            let name = s.name.text();
+            (s.entries.iter()).map(move |e| (name.clone(), e.key.text()))
+        });
         archive.chain(stream).any(|pair| !written.contains(&pair))
     }
 
@@ -3042,6 +4013,14 @@ impl Carried {
         let o = &mut self.opaque;
         for ((field, i), kept) in std::mem::take(&mut o.owned) {
             let now = match field.owner() {
+                OpaqueOwner::Definition
+                    if matches!(
+                        field,
+                        OpaqueField::SpaceDefinitions | OpaqueField::SpaceMaterial
+                    ) =>
+                {
+                    model.definitions.get(i).map(constants::definition_print)
+                }
                 OpaqueOwner::Definition => model.definitions.get(i).map(definition_print),
                 OpaqueOwner::Style => model.styles.get(i).map(style_items_print),
                 OpaqueOwner::Entity => None,
@@ -3080,16 +4059,94 @@ impl Carried {
         self.opaque.entities.get(&(field, print, place))
     }
 
-    /// How many values of entities are carried.
-    pub(crate) fn opaque_entities(&self) -> usize {
-        self.opaque.entities.len()
+    /// The persistent ids of the layers of definitions' own lists. No other
+    /// object gives one up for them, but none is given them anew.
+    pub(crate) fn definition_layer_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        (self.opaque.owned.values()).filter_map(|k| match &k.value {
+            OpaqueValue::Layer(l) => l.layer.as_ref().map(|l| l.pre.pid),
+            _ => None,
+        })
     }
 
-    /// How many undecoded fields are carried, whether their owners are as
-    /// read or not: what an archive write, which has no place for them,
-    /// replaces. A style's items are not among them: the archive holds an
-    /// item by its id and value, and its value types are its own (rulings
-    /// R14.1). Nor is a definition's own layer record, which SketchUp
+    /// The edges without vertices carried.
+    pub(crate) fn endless_edges(&self) -> impl Iterator<Item = &EndlessEdge> {
+        self.opaque.entities.values().filter_map(|v| match v {
+            OpaqueValue::Edge(e) => Some(e),
+            _ => None,
+        })
+    }
+
+    /// Give the material and the layer slot of each edge without vertices
+    /// to a call, as `remove` does those of the entities the model lists.
+    pub(crate) fn each_endless_slot(
+        &mut self,
+        material: &mut dyn FnMut(&mut u16),
+        layer: &mut dyn FnMut(&mut u16),
+    ) {
+        if self.endless_edges().next().is_none() {
+            return;
+        }
+        for v in Arc::make_mut(&mut self.opaque.entities).values_mut() {
+            if let OpaqueValue::Edge(e) = v {
+                material(&mut e.material);
+                layer(&mut e.layer);
+            }
+        }
+    }
+
+    /// The edges without vertices of each run of `model` whose container is
+    /// as read, by their places in its entity list.
+    pub(crate) fn endless_of_runs(&self, model: &RawModel) -> BTreeMap<usize, Vec<EndlessAt>> {
+        let mut out: BTreeMap<usize, Vec<EndlessAt>> = BTreeMap::new();
+        if self.endless_edges().next().is_none() {
+            return out;
+        }
+        let prints = crate::archive_build::container_prints(model);
+        let runs: HashMap<u64, usize> = (prints.iter().enumerate()).map(|(r, &p)| (p, r)).collect();
+        for (&(_, print, place), value) in self.opaque.entities.iter() {
+            if let (OpaqueValue::Edge(edge), Some(&run)) = (value, runs.get(&print)) {
+                let edge = *edge;
+                out.entry(run)
+                    .or_default()
+                    .push(EndlessAt { print, place, edge });
+            }
+        }
+        out.values_mut().for_each(|v| v.sort_by_key(|e| e.place));
+        out
+    }
+
+    /// The edges no entity list names of each run of `model` whose container
+    /// and edges are as read.
+    pub(crate) fn unlisted_of_runs(&self, model: &RawModel) -> BTreeMap<usize, UnlistedAt> {
+        let field = OpaqueField::UnlistedEdges;
+        if !self.opaque.entities.keys().any(|k| k.0 == field) {
+            return BTreeMap::new();
+        }
+        let prints = crate::archive_build::container_prints(model);
+        (model.geometry.iter().zip(prints).enumerate())
+            .filter_map(|(r, (run, print))| {
+                let Some(OpaqueValue::Unlisted(read)) = self.opaque_entity(field, print, 0) else {
+                    return None;
+                };
+                let now = entities::edges_print(&run.mesh, Some(r), &model.edge_textures);
+                let places = read.places.clone();
+                (read.edges == now).then_some((r, UnlistedAt { print, places }))
+            })
+            .collect()
+    }
+
+    /// How many values of entities are carried, but for the uses of loops,
+    /// which [`Self::loop_uses_lost`] counts.
+    pub(crate) fn opaque_entities(&self) -> usize {
+        self.opaque.entities.len() - self.loop_uses()
+    }
+
+    /// How many undecoded fields of a stream file are carried, whether their
+    /// owners are as read or not: what an archive write, which has no place
+    /// for them, replaces. The edge uses of a loop have a place and are
+    /// counted by [`Self::loop_uses_lost`]. A style's items are not among
+    /// them: the archive holds an item by its id and value, and its value
+    /// types are its own (rulings R14.1). Nor is a definition's own layer record, which SketchUp
     /// drops when it converts a file: the 2021+ container has one layer
     /// record for each layer of the model and none for a definition
     /// (`2017/box-component.skp` holds three `Layer17`, its 2026 twin one
@@ -3101,7 +4158,22 @@ impl Carried {
             field.owner() == OpaqueOwner::Style || *field == OpaqueField::DefinitionLayer
         };
         let owned = o.owned.keys().chain(o.dropped.keys());
-        owned.filter(|(field, _)| !uncounted(field)).count() + o.entities.len()
+        owned.filter(|(field, _)| !uncounted(field)).count() + self.opaque_entities()
+    }
+
+    /// The names of the option sets read, in order, where they are not those
+    /// the writer gives a new model of the file's release or build.
+    pub(crate) fn unusual_option_sets(&self, model: &RawModel) -> Option<String> {
+        let (names, usual): (Vec<String>, Vec<&str>) = if let Some(k) = &self.stream_option_sets {
+            let names = k.value.iter().map(|s| s.name.text()).collect();
+            let usual = crate::stream_defaults::option_set_names(model.release()?);
+            (names, usual)
+        } else {
+            let names = (self.option_sets().iter()).map(|(name, _)| name.clone());
+            let usual = file_values::own_row(model)?.option_sets();
+            (names.collect(), usual.to_vec())
+        };
+        (names != usual).then(|| names.join(" "))
     }
 
     /// The values held that are not understood, for the ledger
@@ -3139,11 +4211,51 @@ impl Carried {
         for entry in &self.unrecognized.entries {
             family(CarriedFamily::ArchiveEntry, format!("{entry:?}"));
         }
+        for site in self.camera_ups.keys() {
+            add("camera up as read", format!("{site:?}"));
+        }
+        for kept in self.scene_words.values() {
+            add("stream scene word", format!("{:#x}", kept.value));
+        }
+        for kept in self.definition_ids.values() {
+            add("shared definition id", format!("{:#x}", kept.value));
+        }
+        for kept in self.active_sections.values() {
+            add("active section place", kept.value.to_string());
+        }
+        if let Some(c) = self.current_identity() {
+            add(
+                "current style identity",
+                format!("{:?} {:?} {}", c.name, c.guid, c.strokes.is_some()),
+            );
+        }
         for kept in self.scene_flags.values() {
             add("scene thumbnail flag", kept.value.to_string());
         }
+        for set in self.stream_option_sets() {
+            let name = set.name.text();
+            if !matches!(
+                name.as_str(),
+                "PageOptions" | "SlideshowOptions" | "UnitsOptions"
+            ) {
+                for e in &set.entries {
+                    add("stream option pair", format!("{name} {e:?}"));
+                }
+            }
+        }
+        if self.early_display.is_some() {
+            add("early display block", "179".to_string());
+        }
         if let Some(word) = self.values.unwritten_dimension_word() {
             add("record 0x5fc5", format!("{word:?}"));
+        }
+        for (row, n) in self.values.absent.undecoded() {
+            for _ in 0..n {
+                add(row, "absent".to_string());
+            }
+        }
+        if self.values.eight_bit {
+            add("8-bit strings", "1".to_string());
         }
         self.undecoded_constants(add);
     }

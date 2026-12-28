@@ -169,11 +169,12 @@ fn a_textured_material_and_the_change_between_solid_and_textured() {
 }
 
 #[test]
-fn a_textured_material_takes_png_jpeg_bmp_and_tiff_by_magic_bytes() {
+fn a_textured_material_takes_png_jpeg_gif_bmp_and_tiff_by_magic_bytes() {
     let mut m = Model::new();
-    let heads: [(&[u8], &str); 4] = [
+    let heads: [(&[u8], &str); 5] = [
         (&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a], "png"),
         (&[0xff, 0xd8, 0xff, 0xe0], "jp"),
+        (b"GIF89a", "gif"),
         (b"BM", "bmp"),
         (b"II*\0", "tif"),
     ];
@@ -191,7 +192,7 @@ fn a_textured_material_takes_png_jpeg_bmp_and_tiff_by_magic_bytes() {
         );
     }
     let count = m.materials().count();
-    for bad in [&b""[..], b"GIF89a......", b"not an image"] {
+    for bad in [&b""[..], b"GIF90a......", b"not an image"] {
         let err = m
             .add_textured_material("bad", bad.to_vec(), [1.0, 1.0])
             .unwrap_err();

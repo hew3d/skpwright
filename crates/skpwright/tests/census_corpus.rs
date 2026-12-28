@@ -1,7 +1,8 @@
 //! The census over the corpus (`docs/design` D2): every `.skp` under
 //! `corpus/` is written at its own release (an archive file at its build
 //! row) and compared with the source leaf by leaf. A difference that is not
-//! identity, rounding, noted or allowed is a loss and fails the test.
+//! identity, rounding, noted or allowed is a loss and fails the test. So
+//! does a file read in part that `census_exceptions.txt` does not list.
 //!
 //! The whole corpus takes well under a minute in release mode, so every
 //! file runs.
@@ -9,6 +10,10 @@
 
 #[path = "common/census.rs"]
 mod census;
+#[path = "common/census_directory.rs"]
+mod directory;
+#[path = "common/pinned.rs"]
+mod pinned;
 
 use std::collections::BTreeMap;
 
@@ -26,7 +31,9 @@ fn the_corpus_writes_back_at_its_own_release_without_loss() {
     let mut tally = Tally::default();
     let mut per_class: BTreeMap<Class, usize> = BTreeMap::new();
     let mut compared = 0;
-    let mut in_part = Vec::new();
+    let listed = directory::parse_exceptions(include_str!("census_exceptions.txt")).unwrap();
+    let (mut in_part, mut unlisted) = (Vec::new(), Vec::new());
+    let mut stale = Vec::new();
     let mut refused = Vec::new();
     // The version label is identity only for a file written at another
     // row than its own (IDENTITY, LABEL_PATHS): at its own row it compares
@@ -36,8 +43,18 @@ fn the_corpus_writes_back_at_its_own_release_without_loss() {
         let name = f.strip_prefix(&root).unwrap_or(f).display().to_string();
         let bytes = std::fs::read(f).expect("read a corpus file");
         match census(&bytes, false, &name) {
-            Ok(c) => {
+            Ok(mut c) => {
                 compared += 1;
+                let hash = pinned::sha256(&bytes);
+                let unmet = excuse_listed(&hash, c.in_part, &mut c.diffs);
+                stale.extend(unmet.into_iter().map(|why| format!("{name}: {why}")));
+                if c.in_part {
+                    let line = listed.get(&hash).map(|e| e.outcome);
+                    if line != Some(directory::Outcome::InPart) {
+                        unlisted.push(name.clone());
+                    }
+                    in_part.push(name.clone());
+                }
                 if c.own_row {
                     label_at_own_row.extend(
                         c.diffs
@@ -51,13 +68,12 @@ fn the_corpus_writes_back_at_its_own_release_without_loss() {
                 }
                 tally.add(&name, &c.diffs);
             }
-            Err(Skip::InPart(_)) => in_part.push(name),
             Err(s) => refused.push(format!("{name}: {s:?}")),
         }
     }
     println!("files compared: {compared}");
-    println!("skipped, read in part: {} {in_part:?}", in_part.len());
-    println!("skipped, otherwise: {} {refused:?}", refused.len());
+    println!("read in part: {} {in_part:?}", in_part.len());
+    println!("skipped: {} {refused:?}", refused.len());
     println!("differences per class: {per_class:?}");
     println!(
         "constants: IDENTITY {}, ROUNDING {} paths, NOTED_PATHS {}, ALLOWED {}",
@@ -79,7 +95,15 @@ fn the_corpus_writes_back_at_its_own_release_without_loss() {
     println!("label differences at the file's own row: {label_at_own_row:?}");
     assert!(
         refused.is_empty(),
-        "every corpus file reads or is read in part: {refused:?}"
+        "every corpus file reads, is written and is compared: {refused:?}"
+    );
+    assert!(
+        stale.is_empty(),
+        "census_differences.txt no longer applies: {stale:?}"
+    );
+    assert!(
+        unlisted.is_empty(),
+        "read in part and not listed: {unlisted:?}"
     );
     assert_eq!(
         per_class.get(&Class::Loss).copied().unwrap_or(0),

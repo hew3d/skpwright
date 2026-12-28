@@ -199,13 +199,13 @@ fn case(what: Capability) -> Case {
             |m| {
                 let mut t = FaceTexture::identity();
                 t.front[6] = 3.0;
-                m.geometry[1].mesh.faces[0].texture = Some(Box::new(t));
+                m.geometry[1].mesh.faces[0].textures = Box::new([t]);
             },
             |m| {
                 back_root(m).is_some_and(|r| {
                     r.mesh.faces.iter().any(|f| {
-                        f.texture
-                            .as_ref()
+                        f.textures
+                            .first()
                             .is_some_and(|t| (t.front[6] - 3.0).abs() < 1e-6)
                     })
                 })

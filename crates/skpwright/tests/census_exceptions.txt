@@ -1,0 +1,24 @@
+# Files the census over a directory (census_collection.rs) does not hold to
+# account. Each line is the SHA-256 of a file, the outcome it excuses and the
+# reason: a listed file with another outcome fails the run. The outcomes:
+#
+#   in-part      read in part
+#   named        compared, with named differences
+#   not-written  read whole, and not written
+#   refused      refused by the reader (the reason names the error kind)
+#   over-limit   a size over the memory limit
+#
+# A file read in part is compared all the same. The differences excused for
+# an `in-part` or a `named` file are listed in census_differences.txt, by its
+# hash, and no other is. A file is listed only for a reason of its own; never
+# to hide a loss.
+9e050bb34dad92451e7ee0cf2b12ddae0631f5936bd8dad055e791fb2f55ad69  in-part  seven faces are stored with no loop
+aa6daa93d17ce7253f341b27f1bc67fdbe20cd2deaece22eab325cfb525b7388  refused  Damaged: an archive entry overruns the file
+0fffe25b6c2b05d242f5ab5f832863252332077d5208ba9e963814460e20f7e3  refused  UnsupportedRelease: version {99.1.0} has no record grammar
+470d540432636acb5a35184393f9bed1c5e246037532da701209340d847bc728  named  edited outside SketchUp
+a4cf61cbf89ce135c8aaaa0c0ef8cb543d64c017560a1cee79e51bca0f6298e8  named  not saved by SketchUp: a material texture image path differs from the texture's name
+dc9a1932c4699e5c59d46d57a183c82836815f4b8592ba5ecd557603fa72fe75  in-part  three attribute values of a type that is not read
+640f57790551b48f35bc2a7931240aa64606e4ac8e1ff64c663c880891fca097  named  the revision, 1000, is newer than any known; its labels name no build, and the row's records are added
+8160aa0fa0423d246658151679ebe18a50cf478f1741b5324fe40ecd6b0c8b23  in-part  custom line styles are not read, so a layer drawn with one and the style itself are not written
+8de9f662095fc121049725d10a07b602b43fe4a067344774146e00a3b744b0b5  in-part  corpus/2027/rev-r74-19-refused.skp, an edited probe: the revision, 19, is newer than any known
+abf406909fb5656af588c9571fa1ef3c17fbbbeb1636e577aed469e4e3e12b18  not-written  a stream file labeled {21.0.0}: no release for its label

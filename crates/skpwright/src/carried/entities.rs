@@ -17,7 +17,7 @@ use crate::archive_read::{Node, Rec};
 use crate::constants::{EntityKind, Handling, OwnerKind, Written, ARCHIVE};
 use crate::model::RawModel;
 use crate::settings::Anchor;
-use crate::{Curve, GeometryRun, MeshEdge, MeshFace, PlacedInstance};
+use crate::{Curve, FaceTexture, GeometryRun, MeshEdge, MeshFace, Owner, PlacedInstance};
 
 /// The header of a drawing element and its flags.
 const DRAWING: u16 = 0x07D0;
@@ -61,6 +61,8 @@ pub(crate) struct Odd {
     /// The offset of its record.
     at: usize,
     value: Vec<u8>,
+    /// The writer has no place for it.
+    lost: bool,
 }
 
 /// Those of one container.
@@ -75,7 +77,26 @@ pub(crate) fn odd_record(found: &mut Odds, kind: EntityKind, ordinal: usize, r: 
         ordinal,
         at: r.off - 6,
         value: r.data.to_vec(),
+        lost: false,
     });
+}
+
+/// Take the record `r` that begins a texture placement (§16.7): the one at
+/// `nth` of the entity at `ordinal`, a face or an edge. That of a face's
+/// first placement is kept. No file is known to hold another value in the
+/// others, or on an edge: one is reported.
+#[cold]
+pub(crate) fn odd_placement(
+    found: &mut Odds,
+    holder: EntityKind,
+    ordinal: usize,
+    nth: usize,
+    r: Rec<'_>,
+) {
+    odd_record(found, EntityKind::Face, ordinal, r);
+    if let Some(odd) = found.last_mut() {
+        odd.lost = holder != EntityKind::Face || nth > 0;
+    }
 }
 
 /// Take the flag bits `bits` the model does not name of the entity at
@@ -97,6 +118,7 @@ pub(crate) fn odd_bits(
         ordinal,
         at: flags.map_or(node.at, |r| r.off - 6),
         value: vec![bits],
+        lost: false,
     });
 }
 
@@ -107,6 +129,10 @@ impl Reader {
         for odd in found {
             let row = row_of(odd.kind, odd.tag);
             let class = ARCHIVE[row].class;
+            if odd.lost {
+                self.lost_placement(odd.at, odd.value.len() + 6);
+                continue;
+            }
             match (ARCHIVE[row].handling, u32::try_from(odd.ordinal)) {
                 (Handling::Carry, Ok(ordinal)) => {
                     let key = ConstKey {
@@ -201,6 +227,50 @@ impl Lists {
         }
     }
 
+    /// The map index of `container`, the index of a definition or `None` for
+    /// the model's own, which has none.
+    fn map_of(&self, model: &RawModel, container: Option<usize>) -> Option<Option<usize>> {
+        let Some(d) = container else {
+            return Some(None);
+        };
+        // Of two definitions with one map index the first has the entities,
+        // as it does for the writer.
+        let map = model.definitions.get(d)?.map_index?;
+        (self.definition_of_map.get(&map) == Some(&d)).then_some(Some(map))
+    }
+
+    fn run_of_map_index(&self, model: &RawModel, map: Option<usize>) -> Option<usize> {
+        match map {
+            None => model.geometry.iter().position(|r| r.def_index.is_none()),
+            Some(map) => self.run_of_map.get(&map).copied(),
+        }
+    }
+
+    /// The run of `container`: the one the writer takes its entities from.
+    pub(super) fn run_of(&self, model: &RawModel, container: Option<usize>) -> Option<usize> {
+        self.run_of_map_index(model, self.map_of(model, container)?)
+    }
+
+    /// The container whose run is the one at `run`.
+    pub(super) fn container_of(&self, model: &RawModel, run: usize) -> Option<Option<usize>> {
+        let container = match model.geometry.get(run)?.def_index {
+            None => None,
+            Some(map) => Some(*self.definition_of_map.get(&map)?),
+        };
+        (self.run_of(model, container) == Some(run)).then_some(container)
+    }
+
+    /// The fingerprint of the section planes of `container`: their number,
+    /// their order and each one's own values, without the ids.
+    pub(super) fn sections_print(
+        &self,
+        model: &RawModel,
+        container: Option<usize>,
+    ) -> Option<Print> {
+        let (print, _) = self.print(model, container, EntityKind::SectionPlane)?;
+        Some(print)
+    }
+
     /// The print of every entity of `kind` in `container` and their number;
     /// `None` where there is none. Persistent ids are left out: what an
     /// anchor or a radial dimension names shows by its being named, and a
@@ -212,23 +282,11 @@ impl Lists {
         container: Option<usize>,
         kind: EntityKind,
     ) -> Option<(Print, usize)> {
-        let map = match container {
-            None => None,
-            // Of two definitions with one map index the first has the
-            // entities, as it does for the writer.
-            Some(d) => {
-                let map = model.definitions.get(d)?.map_index?;
-                (self.definition_of_map.get(&map) == Some(&d)).then_some(())?;
-                Some(map)
-            }
-        };
-        let at = match map {
-            None => model.geometry.iter().position(|r| r.def_index.is_none()),
-            Some(map) => self.run_of_map.get(&map).copied(),
-        };
+        let map = self.map_of(model, container)?;
+        let at = self.run_of_map_index(model, map);
         let run = at.and_then(|r| model.geometry.get(r));
         let entities: Vec<Print> = match kind {
-            EntityKind::Edge => edges(run?),
+            EntityKind::Edge => edges(&run?.mesh, at, &model.edge_textures),
             EntityKind::Face => faces(run?),
             EntityKind::Curve => curves(run?),
             EntityKind::Instance => {
@@ -386,10 +444,31 @@ impl Lists {
     }
 }
 
-fn edges(run: &GeometryRun) -> Vec<Print> {
-    let point = |i: u32| run.mesh.vertices.get(i as usize);
-    (run.mesh.edges.iter())
-        .map(|e| {
+/// The texture placements of edges, by [`Owner::Edge`].
+type EdgeTextures = BTreeMap<Owner, Vec<FaceTexture>>;
+
+/// Of the edge list of `mesh`, that of the run at `run`: each edge as
+/// [`edges`] tells it, in order.
+pub(crate) fn edges_print(
+    mesh: &crate::Mesh,
+    run: Option<usize>,
+    textures: &EdgeTextures,
+) -> Print {
+    Print::of(&edges(mesh, run, textures))
+}
+
+fn edges(mesh: &crate::Mesh, run: Option<usize>, textures: &EdgeTextures) -> Vec<Print> {
+    let point = |i: u32| mesh.vertices.get(i as usize);
+    // Of the placements every bit counts, as their setter tells them.
+    let placed = |i: usize| -> Vec<Vec<u64>> {
+        let held = match run {
+            Some(r) if !textures.is_empty() => textures.get(&Owner::Edge(r, i)),
+            _ => None,
+        };
+        held.into_iter().flatten().map(FaceTexture::bits).collect()
+    };
+    (mesh.edges.iter().enumerate())
+        .map(|(i, e)| {
             let plain = MeshEdge {
                 pid: 0,
                 v0: 0,
@@ -397,7 +476,7 @@ fn edges(run: &GeometryRun) -> Vec<Print> {
                 curve: e.curve.map(|_| 0),
                 ..*e
             };
-            Print::of(&(plain, point(e.v0), point(e.v1)))
+            Print::of(&(plain, point(e.v0), point(e.v1), placed(i)))
         })
         .collect()
 }
@@ -832,5 +911,34 @@ mod tests {
             .collect();
         assert_eq!((values, lost), (vec![(0, vec![7])], 1));
         assert_eq!(again.raw.texts[0].content, m.raw.texts[1].content);
+    }
+
+    /// The empty record of a face's first texture placement is kept where it
+    /// holds something; that of a later one, or of an edge's, has no place
+    /// and is reported.
+    #[test]
+    fn the_head_of_a_later_placement_is_reported() {
+        let mut m = Model::parse(&corpus("2026/box.skp")).unwrap();
+        for f in m.raw.geometry.iter_mut().flat_map(|r| &mut r.mesh.faces) {
+            f.textures = Box::default();
+        }
+        let face = m.faces(Entities::Root).nth(2).unwrap();
+        let two = vec![crate::FaceTexture::identity(); 2];
+        m.face_mut(face).unwrap().set_textures(two).unwrap();
+        let bytes = written_bytes(&m);
+        let class = "constant 0x2710/0x36b0";
+        assert_eq!(occurrences(&bytes, class), 2);
+        for (nth, kept) in [(0, 1), (1, 0)] {
+            let m = Model::parse(&patch_constant(&bytes, class, nth, &[1]).unwrap()).unwrap();
+            assert_eq!(held(&m).len(), kept, "{nth}");
+            let reported = m.raw.diagnostics.iter().filter(|d| {
+                matches!(d, crate::Diagnostic::Skipped { class: c, .. } if c == "undecoded placement")
+            });
+            assert_eq!(reported.count(), 1 - kept, "{nth}");
+        }
+    }
+
+    fn written_bytes(m: &Model) -> Vec<u8> {
+        m.to_bytes(&WriteOptions::new()).unwrap().bytes
     }
 }

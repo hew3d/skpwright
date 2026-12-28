@@ -49,6 +49,10 @@ pub(crate) const MATERIAL_THUMBNAIL: u32 = 1 << 15;
 /// A layer's color material may hold a preview too, at a row that also has
 /// [`MATERIAL_THUMBNAIL`]: the rows of which a save holds one.
 pub(crate) const LAYER_PREVIEW: u32 = 1 << 16;
+/// A face may hold bit `0x40` of its flags `0x07d3` (undecoded): the rows of
+/// which a save holds one. A face read with it keeps it; a new face is
+/// written with it clear.
+pub(crate) const FACE_BITS: u32 = 1 << 17;
 
 /// The records of `model.dat` a rule gates: (rule, parent tag, tag).
 pub(crate) const GATED_RECORDS: &[(u32, u16, u16)] = &[
@@ -89,7 +93,7 @@ const R14: u32 = R13 | AMBIENT_OCCLUSION | MATERIAL_THUMBNAIL;
 const R14_CONTAINER: u32 = R14 | CONTAINER_FLAG;
 const R17: u32 = R14_CONTAINER | SECTION_210 | HISTORY_BUILD | PAGE_715B;
 const R26: u32 = R17 | SECTION_214 | SECTION_213 | PAGE_715C;
-const R27: u32 = R26 | RECORDS_27;
+const R27: u32 = R26 | RECORDS_27 | FACE_BITS;
 
 /// How a row holds a style item id (decision 14): every confirmed save of
 /// the build, some of them, or none.
@@ -146,6 +150,12 @@ impl Row {
         self.rules & rule != 0
     }
 
+    /// Whether only a model read from this build is written as it: the
+    /// desktop builds of 26, whose release is written as the web's.
+    pub(crate) fn read_only(&self) -> bool {
+        self.major_minor().0 == 26 && !self.web
+    }
+
     /// Whether this build holds the feature.
     pub(crate) fn holds(&self, what: crate::Feature) -> bool {
         what.first() <= self.major_minor()
@@ -160,6 +170,13 @@ impl Row {
         // `corpus/2027/n-base.skp`, in none of `corpus/2026`.
         if matches!(id, 7019 | 7020) {
             return if major >= 27 { Optional } else { No };
+        }
+        // Every confirmed save of these holds them in every style; of 26.0
+        // one save each, a candidate.
+        if (id == 8101 && matches!(self.label, "26.0.248" | "26.0.428" | "26.1.185"))
+            || (id == 8104 && self.label == "26.1.185")
+        {
+            return Required;
         }
         if major >= 26 {
             let constant = crate::archive_xml::STYLE_CONSTANTS
@@ -179,6 +196,8 @@ impl Row {
             8100 | 8102 | 8103 => required(major >= 24),
             // A style that carries 8101 or 8104 keeps it at every row of 24
             // and later (`corpus/2024/OVHD_PANEL_SUPPORT.skp` holds both).
+            // Every confirmed save of `{25.0.634}` holds 8101; 1 of 7 lacks it
+            // in some of its styles, which a style as read keeps.
             8101 if major >= 24 && (is(&["24.0.594"]) || (self.label == "24.0.0" && self.web)) => {
                 Optional
             }
@@ -192,7 +211,8 @@ impl Row {
         }
     }
 
-    /// The option sets (`0x61aa`) a write holds, in order: those most saves
+    /// The option sets (`0x61aa`) a write holds, in order, for a model that
+    /// carries none as read at this row: those most saves
     /// of the build hold, and for a desktop build of 21 to 25 with fewer
     /// than three saves those most saves of the line hold. A desktop build
     /// of 21 to 24 with one or two saves, all holding the same form, writes
@@ -250,6 +270,9 @@ impl Row {
         } else if self.label == "27.0.267" {
             // The one row whose saves are by the Qt application on macOS.
             format!("SketchUp Client (MacQt) {label}")
+        } else if matches!(self.label, "26.0.428" | "26.1.188" | "26.2.242") {
+            // Every confirmed save is by the application on macOS.
+            format!("SketchUp Client (Mac) {label}")
         } else {
             format!("SketchUp Client (Windows) {label}")
         }
@@ -359,6 +382,68 @@ static ROWS: &[Row] = &[
         Some(0x013d4d45ae09cc2a),
         R17,
     ), // candidate, 0x6f candidate
+    // The desktop builds of 26 are read, never chosen ([`Row::read_only`]).
+    // `PAGE_715B` and `PAGE_715C` are candidates at 26.0 and 26.1, no save
+    // of which holds a page.
+    // 1 of 1 confirmed saves outside the corpus: every value a candidate,
+    // `SECTION_213` left out among them.
+    row(
+        "26.0.248",
+        17,
+        DESKTOP,
+        25,
+        3,
+        1,
+        Some(0x28af443e0ccc89ef),
+        (R26 & !SECTION_213) | FACE_BITS,
+    ),
+    // 1 of 1 confirmed saves outside the corpus: every value a candidate,
+    // `SECTION_213` left out among them.
+    row(
+        "26.0.428",
+        17,
+        DESKTOP,
+        25,
+        3,
+        1,
+        Some(0xaeb3918985f4947f),
+        (R26 & !SECTION_213) | FACE_BITS,
+    ),
+    // 13 of 13 confirmed saves outside the corpus.
+    row(
+        "26.1.185",
+        17,
+        DESKTOP,
+        25,
+        4,
+        1,
+        Some(0xe440c081aeb76785),
+        R26 | FACE_BITS,
+    ),
+    // 25 of 25 confirmed saves outside the corpus; a face bit in 10 of the
+    // 24 that hold faces, a layer preview in 20.
+    row(
+        "26.1.188",
+        17,
+        DESKTOP,
+        25,
+        4,
+        1,
+        Some(0x579a1e1c9759d556),
+        R26 | FACE_BITS | LAYER_PREVIEW,
+    ),
+    // Candidate: 2 of 2 confirmed saves outside the corpus, a layer preview
+    // in 1.
+    row(
+        "26.1.189",
+        17,
+        DESKTOP,
+        25,
+        4,
+        1,
+        Some(0xe44e5881aec2f428),
+        R26 | FACE_BITS | LAYER_PREVIEW,
+    ),
     row(
         "26.2.0",
         17,
@@ -367,6 +452,30 @@ static ROWS: &[Row] = &[
         1,
         1,
         Some(0x0000000006ac60d8),
+        R26 | LAYER_PREVIEW,
+    ),
+    // 11 of 11 confirmed saves outside the corpus; a face bit in 10, a layer
+    // preview in 4.
+    row(
+        "26.2.242",
+        17,
+        DESKTOP,
+        26,
+        1,
+        1,
+        Some(0xbb2d79ec27afde0e),
+        R26 | FACE_BITS | LAYER_PREVIEW,
+    ),
+    // 11 of 11 confirmed saves outside the corpus; `0x70` is 0 in 9, a face
+    // bit in none, a layer preview in 4.
+    row(
+        "26.2.243",
+        17,
+        DESKTOP,
+        26,
+        1,
+        0,
+        Some(0x006aa49a40f3e38e),
         R26 | LAYER_PREVIEW,
     ),
     // Candidate: the two saves `corpus/2027/attr-nested.skp` and
@@ -384,7 +493,7 @@ static ROWS: &[Row] = &[
     ),
 ];
 
-const COUNT: usize = 36;
+const COUNT: usize = 43;
 
 static BUILDS: [Build; COUNT] = {
     let mut all = [Build(0); COUNT];
@@ -436,12 +545,12 @@ impl Build {
     /// written with at its own release. Among the rows of its release that
     /// have its model revision and stand on its side of every label gate:
     /// those of its line where there are any, and of them the one with the
-    /// highest label not above the file's, else the lowest. `None` when its
+    /// highest label not above the file's, else the lowest. A row that is
+    /// [`Row::read_only`] stands for its own build alone. `None` when its
     /// build is listed ([`Build::of_model`]), it is of no release, or no row
     /// qualifies, as for a label its revision contradicts
     /// (`corpus/2027/rev-ver-25.skp`).
     pub(crate) fn of_unlisted(model: &RawModel) -> Option<Build> {
-        use crate::archive_build::FACE_BITS_SINCE;
         use crate::archive_xml::{FITTING_SINCE, PBR_SINCE, WORKFLOW_SINCE};
         if Build::of_model(model).is_some() {
             return None;
@@ -452,11 +561,12 @@ impl Build {
         let revision = model.revision()?;
         let web = saved_on_web(model);
         let label = numbers(model.version.strip_prefix('{')?.strip_suffix('}')?);
-        let gates = [WORKFLOW_SINCE, FITTING_SINCE, PBR_SINCE, FACE_BITS_SINCE];
+        let gates = [WORKFLOW_SINCE, FITTING_SINCE, PBR_SINCE];
         // The rows stand oldest first.
         let rows: Vec<(usize, &Row)> = (ROWS.iter().enumerate())
             .filter(|(_, r)| {
-                r.major_minor().0 == release.number()
+                !r.read_only()
+                    && r.major_minor().0 == release.number()
                     && r.revision == revision
                     && gates.iter().all(|&g| r.since(g) == (label >= g))
             })
@@ -504,7 +614,7 @@ pub mod mutation {
     use super::*;
 
     /// The boolean rules of the table, by name.
-    pub const FLAGS: [(&str, u32); 17] = [
+    pub const FLAGS: [(&str, u32); 18] = [
         ("meta-79", META_79),
         ("is-live", IS_LIVE),
         ("paint-flag", PAINT_FLAG),
@@ -522,6 +632,7 @@ pub mod mutation {
         ("records-27", RECORDS_27),
         ("material-thumbnail", MATERIAL_THUMBNAIL),
         ("layer-preview", LAYER_PREVIEW),
+        ("face-bits", FACE_BITS),
     ];
 
     /// The XML document a set-valued rule is about.
@@ -730,7 +841,6 @@ mod tests {
     /// on whether that comparison sees it.
     #[test]
     fn rows_of_one_release_differ_only_in_the_named_ways() {
-        use crate::archive_build::FACE_BITS_SINCE;
         use crate::archive_xml::{FITTING_SINCE, PBR_SINCE, WORKFLOW_SINCE};
         const RULES: u32 = META_79
             | IS_LIVE
@@ -738,7 +848,11 @@ mod tests {
             | CHILD_MARKER
             | BOX_FLAG
             | CONTAINER_FLAG
-            | LAYER_PREVIEW;
+            | LAYER_PREVIEW
+            // It holds a constant alone, so no content is lost with it.
+            | SECTION_213
+            // The write counts the face bits a row leaves out.
+            | FACE_BITS;
         let items = |id: u32| matches!(id, 6000..=6004 | 7006 | 7007 | 8101 | 8104..=8107);
         for a in ROWS {
             for b in ROWS
@@ -755,7 +869,6 @@ mod tests {
                     (WORKFLOW_SINCE, true),
                     (FITTING_SINCE, true),
                     (PBR_SINCE, false),
-                    (FACE_BITS_SINCE, false),
                 ] {
                     let same = a.since(gate) == b.since(gate);
                     assert!(splits || same, "{what}: {gate:?}");

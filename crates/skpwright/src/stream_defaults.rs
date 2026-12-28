@@ -21,6 +21,15 @@ pub(crate) fn has_print_options(release: Release) -> bool {
     matches!(release, Release::R2018 | Release::R2019 | Release::R2020)
 }
 
+/// The option sets the writer gives a file of `release`, in order (§10.5).
+pub(crate) fn option_set_names(release: Release) -> Vec<&'static str> {
+    let print = has_print_options(release).then_some("PrintOptions");
+    (["NamedOptions", "PageOptions"].into_iter())
+        .chain(print)
+        .chain(["SlideshowOptions", "UnitsOptions"])
+        .collect()
+}
+
 /// The version of the option sets (§10.5).
 pub(crate) fn option_sets_version(release: Release) -> u32 {
     if has_print_options(release) {

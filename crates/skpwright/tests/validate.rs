@@ -489,6 +489,36 @@ fn p09_the_loops_own_normal_is_not_reported() {
     none(&tilted_face(0.0));
 }
 
+// ---- a ring the writers keep ------------------------------------------
+
+/// The square with the normal of its face set to `normal`.
+fn square_with_normal(normal: [f64; 3]) -> Model {
+    raw_edit(with_square(), |raw| {
+        root(raw).mesh.faces[0].normal = normal;
+    })
+}
+
+/// A normal exactly across the loop runs neither way about it.
+#[test]
+fn a_normal_exactly_across_the_loop_is_reported() {
+    let m = square_with_normal([1.0, 0.0, 0.0]);
+    let f = single(&m, FindingKind::NormalDisagrees, Altered, Altered);
+    assert_eq!(f.subject, first_face(&m));
+}
+
+/// The writers refuse a zero normal, so the one finding is that of D4.
+#[test]
+fn a_zero_normal_is_reported_as_unwritable() {
+    let m = square_with_normal([0.0; 3]);
+    single(&m, FindingKind::Unwritable, Refused, Refused);
+}
+
+#[test]
+fn a_nan_normal_is_reported_as_unwritable() {
+    let m = square_with_normal([f64::NAN; 3]);
+    single(&m, FindingKind::Unwritable, Refused, Refused);
+}
+
 // ---- P10 -------------------------------------------------------------
 
 #[test]
@@ -873,6 +903,7 @@ fn every_kind_is_listed_once_and_described() {
         CoincidentVertices,
         FaceWithoutArea,
         NormalDisagrees,
+        OpenLoop,
         NonFiniteValue,
         SingularTransform,
         SelfPlacement,

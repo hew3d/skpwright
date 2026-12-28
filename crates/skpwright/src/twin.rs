@@ -7,8 +7,9 @@
 //! alone makes it stale, and the writers then convert the meters. The
 //! readers set the twins of a camera, the axes origin, a pushpin leader's
 //! offset, a definition's point, a guide, a guide point, an anchor, a
-//! dimension's offset, a polyline's points and a font's height to the
-//! stored inches.
+//! dimension's offset, an arc's center, axes and radius, a polyline's
+//! points, a font's height, the fog's distances and a snap's position to
+//! the stored inches.
 
 /// A length, or three of them, compared by bits.
 pub trait Length: Copy {
@@ -24,6 +25,15 @@ impl Length for f64 {
     }
     fn convert(self, f: impl Fn(f64) -> f64) -> f64 {
         f(self)
+    }
+}
+
+impl Length for [f64; 2] {
+    fn same_bits(&self, other: &[f64; 2]) -> bool {
+        self.map(f64::to_bits) == other.map(f64::to_bits)
+    }
+    fn convert(self, f: impl Fn(f64) -> f64) -> [f64; 2] {
+        self.map(f)
     }
 }
 
@@ -177,6 +187,13 @@ impl Direction {
     }
 }
 
+/// The twins of the fog's distances in the display settings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FogTwins {
+    pub(crate) start: Twin<f64>,
+    pub(crate) end: Twin<f64>,
+}
+
 /// The twins of an [`Arc`](crate::raw_types::Arc).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArcTwins {
@@ -184,6 +201,30 @@ pub struct ArcTwins {
     pub(crate) x_axis: Twin<[f64; 3]>,
     pub(crate) y_axis: Twin<[f64; 3]>,
     pub(crate) radius: Twin<f64>,
+    /// The start and end angle as stored, beside those the arc holds: a
+    /// full circle stored with equal angles is read with its end a turn on,
+    /// and equal angles can still differ in the sign of a zero.
+    pub(crate) angles: Twin<[f64; 2]>,
+}
+
+impl ArcTwins {
+    /// The twins of an arc read from a file, each as (inches, meters), the
+    /// angles as (stored, held).
+    pub(crate) fn read(
+        center: ([f64; 3], [f64; 3]),
+        x_axis: ([f64; 3], [f64; 3]),
+        y_axis: ([f64; 3], [f64; 3]),
+        radius: (f64, f64),
+        angles: ([f64; 2], [f64; 2]),
+    ) -> ArcTwins {
+        ArcTwins {
+            center: Twin::new(center.0, center.1),
+            x_axis: Twin::new(x_axis.0, x_axis.1),
+            y_axis: Twin::new(y_axis.0, y_axis.1),
+            radius: Twin::new(radius.0, radius.1),
+            angles: Twin::new(angles.0, angles.1),
+        }
+    }
 }
 
 /// The twins of a [`GuidePoint`](crate::raw_types::GuidePoint).

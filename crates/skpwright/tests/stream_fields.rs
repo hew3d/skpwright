@@ -527,13 +527,23 @@ fn not_convex_at(bytes: &[u8], pid: u32, k: usize) -> Vec<u8> {
         .expect("the loop's bytes")
 }
 
-/// Only a loop's convex byte is carried: the outer byte follows the place the
-/// loop is written in. The file read stores the hole first, flagged as the
-/// outer loop, so the loop the model holds as outer, and is written first,
-/// is the one the file flagged as a hole.
+/// The loop the file flags as the outer one is the outer one, though another
+/// encloses more: the file read stores the hole first, flagged so. Each loop
+/// keeps its place, and its convex byte with it.
 #[test]
 fn a_loops_outer_byte_follows_its_place() {
+    /// The points of the outer loop of the face, in order of their bits.
+    fn outer_points(m: &RawModel) -> Vec<[u64; 3]> {
+        let runs = m.geometry.iter();
+        let mut faces = runs.flat_map(|r| r.mesh.faces.iter().map(move |f| (r, f)));
+        let (run, face) = faces.find(|(_, f)| f.pid == HOLED_PID).expect("the face");
+        let at = |&v: &u32| run.mesh.vertices[v as usize].map(f64::to_bits);
+        let mut out: Vec<_> = face.outer.iter().map(at).collect();
+        out.sort_unstable();
+        out
+    }
     let mut m = RawModel::parse(&corpus_bytes(HOLED)).unwrap();
+    let largest = outer_points(&m);
     let face = m
         .geometry
         .iter_mut()
@@ -541,25 +551,20 @@ fn a_loops_outer_byte_follows_its_place() {
         .find(|f| f.pid == HOLED_PID)
         .expect("the face");
     assert_eq!(face.holes.len(), 1);
-    let outer = face.outer.len();
     std::mem::swap(&mut face.outer, &mut face.holes[0]);
+    let flagged = outer_points(&m);
+    assert_ne!(flagged, largest);
     let hole_first = write_raw(&m, Release::R2017);
     let held = |bytes: &[u8]| loop_bytes(&leaves(bytes).expect("leaves"), HOLED_PID);
     assert_eq!(held(&hole_first), [[1, 1], [0, 1]]);
-    // The second loop stored, the reader's outer one, is said not convex.
+    // The second loop stored, a hole to the file, is said not convex.
     let source = not_convex_at(&hole_first, HOLED_PID, 1);
 
     let read = RawModel::parse(&source).unwrap();
-    let face = read
-        .geometry
-        .iter()
-        .flat_map(|r| r.mesh.faces.iter())
-        .find(|f| f.pid == HOLED_PID)
-        .expect("the face");
-    assert_eq!(face.outer.len(), outer, "the larger ring is the outer one");
+    assert_eq!(outer_points(&read), flagged, "the flagged loop");
 
     let written = write_raw(&read, Release::R2017);
-    assert_eq!(held(&written), [[1, 0], [0, 1]]);
+    assert_eq!(held(&written), [[1, 1], [0, 0]]);
 }
 
 // ------------------------------------------------------------ the dash pattern

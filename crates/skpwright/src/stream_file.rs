@@ -1446,10 +1446,13 @@ fn definition(ar: &mut Ar, v: &mut Def17) -> R {
     ar.ptr_to(&mut v.thumbnail, &["CThumbnail"])
 }
 
+/// The most texture pins one side of a placement holds (§9.1).
+pub(crate) const SIDE_PINS: usize = 4;
+
 fn pins(ar: &mut Ar, v: &mut Vec<[f64; 4]>) -> R {
     let n = ar.count(v.len())?;
     if ar.reading() {
-        if n > 4 {
+        if n > SIDE_PINS {
             return Err(ar.layout_err(format!("{n} texture pins on one side")));
         }
         v.clear();
@@ -3680,7 +3683,7 @@ mod tests {
         );
         assert_eq!(dirs.len(), 22);
         // Every file is written; none is skipped.
-        assert_eq!((files, curves), (491, 64_423));
+        assert_eq!((files, curves), (494, 64_687));
     }
 
     /// The directory a release's files are kept in: `2016` for 2016, `8`
@@ -4222,7 +4225,9 @@ mod tests {
                 if p.extension().and_then(|e| e.to_str()) != Some("skp") {
                     continue;
                 }
-                let m = crate::RawModel::read(&p).unwrap();
+                let mut m = crate::RawModel::read(&p).unwrap();
+                // The option sets as read are used at the release read only.
+                m.carried.drop_stream_option_sets();
                 let written = |r: Release| {
                     let built =
                         crate::env::with_env(env, || crate::stream_build::from_model_for(&m, r))

@@ -342,6 +342,7 @@ fn each_slot(
         row.material.iter_mut().for_each(&mut *material);
         row.layer.iter_mut().for_each(&mut *layer);
     }
+    m.carried.each_endless_slot(&mut *material, &mut *layer);
     for x in (m.features.procedures.iter_mut()).flat_map(|p| &mut p.results) {
         material(&mut x.material);
         layer(&mut x.layer);
@@ -977,6 +978,12 @@ impl Model {
         let held = self.raw.dictionaries.len();
         (self.raw.dictionaries)
             .retain_mut(|a| taken.owner(a.owner).map(|to| a.owner = to).is_some());
+        if !self.raw.edge_textures.is_empty() {
+            let held = std::mem::take(&mut self.raw.edge_textures);
+            self.raw.edge_textures = (held.into_iter())
+                .filter_map(|(owner, t)| Some((taken.owner(owner)?, t)))
+                .collect();
+        }
         // What an image holds beside its placement goes with it.
         if !self.raw.image_own.is_empty() {
             let held = std::mem::take(&mut self.raw.image_own);
@@ -996,6 +1003,37 @@ impl Model {
         }
         self.edit_carried(|carried, m| carried.cut(&taken, m, &styles, active, text));
         self.forget_pids();
+    }
+
+    /// Take faces out, each by its run and place, with the vertices only
+    /// they named.
+    pub(crate) fn take_faces(&mut self, faces: impl Iterator<Item = (usize, usize)>) {
+        let mut taken = Removal::default();
+        for (r, at) in faces {
+            taken.runs.entry(r).or_default().faces.add(at);
+        }
+        for (&r, cut) in &mut taken.runs {
+            let mesh = &self.raw.geometry[r].mesh;
+            let corners = |f: &crate::MeshFace| -> Vec<u32> {
+                std::iter::once(&f.outer)
+                    .chain(&f.holes)
+                    .flatten()
+                    .copied()
+                    .collect()
+            };
+            let (mut bare, mut kept) = (HashSet::new(), HashSet::new());
+            for (at, f) in mesh.faces.iter().enumerate() {
+                let to = if cut.faces.has(at) {
+                    &mut bare
+                } else {
+                    &mut kept
+                };
+                to.extend(corners(f));
+            }
+            kept.extend(mesh.edges.iter().flat_map(|e| [e.v0, e.v1]));
+            cut.vertices = Cut::unordered(bare.difference(&kept).map(|&v| v as usize));
+        }
+        self.take_out(taken);
     }
 
     fn take_from_run(&mut self, id: EntityId, cut: fn(&mut RunCut) -> &mut Cut) {

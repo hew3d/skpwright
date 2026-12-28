@@ -209,7 +209,7 @@ fn check_in(dir: &str, stem: &str, check_dae_uv: bool, tol: f64) -> (usize, f64)
         for f in &run.mesh.faces {
             // pins must be reproduced by their side's matrix regardless of
             // what the exporter did with the texture
-            if let Some(t) = &f.texture {
+            for t in &f.textures {
                 for (k, pins) in [(&t.front, &t.front_pins), (&t.back, &t.back_pins)] {
                     for p in pins {
                         let w = p[0] * k[2] + p[1] * k[5] + k[8];

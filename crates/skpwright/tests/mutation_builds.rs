@@ -30,7 +30,7 @@ use std::path::PathBuf;
 use conformance::{identical, is_web, row, row_of, rule_values, Mode, Row, ROWS};
 use skpwright::unstable::build_mutation::{set_mutation, Change, Xml, FLAGS};
 use skpwright::unstable::raw::RawModel as Model;
-use skpwright::unstable::{ArchiveTarget, Build};
+use skpwright::unstable::{ArchiveDocument, ArchiveTarget, Body, Build, Record};
 use skpwright::WriteEnv;
 
 const ENV: WriteEnv = WriteEnv::new(1_800_000_000, 11);
@@ -46,6 +46,23 @@ struct Case {
     rules: BTreeMap<String, Option<bool>>,
     /// The material previews, which a rebuild keeps where the row has them.
     previews: thumbs::Previews,
+    /// Its faces with bit `0x40`, which a rebuild keeps.
+    face_bits: usize,
+}
+
+/// How many faces of `bytes` hold the undecoded bit `0x40` of `0x07d3`.
+fn face_bits(bytes: &[u8]) -> usize {
+    fn below(r: &Record) -> usize {
+        let held = r.tag == 0x0DAC
+            && (r.path(&[0x07D0, 0x07D3]).and_then(Record::uint)).is_some_and(|v| v & 0x40 != 0);
+        let kids = match &r.body {
+            Body::Kids(kids) => kids.iter().map(below).sum(),
+            Body::Leaf(_) => 0,
+        };
+        usize::from(held) + kids
+    }
+    let tree = ArchiveDocument::open(bytes).unwrap().tree().unwrap();
+    below(&tree)
 }
 
 /// The committed files outside the year directories that stand in the
@@ -84,6 +101,7 @@ fn cases() -> Vec<Case> {
         out.push(Case {
             rules: rule_values(&bytes),
             previews: thumbs::previews(&bytes),
+            face_bits: face_bits(&bytes),
             name,
             bytes,
             model,
@@ -127,6 +145,9 @@ fn rebuild(case: &Case, r: &Row, b: Build) -> Result<(), String> {
         }
         if r.rules.material_thumbnail && thumbs::previews(&bytes) != case.previews {
             return Err("the material previews differ".into());
+        }
+        if face_bits(&bytes) != case.face_bits {
+            return Err("the face bits differ".into());
         }
         let after = rule_values(&bytes);
         for (rule, value) in &case.rules {
@@ -298,6 +319,10 @@ fn every_row_value_is_killed_by_a_committed_file() {
         "listed: layer-preview at every row whose saves hold none: no committed \
          save of those rules holds one, so a rebuild has none to write"
     );
+    eprintln!(
+        "listed: face-bits at every row before 27 a committed file stands for: no \
+         committed save of those rules holds one, so a rebuild has none to write"
+    );
     assert!(bad.is_empty(), "rebuilds fail:\n{}", bad.join("\n"));
 
     let expected_rows: BTreeSet<&str> = ROWS_WITHOUT_A_FILE.iter().copied().collect();
@@ -313,6 +338,13 @@ fn every_row_value_is_killed_by_a_committed_file() {
         .map(name_of)
         .filter(|n| !ROWS_WITHOUT_A_FILE.contains(&n.as_str()))
         .collect();
+    // Face bits: the same. The rows that hold them stand on saves of 27.
+    let no_face_bits: Vec<String> = ROWS
+        .iter()
+        .filter(|r| version(r)[0] < 27)
+        .map(name_of)
+        .filter(|n| !ROWS_WITHOUT_A_FILE.contains(&n.as_str()))
+        .collect();
     let expected: BTreeSet<(&str, &str)> = UNREACHABLE
         .iter()
         .flat_map(|(rows, rules, _)| {
@@ -324,6 +356,7 @@ fn every_row_value_is_killed_by_a_committed_file() {
                 .iter()
                 .map(|r| (r.as_str(), "layer-preview")),
         )
+        .chain(no_face_bits.iter().map(|r| (r.as_str(), "face-bits")))
         .collect();
     let survivors: Vec<_> = listed.difference(&expected).collect();
     let stale: Vec<_> = expected.difference(&listed).collect();
@@ -335,8 +368,21 @@ fn every_row_value_is_killed_by_a_committed_file() {
 }
 
 /// Rows no committed file is a save of, nor of a row with identical rule
-/// values: none of their cells can be caught.
-const ROWS_WITHOUT_A_FILE: &[&str] = &["24.0.0 web", "24.0.483"];
+/// values: none of their cells can be caught. The desktop rows of 26 have
+/// confirmed saves outside the corpus only. Of `26.0.248` and `26.0.428`
+/// that is one save each, so every value of theirs is a candidate, the
+/// absence of section `0x0213` among them.
+const ROWS_WITHOUT_A_FILE: &[&str] = &[
+    "24.0.0 web",
+    "24.0.483",
+    "26.0.248",
+    "26.0.428",
+    "26.1.185",
+    "26.1.188",
+    "26.1.189",
+    "26.2.242",
+    "26.2.243",
+];
 
 /// The other cells no committed file can catch: the rows, the rules, why.
 const UNREACHABLE: &[(&[&str], &[&str], &str)] = &[

@@ -117,10 +117,11 @@ impl Model {
 
     /// The edge of a handle.
     pub fn edge(&self, id: EdgeId) -> Option<EdgeRef<'_>> {
-        let (_, run, edge) = self.entry(id.within, Elem::Edge, id.n, |r| &r.mesh.edges)?;
+        let (at, run, edge) = self.entry(id.within, Elem::Edge, id.n, |r| &r.mesh.edges)?;
         Some(EdgeRef {
             model: self,
             within: id.within,
+            at,
             run,
             edge,
         })
@@ -269,13 +270,15 @@ impl VertexRef<'_> {
 pub struct EdgeRef<'a> {
     model: &'a Model,
     within: Container,
+    /// The place in the run's edges.
+    at: usize,
     run: &'a GeometryRun,
     edge: &'a MeshEdge,
 }
 
 drawn!(EdgeRef, edge);
 
-impl EdgeRef<'_> {
+impl<'a> EdgeRef<'a> {
     /// The two vertices the edge joins.
     pub fn ends(&self) -> [VertexId; 2] {
         [self.edge.v0, self.edge.v1].map(|v| self.model.vertex_at(self.within, v as usize))
@@ -308,6 +311,18 @@ impl EdgeRef<'_> {
     pub fn material(&self) -> Option<MaterialId> {
         self.model.material_of_slot(self.edge.material.unwrap_or(0))
     }
+
+    /// The texture placements the edge holds, in file order. SketchUp
+    /// stores some on edges; what it does with them is not established.
+    pub fn textures(&self) -> &'a [FaceTexture] {
+        let all = &self.model.raw.edge_textures;
+        if all.is_empty() {
+            return &[];
+        }
+        let run = self.model.tables.run(self.within.entities());
+        let held = run.and_then(|r| all.get(&crate::Owner::Edge(r, self.at)));
+        held.map_or(&[], Vec::as_slice)
+    }
 }
 
 /// A face of a mesh.
@@ -331,7 +346,9 @@ impl<'a> FaceRef<'a> {
         }
     }
 
-    /// The outer loop, counter-clockwise about the normal.
+    /// The outer loop, counter-clockwise about the normal. One a file stores
+    /// the other way is given as stored, and `Model::validate` reports it as
+    /// `NormalDisagrees`.
     pub fn outer(&self) -> Loop<'a> {
         self.ring(&self.face.outer)
     }
@@ -360,9 +377,17 @@ impl<'a> FaceRef<'a> {
         self.model.material_of_slot(slot)
     }
 
-    /// How the textures are placed; `None` for an unpositioned face.
+    /// How the textures are placed: the first of
+    /// [`textures`](Self::textures); `None` for an unpositioned face.
     pub fn texture(&self) -> Option<&'a FaceTexture> {
-        self.face.texture.as_deref()
+        self.face.textures.first()
+    }
+
+    /// Every texture placement the face holds, in file order. Most faces
+    /// hold one or none; which of several SketchUp applies is not
+    /// established.
+    pub fn textures(&self) -> &'a [FaceTexture] {
+        &self.face.textures
     }
 }
 

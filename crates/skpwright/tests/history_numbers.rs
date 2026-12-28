@@ -7,12 +7,12 @@
 //! takes the value of its application. An entry without the record and one
 //! holding 0 are different sources.
 
-#[path = "common/build_table.rs"]
-mod build_table;
+#[path = "common/census.rs"]
+mod census;
 mod common;
-mod history;
 mod written;
 
+use census::{build_table, evidence as history};
 use common::{corpus_bytes, model};
 use skpwright::unstable::raw::RawModel as Model;
 use skpwright::unstable::{ArchiveDocument as Document, ArchiveTarget, Build};
@@ -65,6 +65,11 @@ fn history(bytes: &[u8]) -> Vec<Entry> {
 
 /// `2026/box.skp` with `entries` as its save history.
 fn fixture(entries: &[Entry]) -> Vec<u8> {
+    with_entries("2026/box.skp", entries)
+}
+
+/// The corpus file `rel` with `entries` as its save history.
+fn with_entries(rel: &str, entries: &[Entry]) -> Vec<u8> {
     let mut list = Vec::new();
     for (app, number) in entries {
         let mut fields = vec![
@@ -76,7 +81,7 @@ fn fixture(entries: &[Entry]) -> Vec<u8> {
         }
         list.push((0xCA, join(&fields)));
     }
-    let mut d = Document::open(&corpus_bytes("2026/box.skp")).unwrap();
+    let mut d = Document::open(&corpus_bytes(rel)).unwrap();
     let mut top = split(d.entry("meta/meta.dat").unwrap());
     let mut fields = split(&top[0].1);
     let at = fields.iter().position(|r| r.0 == 0x78).unwrap();
@@ -332,4 +337,35 @@ fn rows_before_25_0_571_write_no_number() {
             "{r:?}"
         );
     }
+}
+
+/// A save of `{27.0.267}` on Windows. Its label and revision are those of
+/// the row, which is a macOS build; its numbers are the ones saves on
+/// Windows hold.
+#[test]
+fn a_windows_save_of_27_keeps_its_history_numbers_at_its_own_row() {
+    let entries: Vec<Entry> = [
+        "SketchUp Client (Windows) 21.0.332",
+        "SketchUp Client (Windows) 26.0.248",
+        "SketchUp Client (Windows) 27.0.267",
+    ]
+    .iter()
+    .map(|app| {
+        let row = (history::DESKTOP.iter()).find(|r| r.0 == *app).expect(app);
+        (app.to_string(), Some(row.1))
+    })
+    .collect();
+    let bytes = with_entries("2027/rev-resave-box.skp", &entries);
+    let m = Model::parse(&bytes).expect("reads");
+    assert_eq!(m.version, "{27.0.267}");
+    let census = census::census(&bytes, false, "a Windows save")
+        .unwrap_or_else(|skip| panic!("not compared: {skip:?}"));
+    let lost: Vec<_> = (census.diffs.iter())
+        .filter(|d| d.class == census::Class::Loss)
+        .filter(|d| {
+            d.path
+                .starts_with("meta/meta.dat/0064/0078/00c8/00c9/00ca/00cd")
+        })
+        .collect();
+    assert!(lost.is_empty(), "{lost:#x?}");
 }

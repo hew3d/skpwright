@@ -106,6 +106,21 @@ a loop wound against its normal (specification §17.6).
 `p12-self` and `p10-vertex` have no save: SketchUp crashed on each, in
 two runs of two.
 
+## Observations outside the series
+
+These files are made from third-party models and are not committed.
+They are not rows of `manifest.json` either, because `write` rebuilds
+the manifest from the generator. Each was opened in the web app (27.0.0)
+with Open from device. A file is named by the first eight hex digits of
+its SHA-256.
+
+| name | file | what was opened | result |
+|---|---|---|---|
+| `proto-27` | 564ddc4b | a 2027 file holding the loops of a release 2015 file (709f7b47), two of which do not chain | opens; the download (bbd297e0) holds 12 holes on the face sent with 14 |
+| `upload-709f7b47` | d4e76b62 | Skpwright's 2027 rewrite of the same release 2015 file | the download (a41882a8) holds 12 holes on the face sent with 14 |
+| `meta73-refused` | 915d2152, 77345606 | a file that opens (e282f4f2 as rewritten) with meta `0x73` changed from 1 to 1000: once with the header's u16 left at 1, once with it changed too | both refused: "The file was created in a newer version of SketchUp. You have version 27.0.0. You need version 26.0.428. Please visit sketchup.com to get the latest version." |
+| `meta73-opens` | 43ba96a3, 3bb82384 | a refused file (83c3f1df) with meta `0x73` changed from 1000 to 1: once with the header's u16 left at 1000, once with it changed too | both open with no alert |
+
 ## Adding a probe
 
 Add the variant to `crates/skpwright/examples/probes.rs`, run `write`,

@@ -12,7 +12,7 @@
 //! read from — materials, layers, scenes, styles — as the grammar's own
 //! typed records.
 
-use crate::carried::Transparency;
+use crate::carried::{DefinitionLayer, Transparency};
 use std::collections::{HashMap, HashSet};
 
 use crate::carchive::{Child, Slot};
@@ -205,6 +205,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             parent: child(&v.parent),
         },
         Body::Loop(v) => Entity::Loop {
+            outer: v.c[0] == 1,
             edge_uses: v.uses.iter().map(child).collect(),
         },
         Body::Face(v) => Entity::Face {
@@ -412,6 +413,8 @@ pub(crate) struct Read17 {
     /// Bytes of 0x80 and above in the strings of an 8-bit file (§2), of
     /// an unknown code page.
     pub high_bytes: usize,
+    /// The strings are in the 8-bit form (§2).
+    pub eight_bit: bool,
     /// The offset of the first of them.
     pub high_first: usize,
     pub walk: Continuous,
@@ -429,6 +432,9 @@ pub(crate) struct Read17 {
     /// The dictionaries of every object that holds any, by the object's
     /// slot, and the model's own (its space's, then its properties).
     pub dictionaries: Vec<(usize, Vec<crate::Dictionary>)>,
+    /// The texture placements (§9) of each edge that holds any, by the edge's
+    /// slot; a face's are read with its loops.
+    pub edge_placements: HashMap<usize, Vec<crate::FaceTexture>>,
     /// The objects, by their slot, whose attribute container holds nothing.
     pub empty_containers: Vec<usize>,
     pub model_dictionaries: Vec<crate::Dictionary>,
@@ -459,13 +465,23 @@ pub(crate) struct Read17 {
     /// The watermarks whose record holds the keep-aspect-ratio byte set
     /// while they are not stretched (§10.8).
     pub hidden_aspect: Vec<crate::carried::Print>,
+    /// The materials and the watermarks whose image is a record of its own
+    /// though an earlier one has the same bytes, and how many have: for each
+    /// material of one name and image, in their order.
+    pub image_copies: HashMap<crate::carried::Print, Vec<u32>>,
+    /// The record of each watermark, by the style that lists it and its place
+    /// there.
+    pub watermark_records: Vec<((Option<usize>, usize), crate::carried::WatermarkRecord)>,
     /// The persistent id of each definition, by its object's slot.
     pub definition_pids: HashMap<usize, u32>,
     /// What the color material of each layer of the list stores beside its
     /// color, in list order.
     pub layer_colours: Vec<crate::carried::LayerColour>,
-    /// The pairs of the option set `PrintOptions` (§10.5).
-    pub print_options: Vec<crate::stream_file::Entry>,
+    /// The option sets (§10.5), in file order.
+    pub option_sets: Vec<crate::stream_file::OptionSet>,
+    /// The inventory of the early build of release 7, whose display blocks
+    /// are release 6's (§14); `None` for any other file.
+    pub early_map: Option<Vec<(String, u32)>>,
     /// The undecoded fields (D7), by the slots of their owners.
     pub opaque: Opaque17,
 }
@@ -474,11 +490,16 @@ pub(crate) struct Read17 {
 /// the slot of their owner, before the model they belong to is built.
 #[derive(Debug, Default)]
 pub(crate) struct Opaque17 {
-    /// Each definition's own copy of `Layer0`, its ids, attribute container
-    /// and line style cleared (`None` for a definition whose layer list is
-    /// not one such copy without an attribute container or a line style),
+    /// Each definition's own layer list (`None` for one that holds more
+    /// than one layer, or one with an attribute container or a line style),
     /// and the middle of its body; by the definition's slot.
-    pub definitions: HashMap<usize, (Option<Layer17>, [u8; 43])>,
+    pub definitions: HashMap<usize, (Option<DefinitionLayer>, [u8; 43])>,
+    /// The material each definition's space names, by its index in the
+    /// model; by the definition's slot.
+    pub space_materials: HashMap<usize, usize>,
+    /// The slots of the definitions each definition's space lists, where it
+    /// lists any; by the definition's slot.
+    pub space_definitions: HashMap<usize, Vec<usize>>,
     /// Each guide line's tail where it is not the writer's own, by slot.
     pub guide_tails: HashMap<usize, [u8; 4]>,
     /// The convexity byte of each loop, by its slot.
@@ -522,26 +543,32 @@ fn collect_ends(ends: &[Ptr; 2], id: u32, out: &mut Opaque17) {
     }
 }
 
-/// Each definition's own copy of `Layer0` and the middle of its body, by
-/// its slot ([`Opaque17::definitions`]).
-fn definition_fields(records: &HashMap<u32, Body>) -> HashMap<usize, (Option<Layer17>, [u8; 43])> {
+/// Each definition's own layer list and the middle of its body, by its slot
+/// ([`Opaque17::definitions`]).
+fn definition_fields(
+    records: &HashMap<u32, Body>,
+) -> HashMap<usize, (Option<DefinitionLayer>, [u8; 43])> {
     let mut out = HashMap::new();
     for (&id, b) in records {
         let Body::Def(d) = b else {
             continue;
         };
+        let null_active = d.space.active_layer == Ptr::Null;
         let copy = match &d.space.layers[..] {
+            [] if null_active => Some(DefinitionLayer {
+                layer: None,
+                null_active,
+            }),
             [p] => match p.id().and_then(|id| records.get(&id)) {
-                Some(Body::Layer(l))
-                    if l.name.text() == "Layer0"
-                        && l.style == Ptr::Null
-                        && l.pre.attrs == Ptr::Null =>
-                {
-                    Some(Layer17 {
-                        pre: Default::default(),
-                        zero: 0,
-                        pid2: 0,
-                        ..(**l).clone()
+                Some(Body::Layer(l)) if l.style == Ptr::Null && l.pre.attrs == Ptr::Null => {
+                    Some(DefinitionLayer {
+                        // `zero` names a store slot, which the writer
+                        // assigns.
+                        layer: Some(Layer17 {
+                            zero: 0,
+                            ..(**l).clone()
+                        }),
+                        null_active,
                     })
                 }
                 _ => None,
@@ -551,6 +578,22 @@ fn definition_fields(records: &HashMap<u32, Body>) -> HashMap<usize, (Option<Lay
         out.insert(id as usize, (copy, d.mid));
     }
     out
+}
+
+/// The index of the material that the space of each definition names, by the
+/// definition's slot ([`Opaque17::space_materials`]).
+fn space_materials(ids: &[u32], records: &HashMap<u32, Body>) -> HashMap<usize, usize> {
+    let materials = (ids.iter()).filter(|id| matches!(records.get(id), Some(Body::Material(_))));
+    let index: HashMap<u32, usize> = materials.enumerate().map(|(k, &id)| (id, k)).collect();
+    (records.iter())
+        .filter_map(|(&id, b)| match b {
+            Body::Def(d) => {
+                let material = d.space.drawbase.material.id()?;
+                Some((id as usize, *index.get(&material)?))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The dash pattern of a guide line's tail. It is stored from 2018; a zero
@@ -617,6 +660,10 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
             start: f.at,
             end: f.end,
             members: own(f),
+            active_slot: match records.get(&f.id) {
+                Some(Body::Def(body)) => body.space.active_section.id().map(|id| id as usize),
+                _ => None,
+            },
         })
         .collect();
     // The model's entity list: the slots assigned inside it, short of
@@ -638,6 +685,24 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         .first()
         .map(|s| s.saturating_sub(2))
         .unwrap_or(0);
+    // The root list's relationships are stored after its entity list, past
+    // the slots the list assigns.
+    let mut root_members = own(&root);
+    root_members.extend(
+        (f.space.relationships.iter())
+            .filter_map(|p| p.id())
+            .map(|id| (id as usize, id as usize + 1)),
+    );
+    // The collector holds the inventory in the store map, without its end
+    // marker.
+    let early_map = (f.release.early_build_in(f.classes))
+        .then(|| {
+            map.iter().find_map(|slot| match slot {
+                Slot::Object(Entity::VersionMap { entries }) => Some(entries.clone()),
+                _ => None,
+            })
+        })
+        .flatten();
     let walk = Continuous {
         base,
         layer_slots,
@@ -645,7 +710,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         roots: f.space.entities.iter().map(child).collect(),
         root_list_at: file.marks[1],
         root_slot_floor: file.entities.0 as usize + 1,
-        root_members: own(&root),
+        root_members,
         end: d.len(),
         root_active_slot: f.space.active_section.id().map(|id| id as usize),
         bound: Vec::new(),
@@ -657,6 +722,16 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         v.sort_unstable();
         v
     };
+    opaque.space_materials = space_materials(&ids, &records);
+    opaque.space_definitions = (records.iter())
+        .filter_map(|(&id, b)| match b {
+            Body::Def(d) if !d.space.definitions.is_empty() => {
+                let listed = d.space.definitions.iter().filter_map(Ptr::id);
+                Some((id as usize, listed.map(|id| id as usize).collect()))
+            }
+            _ => None,
+        })
+        .collect();
     let mut object_ids = crate::ObjectIds::default();
     let (materials, material_links, material_transparency) =
         materials(&ids, &records, f.release, &mut object_ids);
@@ -726,6 +801,17 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
             (!dicts.is_empty()).then_some((owner as usize, dicts))
         })
         .collect();
+    let edge_placements = (owned.iter())
+        .filter(|(owner, _)| {
+            let held = walk.map.get(*owner as usize);
+            matches!(held, Some(Slot::Object(Entity::Edge { .. })))
+        })
+        .map(|&(owner, container)| {
+            let held = crate::mesh::placements(&walk.map, Some(1), container as usize);
+            (owner as usize, held)
+        })
+        .filter(|(_, held)| !held.is_empty())
+        .collect();
     let constants = {
         let held = |c: &crate::stream_ar::Constant| d.get(c.at..c.at + c.len);
         let definitions = definitions.iter().map(|d| d.id).collect();
@@ -748,9 +834,31 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         )
     };
     let slack = (!f.slack.is_empty()).then(|| (d.len() - f.slack.len(), f.slack.len()));
+    let copies = copies_before(&records);
+    // The view's own list names the watermarks of the current style in their
+    // order.
+    let in_view: Vec<u32> = f.watermarks.iter().filter_map(Ptr::id).collect();
+    let current = (settings.watermark_slots.iter()).filter(|(place, _)| place.0.is_none());
+    let same_length = current.count() == in_view.len();
+    let watermark_records = (settings.watermark_slots.iter())
+        .filter_map(|&(place, slot)| {
+            let Some(Body::Watermark(w)) = records.get(&slot) else {
+                return None;
+            };
+            let copy = w.image.id().and_then(|id| copies.get(&id).copied());
+            let record = crate::carried::WatermarkRecord {
+                slot,
+                pid: if f.release.has_pids() { w.pre.pid } else { 0 },
+                copy: copy.unwrap_or(0),
+                viewed: (place.0.is_none() && same_length).then(|| in_view[place.1]),
+            };
+            Some((place, record))
+        })
+        .collect();
     Ok(Read17 {
         constants,
         high_bytes: f.high_bytes,
+        eight_bit: f.eight_bit,
         high_first: f.high_first.unwrap_or(0),
         walk,
         slack,
@@ -764,6 +872,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         active_layer: f.space.active_layer.id().map(|id| id as usize),
         current_material: f.space.current_material.id().map(|id| id as usize),
         dictionaries,
+        edge_placements,
         empty_containers,
         settings_dictionaries,
         rendering_dictionaries,
@@ -803,11 +912,11 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         ids: object_ids,
         definition_pids,
         layer_colours,
-        print_options: (f.option_sets.iter())
-            .filter(|s| s.name.text() == "PrintOptions")
-            .flat_map(|s| s.entries.clone())
-            .collect(),
+        option_sets: f.option_sets.clone(),
+        early_map,
         opaque,
+        image_copies: image_copies(&ids, &records, &copies),
+        watermark_records,
         hidden_aspect: records
             .values()
             .filter_map(|b| match b {
@@ -1028,6 +1137,75 @@ fn opacity(transparency: f64, flag: u8) -> f64 {
     }
 }
 
+/// How many image records of the same bytes are before each that a material
+/// or a watermark holds, by its slot.
+fn copies_before(records: &HashMap<u32, Body>) -> HashMap<u32, u32> {
+    let mut images: Vec<(u32, &crate::stream_file::Dib)> = records
+        .values()
+        .filter_map(|b| match b {
+            Body::Material(m) => m.texture.as_ref()?.image.id(),
+            Body::Watermark(w) => w.image.id(),
+            _ => None,
+        })
+        .filter_map(|id| match records.get(&id)? {
+            Body::Dib(d) => Some((id, d)),
+            _ => None,
+        })
+        .collect();
+    images.sort_unstable_by_key(|&(id, _)| id);
+    images.dedup_by_key(|&mut (id, _)| id);
+    let mut equal: HashMap<&[u8], u32> = HashMap::new();
+    let mut copies: HashMap<u32, u32> = HashMap::new();
+    for (id, d) in images {
+        let earlier = equal.entry(&d.data.0).or_default();
+        copies.insert(id, *earlier);
+        *earlier += 1;
+    }
+    copies
+}
+
+/// What [`Read17::image_copies`] says of the objects of a file, `ids` being
+/// their slots in order.
+fn image_copies(
+    ids: &[u32],
+    records: &HashMap<u32, Body>,
+    copies: &HashMap<u32, u32>,
+) -> HashMap<crate::carried::Print, Vec<u32>> {
+    let mut out: HashMap<_, Vec<u32>> = HashMap::new();
+    if copies.values().all(|&copy| copy == 0) {
+        return out;
+    }
+    let copy = |image: &Ptr| copies.get(&image.id()?).copied();
+    for b in ids.iter().filter_map(|id| records.get(id)) {
+        match b {
+            Body::Material(m) => {
+                let held = m.texture.as_ref().and_then(|t| {
+                    let Body::Dib(d) = records.get(&t.image.id()?)? else {
+                        return None;
+                    };
+                    let print = crate::carried::image_holder_print(&m.name.text(), &d.data.0);
+                    Some((print, copy(&t.image)?))
+                });
+                if let Some((print, copy)) = held {
+                    out.entry(print).or_default().push(copy);
+                }
+            }
+            // Equal watermarks are written as one, with the first image.
+            Body::Watermark(w) => {
+                if let Some(copy) = copy(&w.image) {
+                    let w = watermark(w, false, records);
+                    let print = crate::carried::whole_watermark_print(&w);
+                    let first = out.entry(print).or_insert_with(|| vec![copy]);
+                    first[0] = copy.min(first[0]);
+                }
+            }
+            _ => {}
+        }
+    }
+    out.retain(|_, copies| copies.iter().any(|&copy| copy > 0));
+    out
+}
+
 /// The quality of the JPEG `image` of the material at slot `id`, where the
 /// image is written with the material: it is inside it then, and so after
 /// it; a shared one was written before.
@@ -1096,7 +1274,7 @@ fn materials(
     (out, links, stored)
 }
 
-fn attribute(e: &Entry) -> Option<Attribute> {
+pub(crate) fn attribute(e: &Entry) -> Option<Attribute> {
     let value = match &e.value {
         AttrVal::I32(v) => AttrValue::Int(*v),
         AttrVal::F64(v) => AttrValue::F64(*v),
@@ -1123,7 +1301,9 @@ fn images(ids: &[u32], records: &HashMap<u32, Body>) -> Vec<Image> {
     ids.iter()
         .filter_map(|id| match records.get(id)? {
             Body::Dib(d) if d.data.0.len() >= 8 => Some(Image {
-                kind: crate::archive_xml::image_ext(&d.data.0).to_string(),
+                kind: crate::archive_xml::known_image_format(&d.data.0)
+                    .map_or("jpg", |f| f.1)
+                    .to_string(),
                 bytes: d.data.0.len(),
             }),
             _ => None,
@@ -1250,33 +1430,33 @@ fn watermark(w: &Watermark17, background: bool, records: &HashMap<u32, Body>) ->
     }
 }
 
-/// A style's settings and its watermarks (§10.8).
-fn style(
-    s: &Style17,
-    records: &HashMap<u32, Body>,
-    object_ids: Option<&mut crate::ObjectIds>,
-) -> (
-    RenderingOptions,
-    Vec<Watermark>,
-    Option<Strokes>,
-    Vec<crate::StyleItem>,
-) {
-    style_onto(s, records, object_ids, RenderingOptions::default())
+/// The watermarks a style lists, each after the slot and the id of its
+/// record: backgrounds, a null for the model, then overlays (§10.8).
+fn listed_watermarks(s: &Style17, records: &HashMap<u32, Body>) -> Vec<(u32, u32, Watermark)> {
+    let mut out = Vec::new();
+    for item in s.items.iter().filter(|i| i.id == ITEM_WATERMARKS) {
+        let mut background = true;
+        for v in &item.values {
+            let StyleVal::Ptr(p) = v else { continue };
+            let held = p.id().and_then(|id| Some((id, records.get(&id)?)));
+            match held {
+                Some((id, Body::Watermark(w))) => {
+                    out.push((id, w.pre.pid, watermark(w, background, records)));
+                }
+                _ => background = false,
+            }
+        }
+    }
+    out
 }
 
-/// [`style`], its items setting the fields of `settings`.
+/// A style's items (§10.8) but its watermarks: `settings` with the fields
+/// they set, the strokes, and those the settings do not name.
 fn style_onto(
     s: &Style17,
     records: &HashMap<u32, Body>,
-    mut object_ids: Option<&mut crate::ObjectIds>,
     mut settings: RenderingOptions,
-) -> (
-    RenderingOptions,
-    Vec<Watermark>,
-    Option<Strokes>,
-    Vec<crate::StyleItem>,
-) {
-    let mut watermarks = Vec::new();
+) -> (RenderingOptions, Option<Strokes>, Vec<crate::StyleItem>) {
     let mut strokes = None;
     let mut extra = Vec::new();
     for item in &s.items {
@@ -1298,21 +1478,6 @@ fn style_onto(
             continue;
         }
         if item.id == ITEM_WATERMARKS {
-            // Backgrounds, a null for the model, then overlays.
-            let mut background = true;
-            for v in &item.values {
-                let StyleVal::Ptr(p) = v else { continue };
-                match p.id().and_then(|id| records.get(&id)) {
-                    Some(Body::Watermark(w)) => {
-                        let held = watermark(w, background, records);
-                        if let Some(ids) = object_ids.as_deref_mut() {
-                            ids.push_watermark(&held, w.pre.pid);
-                        }
-                        watermarks.push(held);
-                    }
-                    _ => background = false,
-                }
-            }
             continue;
         }
         // An item the rendering options do not name, kept as it is.
@@ -1355,7 +1520,7 @@ fn style_onto(
             }
         }
     }
-    (settings, watermarks, strokes, extra)
+    (settings, strokes, extra)
 }
 
 /// A scene's matched photo (§10.10).
@@ -1402,6 +1567,22 @@ fn settings(
     s.axes = Some(axes(&f.axes));
     s.style_modified = f.style_changed != 0;
 
+    // The watermarks of the style of a document, their ids and slots kept.
+    let watermarks_of = |st: &Style17,
+                         document: Option<usize>,
+                         slots: &mut Vec<((Option<usize>, usize), u32)>,
+                         object_ids: &mut crate::ObjectIds| {
+        let mut out = Vec::new();
+        for (slot, pid, w) in listed_watermarks(st, records) {
+            if has_pids {
+                object_ids.push_watermark(&w, pid);
+            }
+            slots.push(((document, out.len()), slot));
+            out.push(w);
+        }
+        out
+    };
+
     // The saved styles are the style objects of the file short of the
     // one that holds the current settings, each listed once by its
     // identifier.
@@ -1418,8 +1599,9 @@ fn settings(
         if s.styles.iter().any(|x| x.guid == guid) {
             continue;
         }
-        let (settings, watermarks, strokes, items) =
-            style(st, records, has_pids.then_some(&mut *object_ids));
+        let (settings, strokes, items) = style_onto(st, records, RenderingOptions::default());
+        let watermarks =
+            watermarks_of(st, Some(s.styles.len()), &mut s.watermark_slots, object_ids);
         s.style_items.push(st.items.clone());
         slot_of_style.push(*id);
         if has_pids {
@@ -1455,14 +1637,15 @@ fn settings(
             .iter()
             .position(|x| x.guid == guid)
             .or_else(|| style_index(&f.active_style));
-        let (cur_settings, cur_watermarks, _, _) =
-            style(cur, records, has_pids.then_some(&mut *object_ids));
-        s.watermarks = cur_watermarks;
+        let (cur_settings, _, _) = style_onto(cur, records, RenderingOptions::default());
+        s.watermarks = watermarks_of(cur, None, &mut s.watermark_slots, object_ids);
         // The current style as read, on the display settings (rulings
         // R14.1): fields its record has no item for are the display's.
         let base = s.rendering.clone().unwrap_or_default();
-        let (settings, _, strokes, items) = style_onto(cur, records, None, base);
+        let (settings, strokes, items) = style_onto(cur, records, base);
         s.current_style = Some(crate::stream_settings::CurrentStyle17 {
+            name: text16(&cur.name),
+            guid,
             held: cur.items.clone(),
             settings,
             items,
@@ -1903,6 +2086,10 @@ mod tests {
                 g.thumbnail = None;
                 g.preview = None;
                 g.dictionaries.clear();
+                // The walk reads no root relationship.
+                for root in g.geometry.iter_mut().filter(|r| r.def_index.is_none()) {
+                    root.relationships.clear();
+                }
                 g.active_layer = None;
                 g.current_material = None;
                 // The walk reads no style items beyond the settings.

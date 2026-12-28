@@ -4,9 +4,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::archive_read::{entity_id, f64s, text, uint, xml_attrs, Node, Rec};
+use crate::carried::absent::{dimension_print, radial_dimension_print};
 use crate::carried::constants::{Base, ConstOwner, Reader, StyleXml};
 use crate::carried::entities::{odd_bits, odd_record, usual, Odds};
-use crate::carried::{Carried, Document as CarriedDocument, Site, TextRecords, WatermarkImage};
+use crate::carried::file_values::StyleSet;
+use crate::carried::{
+    Carried, Document as CarriedDocument, Print, Site, TextRecords, WatermarkImage,
+};
 use crate::constants::{EntityKind, XmlDocument};
 use crate::model::Error;
 use crate::settings::*;
@@ -158,6 +162,14 @@ type StyleDocument = (
     Option<(Strokes, Vec<String>)>,
     StyleXml,
 );
+
+/// The ids of every item of a `style.xml`.
+fn item_ids(xml: &str) -> BTreeSet<u32> {
+    xml.split("<sty:item id=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next()?.parse().ok())
+        .collect()
+}
 
 /// The items of a `style.xml` (§16.14).
 fn style_document(xml: &str) -> StyleDocument {
@@ -406,12 +418,17 @@ struct StyleSettings {
     held: BTreeSet<u32>,
     /// The values the writer has a constant for.
     constants: StyleXml,
+    /// Which items the document holds; `None` without a document.
+    set: Option<StyleSet>,
 }
 
 impl StyleSettings {
     /// Keep for writing what of this has no place in the model; `guid` is
     /// that of the style of `document`.
     fn carry(&mut self, carried: &mut Carried, document: CarriedDocument, guid: &str) {
+        if let Some(set) = self.set.take() {
+            carried.values.read_style_set(document, set);
+        }
         let images = std::mem::take(&mut self.images);
         for (i, (w, image)) in self.watermarks.iter().zip(images).enumerate() {
             let own = document.map(|_| guid);
@@ -432,6 +449,10 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
     };
     let xml = String::from_utf8_lossy(&xml);
     let (items, watermarks, strokes, constants) = style_document(&xml);
+    let set = StyleSet {
+        items: item_ids(&xml),
+        fitting: (!watermarks.is_empty()).then(|| xml.contains(" fittingType=\"")),
+    };
     // The stroke images sit beside the document.
     let strokes = strokes.map(|(mut st, files)| {
         st.images = files
@@ -443,7 +464,12 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
     let (watermarks, images): (Vec<Watermark>, Vec<WatermarkImage>) = watermarks
         .into_iter()
         .map(|(mut w, path, image, _)| {
-            w.image_bytes = path.and_then(|p| zip.read(&p).ok().flatten());
+            // A path that starts with `./` is relative to the document.
+            let entry = path.map(|p| match p.strip_prefix("./") {
+                Some(file) => format!("styles/{name}/{file}"),
+                None => p,
+            });
+            w.image_bytes = entry.and_then(|p| zip.read(&p).ok().flatten());
             (w, image)
         })
         .unzip();
@@ -501,11 +527,12 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
         images,
         old_colours,
         held,
+        set: Some(set),
     }
 }
 
 /// The `desc` attribute of a style document's `<sty:style>`, unescaped;
-/// `None` when the document or the attribute is absent or empty (§16.14).
+/// `None` when the document or the attribute is absent (§16.14).
 fn document_description(zip: &dyn Entries, name: &str) -> Option<String> {
     let xml = zip.read(&format!("styles/{name}/style.xml")).ok()??;
     let xml = String::from_utf8_lossy(&xml);
@@ -513,7 +540,7 @@ fn document_description(zip: &dyn Entries, name: &str) -> Option<String> {
     let tag = &xml[at..at + xml[at..].find('>')?];
     let i = tag.find(" desc=\"")? + 7;
     let j = tag[i..].find('"')?;
-    (j > 0).then(|| crate::archive_read::unescape(&tag[i..i + j]))
+    Some(crate::archive_read::unescape(&tag[i..i + j]))
 }
 
 /// What a style document holds beside its watermarks, and the ids of the
@@ -777,8 +804,8 @@ pub(crate) fn scenes(
                 zip.read(&path).ok().flatten()
             }
         });
-        if let (None, Some(flag)) = (&thumbnail, uint(pg.get(0x7157))) {
-            carried.read_scene_flag(out.len(), &name, flag as u8);
+        if let Some(flag) = uint(pg.get(0x7157)) {
+            carried.read_scene_flag(out.len(), &name, thumbnail.as_deref(), flag as u8);
         }
         let photo_id = uint(pg.get(0x7156)).filter(|id| photos.contains_key(id));
         crate::ObjectIds::push(&mut photo_ids, out.len(), photo_id.unwrap_or(0));
@@ -881,6 +908,18 @@ pub(crate) fn watermarks_without_fitting(
         .into_iter()
         .filter(|(w, ..)| w.get(0x2EEE).is_none() && w.get(0x2EEF).is_none())
         .map(|(_, name, image)| (name, image))
+        .collect()
+}
+
+/// The name, image and time of a watermark record.
+pub(crate) type RecordTime = (String, Option<ImagePrint>, u32);
+
+/// The [`RecordTime`] (`0x2ee3`) of each watermark record of
+/// `0x0203` (§16.14).
+pub(crate) fn watermark_times(top: &Node<'_>, zip: &dyn crate::zip::Entries) -> Vec<RecordTime> {
+    watermark_records(top, zip)
+        .into_iter()
+        .filter_map(|(w, name, image)| Some((name, image, uint(w.get(0x2EE3))?)))
         .collect()
 }
 
@@ -991,7 +1030,11 @@ fn anchor(n: Option<Node<'_>>, at: usize) -> Result<Anchor, Error> {
 
 /// A text as read, its dictionaries, and its [`TextRecords`] where the
 /// writer would not write them so.
-pub(crate) type ReadText = (Text, crate::archive_read::Dicts, Option<TextRecords>);
+pub(crate) type ReadText = (
+    Text,
+    Option<crate::archive_read::Dicts>,
+    Option<TextRecords>,
+);
 
 /// The texts of an entity container (§16.13).
 pub(crate) fn texts(
@@ -1024,7 +1067,7 @@ pub(crate) fn texts(
             odd_bits(odds, EntityKind::Text, out.len(), &t, unnamed);
         }
         let dicts =
-            crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&t));
+            crate::archive_read::owned_dictionaries(crate::archive_read::attrs_of_drawing(&t));
         let leader_hidden = uint(t.get(0x55FC)) == Some(0);
         let pid = entity_id(&t.need(0x07D0)?)?;
         let records = TextRecords {
@@ -1078,7 +1121,8 @@ pub(crate) fn dimensions(
     def_index: Option<usize>,
     slots: &crate::archive_read::Slots,
     odds: &mut Odds,
-) -> Result<Vec<(Dimension, crate::archive_read::Dicts)>, Error> {
+    fontless: &mut Vec<Print>,
+) -> Result<Vec<(Dimension, Option<crate::archive_read::Dicts>)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x1399)? else {
         return Ok(out);
@@ -1091,33 +1135,34 @@ pub(crate) fn dimensions(
             odd_bits(odds, EntityKind::Dimension, out.len(), &base, unnamed);
         }
         let dicts =
-            crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&base));
+            crate::archive_read::owned_dictionaries(crate::archive_read::attrs_of_drawing(&base));
         let offset = f64_at(d.get(0x5BD2)).unwrap_or(0.0);
-        out.push((
-            Dimension {
-                twin: Twin::new(offset, offset / INCH),
-                layer,
-                material,
-                hidden,
-                casts_shadows,
-                receives_shadows,
-                arrow: uint(base.get(0x59DC)).unwrap_or(0),
-                def_index,
-                pid: entity_id(&base.need(0x07D0)?)?,
-                text_override: text(base.get(0x59D9)),
-                start: anchor(d.node(0x5BCD)?, d.at)?,
-                end: anchor(d.node(0x5BCE)?, d.at)?,
-                normal: f64s::<3>(d.get(0x5BCF), d.at)?,
-                x_axis: f64s::<3>(d.get(0x5BD0), d.at)?,
-                offset_m: offset / INCH,
-                text_position: uint(d.get(0x5BD4)).unwrap_or(0),
-                variant: uint(d.get(0x5BD1)).unwrap_or(1),
-                undecoded: f64_at(d.get(0x5BD3)).unwrap_or(0.0),
-                aligned: flag(base.get(0x59DB)),
-                font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
-            },
-            dicts,
-        ));
+        let read = Dimension {
+            twin: Twin::new(offset, offset / INCH),
+            layer,
+            material,
+            hidden,
+            casts_shadows,
+            receives_shadows,
+            arrow: uint(base.get(0x59DC)).unwrap_or(0),
+            def_index,
+            pid: entity_id(&base.need(0x07D0)?)?,
+            text_override: text(base.get(0x59D9)),
+            start: anchor(d.node(0x5BCD)?, d.at)?,
+            end: anchor(d.node(0x5BCE)?, d.at)?,
+            normal: f64s::<3>(d.get(0x5BCF), d.at)?,
+            x_axis: f64s::<3>(d.get(0x5BD0), d.at)?,
+            offset_m: offset / INCH,
+            text_position: uint(d.get(0x5BD4)).unwrap_or(0),
+            variant: uint(d.get(0x5BD1)).unwrap_or(1),
+            undecoded: f64_at(d.get(0x5BD3)).unwrap_or(0.0),
+            aligned: flag(base.get(0x59DB)),
+            font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
+        };
+        if base.get(0x59DA).is_none() {
+            fontless.push(dimension_print(&read));
+        }
+        out.push((read, dicts));
     }
     Ok(out)
 }
@@ -1129,7 +1174,8 @@ pub(crate) fn radial_dimensions(
     def_index: Option<usize>,
     slots: &crate::archive_read::Slots,
     odds: &mut Odds,
-) -> Result<Vec<(RadialDimension, crate::archive_read::Dicts)>, Error> {
+    fontless: &mut Vec<Print>,
+) -> Result<Vec<(RadialDimension, Option<crate::archive_read::Dicts>)>, Error> {
     let mut out = Vec::new();
     let Some(list) = container.node(0x139A)? else {
         return Ok(out);
@@ -1142,31 +1188,32 @@ pub(crate) fn radial_dimensions(
             odd_bits(odds, EntityKind::RadialDimension, out.len(), &base, unnamed);
         }
         let dicts =
-            crate::archive_read::read_dictionaries(crate::archive_read::attrs_of_drawing(&base));
-        out.push((
-            RadialDimension {
-                layer,
-                material,
-                hidden,
-                casts_shadows,
-                receives_shadows,
-                arrow: uint(base.get(0x59DC)).unwrap_or(0),
-                def_index,
-                pid: entity_id(&base.need(0x07D0)?)?,
-                text_override: text(base.get(0x59D9)),
-                aligned: flag(base.get(0x59DB)),
-                font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
-                edge: uint(d.get(0x5DC1)),
-                // No 2026 dimension without an edge has been observed.
-                arc: None,
-                leader: [
-                    f64_at(d.get(0x5DC3)).unwrap_or(0.0),
-                    f64_at(d.get(0x5DC4)).unwrap_or(0.0),
-                ],
-                diameter: flag(d.get(0x5DC5)),
-            },
-            dicts,
-        ));
+            crate::archive_read::owned_dictionaries(crate::archive_read::attrs_of_drawing(&base));
+        let read = RadialDimension {
+            layer,
+            material,
+            hidden,
+            casts_shadows,
+            receives_shadows,
+            arrow: uint(base.get(0x59DC)).unwrap_or(0),
+            def_index,
+            pid: entity_id(&base.need(0x07D0)?)?,
+            text_override: text(base.get(0x59D9)),
+            aligned: flag(base.get(0x59DB)),
+            font: uint(base.get(0x59DA)).and_then(|id| fonts.get(&id).copied()),
+            edge: uint(d.get(0x5DC1)),
+            // No 2026 dimension without an edge has been observed.
+            arc: None,
+            leader: [
+                f64_at(d.get(0x5DC3)).unwrap_or(0.0),
+                f64_at(d.get(0x5DC4)).unwrap_or(0.0),
+            ],
+            diameter: flag(d.get(0x5DC5)),
+        };
+        if base.get(0x59DA).is_none() {
+            fontless.push(radial_dimension_print(&read));
+        }
+        out.push((read, dicts));
     }
     Ok(out)
 }

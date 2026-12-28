@@ -133,3 +133,11 @@ fn container_is_non_exhaustive() {
     };
     assert_eq!(label, "stream");
 }
+
+/// The finding of a loop that does not close is one a caller can name.
+#[test]
+fn a_loop_that_does_not_close_has_a_finding_kind() {
+    use skpwright::FindingKind;
+    assert!(FindingKind::ALL.contains(&FindingKind::OpenLoop));
+    assert_eq!(FindingKind::OpenLoop.describe(), "loops that do not close");
+}

@@ -18,10 +18,13 @@ import re
 import subprocess
 import sys
 
-# The rows: every confirmed build of 21 to 25, and for 26 and 27 those the
-# writer writes. A later row the collection holds no save of is measured from
+# The rows: every confirmed build of 21 to 26, and for 27 those the writer
+# writes. A later row the collection holds no save of is measured from
 # `corpus/` alone.
 LATER_ROWS = ("26.2.0 r17 web", "27.0.0 r18 web", "27.0.267 r18 desktop")
+
+# The builds of 26 whose confirmed saves are all by the application on macOS.
+MAC_ROWS = ("26.0.428 r17 desktop", "26.1.188 r17 desktop", "26.2.242 r17 desktop")
 
 # A rule and the keys of `rules_by_build` that show it.
 RULES = [
@@ -126,7 +129,7 @@ def slice_of(values, show=rust_str):
 
 
 def rows_of(d, c):
-    builds = [b for b in d["builds"] if int(b.split(".")[0]) < 26 or b in LATER_ROWS]
+    builds = [b for b in d["builds"] if int(b.split(".")[0]) < 27 or b in LATER_ROWS]
     builds += [b for b in LATER_ROWS if b not in d["builds"]]
     first = {}
     for rule, pair in FIRST_RULES:
@@ -154,8 +157,13 @@ def rows_of(d, c):
             if len(count) > 1:
                 mixed.append((b, name, count))
             vals[name] = max(count, key=count.get)
-        for rule, _ in FIRST_RULES:
-            vals[rule] = key(label) >= first[rule]
+        # A build no save of which holds a page shows nothing of what a page
+        # holds: it takes what its release does (26.0 and 26.1, candidates).
+        paged = any(k.startswith("7148/") for k in src["tags_by_build"][b])
+        for rule, pair in FIRST_RULES:
+            unseen = pair.startswith("7148/") and not paged
+            vals[rule] = (key(label)[:1] >= first[rule][:1] if unseen
+                          else key(label) >= first[rule])
         for rule, k in HELD_RULES:
             vals[rule] = shown[k].get("True", 0) > 0 or (
                 b in LATER_ROWS and c["rules_by_build"][b][k].get("True", 0) > 0)
@@ -169,6 +177,8 @@ def rows_of(d, c):
             app = "SketchUp Client (MacQt) 27.0.267"
         elif line == "web":
             app = "SketchUp Web"
+        elif b in MAC_ROWS:
+            app = "SketchUp Client (Mac) " + label
         else:
             app = "SketchUp Client (Windows) " + label
         new_cd = [int.from_bytes(bytes.fromhex(x), "little")

@@ -1,11 +1,13 @@
 //! Shared model-equivalence checks for the integration tests.
 #![allow(dead_code)]
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use skpwright::unstable::raw::{
-    Anchor, Attribute, Features, LayerFolder, Material, RawModel as Model,
+    Anchor, Attribute, Features, Layer, LayerFolder, Material, RawModel as Model,
 };
 use skpwright::unstable::ArchiveDocument;
 use skpwright::{Container, SaveEntry};
@@ -196,9 +198,95 @@ pub fn multiset<T: Ord>(it: impl IntoIterator<Item = T>) -> BTreeMap<T, usize> {
 }
 
 pub fn mat_name(m: &Model, slot: Option<u16>) -> Option<String> {
-    slot.and_then(|s| m.material_of(s)).map(|x| match x {
-        Material::Solid { name, .. } | Material::Textured { name, .. } => name.clone(),
-    })
+    slot.and_then(|s| m.material_of(s))
+        .map(|x| material_label(m, x))
+}
+
+fn material_name(x: &Material) -> &str {
+    match x {
+        Material::Solid { name, .. } | Material::Textured { name, .. } => name,
+    }
+}
+
+/// What the comparison holds of a material. A solid's colour is compared as
+/// RGB plus opacity: the 2026 container keeps no separate colour alpha
+/// (2017 files can store a stale one — feature-pack's "*4" holds 255 at
+/// opacity 0.5, house-plus's "*14" 127), so the reader derives alpha from
+/// opacity, as the COLLADA export does.
+fn material_content(x: &Material) -> String {
+    match x {
+        Material::Solid {
+            name,
+            rgba,
+            opacity,
+            colorize_type,
+        } => format!("S {name} {:?} {} {colorize_type}", &rgba[..3], k6(*opacity)),
+        Material::Textured {
+            name,
+            applied_size_in,
+            image_bytes,
+            avg_rgba,
+            colorized,
+            opacity,
+            colorize_type,
+            texture_avg_rgba,
+            ..
+        } => format!(
+            "T {name} {colorized} {:?} {:?} {avg_rgba:?} {:?} {} {colorize_type}",
+            // The 2017 path rounds applied sizes to 3 decimals.
+            applied_size_in.map(|(w, h)| ((w * 1e3).round() as i64, (h * 1e3).round() as i64)),
+            image_bytes.as_ref().map(|b| b.len()),
+            // The second color, as RGB like a solid's. Of a colorized
+            // material it is not compared: a stream file holds the tint in
+            // both places (§8.1) and has no place for the average of the
+            // image, which an archive file holds as `avgColor` and
+            // SketchUp's conversion works out from the image. The `*1`
+            // materials of annotation-order, attributes and feature-pack
+            // differ that way between 2017 and 2026.
+            texture_avg_rgba
+                .filter(|_| !colorized)
+                .map(|c| [c[0], c[1], c[2]]),
+            k6(*opacity) / 1000,
+        ),
+    }
+}
+
+/// A material as something that names it is compared: by name, and where
+/// another material of that name differs from it, by its content too.
+fn material_label(m: &Model, x: &Material) -> String {
+    let name = material_name(x);
+    if !m
+        .materials
+        .iter()
+        .any(|y| !std::ptr::eq(x, y) && material_name(y) == name && y != x)
+    {
+        return name.to_string();
+    }
+    let image = match x {
+        Material::Textured { image_bytes, .. } => image_bytes.as_ref().map(|b| {
+            let mut h = DefaultHasher::new();
+            b.hash(&mut h);
+            h.finish()
+        }),
+        Material::Solid { .. } => None,
+    };
+    format!("{name} <{} {image:?}>", material_content(x))
+}
+
+fn layer_content(l: &Layer) -> String {
+    format!("{} {} {:?}", l.name, l.visible, l.rgba)
+}
+
+/// As [`material_label`], of a layer.
+fn layer_label(m: &Model, x: &Layer) -> String {
+    if m.layers
+        .iter()
+        .any(|y| !std::ptr::eq(x, y) && y.name == x.name && y != x)
+    {
+        format!("{} <{}>", x.name, layer_content(x))
+    } else {
+        x.name.clone()
+    }
 }
 
 /// The layer, the material and the hidden flag of a drawing element, by
@@ -214,7 +302,9 @@ pub fn drawn(
 }
 
 pub fn layer_name(m: &Model, slot: u16) -> String {
-    m.layer_of(slot).map(|l| l.name.clone()).unwrap_or_default()
+    m.layer_of(slot)
+        .map(|l| layer_label(m, l))
+        .unwrap_or_default()
 }
 
 /// Per-definition content: faces (outer ring, holes, hidden, shadow
@@ -406,6 +496,12 @@ pub const NORMAL_TILT_TOLERANCE_IN: f64 = 2e-3;
 pub static SAME_GUID_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Set by a comparison of files whose read may report a value it does not
+/// know (`examples/compare.rs`): only a diagnostic that says the read lost
+/// its place is then refused.
+pub static UNUSUAL_VALUES_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Geometry, scene, appearance, materials, layers and document lists of `b`
 /// equal those of `a`. `a_is_2017`: `a` is a 2017 file and `b` its 2026
 /// conversion.
@@ -423,7 +519,11 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         if !SAME_GUID_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
             check!(b.model_guid != a.model_guid, "{what}");
         }
-        check_eq!(b.diagnostics, Vec::new(), "{what}");
+        if UNUSUAL_VALUES_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
+            check!(b.diagnostics.iter().all(|d| !d.is_desync()), "{what}");
+        } else {
+            check_eq!(b.diagnostics, Vec::new(), "{what}");
+        }
     } else {
         check!(b.diagnostics.iter().all(|d| !d.is_desync()), "{what}");
     }
@@ -514,10 +614,27 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     );
 
     // 4. Face and edge appearance: materials by name, layers by name,
-    //    and the texture placement (matrices, pins, flags).
+    //    and every texture placement, in order (matrices, pins, flags).
+    let placed = |held: &[skpwright::FaceTexture]| -> Vec<String> {
+        let of = |t: &skpwright::FaceTexture| {
+            format!(
+                "{:?}",
+                (
+                    t.front.map(k6),
+                    t.back.map(k6),
+                    t.front_extra.map(k6),
+                    t.back_extra.map(k6),
+                    t.front_pins.iter().map(|p| p.map(k6)).collect::<Vec<_>>(),
+                    t.back_pins.iter().map(|p| p.map(k6)).collect::<Vec<_>>(),
+                    t.flags,
+                )
+            )
+        };
+        held.iter().map(of).collect()
+    };
     let appearance = |m: &Model| {
         let mut out = Vec::new();
-        for r in &m.geometry {
+        for (ri, r) in m.geometry.iter().enumerate() {
             let v = |i: u32| key(r.mesh.vertices[i as usize]);
             for f in &r.mesh.faces {
                 out.push(format!(
@@ -526,25 +643,19 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
                     mat_name(m, f.front_material),
                     mat_name(m, f.back_material),
                     layer_name(m, f.layer),
-                    f.texture.as_ref().map(|t| (
-                        t.front.map(k6),
-                        t.back.map(k6),
-                        t.front_extra.map(k6),
-                        t.back_extra.map(k6),
-                        t.front_pins.iter().map(|p| p.map(k6)).collect::<Vec<_>>(),
-                        t.back_pins.iter().map(|p| p.map(k6)).collect::<Vec<_>>(),
-                        t.flags,
-                    )),
+                    placed(&f.textures),
                 ));
             }
-            for e in &r.mesh.edges {
+            for (k, e) in r.mesh.edges.iter().enumerate() {
                 let mut ends = [v(e.v0), v(e.v1)];
                 ends.sort();
+                let held = m.edge_textures.get(&skpwright::Owner::Edge(ri, k));
                 out.push(format!(
-                    "E {:?} {} {:?}",
+                    "E {:?} {} {:?} {:?}",
                     ends,
                     layer_name(m, e.layer),
-                    mat_name(m, e.material)
+                    mat_name(m, e.material),
+                    placed(held.map_or(&[], Vec::as_slice))
                 ));
             }
         }
@@ -555,77 +666,24 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
         "{what}: face/edge appearance differs"
     );
 
-    // 5. Material and layer tables. A solid's colour is compared as RGB
-    //    plus opacity: the 2026 container keeps no separate colour alpha
-    //    (2017 files can store a stale one — feature-pack's "*4" holds
-    //    255 at opacity 0.5, house-plus's "*14" 127), so the reader
-    //    derives alpha from opacity, as the COLLADA export does.
-    let mats = |m: &Model| {
-        multiset(m.materials.iter().map(|x| {
-            match x {
-                Material::Solid {
-                    name,
-                    rgba,
-                    opacity,
-                    colorize_type,
-                } => format!("S {name} {:?} {} {colorize_type}", &rgba[..3], k6(*opacity)),
-                Material::Textured {
-                    name,
-                    applied_size_in,
-                    image_bytes,
-                    avg_rgba,
-                    colorized,
-                    opacity,
-                    colorize_type,
-                    texture_avg_rgba,
-                    ..
-                } => format!(
-                    "T {name} {colorized} {:?} {:?} {avg_rgba:?} {:?} {} {colorize_type}",
-                    // The 2017 path rounds applied sizes to 3 decimals.
-                    applied_size_in
-                        .map(|(w, h)| ((w * 1e3).round() as i64, (h * 1e3).round() as i64)),
-                    image_bytes.as_ref().map(|b| b.len()),
-                    // The second color, as RGB like a solid's. Of a
-                    // colorized material it is not compared: a stream file
-                    // holds the tint in both places (§8.1) and has no
-                    // place for the average of the image, which an archive
-                    // file holds as `avgColor` and SketchUp's conversion
-                    // works out from the image. The `*1` materials of
-                    // annotation-order, attributes and feature-pack differ
-                    // that way between 2017 and 2026.
-                    texture_avg_rgba
-                        .filter(|_| !colorized)
-                        .map(|c| [c[0], c[1], c[2]]),
-                    k6(*opacity) / 1000,
-                ),
-            }
-        }))
-    };
+    // 5. Material and layer tables.
+    let mats = |m: &Model| multiset(m.materials.iter().map(material_content));
     check_eq!(mats(a), mats(b), "{what}: materials");
-    let layers = |m: &Model| {
-        multiset(
-            m.layers
-                .iter()
-                .map(|l| format!("{} {} {:?}", l.name, l.visible, l.rgba)),
-        )
-    };
+    let layers = |m: &Model| multiset(m.layers.iter().map(layer_content));
     check_eq!(layers(a), layers(b), "{what}: layers");
-    // The active layer, by name; a reader that does not know it
+    // The active layer, as a user of it is compared; a reader that does not know it
     // stands for the default layer.
     let active = |m: &Model| {
         m.layers
             .get(m.active_layer.unwrap_or(0))
-            .map(|l| l.name.clone())
+            .map(|l| layer_label(m, l))
     };
     check_eq!(active(a), active(b), "{what}: active layer");
-    // The current paint material, by name.
+    // The current paint material, likewise.
     let current = |m: &Model| {
         m.current_material
             .and_then(|i| m.materials.get(i))
-            .map(|x| match x {
-                skpwright::unstable::raw::Material::Solid { name, .. }
-                | skpwright::unstable::raw::Material::Textured { name, .. } => name.clone(),
-            })
+            .map(|x| material_label(m, x))
     };
     check_eq!(current(a), current(b), "{what}: current material");
 
@@ -939,11 +997,18 @@ fn option_entries(
     if what.contains("units-engineering") {
         skip.extend(["LengthFormat", "LengthUnit"]);
     }
+    let archive = if a.container == skpwright::Container::Stream {
+        b
+    } else {
+        a
+    };
+    // The print settings are not written across containers.
+    let dropped = |key: &str| key.starts_with("Print.") && !holds(archive, key);
     let counted = |m: &Model| {
         multiset(
             m.attributes
                 .iter()
-                .filter(|x| !skip.contains(&x.key.as_str()))
+                .filter(|x| !skip.contains(&x.key.as_str()) && !dropped(&x.key))
                 .map(|x| match x.value {
                     skpwright::unstable::raw::AttrValue::F64(v) => format!("{} f64 {v:.6}", x.key),
                     ref v => format!("{} {v:?}", x.key),
@@ -1215,7 +1280,7 @@ pub fn assert_equivalent_settings(a: &Model, b: &Model, what: &str, a_is_2017: b
         check_eq!(sa.in_animation, sb.in_animation, "{what}: animation");
         check_eq!(sa.style, sb.style, "{what}: style");
         let layer_names = |m: &Model, idx: &[usize]| -> Vec<String> {
-            idx.iter().map(|&i| m.layers[i].name.clone()).collect()
+            idx.iter().map(|&i| layer_label(m, &m.layers[i])).collect()
         };
         check_eq!(
             layer_names(a, &sa.hidden_layers),
@@ -2215,10 +2280,10 @@ fn features_by_name(m: &Model) -> Vec<(&'static str, Vec<String>)> {
         procedure_kinds,
     } = by_length(&m.features);
     let material = |i: usize| match m.materials.get(i) {
-        Some(Material::Solid { name, .. } | Material::Textured { name, .. }) => name.clone(),
+        Some(x) => material_label(m, x),
         None => format!("no material {i}"),
     };
-    let layer = |i: usize| m.layers.get(i).map(|l| l.name.clone());
+    let layer = |i: usize| m.layers.get(i).map(|l| layer_label(m, l));
     let hatch = |i: usize| hatch_patterns.get(i).map(|h| h.name.clone());
     let definition = |i: usize| m.definitions.get(i).map(|d| d.name.clone());
     let environment =
@@ -2500,13 +2565,39 @@ pub fn everything_else(
             report(format!("{what}: images: only in the second: {i}"));
         }
     }
-    // Slots and a history a rebuild cannot give: what names a layer or a
-    // material is compared by its name above.
+    // Links and a history a rebuild cannot give: what names a layer or a
+    // material is compared by what it resolves to above.
     if !rebuilt() {
-        list(what, "layer_links", &x.layer_links, &y.layer_links);
-        list(what, "material_links", &x.material_links, &y.material_links);
+        list(what, "layer_links", &layer_targets(x), &layer_targets(y));
+        let (mx, my) = (material_targets(x), material_targets(y));
+        list(what, "material_links", &mx, &my);
         history(&x.save_history, &y.save_history, what, saved);
     }
+}
+
+/// What a link points to: an index into its list, and the label there; no
+/// label where the list ends before the index.
+type Target = (usize, Option<String>);
+
+/// The targets of the layer links, in index order. The slot of a link is a
+/// number of the file's own store map and is left out.
+fn layer_targets(m: &Model) -> Vec<Target> {
+    let label = |i: usize| m.layers.get(i).map(|l| layer_label(m, l));
+    let mut targets: Vec<Target> = m.layer_links.iter().map(|&(_, i)| (i, label(i))).collect();
+    targets.sort();
+    targets
+}
+
+/// As [`layer_targets`], of the material links.
+fn material_targets(m: &Model) -> Vec<Target> {
+    let label = |i: usize| m.materials.get(i).map(|x| material_label(m, x));
+    let mut targets: Vec<Target> = m
+        .material_links
+        .iter()
+        .map(|&(_, i)| (i, label(i)))
+        .collect();
+    targets.sort();
+    targets
 }
 
 /// Run one group of checks. While listing, a check that cannot go on past a

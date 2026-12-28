@@ -4,6 +4,7 @@
 //! a model with empty features goes through none of it.
 
 use crate::builds::Held;
+use crate::carried::file_values::FileValues;
 use crate::carried::Carried;
 use crate::{Note, NoteKind};
 use std::borrow::Cow;
@@ -1314,7 +1315,7 @@ fn is_ambient_occlusion(field: &crate::settings::RoField) -> bool {
 /// Whether the model sets an ambient occlusion setting to other than its
 /// default where `row` does not hold it: as a record of the current view or
 /// a scene, or as an item of a style.
-fn drops_ambient_occlusion(model: &RawModel, row: &crate::builds::Row) -> bool {
+fn drops_ambient_occlusion(model: &RawModel, row: &crate::builds::Row, own: &FileValues) -> bool {
     let lacks_record = |tag: u16| {
         crate::builds::GATED_RECORDS
             .iter()
@@ -1339,10 +1340,11 @@ fn drops_ambient_occlusion(model: &RawModel, row: &crate::builds::Row) -> bool {
         .iter()
         .chain(model.scenes.iter().filter_map(|s| s.rendering.as_ref()))
         .any(|ro| set(ro, &|tag, _| lacks_record(tag)))
-        || model
-            .styles
-            .iter()
-            .any(|s| set(&s.settings, &|_, id| row.style_item(id) == Held::No))
+        || model.styles.iter().enumerate().any(|(i, s)| {
+            set(&s.settings, &|_, id| {
+                row.style_item(id) == Held::No && !own.keeps_style_item(i, id)
+            })
+        })
 }
 
 /// The default section fill style item (7020): the feature note covers it
@@ -1352,8 +1354,13 @@ const DEFAULT_SECTION_FILL_STYLE_ITEM: u32 = 7020;
 
 /// The ids of the style items the model sets to something other than the
 /// value a style without the setting takes, which `row` does not hold,
-/// ambient occlusion and the default section fill style apart.
-fn unheld_items(model: &RawModel, row: &crate::builds::Row) -> std::collections::BTreeSet<u32> {
+/// ambient occlusion and the default section fill style apart. A style whose
+/// items `own` keeps loses none of them.
+fn unheld_items(
+    model: &RawModel,
+    row: &crate::builds::Row,
+    own: &FileValues,
+) -> std::collections::BTreeSet<u32> {
     let mut out = std::collections::BTreeSet::new();
     let mut ask = |id: u32, text: String| {
         let ambient = crate::settings::RO_FIELDS
@@ -1385,15 +1392,19 @@ fn unheld_items(model: &RawModel, row: &crate::builds::Row) -> std::collections:
     }
     // A style keeps its settings in the style document, which holds the
     // items of the row.
-    for ro in model.styles.iter().map(|s| &s.settings) {
-        for (field, (_, v)) in crate::settings::RO_FIELDS.iter().zip(ro.values()) {
+    for (i, style) in model.styles.iter().enumerate() {
+        for (field, (_, v)) in (crate::settings::RO_FIELDS.iter()).zip(style.settings.values()) {
             if let (Some(id), Some(v)) = (field.item, v) {
-                ask(id, crate::archive_xml::ro_item(field.kind, v).1);
+                if !own.keeps_style_item(i, id) {
+                    ask(id, crate::archive_xml::ro_item(field.kind, v).1);
+                }
             }
         }
-    }
-    for x in model.styles.iter().flat_map(|s| &s.items) {
-        ask(x.id, crate::archive_xml::value_item(&x.value).1);
+        for x in &style.items {
+            if !own.keeps_style_item(i, x.id) {
+                ask(x.id, crate::archive_xml::value_item(&x.value).1);
+            }
+        }
     }
     out
 }
@@ -1453,8 +1464,11 @@ pub(crate) fn row_holds_more(
     row: &crate::builds::Row,
     other: &crate::builds::Row,
 ) -> bool {
+    let own_items = |r: &crate::builds::Row| model.carried.values.style_sets_at(model, r);
     let left_out = |r: &crate::builds::Row| {
-        strip_to_row(model, r, false, &mut Carried::default())
+        let mut carried = Carried::default();
+        carried.values = own_items(r);
+        strip_to_row(model, r, false, &mut carried)
             .map(|(_, notes)| notes)
             .unwrap_or_default()
     };
@@ -1466,7 +1480,11 @@ pub(crate) fn row_holds_more(
     };
     // One note names all the style settings, so those are compared by id.
     !left_out(other).iter().all(as_much_at_row)
-        || !unheld_items(model, other).is_subset(&unheld_items(model, row))
+        || !unheld_items(model, other, &own_items(other)).is_subset(&unheld_items(
+            model,
+            row,
+            &own_items(row),
+        ))
 }
 
 /// A copy of `model` without what the build `row` does not hold, and a note
@@ -1537,8 +1555,8 @@ pub(crate) fn strip_to_row(
         newer_than_25(p) && (major == 25 || (major < 25 && !p.is_physically_based()))
     };
     let unheld_pbr = model.features.material_pbr.iter().any(|(_, p)| unheld(p));
-    let items = unheld_items(model, row);
-    let ambient = drops_ambient_occlusion(model, row);
+    let items = unheld_items(model, row, &carried.values);
+    let ambient = drops_ambient_occlusion(model, row, &carried.values);
     // A row without `IsLive` leaves it out; only a model that says it is
     // live loses anything by that.
     let live = !row.has(crate::builds::IS_LIVE)

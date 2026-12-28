@@ -977,6 +977,7 @@ fn object_site(
         (F::StyleThree, Body::Style(s)) => word(&mut s.three, value),
         (F::StyleEmpty, Body::Style(s)) => string(&mut s.empty, value),
         (F::WatermarkZero, Body::Watermark(w)) => byte(&mut w.zero, value),
+        (F::WatermarkBackground, Body::Watermark(w)) => byte(&mut w.background, value),
         (F::PhotoZero, Body::BackgroundImage(b)) if rel.photo_has_size() => {
             word(&mut b.zero, value)
         }
@@ -1009,6 +1010,10 @@ fn object_site(
         (F::AttrNamedFour, Body::AttrNamed(a)) => fixed(&mut a.four, value),
         (F::DibQuality, Body::Dib(d)) if d.subtype == 1 && rel.dib_has_quality() => {
             word(&mut d.quality, value)
+        }
+        (F::DibSubtype, Body::Dib(d)) => word(&mut d.subtype, value),
+        (F::DibSubtype, Body::Material(m)) => {
+            word(&mut m.texture.as_mut()?.embedded.as_mut()?.subtype, value)
         }
         (F::DibQualityMaterial, Body::Material(m)) if rel.dib_has_quality() => {
             let t = m.texture.as_mut()?;

@@ -39,7 +39,7 @@
 //!
 //! | Name | What it counts; non-default |
 //! |---|---|
-//! | `opaque <OpaqueField>` | each variant: `DefinitionLayer`, `DefinitionMiddle`, `GuideTail`, `LoopConvex`, `StyleItems`; a value the stream reader carries |
+//! | `opaque <OpaqueField>` | each variant: `DefinitionLayer`, `DefinitionMiddle`, `EdgeWithoutVertices`, `GuideTail`, `LoopConvex`, `LoopUses`, `SpaceMaterial`, `StyleItems`, `UnlistedEdges`; a value the stream reader carries |
 //! | `carried <CarriedFamily>` | each family that holds undecoded bytes, at least `CameraByte` (`0x34ce` other than 0), `MetaString` (meta `0x6a`, `0x6b`, `0x6c`, `0x6e` not empty), `FileLevelRecord` and `ArchiveEntry` (content the catalogue does not hold, D8), `DisplayRecord` (records `0x7384`, `0x7387` with a byte other than 0). The implementer may add families; the fields under `UndecodedField` have rows of their own |
 //! | `skipped <class>` | each class of `Diagnostic::Skipped` met; no row for a class never met |
 //! | `field Definition::flag` | definitions with the flag clear (a new one takes it set) |
@@ -50,12 +50,23 @@
 //! | `record 0x55fe` | archive texts (`0x55f0`) whose `0x55fe` is not the value `0x55fc` implies (1 when the leader is hidden, else 0); an absent record is not counted |
 //! | `record 0x55ff` | archive texts without the empty record `0x55ff` |
 //! | `record 0x5fc5` | files whose dimension-defaults word `0x5fc5` is not `00 00 00 FF` |
-//! | `scene thumbnail flag` | scenes without a thumbnail whose thumbnail flag (`0x7157`; the first thumbnail byte of a stream scene) is not 1 |
+//! | `stream option pair` | pairs of a stream file's option sets other than the page, slideshow and units sets |
+//! | `early display block` | stream files of the early build of release 7, which hold 179-byte display blocks |
+//! | `camera up as read` | cameras of stream files whose up vector the writers would turn upright |
+//! | `stream scene word` | scenes of stream files of 2018 to 2020 whose saved word is not the one the writer derives |
+//! | `current style identity` | stream files whose current style has a name, GUID or strokes of its own |
+//! | `shared definition id` | definitions of stream files whose persistent id an entity or an earlier object holds too |
+//! | `active section place` | entity lists of stream files whose active section plane has the persistent id 0 |
+//! | `meta 0x70` | 2021+ files whose meta `0x70` is not the one the build table gives for their build |
+//! | `style item set` | style documents of 2021+ files, the current settings' included, that lack an item the build table requires of their build or hold one it rules out |
+//! | `option set order` | files whose option sets, by name and order, are not those the writer gives a new file of the release or build |
+//! | `scene thumbnail flag` | scenes whose thumbnail flag (`0x7157`; the first thumbnail byte of a stream scene) is not 1 |
 //! | `unread value` | each `Diagnostic::UnreadValue`: an attribute value dropped unread |
 //! | `field Camera::undecoded` | cameras whose two f64 are not 1 and 1000; a definition thumbnail camera's may be 0 and 0 too |
 //! | `field Behavior::extra` | definitions whose word is not 0 |
 //! | `field Definition::point_m` | definitions whose point is not zero |
 //! | `field Dictionary::flag` | dictionaries, at any level, whose flag is not 0 |
+//! | `field SaveEntry::build` | history entries with a number `0xcd`, in files read from a desktop build with a row, which keeps them as read |
 //! | `fixed-length record lengths` | the standing item that records of fixed length are read with no check of their length (the catalogue holds pairs, not lengths); its number cells are free, and may be `-` |
 //!
 //! | `constant <tag>/…/<tag>` | each record the archive writer writes as a constant (`CONSTANTS`), named by the whole of its entry: files and occurrences of the record, different values among them |
@@ -237,6 +248,24 @@ fn leaf_u64(rec: &Record, path: &[u16]) -> Option<u64> {
     rec.path(path).and_then(Record::uint)
 }
 
+/// The numbers `0xcd` of the save history of `meta`, in order.
+fn history_numbers(meta: &[u8]) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(head) = meta.get(at..at + 6) {
+        let tag = u16::from_le_bytes([head[0], head[1]]);
+        let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
+        let body = &meta[at + 6..at + 6 + len];
+        match tag {
+            0x64 | 0x65 | 0x78 | 0xc8 | 0xc9 | 0xca => out.extend(history_numbers(body)),
+            0xcd => out.push(u64::from_le_bytes(body.try_into().expect("a u64"))),
+            _ => {}
+        }
+        at += 6 + len;
+    }
+    out
+}
+
 /// The dictionaries of `all` and below whose flag is set.
 fn flagged(all: &[Dictionary], out: &mut Vec<u32>) {
     for d in all {
@@ -319,6 +348,7 @@ fn expected() -> &'static BTreeMap<String, Expected> {
             "field Behavior::extra",
             "field Definition::point_m",
             "field Dictionary::flag",
+            "field SaveEntry::build",
         ] {
             out.entry(name.into()).or_default();
         }
@@ -382,9 +412,21 @@ fn expected() -> &'static BTreeMap<String, Expected> {
                 }
                 continue;
             }
-            let tree = ArchiveDocument::open(&bytes)
-                .and_then(|mut d| d.tree())
-                .unwrap_or_else(|e| panic!("{file}: {e}"));
+            let mut document =
+                ArchiveDocument::open(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+            // A desktop build is one whose last history entry is of the
+            // desktop application. The two edited files whose label and
+            // revision are of no row have no build to be written back at.
+            let no_row = ["2027/rev-ver-25.skp", "2027/rev-r74-19-refused.skp"];
+            let last = model.save_history.last().map(|e| e.app.as_str());
+            let desktop = last.is_some_and(|app| app.starts_with("SketchUp Client"));
+            if desktop && !no_row.contains(&file.as_str()) {
+                let meta = document.entry("meta/meta.dat").expect("meta.dat");
+                for number in history_numbers(meta) {
+                    add("field SaveEntry::build", number.to_string());
+                }
+            }
+            let tree = document.tree().unwrap_or_else(|e| panic!("{file}: {e}"));
             let mut records = Vec::new();
             walk(&tree, &mut records);
             for r in records {
@@ -413,11 +455,8 @@ fn expected() -> &'static BTreeMap<String, Expected> {
                             }
                         }
                     }
-                    // A scene that names no thumbnail entry.
                     0x7148 => {
-                        let image = r.path(&[0x7158, 0x2134]);
-                        let none = !matches!(image, Some(Record { body: Body::Leaf(p), .. }) if !p.is_empty());
-                        if let Some(flag) = leaf_u64(r, &[0x7157]).filter(|&f| none && f != 1) {
+                        if let Some(flag) = leaf_u64(r, &[0x7157]).filter(|&f| f != 1) {
                             add("scene thumbnail flag", flag.to_string());
                         }
                     }
@@ -474,9 +513,19 @@ fn every_row_of_the_ledger_is_listed() {
     for name in [
         "opaque DefinitionLayer",
         "opaque DefinitionMiddle",
+        "opaque EdgeWithoutVertices",
         "opaque GuideTail",
         "opaque LoopConvex",
+        "opaque LoopUses",
+        "opaque SpaceDefinitions",
+        "opaque SpaceMaterial",
+        "8-bit strings",
+        "container without 0x139e",
+        "definition without 0x1585",
+        "dimension without 0x59da",
+        "constant 0x32c8/0x32ca",
         "opaque StyleItems",
+        "opaque UnlistedEdges",
         "carried CameraByte",
         "carried MetaString",
         "carried FileLevelRecord",
@@ -491,10 +540,21 @@ fn every_row_of_the_ledger_is_listed() {
         "record 0x5fc5",
         "scene thumbnail flag",
         "unread value",
+        "stream option pair",
+        "early display block",
+        "camera up as read",
+        "stream scene word",
+        "current style identity",
+        "shared definition id",
+        "active section place",
+        "meta 0x70",
+        "style item set",
+        "option set order",
         "field Camera::undecoded",
         "field Behavior::extra",
         "field Definition::point_m",
         "field Dictionary::flag",
+        "field SaveEntry::build",
         "fixed-length record lengths",
     ] {
         assert!(rows.contains_key(name), "no row `{name}`");
@@ -616,6 +676,7 @@ fn the_public_fields_of_undecoded_meaning_are_counted() {
         "field Behavior::extra",
         "field Definition::point_m",
         "field Dictionary::flag",
+        "field SaveEntry::build",
     ] {
         expected()[name].check(name);
     }
@@ -695,6 +756,7 @@ fn the_undecoded_stream_fields_are_counted_over_the_corpus() {
             "2013/annotation-order.skp, 2014/annotation-order.skp",
         ),
         ("opaque DefinitionMiddle", 0, 0, "-"),
+        ("opaque EdgeWithoutVertices", 0, 0, "-"),
         ("opaque GuideTail", 1, 1, "2018/annotation-order.skp"),
         (
             "opaque LoopConvex",
@@ -702,12 +764,24 @@ fn the_undecoded_stream_fields_are_counted_over_the_corpus() {
             406,
             "2013/annotation-order.skp, 2014/annotation-order.skp",
         ),
+        ("opaque LoopUses", 0, 0, "-"),
+        ("opaque SpaceDefinitions", 0, 0, "-"),
+        ("opaque SpaceMaterial", 0, 0, "-"),
+        ("8-bit strings", 0, 0, "-"),
+        ("stream option pair", 1, 8, "2017/print-scale.skp"),
+        ("early display block", 0, 0, "-"),
+        ("camera up as read", 0, 0, "-"),
+        ("stream scene word", 0, 0, "-"),
+        ("current style identity", 0, 0, "-"),
+        ("shared definition id", 0, 0, "-"),
+        ("active section place", 0, 0, "-"),
         (
             "opaque StyleItems",
             2,
             2,
             "2017/style-sketchy.skp, pairs/probe/style-f32-8.skp",
         ),
+        ("opaque UnlistedEdges", 0, 0, "-"),
     ] {
         let got = row(name);
         assert_eq!(
@@ -715,6 +789,62 @@ fn the_undecoded_stream_fields_are_counted_over_the_corpus() {
             (files.to_string(), occurrences.to_string(), examples),
             "{name}"
         );
+    }
+}
+
+/// The committed files that hold them are as SketchUp and the build table
+/// have them, but for the edited files of a build the table does not list,
+/// whose `0x70` counts.
+#[test]
+fn the_values_a_build_decides_are_counted_where_a_file_holds_others() {
+    for (name, files, examples) in [
+        (
+            "meta 0x70",
+            "3",
+            "2027/rev-r74-0-box.skp, 2027/rev-r74-17-hatch.skp",
+        ),
+        ("style item set", "0", "-"),
+        ("option set order", "0", "-"),
+    ] {
+        let got = row(name);
+        assert_eq!(
+            (got.files.as_str(), got.examples.as_str()),
+            (files, examples),
+            "{name}"
+        );
+    }
+}
+
+/// A style document without an item, and a list of option sets in another
+/// order, each have a row.
+#[test]
+fn another_style_item_set_and_another_option_set_order_are_counted() {
+    let source = corpus_bytes("2026/box.skp");
+    let rows = rows_of(&source);
+    assert!(!rows.contains_key("style item set"), "premise");
+    assert!(!rows.contains_key("option set order"), "premise");
+
+    let mut doc = ArchiveDocument::open(&source).unwrap();
+    let names = doc.entry_names();
+    let style = (names.iter())
+        .find(|n| n.starts_with("styles/") && n.ends_with("/style.xml"))
+        .expect("a style document")
+        .to_string();
+    let text = String::from_utf8(doc.entry(&style).unwrap().to_vec()).unwrap();
+    let start = text.find("<sty:item id=\"8100\">").expect("the item");
+    let close = "</sty:item>";
+    let end = start + text[start..].find(close).unwrap() + close.len();
+    doc.set_entry(&style, [&text[..start], &text[end..]].concat().into_bytes());
+    let mut tree = doc.tree().unwrap();
+    tree.path_mut(&[0x0200, 0x61a8, 0x61a9])
+        .and_then(Record::children_mut)
+        .expect("the sets")
+        .reverse();
+    doc.set_tree(&tree);
+    let rows = rows_of(&doc.write().unwrap());
+    for name in ["style item set", "option set order"] {
+        let got = rows.get(name).unwrap_or_else(|| panic!("no row `{name}`"));
+        assert_eq!(got.occurrences, "1", "{name}");
     }
 }
 
@@ -918,28 +1048,20 @@ const REPORTED_CONSTANTS: &[(&str, Option<&str>)] = &[
     ("constant line style list order", None),
     ("constant layer material@workflow", None),
     ("constant layer material pbrMR", None),
-    ("constant layer material dictionaries", None),
     ("constant nprEdge image@id", None),
     ("constant image@id", Some("1")),
     ("constant Texture17.attrs", None),
-    ("constant Texture17.c", None),
     ("constant Layer17.zero", Some("0000")),
-    ("constant Layer17.internal", None),
     ("constant LineStyle17.zero", Some("0000")),
     ("constant LineStyle17.pid2", None),
     ("constant ArcCurve17.head[1..5]", None),
-    ("constant Text17.tail[1]", None),
     ("constant Loop17.c[0]", None),
     ("constant Scene17.thumb_kind", None),
     ("constant Scene17.thumb_flags[1]", None),
     ("constant Space.groups", Some("00000000000000")),
-    ("constant Space.drawbase", None),
     ("constant AttrNamed.four", Some("00000000")),
-    ("constant material Dib.quality", None),
     ("constant scene Axes17.shown", None),
     ("constant File17.fonts_pre", Some("000000")),
-    ("constant File17.view_photo", None),
-    ("constant File17.tail_count", None),
 ];
 
 /// Carried rows that are not archive records: (name, what the writer writes,
@@ -952,6 +1074,7 @@ const CARRIED_CONSTANTS: &[(&str, Option<&str>)] = &[
     ("constant layer material@type", None),
     ("constant layer material@hasTexture", None),
     ("constant layer material@colorizeType", None),
+    ("layer material dictionaries", None),
     ("flag bits on edge", None),
     ("flag bits on instance", None),
     ("flag bits on image", None),
@@ -984,6 +1107,7 @@ const CARRIED_CONSTANTS: &[(&str, Option<&str>)] = &[
     ("constant Style17.three", Some("03000000")),
     ("constant Style17.empty", None),
     ("constant Watermark17.zero", Some("00")),
+    ("watermark background byte", None),
     ("constant BackgroundImage17.zero", Some("00000000")),
     ("constant BackgroundImage17.zero2", Some("00000000")),
     ("constant BackgroundImage17.one", Some("01")),
@@ -998,6 +1122,14 @@ const CARRIED_CONSTANTS: &[(&str, Option<&str>)] = &[
     ("constant Drawbase.soft", Some("00")),
     ("constant Drawbase.smooth", Some("00")),
     ("constant Space.groups.3[4..6]", Some("0000")),
+    ("constant Texture17.c", None),
+    ("constant Layer17.internal", None),
+    ("constant Text17.tail[1]", None),
+    ("constant Space.drawbase", None),
+    ("constant material Dib.quality", None),
+    ("constant File17.view_photo", None),
+    ("constant File17.tail_count", None),
+    ("constant Dib.subtype", None),
     ("constant Dib.quality", Some("46000000")),
     ("constant Axes17.shown", Some("00")),
     ("constant Axes17.drawbase", Some("000101000000")),
@@ -1455,6 +1587,9 @@ fn object_rows(
                 out.push(("constant Texture17.c", EVERY));
                 out.push(("constant Texture17.attrs", from(6)));
                 out.push(("constant Texture17.b", from(17)));
+                if int("texture.embedded?") == 1 {
+                    out.push(("constant Dib.subtype", EVERY));
+                }
                 if int("texture.embedded?") == 1 && int("texture.embedded.subtype") == 1 {
                     out.push(("constant material Dib.quality", from(6)));
                 }
@@ -1462,13 +1597,16 @@ fn object_rows(
                 out.push(("constant Material17.solid_b", EVERY));
             }
         }
-        "Dib" if int("subtype") == 1 => {
+        "Dib" => {
+            out.push(("constant Dib.subtype", EVERY));
             let row = if material_images.contains(&owner) {
                 "constant material Dib.quality"
             } else {
                 "constant Dib.quality"
             };
-            out.push((row, from(6)));
+            if int("subtype") == 1 {
+                out.push((row, from(6)));
+            }
         }
         "Layer17" => {
             out.push(("constant Layer17.zero", from(4)));
@@ -1533,7 +1671,10 @@ fn object_rows(
             out.push(("constant Style17.three", EVERY));
             out.push(("constant Style17.empty", EVERY));
         }
-        "Watermark17" => out.push(("constant Watermark17.zero", EVERY)),
+        "Watermark17" => {
+            out.push(("constant Watermark17.zero", EVERY));
+            out.push(("watermark background byte", EVERY));
+        }
         "BackgroundImage17" => {
             out.push(("constant BackgroundImage17.zero", from(7)));
             out.push(("constant BackgroundImage17.zero2", from(7)));
@@ -1819,7 +1960,7 @@ fn xml_counts(
                         }
                     }
                     "pbrMR" => rows.push("constant layer material pbrMR"),
-                    "AttributeDictionaries" => rows.push("constant layer material dictionaries"),
+                    "AttributeDictionaries" => rows.push("layer material dictionaries"),
                     _ => {}
                 }
             } else {

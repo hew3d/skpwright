@@ -59,6 +59,15 @@ model.product_family       the product family number
 model.styles_active_style  the name of the active style
 model.tags                 the model's tags
 model.title                the model's title
+# Print settings: pairs of the NamedOptions set, carried for a rewrite.
+named_options.Print.ComputeSizeFromScale whether the print size follows the scale
+named_options.Print.FitToPage whether the view is fitted to the page
+named_options.Print.Height the print height
+named_options.Print.LineWeight the print line weight
+named_options.Print.NumberOfPages the number of pages printed
+named_options.Print.SizeInModel the print scale's length in the model
+named_options.Print.SizeInPrint the print scale's length on paper
+named_options.Print.Width  the print width
 # The model's behavior (no model-level behavior is public; all dumps hold the defaults).
 model_behavior.always_faces_camera  the model behavior's always-faces-camera flag
 model_behavior.cuts_opening         the model behavior's cuts-opening flag

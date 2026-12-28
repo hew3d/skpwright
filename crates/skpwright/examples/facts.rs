@@ -9,7 +9,8 @@
 //! `LIST` holds one path per line, relative to `ROOT`. Each line of output
 //! carries the whole-file checks (`verify`, byte reproduction by `repack`
 //! and after an entry edit, the parse's diagnostics), the model facts the
-//! writer's build table depends on, and the (parent, tag) pairs of
+//! writer's build table depends on, the face records and those with bit `0x40`,
+//! and the (parent, tag) pairs of
 //! `model.dat` with their payload lengths and short values.
 use serde_json::{json, Map, Value};
 use skpwright::unstable::raw::RawModel as Model;
@@ -64,6 +65,26 @@ fn layer_materials(r: &Record, under: u16, out: &mut Vec<bool>) {
     }
 }
 
+/// The face records (`0x0dac`) and those whose flags `0x07d0 > 0x07d3`
+/// hold bit `0x40`.
+fn face_bits(r: &Record, total: &mut u64, set: &mut u64) {
+    let Body::Kids(kids) = &r.body else {
+        return;
+    };
+    if r.tag == 0x0DAC {
+        *total += 1;
+        if r.path(&[0x07D0, 0x07D3])
+            .and_then(Record::uint)
+            .is_some_and(|v| v & 0x40 != 0)
+        {
+            *set += 1;
+        }
+    }
+    for k in kids {
+        face_bits(k, total, set);
+    }
+}
+
 fn facts(data: &[u8]) -> Result<Value, String> {
     let mut o = Map::new();
     let doc = Document::open(data).map_err(|e| e.to_string())?;
@@ -106,6 +127,9 @@ fn facts(data: &[u8]) -> Result<Value, String> {
     match doc.clone().tree() {
         Ok(root) => {
             walk(&root, 0, &mut tags);
+            let (mut faces, mut bit) = (0, 0);
+            face_bits(&root, &mut faces, &mut bit);
+            o.insert("face_bit_40".into(), json!([faces, bit]));
             let mut layers = Vec::new();
             layer_materials(&root, 0, &mut layers);
             if !layers.is_empty() {

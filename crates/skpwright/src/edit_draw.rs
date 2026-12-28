@@ -523,7 +523,10 @@ impl Model {
                 ));
             }
         }
-        if self.active_section_plane(within) == plane {
+        // A plane active with the id 0 is written active though none is named.
+        let unnamed = (self.tables.run(within))
+            .is_some_and(|run| self.raw.geometry[run].active_section == Some(0));
+        if self.active_section_plane(within) == plane && !unnamed {
             return Ok(());
         }
         let pid = plane
@@ -556,7 +559,7 @@ impl Model {
 
     /// Place an image of `size` inches: an image definition holding one
     /// face of that size from the origin, painted with a textured material
-    /// that holds the image (PNG, JPEG, BMP or TIFF), and one placement of
+    /// that holds the image (PNG, JPEG, BMP, TIFF or GIF), and one placement of
     /// it. A width or a height that is not finite and above zero is
     /// [`ErrorKind::InvalidInput`](crate::ErrorKind).
     pub fn add_image(

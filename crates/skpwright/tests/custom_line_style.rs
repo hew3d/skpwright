@@ -3,12 +3,15 @@
 //! reads with an index past the stock list; writing the model it gives
 //! must not fail, and the style is either kept or reported.
 
+#[path = "common/census.rs"]
+mod census;
+
 use skpwright::unstable::raw::{Layer, RawModel as Model};
 use skpwright::unstable::{
     ArchiveDocument as Document, ArchiveTarget, Body, Record, Revision, StreamDocument,
 };
-use skpwright::Note;
 use skpwright::Release;
+use skpwright::{Note, NoteKind};
 
 const NAME: &str = "Custom Wide Dash";
 
@@ -138,4 +141,33 @@ fn writes_to_a_release_without_line_styles() {
     let m = read();
     m.to_bytes(&skpwright::WriteOptions::new().release(Release::R2017))
         .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// A write at the file's own row leaves out the style and the layer's
+/// reference to it, names the layer in a note, and changes no other style
+/// or layer.
+#[test]
+fn a_custom_line_style_and_the_layer_that_has_it() {
+    let bytes = file();
+    let census = census::census(&bytes, false, "a custom line style")
+        .unwrap_or_else(|skip| panic!("not compared: {skip:?}"));
+    let mut lost: Vec<(&str, &str)> = (census.diffs.iter())
+        .filter(|d| d.class == census::Class::Loss)
+        .map(|d| (d.kind(), d.path.as_str()))
+        .collect();
+    lost.sort_unstable();
+    assert_eq!(
+        lost,
+        [
+            ("removed", "model.dat/01f4/01f8/3a98/3a99/3c8c/3c91"),
+            ("removed", "model.dat/01f4/0208/4074/4075/4076/05dc/05de"),
+            ("removed", "model.dat/01f4/0208/4074/4075/4076/4077"),
+            ("removed", "model.dat/01f4/0208/4074/4075/4076/4078"),
+            ("removed", "model.dat/01f4/0208/4074/4075/4076/4079[0]"),
+            ("removed", "model.dat/01f4/0208/4074/4075/4076/407a[0]"),
+            ("removed", "model.dat/01f4/0208/4074/4075/4076/407b"),
+            ("removed", "model.dat/01f4/0208/4074/4075/4076/407c"),
+        ]
+    );
+    assert!(census.notes.contains(&NoteKind::CustomLayerLineStyle));
 }

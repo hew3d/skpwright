@@ -140,3 +140,12 @@ content as ordinary model content).
 | `pid-stress.skp` | 2,703 boxes (~70k entities) — persistent-id byte-mask escalation, allocator jumps, and the MFC big-tag escape. |
 | `house.skp` | A complete multi-room house (46+ definitions, 58 groups, 9 materials incl. textures) — the primary whole-model equivalence oracle vs `house.dae`. |
 | `house-plus.skp` | `house.skp` plus dimensions, text, a placed image, and scenes — proves annotations surface as data without disturbing geometry (world-equal to `house.skp`). |
+
+## Values a rewrite keeps
+
+| file | purpose |
+|---|---|
+| `print-scale.skp` | The 1 m cube in parallel projection, front view, with Fit View to Page off and a print scale of 1 in to 20 in (Document Setup): the `Print.*` pairs of `NamedOptions`. |
+| `component-glued.skp` | A 2 m square and a component that glues to horizontal faces, placed on it: a relationship of the root entity list. |
+| `watermark-times.skp` | Two scenes, each with its own style, holding one overlay watermark of the same image added at different times. |
+| `watermark-source.png` | The image of `watermark-times.skp`'s watermarks. |

@@ -2,11 +2,11 @@
 //! pool into vertices (meters), faces as ordered vertex rings (outer +
 //! holes), and edges with their flags — everything a mesh importer consumes.
 //!
-//! Winding: each loop's ring is recovered by chaining its edge-uses through
-//! shared endpoints, then oriented against the face plane's normal: the
-//! outer ring's Newell normal agrees with it and a hole's opposes it (the
-//! plane is decoded data; the ring order is derived, so the plane is the
-//! authority).
+//! Winding: each loop's ring is recovered by chaining its edge-uses, each
+//! run the way its direction byte says or, where those do not close,
+//! through shared endpoints. It is given as stored: the outer ring's Newell
+//! normal agrees with the face plane's and a hole's opposes it in every
+//! file seen, and a ring that runs the other way is not turned.
 
 use crate::carchive::{Child, Slot};
 use crate::entity::Entity;
@@ -44,8 +44,9 @@ impl Mesh {
     }
 }
 
-/// A face as ordered vertex-index rings: the outer ring counter-clockwise
-/// around `normal` and each hole clockwise, as the file stores them.
+/// A face as ordered vertex-index rings, as the file stores them: the outer
+/// ring counter-clockwise around `normal` and each hole clockwise, unless
+/// the file holds one that runs the other way.
 #[derive(Debug, Clone)]
 pub struct MeshFace {
     /// The entity's persistent id (§4i).
@@ -65,9 +66,14 @@ pub struct MeshFace {
     pub receives_shadows: bool,
     /// Layer archive slot (0 = default layer); link via `RawModel::layer_of`.
     pub layer: u16,
-    /// The face's `CFaceTextureCoords`, when it has one (§4u/§4v).
-    /// A painted side WITHOUT one uses the identity placement.
-    pub texture: Option<Box<FaceTexture>>,
+    /// The face's `CFaceTextureCoords`, in file order (§4u/§4v). A
+    /// painted side of a face WITHOUT one uses the identity placement;
+    /// which of several SketchUp applies is not established.
+    pub textures: Box<[FaceTexture]>,
+    /// Not API: which face read from a file this is, where its loops' edge
+    /// uses are kept as stored. A face built in code has the default.
+    #[doc(hidden)]
+    pub held: crate::carried::HeldLoops,
 }
 
 impl Default for MeshFace {
@@ -85,14 +91,15 @@ impl Default for MeshFace {
             casts_shadows: true,
             receives_shadows: true,
             layer: 0,
-            texture: None,
+            textures: Box::default(),
+            held: Default::default(),
         }
     }
 }
 
-/// Per-face texture placement (§4v), boxed on the face — a few faces in a
-/// million carry one, and the inline block would otherwise be most of
-/// every face's footprint. Each side holds a row-major 3×3
+/// A texture placement of a face or an edge (§4v), kept outside its holder:
+/// a few in a million carry one, and the inline block would otherwise be
+/// most of every face's footprint. Each side holds a row-major 3×3
 /// PROJECTIVE matrix mapping texture space (inches) to the face-local frame
 /// (`[t_u, t_v, 1] · K`, row-vector convention), plus the §4u pin lists.
 #[derive(Debug, Clone)]
@@ -129,6 +136,20 @@ impl FaceTexture {
             back_pins: Vec::new(),
             flags: [0, 0],
         }
+    }
+
+    /// Every bit of the placement, two of which are equal only where the
+    /// placements are.
+    pub(crate) fn bits(&self) -> Vec<u64> {
+        let sides = self.front.iter().chain(&self.back);
+        let extra = self.front_extra.iter().chain(&self.back_extra);
+        let pins = self.front_pins.iter().chain(&self.back_pins).flatten();
+        let numbers = sides.chain(extra).chain(pins).map(|x| x.to_bits());
+        let counts = [self.front_pins.len(), self.back_pins.len()].map(|n| n as u64);
+        numbers
+            .chain(counts)
+            .chain(self.flags.map(u64::from))
+            .collect()
     }
 
     /// The matrix of one side that puts points of a face at the given UV
@@ -261,12 +282,13 @@ impl UvXform {
 }
 
 impl MeshFace {
-    /// The §4v UV transform for `side`, given the side's material applied
-    /// size in inches (`RawModel::material_of` on the side's material slot).
-    /// `None` only when the projective map is singular (never observed).
+    /// The §4v UV transform for `side`, by the face's first placement,
+    /// given the side's material applied size in inches
+    /// (`RawModel::material_of` on the side's material slot). `None` only
+    /// when the projective map is singular (never observed).
     pub fn uv_xform(&self, side: Side, applied_size_in: (f64, f64)) -> Option<UvXform> {
         let (u_axis, v_axis) = face_frame(self.normal);
-        let k = match (&self.texture, side) {
+        let k = match (self.textures.first(), side) {
             (Some(t), Side::Front) => t.front,
             (Some(t), Side::Back) => t.back,
             (None, _) => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
@@ -365,8 +387,91 @@ impl Default for MeshEdge {
 
 /// Build the mesh from a run's object pool. `base` is the resolver's voted
 /// back-ref base: a back-ref `r` targets `map[r - base + 1]`.
-pub(crate) fn build(map: &[Slot], base: Option<i64>) -> Mesh {
-    build_ranges(map, base, &[(0, map.len())]).0
+pub(crate) fn build(map: &[Slot], base: Option<i64>) -> (Mesh, MeshSlots) {
+    build_ranges(map, base, &[(0, map.len())])
+}
+
+/// The ring the uses of a loop stand for, given the ends of each use's edge
+/// and its direction byte: the vertex each use starts at. A byte of 0 runs along the edge and any other against it; uses that do
+/// not close so are chained through the vertices they share, from either
+/// end of the first edge. `None` for fewer than two uses and for uses that
+/// close neither way.
+pub(crate) fn ring_of_uses(uses: &[([u32; 2], u8)]) -> Option<Vec<u32>> {
+    if uses.len() < 2 {
+        return None;
+    }
+    let along = |&([a, b], dir): &([u32; 2], u8)| if dir == 0 { (a, b) } else { (b, a) };
+    let closes = (0..uses.len()).all(|k| along(&uses[k]).1 == along(&uses[(k + 1) % uses.len()]).0);
+    if closes {
+        return Some(uses.iter().map(|u| along(u).0).collect());
+    }
+    let walk = |first: u32| -> Option<Vec<u32>> {
+        let mut ring = Vec::with_capacity(uses.len());
+        let mut at = first;
+        for &([a, b], _) in uses {
+            ring.push(at);
+            at = match at {
+                _ if at == a => b,
+                _ if at == b => a,
+                _ => return None,
+            };
+        }
+        (at == first).then_some(ring)
+    };
+    let [a, b] = uses[0].0;
+    walk(a).or_else(|| walk(b))
+}
+
+/// [`ring_of_uses`], and for three or more uses that close neither way the
+/// vertices they arrive at, in the same order: the vertex before use `k` is
+/// the end of use `k - 1`. `None` for uses that are no loop.
+pub(crate) fn ring_as_stored(uses: &[([u32; 2], u8)]) -> Option<Vec<u32>> {
+    ring_of_uses(uses).or_else(|| {
+        let arrives = |&([a, b], dir): &([u32; 2], u8)| if dir == 0 { b } else { a };
+        let mut ring: Vec<u32> = uses.iter().map(arrives).collect();
+        (ring.len() > 2).then(|| {
+            ring.rotate_right(1);
+            ring
+        })
+    })
+}
+
+/// The place in `map` of what `c` names. Bounds-checked, so indexing `map`
+/// by it cannot panic, even if a Child ever carried an out-of-range object
+/// index.
+fn deref(map: &[Slot], base: Option<i64>, c: &Child) -> Option<usize> {
+    match c {
+        Child::Obj(i) => (*i < map.len()).then_some(*i),
+        Child::Ref(r) => {
+            let j = *r as i64 - base?;
+            let idx = usize::try_from(j).ok()? + 1;
+            (idx < map.len()).then_some(idx)
+        }
+        Child::Null => None,
+    }
+}
+
+/// The texture placements the attribute container at slot `container`
+/// holds, in file order.
+pub(crate) fn placements(map: &[Slot], base: Option<i64>, container: usize) -> Vec<FaceTexture> {
+    let Some(Slot::Object(Entity::AttrContainer { children })) = map.get(container) else {
+        return Vec::new();
+    };
+    let held = children
+        .iter()
+        .filter_map(|c| match &map[deref(map, base, c)?] {
+            Slot::Object(Entity::FaceTextureCoords { ftc, .. }) => Some(FaceTexture {
+                front: ftc.front,
+                back: ftc.back,
+                front_extra: ftc.front_extra,
+                back_extra: ftc.back_extra,
+                front_pins: ftc.front_pins.clone(),
+                back_pins: ftc.back_pins.clone(),
+                flags: ftc.flags,
+            }),
+            _ => None,
+        });
+    held.collect()
 }
 
 /// The map slot each face and each edge of a mesh was built from.
@@ -380,6 +485,14 @@ pub(crate) struct MeshSlots {
     pub outer_at: Vec<usize>,
     pub edges: Vec<usize>,
     pub vertices: Vec<usize>,
+    /// The file offset of each face left out: one without a loop, or with a
+    /// loop of fewer than three uses that do not close.
+    pub skipped_faces: Vec<usize>,
+    /// The edges left out, whose two vertices do not resolve.
+    pub endless: Vec<usize>,
+    /// The uses of each loop, in stored order, that are not those the
+    /// stream writer derives from its ring.
+    pub uses: crate::carried::loop_uses::OddLoops,
 }
 
 /// [`build`] restricted to the map slots of `ranges` — the continuous walk's
@@ -401,19 +514,7 @@ pub(crate) fn build_ranges(
             (lo.min(hi)..hi).map(|i| (i, &map[i]))
         })
     };
-    let deref = |c: &Child| -> Option<usize> {
-        match c {
-            // Bounds-checked so every `map[deref(..)?]` below is panic-free
-            // even if a Child ever carried an out-of-range object index.
-            Child::Obj(i) => (*i < map.len()).then_some(*i),
-            Child::Ref(r) => {
-                let j = *r as i64 - base?;
-                let idx = usize::try_from(j).ok()? + 1;
-                (idx < map.len()).then_some(idx)
-            }
-            Child::Null => None,
-        }
-    };
+    let deref = |c: &Child| deref(map, base, c);
     // Vertices, in pool order.
     let mut mesh = Mesh::default();
     let mut vert_of_slot: std::collections::HashMap<usize, u32> = Default::default();
@@ -444,6 +545,7 @@ pub(crate) fn build_ranges(
         }
     }
     // Edges, in pool order.
+    let mut edge_of_slot: std::collections::HashMap<usize, u32> = Default::default();
     for (i, slot) in slots() {
         if let Slot::Object(Entity::Edge {
             pid,
@@ -457,6 +559,7 @@ pub(crate) fn build_ranges(
         }) = slot
         {
             if let (Some(a), Some(b)) = (vert_of_child(v0), vert_of_child(v1)) {
+                edge_of_slot.insert(i, mesh.edges.len() as u32);
                 slots_of.edges.push(i);
                 mesh.edges.push(MeshEdge {
                     pid: *pid,
@@ -471,76 +574,34 @@ pub(crate) fn build_ranges(
                     material: (*material != 0).then_some(*material),
                     curve: deref(curve).and_then(|s| curve_of_slot.get(&s).copied()),
                 });
+            } else {
+                slots_of.endless.push(i);
             }
         }
     }
 
     // Faces: chain each loop's edge-uses into a ring.
-    let ring_of_loop = |loop_child: &Child| -> Option<Vec<u32>> {
-        let Slot::Object(Entity::Loop { edge_uses }) = &map[deref(loop_child)?] else {
+    type Uses = Vec<(u32, u8)>;
+    let ring_of_loop = |loop_child: &Child| -> Option<(bool, (Vec<u32>, Uses))> {
+        let Slot::Object(Entity::Loop { outer, edge_uses }) = &map[deref(loop_child)?] else {
             return None;
         };
-        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        let mut ends = Vec::with_capacity(edge_uses.len());
+        let mut uses = Vec::with_capacity(edge_uses.len());
         for eu in edge_uses {
-            let Slot::Object(Entity::EdgeUse { edge, .. }) = &map[deref(eu)?] else {
+            let Slot::Object(Entity::EdgeUse { edge, dir, .. }) = &map[deref(eu)?] else {
                 return None;
             };
-            let Slot::Object(Entity::Edge { v0, v1, .. }) = &map[deref(edge)?] else {
+            let edge = deref(edge)?;
+            let Slot::Object(Entity::Edge { v0, v1, .. }) = &map[edge] else {
                 return None;
             };
-            pairs.push((vert_of_child(v0)?, vert_of_child(v1)?));
+            ends.push(([vert_of_child(v0)?, vert_of_child(v1)?], *dir));
+            uses.extend(edge_of_slot.get(&edge).map(|&e| (e, *dir)));
         }
-        if pairs.len() < 3 {
-            return None;
-        }
-        // Orient the first pair so it chains into the second; then orient
-        // each pair to continue from the previous end.
-        let (s0, e0) = pairs[0];
-        let (s1, e1) = pairs[1];
-        let mut ring = Vec::with_capacity(pairs.len());
-        let (mut prev_end, first) = if e0 == s1 || e0 == e1 {
-            (e0, s0)
-        } else if s0 == s1 || s0 == e1 {
-            (s0, e0)
-        } else {
-            return None; // broken chain
-        };
-        ring.push(first);
-        for &(a, b) in &pairs[1..] {
-            let next = if a == prev_end {
-                b
-            } else if b == prev_end {
-                a
-            } else {
-                return None; // broken chain
-            };
-            ring.push(prev_end);
-            prev_end = next;
-        }
-        (prev_end == first).then_some(ring)
+        Some((*outer, (ring_as_stored(&ends)?, uses)))
     };
-
-    // The face's FTC hangs off its attribute container (§4s preamble):
-    // deref the pointer, then take the container's CFaceTextureCoords child.
-    let texture_of = |attrs: &Child| -> Option<FaceTexture> {
-        let Slot::Object(Entity::AttrContainer { children }) = &map[deref(attrs)?] else {
-            return None;
-        };
-        children.iter().find_map(|c| {
-            let Slot::Object(Entity::FaceTextureCoords { ftc, .. }) = &map[deref(c)?] else {
-                return None;
-            };
-            Some(FaceTexture {
-                front: ftc.front,
-                back: ftc.back,
-                front_extra: ftc.front_extra,
-                back_extra: ftc.back_extra,
-                front_pins: ftc.front_pins.clone(),
-                back_pins: ftc.back_pins.clone(),
-                flags: ftc.flags,
-            })
-        })
-    };
+    let by_ends = crate::stream_build::edges_by_ends(&mesh.edges);
 
     for (i, slot) in slots() {
         let Slot::Object(Entity::Face {
@@ -552,52 +613,53 @@ pub(crate) fn build_ranges(
             plane,
             loops,
             attrs,
+            at,
             ..
         }) = slot
         else {
             continue;
         };
-        let mut rings: Vec<Vec<u32>> = loops.iter().filter_map(&ring_of_loop).collect();
-        if rings.len() != loops.len() || rings.is_empty() {
-            continue; // unresolved loop — leave the face out rather than guess
-        }
+        let read: Option<Vec<_>> = loops.iter().map(&ring_of_loop).collect();
+        let Some(read) = read.filter(|r| !r.is_empty()) else {
+            // unresolved loop — leave the face out rather than guess
+            slots_of.skipped_faces.push(*at as usize);
+            continue;
+        };
+        type Rings = (Vec<Vec<u32>>, Vec<Uses>);
+        let (marks, (mut rings, mut uses)): (Vec<bool>, Rings) = read.into_iter().unzip();
         let plane_n = normalize([plane[0], plane[1], plane[2]]);
-        // Each ring as a hole would be read: clockwise about the normal.
-        let as_hole: Vec<bool> = (rings.iter())
-            .map(|r| turned_on_read(r, &mesh.vertices, plane, true))
-            .collect();
-        // Each ring counter-clockwise, as an outer one, to measure it.
-        let mut as_outer = Vec::with_capacity(rings.len());
-        for ring in &mut rings {
-            let turned = turned_on_read(ring, &mesh.vertices, plane, false);
-            if turned {
-                ring.reverse();
-            }
-            as_outer.push(turned);
-        }
-        // The outer ring encloses the largest area; holes are the rest, in
-        // serialization order.
-        let outer_at = rings
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| {
-                // Vertex coordinates are raw file f64s and may be NaN (a
-                // crafted or degenerate file), which makes area2 NaN and
-                // partial_cmp None — treat that as equal rather than panic.
-                area2(a, &mesh.vertices)
-                    .partial_cmp(&area2(b, &mesh.vertices))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(i, _)| i)
-            .unwrap();
-        // A hole is turned from the outer direction to the stored one when
-        // the two reads of it differ.
-        for (k, ring) in rings.iter_mut().enumerate() {
-            if k != outer_at && as_outer[k] != as_hole[k] {
-                ring.reverse();
-            }
-        }
+        // The outer ring is the one loop marked so; where none or several
+        // are, the one that encloses the largest area. Holes are the rest,
+        // in serialization order.
+        let mut marked = (0..marks.len()).filter(|&k| marks[k]);
+        let marked = marked.next().filter(|_| marked.next().is_none());
+        let largest = || {
+            rings
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| {
+                    // Vertex coordinates are raw file f64s and may be NaN (a
+                    // crafted or degenerate file), which makes area2 NaN and
+                    // partial_cmp None — treat that as equal rather than panic.
+                    area2(a, &mesh.vertices)
+                        .partial_cmp(&area2(b, &mesh.vertices))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map_or(0, |(i, _)| i)
+        };
+        let outer_at = marked.unwrap_or_else(largest);
         let outer = rings.remove(outer_at);
+        let outer_uses = uses.remove(outer_at);
+        let loops = std::iter::once((&outer, outer_uses)).chain(rings.iter().zip(uses));
+        for (k, (ring, uses)) in loops.enumerate() {
+            use crate::stream_build::{derived_uses, stored_ring};
+            let ring = stored_ring(ring, k, &mesh.vertices, plane_n);
+            // An edge of another range is not in the mesh, to be named.
+            let named = uses.len() == ring.len();
+            if named && derived_uses(&ring, &mesh.edges, &by_ends) != uses {
+                slots_of.uses.push((mesh.faces.len(), k as u32, uses));
+            }
+        }
         slots_of.faces.push(i);
         slots_of.planes.push(**plane);
         slots_of.outer_at.push(outer_at);
@@ -612,7 +674,11 @@ pub(crate) fn build_ranges(
             casts_shadows: flags & 0x02 != 0,
             receives_shadows: flags & 0x04 != 0,
             layer: *layer,
-            texture: texture_of(attrs).map(Box::new),
+            // They hang off its attribute container (§4s preamble).
+            textures: deref(attrs)
+                .map_or_else(Vec::new, |at| placements(map, base, at))
+                .into(),
+            held: Default::default(),
         });
     }
     (mesh, slots_of)
@@ -655,28 +721,6 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// Whether the stream reader turns `ring` of a face whose plane is
-/// `plane` (`[A, B, C, D]`): an outer ring to run counter-clockwise about
-/// its normal, when its Newell sum points against that normal, and a
-/// `hole` clockwise, when its sum points along it. A hole that bounds no
-/// area keeps the direction it is stored in. The sign of an outer ring is
-/// taken as summed, so one that bounds no area may be turned either way,
-/// or not at all.
-pub(crate) fn turned_on_read(
-    ring: &[u32],
-    verts: &[[f64; 3]],
-    plane: &[f64; 4],
-    hole: bool,
-) -> bool {
-    let plane_n = normalize([plane[0], plane[1], plane[2]]);
-    let along = dot(newell(ring, verts), plane_n);
-    if hole {
-        along > 0.0 && !crate::stream_build::bounds_no_area(ring, verts)
-    } else {
-        along < 0.0
-    }
-}
-
 /// Newell's method: robust polygon normal from an ordered ring.
 fn newell(ring: &[u32], verts: &[[f64; 3]]) -> [f64; 3] {
     let mut n = [0.0f64; 3];
@@ -691,8 +735,29 @@ fn newell(ring: &[u32], verts: &[[f64; 3]]) -> [f64; 3] {
 }
 
 /// Squared magnitude of the Newell normal — proportional to enclosed area,
-/// orientation-independent (used to pick the outer ring).
+/// orientation-independent (picks the outer ring where no flag does).
 fn area2(ring: &[u32], verts: &[[f64; 3]]) -> f64 {
     let n = newell(ring, verts);
     dot(n, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ring_of_uses;
+
+    /// The direction bytes decide where they close, the shared vertices
+    /// where they do not; the walk starts at either end of the first edge.
+    #[test]
+    fn a_loop_closes_by_its_bytes_or_by_its_vertices() {
+        let spur = [([1, 0], 1), ([1, 0], 0), ([0, 2], 0), ([2, 0], 0)];
+        assert_eq!(ring_of_uses(&spur), Some(vec![0, 1, 0, 2]));
+        let twice = [([0, 1], 1), ([0, 1], 1), ([1, 2], 0), ([1, 2], 1)];
+        assert_eq!(ring_of_uses(&twice), Some(vec![1, 0, 1, 2]));
+        assert_eq!(ring_of_uses(&[([0, 1], 0), ([0, 1], 0)]), Some(vec![0, 1]));
+        let square = [([0, 1], 1), ([1, 2], 1), ([2, 0], 1)];
+        assert_eq!(ring_of_uses(&square), Some(vec![0, 1, 2]));
+        assert_eq!(ring_of_uses(&[([0, 1], 0), ([1, 2], 0)]), None);
+        assert_eq!(ring_of_uses(&[([0, 0], 0)]), None);
+        assert_eq!(ring_of_uses(&[]), None);
+    }
 }

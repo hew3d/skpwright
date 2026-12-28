@@ -313,6 +313,9 @@ pub(crate) struct Tables {
     /// A change is under way after which carried values are given new
     /// fingerprints; see `Model::carry`.
     pub(crate) carrying: bool,
+    /// A change is under way after which the uses kept for loops are given
+    /// the new ids; see `Model::carry_loops`.
+    pub(crate) holding_loops: bool,
 }
 
 impl Tables {
@@ -349,6 +352,7 @@ impl Tables {
             run_first: RunStarts::default(),
             rows: None,
             carrying: false,
+            holding_loops: false,
         };
         tables.index_runs(m);
         tables.run_first = RunStarts::new(m.geometry.iter().map(|r| r.placed.len()));

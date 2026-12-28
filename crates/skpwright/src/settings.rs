@@ -6,7 +6,7 @@
 
 use crate::features::RenderHatch;
 use crate::stream_build::inch;
-use crate::twin::{CameraTwins, Length, Twin};
+use crate::twin::{CameraTwins, FogTwins, Length, Twin};
 use crate::{INCH, METERS_PER_INCH};
 
 /// The working style's document of a 2026-container file
@@ -258,6 +258,9 @@ macro_rules! rendering_options {
         #[cfg_attr(not(feature = "unstable"), non_exhaustive)]
         pub struct RenderingOptions {
             $( $(#[$doc])* pub $name: $ty, )*
+            /// The inches of the fog's distances as read.
+            #[doc(hidden)]
+            pub fog_twins: FogTwins,
         }
 
         pub(crate) const RO_FIELDS: &[RoField] = &[
@@ -574,8 +577,8 @@ impl RenderingOptions {
             ro.edges_mode = (m > 1).then_some(m);
         }
         // fog distances are stored in inches
-        ro.fog_start_m = inches_to_m_or_unset(ro.fog_start_m);
-        ro.fog_end_m = inches_to_m_or_unset(ro.fog_end_m);
+        ro.set_fog(0x7362, ro.fog_start_m);
+        ro.set_fog(0x7363, ro.fog_end_m);
         Some(ro)
     }
 
@@ -588,12 +591,39 @@ impl RenderingOptions {
         }
         if let Some(f) = RO_FIELDS.iter().find(|f| f.tag == tag) {
             if let Some(v) = RoValue::decode(f.kind, b) {
-                let v = match (tag, v) {
-                    (0x7362 | 0x7363, RoValue::F64(x)) => RoValue::F64(inches_to_m_or_unset(x)),
-                    _ => v,
-                };
-                self.set(f.name, v);
+                match (tag, v) {
+                    (0x7362 | 0x7363, RoValue::F64(x)) => self.set_fog(tag, x),
+                    _ => self.set(f.name, v),
+                }
             }
+        }
+    }
+
+    /// Store the fog distance of the record `tag`, `inches` as a file holds
+    /// it.
+    fn set_fog(&mut self, tag: u16, inches: f64) {
+        let meters = inches_to_m_or_unset(inches);
+        let twin = Twin::new(inches, meters);
+        if tag == 0x7362 {
+            (self.fog_start_m, self.fog_twins.start) = (meters, twin);
+        } else {
+            (self.fog_end_m, self.fog_twins.end) = (meters, twin);
+        }
+    }
+
+    /// `v`, the value of the field `name`, as a file stores it: a distance
+    /// in inches, those read while it is as read. A negative one means
+    /// unset and stays as it is.
+    pub(crate) fn stored(&self, name: &str, v: RoValue) -> RoValue {
+        let twin = match name {
+            "fog_start_m" => &self.fog_twins.start,
+            "fog_end_m" => &self.fog_twins.end,
+            _ => return v,
+        };
+        let convert = |m: f64| if m >= 0.0 { inch(m) } else { m };
+        match v {
+            RoValue::F64(m) => RoValue::F64(twin.inches_of(m, convert)),
+            v => v,
         }
     }
 
@@ -758,6 +788,18 @@ impl Units {
         }
     }
 
+    /// Build from the option sets of a stream file: the unit keys of the set
+    /// `UnitsOptions` alone, so that a set holding a key of the same name
+    /// does not count.
+    pub(crate) fn from_option_sets(sets: &[crate::stream_file::OptionSet]) -> Units {
+        let units: Vec<_> = (sets.iter())
+            .filter(|s| s.name.text() == "UnitsOptions")
+            .flat_map(|s| s.entries.iter())
+            .filter_map(crate::stream_read::attribute)
+            .collect();
+        Units::from_attributes(&units)
+    }
+
     /// Build from the flat attribute list both readers produce.
     pub(crate) fn from_attributes(attrs: &[crate::Attribute]) -> Units {
         use crate::AttrValue::*;
@@ -828,8 +870,8 @@ pub struct Watermark {
     /// The watermark's image (PNG or JPEG bytes), when the reader could
     /// reach it.
     pub image_bytes: Option<Vec<u8>>,
-    /// UNIX time the image was loaded; 0 when unknown, and a writer then
-    /// stores the time of writing.
+    /// UNIX time the image was loaded; 0 when unknown. A writer stores the
+    /// time of writing for a 0, but keeps the 0 a file read holds.
     pub time: u32,
 }
 

@@ -13,6 +13,7 @@ mod common;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use common::corpus_bytes;
+use skpwright::unstable::census::{leaves, LeafValue};
 use skpwright::unstable::{patch_constant, read_constant, ArchiveDocument, Record};
 use skpwright::{
     Anchor, CarriedFamily, Diagnostic, DimensionData, Entities, GuideData, Model, Note, NoteKind,
@@ -886,6 +887,9 @@ fn hatch_item(scale: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// A dictionary block of a layer color's material.
+const LAYER_BLOCK: &str = "<n0:AttributeDictionaries xmlns:n0=\"http://sketchup.google.com/schemas/1.0/types\" count=\"1\"><n0:AttributeDictionary name=\"d\" count=\"0\"></n0:AttributeDictionary></n0:AttributeDictionaries>";
+
 fn xml_cases() -> Vec<Case> {
     use Owner::*;
     let watermarked = "2021/tool_holder_4.skp";
@@ -927,6 +931,12 @@ fn xml_cases() -> Vec<Case> {
         case("constant layer material@type", G, b"0", b"3", Layer),
         case("constant layer material@hasTexture", G, b"0", b"1", Layer),
         case("constant layer material@colorizeType", G, b"0", b"1", Layer),
+        varies(
+            "layer material dictionaries",
+            G,
+            LAYER_BLOCK.as_bytes(),
+            Layer,
+        ),
     ]
 }
 
@@ -981,7 +991,6 @@ fn unknown_flag_bits_are_kept() {
 fn an_archive_value_that_cannot_be_carried_is_reported() {
     use Owner::*;
     let block = |x: &str| format!("<mat:pbrMR xScale=\"{x}\" yScale=\"1\"></mat:pbrMR>");
-    let dictionaries = "<n0:AttributeDictionaries xmlns:n0=\"http://sketchup.google.com/schemas/1.0/types\" count=\"1\"><n0:AttributeDictionary name=\"d\" count=\"0\"></n0:AttributeDictionary></n0:AttributeDictionaries>";
     let cases = vec![
         case("constant 0x55f0/0x55ff", A, &[], &[1], Text),
         case("constant 0x3a9b/0x3e80/0x3e84", G, &[], &[1, 4], File),
@@ -1000,12 +1009,6 @@ fn an_archive_value_that_cannot_be_carried_is_reported() {
             "constant layer material pbrMR",
             G,
             block("3").as_bytes(),
-            Layer,
-        ),
-        varies(
-            "constant layer material dictionaries",
-            G,
-            dictionaries.as_bytes(),
             Layer,
         ),
         varies(
@@ -1214,6 +1217,18 @@ fn stream_cases() -> Vec<Case> {
             &[1],
             Style,
         ),
+        varies(
+            "watermark background byte",
+            "pairs/make2017-older/style-wm-pos-9-2016.skp",
+            &[1],
+            File,
+        ),
+        varies(
+            "watermark background byte",
+            "synthetic/jpeg-watermark-2017.skp",
+            &[1],
+            Style,
+        ),
         photo("constant BackgroundImage17.zero", &le(0), &le(1)),
         photo("constant BackgroundImage17.zero2", &le(0), &le(1)),
         photo("constant BackgroundImage17.one", &[1], &[0]),
@@ -1392,6 +1407,50 @@ fn stream_cases() -> Vec<Case> {
             };
         }
     }
+    out.extend([
+        varies("constant Text17.tail[1]", "2017/text.skp", &[9], Text),
+        varies("constant Texture17.c", "2017", &[9], Material),
+        varies("constant Layer17.internal", "2017", b"Other", Layer),
+        varies(
+            "constant material Dib.quality",
+            "2017",
+            &le(u32::MAX),
+            Material,
+        ),
+        varies(
+            "constant File17.view_photo",
+            "2017/match-photo.skp",
+            &le(0),
+            File,
+        ),
+        varies(
+            "constant File17.tail_count",
+            "2019/layer-linestyle.skp",
+            &le(7),
+            File,
+        ),
+    ]);
+    // The first image is the file's thumbnail; those of other owners are in
+    // `the_subtype_of_every_image_is_kept`.
+    out.push(varies("constant Dib.subtype", "2017/box.skp", &le(9), File));
+    // A space's drawing base: hidden, no shadows cast, and locked.
+    for base in [[1, 1, 1, 0, 0, 0], [0, 0, 1, 0, 0, 0], [0, 1, 1, 0, 0, 1]] {
+        out.push(varies(
+            "constant Space.drawbase",
+            "2017/box.skp",
+            &base,
+            File,
+        ));
+        out.push(nth(
+            second,
+            varies(
+                "constant Space.drawbase",
+                "2017/box-component.skp",
+                &base,
+                Definition,
+            ),
+        ));
+    }
     // The rendering block: the view's, then the first scene's.
     for (row, usual, other) in [
         ("constant stream rendering +55", vec![0], vec![1]),
@@ -1440,8 +1499,6 @@ fn a_stream_value_that_cannot_be_carried_is_reported() {
     let pointer = [1, 0, 0, 0, 0, 0, 0];
     let cases = vec![
         varies("constant Texture17.attrs", "2017", &[1], Material),
-        varies("constant Texture17.c", "2017", &[9], Material),
-        varies("constant Layer17.internal", "2017", b"Other", Layer),
         case("constant Layer17.zero", "2017", &[0, 0], &[1, 0], Layer),
         case(
             "constant File17.fonts_pre",
@@ -1470,47 +1527,15 @@ fn a_stream_value_that_cannot_be_carried_is_reported() {
             &[9; 4],
             Curve,
         ),
-        varies("constant Text17.tail[1]", "2017/text.skp", &[9], Text),
         varies("constant Loop17.c[0]", "2017/box.skp", &[9], Face),
         varies("constant Scene17.thumb_kind", "2017", &[9], Scene),
         varies("constant Scene17.thumb_flags[1]", "2017", &[9], Scene),
-        varies(
-            "constant Space.drawbase",
-            "2017/box.skp",
-            &[1, 1, 1, 0, 0, 0],
-            File,
-        ),
         varies("constant AttrNamed.four", "2017", &[1, 0, 0, 0], File),
-        varies("constant material Dib.quality", "2017", &le(200), Material),
         varies(
             "constant scene Axes17.shown",
             "2017/two-scenes.skp",
             &[9],
             Scene,
-        ),
-        varies(
-            "constant File17.view_photo",
-            "2017/match-photo.skp",
-            &le(0),
-            File,
-        ),
-        varies("constant File17.tail_count", old, &le(99), File),
-        nth(
-            second,
-            varies(
-                "constant Space.drawbase",
-                "2017/box-component.skp",
-                &[1, 1, 1, 0, 0, 0],
-                Definition,
-            ),
-        ),
-        // The quality of a shared JPEG is held by the material it is written
-        // in, up to 100; above that, none of those sharing it holds it.
-        varies(
-            "constant material Dib.quality",
-            "synthetic/jpeg-shared-2017.skp",
-            &le(200),
-            Material,
         ),
     ];
     run(cases, check_reported);
@@ -1641,4 +1666,235 @@ fn the_selected_scenes_view_photo_is_not_lost() {
     });
     let m = Model::parse(&file).unwrap();
     assert_eq!(lost(&m), Vec::<String>::new());
+}
+
+// ------------------------------------------- kept values with their own edits
+
+/// The source of the case `row` of the stream cases, patched with `value`.
+fn patched_stream(row: &'static str, name: &str, value: &[u8]) -> (Vec<u8>, Case) {
+    let c = varies(row, name, value, Owner::File);
+    let (_, file, _) = patched(&c);
+    (file, c)
+}
+
+/// Written at the file's release after `edit`: the value is gone and noted.
+#[track_caller]
+fn dropped_by(file: &[u8], c: &Case, edit: impl FnOnce(&mut Model)) {
+    let mut m = Model::parse(file).expect("the patched file reads");
+    let release = m.release().expect("a release");
+    let (out, notes) = write(&m, release);
+    assert_eq!(occurrences(&out, c.row, &c.other), 1, "as read: {notes:?}");
+    assert_eq!(replaced(&notes), 0, "as read: {notes:?}");
+    edit(&mut m);
+    let (out, notes) = write(&m, release);
+    assert_eq!(occurrences(&out, c.row, &c.other), 0, "after the edit");
+    assert!(!notes.is_empty(), "a note after the edit");
+}
+
+#[test]
+fn an_edit_of_the_section_planes_drops_the_tail_count() {
+    let row = "constant File17.tail_count";
+    let (file, c) = patched_stream(row, "2019/layer-linestyle.skp", &le(7));
+    dropped_by(&file, &c, |m| {
+        m.add_section_plane(Entities::Root, [0.0, 0.0, 1.0, -9.0])
+            .unwrap();
+    });
+}
+
+#[test]
+fn selecting_another_scene_drops_the_kept_view_photo() {
+    let two = made("2017/match-photo.skp", |m| {
+        let first = m.selected_scene().expect("a selected scene");
+        let photo = m.scene(first).unwrap().match_photo().cloned().unwrap();
+        let second = m.add_scene("Photo two").unwrap();
+        let mut s = m.scene_mut(second).unwrap();
+        s.set_match_photo(Some(photo)).unwrap();
+        m.set_selected_scene(Some(first)).unwrap();
+    });
+    let row = "constant File17.view_photo";
+    let file = patch_constant(&two, row, 0, &le(0)).expect("patched");
+    let c = varies(row, "2017/match-photo.skp", &le(0), Owner::File);
+    dropped_by(&file, &c, |m| {
+        let other = m.scenes().nth(1).expect("a second scene");
+        assert_ne!(m.selected_scene(), Some(other));
+        m.set_selected_scene(Some(other)).unwrap();
+    });
+}
+
+#[test]
+fn a_rename_drops_the_kept_layer_internal_name() {
+    let row = "constant Layer17.internal";
+    let c = varies(row, "2017", b"Other", Owner::Layer);
+    let (_, file, _) = patched(&c);
+    dropped_by(&file, &c, |m| {
+        for (k, id) in m.layers().collect::<Vec<_>>().into_iter().enumerate() {
+            let name = format!("renamed {k}");
+            // The default layer keeps its name.
+            let _ = m.layer_mut(id).unwrap().set_name(&name);
+        }
+    });
+}
+
+/// Whatever holds an image: the file, a definition, a scene, a style or a
+/// material, of a release that holds it in the texture too.
+#[test]
+fn the_subtype_of_every_image_is_kept() {
+    let row = "constant Dib.subtype";
+    let mut seen = 0;
+    for file in [
+        corpus_bytes("2017/house-plus.skp"),
+        jpeg_photo(),
+        jpeg_watermark(),
+        jpeg_shared(),
+        corpus_bytes("5/annotation-order.skp"),
+    ] {
+        let release = Model::parse(&file).unwrap().release().unwrap();
+        for k in (0..).take_while(|&k| read_constant(&file, row, k).is_ok()) {
+            let other = patch_constant(&file, row, k, &le(9)).expect("patched");
+            let m = Model::parse(&other).expect("the patched file reads");
+            assert_eq!(lost(&m), Vec::<String>::new(), "{release:?} {k}");
+            assert_eq!(unusual(&m), [(row.to_string(), 1)], "{release:?} {k}");
+            let (out, notes) = write(&m, release);
+            assert_eq!(occurrences(&out, row, &le(9)), 1, "{release:?} {k}");
+            assert_eq!(replaced(&notes), 0, "{release:?} {k}: {notes:?}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 10, "{seen} images");
+}
+
+/// Two materials that share one image keep its quality, above 100 too, and
+/// stay one image.
+#[test]
+fn a_shared_images_quality_is_kept() {
+    let row = "constant material Dib.quality";
+    let c = varies(row, "synthetic/jpeg-shared-2017.skp", &le(200), Owner::File);
+    let (_, file, _) = patched(&c);
+    let m = Model::parse(&file).expect("the patched file reads");
+    assert_eq!(lost(&m), Vec::<String>::new(), "carried");
+    let (out, notes) = write(&m, Release::R2017);
+    assert_eq!(occurrences(&out, row, &c.other), 1, "{notes:?}");
+    assert_eq!(replaced(&notes), 0, "{notes:?}");
+}
+
+// ------------------------------------------- a space's drawing base material
+
+/// What `Def17.space.drawbase.material` holds in `file`, and the ids of the
+/// materials of that name.
+fn space_material(file: &[u8], name: &str) -> (Vec<u32>, u32) {
+    let all = leaves(file).expect("leaves");
+    let held = all
+        .iter()
+        .filter(|l| l.path == "Def17.space.drawbase.material")
+        .flat_map(|l| match &l.value {
+            LeafValue::Ids(v) => v.clone(),
+            other => panic!("{other:?}"),
+        })
+        .filter(|&v| v != 0)
+        .collect();
+    let id = all
+        .iter()
+        .find(|l| {
+            l.path == "Material17.name"
+                && matches!(&l.value, LeafValue::Str(s) if s.as_str() == name)
+        })
+        .and_then(|l| l.owner)
+        .unwrap_or_else(|| panic!("no material {name}"));
+    (held, id)
+}
+
+/// A release 2017 file whose one definition's space names the material
+/// `kept`, which follows the material `other`. The pointer is patched in:
+/// no API sets it.
+fn painted_space() -> Vec<u8> {
+    let base = made("2017/box-component.skp", |m| {
+        for name in ["other", "kept"] {
+            m.add_material(name, skpwright::Color::new(1, 2, 3, 255))
+                .unwrap();
+        }
+    });
+    let row = "constant Space.drawbase";
+    // The second occurrence is the definition's; the byte that changes with
+    // `casts_shadows` follows the two-byte pointer and `hidden`.
+    let flagged = patch_constant(&base, row, 1, &[0, 0, 1, 0, 0, 0]).expect("patched");
+    let at: Vec<usize> = (0..base.len()).filter(|&i| base[i] != flagged[i]).collect();
+    assert_eq!(at.len(), 1, "the premise: one byte");
+    let pointer = at[0] - 3;
+    assert_eq!(base[pointer..pointer + 2], [0, 0], "the premise: null");
+    let found = (1..2000u16).find_map(|slot| {
+        let mut file = base.clone();
+        file[pointer..pointer + 2].copy_from_slice(&slot.to_le_bytes());
+        leaves(&file).ok()?;
+        Model::parse(&file).ok()?;
+        let (held, kept) = space_material(&file, "kept");
+        (held == [kept]).then_some(file)
+    });
+    found.expect("a slot of the material")
+}
+
+#[track_caller]
+fn space_written(file: &[u8], edit: impl FnOnce(&mut Model), kept: bool) {
+    let mut m = Model::parse(file).expect("reads");
+    edit(&mut m);
+    let (out, notes) = write(&m, Release::R2017);
+    let (held, id) = space_material(&out, "kept");
+    if kept {
+        assert_eq!(held, [id], "{notes:?}");
+    } else {
+        assert_eq!(held, Vec::<u32>::new(), "{notes:?}");
+        assert!(!notes.is_empty(), "a note");
+    }
+}
+
+fn material_named(m: &Model, name: &str) -> skpwright::MaterialId {
+    m.materials()
+        .find(|&id| m.material(id).unwrap().name() == name)
+        .expect("a material")
+}
+
+#[test]
+fn a_space_material_is_kept() {
+    let file = painted_space();
+    let m = Model::parse(&file).unwrap();
+    assert_eq!(lost(&m), Vec::<String>::new(), "carried");
+    assert!(!m.read_in_part());
+    space_written(&file, |_| {}, true);
+}
+
+#[test]
+fn a_space_material_follows_its_material() {
+    let file = painted_space();
+    space_written(
+        &file,
+        |m| {
+            let id = material_named(m, "kept");
+            m.material_mut(id).unwrap().set_opacity(0.375).unwrap();
+        },
+        true,
+    );
+    space_written(
+        &file,
+        |m| {
+            let id = material_named(m, "other");
+            m.remove_material(id).unwrap();
+        },
+        true,
+    );
+}
+
+#[test]
+fn a_space_material_is_dropped_with_a_note_after_an_edit() {
+    let file = painted_space();
+    let read = Model::parse(&file).unwrap();
+    assert_eq!(lost(&read), Vec::<String>::new(), "carried");
+    space_written(&file, |m| change(m, Owner::Definition), false);
+    let mut m = Model::parse(&file).unwrap();
+    m.remove_material(material_named(&m, "kept")).unwrap();
+    let (out, notes) = write(&m, Release::R2017);
+    let all = leaves(&out).expect("leaves");
+    let set = all
+        .iter()
+        .any(|l| l.path == "Def17.space.drawbase.material" && l.value != LeafValue::Ids(vec![0]));
+    assert!(!set, "the material is gone");
+    assert!(!notes.is_empty(), "a note");
 }

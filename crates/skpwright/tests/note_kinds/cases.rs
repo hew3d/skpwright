@@ -261,7 +261,7 @@ fn capability_cases() -> Vec<Case> {
         ),
         lacks(
             C::TexturePosition,
-            "texture placements are not stored",
+            "placements on faces and edges are left out",
             n(1),
         ),
     ];
@@ -525,7 +525,7 @@ fn plain_cases() -> Vec<Case> {
             }]
         }),
         Some(none()),
-        None,
+        Some(none()),
     );
     let m = with(|m| {
         let mut second = scene("b");
@@ -556,6 +556,28 @@ fn plain_cases() -> Vec<Case> {
             r.mesh.edges[0].curve = Some(0);
         }),
         Some(n(1)),
+        None,
+    );
+    add(
+        K::TexturePins,
+        "texture pins are left out",
+        with(|m| {
+            let mut t = skpwright::FaceTexture {
+                front: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                back: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                front_extra: [0.0; 3],
+                back_extra: [0.0; 3],
+                front_pins: vec![[0.0; 4]; 6],
+                back_pins: vec![[0.0; 4]; 5],
+                flags: [0; 2],
+            };
+            let two = vec![t.clone(), {
+                t.back_pins.truncate(4);
+                t
+            }];
+            m.edge_textures.insert(Owner::Edge(0, 0), two);
+        }),
+        Some(n(5)),
         None,
     );
     add(
@@ -614,6 +636,24 @@ fn plain_cases() -> Vec<Case> {
         }),
         Some(none()),
         None,
+    );
+    let unknown = with(|m| {
+        if let Material::Textured {
+            jpeg_quality,
+            image_bytes,
+            ..
+        } = &mut m.materials[0]
+        {
+            *jpeg_quality = None;
+            *image_bytes = Some(vec![1; 30]);
+        }
+    });
+    add(
+        K::UnknownImageFormat,
+        "whose first bytes tell no known format",
+        unknown,
+        Some(n(1)),
+        Some(n(1)),
     );
     add(
         K::ClassificationSchemas,

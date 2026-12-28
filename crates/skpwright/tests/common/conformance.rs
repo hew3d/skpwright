@@ -311,9 +311,12 @@ pub fn meta_dat(doc: &Document) -> Result<MetaDat, String> {
 
 /// Whether `written` is the number `row` writes for the carried entry
 /// `entry`. `source` is the number its file holds, where that is known:
-/// otherwise a `build` of 0 stands for a number of 0 and for none.
+/// otherwise a `build` of 0 stands for a number of 0 and for none. A file
+/// written at its `own` desktop row keeps the number it holds: a row does not
+/// say on which platform its label was saved.
 fn carried_number(
     row: &Row,
+    own: bool,
     entry: &skpwright::SaveEntry,
     source: Option<Option<u64>>,
     written: u64,
@@ -324,13 +327,20 @@ fn carried_number(
         None => vec![Some(entry.build)],
     };
     sources.into_iter().any(|number| {
-        let want = if row.web {
+        let want = if let (true, Some(held)) = (own, number) {
+            held
+        } else if row.web {
             evidence::web(&entry.app, number)
         } else {
             evidence::desktop(&entry.app, number, version(row.label)[0])
         };
         written == want
     })
+}
+
+/// Whether `row` is the desktop build `m` was read from.
+fn own_desktop_row(m: &Model, row: &Row) -> bool {
+    !row.web && row_of(m).is_some_and(|r| (r.label, r.revision) == (row.label, row.revision))
 }
 
 /// The spelling of meta `0x6d` for a model's length unit.
@@ -852,9 +862,9 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
                     before.last().is_some_and(|e| {
                         let source = numbers.get(before.len() - 1).copied();
                         e.app == last.app
-                            && last
-                                .build
-                                .is_some_and(|b| carried_number(row, e, source, b))
+                            && last.build.is_some_and(|b| {
+                                carried_number(row, own_desktop_row(m, row), e, source, b)
+                            })
                     })
                 });
                 if !carried && !last.build.is_some_and(|b| row.new_cd.contains(&b)) {
@@ -883,6 +893,7 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
         }
         if let Some(last) = before.last() {
             let same_app = last.app == row.app;
+            let own = own_desktop_row(input, row);
             if after.len() != before.len() + usize::from(!same_app) {
                 out.push(format!(
                     "history has {} entries after a save of {}",
@@ -895,7 +906,7 @@ fn try_violations(bytes: &[u8], row: &Row, mode: Mode<'_>) -> Result<Vec<String>
                 if a.app != b.app
                     || (!updated && a.time != b.time)
                     || (row.rules.history_build
-                        && !carried_number(row, a, numbers.get(i).copied(), b.build))
+                        && !carried_number(row, own, a, numbers.get(i).copied(), b.build))
                 {
                     out.push(format!("history entry {i} is not carried: {b:?}"));
                 }

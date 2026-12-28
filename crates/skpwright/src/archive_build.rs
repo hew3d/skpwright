@@ -17,10 +17,12 @@ use std::collections::{HashMap, HashSet};
 use crate::archive_doc::ArchiveDocument;
 use crate::archive_tree::{Body, Record};
 use crate::archive_xml;
-use crate::builds::{Build, Row, CONTAINER_FLAG, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
+use crate::builds::{Build, Row, CONTAINER_FLAG, FACE_BITS, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
+use crate::carried::absent::{dimension_print, radial_dimension_print, Absent, EntityContainer};
 use crate::carried::constants::{ConstOwner, Placed, Places};
 use crate::carried::entities::{EntityConstants, Holder, FLAGS};
-use crate::carried::{Arcs, AsRead, Carried, Planes, Print, Site};
+use crate::carried::loop_uses::LoopsNow;
+use crate::carried::{Arcs, AsRead, Carried, FaceKeys, Planes, Print, Site};
 use crate::constants::{self, XmlDocument};
 use crate::constants::{EntityKind, DRAWN_BITS, EDGE_BITS, INSTANCE_BITS};
 use crate::entity_order::Listed;
@@ -140,7 +142,7 @@ fn drawn(
     owner: Option<crate::Owner>,
     t: &mut Tables,
 ) -> Record {
-    let attrs = owner.and_then(|o| t.attributes(o, None));
+    let attrs = owner.and_then(|o| t.attributes(o, Vec::new()));
     drawing(
         id,
         material.and_then(|m| t.material_of_slot.get(&m).copied()),
@@ -150,7 +152,7 @@ fn drawn(
     )
 }
 
-use crate::stream_build::{inch, inch_v};
+use crate::stream_build::inch_v;
 
 fn rgba(tag: u16, c: [u8; 4]) -> Record {
     Record::leaf(tag, c.to_vec())
@@ -206,10 +208,23 @@ fn extension(file: &str) -> Option<&str> {
         .then_some(ext)
 }
 
+/// The entry name of a GIF texture: SketchUp stores GIF bytes under a `.jpg`
+/// entry, unconverted (§8.2). A `.gif` or `.jpeg` extension is replaced;
+/// anything else after a dot is part of the name.
+fn gif_entry_name(name: String) -> String {
+    match extension(&name) {
+        Some(e) if e.eq_ignore_ascii_case("jpg") => name,
+        Some(e) if e.eq_ignore_ascii_case("gif") || e.eq_ignore_ascii_case("jpeg") => {
+            format!("{}jpg", &name[..name.len() - e.len()])
+        }
+        _ => format!("{name}.jpg"),
+    }
+}
+
 /// The file name of the image of a textured material, `material` being the
 /// one at `index` and `folder` its folder. A name without an extension takes
 /// that of the image's file name as read, else the one its format implies.
-/// It is never that of the folder's `material.xml`.
+/// A GIF's ends in `.jpg`. It is never that of the folder's `material.xml`.
 pub(crate) fn texture_file_name(
     carried: &Carried,
     index: usize,
@@ -236,7 +251,12 @@ pub(crate) fn texture_file_name(
         .and_then(|t| t.rsplit(['/', '\\']).next())
         .filter(|b| !b.is_empty())
         .map(|b| b.replace([':', '*', '?', '"', '<', '>', '|'], "_"));
+    let gif = image_bytes
+        .as_deref()
+        .and_then(archive_xml::known_image_format)
+        .is_some_and(|f| f.0 == 5);
     let name = match base {
+        Some(b) if gif => b,
         Some(b) if extension(&b).is_some() => b,
         Some(b) => {
             let read = carried.image_file_name(index, material).and_then(extension);
@@ -244,6 +264,7 @@ pub(crate) fn texture_file_name(
         }
         None => format!("{folder}.{ext}"),
     };
+    let name = if gif { gif_entry_name(name) } else { name };
     // The folder's XML goes by this name, whatever the case: the image
     // takes its format's extension behind it.
     Some(if name.eq_ignore_ascii_case("material.xml") {
@@ -719,13 +740,7 @@ fn rendering_record(
         let Some(v) = v else { continue };
         // Encoded by the record's kind: a bool-typed setting can live in a
         // u32 record (`edges`), so the value's variant is not the width.
-        // Distances are metres in the model and inches in the file; a
-        // negative value means unset and stays as it is.
-        let v = match v {
-            RoValue::F64(f) if field.name.ends_with("_m") && f >= 0.0 => RoValue::F64(inch(f)),
-            v => v,
-        };
-        let bytes = ro_bytes(field.kind, v);
+        let bytes = ro_bytes(field.kind, ro.stored(field.name, v));
         if let Some(slot) = fields.iter_mut().find(|(t, _)| *t == field.tag) {
             slot.1 = bytes;
         }
@@ -1088,6 +1103,8 @@ struct Tables {
     runs: HashMap<Option<usize>, RunIds>,
     /// The model's dictionaries, by owner.
     dicts: HashMap<crate::Owner, Vec<Held>>,
+    /// The owners whose attribute record was read with an empty set.
+    empty_sets: HashSet<crate::Owner>,
     /// Dictionary values of a type the archive container is not known to
     /// hold, left out.
     lost: Lost,
@@ -1118,32 +1135,42 @@ struct Tables {
     instance_hatch: HashMap<crate::Owner, usize>,
     /// The face planes as read.
     planes: std::sync::Arc<Planes>,
+    /// The key of each face by run ([`FaceKeys`]), empty where no value of a
+    /// face was read.
+    face_keys: Vec<Vec<u64>>,
+    /// The edge uses read for the loops.
+    loops: LoopsNow,
     /// The arc values as read.
     arcs: std::sync::Arc<Arcs>,
     /// The values of faces, texts and containers as read.
     as_read: std::sync::Arc<AsRead>,
     /// [`container_prints`], empty where no container's values were read.
     container_prints: Vec<u64>,
-    /// The row is one of [`FACE_BITS_SINCE`] on.
+    /// The row has [`FACE_BITS`].
     writes_face_bits: bool,
     /// The target row stores every container's flags.
     stores_flags: bool,
     /// The constants of entities as read.
     constants: EntityConstants,
+    /// The records the file read lacks.
+    absent: std::sync::Arc<Absent>,
 }
 
 impl Tables {
     /// The attribute record of an owner (§16.8): its dictionaries, and
-    /// `more` (a face's texture placement); none when there is nothing.
-    fn attributes(&mut self, owner: crate::Owner, more: Option<Record>) -> Option<Record> {
+    /// `more` (the texture placements of a face or an edge); none when there
+    /// is nothing.
+    fn attributes(&mut self, owner: crate::Owner, more: Vec<Record>) -> Option<Record> {
         let dicts = self.dicts.get(&owner).cloned().unwrap_or_default();
         // The model's own are written in two parts and counted once, where
         // they are taken apart.
         if owner != crate::Owner::Model {
             self.count_cut(owner);
         }
-        if dicts.is_empty() && more.is_none() {
-            return None;
+        if dicts.is_empty() && more.is_empty() {
+            // An owner read with a record that holds nothing keeps it (§16.8).
+            let empty = || Record::kids(0x05DD, vec![Record::empty(0x36B1)]);
+            return self.empty_sets.contains(&owner).then(empty);
         }
         let mut set: Vec<Record> = dicts
             .iter()
@@ -1236,7 +1263,7 @@ fn container(
         .zip(&vids)
         .enumerate()
         .map(|(i, (_, &id))| {
-            let attrs = ri.and_then(|r| t.attributes(crate::Owner::Vertex(r, i), None));
+            let attrs = ri.and_then(|r| t.attributes(crate::Owner::Vertex(r, i), Vec::new()));
             Record::kids(
                 0x09C4,
                 vec![
@@ -1290,7 +1317,7 @@ fn container(
         let ends = named
             .or_else(|| crate::views_mesh::computed_ends(list, c.arc.as_ref(), m))
             .map_or((0, 0), |(first, last)| (eids[first], eids[last]));
-        let attrs = ri.and_then(|r| t.attributes(crate::Owner::Curve(r, i), None));
+        let attrs = ri.and_then(|r| t.attributes(crate::Owner::Curve(r, i), Vec::new()));
         let byte = t.constants.bytes(holder, EntityKind::Curve, 0x4A3A, i);
         Record::kids(
             0x4A38,
@@ -1341,7 +1368,7 @@ fn container(
             frame.extend(y);
             frame.push(a.radius_in());
             frame.push(a.start_rad);
-            frame.push(arc_values.end(c.pid, a));
+            frame.push(arc_values.stored_end(c.pid, a));
             Record::kids(
                 0x4C2C,
                 vec![curve_record(i, c), Record::f64s_of(0x4C2D, &frame)],
@@ -1376,7 +1403,12 @@ fn container(
                 flags |= 0x10;
             }
             flags |= t.constants.bits(holder, EntityKind::Edge, k) & !EDGE_BITS;
-            let attrs = ri.and_then(|r| t.attributes(crate::Owner::Edge(r, k), None));
+            let attrs = ri.and_then(|r| {
+                let owner = crate::Owner::Edge(r, k);
+                let held = model.edge_textures.get(&owner);
+                let held = held.map_or(&[][..], Vec::as_slice);
+                t.attributes(owner, placement_records(held, Vec::new()))
+            });
             let mut k = vec![
                 drawing(
                     id,
@@ -1407,7 +1439,7 @@ fn container(
         let id = ids.keep(f.pid);
         t.note(f.pid, id, ri, is_root);
         fids.push(id);
-        let head = (f.texture.as_ref())
+        let head = (f.textures.first())
             .map(|_| t.constants.bytes(holder, EntityKind::Face, 0x36B0, k))
             .unwrap_or_default();
         faces.push(face_record(
@@ -1458,7 +1490,7 @@ fn container(
         }
         flags |= unnamed & !INSTANCE_BITS;
         let def_id = t.container_of_defref.get(&defref).copied().unwrap_or(0);
-        let attrs = owner.and_then(|o| t.attributes(o, None));
+        let attrs = owner.and_then(|o| t.attributes(o, Vec::new()));
         let rec = Record::kids(
             0x1964,
             vec![
@@ -1866,10 +1898,13 @@ fn container(
         }
     }
 
-    kids.push(Record::leaf(
-        0x139E,
-        constants::archive_bytes("constant 0x1388/0x139e"),
-    ));
+    let place = holder.map(|h| h.map_or(EntityContainer::Model, EntityContainer::Definition));
+    if !place.is_some_and(|c| t.absent.lacks_marker(c)) {
+        kids.push(Record::leaf(
+            0x139E,
+            constants::archive_bytes("constant 0x1388/0x139e"),
+        ));
+    }
     // Kind by kind, then in the order the file listed them (C5).
     let each = |ids: &[u64], kind: fn(usize) -> Listed| -> Vec<(Listed, u64)> {
         ids.iter()
@@ -2043,10 +2078,13 @@ fn container(
         if !groups.is_empty() {
             inner.push(Record::kids(0x138D, groups));
         }
-        inner.push(Record::leaf(
-            0x139E,
-            constants::archive_bytes("constant 0x1388/0x139e"),
-        ));
+        let lacking = |i| t.absent.lacks_marker(EntityContainer::Result(i));
+        if !holder.flatten().is_some_and(lacking) {
+            inner.push(Record::leaf(
+                0x139E,
+                constants::archive_bytes("constant 0x1388/0x139e"),
+            ));
+        }
         inner.push(Record::id_list(0x138E, &result_ids));
         inner.push(Record::kids(
             0x139B,
@@ -2221,6 +2259,27 @@ fn add_placements(
         }
     }
     b
+}
+
+/// How many images of `model` an archive names as JPEGs because their first
+/// bytes tell no format. A material that holds a quality is one.
+fn unknown_images(model: &RawModel, carried: &crate::Carried) -> usize {
+    let materials = (model.materials.iter().enumerate()).filter_map(|(k, m)| match m {
+        Material::Textured {
+            image_bytes,
+            jpeg_quality: None,
+            ..
+        } if carried.shared_quality(k).is_none() => image_bytes.as_deref(),
+        _ => None,
+    });
+    let previews = (model.definitions.iter()).filter_map(|d| d.thumbnail.as_deref());
+    let marks = (model.styles.iter().flat_map(|s| &s.watermarks)).chain(&model.watermarks);
+    let marks: HashSet<&[u8]> = marks.filter_map(|w| w.image_bytes.as_deref()).collect();
+    let photos = (model.scenes.iter()).filter_map(|s| s.match_photo.as_ref());
+    (materials.chain(previews).chain(marks))
+        .chain(photos.map(|p| &p.image[..]))
+        .filter(|b| !b.is_empty() && archive_xml::known_image_format(b).is_none())
+        .count()
 }
 
 /// Of each run, a hash of what its container's flags `0x139f` and box
@@ -2469,27 +2528,10 @@ fn bounds_in(
     lo[0].is_finite().then_some([lo, hi])
 }
 
-/// A face (§16.4): plane, loops rebuilt from the rings, materials, and
-/// the texture placement in its attribute set, which starts with `head`.
-#[allow(clippy::too_many_arguments)]
-fn face_record(
-    f: &MeshFace,
-    id: u64,
-    m: &crate::Mesh,
-    edge_of_ends: &HashMap<(u32, u32), usize>,
-    eids: &[u64],
-    t: &mut Tables,
-    owner: Option<crate::Owner>,
-    head: Vec<u8>,
-) -> Record {
-    let mut flags = shadow_flags(f.casts_shadows, f.receives_shadows);
-    if t.writes_face_bits {
-        flags |= t.as_read.face_bits(f, &m.vertices);
-    }
-    if f.hidden {
-        flags |= 0x01;
-    }
-    let texture = f.texture.as_ref().map(|tx| {
+/// The texture placements of a face or an edge (§16.7), in order. The first
+/// starts with `head`, the others with the usual empty record.
+fn placement_records(held: &[crate::FaceTexture], mut head: Vec<u8>) -> Vec<Record> {
+    let record = |(nth, tx): (usize, &crate::FaceTexture)| {
         let side = |k: &[f64; 9], extra: &[f64; 3], pins: &[[f64; 4]], fl: u32| {
             let pins: Vec<Record> = pins
                 .iter()
@@ -2520,7 +2562,14 @@ fn face_record(
         Record::kids(
             0x2710,
             vec![
-                Record::leaf(0x36B0, head),
+                Record::leaf(
+                    0x36B0,
+                    if nth == 0 {
+                        std::mem::take(&mut head)
+                    } else {
+                        Vec::new()
+                    },
+                ),
                 Record::kids(
                     0x2711,
                     vec![side(
@@ -2536,17 +2585,41 @@ fn face_record(
                 ),
             ],
         )
-    });
-    // The texture placement sits in the attribute set with the
+    };
+    held.iter().enumerate().map(record).collect()
+}
+
+/// A face (§16.4): plane, loops rebuilt from the rings, materials, and
+/// the texture placements in its attribute set, the first of which starts
+/// with `head`.
+#[allow(clippy::too_many_arguments)]
+fn face_record(
+    f: &MeshFace,
+    id: u64,
+    m: &crate::Mesh,
+    edge_of_ends: &HashMap<(u32, u32), usize>,
+    eids: &[u64],
+    t: &mut Tables,
+    owner: Option<crate::Owner>,
+    head: Vec<u8>,
+) -> Record {
+    let mut flags = shadow_flags(f.casts_shadows, f.receives_shadows);
+    let key = match owner {
+        Some(crate::Owner::Face(r, k)) => t.face_keys.get(r).and_then(|keys| keys.get(k)).copied(),
+        _ => None,
+    };
+    if t.writes_face_bits {
+        flags |= key.map_or(0, |key| t.as_read.face_bits(key));
+    }
+    if f.hidden {
+        flags |= 0x01;
+    }
+    // The texture placements sit in the attribute set with the
     // dictionaries.
+    let textures = placement_records(&f.textures, head);
     let attrs = match owner {
-        Some(o) => t.attributes(o, texture),
-        None => texture.map(|tx| {
-            Record::kids(
-                0x05DD,
-                vec![Record::kids(0x36B1, vec![Record::kids(0x36B2, vec![tx])])],
-            )
-        }),
+        Some(o) => t.attributes(o, textures),
+        None => (!textures.is_empty()).then(|| attribute_record(textures)),
     };
     let mut kids = vec![drawing(
         id,
@@ -2562,60 +2635,92 @@ fn face_record(
     {
         kids.push(Record::narrow(0x0DAF, b));
     }
-    let plane = t.planes.get(f, &m.vertices).unwrap_or_else(|| {
+    let plane = key.and_then(|key| t.planes.get(key)).unwrap_or_else(|| {
         let n = f.normal;
         [n[0], n[1], n[2], plane_offset(f, m, inch_v)]
     });
     kids.push(Record::f64s_of(0x0DAD, &plane));
-    // Use `k` names the edge that arrives at ring[k] from ring[k-1], and
-    // is forward when that edge's start vertex is ring[k] — the storage
-    // rule the reader inverts (§16.4: a use contributes its start vertex
-    // when forward, else its end vertex).
-    let loop_of = |ring: &[u32]| -> Record {
-        let uses: Vec<Record> = (0..ring.len())
-            .filter_map(|k| {
-                let (a, b) = (ring[(k + ring.len() - 1) % ring.len()], ring[k]);
-                let ei = *edge_of_ends.get(&(a.min(b), a.max(b)))?;
-                let forward = m.edges[ei].v0 == b;
-                Some(Record::kids(
-                    0x0FA0,
-                    vec![
-                        Record::narrow(0x0FA1, eids[ei]),
-                        Record::u8(0x0FA2, forward as u8),
-                    ],
-                ))
-            })
+    // The uses read for a loop, else those its ring gives.
+    let loop_of = |ring: &[u32], at: usize| -> Record {
+        let edge_use = |ei: usize, forward: u8| {
+            Record::kids(
+                0x0FA0,
+                vec![
+                    Record::narrow(0x0FA1, eids[ei]),
+                    Record::u8(0x0FA2, forward),
+                ],
+            )
+        };
+        let read = match owner {
+            Some(crate::Owner::Face(r, k)) => t.loops.uses((r, k), at),
+            _ => None,
+        };
+        let uses = match read {
+            Some(read) => {
+                let mut uses = read.to_vec();
+                // This container starts one use earlier.
+                uses.rotate_right(1);
+                uses
+            }
+            None => derived_uses(ring, &m.edges, edge_of_ends),
+        };
+        let uses = uses.into_iter();
+        let uses = uses
+            .map(|(ei, forward)| edge_use(ei as usize, forward))
             .collect();
         Record::kids(0x1194, vec![Record::kids(0x1195, uses)])
     };
     // A ring wound the wrong way about the stored normal is turned, as the
-    // stream writer turns it, so that both containers hold the same face:
-    // the outer loop counter-clockwise and a hole clockwise. A ring that
-    // bounds no area, or has a point that is not finite, is left as it is:
-    // the reader keeps every loop as stored, whatever its sum.
-    let along = |ring: &[u32]| {
-        if crate::stream_build::bounds_no_area(ring, &m.vertices) {
-            return None;
-        }
-        let w = crate::stream_build::newell(ring, &m.vertices);
-        let n = f.normal;
-        let d = w[0] * n[0] + w[1] * n[1] + w[2] * n[2];
-        (!d.is_nan()).then_some(d)
-    };
-    let mut outer = f.outer.clone();
-    if along(&outer).is_some_and(|d| d < 0.0) {
-        outer.reverse();
-    }
-    let mut loops = vec![loop_of(&outer)];
-    for h in &f.holes {
-        let mut r = h.clone();
-        if along(&r).is_some_and(|d| d > 0.0) {
-            r.reverse();
-        }
-        loops.push(loop_of(&r));
-    }
+    // stream writer turns it, so that both containers hold the same face.
+    let loops = std::iter::once(&f.outer).chain(&f.holes).enumerate();
+    let loops = loops
+        .map(|(k, ring)| {
+            let mut ring = ring.clone();
+            if wound_against(&ring, k != 0, f.normal, &m.vertices) {
+                ring.reverse();
+            }
+            loop_of(&ring, k)
+        })
+        .collect();
     kids.push(Record::kids(0x0DAE, loops));
     Record::kids(0x0DAC, kids)
+}
+
+/// Whether `ring` runs the wrong way about `normal`: the outer loop runs
+/// counter-clockwise about it and a `hole` clockwise. A ring that bounds no
+/// area, or has a point that is not finite, runs neither way.
+pub(crate) fn wound_against(
+    ring: &[u32],
+    hole: bool,
+    normal: [f64; 3],
+    vertices: &[[f64; 3]],
+) -> bool {
+    if crate::stream_build::bounds_no_area(ring, vertices) {
+        return false;
+    }
+    let along = crate::mesh::dot(crate::stream_build::newell(ring, vertices), normal);
+    match hole {
+        true => along > 0.0,
+        false => along < 0.0,
+    }
+}
+
+/// The uses the loop `ring` gives in a 2021+ file: the place of each one's
+/// edge and its direction byte. Use `k` names the edge that arrives at
+/// ring[k] from ring[k-1], the first between the two, and is forward when
+/// that edge's start vertex is ring[k] (§16.4).
+pub(crate) fn derived_uses(
+    ring: &[u32],
+    edges: &[crate::MeshEdge],
+    by_ends: &HashMap<(u32, u32), usize>,
+) -> Vec<(u32, u8)> {
+    (0..ring.len())
+        .filter_map(|k| {
+            let (a, b) = (ring[(k + ring.len() - 1) % ring.len()], ring[k]);
+            let &e = by_ends.get(&(a.min(b), a.max(b)))?;
+            Some((e as u32, (edges[e].v0 == b) as u8))
+        })
+        .collect()
 }
 
 /// The offset D of a face's plane `[A, B, C, D]`, inches: the one that
@@ -2886,6 +2991,7 @@ fn radial_dimension_record(
     t: &mut Tables,
 ) -> Record {
     let unnamed = t.constants.bits(holder, EntityKind::RadialDimension, k);
+    let fontless = t.absent.lacks_font(|| radial_dimension_print(d));
     Record::kids(
         0x5DC0,
         vec![
@@ -2906,7 +3012,10 @@ fn radial_dimension_record(
                     Record::narrow(0x59DA, font_id(t, d.font)),
                     Record::u8(0x59DB, d.aligned as u8),
                     Record::u32(0x59DC, d.arrow),
-                ],
+                ]
+                .into_iter()
+                .filter(|r| r.tag != 0x59DA || !fontless)
+                .collect(),
             ),
             Record::narrow(0x5DC1, edge),
             Record::f64(0x5DC3, d.leader[0]),
@@ -2925,6 +3034,7 @@ fn dimension_record(
     owner: Option<usize>,
 ) -> Record {
     let unnamed = t.constants.bits(holder, EntityKind::Dimension, k);
+    let fontless = t.absent.lacks_font(|| dimension_print(d));
     Record::kids(
         0x5BCC,
         vec![
@@ -2945,7 +3055,10 @@ fn dimension_record(
                     Record::narrow(0x59DA, font_id(t, d.font)),
                     Record::u8(0x59DB, d.aligned as u8),
                     Record::u32(0x59DC, d.arrow),
-                ],
+                ]
+                .into_iter()
+                .filter(|r| r.tag != 0x59DA || !fontless)
+                .collect(),
             ),
             anchor_record(0x5BCD, &d.start, t, model, owner),
             anchor_record(0x5BCE, &d.end, t, model, owner),
@@ -3002,7 +3115,11 @@ fn unheld_notes(model: &RawModel) -> Vec<Note> {
 /// Refuse a model whose indices do not fit together: every edge and ring
 /// index must name a vertex of its run, every ring must be closed by
 /// edges of its run (each consecutive pair, including the last to the
-/// first, must be an edge — SketchUp reads a face as loops of edge uses),
+/// first, must be an edge — SketchUp reads a face as loops of edge uses;
+/// a vertex twice in a row needs the edge from it to itself;
+/// a loop whose uses are held as read is written with those, whether its
+/// ring has them or not, and a face with a loop that was read open and is no
+/// longer as read is left out),
 /// every curve index a curve, every placement a linked definition, and
 /// every definition index a definition. A `Model` the readers produce
 /// passes; one assembled by another program is checked here rather than
@@ -3043,6 +3160,13 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
             ));
         }
     }
+    // Whether a loop is written with the uses read for it, or not at all
+    // with its face, looked up for the first ring that has not its edges.
+    let read = std::cell::OnceCell::new();
+    let held = |run: usize, face: usize, which: usize| {
+        let loops = read.get_or_init(|| model.carried.loops_now(model));
+        loops.uses((run, face), which).is_some() || loops.leaves_out((run, face))
+    };
     for (ri, r) in model.geometry.iter().enumerate() {
         let m = &r.mesh;
         let nv = m.vertices.len();
@@ -3079,7 +3203,7 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
                 } else {
                     format!("hole {which}")
                 };
-                if ring.len() < 3 {
+                if ring.len() < 2 {
                     return bad(format!(
                         "run {ri}: face {fi} (id {}) {what} has {} vertices",
                         f.pid,
@@ -3096,7 +3220,12 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
                 }
                 for k in 0..ring.len() {
                     let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
-                    if a == b || !ends.contains(&(a.min(b), a.max(b))) {
+                    if !ends.contains(&(a.min(b), a.max(b))) {
+                        // The uses read for it are written in its place, or
+                        // the face is left out.
+                        if held(ri, fi, which) {
+                            break;
+                        }
                         return bad(format!(
                             "run {ri}: face {fi} (id {}) {what} has no edge between vertices {a} and {b}",
                             f.pid
@@ -3152,6 +3281,18 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
     Ok(())
 }
 
+/// [`validate`] of `model` as the archive writer checks it: a slot path read
+/// from a file follows what it named there.
+pub(crate) fn validate_followed(model: &RawModel) -> Result<(), Error> {
+    if !model.carried.has_slot_owners() {
+        return validate(model);
+    }
+    let carried = model.carried.matching(model);
+    validate(&crate::archive_build_features::follow_slot_paths(
+        model, &carried,
+    ))
+}
+
 /// The build `target` names for `model` (§16.27), or the error for a target
 /// that is not written. The header's label is the build's.
 fn target_row(model: &RawModel, target: crate::ArchiveTarget) -> Result<Build, Error> {
@@ -3192,21 +3333,20 @@ fn target_row(model: &RawModel, target: crate::ArchiveTarget) -> Result<Build, E
     Ok(Build::of_revision(revision))
 }
 
-/// The face flag bits the reader does not name (`0x40`) are written at the
-/// rows from this build on: among the saves read, only those of 2027 hold
-/// one (`corpus/2027/j-attr-page.skp`, `proc-solid-subtract.skp`).
-/// **Candidate.**
-pub(crate) const FACE_BITS_SINCE: (u32, u32, u32) = (27, 0, 0);
-
 pub(crate) fn from_model(
     model: &RawModel,
     target: crate::ArchiveTarget,
 ) -> Result<ArchiveDocument, Error> {
+    let (model, left_out) = crate::carried::loop_uses::without_open_loops(model)?;
+    let model = &*model;
     // What the model carries, held to the model as it was handed over.
     let mut carried = model.carried.matching(model);
     // The undecoded fields of a stream file (D7), which the archive has no
     // place for.
+    let loops = model.carried.loops_now(model);
     let mut undecoded = model.carried.opaque_count()
+        + left_out
+        + (model.carried).loop_uses_lost(model, |face| loops.is_whole(face))
         + model.carried.arcs().circles_lost(model)
         + model.carried.as_read().lost(model);
     // A tree nested past the limit is cut before anything walks or copies
@@ -3268,7 +3408,7 @@ pub(crate) fn from_model(
     // What the row is not known to hold: the face bits, and at another row
     // than the file's own the absence of a text's `0x55ff`, which a 2024
     // save shows and no other (**candidate**, `corpus/2024/formulas.skp`).
-    if !row.since(FACE_BITS_SINCE) {
+    if !row.has(FACE_BITS) {
         undecoded += carried.as_read().faces_with_bits(model);
     }
     if other_row {
@@ -3306,7 +3446,8 @@ pub(crate) fn from_model(
     let counts = [
         (
             crate::CarriedFamily::MetaString,
-            usize::from(held.loses_meta_77(model_as_read, &carried.values, Some(row.m77))),
+            usize::from(held.loses_meta_77(model_as_read, &carried.values, Some(row.m77)))
+                + usize::from(held.loses_meta_70(model_as_read, &carried.values, Some(row.m70))),
         ),
         (
             crate::CarriedFamily::WatermarkImage,
@@ -3400,10 +3541,15 @@ fn build_document(
         used: HashSet::new(),
         renumbered: false,
     };
-    let claims = Claims::of(model);
+    let claims = Claims::of(model, std::iter::empty());
     let (run_of_map, def_of_map) = map_indexes(model);
     let mut tables = Tables {
         planes: carried.planes().clone(),
+        face_keys: match carried.has_face_values() {
+            true => FaceKeys::of(model),
+            false => Vec::new(),
+        },
+        loops: carried.loops_now(model),
         arcs: carried.arcs().clone(),
         as_read: carried.as_read().clone(),
         container_prints: if carried.as_read().has_containers() {
@@ -3414,8 +3560,13 @@ fn build_document(
             Vec::new()
         },
         stores_flags: row.has(CONTAINER_FLAG),
+        empty_sets: match model.container {
+            crate::Container::Archive => carried.values.empty_containers().collect(),
+            _ => HashSet::new(),
+        },
         constants: carried.entity_constants(),
-        writes_face_bits: row.since(FACE_BITS_SINCE),
+        absent: carried.values.absent.clone(),
+        writes_face_bits: row.has(FACE_BITS),
         material_of_slot: HashMap::new(),
         layer_of_slot: HashMap::new(),
         container_of_defref: HashMap::new(),
@@ -3673,7 +3824,8 @@ fn build_document(
                         name,
                         &folder,
                         texture_name.as_deref().unwrap_or(&file_name),
-                        &file_name,
+                        // The name as read, which need not be the entry's.
+                        carried.stored_file_name(index, mat).unwrap_or(&file_name),
                         &path,
                         [color[0], color[1], color[2]],
                         image_average,
@@ -3688,6 +3840,11 @@ fn build_document(
                 );
                 if let Some(q) = jpeg_quality {
                     rec.push(Record::u32(0x32CD, *q));
+                } else if let Some((key, q)) =
+                    (carried.shared_quality(index)).filter(|_| ext == "jpg")
+                {
+                    rec.push(Record::u32(0x32CD, q));
+                    placed.insert(key);
                 } else if ext == "jpg" {
                     rec.push(Record::u32(0x32CD, 70));
                 }
@@ -3745,16 +3902,20 @@ fn build_document(
             let place = (XmlDocument::LayerMaterial, "material", attribute);
             carried.xml_value(place, owner, 0)
         });
+        let xml = archive_xml::layer_material_xml(
+            row,
+            &l.name,
+            [l.rgba[0], l.rgba[1], l.rgba[2]],
+            carried.layer_colour(layer_ids.len() - 1, l),
+            constants,
+        );
+        let xml = match carried.layer_dictionaries(owner) {
+            Some(block) => crate::matdict::insert(xml, block),
+            None => xml,
+        };
         doc.set_entry(
             &format!("materials/{folder}/material.xml"),
-            archive_xml::layer_material_xml(
-                row,
-                &l.name,
-                [l.rgba[0], l.rgba[1], l.rgba[2]],
-                carried.layer_colour(layer_ids.len() - 1, l),
-                constants,
-            )
-            .into_bytes(),
+            xml.into_bytes(),
         );
         let mut colour = vec![
             entity(colour_id),
@@ -3768,7 +3929,7 @@ fn build_document(
         if let Some(jpeg) = carried.layer_preview(layer_ids.len() - 1) {
             colour.push(preview_record(&mut doc, &folder, jpeg));
         }
-        let layer_attrs = tables.attributes(crate::Owner::Layer(layer_ids.len() - 1), None);
+        let layer_attrs = tables.attributes(crate::Owner::Layer(layer_ids.len() - 1), Vec::new());
         layer_records.push(Record::kids(
             0x3C8C,
             vec![
@@ -3921,13 +4082,18 @@ fn build_document(
     if model.dictionaries.is_empty() {
         rest.extend(geo_reference(model).map(Held::new));
     }
-    let geo_attrs = if rest.is_empty() {
+    let geo_attrs = if rest.is_empty() && !tables.empty_sets.contains(&crate::Owner::Model) {
         None
     } else {
         tables.dicts.insert(crate::Owner::Model, rest);
-        tables.attributes(crate::Owner::Model, None)
+        tables.attributes(crate::Owner::Model, Vec::new())
     };
     let mut thumbnail_names_taken = FolderNames::default();
+    // The names as a reader gives them out, by the definitions alone.
+    let mut thumbnail_names_found = FolderNames::default();
+    let thumbnail_paths_read: HashSet<String> = (0..model.definitions.len())
+        .filter_map(|i| carried.thumbnail_name(i).map(str::to_string))
+        .collect();
     let mut previews_left_out = 0usize;
     // The thumbnail entries named so far, and the names read, which no
     // other thumbnail takes.
@@ -3975,7 +4141,7 @@ fn build_document(
         };
         let run = run.unwrap_or(&empty);
         let container_id = tables.container_of_def[i];
-        let def_attrs = tables.attributes(crate::Owner::Definition(i), None);
+        let def_attrs = tables.attributes(crate::Owner::Definition(i), Vec::new());
         // The preview image: an entry named after the definition
         // (§16.5), a PNG or a JPEG, named in the record; a name unsafe
         // as a path, or one taken, gets another. Every definition takes
@@ -3983,6 +4149,17 @@ fn build_document(
         // the same way when the record is missing.
         let name = entry_name(&d.name, &mut thumbnail_names_taken);
         let read_name = carried.thumbnail_name(i);
+        // A definition read without the record has its image, if any, in the
+        // entry a reader looks for, which no other definition may hold.
+        let found = format!(
+            "thumbnails/{}.png",
+            entry_name(&d.name, &mut thumbnail_names_found)
+        );
+        let bare = tables.absent.lacks_preview(i)
+            && d.thumbnail.as_ref().is_none_or(|bytes| {
+                !thumbnail_paths_read.contains(&found)
+                    && thumbnail_members.get(&found).is_none_or(|b| *b == bytes)
+            });
         let mut thumbnail_kids = vec![Record::kids(
             0x251D,
             vec![camera_record(
@@ -3993,7 +4170,7 @@ fn build_document(
         match &d.thumbnail {
             Some(bytes) if matches!(archive_xml::image_type(bytes), 1 | 4) => {
                 // The name read, unless another image took it.
-                let path = read_name
+                let path = (bare.then_some(found.as_str()).or(read_name))
                     .filter(|p| thumbnail_members.get(*p).is_none_or(|b| *b == bytes))
                     .map(str::to_string)
                     .unwrap_or_else(|| {
@@ -4075,8 +4252,10 @@ fn build_document(
                 ),
                 Record::u32(0x1581, d.timestamp),
                 behavior_record(b),
-                Record::kids(0x1585, vec![Record::kids(0x251C, thumbnail_kids)]),
             ])
+            .chain(
+                (!bare).then(|| Record::kids(0x1585, vec![Record::kids(0x251C, thumbnail_kids)])),
+            )
             .collect(),
         ));
     }
@@ -4130,7 +4309,11 @@ fn build_document(
             ws.iter()
                 .enumerate()
                 .filter_map(|(i, w)| {
-                    let bytes = w.image_bytes.as_ref()?;
+                    let Some(bytes) = w.image_bytes.as_ref() else {
+                        doc.notes
+                            .push(crate::note::watermark_without_image(&w.name));
+                        return None;
+                    };
                     let path = match wm_members.get(bytes) {
                         Some(p) => p.clone(),
                         None => {
@@ -4211,7 +4394,7 @@ fn build_document(
                 let place = (XmlDocument::ListStyle, "screenimage", "info_found");
                 let found = carried.xml_value(place, ConstOwner::Style(i), k as u32);
                 written_wms.insert(k);
-                (s.watermarks[k].clone(), path, file, id, found)
+                (carried.timed(&s.watermarks[k]), path, file, id, found)
             })
             .collect();
         carried.placed_xml(
@@ -4250,6 +4433,7 @@ fn build_document(
                 s.strokes.as_ref(),
                 view,
                 carried.old_colours(Some(i)),
+                carried.values.own_items(i),
             )
         };
         let place = (XmlDocument::ListStyle, "item[7019]", "");
@@ -4297,7 +4481,7 @@ fn build_document(
                 let place = (XmlDocument::CurrentStyle, "screenimage", "info_found");
                 let found = carried.xml_value(place, ConstOwner::File, k as u32);
                 written_wms.insert(k);
-                (model.watermarks[k].clone(), path, file, id, found)
+                (carried.timed(&model.watermarks[k]), path, file, id, found)
             })
             .collect();
     carried.placed_xml(
@@ -4360,6 +4544,7 @@ fn build_document(
             current.strokes.as_ref(),
         ),
     };
+    let own_items = (carried.values).current_items(stored.is_some(), active_style);
     let current_xml = |settings: &RenderingOptions,
                        items: &[crate::StyleItem],
                        strokes: Option<&crate::Strokes>| {
@@ -4375,6 +4560,7 @@ fn build_document(
             strokes,
             Some(current_view),
             carried.old_colours(None),
+            own_items,
         )
     };
     let written = current_xml(current_settings, &current_items, current_strokes);
@@ -4515,7 +4701,7 @@ fn build_document(
                 entity(wm_id),
                 Record::string(0x2EE1, &w.source_file),
                 Record::leaf(0x2EE2, constants::archive_bytes("constant 0x2ee0/0x2ee2")),
-                Record::u32(0x2EE3, archive_xml::watermark_time(w)),
+                Record::u32(0x2EE3, carried.watermark_record_time(w)),
                 Record::string(0x2EE4, &w.name),
                 Record::u32(0x2EE5, w.position),
                 Record::kids(0x2EE6, vec![image]),
@@ -4722,7 +4908,7 @@ fn build_document(
                     let name = entry_name(&s.name, &mut scene_thumbnail_names_taken);
                     let path = format!("scene_thumbnails/{name}.png");
                     doc.set_entry(&path, bytes.clone());
-                    kids.push(Record::u8(0x7157, 1));
+                    kids.push(Record::u8(0x7157, carried.scene_flag(k, s)));
                     kids.push(Record::kids(0x7158, vec![Record::string(0x2134, &path)]));
                 }
                 Some(_) => {
@@ -4820,9 +5006,10 @@ fn build_document(
         // `NamedOptions` and `PrintOptions`.
         _ => option_set(name, vec![]),
     };
-    // The row picks which sets there are. Each is the one read, while what
-    // the sets hold is unchanged; the order is the file's when it was saved
-    // on the row's line (desktop or web) and its sets are exactly the row's.
+    // At the file's own row the sets are those read, in their order, while
+    // what they hold is unchanged. At another the row picks which there are;
+    // each is the one read, and the order is the file's when it was saved on
+    // the row's line (desktop or web) and its sets are exactly the row's.
     let kept = carried.option_sets();
     let held = row.option_sets();
     let mut read: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
@@ -4830,7 +5017,8 @@ fn build_document(
     read.sort_unstable();
     let mut wanted = held.to_vec();
     wanted.sort_unstable();
-    if crate::builds::saved_on_web(model) != row.web || read != wanted {
+    let as_read = carried.values.keeps_option_sets(model) && !kept.is_empty();
+    if !as_read && (crate::builds::saved_on_web(model) != row.web || read != wanted) {
         order = held.to_vec();
     }
     let order_names = order.clone();
@@ -4861,7 +5049,8 @@ fn build_document(
     if model.carried.loses_option_pairs(&written) {
         // Either the row has no `PrintOptions` to hold the pairs read, or
         // an edit replaced the sets.
-        let row_lacks = !held.contains(&PRINT_OPTIONS)
+        let row_lacks = !as_read
+            && !held.contains(&PRINT_OPTIONS)
             && kept.iter().any(|(name, set)| {
                 name == PRINT_OPTIONS && crate::carried::option_keys(set).next().is_some()
             });
@@ -5018,7 +5207,7 @@ fn build_document(
                 }
                 // The display settings' own dictionaries lead the record in
                 // an entity base without an id (§16.10).
-                if let Some(a) = tables.attributes(crate::Owner::RenderingOptions, None) {
+                if let Some(a) = tables.attributes(crate::Owner::RenderingOptions, Vec::new()) {
                     if let crate::archive_tree::Body::Kids(k) = &mut ro.body {
                         k.insert(0, Record::kids(0x05DC, vec![a]));
                     }
@@ -5193,7 +5382,7 @@ fn build_document(
     doc.notes.extend(line_style_notes);
     crate::archive_build_features::apply_page_extras(model, &mut top, &folder_ids);
     let lost_owners =
-        crate::archive_owners::write(model, &mut top, &mut |o| tables.attributes(o, None));
+        crate::archive_owners::write(model, &mut top, &mut |o| tables.attributes(o, Vec::new()));
     crate::archive_build_features::apply_environments(model, &mut top, &mut doc, &mut |k| {
         ids.keep_object(claims.environment(k))
     });
@@ -5223,13 +5412,19 @@ fn build_document(
         _ => "Inches",
     };
     // The model's previews as it carries them, else flat images. A JPEG is
-    // kept at the rows of 25, the only rows whose confirmed saves hold one;
-    // at the other rows it is left out with its own note.
+    // kept at the rows of 25, the only rows whose confirmed saves hold one,
+    // and at every row of the release the model was read from while it is the
+    // image read; elsewhere it is left out with its own note.
     let flat = archive_xml::flat_png(128, 96, [0xF0, 0xF0, 0xF0]);
     let jpeg_row = row.major_minor().0 == 25;
+    let own_release = model.release().and_then(crate::Build::of_release);
+    let own_release = own_release.is_some_and(|b| b.row().major_minor().0 == row.major_minor().0);
+    let as_read = |b: &[u8]| own_release && carried.values.read_jpeg_preview(b);
     let mut preview_entry = |b: &Option<Vec<u8>>| match b {
         Some(bytes) if bytes.starts_with(b"\x89PNG") => bytes.clone(),
-        Some(bytes) if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && jpeg_row => bytes.clone(),
+        Some(bytes) if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && (jpeg_row || as_read(bytes)) => {
+            bytes.clone()
+        }
         Some(bytes) if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) => {
             jpegs_left_out += 1;
             flat.clone()
@@ -5323,6 +5518,10 @@ fn build_document(
             "{previews_left_out} previews are of a kind this row does not hold and are left out"
         ),
         ));
+    }
+    let unknown = unknown_images(model, carried);
+    if unknown > 0 {
+        doc.notes.push(archive_xml::unknown_format_note(unknown));
     }
     if tables.lost_crossings > 0 {
         doc.notes.push(Note::counted(NoteKind::CrossingAnchor, tables.lost_crossings, format!(

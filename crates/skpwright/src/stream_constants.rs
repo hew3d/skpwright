@@ -14,7 +14,7 @@ use crate::carried::Site;
 use crate::constants::{self, stream_literal, EntityKind, Handling, OwnerKind, StreamField as F};
 use crate::release::Release;
 use crate::stream_ar::S16;
-use crate::stream_file::{Body, Drawbase, File17, Ptr, StyleVal, ITEM_WATERMARKS};
+use crate::stream_file::{Body, Dib, Drawbase, File17, Ptr, StyleVal, ITEM_WATERMARKS};
 use crate::{Owner, RawModel};
 
 /// A field that holds another value than the one written.
@@ -56,10 +56,13 @@ pub(crate) struct Found {
     axes: Vec<(u32, usize, bool, u8)>,
     /// The slot and offset of each line style.
     line_styles: Vec<(u32, usize)>,
+    /// The slot and offset of each watermark, and its background byte.
+    watermarks: Vec<(u32, usize, u8)>,
     /// Where the file holds its own fields.
     places: Vec<(F, usize)>,
-    /// The slots of the images whose quality a material holds.
-    modelled: HashSet<u32>,
+    /// The slot and offset of each space whose drawing base names a
+    /// material, and that material's slot.
+    space_materials: Vec<(u32, usize, Option<u32>)>,
 }
 
 /// The bytes of a drawing base the table names: hidden, casts, receives,
@@ -105,8 +108,9 @@ impl Found {
             textures: Vec::new(),
             axes: Vec::new(),
             line_styles: Vec::new(),
+            watermarks: Vec::new(),
             places: Vec::new(),
-            modelled: HashSet::new(),
+            space_materials: Vec::new(),
         }
     }
 
@@ -222,12 +226,15 @@ impl Found {
                 let tail = [t.tail[0], t.tail[2], t.tail[3], t.tail[4]];
                 self.bytes(F::TextTail, o, 0, &tail);
                 if t.tail[1] != u8::from(t.leader_shown == 0) {
-                    self.push(F::TextTailHidden, o, 0, &t.tail[1..2], true);
+                    self.push(F::TextTailHidden, o, 0, &t.tail[1..2], false);
                 }
             }
             Body::AttrNamed(a) => self.bytes(F::AttrNamedFour, o, 0, &a.four),
-            Body::Dib(d) if d.subtype == 1 => {
-                self.bytes(F::DibQuality, o, 0, &word(d.quality));
+            Body::Dib(d) => {
+                self.subtype(d, o);
+                if d.subtype == 1 {
+                    self.bytes(F::DibQuality, o, 0, &word(d.quality));
+                }
             }
             Body::Camera(c) => {
                 self.bytes(F::CameraOne, o, 0, &c.one.to_le_bytes());
@@ -239,8 +246,9 @@ impl Found {
                     None => self.bytes(F::MaterialSolidB, o, 0, &[m.solid_b]),
                     Some(t) => {
                         // One that holds its image in place has no such byte.
-                        if t.embedded.is_none() {
-                            self.bytes(F::TextureB, o, 0, &[t.b]);
+                        match &t.embedded {
+                            None => self.bytes(F::TextureB, o, 0, &[t.b]),
+                            Some(d) => self.subtype(d, o),
                         }
                         self.textures.push((o.0, o.1, t.c));
                         if t.attrs != Ptr::Null {
@@ -257,7 +265,8 @@ impl Found {
                 self.bytes(F::LayerColorize, o, 0, &word(l.colorize));
                 if l.internal != crate::stream_defaults::layer_internal(&l.name) {
                     let held = l.internal.text();
-                    self.push(F::LayerInternal, o, 0, held.as_bytes(), true);
+                    let lost = !is_whole(&l.internal, &held);
+                    self.push(F::LayerInternal, o, 0, held.as_bytes(), lost);
                 }
             }
             Body::LineStyle(l) => {
@@ -296,7 +305,10 @@ impl Found {
                 self.bytes(F::StyleThree, o, 0, &word(s.three));
                 self.text(F::StyleEmpty, o, &s.empty);
             }
-            Body::Watermark(w) => self.bytes(F::WatermarkZero, o, 0, &[w.zero]),
+            Body::Watermark(w) => {
+                self.bytes(F::WatermarkZero, o, 0, &[w.zero]);
+                self.watermarks.push((o.0, o.1, w.background));
+            }
             Body::BackgroundImage(b) => {
                 self.bytes(F::PhotoZero, o, 0, &word(b.zero));
                 self.bytes(F::PhotoZero2, o, 0, &word(b.zero2));
@@ -306,7 +318,6 @@ impl Found {
             Body::Vertex(_)
             | Body::EdgeUse(_)
             | Body::Loop(_)
-            | Body::Dib(_)
             | Body::VersionMap(_)
             | Body::Thumbnail(_)
             | Body::AttrContainer(_)
@@ -324,8 +335,24 @@ impl Found {
         if !s.groups.1 .0.is_empty() {
             self.push(F::SpaceGroups, o, 0, s.groups.1.text().as_bytes(), true);
         }
-        if s.drawbase != Drawbase::default() {
-            self.push(F::SpaceDrawbase, o, 0, &base_bytes(&s.drawbase), true);
+        let held = base_bytes(&s.drawbase);
+        if held != base_bytes(&Drawbase::default()) {
+            self.push(F::SpaceDrawbase, o, 0, &held, false);
+        }
+        if s.drawbase.layer != Ptr::Null {
+            self.push(F::SpaceDrawbase, o, 0, &[], true);
+        }
+        if s.drawbase.material != Ptr::Null {
+            let material = s.drawbase.material.id();
+            self.space_materials.push((o.0, o.1, material));
+        }
+    }
+
+    /// Take the subtype of an image where its first bytes do not tell it.
+    fn subtype(&mut self, d: &Dib, o: (u32, usize)) {
+        let known = crate::archive_xml::known_image_format(&d.data.0);
+        if known.map(|f| f.0) != Some(d.subtype) && !d.data.0.is_empty() {
+            self.push(F::DibSubtype, o, 0, &d.subtype.to_le_bytes(), false);
         }
     }
 
@@ -381,8 +408,12 @@ pub(crate) struct Gathered {
     /// The layers a definition's own copy of `Layer0` is, which are carried
     /// whole.
     copies: HashSet<u32>,
-    /// The face each texture placement asked for belongs to.
+    /// The face or edge each texture placement asked for belongs to.
     faces: HashMap<u32, u32>,
+    /// Each material whose JPEG is written with another object, or has a
+    /// quality above 100, so that the material does not hold it: its index,
+    /// the slot of the image and the quality.
+    qualities: Vec<(usize, u32, u32)>,
     tail_count: u32,
 }
 
@@ -431,22 +462,49 @@ pub(crate) fn gather(mut found: Found, p: &Parts<'_>) -> Gathered {
             _ => None,
         });
     if f.view_photo.id() != shown {
-        let (at, held) = (
-            place_of(&found, F::ViewPhoto),
-            f.view_photo.id().unwrap_or(0),
-        );
-        found.push(F::ViewPhoto, (0, at), 0, &held.to_le_bytes(), true);
+        let at = place_of(&found, F::ViewPhoto);
+        let held = f.view_photo.id();
+        let value = held.unwrap_or(0).to_le_bytes();
+        found.push(F::ViewPhoto, (0, at), 0, &value, held.is_some());
+    }
+    // A definition keeps the material of its space (`carried::OpaqueField`);
+    // the model's own space is stored before the materials.
+    for (slot, at, material) in std::mem::take(&mut found.space_materials) {
+        let held = material.and_then(|id| p.records.get(&id));
+        if slot == 0 || !matches!(held, Some(Body::Material(_))) {
+            found.push(F::SpaceDrawbase, (slot, at), 0, &[], true);
+        }
     }
     line_styles(&mut found, p);
-    shared_images(&mut found, p);
+    watermark_sides(&mut found, p);
     let mut out = Gathered {
         found,
         slots: HashMap::new(),
         sharing: HashMap::new(),
         copies: HashSet::new(),
         faces: HashMap::new(),
+        qualities: Vec::new(),
         tail_count: f.tail_count,
     };
+    let materials: Vec<_> = (p.ids.iter())
+        .filter_map(|id| match p.records.get(id)? {
+            Body::Material(m) => Some((*id, m.texture.as_ref().and_then(|t| t.image.id()))),
+            _ => None,
+        })
+        .collect();
+    if f.release.dib_has_quality() {
+        for (k, &(id, image)) in materials.iter().enumerate() {
+            let Some(image) = image else { continue };
+            if crate::stream_read::own_quality(id, image, p.records).is_some() {
+                continue;
+            }
+            if let Some(Body::Dib(d)) = p.records.get(&image) {
+                if d.subtype == 1 {
+                    out.qualities.push((k, image, d.quality));
+                }
+            }
+        }
+    }
     let derived = !(out.found.axes.is_empty() && out.found.textures.is_empty());
     if out.found.odd.is_empty() && !derived {
         return out;
@@ -458,10 +516,10 @@ pub(crate) fn gather(mut found: Found, p: &Parts<'_>) -> Gathered {
             slots.entry(id).or_default().push((owner, place, row));
         }
     };
-    let materials =
-        (p.ids.iter()).filter(|id| matches!(p.records.get(id), Some(Body::Material(_))));
-    for (k, &id) in materials.enumerate() {
-        add(Some(id), ConstOwner::Material(k), 0, OwnerKind::Material);
+    for (k, &(id, image)) in materials.iter().enumerate() {
+        for id in [Some(id), image] {
+            add(id, ConstOwner::Material(k), 0, OwnerKind::Material);
+        }
     }
     let layers = f.space.layers.iter();
     let layers = layers.filter(|ptr| matches!(object(ptr), Some(Body::Layer(_))));
@@ -543,13 +601,24 @@ pub(crate) fn gather(mut found: Found, p: &Parts<'_>) -> Gathered {
     let odd = out.found.odd.iter().filter(|o| o.field == F::FtcZero);
     let placements: HashSet<u32> = odd.map(|o| o.slot).collect();
     if !placements.is_empty() {
+        let mut past = HashSet::new();
         let faces: HashMap<u32, u32> = p.attributes.iter().map(|&(o, c)| (c, o)).collect();
         for (id, b) in p.records {
             let (Body::AttrContainer(c), Some(&face)) = (b, faces.get(id)) else {
                 continue;
             };
             let held = c.dictionaries.iter().filter_map(Ptr::id);
-            (out.faces).extend(held.filter(|d| placements.contains(d)).map(|d| (d, face)));
+            let held = held.filter(|id| !matches!(p.records.get(id), Some(Body::AttrNamed(_))));
+            for (nth, id) in held.enumerate().filter(|(_, id)| placements.contains(id)) {
+                out.faces.insert(id, face);
+                // The value is kept for the first placement of a holder.
+                if nth > 0 {
+                    past.insert(id);
+                }
+            }
+        }
+        for odd in out.found.odd.iter_mut().filter(|o| o.field == F::FtcZero) {
+            odd.lost |= past.contains(&odd.slot);
         }
     }
     out
@@ -622,29 +691,37 @@ fn line_styles(found: &mut Found, p: &Parts<'_>) {
     }
 }
 
-/// The qualities of images a material holds: the reader keeps that of an
-/// image written inside a material, for every material that shares it, and
-/// here for anything else that does; any other is lost.
-fn shared_images(found: &mut Found, p: &Parts<'_>) {
-    if !found.odd.iter().any(|o| o.field == F::DibQuality) {
+/// Compare the background byte of each watermark with the side of the lists
+/// it is on: the backgrounds come before the null that stands for the model,
+/// the overlays after it (§10.8).
+fn watermark_sides(found: &mut Found, p: &Parts<'_>) {
+    let held = std::mem::take(&mut found.watermarks);
+    if held.is_empty() {
         return;
     }
-    let mut held: HashMap<u32, bool> = HashMap::new();
-    for (&id, b) in p.records {
-        let Body::Material(m) = b else { continue };
-        let Some(image) = m.texture.as_ref().and_then(|t| t.image.id()) else {
+    let mut sides: HashMap<u32, [bool; 2]> = HashMap::new();
+    for id in p.styles.iter().copied().chain(p.file.current_style.id()) {
+        let Some(Body::Style(s)) = p.records.get(&id) else {
             continue;
         };
-        let modelled = crate::stream_read::own_quality(id, image, p.records).is_some();
-        *held.entry(image).or_default() |= modelled;
-    }
-    for o in found.odd.iter_mut().filter(|o| o.field == F::DibQuality) {
-        match held.get(&o.slot) {
-            Some(true) => {
-                found.modelled.insert(o.slot);
+        for item in s.items.iter().filter(|i| i.id == ITEM_WATERMARKS) {
+            let mut background = true;
+            for v in &item.values {
+                let StyleVal::Ptr(ptr) = v else { continue };
+                match ptr.id().map(|id| (id, p.records.get(&id))) {
+                    Some((id, Some(Body::Watermark(_)))) => {
+                        sides.entry(id).or_default()[usize::from(background)] = true;
+                    }
+                    _ => background = false,
+                }
             }
-            Some(false) => (o.field, o.lost) = (F::DibQualityMaterial, true),
-            None => {}
+        }
+    }
+    for (id, at, byte) in held {
+        let other = |side: usize| byte != side as u8;
+        let listed = sides.get(&id).copied().unwrap_or_default();
+        if (0..2).any(|side| listed[side] && other(side)) {
+            found.push(F::WatermarkBackground, (id, at), 0, &[byte], false);
         }
     }
 }
@@ -779,7 +856,8 @@ impl Gathered {
             .collect()
     }
 
-    /// The face a texture placement belongs to; any other object itself.
+    /// The face or edge a texture placement belongs to; any other object
+    /// itself.
     fn face(&self, slot: u32) -> u32 {
         self.faces.get(&slot).copied().unwrap_or(slot)
     }
@@ -838,14 +916,16 @@ impl Gathered {
                     _ => None,
                 });
                 if index.is_some_and(|k| u8::from(shown.contains(&k)) != held) {
-                    (self.found).push(F::TextureC, (slot, at), 0, &[held], true);
+                    (self.found).push(F::TextureC, (slot, at), 0, &[held], false);
                 }
             }
         }
-        let (release, held) = (self.found.release, self.tail_count);
-        if release.has_tail_count() && held != crate::stream_build::tail_count(model) {
-            let at = place_of(&self.found, F::TailCount);
-            (self.found).push(F::TailCount, (0, at), 0, &held.to_le_bytes(), true);
+        let held = self.tail_count;
+        let read = self.found.places.iter().find(|x| x.0 == F::TailCount);
+        if let Some(&(_, at)) = read {
+            if held != crate::stream_build::tail_count(model) {
+                (self.found).push(F::TailCount, (0, at), 0, &held.to_le_bytes(), false);
+            }
         }
     }
 
@@ -855,6 +935,17 @@ impl Gathered {
     pub(crate) fn settle(mut self, model: &RawModel, places: &Places, reader: &mut Reader) {
         self.derived(model, places);
         let mut lists = Lists::of(model);
+        let row = row_of(F::DibQualityMaterial, None);
+        for (k, image, quality) in std::mem::take(&mut self.qualities) {
+            let odd = self.found.odd.iter();
+            let mut odd = odd.filter(|o| o.field == F::DibQuality && o.slot == image);
+            let key = ConstKey {
+                table: TableId::Stream(row),
+                owner: ConstOwner::Material(k),
+                ordinal: 0,
+            };
+            reader.keep(key, odd.next().map_or(0, |o| o.at), &quality.to_le_bytes());
+        }
         for odd in std::mem::take(&mut self.found.odd) {
             // The reader clears the pointer of a carried copy.
             if self.copies.contains(&odd.slot) && odd.field != F::LayerZero {
@@ -893,6 +984,11 @@ impl Gathered {
                     _ => {
                         for &(owner, place, kind) in self.slots.get(&odd.slot).into_iter().flatten()
                         {
+                            // The material holds it, or it is kept above.
+                            if odd.field == F::DibQuality && kind == OwnerKind::Material {
+                                keep(&[]);
+                                continue;
+                            }
                             let row = row_of(odd.field, Some(kind));
                             let mut keys = vec![key(row, owner, place)];
                             if kind == OwnerKind::Style && place < STROKES {
@@ -904,9 +1000,7 @@ impl Gathered {
                     }
                 }
             }
-            // The material holds that of an image nothing else has.
-            let modelled = odd.field == F::DibQuality && self.found.modelled.contains(&odd.slot);
-            if !kept && !modelled {
+            if !kept {
                 let class = constants::STREAM[first].class;
                 reader.report(class, odd.at, odd.value.len());
             }
@@ -1171,6 +1265,208 @@ mod tests {
         assert_eq!((held(&bytes, class), n), (vec![value.to_vec()], 0));
     }
 
+    /// The qualities of the materials' images `bytes` holds, one for each
+    /// image object, and the one each material shows once read.
+    fn qualities(bytes: &[u8]) -> (Vec<Vec<u8>>, Vec<Option<u32>>) {
+        let m = RawModel::parse(bytes).unwrap();
+        let shown = (m.materials.iter()).filter_map(|m| match m {
+            crate::Material::Textured { jpeg_quality, .. } => Some(*jpeg_quality),
+            _ => None,
+        });
+        (
+            held(bytes, "constant material Dib.quality"),
+            shown.collect(),
+        )
+    }
+
+    /// The quality of a shared image is each material's: it outlives the one
+    /// that holds it, an edit of the other leaves the image shared, and the
+    /// 2021+ container stores it for each. None of that is unusual.
+    #[test]
+    fn a_shared_quality_is_that_of_each_material() {
+        let mut m = crate::Model::parse(&corpus("2017/box.skp")).unwrap();
+        for name in ["one", "two"] {
+            m.add_textured_material(name, jpeg(4), [1.0, 1.0]).unwrap();
+        }
+        let file = written(&m.raw, Release::R2017).0;
+        let value = 80u32.to_le_bytes();
+        let class = "constant material Dib.quality";
+        let file = patch_constant(&file, class, 0, &value).unwrap();
+        let read = crate::Model::parse(&file).unwrap();
+        let unusual = |d: &&Diagnostic| matches!(d, Diagnostic::UnusualValue { .. });
+        assert_eq!(read.diagnostics().iter().filter(unusual).count(), 0);
+        let named = |m: &crate::Model, name: &str| {
+            let mut all = m.materials();
+            all.find(|&id| m.material(id).unwrap().name() == name)
+                .unwrap()
+        };
+
+        let mut m = read.clone();
+        let (one, two) = (named(&m, "one"), named(&m, "two"));
+        m.material_mut(two).unwrap().set_opacity(0.5).unwrap();
+        let (bytes, n) = written(&m.raw, Release::R2017);
+        assert_eq!((held(&bytes, class), n), (vec![value.to_vec()], 0));
+
+        let mut m = read.clone();
+        m.remove_material(one).unwrap();
+        let (bytes, n) = written(&m.raw, Release::R2017);
+        assert_eq!((held(&bytes, class), n), (vec![value.to_vec()], 0));
+
+        let options = crate::WriteOptions::new().release(Release::R2027);
+        let out = read.to_bytes(&options).unwrap();
+        let kind = NoteKind::CarriedValueReplaced(CarriedFamily::Constant);
+        assert!(
+            out.notes.iter().all(|n| n.kind() != kind),
+            "{:?}",
+            out.notes
+        );
+        assert_eq!(qualities(&out.bytes).1, [Some(80); 2]);
+        // A release without qualities says so of them all, once.
+        assert_eq!(written(&read.raw, Release::R5).1, 0);
+    }
+
+    /// Two image records equal in all a record holds stay two, whichever
+    /// material is first; an image that is edited is one of its own.
+    #[test]
+    fn equal_image_records_stay_apart() {
+        let class = "constant material Dib.quality";
+        let mut m = crate::Model::parse(&corpus("2017/box.skp")).unwrap();
+        for (name, quality) in [("one", 70), ("two", 80), ("three", 70)] {
+            m.add_textured_material(name, jpeg(4), [1.0, 1.0]).unwrap();
+            if let Some(crate::Material::Textured { jpeg_quality, .. }) = m.raw.materials.last_mut()
+            {
+                *jpeg_quality = Some(quality);
+            }
+        }
+        // `three` shares the image of `one`; the patch makes `two` its equal.
+        let file = written(&m.raw, Release::R2017).0;
+        assert_eq!(held(&file, class).len(), 2);
+        let file = patch_constant(&file, class, 1, &70u32.to_le_bytes()).unwrap();
+        let mut read = RawModel::parse(&file).unwrap();
+        assert_eq!(held(&written(&read, Release::R2017).0, class).len(), 2);
+        read.materials.reverse();
+        assert_eq!(held(&written(&read, Release::R2017).0, class).len(), 2);
+    }
+
+    /// Two image records of equal bytes stay two under materials of one name.
+    #[test]
+    fn equal_images_of_materials_of_one_name_stay_apart() {
+        let class = "constant material Dib.quality";
+        let mut m = crate::Model::parse(&corpus("2017/box.skp")).unwrap();
+        for (name, quality) in [("one", 70), ("two", 80)] {
+            m.add_textured_material(name, jpeg(4), [1.0, 1.0]).unwrap();
+            if let Some(crate::Material::Textured { jpeg_quality, .. }) = m.raw.materials.last_mut()
+            {
+                *jpeg_quality = Some(quality);
+            }
+        }
+        let file = written(&m.raw, Release::R2017).0;
+        let mut file = patch_constant(&file, class, 1, &70u32.to_le_bytes()).unwrap();
+        let [first, second] = ["one", "two"].map(|name| {
+            let units = name.encode_utf16().flat_map(u16::to_le_bytes);
+            [0xff, 0xfe, 0xff, 3].into_iter().chain(units).collect()
+        }) as [Vec<u8>; 2];
+        let at: Vec<usize> = (0..file.len())
+            .filter(|&i| file[i..].starts_with(&second))
+            .collect();
+        assert!(!at.is_empty(), "the name is stored");
+        for i in at {
+            file[i..i + first.len()].copy_from_slice(&first);
+        }
+        let mut read = RawModel::parse(&file).unwrap();
+        let one = |m: &&crate::Material| matches!(m, crate::Material::Textured { name, .. } if name == "one");
+        let named = read.materials.iter().filter(one);
+        assert_eq!((named.count(), held(&file, class).len()), (2, 2), "premise");
+        assert_eq!(held(&written(&read, Release::R2017).0, class).len(), 2);
+        read.materials.reverse();
+        assert_eq!(held(&written(&read, Release::R2017).0, class).len(), 2);
+    }
+
+    /// An image whose subtype is kept is not taken for a JPEG, whatever the
+    /// one written before it was.
+    #[test]
+    fn an_image_of_a_kept_subtype_is_not_noted_as_unknown() {
+        let mut m = crate::Model::parse(&corpus("2017/box.skp")).unwrap();
+        for (name, byte) in [("one", 1), ("two", 2)] {
+            m.add_textured_material(name, jpeg(4), [1.0, 1.0]).unwrap();
+            if let Some(crate::Material::Textured { image_bytes, .. }) = m.raw.materials.last_mut()
+            {
+                *image_bytes = Some(vec![byte; 30]);
+            }
+        }
+        for release in [Release::R2017, Release::R5] {
+            let unknown = |m: &RawModel| {
+                let built = crate::stream_build::from_model_for(m, release).unwrap();
+                (built.notes.iter())
+                    .find(|n| n.kind() == NoteKind::UnknownImageFormat)
+                    .and_then(|n| n.count())
+            };
+            assert_eq!(unknown(&m.raw), Some(2), "{release:?}");
+            let mut read = RawModel::parse(&written(&m.raw, release).0).unwrap();
+            assert_eq!(unknown(&read), None, "{release:?}: as read");
+            // The first is another image now, the second is as read.
+            let first = read.materials.iter_mut().find_map(|m| match m {
+                crate::Material::Textured { image_bytes, .. } => Some(image_bytes),
+                _ => None,
+            });
+            *first.unwrap() = Some(vec![3; 30]);
+            assert_eq!(unknown(&read), Some(1), "{release:?}: edited");
+        }
+    }
+
+    /// The quality of an image is that of every watermark on it, of one
+    /// style too.
+    #[test]
+    fn watermarks_on_one_image_share_its_quality() {
+        let mut m = RawModel::parse(&corpus("pairs/make2017/style-wm-pos-9.skp")).unwrap();
+        m.watermarks[0].image_bytes = Some(jpeg(1));
+        let mut other = m.watermarks[0].clone();
+        other.name = "other".into();
+        m.watermarks.push(other);
+        let class = "constant Dib.quality";
+        let (file, _) = written(&m, Release::R2017);
+        let of_jpeg = |b: &[u8]| held(b, class).len();
+        let images = of_jpeg(&file);
+        let value = 96u32.to_le_bytes();
+        let k = (0..images)
+            .find(|&k| {
+                let m = patched(&file, class, k, &value);
+                owners(&m)
+                    .iter()
+                    .any(|o| o.1 < STROKES && o.0 == ConstOwner::File)
+            })
+            .unwrap();
+        let m = patched(&file, class, k, &value);
+        let (bytes, n) = written(&m, Release::R2017);
+        assert_eq!((of_jpeg(&bytes), n), (images, 0));
+        assert_eq!(held(&bytes, class)[k], value);
+    }
+
+    /// The lock of a space has no place before release 5; the other bytes do.
+    #[test]
+    fn a_space_lock_is_counted_where_it_is_not_stored() {
+        let class = "constant Space.drawbase";
+        for (value, lost) in [([1, 1, 1, 0, 0, 0], 0), ([1, 1, 1, 0, 0, 1], 1)] {
+            let m = patched(&corpus("2017/box.skp"), class, 0, &value);
+            let (bytes, n) = written(&m, Release::R4);
+            assert_eq!((held(&bytes, class)[0][0], n), (1, lost));
+        }
+    }
+
+    /// Of other section planes the tail count read is not written, the
+    /// model's own is, and the note counts it.
+    #[test]
+    fn the_tail_count_goes_by_the_section_planes() {
+        let class = "constant File17.tail_count";
+        let mut m = patched(&corpus("2018/section-plane.skp"), class, 0, &[9, 0, 0, 0]);
+        let (bytes, n) = written(&m, Release::R2018);
+        assert_eq!((held(&bytes, class)[0][0], n), (9, 0));
+        let run = (m.geometry.iter_mut()).find(|r| !r.sections.is_empty());
+        run.unwrap().sections[0].symbol = "7".into();
+        let (bytes, n) = written(&m, Release::R2018);
+        assert_eq!((held(&bytes, class)[0][0], n), (2, 1));
+    }
+
     /// Of a face with a hole, the first byte of each loop is compared with
     /// the loop's place, the outer one being set.
     #[test]
@@ -1351,5 +1647,38 @@ mod tests {
         let m = RawModel::parse(&f.write().unwrap()).unwrap();
         assert_eq!(lost(&m).len(), 1);
         assert_eq!(owners(&m), []);
+    }
+
+    /// The word of a holder's first texture placement is kept, on a face and
+    /// on an edge; that of a later one has no place and is reported.
+    #[test]
+    fn the_word_of_a_later_placement_is_reported() {
+        let class = "constant Ftc17.zero";
+        for on_edge in [false, true] {
+            let mut m = RawModel::parse(&corpus("2017/box.skp")).unwrap();
+            let run = (m.geometry.iter())
+                .position(|r| r.mesh.faces.len() == 6)
+                .unwrap();
+            for f in m.geometry.iter_mut().flat_map(|r| &mut r.mesh.faces) {
+                f.textures = Box::default();
+            }
+            let two = vec![crate::FaceTexture::identity(); 2];
+            if on_edge {
+                m.edge_textures.insert(Owner::Edge(run, 3), two);
+            } else {
+                m.geometry[run].mesh.faces[2].textures = two.into();
+            }
+            let bytes = written(&m, Release::R2017).0;
+            assert_eq!(held(&bytes, class).len(), 2);
+
+            let m = patched(&bytes, class, 0, &[5, 0, 0, 0]);
+            assert_eq!((owners(&m).len(), lost(&m).len()), (1, 0));
+            let (back, count) = written(&m, Release::R2017);
+            assert_eq!((held(&back, class)[0][0], count), (5, 0));
+
+            let m = patched(&bytes, class, 1, &[5, 0, 0, 0]);
+            assert_eq!(owners(&m), []);
+            assert_eq!(lost(&m), [format!("{class} holds another value")]);
+        }
     }
 }

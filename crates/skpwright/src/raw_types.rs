@@ -263,7 +263,7 @@ pub struct Arc {
     pub x_axis_m: [f64; 3],
     pub y_axis_m: [f64; 3],
     pub radius_m: f64,
-    /// The inches given for the lengths above, when a caller set them.
+    /// The inches of the lengths above as read, or as a caller set them.
     pub twins: ArcTwins,
     pub start_rad: f64,
     pub end_rad: f64,

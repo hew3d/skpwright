@@ -17,7 +17,11 @@
 //! - a file that reads: `verify` passes, and a stream file reads whole by
 //!   the grammar with no desync, some definition or geometry, a camera,
 //!   and an edge or an arc on every radial dimension, or an archive file
-//!   parses with some definition or geometry.
+//!   parses with some definition or geometry;
+//! - a stream file that reads in part (a `Skipped` or other desync
+//!   diagnostic; a kept `UnusualValue` is not one) and misses nothing
+//!   else, whose SHA-256 is listed `in-part` in
+//!   `tests/census_exceptions.txt`.
 //!
 //! It fails on a panic, a file that takes over 120 seconds, a file whose
 //! `verify` passes and that misses any condition above, a refused file
@@ -35,6 +39,8 @@
 //! name no file.
 
 mod common;
+#[path = "common/census_directory.rs"]
+mod directory;
 
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -93,7 +99,17 @@ enum Outcome {
     Refused(String),
     ReadStream,
     ReadArchive,
+    /// A stream file that reads with a desync diagnostic, which is held.
+    InPart(String),
     Failure(String),
+}
+
+/// The first diagnostic that says part of the file was lost.
+fn desync_of(diagnostics: &[Diagnostic]) -> Option<String> {
+    diagnostics
+        .iter()
+        .find(|d| d.is_desync())
+        .map(|d| format!("{d:?}"))
 }
 
 fn facts(data: &[u8]) -> Facts {
@@ -104,11 +120,7 @@ fn facts(data: &[u8]) -> Facts {
                 .diagnostics
                 .iter()
                 .any(|d| matches!(d, Diagnostic::WholeFile)),
-            desync: m
-                .diagnostics
-                .iter()
-                .find(|d| d.is_desync())
-                .map(|d| format!("{d:?}")),
+            desync: desync_of(&m.diagnostics),
             drawn: !m.definitions.is_empty() || !m.geometry.is_empty(),
             camera: m.camera.is_some(),
             // A radial dimension names an edge of the measured curve, or holds
@@ -155,9 +167,6 @@ fn classify(f: &Facts) -> Outcome {
     if stream && !c.whole {
         return fail("not read whole by the grammar");
     }
-    if let (true, Some(d)) = (stream, &c.desync) {
-        return fail(&format!("desync: {d}"));
-    }
     if !c.drawn {
         return fail("no definitions and no geometry");
     }
@@ -172,14 +181,18 @@ fn classify(f: &Facts) -> Outcome {
             "radial dimension {pid} has neither an edge nor an arc"
         ));
     }
-    Outcome::ReadStream
+    match &c.desync {
+        Some(d) => Outcome::InPart(d.clone()),
+        None => Outcome::ReadStream,
+    }
 }
 
-/// Why `outcome` of a file that is or is not on the exceptions list fails
-/// the run, if it does.
-fn complaint(outcome: &Outcome, listed: bool) -> Option<String> {
+/// Why `outcome` fails the run, if it does, for a file that is or is not
+/// on the list of refusals (`listed`) and of partial reads (`in_part`).
+fn complaint(outcome: &Outcome, listed: bool, in_part: bool) -> Option<String> {
     match outcome {
         Outcome::Failure(m) => Some(m.clone()),
+        Outcome::InPart(d) if !in_part => Some(format!("desync: {d}")),
         Outcome::Refused(m) if !listed => {
             Some(format!("refused and not on the exceptions list: {m}"))
         }
@@ -294,6 +307,16 @@ fn exceptions() -> Vec<String> {
         .collect()
 }
 
+/// The hashes of the census exceptions listed as read in part.
+fn in_part_exceptions() -> BTreeSet<String> {
+    directory::parse_exceptions(include_str!("census_exceptions.txt"))
+        .expect("tests/census_exceptions.txt")
+        .into_iter()
+        .filter(|(_, e)| e.outcome == directory::Outcome::InPart)
+        .map(|(hash, _)| hash)
+        .collect()
+}
+
 #[test]
 fn every_external_model_reads_or_is_refused_as_expected() {
     let Some(dir) = std::env::var_os("SKPWRIGHT_EXTERNAL_MODELS") else {
@@ -302,6 +325,7 @@ fn every_external_model_reads_or_is_refused_as_expected() {
     };
     let large = std::env::var_os("SKPWRIGHT_EXTERNAL_LARGE").is_some_and(|v| v == "1");
     let listed: BTreeSet<String> = exceptions().into_iter().collect();
+    let partial = in_part_exceptions();
     let (files, unlisted) = walk(PathBuf::from(dir));
 
     let next = AtomicUsize::new(0);
@@ -323,7 +347,7 @@ fn every_external_model_reads_or_is_refused_as_expected() {
     results.sort_by_key(|r| r.0);
 
     let (mut skipped, mut not_sketchup, mut refused, mut refused_listed) = (0, 0, 0, 0);
-    let (mut stream, mut archive) = (0, 0);
+    let (mut stream, mut archive, mut in_part) = (0, 0, 0);
     let mut failures: Vec<String> = unlisted;
     for (i, examined) in &results {
         let Examined::Done { hash, outcome } = examined else {
@@ -339,9 +363,14 @@ fn every_external_model_reads_or_is_refused_as_expected() {
             }
             Outcome::ReadStream => stream += 1,
             Outcome::ReadArchive => archive += 1,
+            Outcome::InPart(_) if partial.contains(hash) => {
+                stream += 1;
+                in_part += 1;
+            }
+            Outcome::InPart(_) => {}
             Outcome::Failure(_) => {}
         }
-        if let Some(message) = complaint(outcome, on_list) {
+        if let Some(message) = complaint(outcome, on_list, partial.contains(hash)) {
             failures.push(format!("{hash}  {}: {message}", files[*i].display()));
         }
     }
@@ -361,6 +390,7 @@ fn every_external_model_reads_or_is_refused_as_expected() {
     println!("read                     {read}");
     println!("  stream                 {stream}");
     println!("  archive                {archive}");
+    println!("  in part, listed        {in_part}");
     println!("failures                 {}", failures.len());
     for f in &failures {
         println!("{f}");
@@ -431,7 +461,7 @@ fn the_classifier_fails_a_verified_file_that_misses_a_check() {
             let mut f = sound(container);
             spoil(f.parse.as_mut().unwrap());
             assert_eq!(
-                matches!(classify(&f), Outcome::Failure(_)),
+                matches!(classify(&f), Outcome::Failure(_) | Outcome::InPart(_)),
                 container == Container::Stream || *archive_too,
                 "check {i}, {container:?}"
             );
@@ -442,14 +472,38 @@ fn the_classifier_fails_a_verified_file_that_misses_a_check() {
 #[test]
 fn the_exceptions_list_bounds_the_refusals_both_ways() {
     let refused = Outcome::Refused("no".to_string());
-    assert!(complaint(&refused, false).is_some());
-    assert!(complaint(&refused, true).is_none());
+    assert!(complaint(&refused, false, false).is_some());
+    assert!(complaint(&refused, true, false).is_none());
     for read in [Outcome::ReadStream, Outcome::ReadArchive] {
-        assert!(complaint(&read, false).is_none());
-        assert!(complaint(&read, true).is_some());
+        assert!(complaint(&read, false, false).is_none());
+        assert!(complaint(&read, true, false).is_some());
     }
-    assert!(complaint(&Outcome::NotSketchUp, false).is_none());
-    assert!(complaint(&Outcome::Failure("x".to_string()), true).is_some());
+    assert!(complaint(&Outcome::NotSketchUp, false, false).is_none());
+    assert!(complaint(&Outcome::Failure("x".to_string()), true, false).is_some());
+}
+
+#[test]
+fn only_an_unlisted_skip_fails_a_read() {
+    let kept = Diagnostic::UnusualValue {
+        class: "x".to_string(),
+        at: 0,
+        count: 1,
+    };
+    let skipped = Diagnostic::Skipped {
+        class: "face".to_string(),
+        at: 0,
+        bytes: 0,
+    };
+    assert_eq!(desync_of(std::slice::from_ref(&kept)), None);
+
+    let mut f = sound(Container::Stream);
+    f.parse.as_mut().unwrap().desync = desync_of(&[kept, skipped]);
+    let outcome = classify(&f);
+    assert!(matches!(outcome, Outcome::InPart(_)), "{outcome:?}");
+    assert!(complaint(&outcome, false, false).is_some());
+    assert!(complaint(&outcome, false, true).is_none());
+    // A file listed as refused is not excused a skip.
+    assert!(complaint(&outcome, true, false).is_some());
 }
 
 #[test]
@@ -471,8 +525,8 @@ fn a_file_with_the_header_and_no_container_is_refused() {
         assert!(!has_header(&data[..data.len() - 1]));
         let outcome = examine(data);
         assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?}");
-        assert!(complaint(&outcome, false).is_some());
-        assert!(complaint(&outcome, true).is_none());
+        assert!(complaint(&outcome, false, false).is_some());
+        assert!(complaint(&outcome, true, false).is_none());
     }
     // Whether or not such a file parses.
     let mut f = sound(Container::Unknown);

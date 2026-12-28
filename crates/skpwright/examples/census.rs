@@ -17,7 +17,18 @@
 //! then one `# unusual <class>` line per class of unusual value read (files,
 //! values and two example files) and one `# constant skipped <class>` line
 //! per class of constant read as lost, both over skipped files too.
-//! `--summary` prints the aggregate, the notes and those two only.
+//! A file read in part is compared too: `# skipped` names it, for what the
+//! read skipped, and it counts as compared. A file whose differences
+//! `tests/census_differences.txt` names is held to that list: the named ones
+//! are allowed, and a line of the list that no longer applies is a loss.
+//! Where `tests/census_exceptions.txt` lists the file as `named`,
+//! `# skipped` says `named differences`.
+//! `--summary` prints the aggregate, the notes and those two only, and the
+//! number of files of each outcome.
+//!
+//! Each file's leaves are kept under `SKPWRIGHT_CENSUS_SCRATCH` (default:
+//! the system's temporary directory) while it is compared.
+//! `SKPWRIGHT_CENSUS_TRACE=1` prints the memory used after each pass.
 //!
 //! ```text
 //! cargo run --release -p skpwright --features unstable --example census -- catalogue PATH...
@@ -30,11 +41,18 @@
 
 #[path = "../tests/common/census.rs"]
 mod census;
+#[path = "../tests/common/census_directory.rs"]
+mod directory;
+#[path = "../tests/common/pinned.rs"]
+mod pinned;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
-use census::{census, corpus_root, show, skp_files, Class, Reported, Skip, Tally};
+use census::{
+    census, corpus_root, excuse_listed, show, skp_files, Class, Reported, Skip, Tally, NOT_SKETCHUP,
+};
+use directory::Outcome;
 
 /// The tables of `archive_catalogue.rs` from `files` and their writes. The
 /// pair (0x7158, 0x2135) of `MODEL_PAIRS` is added there by hand and is not
@@ -51,7 +69,7 @@ fn catalogue(files: &[PathBuf]) {
             }
         }
     };
-    let env = skpwright::WriteEnv::new(0, 0);
+    let env = skpwright::WriteEnv::new(census::CLOCK, 0);
     let (mut read, mut written) = (0, 0);
     for f in files {
         let Ok(bytes) = std::fs::read(f) else {
@@ -181,6 +199,12 @@ fn main() {
     let mut compared = 0;
     let mut losses = 0;
     let mut skipped: Vec<String> = Vec::new();
+    let mut in_part: Vec<String> = Vec::new();
+    let mut named: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    let exceptions = directory::parse_exceptions(include_str!("../tests/census_exceptions.txt"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut outcomes: Vec<(String, Outcome)> = Vec::new();
     let mut notes: std::collections::BTreeMap<String, (usize, String)> = Default::default();
     let (mut unusual, mut lost) = (Classes::new(), Classes::new());
     let mut report = |r: &Reported, name: &str| {
@@ -197,27 +221,52 @@ fn main() {
             }
         };
         let got = catch_unwind(AssertUnwindSafe(|| census(&bytes, via, &name)));
-        let c = match got {
+        let mut c = match got {
             Ok(Ok(c)) => c,
             Ok(Err(s)) => {
                 if let Some(r) = s.reported() {
                     report(r, &name);
                 }
+                outcomes.push((
+                    name.clone(),
+                    match &s {
+                        Skip::Refused(why) if why == NOT_SKETCHUP => Outcome::NotSketchUp,
+                        Skip::Refused(_) => Outcome::Refused,
+                        Skip::NotWritten(_, r) if !r.in_part => Outcome::NotWritten,
+                        _ => Outcome::Loss,
+                    },
+                ));
                 skipped.push(match s {
-                    Skip::InPart(_) => format!("{name}\tread in part"),
+                    Skip::Refused(why) if why == NOT_SKETCHUP => format!("{name}\t{why}"),
                     Skip::Refused(why) => format!("{name}\trefused: {why}"),
+                    Skip::NotWritten(why, r) if r.in_part => {
+                        format!("{name}\tread in part, not written: {why}")
+                    }
                     Skip::NotWritten(why, _) => format!("{name}\tnot written: {why}"),
                     Skip::NoLeaves(why, _) => format!("{name}\tno leaves: {why}"),
                 });
                 continue;
             }
             Err(_) => {
+                outcomes.push((name.clone(), Outcome::Loss));
                 skipped.push(format!("{name}\tpanicked"));
                 continue;
             }
         };
         compared += 1;
         report(&c.reported, &name);
+        let hash = pinned::sha256(&bytes);
+        let mut unmet = excuse_listed(&hash, c.in_part, &mut c.diffs);
+        if via {
+            // The list is of a write at the file's own release.
+            unmet.clear();
+        }
+        let listed = (exceptions.get(&hash)).is_some_and(|e| e.outcome == Outcome::Named);
+        if listed {
+            named.push(name.clone());
+        } else if c.in_part {
+            in_part.push(name.clone());
+        }
         let mut kinds: Vec<String> = c.notes.iter().map(|k| format!("{k:?}")).collect();
         kinds.sort();
         kinds.dedup();
@@ -238,12 +287,24 @@ fn main() {
                 );
             }
         }
-        losses += c.diffs.iter().filter(|d| d.class == Class::Loss).count();
+        let lost_here = c.diffs.iter().filter(|d| d.class == Class::Loss).count() + unmet.len();
+        stale.extend(unmet.iter().map(|why| format!("{why}\t{name}")));
+        losses += lost_here;
+        let outcome = match lost_here {
+            0 if listed => Outcome::Named,
+            0 if c.in_part => Outcome::InPart,
+            0 => Outcome::Clean,
+            _ => Outcome::Loss,
+        };
+        outcomes.push((name.clone(), outcome));
         tally.add(&name, &c.diffs);
     }
     println!("# aggregate: class, files, occurrences, kind, path, sample, examples");
     for l in tally.lines() {
         println!("{l}");
+    }
+    for s in &stale {
+        println!("Loss\tcensus_differences.txt\t{s}");
     }
     for (k, (n, example)) in &notes {
         println!("# note\t{k}\t{n} files\t{example}");
@@ -256,6 +317,17 @@ fn main() {
     }
     for s in &skipped {
         println!("# skipped\t{s}");
+    }
+    for name in &in_part {
+        println!("# skipped\t{name}\tread in part");
+    }
+    for name in &named {
+        println!("# skipped\t{name}\tnamed differences");
+    }
+    if summary {
+        for (outcome, n) in directory::totals(&outcomes) {
+            println!("# outcome\t{}\t{n}", outcome.name());
+        }
     }
     println!(
         "# {compared} compared, {} skipped, {losses} losses",

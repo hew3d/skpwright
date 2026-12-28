@@ -113,7 +113,7 @@ fn the_stream_files_keep_their_scene_word() {
     let files = flagged_files();
     assert_eq!(
         files.len(),
-        15,
+        16,
         "{:#?}",
         files.iter().map(|f| &f.0).collect::<Vec<_>>()
     );

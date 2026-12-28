@@ -69,7 +69,7 @@ fn main() {
                         "back": name_of(&m, f.back_material),
                         "layer": layer_of(&m, f.layer),
                         "hidden": f.hidden,
-                        "texture": f.texture.as_ref().map(|t| json!({
+                        "texture": f.textures.first().map(|t| json!({
                             "front": t.front, "back": t.back,
                             "front_extra": t.front_extra, "back_extra": t.back_extra,
                             "front_pins": t.front_pins, "back_pins": t.back_pins,

@@ -6,6 +6,7 @@
 
 use crate::builds::Held;
 use crate::builds::Row;
+use crate::carried::file_values::OwnItems;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
@@ -587,7 +588,8 @@ pub(crate) struct ViewSettings<'a> {
 /// document adds beyond the rendering-option table at their constant
 /// values. With `view` `None` the document holds the style's own settings
 /// alone, as the modified flag compares them. The color items named in
-/// `old_colours` take variant type 5.
+/// `old_colours` take variant type 5. `own` says which items a document read
+/// at this row keeps, whatever the row holds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn style_xml(
     row: &Row,
@@ -599,7 +601,9 @@ pub(crate) fn style_xml(
     strokes: Option<&crate::Strokes>,
     view: Option<ViewSettings<'_>>,
     old_colours: Option<&BTreeSet<u32>>,
+    own: OwnItems<'_>,
 ) -> String {
+    let holds = |id: u32| own.holds(id, row.style_item(id) != Held::No);
     // (id, variant type, text)
     let mut items: Vec<(u32, u32, String)> = Vec::new();
     for (field, value) in RO_FIELDS.iter().zip(ro.values()) {
@@ -646,7 +650,7 @@ pub(crate) fn style_xml(
         .into_iter()
         .chain(crate::builds::STYLE_CONSTANTS_BEFORE_26)
     {
-        if row.style_item(id) == Held::Required && have.insert(id) {
+        if own.holds(id, row.style_item(id) == Held::Required) && have.insert(id) {
             items.push((id, ty, text.to_string()));
         }
     }
@@ -656,7 +660,7 @@ pub(crate) fn style_xml(
         let (ty, text) = ro_item(RoKind::Bool, RoValue::Bool(false));
         items.push((7010, ty, text));
     }
-    items.retain(|i| row.style_item(i.0) != Held::No);
+    items.retain(|i| holds(i.0));
     items.sort_by_key(|i| i.0);
     for (id, ty, _) in &mut items {
         if *ty == 4 && old_colours.is_some_and(|c| c.contains(id)) {
@@ -671,16 +675,16 @@ pub(crate) fn style_xml(
         esc(name),
         esc(desc)
     ));
-    let mut wrote_5001 = false;
+    let mut wrote_5001 = watermarks.is_empty() && !own.holds(5001, true);
     let mut wrote_strokes = strokes.is_none();
-    let mut hatch = view.filter(|_| row.style_item(7019) != Held::No);
+    let mut hatch = view.filter(|_| holds(7019));
     for (id, ty, text) in &items {
         if *id > crate::stream_file::ITEM_STROKES && !wrote_strokes {
             out.push_str(&strokes_item(row, strokes.unwrap()));
             wrote_strokes = true;
         }
         if *id > 5001 && !wrote_5001 {
-            out.push_str(&watermark_item(row, watermarks));
+            out.push_str(&watermark_item(row, watermarks, own));
             wrote_5001 = true;
         }
         if *id > 7019 {
@@ -699,7 +703,7 @@ pub(crate) fn style_xml(
         out.push_str(&strokes_item(row, strokes.unwrap()));
     }
     if !wrote_5001 {
-        out.push_str(&watermark_item(row, watermarks));
+        out.push_str(&watermark_item(row, watermarks, own));
     }
     out.push_str("  </sty:style>\n</styleDocument>\n");
     out
@@ -774,14 +778,14 @@ fn strokes_item(row: &Row, st: &crate::Strokes) -> String {
     s
 }
 
-/// A watermark of a style document, its image's archive path, the
+/// A watermark of a style document with the time to write, its image's archive path, the
 /// `file_name` carried for it (without one the entry name is written),
 /// its image's `id` and its `info_found`.
 pub(crate) type WatermarkEntry<'a> = (Watermark, String, Option<&'a str>, u32, &'a str);
 
 /// Item 5001: the watermark list, backgrounds before the `<MODEL SPACE>`
 /// separator and overlays after it.
-fn watermark_item(row: &Row, watermarks: &[WatermarkEntry<'_>]) -> String {
+fn watermark_item(row: &Row, watermarks: &[WatermarkEntry<'_>], own: OwnItems<'_>) -> String {
     let mut s = String::new();
     s.push_str("    <sty:item id=\"5001\">\n      <t:variant type=\"13\" xmlns:n0=\"http://sketchup.google.com/schemas/sketchup/1.0/wmlist\">\n");
     // A style without watermarks holds an empty list, without the
@@ -798,7 +802,7 @@ fn watermark_item(row: &Row, watermarks: &[WatermarkEntry<'_>]) -> String {
         let info_found = esc(info_found);
         let file = file.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
         let (fitting, stretch) = fitting_of(w);
-        let types = if row.since(FITTING_SINCE) {
+        let types = if own.fitting(row.since(FITTING_SINCE)) {
             format!(" fittingType=\"{fitting}\" stretchType=\"{stretch}\"")
         } else {
             String::new()
@@ -816,7 +820,7 @@ fn watermark_item(row: &Row, watermarks: &[WatermarkEntry<'_>]) -> String {
              \x20           </n0:screenimage>\n",
             esc(&w.name),
             esc(&w.source_file),
-            watermark_time(w),
+            w.time,
             w.position,
             w.tiled as u8,
             w.stretched as u8,
@@ -853,16 +857,6 @@ pub(crate) fn fitting_of(w: &Watermark) -> (u32, u32) {
         2
     };
     (fitting, w.keep_aspect_ratio as u32)
-}
-
-/// The file time a watermark record carries: the model's, or the write
-/// time when the model has none.
-pub(crate) fn watermark_time(w: &Watermark) -> u32 {
-    if w.time != 0 {
-        w.time
-    } else {
-        now_secs()
-    }
 }
 
 pub(crate) fn now_secs() -> u32 {
@@ -917,10 +911,11 @@ fn adler32(data: &[u8]) -> u32 {
 
 /// The format of an image, as its first bytes tell it: the type a 2017
 /// image object and a `0x2329` record carry (§8.2) and the extension of
-/// a file of the format. The types are 1 JPEG, 2 BMP, 3 TIFF, 4 PNG and
-/// 7 TGA, which has no signature and is known by its header's fields.
-/// An image of no known format is taken for a JPEG, as before.
-pub(crate) fn image_format(bytes: &[u8]) -> (u32, &'static str) {
+/// a file of the format. The types are 1 JPEG, 2 BMP, 3 TIFF, 4 PNG,
+/// 5 GIF (candidate: one file outside the corpus) and 7 TGA, which has no
+/// signature and is known by its header's fields. `None` for bytes that
+/// tell no format.
+pub(crate) fn known_image_format(bytes: &[u8]) -> Option<(u32, &'static str)> {
     let tga = || {
         // No identifier, no colour map, true colour (plain or packed),
         // 24 or 32 bits a pixel.
@@ -930,19 +925,41 @@ pub(crate) fn image_format(bytes: &[u8]) -> (u32, &'static str) {
             && matches!(bytes[2], 2 | 10)
             && matches!(bytes[16], 24 | 32)
     };
-    if bytes.starts_with(b"\x89PNG") {
+    Some(if bytes.starts_with(b"\x89PNG") {
         (4, "png")
     } else if bytes.starts_with(b"\xff\xd8\xff") {
         (1, "jpg")
     } else if bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*") {
         (3, "tif")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        (5, "gif")
     } else if bytes.starts_with(b"BM") {
         (2, "bmp")
     } else if tga() {
         (7, "tga")
     } else {
-        (1, "jpg")
-    }
+        return None;
+    })
+}
+
+/// The format an archive-container file is written with: that of
+/// [`known_image_format`], an image of no known format being taken for a
+/// JPEG, which a write says ([`unknown_format_note`]). A GIF is written as a
+/// JPEG too, as SketchUp writes one (§8.2).
+pub(crate) fn image_format(bytes: &[u8]) -> (u32, &'static str) {
+    known_image_format(bytes)
+        .filter(|f| f.0 != 5)
+        .unwrap_or((1, "jpg"))
+}
+
+/// The note of a write that took `count` images for JPEGs for want of a
+/// format their first bytes tell.
+pub(crate) fn unknown_format_note(count: usize) -> crate::Note {
+    crate::Note::counted(
+        crate::NoteKind::UnknownImageFormat,
+        count,
+        format!("{count} images whose first bytes tell no known format are written as JPEGs"),
+    )
 }
 
 pub(crate) fn image_type(bytes: &[u8]) -> u32 {
@@ -1020,6 +1037,10 @@ pub(crate) fn meta_dat(
         }
     }
     let own = appended.then(|| entries.len() - 1);
+    // The two platforms give an application different numbers
+    // (`history::number`) and a row does not name one, so a model read from
+    // a desktop build keeps those it holds when written at that build.
+    let keeps_numbers = as_read || (!row.web && carried.values.at_own_row());
     // A saved path is not known: 2021 to 2025 take it empty.
     let path = if row.major_minor().0 <= 25 {
         String::new()
@@ -1034,7 +1055,8 @@ pub(crate) fn meta_dat(
             // An entry kept as read has a number where it was read with one.
             let numbered = !as_read || !carried.had_no_number(i);
             if row.has(HISTORY_BUILD) && numbered {
-                let number = if own == Some(i) || as_read {
+                let kept = keeps_numbers && i < history.len() && !carried.had_no_number(i);
+                let number = if own == Some(i) || as_read || kept {
                     e.build
                 } else {
                     // The first entry of a converted model is new: it had
@@ -1077,7 +1099,7 @@ pub(crate) fn meta_dat(
     kids.extend([
         Record::leaf(0x0072, constants::archive_bytes("constant 0x0064/0x0072")),
         Record::string(0x006D, unit_name),
-        Record::u8(0x0070, row.m70),
+        Record::u8(0x0070, carried.values.meta_70().unwrap_or(row.m70)),
         Record::string(0x006F, &path),
         Record::kids(
             0x0078,

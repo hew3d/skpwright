@@ -169,6 +169,7 @@ fn main() {
     let what = format!("{a} vs {b}");
     let (mut x, mut y) = (read(a), read(b));
     common::SAME_GUID_ALLOWED.store(true, Relaxed);
+    common::UNUSUAL_VALUES_ALLOWED.store(true, Relaxed);
     if saved {
         common::SAVED_BY_SKETCHUP.store(true, Relaxed);
         common::SAVED_BY_2027.store(true, Relaxed);

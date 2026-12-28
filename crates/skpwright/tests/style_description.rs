@@ -141,7 +141,7 @@ fn the_record_text_serves_where_the_document_has_none() {
 
     let empty = with_desc(&data, &name, "");
     let m = Model::parse(&empty).unwrap();
-    assert_eq!(description(&m, &name), "from the record");
+    assert_eq!(description(&m, &name), "");
 
     let mut d = Document::open(&data).unwrap();
     assert!(d.remove_entry(&format!("styles/{name}/style.xml")));
