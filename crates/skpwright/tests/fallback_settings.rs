@@ -5,8 +5,13 @@
 //!
 //! The block of releases 3 to 5 lacks parts that release 2017 has, and the
 //! fallback reads it by the offsets of 2017: below release 6 it gives no
-//! display settings and says so. From release 6 what it gives is held in
-//! `tests/data/fallback-display.txt`; `SKPWRIGHT_BLESS=1` writes it again.
+//! display settings and says so. At releases 4 and 5 it reads whether the
+//! document shows its shadows, and the document's camera, at the release's
+//! own offsets. A release 3 file holds the camera in place, with no class
+//! name to find it by: there the fallback gives no camera, and shadows that
+//! are not displayed whatever the file says. From release 6 what it gives is
+//! held in `tests/data/fallback-display.txt`; `SKPWRIGHT_BLESS=1`
+//! writes it again.
 
 #![cfg(feature = "unstable")]
 
@@ -14,7 +19,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 use skpwright::unstable::raw::RawModel;
-use skpwright::Diagnostic;
+use skpwright::{Diagnostic, Model, Release, WriteEnv, WriteOptions};
 
 fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -67,7 +72,6 @@ fn says_display_settings(m: &RawModel) -> bool {
 }
 
 #[test]
-#[ignore = "X1"]
 fn no_display_settings_from_the_fallback_below_release_6() {
     let mut wrong = Vec::new();
     for release in ["3", "4", "5"] {
@@ -125,4 +129,63 @@ fn the_fallback_from_release_6_reads_the_display_settings_as_before() {
         assert_eq!(now, held);
     }
     assert_eq!(now.lines().count(), held.lines().count());
+}
+
+/// What the grammar and the fallback read of one file differ in: the shadow
+/// settings, of the model and of each scene the fallback reads, and the
+/// document camera, where the fallback finds one.
+fn differences(name: &str, bytes: Vec<u8>) -> Vec<String> {
+    let g = RawModel::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let f = forced(name, bytes);
+    let mut out = Vec::new();
+    // The fallback finds no shadow record in these, at releases 3 to 5.
+    let no_record = f.shadows.is_none() && name.ends_with("annotation-order.skp");
+    if f.shadows != g.shadows && !no_record {
+        out.push(format!(
+            "{name}: shadows, displayed {:?}, grammar {:?}",
+            f.shadows.as_ref().map(|s| s.displayed),
+            g.shadows.as_ref().map(|s| s.displayed),
+        ));
+    }
+    for scene in &f.scenes {
+        let of_grammar = g.scenes.iter().find(|s| s.name == scene.name);
+        if of_grammar.map(|s| &s.shadows) != Some(&scene.shadows) {
+            out.push(format!("{name}: scene {} shadows", scene.name));
+        }
+    }
+    if f.camera.is_some() && f.camera != g.camera {
+        out.push(format!("{name}: camera {:?}", f.camera));
+    }
+    out
+}
+
+#[test]
+fn the_fallback_at_releases_4_and_5_reads_shadows_and_camera_as_the_grammar() {
+    let mut wrong = Vec::new();
+    // The files of release 3 agree because none shows its shadows; their
+    // cameras are not compared, as the fallback finds none.
+    for release in ["3", "4", "5"] {
+        for (name, bytes) in files(release) {
+            wrong.extend(differences(&name, bytes));
+        }
+    }
+    // A document that shows its shadows: no corpus file of these releases
+    // does.
+    let source =
+        std::fs::read(manifest().join("../../corpus/2017/two-scenes.skp")).expect("reading");
+    let mut raw = RawModel::parse(&source).expect("parsing");
+    raw.shadows.as_mut().expect("shadow settings").displayed = true;
+    let model = Model::from_raw(raw);
+    for release in [Release::R4, Release::R5] {
+        let options = WriteOptions::new()
+            .release(release)
+            .env(WriteEnv::new(1_700_000_000, 7))
+            .unchecked();
+        let bytes = model.to_bytes(&options).expect("writing").bytes;
+        let name = format!("two-scenes as {release:?}");
+        let g = RawModel::parse(&bytes).expect("parsing");
+        assert_eq!(g.shadows.map(|s| s.displayed), Some(true), "{name}");
+        wrong.extend(differences(&name, bytes));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -1113,7 +1113,8 @@ impl RawModel {
         let units = Units::from_attributes(&attributes);
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
-        let s17 = crate::stream_settings::read(d, None, &[]);
+        let mut s17 = crate::stream_settings::read(d, None, &[]);
+        diagnostics.append(&mut s17.diagnostics);
         let mut carried = crate::Carried::default();
         for &(k, flag) in &s17.scene_flags {
             if let Some(scene) = s17.scenes.get(k) {
@@ -2065,6 +2066,7 @@ impl RawModel {
             at,
             bytes: 0,
         }));
+        diagnostics.append(&mut s17.diagnostics);
         if let Some(t) = typed.as_ref() {
             let slots = t
                 .slot_cuts
@@ -3377,6 +3379,12 @@ impl RawModel {
                     Diagnostic::WholeFileRefused { detail } => {
                         j.m_str("kind", "whole_file_refused");
                         j.m_str("detail", detail);
+                    }
+                    Diagnostic::DisplaySettingsUnread { release } => {
+                        // Informational; excluded by the is_desync filter
+                        // above — serialized here only for match completeness.
+                        j.m_str("kind", "display_settings_unread");
+                        j.m_str("release", release);
                     }
                     Diagnostic::ContinuousWalk { base } => {
                         // Informational; excluded by the is_desync filter

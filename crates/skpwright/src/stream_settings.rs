@@ -48,6 +48,20 @@ pub(crate) struct Settings17 {
     pub(crate) watermark_slots: Vec<((Option<usize>, usize), u32)>,
     /// The grammar's: the current style's record.
     pub(crate) current_style: Option<CurrentStyle17>,
+    /// What the reader left out for the file's release (§14.4).
+    pub(crate) diagnostics: Vec<crate::Diagnostic>,
+}
+
+/// The release whose layouts the file is read by: the one it names, and
+/// release 2020 for a label past the stream releases. A header naming none
+/// reads as release 2017.
+fn stream_release(d: &[u8]) -> crate::Release {
+    crate::header::parse_header(d)
+        .and_then(|h| crate::Release::of_version(&h.version))
+        .map_or(crate::Release::R2017, |r| match r.container() {
+            crate::Container::Stream => r,
+            _ => crate::Release::R2020,
+        })
 }
 
 /// The current style's record (§10.8) as the grammar read it.
@@ -67,10 +81,24 @@ pub(crate) struct CurrentStyle17 {
 pub(crate) fn read(d: &[u8], map: Option<&[Slot]>, layer_slots: &[usize]) -> Settings17 {
     let mut s = Settings17::default();
     let mut displayed = false;
-    if let Some((camera, ro, base)) = document_view(d) {
+    // Releases below 6 hold a shorter display-settings block with parts
+    // missing (§14.4); the offsets here are release 2017's, so no display
+    // settings are read from them. Of release 3 no camera is read either,
+    // nor whether shadows are displayed.
+    let release = stream_release(d);
+    let rendering_known = release >= crate::Release::R6;
+    if let Some((camera, ro, base)) = document_view(d, release) {
         displayed = d.get(base + 27).is_some_and(|&b| b != 0);
         s.camera = Some(camera);
-        s.rendering = Some(ro);
+        if rendering_known {
+            s.rendering = Some(ro);
+        }
+    }
+    if !rendering_known {
+        s.diagnostics
+            .push(crate::Diagnostic::DisplaySettingsUnread {
+                release: release.name().to_string(),
+            });
     }
     let style_recs = style_records(d);
     let (styles, active, current) = styles_of(&style_recs, &watermark_bodies(d));
@@ -99,6 +127,11 @@ pub(crate) fn read(d: &[u8], map: Option<&[Slot]>, layer_slots: &[usize]) -> Set
         s.scene_flags.extend(flag.map(|f| (k, f)));
     }
     s.scenes = found.into_iter().map(|(sc, _, _)| sc).collect();
+    if !rendering_known {
+        for scene in &mut s.scenes {
+            scene.rendering = None;
+        }
+    }
     if let Some(map) = map {
         annotations(map, &mut s);
     }
@@ -225,17 +258,43 @@ fn font_ref(
     Some((Some(s.fonts.len() - 1), j + 15))
 }
 
+/// The camera of a file of `release`: the body at `body` and the tail at
+/// `tail`. A tail shorter than release 6's holds no two-point-perspective
+/// byte, 2D zoom or pan (§14.4), and such a camera reads as unzoomed.
+fn camera_in(
+    d: &[u8],
+    body: usize,
+    tail: usize,
+    description: String,
+    release: crate::Release,
+) -> Option<Camera> {
+    let mut camera = Camera::from_2017(d, body, tail, description)?;
+    if release.camera_tail_len() < 33 {
+        camera.two_point_perspective = false;
+        camera.image_width = 0.0;
+        camera.scale_2d = 1.0;
+        camera.offset_2d = [0.0; 2];
+    }
+    Some(camera)
+}
+
 /// The document camera, its rendering options and the options block's
-/// base offset (§10.6, §10.7).
-fn document_view(d: &[u8]) -> Option<(Camera, RenderingOptions, usize)> {
+/// base offset (§10.6, §10.7). `None` for a release 3 file, which holds the
+/// camera in place (§14.4): without its class name neither it nor the block
+/// after it is found, and shadows read as not displayed.
+fn document_view(d: &[u8], release: crate::Release) -> Option<(Camera, RenderingOptions, usize)> {
     let i = d.windows(7).position(|w| w == b"CCamera")?;
     let body = i + 7;
     let after = body + 137;
     let desc = mfc_str_at(d, after + 2)?;
     let tail = mfc_str_end_at(d, after + 2)?;
-    let base = tail + 33 + 3;
+    // The block follows the camera tail and its preamble, which before
+    // release 2017 is the attribute pointer alone (§14, 2016). Releases 6 to
+    // 2016 are still read at release 2017's offset, a byte late.
+    let preamble = if release.camera_tail_len() < 33 { 2 } else { 3 };
+    let base = tail + release.camera_tail_len() + preamble;
     Some((
-        Camera::from_2017(d, body, tail, desc)?,
+        camera_in(d, body, tail, desc, release)?,
         RenderingOptions::from_2017(d, base)?,
         base,
     ))
@@ -722,6 +781,7 @@ fn scene_at(
     map: Option<&[Slot]>,
     layer_slots: &[usize],
 ) -> Option<(Scene, usize, Option<u8>)> {
+    let release = stream_release(d);
     let pre = i + 3 + (d.get(i + 2)? & 0x0f).count_ones() as usize;
     let name = mfc_str_at(d, pre)?;
     let j = mfc_str_end_at(d, pre)?;
@@ -742,8 +802,8 @@ fn scene_at(
         let after = body + 137;
         let desc = mfc_str_at(d, after + 2)?;
         let tail = mfc_str_end_at(d, after + 2)?;
-        camera = Some(Camera::from_2017(d, body, tail, desc)?);
-        j = tail + 33;
+        camera = Some(camera_in(d, body, tail, desc, release)?);
+        j = tail + release.camera_tail_len();
     }
     let mut rendering = None;
     let mut style = None;
@@ -825,10 +885,6 @@ fn scene_at(
     if d.get(a..a + 2)? == [1, 1] {
         end = a + 7 + u32le(d, a + 3)? as usize;
     }
-    // A header naming no release is read as the 2017 layout.
-    let release = crate::header::parse_header(d)
-        .and_then(|h| crate::Release::of_version(&h.version))
-        .unwrap_or(crate::Release::R2017);
     let (saved, stream_flags) = SceneProperties::of_stream_word(saved.0, release);
     Some((
         Scene {
@@ -1097,6 +1153,31 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17) {
                 });
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod release_label_tests {
+    use super::*;
+
+    /// The settings readers ask release layouts, which only a stream
+    /// release has: a label of the archive container must not reach them.
+    #[test]
+    fn a_stream_file_labelled_past_the_stream_releases_reads_as_2020() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/2017/box.skp");
+        let bytes = std::fs::read(path).unwrap();
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let was = utf16("{17.3.116}");
+        let at = bytes.windows(was.len()).position(|w| w == was).unwrap();
+        for label in ["{21.3.116}", "{25.0.634}", "{27.0.267}"] {
+            let mut d = bytes.clone();
+            d[at..at + was.len()].copy_from_slice(&utf16(label));
+            assert_eq!(stream_release(&d), crate::Release::R2020, "{label}");
         }
     }
 }
