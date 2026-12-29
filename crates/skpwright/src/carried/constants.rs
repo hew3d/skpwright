@@ -1142,6 +1142,10 @@ impl Carried {
     /// Make room for the placement added at the end of the run at `run`:
     /// before the results of a procedure, where its definition has one.
     pub(crate) fn placement_added(&mut self, model: &RawModel, run: usize) {
+        // Before the procedures are searched, which every placement would do.
+        if self.constants.is_empty() {
+            return;
+        }
         let GeometryRun {
             def_index, placed, ..
         } = &model.geometry[run];

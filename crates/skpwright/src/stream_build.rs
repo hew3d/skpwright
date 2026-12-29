@@ -14,13 +14,15 @@
 //! every gap).
 
 use crate::archive_build_features::style_constant;
+use crate::below::{Below, Start};
 use crate::{Capability, Feature, MaterialId, Note, NoteKind, OwnerId, StyleId, Subject};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::carried::constants::{ConstOwner, Placed, STROKES};
 use crate::carried::{DefinitionLayer, OpaqueField, OpaqueValue, Site};
 use crate::constants::{self, EntityKind, OwnerKind, StreamField as F};
-use crate::entity_order::Listed;
+use crate::entity_order::{Beside, Listed};
 use crate::ids::{Claim, Claims};
 use crate::model::Error;
 use crate::settings::{RenderingOptions, RoKind, RoValue, RO_FIELDS};
@@ -296,6 +298,28 @@ enum Quality<'a> {
     Of(OwnerKind, &'a [(ConstOwner, u32)]),
 }
 
+/// What equal watermarks share: the fields other than the numbers.
+type Alike<'m> = (&'m str, &'m str, Option<&'m [u8]>, [u32; 6]);
+
+/// Each watermark held, with its owner and its place in the owner's list.
+type Watermarks<'m> = HashMap<Alike<'m>, Vec<(ConstOwner, u32, &'m crate::Watermark)>>;
+
+fn watermark_like(w: &crate::Watermark) -> Alike<'_> {
+    (
+        &w.name,
+        &w.source_file,
+        w.image_bytes.as_deref(),
+        [
+            w.position,
+            w.tiled as u32,
+            w.stretched as u32,
+            w.keep_aspect_ratio as u32,
+            w.background as u32,
+            w.mask as u32,
+        ],
+    )
+}
+
 struct Builder<'m> {
     model: &'m RawModel,
     /// The first run of each definition (`runs_by_def`).
@@ -341,6 +365,23 @@ struct Builder<'m> {
     /// stream-container file can reuse an id across definitions, so an anchor is
     /// resolved in the run that holds it.
     runs: Vec<RunTable>,
+    /// The runs that hold each persistent id among `runs`' entities and
+    /// vertices.
+    holders: HashMap<u32, Vec<usize>>,
+    /// The first placement of each persistent id of a run, by the ref of
+    /// the definition placed; a run's table is made when a path first
+    /// goes through it.
+    placements: HashMap<usize, HashMap<u32, u32>>,
+    /// The runs by what they place, made when an anchor is first looked for
+    /// below one.
+    below: Option<Below>,
+    /// The annotations of each definition index.
+    beside: Rc<Beside>,
+    /// The first page extras of each scene, made at the first scene.
+    pages: Option<HashMap<usize, &'m crate::features::PageExtras>>,
+    /// The watermarks of the styles and the current settings, by name and
+    /// image, made at the first one looked for.
+    watermarks: Option<Watermarks<'m>>,
     /// Images already written that may be shared, by content.
     dib_of_image: HashMap<Vec<u8>, Vec<Written>>,
     /// The images written as JPEGs for want of a known format, and whether
@@ -985,6 +1026,10 @@ pub(crate) fn tail_count(model: &RawModel) -> u32 {
 /// marked in both containers (§8.1, §16.6).
 pub(crate) fn image_materials(model: &RawModel) -> HashSet<usize> {
     let runs = runs_by_def(model);
+    let mut material_of = HashMap::new();
+    for &(slot, index) in &model.material_links {
+        material_of.entry(slot).or_insert(index);
+    }
     model
         .definitions
         .iter()
@@ -992,14 +1037,24 @@ pub(crate) fn image_materials(model: &RawModel) -> HashSet<usize> {
         .filter_map(|d| run_of(model, &runs, d.map_index))
         .flat_map(|r| r.mesh.faces.iter())
         .filter_map(|f| f.front_material)
-        .filter_map(|slot| {
-            model
-                .material_links
-                .iter()
-                .find(|l| l.0 == slot)
-                .map(|l| l.1)
-        })
+        .filter_map(|slot| material_of.get(&slot).copied())
         .collect()
+}
+
+/// The place of `item` in `list`, which it is an element of or not.
+fn place_of<T>(list: &[T], item: &T) -> Option<usize> {
+    let bytes = (std::ptr::from_ref(item) as usize).wrapping_sub(list.as_ptr() as usize);
+    let at = bytes.checked_div(std::mem::size_of::<T>())?;
+    list.get(at).filter(|x| std::ptr::eq(*x, item)).map(|_| at)
+}
+
+/// The value of the first pair of `list` under each key.
+pub(crate) fn first_of<V: Copy>(list: &[(usize, V)]) -> HashMap<usize, V> {
+    let mut first = HashMap::new();
+    for &(key, value) in list {
+        first.entry(key).or_insert(value);
+    }
+    first
 }
 
 /// The first run of each definition, by map index.
@@ -1445,8 +1500,11 @@ impl<'m> Builder<'m> {
         } else {
             self.obj_of_pid.entry(pid).or_insert(id);
         }
-        if let Some(t) = run.and_then(|r| self.runs.get_mut(r)) {
-            t.entities.entry(pid).or_insert(id);
+        if let Some((r, t)) = run.and_then(|r| Some((r, self.runs.get_mut(r)?))) {
+            t.entities.entry(pid).or_insert_with(|| {
+                self.holders.entry(pid).or_default().push(r);
+                id
+            });
         }
     }
 
@@ -1456,62 +1514,21 @@ impl<'m> Builder<'m> {
     /// any, else the run itself first, then the definitions it places,
     /// depth first.
     fn locate(
-        &self,
+        &mut self,
         owner: Option<usize>,
         pid: u32,
         vertex: bool,
         through: &[u32],
     ) -> Option<(u32, Vec<u32>)> {
         let model = self.model;
-        let find = |r: usize| -> Option<u32> {
-            let t = self.runs.get(r)?;
-            let (first, second) = if vertex {
-                (&t.vertices, &t.entities)
-            } else {
-                (&t.entities, &t.vertices)
-            };
-            first.get(&pid).or_else(|| second.get(&pid)).copied()
-        };
-        let run_of_ref = |defref: u32| -> Option<usize> {
+        let run_of_ref = |runs: &HashMap<usize, usize>, defref: u32| -> Option<usize> {
             let i = model
                 .definition_links
                 .binary_search_by_key(&defref, |l| l.0)
                 .ok()?;
             let map_index = model.definitions[model.definition_links[i].1].map_index?;
-            model
-                .geometry
-                .iter()
-                .position(|r| r.def_index == Some(map_index))
+            runs.get(&map_index).copied()
         };
-        fn dfs(
-            b: &Builder,
-            r: usize,
-            find: &dyn Fn(usize) -> Option<u32>,
-            run_of_ref: &dyn Fn(u32) -> Option<usize>,
-            path: &mut Vec<u32>,
-            depth: usize,
-        ) -> Option<u32> {
-            if let Some(id) = find(r) {
-                return Some(id);
-            }
-            if depth > 64 {
-                return None;
-            }
-            for p in &b.model.geometry[r].placed {
-                let (Some(child), Some(&inst)) = (
-                    run_of_ref(p.defref),
-                    b.runs.get(r).and_then(|t| t.instances.get(&p.pid)),
-                ) else {
-                    continue;
-                };
-                path.push(inst);
-                if let Some(id) = dfs(b, child, find, run_of_ref, path, depth + 1) {
-                    return Some(id);
-                }
-                path.pop();
-            }
-            None
-        }
         // A definition placed more than once holds the entity once per
         // placement; the path tells which of them the anchor is on. A
         // path the file left short (a step it does not resolve) is
@@ -1521,31 +1538,64 @@ impl<'m> Builder<'m> {
         let mut path = Vec::with_capacity(through.len());
         let mut at = r;
         for &step in through {
-            let Some(p) = model
-                .geometry
-                .get(at)
-                .and_then(|g| g.placed.iter().find(|p| p.pid == step))
-            else {
+            let Some(run) = model.geometry.get(at) else {
+                break;
+            };
+            let placed = self.placements.entry(at).or_insert_with(|| {
+                let mut first = HashMap::new();
+                for p in &run.placed {
+                    first.entry(p.pid).or_insert(p.defref);
+                }
+                first
+            });
+            let Some(&defref) = placed.get(&step) else {
                 break;
             };
             let Some(&inst) = self.runs.get(at).and_then(|t| t.instances.get(&step)) else {
                 break;
             };
-            let Some(child) = run_of_ref(p.defref) else {
+            let Some(child) = run_of_ref(&self.run_of_def, defref) else {
                 break;
             };
             path.push(inst);
             at = child;
         }
-        if let Some(id) = find(at) {
+        let find = |runs: &[RunTable], r: usize| -> Option<u32> {
+            let t = runs.get(r)?;
+            let (first, second) = if vertex {
+                (&t.vertices, &t.entities)
+            } else {
+                (&t.entities, &t.vertices)
+            };
+            first.get(&pid).or_else(|| second.get(&pid)).copied()
+        };
+        if let Some(id) = find(&self.runs, at) {
             return Some((id, path));
         }
-        if let Some(id) = dfs(self, at, &find, &run_of_ref, &mut path, 0) {
-            return Some((id, path));
+        // Then the definitions placed below, depth first, from the run
+        // reached and then from the owner.
+        let holders = self.holders.get(&pid)?;
+        for (from, mut path) in [(at, path), (r, Vec::new())] {
+            if let Some(id) = find(&self.runs, from) {
+                return Some((id, path));
+            }
+            let start = Start {
+                run: from,
+                depth: 0,
+                own: false,
+            };
+            let below = self
+                .below
+                .get_or_insert_with(|| Below::new(model, |d| run_of_ref(&self.run_of_def, d)));
+            if let Some((run, more)) = below.find(start, pid, holders) {
+                let id = find(&self.runs, run)?;
+                for (run, step) in more {
+                    path.push(*self.runs.get(run)?.instances.get(&step)?);
+                }
+                return Some((id, path));
+            }
         }
-        let mut path = Vec::new();
-        let id = dfs(self, r, &find, &run_of_ref, &mut path, 0)?;
-        Some((id, path))
+        None
     }
 
     /// The value kept for `field` of the first of `owners` that has one of
@@ -2331,6 +2381,8 @@ impl<'m> Builder<'m> {
         // keeps the default line style.
         let mut dropped: Vec<(usize, String)> = Vec::new();
         let mut lost_colours = 0;
+        let behaviors = first_of(&model.features.layer_page_behavior);
+        let line_styles = first_of(&model.features.layer_line_styles);
         for (index, l) in layers.iter().enumerate() {
             let id = self.id();
             self.layer_ids.push(id);
@@ -2347,22 +2399,12 @@ impl<'m> Builder<'m> {
                 );
             }
             if self.release.layer_has_words() {
-                if let Some(&(_, v)) = model
-                    .features
-                    .layer_page_behavior
-                    .iter()
-                    .find(|(li, _)| *li == index)
-                {
+                if let Some(&v) = behaviors.get(&index) {
                     body.tail = v;
                 }
             }
             if self.release.layer_has_style() {
-                if let Some(&(_, s)) = model
-                    .features
-                    .layer_line_styles
-                    .iter()
-                    .find(|(li, _)| *li == index)
-                {
+                if let Some(&s) = line_styles.get(&index) {
                     match self.stock_line_styles.get_mut(s) {
                         Some(slot) => {
                             // The first user holds the object, the rest and
@@ -2592,11 +2634,7 @@ impl<'m> Builder<'m> {
     /// A run's relationships (§7.1), naming entities the run's list
     /// already holds; one whose entity the run lacks is left out.
     fn relationships(&mut self, run: &GeometryRun) -> Vec<Ptr> {
-        let ri = self
-            .model
-            .geometry
-            .iter()
-            .position(|r| std::ptr::eq(r, run));
+        let ri = place_of(&self.model.geometry, run);
         let mut out = Vec::new();
         for [a, b] in &run.relationships {
             let id = |p: &u32| {
@@ -2653,7 +2691,7 @@ impl<'m> Builder<'m> {
         let mut out: Vec<Ptr> = Vec::new();
         // The entity each of `out` is, for the order read (C5).
         let mut keys: Vec<Listed> = Vec::new();
-        let ri = model.geometry.iter().position(|r| std::ptr::eq(r, run));
+        let ri = place_of(&model.geometry, run);
 
         // Curves, written inside their first member edge.
         let members = curve_members(run);
@@ -2724,8 +2762,11 @@ impl<'m> Builder<'m> {
                 vertex_ids[v as usize] = Some(id);
                 let model_pid = m.vertex_pids.get(v as usize).copied().unwrap_or(0);
                 if model_pid != 0 {
-                    if let Some(t) = ri.and_then(|r| b.runs.get_mut(r)) {
-                        t.vertices.entry(model_pid).or_insert(id);
+                    if let Some((r, t)) = ri.and_then(|r| Some((r, b.runs.get_mut(r)?))) {
+                        t.vertices.entry(model_pid).or_insert_with(|| {
+                            b.holders.entry(model_pid).or_default().push(r);
+                            id
+                        });
                     }
                 }
                 Ptr::new(
@@ -3012,16 +3053,17 @@ impl<'m> Builder<'m> {
         }
 
         // Annotations belong to the run whose definition index they carry.
-        let owns = |def_index: Option<usize>| {
-            (is_root || run.def_index.is_some()) && def_index == run.def_index
+        let beside = Rc::clone(&self.beside);
+        let listed = is_root || run.def_index.is_some();
+        let here = |of: fn(&Beside, Option<usize>) -> &[usize]| -> &[usize] {
+            if listed {
+                of(&beside, run.def_index)
+            } else {
+                &[]
+            }
         };
-        for (at, (gi, g)) in model
-            .guides
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| owns(g.def_index))
-            .enumerate()
-        {
+        for (at, &gi) in here(Beside::guides).iter().enumerate() {
+            let g = &model.guides[gi];
             let id = self.id();
             let pid = self.pids.keep(g.pid, Some(crate::Owner::Guide(gi)));
             self.note_pid(g.pid, id, is_root, ri);
@@ -3157,13 +3199,8 @@ impl<'m> Builder<'m> {
                 })),
             ));
         }
-        for (at, (xi, x)) in model
-            .texts
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| owns(x.def_index))
-            .enumerate()
-        {
+        for (at, &xi) in here(Beside::texts).iter().enumerate() {
+            let x = &model.texts[xi];
             let Some(anchor) = self.anchor(&x.anchor, ri, (owner_of(EntityKind::Text), at)) else {
                 self.notes.push(Note::new(
                     NoteKind::DanglingTextAnchor,
@@ -3225,13 +3262,8 @@ impl<'m> Builder<'m> {
                 })),
             ));
         }
-        for (at, (di, d)) in model
-            .dimensions
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| owns(d.def_index))
-            .enumerate()
-        {
+        for (at, &di) in here(Beside::dimensions).iter().enumerate() {
+            let d = &model.dimensions[di];
             // Its anchors are two of the list's.
             let list = owner_of(EntityKind::Dimension);
             let (Some(start), Some(end)) = (
@@ -3281,13 +3313,8 @@ impl<'m> Builder<'m> {
                 })),
             ));
         }
-        for (at, (di, d)) in model
-            .radial_dimensions
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| owns(d.def_index))
-            .enumerate()
-        {
+        for (at, &di) in here(Beside::radials).iter().enumerate() {
+            let d = &model.radial_dimensions[di];
             // The measured edge, in the same entity list; without one,
             // the measured arc itself (§10.12).
             let edge = d
@@ -3962,14 +3989,29 @@ impl<'m> Builder<'m> {
 
     /// The places of the watermarks that are one object with `w`, that at
     /// `place`.
-    fn watermark_places(&self, place: WatermarkPlace, w: &crate::Watermark) -> Vec<WatermarkPlace> {
+    fn watermark_places(
+        &mut self,
+        place: WatermarkPlace,
+        w: &crate::Watermark,
+    ) -> Vec<WatermarkPlace> {
         if !self.kept {
             return Vec::new();
         }
         let slot = self.watermark_slot(place, w);
-        (self.listed_watermarks())
-            .filter(|&(at, x)| x == w && self.watermark_slot(at, x) == slot)
-            .map(|(at, _)| at)
+        if self.watermarks.is_none() {
+            let mut held = Watermarks::new();
+            for ((owner, k), x) in self.listed_watermarks() {
+                held.entry(watermark_like(x))
+                    .or_default()
+                    .push((owner, k, x));
+            }
+            self.watermarks = Some(held);
+        }
+        let held = self.watermarks.as_ref();
+        let like = held.and_then(|h| h.get(&watermark_like(w)));
+        (like.into_iter().flatten())
+            .filter(|x| x.2 == w && self.watermark_slot((x.0, x.1), x.2) == slot)
+            .map(|x| (x.0, x.1))
             .collect()
     }
 
@@ -4127,14 +4169,16 @@ impl<'m> Builder<'m> {
             f: {
                 // The page's own transition and delay times, -1 for the
                 // model's.
-                let k = model.scenes.iter().position(|x| std::ptr::eq(x, s));
+                let k = place_of(&model.scenes, s);
                 let extra = k.and_then(|k| {
-                    model
-                        .features
-                        .scene_pages
-                        .iter()
-                        .find(|(i, _)| *i == k)
-                        .map(|(_, x)| x)
+                    let pages = self.pages.get_or_insert_with(|| {
+                        let mut first = HashMap::new();
+                        for (i, x) in &model.features.scene_pages {
+                            first.entry(*i).or_insert(x);
+                        }
+                        first
+                    });
+                    pages.get(&k).copied()
                 });
                 let time =
                     |t: Option<f64>| t.filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(-1.0);
@@ -4170,11 +4214,7 @@ impl<'m> Builder<'m> {
                 self.dib_alone(&p.image, kind, owner, 0)
             };
             let id = self.id();
-            let held = model
-                .scenes
-                .iter()
-                .position(|x| std::ptr::eq(x, s))
-                .map(|k| self.claims.photo(k));
+            let held = place_of(&model.scenes, s).map(|k| self.claims.photo(k));
             let pid = self.pids.keep_object(held.unwrap_or_default());
             let owners = [(owner, 0)];
             let zero = self.constant_u32(F::PhotoZero, kind, &owners);
@@ -5066,11 +5106,11 @@ impl<'m> Builder<'m> {
             let d = self.definition(index);
             f.space.definitions.push(d);
         }
+        let defined: HashSet<usize> = (model.definitions.iter())
+            .filter_map(|d| d.map_index)
+            .collect();
         for r in &model.geometry {
-            let owned = match r.def_index {
-                None => true,
-                some => model.definitions.iter().any(|d| d.map_index == some),
-            };
+            let owned = r.def_index.is_none_or(|d| defined.contains(&d));
             if !owned {
                 self.notes.push(Note::new(NoteKind::RunWithoutDefinition, format!(
                     "a run of {} edges and {} faces belongs to definition map index {:?}, which no definition has, and is left out",
@@ -5138,6 +5178,10 @@ impl<'m> Builder<'m> {
             .unwrap_or(0);
         // Styles are written where a scene first names them, so their
         // watermarks are made in that order too: scenes first.
+        let mut named: HashMap<&str, usize> = HashMap::new();
+        for (i, x) in styles.iter().enumerate() {
+            named.entry(&x.name).or_insert(i);
+        }
         let scene_style: Vec<Option<usize>> = model
             .scenes
             .iter()
@@ -5145,14 +5189,15 @@ impl<'m> Builder<'m> {
                 (s.saved.0 & SceneProperties::STYLE_AND_FOG != 0).then(|| {
                     s.style
                         .as_deref()
-                        .and_then(|n| styles.iter().position(|x| x.name == n))
+                        .and_then(|n| named.get(n).copied())
                         .unwrap_or(active_style)
                 })
             })
             .collect();
         let mut order: Vec<usize> = Vec::new();
+        let mut ordered = vec![false; styles.len()];
         for i in scene_style.iter().flatten().copied().chain(0..styles.len()) {
-            if !order.contains(&i) {
+            if !std::mem::replace(&mut ordered[i], true) {
                 order.push(i);
             }
         }
@@ -5675,6 +5720,12 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
             .collect(),
         obj_of_pid: HashMap::new(),
         runs: model.geometry.iter().map(|_| RunTable::default()).collect(),
+        holders: HashMap::new(),
+        placements: HashMap::new(),
+        below: None,
+        beside: Rc::new(Beside::of(model)),
+        pages: None,
+        watermarks: None,
         dib_of_image: HashMap::new(),
         unknown_images: 0,
         guessed: false,

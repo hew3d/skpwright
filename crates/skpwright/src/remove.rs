@@ -956,9 +956,7 @@ impl Model {
     fn take_out_loose(&mut self, mut taken: Removal) {
         self.changed = true;
         self.tables.greatest_key = None;
-        if !taken.definitions.is_empty() {
-            self.tables.definition_names = None;
-        }
+        self.tables.lookups = Default::default();
         let raw = &*self.raw;
         let styles = taken.styles.0.iter().filter_map(|&i| raw.styles.get(i));
         let styles: Vec<String> = styles.map(|s| s.name.clone()).collect();

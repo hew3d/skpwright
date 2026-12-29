@@ -2,7 +2,7 @@
 //! placements: construction lines and points, section planes, images and
 //! polylines.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::edit::{check_size, gone, image_extension};
 use crate::handles::Container;
@@ -15,6 +15,12 @@ use crate::{
     MaterialId, MeshEdge, MeshFace, Model, Owner, OwnerId, Polyline, PolylineId, SectionPlane,
     SectionPlaneId, Transform, METERS_PER_INCH,
 };
+
+/// The `k` of a section plane named `Section k`.
+fn section_number(name: &str) -> Option<u64> {
+    let k = name.strip_prefix("Section ")?.parse::<u64>().ok()?;
+    (name == format!("Section {k}")).then_some(k)
+}
 
 /// The setters of what every drawn thing has, over `held` and `raw`.
 macro_rules! drawn_mut {
@@ -121,7 +127,7 @@ macro_rules! in_run {
 
             fn raw(&mut self) -> &mut $data {
                 self.model.changed = true;
-                &mut self.model.raw.geometry[self.run].$($list).+[self.at]
+                &mut self.model.raw.keeping_slots().geometry[self.run].$($list).+[self.at]
             }
         }
     };
@@ -199,7 +205,7 @@ impl GuideMut<'_> {
 
     fn raw(&mut self) -> &mut Guide {
         self.model.changed = true;
-        &mut self.model.raw.guides[self.at]
+        &mut self.model.raw.keeping_slots().guides[self.at]
     }
 
     /// Set the point the line runs through, in inches.
@@ -269,6 +275,17 @@ impl SectionPlaneMut<'_> {
     /// Set the name, stored as given.
     pub fn set_name(&mut self, name: &str) -> Result<(), Error> {
         if self.held().name != name {
+            let was = self.held().name.clone();
+            let numbers = &mut self.model.section_numbers(self.run).1;
+            if let Some(k) = section_number(&was) {
+                let held = numbers.remove(&k).unwrap_or(0);
+                if held > 1 {
+                    numbers.insert(k, held - 1);
+                }
+            }
+            if let Some(k) = section_number(name) {
+                *numbers.entry(k).or_default() += 1;
+            }
             self.raw().name = name.into();
         }
         Ok(())
@@ -322,7 +339,8 @@ impl ImageMut<'_> {
 
     fn own_mut(&mut self) -> &mut crate::ImageOwn {
         self.model.changed = true;
-        self.model.raw.image_own_mut(self.run, self.at)
+        let raw = self.model.raw.keeping_slots();
+        raw.image_own_mut(self.run, self.at)
     }
 
     /// Set the image's own name, empty for none; stored as given.
@@ -414,7 +432,7 @@ impl Model {
         entry: T,
     ) -> (Container, u32) {
         let len = self.carry(|m| {
-            let list = list(&mut m.raw.geometry[run]);
+            let list = list(&mut m.raw.keeping_dictionaries().geometry[run]);
             list.push(entry);
             list.len() - 1
         });
@@ -484,16 +502,9 @@ impl Model {
         plane: [f64; 4],
     ) -> Result<SectionPlaneId, Error> {
         let run = self.run_of_container(within)?;
-        let sections = &self.raw.geometry[run].sections;
-        let highest = sections
-            .iter()
-            .filter_map(|s| {
-                let k = s.name.strip_prefix("Section ")?.parse::<u64>().ok()?;
-                (s.name == format!("Section {k}")).then_some(k)
-            })
-            .max()
-            .unwrap_or(0);
-        let n = highest.max(sections.len() as u64) + 1;
+        let (count, numbers) = self.section_numbers(run);
+        let (count, highest) = (*count, numbers.keys().next_back().copied().unwrap_or(0));
+        let n = highest.max(count as u64) + 1;
         let held = SectionPlane {
             pid: self.next_pid()?,
             plane,
@@ -501,9 +512,26 @@ impl Model {
             symbol: n.to_string(),
             ..Default::default()
         };
+        let numbers = self.section_numbers(run);
+        numbers.0 += 1;
+        *numbers.1.entry(n).or_default() += 1;
         let (within, n) =
             self.push_element(within, Elem::SectionPlane, run, |r| &mut r.sections, held);
         Ok(SectionPlaneId { within, n })
+    }
+
+    /// The number of section planes of a run and how many of them are named
+    /// `Section k`, by the `k`.
+    fn section_numbers(&mut self, run: usize) -> &mut (usize, BTreeMap<u64, usize>) {
+        let sections = &self.raw.geometry[run].sections;
+        let held = self.tables.lookups.sections.entry(run).or_default();
+        if held.0 != sections.len() {
+            *held = (sections.len(), BTreeMap::new());
+            for k in sections.iter().filter_map(|s| section_number(&s.name)) {
+                *held.1.entry(k).or_default() += 1;
+            }
+        }
+        held
     }
 
     /// Set which section plane of a container cuts its entities.
@@ -620,6 +648,7 @@ impl Model {
             casts_shadows: false,
             receives_shadows: true,
         };
+        self.note_placed(placement.defref);
         Ok((definition, self.push_image(run, placement)))
     }
 }

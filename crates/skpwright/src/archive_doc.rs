@@ -11,6 +11,7 @@ use crate::model::Error;
 use crate::zip::{self, Entries, OutEntry};
 use crate::Note;
 use crate::RawModel;
+use std::collections::HashMap;
 
 /// The bytes before the archive of every observed archive-container file: the two
 /// string records, then `VFF`, u16 8, u16 1, the u16 revision (§16.27;
@@ -60,12 +61,23 @@ fn unreproduced(flags: u16) -> bool {
     flags & 0x6 == 0x4
 }
 
+/// The place of the first entry of each name.
+fn places_of(entries: &[Entry]) -> HashMap<String, usize> {
+    let mut places = HashMap::new();
+    for (at, e) in entries.iter().enumerate() {
+        places.entry(e.name.clone()).or_insert(at);
+    }
+    places
+}
+
 /// A SketchUp 2026 file, losslessly.
 #[derive(Debug, Clone)]
 pub struct ArchiveDocument {
     header: Vec<u8>,
     version: String,
     entries: Vec<Entry>,
+    /// The place in `entries` of the first entry of each name.
+    places: HashMap<String, usize>,
     pub(crate) notes: Vec<Note>,
     /// An entry was added, replaced or removed, so the header's integrity
     /// word (§16.1) no longer matches and [`write`](Self::write) computes
@@ -127,10 +139,15 @@ impl ArchiveDocument {
         if !entries.iter().any(|e| e.name == "model.dat") {
             return Err(Error::damaged("2026 container without model.dat".into()));
         }
+        for e in &entries {
+            budget.reserve(e.name.len() + std::mem::size_of::<(String, usize)>())?;
+        }
+        let places = places_of(&entries);
         Ok(ArchiveDocument {
             header: d[..start].to_vec(),
             version,
             entries,
+            places,
             notes: (earlier > 0)
                 .then(|| crate::earlier_copy_note(earlier))
                 .into_iter()
@@ -164,6 +181,7 @@ impl ArchiveDocument {
             header,
             version: version.to_string(),
             entries: Vec::new(),
+            places: HashMap::new(),
             notes: Vec::new(),
             edited: true,
             earlier: 0,
@@ -208,10 +226,8 @@ impl ArchiveDocument {
 
     /// An entry's decoded bytes.
     pub fn entry(&self, name: &str) -> Option<&[u8]> {
-        self.entries
-            .iter()
-            .find(|e| e.name == name)
-            .map(|e| e.content.as_slice())
+        let e = self.entries.get(*self.places.get(name)?)?;
+        Some(&e.content)
     }
 
     /// The name and the decoded bytes of the entry at `at` of
@@ -224,7 +240,7 @@ impl ArchiveDocument {
     /// Replace an entry's content, or add the entry. A new entry goes
     /// before `model.dat`, which SketchUp writes last.
     pub fn set_entry(&mut self, name: &str, content: Vec<u8>) {
-        if let Some(at) = self.entries.iter().position(|e| e.name == name) {
+        if let Some(&at) = self.places.get(name) {
             self.set_entry_at(at, content);
             return;
         }
@@ -236,10 +252,19 @@ impl ArchiveDocument {
             content,
             raw: None,
         };
-        match self.entries.iter().position(|e| e.name == "model.dat") {
-            Some(i) => self.entries.insert(i, e),
-            None => self.entries.push(e),
+        let at = match self.places.get("model.dat") {
+            Some(&at) => at,
+            None => self.entries.len(),
+        };
+        self.entries.insert(at, e);
+        // The new entry and those it moved up, `model.dat` alone in a
+        // document this crate made.
+        for (i, e) in self.entries.iter().enumerate().skip(at + 1).rev() {
+            if self.places.get(&e.name) == Some(&(i - 1)) {
+                self.places.insert(e.name.clone(), i);
+            }
         }
+        self.places.insert(name.to_string(), at);
     }
 
     /// Replace the content of the entry at `at` of
@@ -263,6 +288,9 @@ impl ArchiveDocument {
     pub fn remove_entry(&mut self, name: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.name != name);
+        if before != self.entries.len() {
+            self.places = places_of(&self.entries);
+        }
         let removed = before != self.entries.len();
         self.edited |= removed;
         if removed {
@@ -578,6 +606,7 @@ impl ArchiveDocument {
             (r, 0)
         };
         self.entries.sort_by_key(|e| rank(&e.name));
+        self.places = places_of(&self.entries);
     }
 }
 
@@ -809,6 +838,36 @@ mod tests {
         let mut file = ArchiveDocument::blank("{26.2.0}", crate::Revision::R17).header;
         file.extend(z);
         file
+    }
+
+    /// The index by name holds a second copy of each name.
+    #[test]
+    fn the_names_of_the_entries_are_charged_where_they_are_copied() {
+        let used = |length: usize| {
+            let names: Vec<String> = (0..500)
+                .map(|k| format!("{}{k:04}", "n".repeat(length)))
+                .collect();
+            let entry = |name| OutEntry {
+                name,
+                flags: 0,
+                crc32: 0,
+                size: 0,
+                compressed: &[3, 0],
+            };
+            let mut entries = vec![entry("model.dat")];
+            entries.extend(names.iter().map(|n| entry(n.as_str())));
+            let mut file = ArchiveDocument::blank("{26.2.0}", crate::Revision::R17).header;
+            file.extend(zip::write_archive(&entries).unwrap());
+            let free = Budget::unlimited();
+            ArchiveDocument::open_within(&file, &free).unwrap();
+            (file.len() as u64, free.used().1)
+        };
+        let (short, long) = (used(10), used(1010));
+        // Each name is in the source twice, and the source is copied once;
+        // the document, the directory and the index hold a copy each.
+        let names = 500 * 1000;
+        assert_eq!(long.0 - short.0, 2 * names);
+        assert!(long.1 - short.1 >= 5 * names, "{short:?} {long:?}");
     }
 
     #[test]

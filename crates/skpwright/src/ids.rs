@@ -377,6 +377,15 @@ pub(crate) fn written_places(m: &RawModel) -> Vec<usize> {
     places
 }
 
+/// What [`Model::written_with_pid`] finds once for one unchanged model.
+#[derive(Default)]
+struct Written {
+    /// Each definition's place in the written order.
+    order: Option<Vec<usize>>,
+    /// The ids of the snaps and the procedures' results.
+    unlisted: Option<HashSet<u32>>,
+}
+
 fn missing() -> Error {
     Error::no_such_entity("the entity is not in the model".into())
 }
@@ -540,11 +549,18 @@ impl Model {
         let mut seen = HashSet::new();
         let entities: Vec<EntityId> = listed.iter().copied().filter(|e| seen.insert(*e)).collect();
         let mut renew = Vec::new();
-        let mut order = None;
+        let mut written = Written::default();
+        // Nothing changes until all are resolved, so each id is once.
+        let mut keepers: HashMap<u32, Option<EntityId>> = HashMap::new();
         for &e in &entities {
             let pid = self.pid_of(e)?;
             let shared = self.pids().held[0].get(&pid).is_none_or(|&n| n != 1);
-            if pid == 0 || (shared && self.written_with_pid(pid, &mut order) != Some(e)) {
+            let mut keeper = || {
+                *keepers
+                    .entry(pid)
+                    .or_insert_with(|| self.written_with_pid(pid, &mut written))
+            };
+            if pid == 0 || (shared && keeper() != Some(e)) {
                 renew.push(e);
             }
         }
@@ -566,15 +582,20 @@ impl Model {
     /// The entity, not a vertex, that the writers resolve an id to: the
     /// last of the model's own in the order they are written, else the
     /// first of the definitions'. `None` where a snap or a procedure's
-    /// result, which no list names, has the id too. `order` keeps each
-    /// definition's place in the written order from one call to the next.
-    fn written_with_pid(&self, pid: u32, order: &mut Option<Vec<usize>>) -> Option<EntityId> {
+    /// result, which no list names, has the id too. `written` keeps what
+    /// does not change from one call to the next.
+    fn written_with_pid(&self, pid: u32, written: &mut Written) -> Option<EntityId> {
         let m = &*self.raw;
-        let mut results = m.features.procedures.iter().flat_map(|p| &p.results);
-        if m.features.snaps.iter().any(|s| s.pid == pid) || results.any(|r| r.pid == pid) {
+        let unlisted = written.unlisted.get_or_insert_with(|| {
+            let results = m.features.procedures.iter().flat_map(|p| &p.results);
+            (m.features.snaps.iter().map(|s| s.pid))
+                .chain(results.map(|r| r.pid))
+                .collect()
+        });
+        if unlisted.contains(&pid) {
             return None;
         }
-        let order = order.get_or_insert_with(|| written_places(m));
+        let order = written.order.get_or_insert_with(|| written_places(m));
         type Rank = (crate::index::Kind, usize);
         let mut own: Option<(Rank, Entities, crate::index::Place)> = None;
         let mut other: Option<((Option<usize>, Rank), Entities, crate::index::Place)> = None;
@@ -632,12 +653,12 @@ impl Model {
                 None => {}
             }
         }
-        let mut order = None;
+        let mut written = Written::default();
         for (space, held) in held.iter().enumerate() {
             for (&pid, shared) in held.iter().filter(|x| x.1.len() > 1) {
                 let keeper = if space == 1 {
-                    self.written_vertex(shared, &mut order)
-                } else if let Some(e) = self.written_with_pid(pid, &mut order) {
+                    self.written_vertex(shared, &mut written.order)
+                } else if let Some(e) = self.written_with_pid(pid, &mut written) {
                     self.raw_owner(OwnerId::from(e)).map(Holder::Entity)
                 } else {
                     let mut listed = shared.iter().map(|x| x.1);

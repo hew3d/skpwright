@@ -316,7 +316,7 @@ impl Model {
         let (point_pids, edge_pids) = pids.split_at(new_points.len());
         self.changed = true;
         let c = Container::of(within);
-        let run = &mut self.raw.geometry[run];
+        let run = &mut self.raw.keeping_dictionaries().geometry[run];
         weld.complete(run);
         let mesh = &mut run.mesh;
         for (&p, &pid) in new_points.iter().zip(point_pids) {

@@ -456,6 +456,11 @@ impl Beside {
         self.radials.get(&d).map_or(&[], Vec::as_slice)
     }
 
+    /// The snaps of the definition at `d`, `None` for the model's own.
+    pub(crate) fn snaps(&self, d: Option<usize>) -> &[usize] {
+        self.snaps.get(&d).map_or(&[], Vec::as_slice)
+    }
+
     /// The work of going through what the run holds here once. Runs with one
     /// definition index hold the same.
     pub(crate) fn cost(&self, run: &crate::GeometryRun) -> usize {

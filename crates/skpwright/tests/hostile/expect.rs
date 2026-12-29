@@ -318,7 +318,6 @@ fn deep_material_elements_at_and_past_the_cap() {
 }
 
 #[test]
-#[ignore = "adding one at a time is quadratic"]
 fn edit_many_ends_in_ten_seconds() {
     const N: usize = 50_000;
     small(|| {

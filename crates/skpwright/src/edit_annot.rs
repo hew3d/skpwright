@@ -416,7 +416,7 @@ macro_rules! listed_mut {
 
             fn raw(&mut self) -> &mut $data {
                 self.model.changed = true;
-                &mut self.model.raw.$list[self.at]
+                &mut self.model.raw.keeping_slots().$list[self.at]
             }
         }
     };

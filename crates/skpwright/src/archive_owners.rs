@@ -5,7 +5,7 @@
 //! dictionaries in the entity base `0x05dc > 0x05dd`, which leads the
 //! record and has no id for the settings that are not listed entities.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::archive_read::{attrs_of, entity_id, owned_dictionaries, Dicts, Node, Rec};
 use crate::archive_tree::Record;
@@ -146,60 +146,91 @@ fn folders(
     }
 }
 
-/// The record of a settings or list owner in `top`.
-fn locate(top: &mut Record, owner: Owner) -> Option<&mut Record> {
-    fn nth(list: &mut Record, tag: u16, i: usize) -> Option<&mut Record> {
-        list.children_mut()?
-            .iter_mut()
-            .filter(|r| r.tag == tag)
-            .nth(i)
+/// The places of the records of the lists owners are numbered in, each
+/// list taken once, so that each owner is found without a search.
+#[derive(Default)]
+struct Places {
+    /// By the path of the list and the tag counted, the places among its
+    /// children.
+    lists: HashMap<(&'static [u16], u16), Vec<usize>>,
+    /// The way to each layer folder, in pre-order: its place among the
+    /// records of each folder list on the way.
+    folders: Option<Vec<Vec<usize>>>,
+}
+
+impl Places {
+    /// The `i`th record with `tag` of the list at `path`.
+    fn nth<'a>(
+        &mut self,
+        top: &'a mut Record,
+        path: &'static [u16],
+        tag: u16,
+        i: usize,
+    ) -> Option<&'a mut Record> {
+        let kids = top.path_mut(path)?.children_mut()?;
+        let places = self.lists.entry((path, tag)).or_insert_with(|| {
+            let tagged = kids.iter().enumerate().filter(|(_, r)| r.tag == tag);
+            tagged.map(|(at, _)| at).collect()
+        });
+        kids.get_mut(*places.get(i)?)
     }
+
+    /// The layer folder in pre-order position `i`.
+    fn folder<'a>(&mut self, top: &'a mut Record, i: usize) -> Option<&'a mut Record> {
+        let mut at = top.path_mut(&[0x01F8, 0x3A98, 0x3A9B, FOLDER])?;
+        let folders = self.folders.get_or_insert_with(|| {
+            let mut ways = Vec::new();
+            folder_ways(at, &mut Vec::new(), &mut ways);
+            ways
+        });
+        for &k in folders.get(i)? {
+            at = at.get_mut(FOLDER_FOLDERS)?.children_mut()?.get_mut(k)?;
+        }
+        Some(at)
+    }
+}
+
+/// The ways to the folders under `n`, in pre-order.
+fn folder_ways(n: &mut Record, way: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    let Some(kids) = n.get_mut(FOLDER_FOLDERS).and_then(Record::children_mut) else {
+        return;
+    };
+    for (k, r) in kids.iter_mut().enumerate() {
+        if r.tag == FOLDER {
+            way.push(k);
+            out.push(way.clone());
+            folder_ways(r, way, out);
+            way.pop();
+        }
+    }
+}
+
+/// The record of a settings or list owner in `top`.
+fn locate<'a>(top: &'a mut Record, owner: Owner, places: &mut Places) -> Option<&'a mut Record> {
+    const SCENES: &[u16] = &[0x0207, 0x6D60, 0x6D61];
     if let Some((_, path)) = LISTS.iter().find(|(o, _)| *o == owner) {
         return top.path_mut(path);
     }
     match owner {
         Owner::CurrentStyle => top.path_mut(&[0x0206, 0x6978, 0x697B, 0x6B6C]),
-        Owner::Style(i) => nth(top.path_mut(&[0x0206, 0x6978, 0x6979])?, 0x6B6C, i),
+        Owner::Style(i) => places.nth(top, &[0x0206, 0x6978, 0x6979], 0x6B6C, i),
         Owner::Axes => top.path_mut(&[0x01FC, 0x4650, 0x07D0]),
         Owner::ShadowInfo => top.path_mut(&[0x0204, 0x6590]),
-        Owner::LineStyle(i) => nth(top.path_mut(&[0x0208, 0x4074, 0x4075])?, 0x4076, i),
-        Owner::Scene(i) => {
-            nth(top.path_mut(&[0x0207, 0x6D60, 0x6D61])?, 0x7148, i)?.path_mut(&[0x6F54])
-        }
-        Owner::SceneRendering(i) => {
-            nth(top.path_mut(&[0x0207, 0x6D60, 0x6D61])?, 0x7148, i)?.path_mut(&[0x714D, 0x733C])
-        }
-        Owner::SceneShadowInfo(i) => {
-            nth(top.path_mut(&[0x0207, 0x6D60, 0x6D61])?, 0x7148, i)?.path_mut(&[0x714E, 0x6590])
-        }
-        Owner::SceneAxes(i) => nth(top.path_mut(&[0x0207, 0x6D60, 0x6D61])?, 0x7148, i)?
+        Owner::LineStyle(i) => places.nth(top, &[0x0208, 0x4074, 0x4075], 0x4076, i),
+        Owner::Scene(i) => places.nth(top, SCENES, 0x7148, i)?.path_mut(&[0x6F54]),
+        Owner::SceneRendering(i) => places
+            .nth(top, SCENES, 0x7148, i)?
+            .path_mut(&[0x714D, 0x733C]),
+        Owner::SceneShadowInfo(i) => places
+            .nth(top, SCENES, 0x7148, i)?
+            .path_mut(&[0x714E, 0x6590]),
+        Owner::SceneAxes(i) => places
+            .nth(top, SCENES, 0x7148, i)?
             .path_mut(&[0x714F, 0x4650, 0x07D0]),
-        Owner::HatchPattern(i) => nth(top.path_mut(&[0x0211, 0x7D00, 0x7D01])?, 0x7D0A, i),
-        Owner::LayerFolder(i) => {
-            let mut next = 0;
-            folder_at(
-                top.path_mut(&[0x01F8, 0x3A98, 0x3A9B, FOLDER])?,
-                i,
-                &mut next,
-            )
-        }
+        Owner::HatchPattern(i) => places.nth(top, &[0x0211, 0x7D00, 0x7D01], 0x7D0A, i),
+        Owner::LayerFolder(i) => places.folder(top, i),
         _ => None,
     }
-}
-
-/// The folder in pre-order position `want` under `n`.
-fn folder_at<'a>(n: &'a mut Record, want: usize, next: &mut usize) -> Option<&'a mut Record> {
-    let kids = n.get_mut(FOLDER_FOLDERS)?.children_mut()?;
-    for r in kids.iter_mut().filter(|r| r.tag == FOLDER) {
-        if *next == want {
-            return Some(r);
-        }
-        *next += 1;
-        if let Some(found) = folder_at(r, want, next) {
-            return Some(found);
-        }
-    }
-    None
 }
 
 /// Put `attrs` (a `0x05dd` record) into the entity base of `rec`: in
@@ -230,15 +261,12 @@ pub(crate) fn write(
     attrs: &mut dyn FnMut(Owner) -> Option<Record>,
 ) -> usize {
     let mut lost = 0;
-    let mut owners: Vec<Owner> = Vec::new();
-    for a in &model.dictionaries {
-        if a.owner.is_settings() && !owners.contains(&a.owner) {
-            owners.push(a.owner);
-        }
-    }
-    for owner in owners {
+    let mut seen = HashSet::new();
+    let owners = model.dictionaries.iter().map(|a| a.owner);
+    let mut places = Places::default();
+    for owner in owners.filter(|o| o.is_settings() && seen.insert(*o)) {
         let Some(a) = attrs(owner) else { continue };
-        match locate(top, owner) {
+        match locate(top, owner, &mut places) {
             Some(r) => attach(r, a),
             None => lost += 1,
         }

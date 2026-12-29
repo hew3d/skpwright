@@ -52,8 +52,7 @@ fn owners(m: &RawModel) -> Vec<Owner> {
     list(Owner::Text, m.texts.len());
     list(Owner::Dimension, m.dimensions.len());
     list(Owner::RadialDimension, m.radial_dimensions.len());
-    let mut folders = Vec::new();
-    pre_order(&m.features.layer_folders, &mut folders);
+    let folders = folder_identities(&m.features.layer_folders);
     list(Owner::LayerFolder, folders.len());
     out
 }

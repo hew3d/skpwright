@@ -12,11 +12,14 @@
 //! model's `hidden_entities` and `active_section_planes` resolve.
 
 use crate::{CarriedFamily, Note, NoteKind, MAX_ARRAYS, MAX_NESTING};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::archive_doc::ArchiveDocument;
 use crate::archive_tree::{Body, Record};
 use crate::archive_xml;
+use crate::below::{Below, Start};
 use crate::builds::{Build, Row, CONTAINER_FLAG, FACE_BITS, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
 use crate::carried::absent::{dimension_print, radial_dimension_print, Absent, EntityContainer};
 use crate::carried::constants::{ConstOwner, Placed, Places};
@@ -1022,7 +1025,7 @@ impl Taken for HashSet<String> {
 
 /// [`Taken`] for a list of any length: a name that many share is not tried
 /// from its first suffix each time.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct FolderNames {
     names: HashSet<String>,
     /// [`Taken::first_untried`], by the base in lower case.
@@ -1043,6 +1046,26 @@ impl Taken for FolderNames {
 
     fn tried_below(&mut self, base: &str, n: u64) {
         self.suffixes.insert(base.to_lowercase(), n);
+    }
+}
+
+impl FolderNames {
+    /// The [`entry_name`] of one more named `name`, not taken.
+    pub(crate) fn peek(&self, name: &str) -> String {
+        entry_name(name, &mut Peek(self))
+    }
+}
+
+/// [`FolderNames`] that takes nothing.
+struct Peek<'a>(&'a FolderNames);
+
+impl Taken for Peek<'_> {
+    fn take(&mut self, name: String) -> bool {
+        !self.0.names.contains(&name)
+    }
+
+    fn first_untried(&self, base: &str) -> u64 {
+        self.0.first_untried(base)
     }
 }
 
@@ -1078,6 +1101,12 @@ struct RunIds {
     entities: HashMap<u32, u64>,
     vertices: HashMap<u32, u64>,
     instances: HashMap<u32, u64>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The entries of [`Tables::holders`] in the last write of this thread.
+    static HOLDER_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What the model-level tables resolve to in the new file.
@@ -1117,6 +1146,25 @@ struct Tables {
     run_of_map: HashMap<usize, usize>,
     /// The first definition of each map index.
     def_of_map: HashMap<usize, usize>,
+    /// The first run without a definition.
+    root: Option<usize>,
+    /// The annotations of each definition index.
+    beside: Rc<Beside>,
+    /// The first procedure of each definition.
+    procedure_of_def: HashMap<usize, usize>,
+    /// The first procedure of each definition map index.
+    procedure_of_map: HashMap<usize, usize>,
+    /// The runs that hold, among [`RunIds::entities`] and
+    /// [`RunIds::vertices`], each persistent id that an anchor names
+    /// ([`anchored`]). A model holds far more ids than it anchors.
+    holders: HashMap<u32, Vec<usize>>,
+    /// The first placement of each persistent id of a run, by the ref of
+    /// the definition placed; a run's table is made when a path first
+    /// goes through it.
+    placements: RefCell<HashMap<usize, HashMap<u32, u32>>>,
+    /// The runs by what they place, made when an anchor is first looked for
+    /// below one.
+    below: RefCell<Option<Below>>,
     /// The runs placed from the root (`live_runs`).
     live: HashSet<usize>,
     /// Each run's bounds with its placed children, once computed.
@@ -1190,13 +1238,31 @@ impl Tables {
             return;
         }
         let own = self.runs.entry(run).or_default();
-        own.entities.entry(pid).or_insert(id);
+        own.entities.entry(pid).or_insert_with(|| {
+            if let Some(held) = self.holders.get_mut(&pid) {
+                held.extend(run);
+            }
+            id
+        });
         if is_root {
             self.id_of_pid.insert(pid, id);
         } else {
             self.id_of_pid.entry(pid).or_insert(id);
         }
     }
+}
+
+/// The persistent ids that the anchors of texts and dimensions name, the
+/// only ones [`locate`] is asked for, each still held by no run.
+fn anchored(model: &RawModel) -> HashMap<u32, Vec<usize>> {
+    let texts = model.texts.iter().map(|x| &x.anchor);
+    let ends = model.dimensions.iter().flat_map(|d| [&d.start, &d.end]);
+    texts
+        .chain(ends)
+        .flat_map(|a| [a.entity, a.second])
+        .flatten()
+        .map(|pid| (pid, Vec::new()))
+        .collect()
 }
 
 /// Everything an entity container (§16.4) produces.
@@ -1252,7 +1318,12 @@ fn container(
             let id = ids.keep(pid);
             if pid != 0 {
                 let own = t.runs.entry(ri).or_default();
-                own.vertices.entry(pid).or_insert(id);
+                own.vertices.entry(pid).or_insert_with(|| {
+                    if let Some(held) = t.holders.get_mut(&pid) {
+                        held.extend(ri);
+                    }
+                    id
+                });
             }
             id
         })
@@ -1612,19 +1683,23 @@ fn container(
     // Annotations belong to the container whose definition index they
     // carry; a definition without a geometry run has none (its stand-in
     // run carries `None`, which names the model).
-    let owns = |def_index: Option<usize>| {
-        (is_root || run.def_index.is_some()) && def_index == run.def_index
+    let beside = Rc::clone(&t.beside);
+    let listed = is_root || run.def_index.is_some();
+    let here = |of: fn(&Beside, Option<usize>) -> &[usize]| -> &[usize] {
+        if listed {
+            of(&beside, run.def_index)
+        } else {
+            &[]
+        }
     };
 
     // Guide lines and points.
     let mut guide_ids = Vec::new();
-    let guides: Vec<Record> = model
-        .guides
+    let guides: Vec<Record> = here(Beside::guides)
         .iter()
         .enumerate()
-        .filter(|(_, g)| owns(g.def_index))
-        .enumerate()
-        .map(|(k, (gi, g))| {
+        .map(|(k, &gi)| {
+            let g = &model.guides[gi];
             let unnamed = t.constants.bits(holder, EntityKind::Guide, k);
             let id = ids.keep(g.pid);
             t.note(g.pid, id, ri, is_root);
@@ -1778,13 +1853,11 @@ fn container(
     let mut dim_ids = Vec::new();
     let mut radial_ids = Vec::new();
     {
-        let texts: Vec<Record> = model
-            .texts
+        let texts: Vec<Record> = here(Beside::texts)
             .iter()
             .enumerate()
-            .filter(|(_, x)| owns(x.def_index))
-            .enumerate()
-            .filter_map(|(k, (xi, x))| {
+            .filter_map(|(k, &xi)| {
+                let x = &model.texts[xi];
                 if !crossing_held(&x.anchor, t, model, ri) {
                     t.lost_crossings += 1;
                     return None;
@@ -1799,13 +1872,11 @@ fn container(
         if !texts.is_empty() {
             kids.push(Record::kids(0x1398, texts));
         }
-        let dims: Vec<Record> = model
-            .dimensions
+        let dims: Vec<Record> = here(Beside::dimensions)
             .iter()
             .enumerate()
-            .filter(|(_, d)| owns(d.def_index))
-            .enumerate()
-            .filter_map(|(k, (di, d))| {
+            .filter_map(|(k, &di)| {
+                let d = &model.dimensions[di];
                 let held = |a| crossing_held(a, t, model, ri);
                 if !(held(&d.start) && held(&d.end)) {
                     t.lost_crossings += 1;
@@ -1828,13 +1899,11 @@ fn container(
             .map(|e| e.pid)
             .zip(eids.iter().copied())
             .collect();
-        let radials: Vec<Record> = model
-            .radial_dimensions
+        let radials: Vec<Record> = here(Beside::radials)
             .iter()
             .enumerate()
-            .filter(|(_, d)| owns(d.def_index))
-            .enumerate()
-            .filter_map(|(k, (di, d))| {
+            .filter_map(|(k, &di)| {
+                let d = &model.radial_dimensions[di];
                 let Some(&edge) = d.edge.and_then(|p| edge_id.get(&p)) else {
                     if d.edge.is_none() && d.arc.is_some() {
                         t.lost_edgeless_radials += 1;
@@ -1859,20 +1928,16 @@ fn container(
     let mut snap_ids = Vec::new();
     {
         let here = run.def_index.and_then(|d| t.def_of_map.get(&d).copied());
-        let snaps: Vec<Record> = model
-            .features
-            .snaps
+        let listed = if is_root || here.is_some() {
+            beside.snaps(here.filter(|_| !is_root))
+        } else {
+            &[]
+        };
+        let snaps: Vec<Record> = listed
             .iter()
             .enumerate()
-            .filter(|(_, sn)| {
-                if is_root {
-                    sn.definition.is_none()
-                } else {
-                    sn.definition.is_some() && sn.definition == here
-                }
-            })
-            .enumerate()
-            .map(|(k, (si, sn))| {
+            .map(|(k, &si)| {
+                let sn = &model.features.snaps[si];
                 let id = ids.keep(sn.pid);
                 t.note(sn.pid, id, ri, is_root);
                 snap_ids.push((Listed::Snap(si), id));
@@ -1998,7 +2063,7 @@ fn container(
         None => {
             let bounds = match ri {
                 Some(r) if live => held.flatten().or_else(|| {
-                    run_bounds(model, r, &t.run_of_map, &mut t.bounds, 0)
+                    run_bounds(model, r, &t.run_of_map, &t.beside, &mut t.bounds, 0)
                         .map(|[lo, hi]| [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]])
                 }),
                 _ => None,
@@ -2023,11 +2088,9 @@ fn container(
         kids.push(Record::f64s_of(0x13A0, &bounds));
     }
     // The result of the procedure that made this definition (§16.19).
-    let procedure = model.features.procedures.iter().find(|p| {
-        !is_root
-            && run.def_index.is_some()
-            && model.definitions[p.definition].map_index == run.def_index
-    });
+    let procedure = (run.def_index.filter(|_| !is_root))
+        .and_then(|m| t.procedure_of_map.get(&m))
+        .map(|&i| &model.features.procedures[i]);
     if let Some(p) = procedure.filter(|p| !p.results.is_empty()) {
         let mut comps = Vec::new();
         let mut groups = Vec::new();
@@ -2094,9 +2157,15 @@ fn container(
             0x139F,
             constants::archive_bytes("constant 0x13ec/0x1388/0x139f"),
         ));
-        if let Some([lo, hi]) =
-            add_placements(model, None, &placements, &t.run_of_map, &mut t.bounds, 0)
-        {
+        if let Some([lo, hi]) = add_placements(
+            model,
+            None,
+            &placements,
+            &t.run_of_map,
+            &t.beside,
+            &mut t.bounds,
+            0,
+        ) {
             inner.push(Record::f64s_of(
                 0x13A0,
                 &[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]],
@@ -2144,6 +2213,30 @@ pub(crate) fn map_indexes(model: &RawModel) -> (HashMap<usize, usize>, HashMap<u
     (runs, defs)
 }
 
+/// The first procedure of each definition.
+fn procedures_of_definitions(model: &RawModel) -> HashMap<usize, usize> {
+    let mut first = HashMap::new();
+    for (i, p) in model.features.procedures.iter().enumerate() {
+        first.entry(p.definition).or_insert(i);
+    }
+    first
+}
+
+/// The first procedure of each definition map index.
+fn procedures_of_maps(model: &RawModel) -> HashMap<usize, usize> {
+    let mut first = HashMap::new();
+    for (i, p) in model.features.procedures.iter().enumerate() {
+        let map = model
+            .definitions
+            .get(p.definition)
+            .and_then(|d| d.map_index);
+        if let Some(m) = map {
+            first.entry(m).or_insert(i);
+        }
+    }
+    first
+}
+
 /// The run a placement's definition ref names.
 fn run_of_ref(model: &RawModel, run_of_map: &HashMap<usize, usize>, defref: u32) -> Option<usize> {
     let i = model
@@ -2164,21 +2257,22 @@ fn live_runs(model: &RawModel, run_of_map: &HashMap<usize, usize>) -> HashSet<us
         .position(|r| r.def_index.is_none())
         .into_iter()
         .collect();
+    let mut procedures: HashMap<usize, Vec<&crate::Procedure>> = HashMap::new();
+    for p in &model.features.procedures {
+        let map = model
+            .definitions
+            .get(p.definition)
+            .and_then(|d| d.map_index);
+        if let Some(m) = map {
+            procedures.entry(m).or_default().push(p);
+        }
+    }
     while let Some(ri) = stack.pop() {
         let run = &model.geometry[ri];
         // The placements in the wrapper of a procedure's result count.
-        let results = model
-            .features
-            .procedures
-            .iter()
-            .filter(|p| {
-                run.def_index.is_some()
-                    && model
-                        .definitions
-                        .get(p.definition)
-                        .and_then(|d| d.map_index)
-                        == run.def_index
-            })
+        let results = (run.def_index.and_then(|m| procedures.get(&m)))
+            .into_iter()
+            .flatten()
             .flat_map(|p| p.results.iter())
             .filter_map(|r| defref_of(model, r.definition));
         let refs = run
@@ -2204,6 +2298,7 @@ fn run_bounds(
     model: &RawModel,
     ri: usize,
     run_of_map: &HashMap<usize, usize>,
+    beside: &Beside,
     cache: &mut HashMap<usize, Option<[[f64; 3]; 2]>>,
     depth: usize,
 ) -> Option<[[f64; 3]; 2]> {
@@ -2215,14 +2310,14 @@ fn run_bounds(
     }
     cache.insert(ri, None);
     let run = &model.geometry[ri];
-    let b = bounds_in(run, model, &|d| d == run.def_index);
+    let b = bounds_in(run, model, beside);
     let placements: Vec<(u32, [f64; 13])> = run
         .placed
         .iter()
         .map(|p| (p.defref, p.transform))
         .chain(run.images.iter().map(|i| (i.defref, i.transform)))
         .collect();
-    let b = add_placements(model, b, &placements, run_of_map, cache, depth);
+    let b = add_placements(model, b, &placements, run_of_map, beside, cache, depth);
     cache.insert(ri, b);
     b
 }
@@ -2234,12 +2329,13 @@ fn add_placements(
     mut b: Option<[[f64; 3]; 2]>,
     placements: &[(u32, [f64; 13])],
     run_of_map: &HashMap<usize, usize>,
+    beside: &Beside,
     cache: &mut HashMap<usize, Option<[[f64; 3]; 2]>>,
     depth: usize,
 ) -> Option<[[f64; 3]; 2]> {
     for &(defref, t) in placements {
         let Some(child) = run_of_ref(model, run_of_map, defref)
-            .and_then(|c| run_bounds(model, c, run_of_map, cache, depth + 1))
+            .and_then(|c| run_bounds(model, c, run_of_map, beside, cache, depth + 1))
         else {
             continue;
         };
@@ -2415,11 +2511,7 @@ fn geometry_print(
 /// as SketchUp counts them. Section planes and screen text do not count;
 /// placed children are added by `run_bounds`. `None` when nothing
 /// counts.
-fn bounds_in(
-    run: &GeometryRun,
-    model: &RawModel,
-    owns: &dyn Fn(Option<usize>) -> bool,
-) -> Option<[[f64; 3]; 2]> {
+fn bounds_in(run: &GeometryRun, model: &RawModel, beside: &Beside) -> Option<[[f64; 3]; 2]> {
     let m = &run.mesh;
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -2439,15 +2531,30 @@ fn bounds_in(
     for g in &run.guide_points {
         add(g.point_in());
     }
-    for g in model.guides.iter().filter(|g| owns(g.def_index)) {
+    let d = run.def_index;
+    for g in beside.guides(d).iter().map(|&i| &model.guides[i]) {
         add(g.point_in());
     }
     // A radial dimension's leader ends on the radius at the leader's
     // angle in the curve's frame, `r − leader[1]` from the centre (§10.12).
-    for d in model.radial_dimensions.iter().filter(|d| owns(d.def_index)) {
+    // The first edge and vertex of each persistent id.
+    let mut edge_of = HashMap::new();
+    let mut vertex_of = HashMap::new();
+    if !(beside.radials(d).is_empty()
+        && beside.dimensions(d).is_empty()
+        && beside.texts(d).is_empty())
+    {
+        for e in &m.edges {
+            edge_of.entry(e.pid).or_insert(e);
+        }
+        for (i, &pid) in m.vertex_pids.iter().enumerate() {
+            vertex_of.entry(pid).or_insert(i);
+        }
+    }
+    for d in (beside.radials(d).iter()).map(|&i| &model.radial_dimensions[i]) {
         let arc = d
             .edge
-            .and_then(|pid| m.edges.iter().find(|e| e.pid == pid))
+            .and_then(|pid| edge_of.get(&pid))
             .and_then(|e| e.curve)
             .and_then(|c| run.curves.get(c as usize))
             .and_then(|c| c.arc.as_ref());
@@ -2471,16 +2578,15 @@ fn bounds_in(
             return None;
         }
         let vertex = |pid: u32| {
-            m.vertex_pids
-                .iter()
-                .position(|&v| v == pid)
-                .and_then(|i| m.vertices.get(i))
+            vertex_of
+                .get(&pid)
+                .and_then(|&i| m.vertices.get(i))
                 .map(|v| vin(*v))
         };
         match a.kind {
             2 => vertex(a.entity?),
             5 => {
-                let e = m.edges.iter().find(|e| Some(e.pid) == a.entity)?;
+                let e = a.entity.and_then(|pid| edge_of.get(&pid))?;
                 let (p, q) = (
                     vin(*m.vertices.get(e.v0 as usize)?),
                     vin(*m.vertices.get(e.v1 as usize)?),
@@ -2491,7 +2597,7 @@ fn bounds_in(
             _ => Some(a.point_in()),
         }
     };
-    for d in model.dimensions.iter().filter(|d| owns(d.def_index)) {
+    for d in (beside.dimensions(d).iter()).map(|&i| &model.dimensions[i]) {
         let (Some(p), Some(q)) = (anchor_at(&d.start), anchor_at(&d.end)) else {
             continue;
         };
@@ -2511,15 +2617,15 @@ fn bounds_in(
     }
     // A pushpin text's leader ends at its anchor plus the model-space
     // leader offset (§16.13).
-    for x in model.texts.iter().filter(|x| owns(x.def_index)) {
+    for x in (beside.texts(d).iter()).map(|&i| &model.texts[i]) {
         if x.leader != crate::Leader::Pushpin || x.anchor.kind != 2 || !x.anchor.path.is_empty() {
             continue;
         }
         let at = x
             .anchor
             .entity
-            .and_then(|pid| m.vertex_pids.iter().position(|&v| v == pid))
-            .and_then(|i| m.vertices.get(i));
+            .and_then(|pid| vertex_of.get(&pid))
+            .and_then(|&i| m.vertices.get(i));
         if let Some(v) = at {
             let v = vin(*v);
             let off = x.leader_offset_in();
@@ -2781,8 +2887,15 @@ fn locate(
             return steps;
         };
         for &step in through {
-            let placed = model.geometry[at].placed.iter().find(|p| p.pid == step);
-            let Some(child) = placed.and_then(|p| run_of_ref(p.defref)) else {
+            let mut placements = t.placements.borrow_mut();
+            let placed = placements.entry(at).or_insert_with(|| {
+                let mut first = HashMap::new();
+                for p in &model.geometry[at].placed {
+                    first.entry(p.pid).or_insert(p.defref);
+                }
+                first
+            });
+            let Some(child) = placed.get(&step).and_then(|&d| run_of_ref(d)) else {
                 break;
             };
             steps.push((at, step, child));
@@ -2792,8 +2905,7 @@ fn locate(
     };
     let mut steps = follow(owner);
     if steps.len() < through.len() {
-        let root = model.geometry.iter().position(|r| r.def_index.is_none());
-        let from_root = follow(root);
+        let from_root = follow(t.root);
         if from_root.len() == through.len() {
             if let Some(k) = from_root.iter().rposition(|s| Some(s.2) == owner) {
                 steps = from_root[k + 1..].to_vec();
@@ -2822,40 +2934,21 @@ fn locate(
         };
         first.get(&pid).or_else(|| second.get(&pid)).copied()
     };
-    // Depth first below `run`, each run searched once.
-    fn below(
-        t: &Tables,
-        model: &RawModel,
-        run: usize,
-        find: &dyn Fn(Option<usize>) -> Option<u64>,
-        run_of_ref: &dyn Fn(u32) -> Option<usize>,
-        seen: &mut HashSet<usize>,
-        path: &mut Vec<u64>,
-    ) -> Option<u64> {
-        for p in &model.geometry[run].placed {
-            let ids = t.runs.get(&Some(run));
-            let (Some(child), Some(&instance)) = (
-                run_of_ref(p.defref),
-                ids.and_then(|ids| ids.instances.get(&p.pid)),
-            ) else {
-                continue;
-            };
-            if !seen.insert(child) || path.len() > 64 {
-                continue;
-            }
-            path.push(instance);
-            if let Some(id) =
-                find(Some(child)).or_else(|| below(t, model, child, find, run_of_ref, seen, path))
-            {
-                return Some(id);
-            }
-            path.pop();
-        }
-        None
-    }
     let found = find(at).or_else(|| {
-        let mut seen = HashSet::new();
-        below(t, model, at?, &find, &run_of_ref, &mut seen, &mut path)
+        let start = at?;
+        let holders = t.holders.get(&pid).filter(|held| !held.is_empty())?;
+        let start = Start {
+            run: start,
+            depth: path.len(),
+            own: true,
+        };
+        let mut below = t.below.borrow_mut();
+        let below = below.get_or_insert_with(|| Below::new(model, run_of_ref));
+        let (run, more) = below.find(start, pid, holders)?;
+        for (run, step) in more {
+            path.push(*t.runs.get(&Some(run))?.instances.get(&step)?);
+        }
+        find(Some(run))
     });
     (found, path)
 }
@@ -3634,6 +3727,13 @@ fn build_document(
         cut: cut.clone(),
         lost_relationships: 0,
         live: live_runs(model, &run_of_map),
+        root: model.geometry.iter().position(|r| r.def_index.is_none()),
+        beside: Rc::new(Beside::of(model)),
+        procedure_of_def: procedures_of_definitions(model),
+        procedure_of_map: procedures_of_maps(model),
+        holders: anchored(model),
+        placements: Default::default(),
+        below: Default::default(),
         run_of_map,
         def_of_map,
         bounds: HashMap::new(),
@@ -3694,6 +3794,14 @@ fn build_document(
     }
     let (folders, layer_folders) = document_folders(&model.materials, &layers, carried, &mut taken);
     let members = image_members(model, carried, &folders);
+    let pbr_of = {
+        let mut first = HashMap::new();
+        for (m, p) in &model.features.material_pbr {
+            first.entry(*m).or_insert(p);
+        }
+        first
+    };
+    let hatch_of = crate::stream_build::first_of(&model.features.material_hatch);
     for (mat, folder) in model.materials.iter().zip(folders) {
         let id = ids.keep_object(claims.material(material_ids.len()));
         material_ids.push(id);
@@ -3753,12 +3861,7 @@ fn build_document(
             ),
             Record::leaf(0x32CB, constants::archive_bytes("constant 0x32c8/0x32cb")),
         ];
-        let pbr = model
-            .features
-            .material_pbr
-            .iter()
-            .find(|(m, _)| *m == material_ids.len() - 1)
-            .map(|(_, p)| p);
+        let pbr = pbr_of.get(&(material_ids.len() - 1)).copied();
         if let Some(p) = pbr {
             crate::archive_build_features::set_pbr_images(p, &folder, &mut doc);
         }
@@ -3902,12 +4005,7 @@ fn build_document(
             rec.extend(preview_item(&mut doc, &folder, names, jpeg));
         }
         // The hatch pattern the material uses (`0x32cf`), last.
-        if let Some(&(_, h)) = model
-            .features
-            .material_hatch
-            .iter()
-            .find(|(m, _)| *m == material_ids.len() - 1)
-        {
+        if let Some(&h) = hatch_of.get(&(material_ids.len() - 1)) {
             rec.push(Record::narrow(0x32CF, tables.hatch_ids[h]));
         }
         material_records.push(Record::kids(0x32C8, rec));
@@ -4253,11 +4351,10 @@ fn build_document(
             ]
             .into_iter()
             .chain(
-                model
-                    .features
-                    .procedures
-                    .iter()
-                    .find(|p| p.definition == i)
+                tables
+                    .procedure_of_def
+                    .get(&i)
+                    .map(|&at| &model.features.procedures[at])
                     .map(|p| {
                         Record::kids(
                             0x1588,
@@ -4331,6 +4428,8 @@ fn build_document(
         geo_attrs,
         root_id,
     );
+    #[cfg(test)]
+    HOLDER_ENTRIES.set(tables.holders.values().map(Vec::len).sum());
 
     // ---- styles: records and documents. Each distinct watermark (by
     // name and image) gets one `0x2ee0` record and one id, and each distinct
@@ -4692,6 +4791,7 @@ fn build_document(
     // view's, one per distinct watermark (name and image), in first-use
     // order.
     let mut all_wms: Vec<(Watermark, String, u64)> = Vec::new();
+    let mut recorded = HashSet::new();
     for w in styles
         .iter()
         .flat_map(|s| s.watermarks.iter())
@@ -4704,7 +4804,7 @@ fn build_document(
             continue;
         };
         if let Some(id) = wm_entries.get(&(w.name.clone(), path.clone())) {
-            if !all_wms.iter().any(|(_, _, x)| x == id) {
+            if recorded.insert(*id) {
                 all_wms.push((w.clone(), path.clone(), *id));
             }
         }
@@ -5836,5 +5936,77 @@ mod tests {
         assert_eq!(guid_bytes(&format!("{}ab", "€".repeat(10))), None);
         assert_eq!(guid_bytes("+f0102030405060708090a0b0c0d0e0f"), None);
         assert_eq!(guid_bytes("abc"), None);
+    }
+
+    /// A writer holds the runs of the ids that anchors name and of no other,
+    /// and an anchor still resolves, also one found below its container.
+    #[test]
+    fn holders_are_kept_for_anchored_ids_only() {
+        use crate::{
+            Anchor, DefinitionKind, DimensionData, EdgeId, Entities, EntityId, Model, TextData,
+            Transform, VertexId,
+        };
+        let mut m = Model::new();
+        let d = m.add_definition("D", DefinitionKind::Component).unwrap();
+        let within = Entities::Definition(d);
+        let edges: Vec<EdgeId> = (0..200)
+            .map(|k| {
+                let y = f64::from(k);
+                m.add_edge(within, [0.0, y, 0.0], [10.0, y, 0.0]).unwrap()
+            })
+            .collect();
+        let placed = m
+            .add_instance(Entities::Root, d, Transform::IDENTITY)
+            .unwrap();
+        let write = |m: &Model| {
+            let doc = from_model(m.as_raw(), crate::ArchiveTarget::ByContent).unwrap();
+            let held = HOLDER_ENTRIES.get();
+            (RawModel::parse(&doc.write().unwrap()).unwrap(), held)
+        };
+        assert_eq!(write(&m).1, 0, "no anchor");
+
+        let middle = |edge: EdgeId| Anchor::EdgeMidpoint {
+            entity: EntityId::Edge(edge),
+            path: vec![placed],
+        };
+        let vertices: Vec<VertexId> = m.vertices(within).collect();
+        let corner = |entity: VertexId| Anchor::Vertex {
+            entity: EntityId::Vertex(entity),
+            path: vec![placed],
+        };
+        for label in ["by path", "below"] {
+            m.add_text(Entities::Root, label, middle(edges[7]), TextData::default())
+                .unwrap();
+        }
+        m.add_dimension(
+            Entities::Root,
+            corner(vertices[2]),
+            corner(vertices[5]),
+            DimensionData::default(),
+        )
+        .unwrap();
+        // The second text names its edge without the path to it, so the
+        // edge is found by what holds it.
+        let mut raw = m.as_raw().clone();
+        raw.texts[1].anchor.path = vec![];
+        let (read, held) = write(&Model::from_raw(raw));
+        assert_eq!(held, 3, "one edge and two vertices are anchored");
+
+        let run = read
+            .geometry
+            .iter()
+            .find(|r| r.def_index.is_some())
+            .unwrap();
+        let edge = run.mesh.edges[7].pid;
+        let step = read.geometry.iter().flat_map(|r| &r.placed).next().unwrap();
+        for text in &read.texts {
+            assert_eq!(text.anchor.entity, Some(edge), "{}", text.content);
+            assert_eq!(text.anchor.path, [step.pid], "{}", text.content);
+        }
+        let ends = &read.dimensions[0];
+        for (anchor, i) in [(&ends.start, 2), (&ends.end, 5)] {
+            assert_eq!(anchor.entity, Some(run.mesh.vertex_pids[i]));
+            assert_eq!(anchor.path, [step.pid]);
+        }
     }
 }

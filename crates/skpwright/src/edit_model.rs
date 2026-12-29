@@ -2,11 +2,12 @@
 //! (watermarks, classifications, hatch patterns, environments), snaps and
 //! procedures.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crate::archive_build::entry_name;
+use crate::archive_build::FolderNames;
 use crate::archive_build_features::{check_environment, check_hatch_texture};
-use crate::edit::{gone, same, unique_name};
+use crate::edit::{gone, same, Named};
 use crate::edit_annot::listed_mut;
 use crate::edit_scene::axes_to_raw;
 use crate::model::geo_located_in;
@@ -360,20 +361,12 @@ impl Model {
         Ok(ClassificationId(self.tables.classifications.insert(at)))
     }
 
-    fn unique_hatch_name(&self, name: &str, but: Option<usize>) -> String {
-        unique_name(name, "Pattern", || {
-            let all = self.raw.features.hatch_patterns.iter().enumerate();
-            all.filter(move |x| Some(x.0) != but)
-                .map(|x| x.1.name.as_str())
-        })
+    fn unique_hatch_name(&mut self, name: &str, but: Option<usize>) -> String {
+        self.unique_in(Named::Hatch, name, "Pattern", but)
     }
 
-    fn unique_environment_name(&self, name: &str, but: Option<usize>) -> String {
-        unique_name(name, "Environment", || {
-            let all = self.raw.features.environments.iter().enumerate();
-            all.filter(move |x| Some(x.0) != but)
-                .map(|x| x.1.name.as_str())
-        })
+    fn unique_environment_name(&mut self, name: &str, but: Option<usize>) -> String {
+        self.unique_in(Named::Environment, name, "Environment", but)
     }
 
     /// `InvalidInput` for a hatch pattern the writer would refuse.
@@ -384,21 +377,40 @@ impl Model {
     /// `InvalidInput` for an environment the writer would refuse at `at`, or
     /// last, among those of the model, or whose image it would leave out.
     fn check_environment(&self, data: &Environment, at: Option<usize>) -> Result<(), Error> {
-        if data.image.path.is_empty() && !data.hdr.is_empty() {
-            return Err(Error::invalid_input(format!(
-                "environment {:?} has an image and no path for it",
-                data.name
-            )));
-        }
+        check_image_path(data)?;
         // Its folder depends on the names before its own.
         let before = &self.raw.features.environments;
         let before = &before[..at.unwrap_or(before.len())];
-        let mut taken = HashSet::new();
+        let mut taken = FolderNames::default();
         for e in before {
             entry_name(&e.name, &mut taken);
         }
         let folder = entry_name(&data.name, &mut taken);
         writable(check_environment(data, &folder))
+    }
+
+    /// [`check_environment`](Self::check_environment) for one added last,
+    /// by the folders kept of those before it.
+    fn check_new_environment(&mut self, data: &Environment) -> Result<(), Error> {
+        check_image_path(data)?;
+        let folder = self.environment_folders().1.peek(&data.name);
+        writable(check_environment(data, &folder))
+    }
+
+    /// The number of environments and their archive folders.
+    fn environment_folders(&mut self) -> &mut (usize, FolderNames) {
+        let all = &self.raw.features.environments;
+        let held = &mut self.tables.lookups.environment_folders;
+        if held.as_ref().is_some_and(|h| h.0 != all.len()) {
+            *held = None;
+        }
+        held.get_or_insert_with(|| {
+            let mut folders = FolderNames::default();
+            for e in all {
+                entry_name(&e.name, &mut folders);
+            }
+            (all.len(), folders)
+        })
     }
 
     /// Add a hatch pattern. A name in use gets a suffix, and an empty one
@@ -411,6 +423,7 @@ impl Model {
         data.name = self.unique_hatch_name(&data.name, None);
         self.check_hatch(&data, None)?;
         let at = self.raw.features.hatch_patterns.len();
+        self.note_added(Named::Hatch, &data.name);
         self.raw.features.hatch_patterns.push(data);
         self.changed = true;
         Ok(HatchPatternId(self.tables.hatch_patterns.insert(at)))
@@ -429,8 +442,12 @@ impl Model {
     /// another environment can move it, and writing is then refused.
     pub fn add_environment(&mut self, mut data: Environment) -> Result<EnvironmentId, Error> {
         data.name = self.unique_environment_name(&data.name, None);
-        self.check_environment(&data, None)?;
+        self.check_new_environment(&data)?;
         let at = self.raw.features.environments.len();
+        self.note_added(Named::Environment, &data.name);
+        let folders = self.environment_folders();
+        entry_name(&data.name, &mut folders.1);
+        folders.0 += 1;
         self.raw.features.environments.push(data);
         self.changed = true;
         Ok(EnvironmentId(self.tables.environments.insert(at)))
@@ -511,10 +528,42 @@ impl Model {
         Ok(out)
     }
 
+    /// The positions of the procedures of each definition, by its position.
+    pub(crate) fn procedures_held(&mut self) -> &mut HashMap<usize, Vec<usize>> {
+        let held = &self.raw.features.procedures;
+        self.tables.lookups.procedures.get_or_insert_with(|| {
+            let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (at, p) in held.iter().enumerate() {
+                out.entry(p.definition).or_default().push(at);
+            }
+            out
+        })
+    }
+
+    /// The definitions these results place are placed.
+    fn note_results(&mut self, results: &[crate::features::ProcedureResult]) {
+        if let Some(placed) = &mut self.tables.lookups.placed {
+            let ids = results.iter().filter_map(|r| {
+                let id = self.tables.definitions.id(r.definition)?;
+                Some(DefinitionId(id))
+            });
+            placed.extend(ids);
+        }
+    }
+
     /// Name a procedure in the model's registry, if it is not there.
     fn register_procedure(&mut self, name: &str) {
         let kinds = &self.raw.features.procedure_kinds;
-        if kinds.iter().all(|k| k.name != name) {
+        let held = &mut self.tables.lookups.procedure_kinds;
+        if held.as_ref().is_some_and(|h| h.0 != kinds.len()) {
+            *held = None;
+        }
+        let (count, names) = held.get_or_insert_with(|| {
+            let names = kinds.iter().map(|k| k.name.clone()).collect();
+            (kinds.len(), names)
+        });
+        if names.insert(name.into()) {
+            *count += 1;
             self.raw.features.procedure_kinds.push(ProcedureKind {
                 name: name.into(),
                 description: String::new(),
@@ -531,6 +580,8 @@ impl Model {
         name: &str,
         description: &str,
     ) -> Result<(), Error> {
+        // The registry may gain a name here.
+        self.tables.lookups.procedure_kinds = None;
         let kinds = &mut self.raw.features.procedure_kinds;
         match kinds.iter_mut().find(|k| k.name == name) {
             Some(kind) if kind.description == description => return Ok(()),
@@ -554,8 +605,7 @@ impl Model {
     ) -> Result<ProcedureId, Error> {
         let position =
             (self.tables.definitions.position(definition.0)).ok_or_else(|| gone("definition"))?;
-        let held = &self.raw.features.procedures;
-        if held.iter().any(|p| p.definition == position) {
+        if self.procedures_held().contains_key(&position) {
             return Err(Error::invalid_input(
                 "the definition has a procedure".into(),
             ));
@@ -563,6 +613,8 @@ impl Model {
         let results = self.procedure_results(definition, &data.results)?;
         self.register_procedure(&data.name);
         let at = self.raw.features.procedures.len();
+        self.procedures_held().entry(position).or_default().push(at);
+        self.note_results(&results);
         self.raw.features.procedures.push(Procedure {
             definition: position,
             name: data.name,
@@ -574,6 +626,18 @@ impl Model {
         self.changed = true;
         Ok(ProcedureId(self.tables.procedures.insert(at)))
     }
+}
+
+/// `InvalidInput` for an environment with an image the writer would leave
+/// out.
+fn check_image_path(data: &Environment) -> Result<(), Error> {
+    if data.image.path.is_empty() && !data.hdr.is_empty() {
+        return Err(Error::invalid_input(format!(
+            "environment {:?} has an image and no path for it",
+            data.name
+        )));
+    }
+    Ok(())
 }
 
 /// What a check of the writer says of an argument.
@@ -654,7 +718,7 @@ value_mut!(ClassificationMut, Classification);
 /// A `…Mut` of a kind of the newer features whose names are unique.
 macro_rules! named_mut {
     ($(#[$doc:meta])* $view:ident, $id:ident, $get_mut:ident, $data:ty, $list:ident,
-     $unique:ident, $check:ident) => {
+     $unique:ident, $check:ident, $named:ident) => {
         $(#[$doc])*
         #[derive(Debug)]
         pub struct $view<'a> {
@@ -692,6 +756,8 @@ macro_rules! named_mut {
                         data.name.clone_from(&name);
                         self.model.$check(&data, Some(self.at))?;
                     }
+                    let old = self.held().name.clone();
+                    self.model.note_renamed(Named::$named, &old, &name);
                     self.raw().name = name;
                 }
                 Ok(())
@@ -705,6 +771,8 @@ macro_rules! named_mut {
                         data.name = self.model.$unique(&data.name, Some(self.at));
                     }
                     self.model.$check(&data, Some(self.at))?;
+                    let old = self.held().name.clone();
+                    self.model.note_renamed(Named::$named, &old, &data.name);
                     *self.raw() = data;
                 }
                 Ok(())
@@ -721,7 +789,8 @@ named_mut!(
     HatchPattern,
     hatch_patterns,
     unique_hatch_name,
-    check_hatch
+    check_hatch,
+    Hatch
 );
 named_mut!(
     /// An environment, to change it.
@@ -731,7 +800,8 @@ named_mut!(
     Environment,
     environments,
     unique_environment_name,
-    check_environment
+    check_environment,
+    Environment
 );
 
 /// A snap, to change it.
@@ -871,6 +941,7 @@ impl ProcedureMut<'_> {
         }
         let own = (held.and_then(|h| h.0)).ok_or_else(|| gone("definition"))?;
         let results = self.model.procedure_results(own, &results)?;
+        self.model.note_results(&results);
         self.raw().results = results;
         // The old ids are gone.
         self.model.forget_pids();

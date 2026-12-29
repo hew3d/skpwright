@@ -175,6 +175,33 @@ fn instances_and_rows_stay_together() {
 }
 
 #[test]
+fn a_new_section_plane_is_numbered_past_the_renamed_ones() {
+    let plane = [0.0, 0.0, 1.0, -1.0];
+    for (renamed, next) in [("Section 50", "51"), ("Section 2", "3"), ("Front", "2")] {
+        let mut m = Model::new();
+        let first = m.add_section_plane(Entities::Root, plane).unwrap();
+        let mut held = m.section_plane_mut(first).unwrap();
+        held.set_name(renamed).unwrap();
+        let second = m.add_section_plane(Entities::Root, plane).unwrap();
+        let second = m.section_plane(second).unwrap();
+        assert_eq!(second.name(), format!("Section {next}"));
+        assert_eq!(second.symbol(), next);
+    }
+    // The highest number goes with the plane that is renamed from it.
+    let mut m = Model::new();
+    let first = m.add_section_plane(Entities::Root, plane).unwrap();
+    for name in ["Section 50", "Front"] {
+        let mut held = m.section_plane_mut(first).unwrap();
+        held.set_name(name).unwrap();
+        m.add_section_plane(Entities::Root, plane).unwrap();
+    }
+    let names: Vec<_> = (m.section_planes(Entities::Root))
+        .map(|p| m.section_plane(p).unwrap().name().to_string())
+        .collect();
+    assert_eq!(names, ["Front", "Section 51", "Section 52"]);
+}
+
+#[test]
 fn a_definition_may_not_contain_itself_through_another() {
     let mut m = Model::new();
     let a = step!(m, m.add_definition("A", DefinitionKind::Component));

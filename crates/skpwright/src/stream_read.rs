@@ -1030,18 +1030,23 @@ fn settings_dictionaries(
     }
     // A style of the list by its place in `RawModel::styles`, which holds
     // each identifier once.
-    let mut seen = Vec::new();
+    let mut place_of_guid = HashMap::new();
+    for (i, s) in styles.iter().enumerate() {
+        if records.budget.reserve_of::<(&str, usize)>(1).is_err() {
+            break;
+        }
+        place_of_guid.entry(s.guid.as_str()).or_insert(i);
+    }
+    let mut seen = HashSet::new();
     for p in &f.styles {
         let Some(Body::Style(st)) = body(p) else {
             continue;
         };
-        if records.budget.charge(styles.len() + seen.len()).is_err() {
+        if records.budget.charge(1).is_err() {
             break;
         }
-        let guid = hex(&st.guid);
-        if let Some(i) = styles.iter().position(|s| s.guid == guid) {
-            if !seen.contains(&i) {
-                seen.push(i);
+        if let Some(&i) = place_of_guid.get(hex(&st.guid).as_str()) {
+            if seen.insert(i) {
                 add(Owner::Style(i), &st.pre);
             }
         }
@@ -1673,6 +1678,10 @@ fn settings(
     // identifier.
     let current = f.current_style.id();
     let mut slot_of_style: Vec<u32> = Vec::new();
+    // The place in `slot_of_style` of each object, and in `s.styles` of
+    // each identifier.
+    let mut place_of_slot: HashMap<u32, usize> = HashMap::new();
+    let mut place_of_guid: HashMap<String, usize> = HashMap::new();
     for id in ids {
         let Some(Body::Style(st)) = records.get(id) else {
             continue;
@@ -1680,18 +1689,24 @@ fn settings(
         if Some(*id) == current {
             continue;
         }
-        if records.budget.charge(s.styles.len()).is_err() {
+        if records.budget.charge(1).is_err() {
             break;
         }
         let guid = hex(&st.guid);
-        if s.styles.iter().any(|x| x.guid == guid) {
+        if place_of_guid.contains_key(&guid) {
             continue;
         }
         let (settings, strokes, items) = style_onto(st, records, RenderingOptions::default());
         let watermarks =
             watermarks_of(st, Some(s.styles.len()), &mut s.watermark_slots, object_ids);
         s.style_items.push(st.items.clone());
+        let tables = std::mem::size_of::<((u32, usize), (String, usize))>();
+        if records.budget.reserve(tables + guid.len()).is_err() {
+            break;
+        }
+        place_of_slot.entry(*id).or_insert(slot_of_style.len());
         slot_of_style.push(*id);
+        place_of_guid.insert(guid.clone(), s.styles.len());
         if has_pids {
             crate::ObjectIds::push(&mut object_ids.styles, s.styles.len(), st.pre.pid);
         }
@@ -1709,23 +1724,21 @@ fn settings(
     let style_index = |p: &Ptr| -> Option<usize> {
         let id = p.id()?;
         // By slot, then by identifier.
-        records.budget.charge(2 * slot_of_style.len()).ok()?;
-        slot_of_style.iter().position(|s| *s == id).or_else(|| {
+        records.budget.charge(1).ok()?;
+        place_of_slot.get(&id).copied().or_else(|| {
             // A style listed once stands for every object of its
             // identifier.
             let Some(Body::Style(st)) = records.get(&id) else {
                 return None;
             };
-            let guid = hex(&st.guid);
-            s.styles.iter().position(|x| x.guid == guid)
+            place_of_guid.get(&hex(&st.guid)).copied()
         })
     };
     if let Some(Body::Style(cur)) = current.and_then(|id| records.get(&id)) {
         let guid = hex(&cur.guid);
-        s.active_style = s
-            .styles
-            .iter()
-            .position(|x| x.guid == guid)
+        s.active_style = place_of_guid
+            .get(&guid)
+            .copied()
             .or_else(|| style_index(&f.active_style));
         let (cur_settings, _, _) = style_onto(cur, records, RenderingOptions::default());
         s.watermarks = watermarks_of(cur, None, &mut s.watermark_slots, object_ids);

@@ -20,7 +20,9 @@ pub const SHARED_INFLATED: usize = 4 << 20;
 /// Its directory entries, `model.dat` among them.
 pub const SHARED_ENTRIES: usize = 1000;
 /// The edges of [`big_face`].
-pub const BIG_FACE_EDGES: usize = 200_000;
+pub const BIG_FACE_EDGES: usize = 8_000;
+/// The edges of [`big_circle`].
+pub const BIG_CIRCLE_EDGES: usize = 200_000;
 /// The definitions of [`fan_out`], and the placements in each but the last.
 pub const FAN_DEFINITIONS: usize = 12;
 pub const FAN_PLACEMENTS: usize = 10;
@@ -106,17 +108,38 @@ pub fn named_often(count: usize, length: usize) -> Vec<u8> {
     write(&m, Release::R2027)
 }
 
-/// One face of [`BIG_FACE_EDGES`] edges on a circle. Too large to commit.
+/// One face of [`BIG_FACE_EDGES`] edges whose long sides run side by side
+/// at a slant, so that each overlaps every other on both axes and none
+/// crosses: the check for crossing edges is quadratic on it.
 pub fn big_face() -> Vec<u8> {
-    let n = BIG_FACE_EDGES;
+    let teeth = (BIG_FACE_EDGES - 2) / 2;
+    let long = 1.0e5;
+    let mut points = Vec::new();
+    for k in 0..teeth {
+        points.push([k as f64, 0.0, 0.0]);
+        points.push([long + k as f64, long, 0.0]);
+    }
+    points.push([long + 2.0 * teeth as f64, -10.0, 0.0]);
+    points.push([-10.0, -10.0, 0.0]);
+    one_face(&points)
+}
+
+/// One face of [`BIG_CIRCLE_EDGES`] edges on a circle, where a sweep holds
+/// about two edges open at a time.
+pub fn big_circle() -> Vec<u8> {
+    let n = BIG_CIRCLE_EDGES;
     let points: Vec<[f64; 3]> = (0..n)
         .map(|k| {
             let a = std::f64::consts::TAU * k as f64 / n as f64;
             [1.0e5 * a.cos(), 1.0e5 * a.sin(), 0.0]
         })
         .collect();
+    one_face(&points)
+}
+
+fn one_face(points: &[[f64; 3]]) -> Vec<u8> {
     let mut m = Model::new();
-    m.add_face(Entities::Root, &points, &[]).expect("the face");
+    m.add_face(Entities::Root, points, &[]).expect("the face");
     write(&m, Release::LATEST)
 }
 

@@ -7,7 +7,8 @@
 use std::sync::LazyLock;
 
 use crate::handles::Container;
-use crate::tables::{folders, Elem};
+use crate::index::Keyed;
+use crate::tables::Elem;
 use crate::{
     Behavior, Camera, Color, Definition, DefinitionId, DefinitionKind, Entities, EntityId, FaceId,
     GeometryRun, HatchPatternId, ImageId, ImagePlacement, Instance, InstanceId, Layer, LayerFolder,
@@ -73,16 +74,15 @@ impl Model {
         if slot == 0 {
             return None;
         }
-        let link = self.raw.material_links.iter().find(|l| l.0 == slot)?;
-        self.material_at(link.1)
+        self.material_at(self.raw.material_slot(slot)?)
     }
 
     /// The layer a raw archive slot names; the default layer for 0 and for
     /// a slot that names none.
     pub(crate) fn layer_of_slot(&self, slot: u16) -> LayerId {
-        let link = self.raw.layer_links.iter().find(|l| l.0 == slot);
-        link.filter(|_| slot != 0)
-            .and_then(|l| self.layer_at(l.1))
+        let at = self.raw.layer_slot(slot);
+        at.filter(|_| slot != 0)
+            .and_then(|at| self.layer_at(at))
             .unwrap_or_else(|| self.default_layer())
     }
 
@@ -290,7 +290,7 @@ impl Model {
     /// The layer folder of a handle.
     pub fn layer_folder(&self, id: LayerFolderId) -> Option<LayerFolderRef<'_>> {
         let position = self.tables.folders.position(id.0)?;
-        let &(parent, folder) = folders(&self.raw.features.layer_folders).get(position)?;
+        let (parent, folder) = self.raw.folder(position)?;
         Some(LayerFolderRef {
             model: self,
             position,
@@ -418,14 +418,16 @@ impl<'a> MaterialRef<'a> {
     /// The physically based properties, for a material that differs from a
     /// plain one in them.
     pub fn pbr(&self) -> Option<&'a PbrMaterial> {
-        let list = &self.model.raw.features.material_pbr;
-        list.iter().find(|p| p.0 == self.position).map(|p| &p.1)
+        let raw = &self.model.raw;
+        let at = raw.keyed(Keyed::MaterialPbr, self.position)?;
+        raw.features.material_pbr.get(at).map(|p| &p.1)
     }
 
     /// The hatch pattern the material uses.
     pub fn hatch(&self) -> Option<HatchPatternId> {
-        let list = &self.model.raw.features.material_hatch;
-        let &(_, pattern) = list.iter().find(|p| p.0 == self.position)?;
+        let raw = &self.model.raw;
+        let at = raw.keyed(Keyed::MaterialHatch, self.position)?;
+        let &(_, pattern) = raw.features.material_hatch.get(at)?;
         let id = self.model.tables.hatch_patterns.id(pattern)?;
         Some(HatchPatternId(id))
     }
@@ -484,25 +486,23 @@ impl<'a> LayerRef<'a> {
     /// The line style, by its place among the twelve stock styles; `None`
     /// for the default.
     pub fn line_style(&self) -> Option<u32> {
-        let list = &self.model.raw.features.layer_line_styles;
-        list.iter()
-            .find(|p| p.0 == self.position)
-            .map(|p| p.1 as u32)
+        let raw = &self.model.raw;
+        let at = raw.keyed(Keyed::LayerLineStyle, self.position)?;
+        let held = raw.features.layer_line_styles.get(at);
+        held.map(|p| p.1 as u32)
     }
 
     /// The page behavior, 0 by default.
     pub fn page_behavior(&self) -> u32 {
-        let list = &self.model.raw.features.layer_page_behavior;
-        list.iter()
-            .find(|p| p.0 == self.position)
-            .map_or(0, |p| p.1)
+        let raw = &self.model.raw;
+        let at = raw.keyed(Keyed::LayerPageBehavior, self.position);
+        let held = at.and_then(|at| raw.features.layer_page_behavior.get(at));
+        held.map_or(0, |p| p.1)
     }
 
     /// The layer folder that lists the layer; `None` at the top level.
     pub fn folder(&self) -> Option<LayerFolderId> {
-        let at = folders(&self.model.raw.features.layer_folders)
-            .iter()
-            .position(|(_, f)| f.layers.contains(&self.position))?;
+        let at = self.model.raw.folder_of_layer(self.position)?;
         self.model.folder_at(at)
     }
 }
@@ -540,12 +540,8 @@ impl<'a> LayerFolderRef<'a> {
 
     /// The folders directly in this one.
     pub fn folders(&self) -> Vec<LayerFolderId> {
-        folders(&self.model.raw.features.layer_folders)
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.0 == Some(self.position))
-            .filter_map(|(i, _)| self.model.folder_at(i))
-            .collect()
+        let held = self.model.raw.folder_children(self.position).iter();
+        held.filter_map(|&i| self.model.folder_at(i)).collect()
     }
 
     /// The layers directly in the folder.
@@ -633,21 +629,24 @@ impl<'a> DefinitionRef<'a> {
     /// instances.
     pub fn instances(&self) -> Vec<InstanceId> {
         let model = self.model;
-        let mut out = Vec::new();
-        let containers =
-            std::iter::once(Entities::Root).chain(model.definitions().map(Entities::Definition));
-        for entities in containers {
-            let Some(r) = model.tables.run(entities) else {
-                continue;
-            };
-            let placed = model.raw.geometry.get(r).map_or(&[][..], |run| &run.placed);
-            for (position, p) in placed.iter().enumerate() {
-                if model.definition_of_ref(p.defref) == Some(self.id) {
-                    out.push(model.tables.instance_at(r, position));
-                }
-            }
-        }
-        out
+        let Some(position) = model.tables.definitions.position(self.id.0) else {
+            return Vec::new();
+        };
+        let held = model.raw.placements_of(position).iter();
+        // A run that no container owns holds no placement.
+        let mut out: Vec<(usize, usize, usize)> = held
+            .filter_map(|&(run, at)| {
+                let rank = match model.tables.owner(run)? {
+                    Entities::Root => 0,
+                    Entities::Definition(d) => 1 + model.tables.definitions.position(d.0)?,
+                };
+                Some((rank, run, at))
+            })
+            .collect();
+        out.sort_unstable();
+        out.into_iter()
+            .map(|(_, run, at)| model.tables.instance_at(run, at))
+            .collect()
     }
 }
 
@@ -727,8 +726,9 @@ impl<'a> InstanceRef<'a> {
     /// The hatch pattern of the placement.
     pub fn hatch(&self) -> Option<HatchPatternId> {
         let (row, _) = self.row?;
-        let list = &self.model.raw.features.instance_hatch;
-        let &(_, pattern) = list.iter().find(|p| p.0 == row)?;
+        let raw = &self.model.raw;
+        let at = raw.keyed(Keyed::InstanceHatch, row)?;
+        let &(_, pattern) = raw.features.instance_hatch.get(at)?;
         let id = self.model.tables.hatch_patterns.id(pattern)?;
         Some(HatchPatternId(id))
     }
@@ -757,11 +757,8 @@ impl<'a> ImageRef<'a> {
     /// The texture of the material on the definition's face.
     fn texture(&self) -> Option<TextureRef<'a>> {
         let model = self.model;
-        let faces = &model
-            .run(Entities::Definition(self.definition()?))?
-            .mesh
-            .faces;
-        let slot = faces.iter().find_map(|f| f.front_material)?;
+        let run = model.tables.run(Entities::Definition(self.definition()?))?;
+        let slot = model.raw.painted(run)?;
         model.material(model.material_of_slot(slot)?)?.texture()
     }
 

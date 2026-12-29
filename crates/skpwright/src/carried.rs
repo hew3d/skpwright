@@ -959,14 +959,27 @@ type OwnerPrint = (String, Option<Print>);
 
 /// The [`OwnerPrint`] of each owner asked for, taken once.
 #[derive(Default)]
-struct OwnerPrints(HashMap<Owner, OwnerPrint>);
+struct OwnerPrints {
+    owners: HashMap<Owner, OwnerPrint>,
+    /// The identity of each layer folder, as `Owner::LayerFolder` numbers
+    /// them, taken together.
+    folders: Option<Vec<Print>>,
+}
 
 impl OwnerPrints {
     fn of(&mut self, model: &RawModel, owner: Owner) -> &OwnerPrint {
-        self.0.entry(owner).or_insert_with(|| {
+        let folders = &mut self.folders;
+        self.owners.entry(owner).or_insert_with(|| {
             let mut kind = format!("{owner:?}");
             kind.truncate(kind.find('(').unwrap_or(kind.len()));
-            (kind, owner_identity(model, owner))
+            let identity = match owner {
+                Owner::LayerFolder(i) => folders
+                    .get_or_insert_with(|| folder_identities(&model.features.layer_folders))
+                    .get(i)
+                    .copied(),
+                _ => owner_identity(model, owner),
+            };
+            (kind, identity)
         })
     }
 }
@@ -1029,11 +1042,8 @@ fn owner_identity(model: &RawModel, owner: Owner) -> Option<Print> {
             .hatch_patterns
             .get(i)
             .map(|p| Print::of(&p.name)),
-        Owner::LayerFolder(i) => {
-            let mut all = Vec::new();
-            pre_order(&model.features.layer_folders, &mut all);
-            all.get(i).map(|f| Print::of(&(f, all.len())))
-        }
+        // Of the folders together ([`folder_identities`]).
+        Owner::LayerFolder(_) => None,
         Owner::Face(r, i) => placed(r, &|run| entity(&run.mesh.faces, i, |x| x.pid)),
         Owner::Edge(r, i) => placed(r, &|run| entity(&run.mesh.edges, i, |x| x.pid)),
         Owner::Vertex(r, i) => placed(r, &|run| {
@@ -1071,13 +1081,33 @@ fn owner_identity(model: &RawModel, owner: Owner) -> Option<Print> {
     }
 }
 
-/// The layer folders, a folder before its own, as `Owner::LayerFolder`
-/// numbers them.
-fn pre_order<'a>(list: &'a [LayerFolder], out: &mut Vec<&'a LayerFolder>) {
-    for f in list {
-        out.push(f);
-        pre_order(&f.folders, out);
+/// Each layer folder with every field and the number of folders, a folder
+/// before its own, as `Owner::LayerFolder` numbers them. A folder's own
+/// folders enter by their hashes, so that each is read once.
+fn folder_identities(list: &[LayerFolder]) -> Vec<Print> {
+    fn walk(list: &[LayerFolder], out: &mut Vec<u64>) -> Vec<u64> {
+        let mut here = Vec::with_capacity(list.len());
+        for f in list {
+            let LayerFolder {
+                name,
+                hidden,
+                hidden_on_new_pages,
+                layers,
+                folders,
+            } = f;
+            let at = out.len();
+            out.push(0);
+            let below = walk(folders, out);
+            let print = Print::of(&(name, hidden, hidden_on_new_pages, layers, below)).value();
+            out[at] = print;
+            here.push(print);
+        }
+        here
     }
+    let mut all = Vec::new();
+    walk(list, &mut all);
+    let len = all.len();
+    all.into_iter().map(|p| Print::of(&(p, len))).collect()
 }
 
 /// A material's name and dictionaries, which its block belongs to.
@@ -3238,7 +3268,7 @@ impl Model {
 
     /// Change what is carried beside the model it is carried for.
     pub(crate) fn edit_carried<R>(&mut self, f: impl FnOnce(&mut Carried, &RawModel) -> R) -> R {
-        let raw = &mut *self.raw;
+        let raw = self.raw.changing_carried();
         let mut carried = std::mem::take(&mut raw.carried);
         let out = f(&mut carried, raw);
         raw.carried = carried;

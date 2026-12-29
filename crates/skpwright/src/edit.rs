@@ -1,15 +1,17 @@
 //! Adding and changing materials, layers and layer folders, and the name
 //! and slot rules every `add_` call and `set_name` shares.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use crate::archive_build::FolderNames;
 
 use crate::features::{LayerFolder, FOLDER_DEPTH};
 use crate::stream_build::alpha_byte;
 use crate::tables::folders;
 use crate::views::{color_and_average, default_layer, NO_AVERAGE};
 use crate::{
-    Color, Error, HatchPatternId, LayerFolderId, LayerId, Material, MaterialId, Model, Owner,
-    PbrMaterial, RawModel,
+    Color, DefinitionId, Error, HatchPatternId, LayerFolderId, LayerId, Material, MaterialId,
+    Model, Owner, PbrMaterial, RawModel,
 };
 
 /// The error of a handle whose entity is not there.
@@ -23,24 +25,205 @@ pub(crate) fn same<T: std::fmt::Debug + ?Sized>(a: &T, b: &T) -> bool {
     format!("{a:?}") == format!("{b:?}")
 }
 
-/// `name`, or `word` for an empty one, made unlike every name `taken`
-/// gives by the first free suffix `#1`, `#2`, ….
-pub(crate) fn unique_name<'a, I>(name: &str, word: &str, taken: impl Fn() -> I) -> String
-where
-    I: Iterator<Item = &'a str>,
-{
-    let base = if name.is_empty() { word } else { name };
-    if taken().all(|t| t != base) {
-        return base.into();
-    }
-    let taken: HashSet<&str> = taken().collect();
-    let mut n = 1u64;
-    loop {
-        let candidate = format!("{base}#{n}");
-        if !taken.contains(candidate.as_str()) {
-            return candidate;
+/// The lists whose names are unique.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Named {
+    Material,
+    Layer,
+    Scene,
+    Style,
+    Definition,
+    Hatch,
+    Environment,
+}
+
+/// The names of a list, kept from one call to the next.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Names {
+    /// How many entries of the list have each name.
+    held: HashMap<String, u32>,
+    /// The number of entries counted.
+    len: usize,
+    /// By name, a number below which every `name#n` is taken.
+    next: HashMap<String, u64>,
+}
+
+impl Names {
+    fn add(&mut self, name: &str) {
+        self.len += 1;
+        match self.held.get_mut(name) {
+            Some(n) => *n += 1,
+            None => {
+                self.held.insert(name.into(), 1);
+            }
         }
-        n += 1;
+    }
+
+    fn remove(&mut self, name: &str) {
+        let Some(n) = self.held.get_mut(name) else {
+            return;
+        };
+        self.len -= 1;
+        *n -= 1;
+        if *n > 0 {
+            return;
+        }
+        self.held.remove(name);
+        // A suffix that is free again is tried again.
+        let Some((base, digits)) = name.rsplit_once('#') else {
+            return;
+        };
+        let k = digits.parse::<u64>().ok();
+        if let Some(k) = k.filter(|k| *k > 0 && k.to_string() == digits) {
+            if let Some(next) = self.next.get_mut(base) {
+                *next = (*next).min(k);
+            }
+        }
+    }
+
+    /// `name`, or `word` for an empty one, made unlike every name held by
+    /// the first free suffix `#1`, `#2`, ….
+    pub(crate) fn unique(&mut self, name: &str, word: &str) -> String {
+        let base = if name.is_empty() { word } else { name };
+        if !self.held.contains_key(base) {
+            return base.into();
+        }
+        self.numbered(base)
+    }
+
+    /// `base#n` with the first free `n`.
+    pub(crate) fn numbered(&mut self, base: &str) -> String {
+        let n = self.next.entry(base.into()).or_insert(1);
+        loop {
+            let candidate = format!("{base}#{n}");
+            if !self.held.contains_key(&candidate) {
+                return candidate;
+            }
+            *n += 1;
+        }
+    }
+}
+
+/// A layer folder by its position in the pre-order of the tree.
+#[derive(Debug, Clone)]
+pub(crate) struct FolderAt {
+    /// The position of the folder that holds it.
+    parent: Option<usize>,
+    /// Its place in the list that holds it.
+    nth: usize,
+    /// The number of folders in it, itself included.
+    size: usize,
+    /// The number of folders directly in it.
+    children: usize,
+}
+
+/// What the edit calls look up, kept from one call to the next so that
+/// adding many entries stays linear. Each is built when first needed. A call
+/// that adds to what one holds notes it there; a removal drops them all.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Lookups {
+    names: [Option<Names>; 7],
+    /// The archive folders of the environments, with their number.
+    pub(crate) environment_folders: Option<(usize, FolderNames)>,
+    /// By run, the number of its section planes and how many are named
+    /// `Section n`, by the `n`.
+    pub(crate) sections: HashMap<usize, (usize, BTreeMap<u64, usize>)>,
+    /// Every definition that anything places, and perhaps some that nothing
+    /// does any more.
+    pub(crate) placed: Option<HashSet<DefinitionId>>,
+    /// The positions of the procedures of each definition, by its position.
+    pub(crate) procedures: Option<HashMap<usize, Vec<usize>>>,
+    /// The names in the procedure registry, with its length.
+    pub(crate) procedure_kinds: Option<(usize, HashSet<String>)>,
+    folders: Option<Vec<FolderAt>>,
+}
+
+impl Model {
+    /// The name of the entry at a position of a list; the default layer of a
+    /// model that lists none is the first of the layers.
+    fn name_at(&self, list: Named, at: usize) -> Option<&str> {
+        let m = &*self.raw;
+        match list {
+            Named::Material => m.materials.get(at).map(material_name),
+            Named::Layer if m.layers.is_empty() => (at == 0).then_some("Layer0"),
+            Named::Layer => m.layers.get(at).map(|x| x.name.as_str()),
+            Named::Scene => m.scenes.get(at).map(|x| x.name.as_str()),
+            Named::Style => m.styles.get(at).map(|x| x.name.as_str()),
+            Named::Definition => m.definitions.get(at).map(|x| x.name.as_str()),
+            Named::Hatch => (m.features.hatch_patterns.get(at)).map(|x| x.name.as_str()),
+            Named::Environment => (m.features.environments.get(at)).map(|x| x.name.as_str()),
+        }
+    }
+
+    fn name_count(&self, list: Named) -> usize {
+        let m = &*self.raw;
+        match list {
+            Named::Material => m.materials.len(),
+            Named::Layer => m.layers.len().max(1),
+            Named::Scene => m.scenes.len(),
+            Named::Style => m.styles.len(),
+            Named::Definition => m.definitions.len(),
+            Named::Hatch => m.features.hatch_patterns.len(),
+            Named::Environment => m.features.environments.len(),
+        }
+    }
+
+    /// The names of a list.
+    pub(crate) fn names(&mut self, list: Named) -> &mut Names {
+        let count = self.name_count(list);
+        let mut held = self.tables.lookups.names[list as usize].take();
+        if held.as_ref().is_some_and(|n| n.len != count) {
+            held = None;
+        }
+        let held = held.unwrap_or_else(|| {
+            let mut names = Names::default();
+            for at in 0..count {
+                if let Some(name) = self.name_at(list, at) {
+                    names.add(name);
+                }
+            }
+            names
+        });
+        self.tables.lookups.names[list as usize].insert(held)
+    }
+
+    /// `name`, or `word` for an empty one, made unlike every name of a list
+    /// but that of the entry at `but`.
+    pub(crate) fn unique_in(
+        &mut self,
+        list: Named,
+        name: &str,
+        word: &str,
+        but: Option<usize>,
+    ) -> String {
+        let own = but.and_then(|at| self.name_at(list, at).map(str::to_owned));
+        let names = self.names(list);
+        if let Some(own) = &own {
+            names.remove(own);
+        }
+        let out = names.unique(name, word);
+        if let Some(own) = &own {
+            names.add(own);
+        }
+        out
+    }
+
+    /// An entry of this name is being added to a list.
+    pub(crate) fn note_added(&mut self, list: Named, name: &str) {
+        if let Some(names) = &mut self.tables.lookups.names[list as usize] {
+            names.add(name);
+        }
+    }
+
+    /// An entry of a list is being renamed.
+    pub(crate) fn note_renamed(&mut self, list: Named, old: &str, new: &str) {
+        if let Some(names) = &mut self.tables.lookups.names[list as usize] {
+            names.remove(old);
+            names.add(new);
+        }
+        if matches!(list, Named::Environment) && old != new {
+            self.tables.lookups.environment_folders = None;
+        }
     }
 }
 
@@ -140,24 +323,14 @@ pub(crate) fn material_name(m: &Material) -> &str {
 }
 
 impl Model {
-    fn unique_material_name(&self, name: &str, but: Option<usize>) -> String {
-        unique_name(name, "Material", || {
-            let all = self.raw.materials.iter().enumerate();
-            all.filter(move |x| Some(x.0) != but)
-                .map(|x| material_name(x.1))
-        })
+    fn unique_material_name(&mut self, name: &str, but: Option<usize>) -> String {
+        self.unique_in(Named::Material, name, "Material", but)
     }
 
     /// The names of the layers, the default layer of a model that lists
     /// none included.
-    fn unique_layer_name(&self, name: &str, but: Option<usize>) -> String {
-        unique_name(name, "Tag", || {
-            let unlisted = self.raw.layers.is_empty() && but != Some(0);
-            let all = self.raw.layers.iter().enumerate();
-            all.filter(move |x| Some(x.0) != but)
-                .map(|x| x.1.name.as_str())
-                .chain(unlisted.then_some("Layer0"))
-        })
+    fn unique_layer_name(&mut self, name: &str, but: Option<usize>) -> String {
+        self.unique_in(Named::Layer, name, "Tag", but)
     }
 
     fn new_material_slot(&mut self) -> Result<u16, Error> {
@@ -180,6 +353,7 @@ impl Model {
     fn push_material(&mut self, material: Material) -> Result<MaterialId, Error> {
         let slot = self.new_material_slot()?;
         let at = self.raw.materials.len();
+        self.note_added(Named::Material, material_name(&material));
         self.raw.materials.push(material);
         self.raw.material_links.push((slot, at));
         self.changed = true;
@@ -239,8 +413,7 @@ impl Model {
     /// The archive slot that names a material, linking it if nothing does.
     pub(crate) fn material_slot(&mut self, id: MaterialId) -> Result<u16, Error> {
         let at = (self.tables.materials.position(id.0)).ok_or_else(|| gone("material"))?;
-        let link = self.raw.material_links.iter().find(|l| l.1 == at);
-        if let Some(&(slot, _)) = link {
+        if let Some(slot) = self.raw.slot_of_material(at) {
             return Ok(slot);
         }
         let slot = self.new_material_slot()?;
@@ -264,8 +437,7 @@ impl Model {
         if at == 0 {
             return Ok(0);
         }
-        let link = self.raw.layer_links.iter().find(|l| l.1 == at && l.0 != 0);
-        if let Some(&(slot, _)) = link {
+        if let Some(slot) = self.raw.slot_of_layer(at) {
             return Ok(slot);
         }
         let slot = self.new_layer_slot()?;
@@ -281,6 +453,7 @@ impl Model {
         self.list_default_layer();
         let at = self.raw.layers.len();
         let mut layer = default_layer();
+        self.note_added(Named::Layer, &name);
         layer.name = name;
         self.raw.layers.push(layer);
         self.raw.layer_links.push((slot, at));
@@ -311,34 +484,45 @@ impl Model {
         Ok(LayerFolderId(self.tables.folders.insert(at)))
     }
 
+    /// The folder tree by position in its pre-order.
+    fn folder_shape(&mut self) -> Vec<FolderAt> {
+        let count = self.tables.folders.len();
+        if let Some(held) = self.tables.lookups.folders.take() {
+            if held.len() == count {
+                return held;
+            }
+        }
+        let mut out: Vec<FolderAt> = Vec::with_capacity(count);
+        let mut top = 0;
+        for (parent, _) in folders(&self.raw.features.layer_folders) {
+            let held = match parent {
+                None => &mut top,
+                Some(p) => &mut out[p].children,
+            };
+            let nth = *held;
+            *held += 1;
+            out.push(FolderAt {
+                parent,
+                nth,
+                size: 1,
+                children: 0,
+            });
+        }
+        for at in (0..out.len()).rev() {
+            let size = out[at].size;
+            if let Some(p) = out[at].parent {
+                out[p].size += size;
+            }
+        }
+        out
+    }
+
     /// Put an empty folder last in `parent`; its position.
     fn push_folder(&mut self, name: &str, parent: Option<LayerFolderId>) -> Result<usize, Error> {
-        let tree = &mut self.raw.features.layer_folders;
-        let count = folders(tree).len();
-        let folder = LayerFolder {
-            name: name.into(),
-            ..Default::default()
-        };
-        // The position of the new folder in the tree's pre-order.
-        let at = match parent {
-            None => {
-                tree.push(folder);
-                count
-            }
-            Some(parent) => {
-                let p =
-                    (self.tables.folders.position(parent.0)).ok_or_else(|| gone("layer folder"))?;
-                let mut open = p;
-                let (held, depth) =
-                    folder_at(tree, &mut open, 1).ok_or_else(|| gone("layer folder"))?;
-                if depth >= FOLDER_DEPTH {
-                    return Err(Error::invalid_input("folders nest 64 deep at most".into()));
-                }
-                let at = p + 1 + folders(&held.folders).len();
-                held.folders.push(folder);
-                at
-            }
-        };
+        let mut shape = self.folder_shape();
+        let added = self.put_folder(&mut shape, name, parent);
+        self.tables.lookups.folders = Some(shape);
+        let at = added?;
         // What names a folder by its position in the pre-order moves along.
         for (_, page) in &mut self.raw.features.scene_pages {
             for i in page.hidden_layer_folders.iter_mut().filter(|i| **i >= at) {
@@ -359,6 +543,67 @@ impl Model {
                 _ => owner,
             })
         });
+        Ok(at)
+    }
+
+    /// [`push_folder`](Self::push_folder) in the tree and in its shape.
+    fn put_folder(
+        &mut self,
+        shape: &mut Vec<FolderAt>,
+        name: &str,
+        parent: Option<LayerFolderId>,
+    ) -> Result<usize, Error> {
+        let parent = match parent {
+            None => None,
+            Some(parent) => Some(
+                (self.tables.folders.position(parent.0))
+                    .filter(|p| *p < shape.len())
+                    .ok_or_else(|| gone("layer folder"))?,
+            ),
+        };
+        // The parent and each folder around it, the top one last.
+        let mut path = Vec::new();
+        let mut open = parent;
+        while let Some(at) = open {
+            path.push(at);
+            open = shape[at].parent;
+        }
+        if path.len() >= FOLDER_DEPTH {
+            return Err(Error::invalid_input("folders nest 64 deep at most".into()));
+        }
+        let mut list = &mut self.raw.features.layer_folders;
+        for &at in path.iter().rev() {
+            let held = list.get_mut(shape[at].nth);
+            list = &mut held.ok_or_else(|| gone("layer folder"))?.folders;
+        }
+        let nth = list.len();
+        list.push(LayerFolder {
+            name: name.into(),
+            ..Default::default()
+        });
+        // The position of the new folder in the tree's pre-order.
+        let at = parent.map_or(shape.len(), |p| p + shape[p].size);
+        shape.insert(
+            at,
+            FolderAt {
+                parent,
+                nth,
+                size: 1,
+                children: 0,
+            },
+        );
+        // Only a folder after the new one can be held by one that moved.
+        for held in &mut shape[at + 1..] {
+            if let Some(p) = held.parent.as_mut().filter(|p| **p >= at) {
+                *p += 1;
+            }
+        }
+        if let Some(p) = parent {
+            shape[p].children += 1;
+        }
+        for &p in &path {
+            shape[p].size += 1;
+        }
         Ok(at)
     }
 
@@ -417,6 +662,7 @@ impl MaterialMut<'_> {
         }
         let new = self.model.unique_material_name(name, Some(self.position));
         let (at, old) = (self.position, material_name(self.held()).to_owned());
+        self.model.note_renamed(Named::Material, &old, &new);
         self.model.edit_carried(|carried, m| {
             carried.rename_material(&m.materials, &m.layers, at, &old, &new);
         });
@@ -843,6 +1089,10 @@ impl LayerMut<'_> {
             return Ok(());
         }
         let new = self.model.unique_layer_name(name, Some(self.position));
+        let old = self.model.name_at(Named::Layer, self.position);
+        if let Some(old) = old.map(str::to_owned) {
+            self.model.note_renamed(Named::Layer, &old, &new);
+        }
         self.raw().name = new;
         Ok(())
     }

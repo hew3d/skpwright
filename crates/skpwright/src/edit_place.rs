@@ -1,8 +1,8 @@
 //! Adding and changing definitions, component instances and groups.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use crate::edit::{gone, unique_name};
+use crate::edit::{gone, Named};
 use crate::twin::Length;
 use crate::{
     Behavior, Camera, Definition, DefinitionId, DefinitionKind, Entities, EntityId, Error,
@@ -10,46 +10,7 @@ use crate::{
     Transform, INCH,
 };
 
-/// The names of the definitions, kept over the calls that add one.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Names {
-    taken: HashSet<String>,
-    /// By name, a number below which every `name#n` is taken.
-    next: HashMap<String, u64>,
-}
-
-impl Names {
-    /// As [`unique_name`] gives it.
-    fn unique(&mut self, name: &str, word: &str) -> String {
-        let base = if name.is_empty() { word } else { name };
-        if !self.taken.contains(base) {
-            return base.into();
-        }
-        self.numbered(base)
-    }
-
-    /// `base#n` with the first free `n`.
-    fn numbered(&mut self, base: &str) -> String {
-        let n = self.next.entry(base.into()).or_insert(1);
-        loop {
-            let candidate = format!("{base}#{n}");
-            if !self.taken.contains(&candidate) {
-                return candidate;
-            }
-            *n += 1;
-        }
-    }
-}
-
 impl Model {
-    fn definition_names(&mut self) -> &mut Names {
-        let all = &self.raw.definitions;
-        self.tables.definition_names.get_or_insert_with(|| Names {
-            taken: all.iter().map(|d| d.name.clone()).collect(),
-            next: HashMap::new(),
-        })
-    }
-
     /// The key the placements of a definition carry.
     pub(crate) fn defref_of(&self, id: DefinitionId) -> Result<u32, Error> {
         let at = (self.tables.definitions.position(id.0)).ok_or_else(|| gone("definition"))?;
@@ -140,9 +101,9 @@ impl Model {
             DefinitionKind::Group => "Group",
             DefinitionKind::Image => "Image",
         };
-        let name = self.definition_names().unique(name, word);
+        let name = self.names(Named::Definition).unique(name, word);
         let key = self.next_map_index()?;
-        self.definition_names().taken.insert(name.clone());
+        self.note_added(Named::Definition, &name);
         self.tables.greatest_key = Some(key);
         let at = self.raw.definitions.len();
         let definition = Definition {
@@ -186,7 +147,6 @@ impl Model {
         let position = self.tables.definitions.position(id.0)?;
         (position < self.raw.definitions.len()).then_some(DefinitionMut {
             model: self,
-            id,
             position,
         })
     }
@@ -194,7 +154,9 @@ impl Model {
     /// Whether `target` is placed by `from`, or by a definition it places:
     /// by a placement, an image or a procedure's result, as the writers
     /// order definitions.
-    pub(crate) fn contains(&self, from: DefinitionId, target: DefinitionId) -> bool {
+    pub(crate) fn contains(&mut self, from: DefinitionId, target: DefinitionId) -> bool {
+        self.procedures_held();
+        let procedures = self.tables.lookups.procedures.as_ref();
         let mut open = vec![from];
         let mut seen = HashSet::new();
         while let Some(d) = open.pop() {
@@ -203,9 +165,9 @@ impl Model {
             let images = run.map_or(&[][..], |r| &r.images).iter();
             let defrefs = placed.map(|p| p.defref).chain(images.map(|i| i.defref));
             let position = self.tables.definitions.position(d.0);
-            let procedures = self.raw.features.procedures.iter();
-            let results = procedures
-                .filter(|p| Some(p.definition) == position)
+            let own = position.and_then(|at| procedures?.get(&at));
+            let results = (own.into_iter().flatten())
+                .filter_map(|&at| self.raw.features.procedures.get(at))
                 .flat_map(|p| &p.results)
                 .filter_map(|r| self.tables.definitions.id(r.definition))
                 .map(DefinitionId);
@@ -220,6 +182,37 @@ impl Model {
             }
         }
         false
+    }
+
+    /// Whether anything may place a definition: false only if nothing does.
+    fn may_be_placed(&mut self, id: DefinitionId) -> bool {
+        if self.tables.lookups.placed.is_none() {
+            let m = &*self.raw;
+            let runs = m.geometry.iter().flat_map(|run| {
+                let placed = run.placed.iter().map(|p| p.defref);
+                placed.chain(run.images.iter().map(|i| i.defref))
+            });
+            let results = m.features.procedures.iter().flat_map(|p| &p.results);
+            let results = results.filter_map(|r| self.tables.definitions.id(r.definition));
+            let placed = runs
+                .filter_map(|r| self.definition_of_ref(r))
+                .chain(results.map(DefinitionId))
+                .collect();
+            self.tables.lookups.placed = Some(placed);
+        }
+        let held = self.tables.lookups.placed.as_ref();
+        held.is_none_or(|h| h.contains(&id))
+    }
+
+    /// The definition with this key is being placed.
+    pub(crate) fn note_placed(&mut self, defref: u32) {
+        if self.tables.lookups.placed.is_none() {
+            return;
+        }
+        let id = self.definition_of_ref(defref);
+        if let Some(placed) = &mut self.tables.lookups.placed {
+            placed.extend(id);
+        }
     }
 
     /// `InvalidInput` for a container that is an image's definition: its
@@ -240,7 +233,7 @@ impl Model {
     /// Whether `definition` may be placed in `within`: the kind of the
     /// definition, after the cycle rule.
     pub(crate) fn placeable(
-        &self,
+        &mut self,
         within: Entities,
         definition: DefinitionId,
     ) -> Result<DefinitionKind, Error> {
@@ -256,7 +249,10 @@ impl Model {
         self.check_container(within)?;
         if let Entities::Definition(holder) = within {
             // Placed directly in itself is accepted, as the writers do.
-            if holder != definition && self.contains(definition, holder) {
+            if holder != definition
+                && self.may_be_placed(holder)
+                && self.contains(definition, holder)
+            {
                 return Err(Error::invalid_model(
                     "the definition would contain itself".into(),
                 ));
@@ -309,7 +305,7 @@ impl Model {
     ) -> Result<(DefinitionId, InstanceId), Error> {
         self.run_of_container(within)?;
         self.check_pids(1)?;
-        let own = self.definition_names().numbered("Group");
+        let own = self.names(Named::Definition).numbered("Group");
         let definition = self.push_definition(&own, DefinitionKind::Group)?;
         let instance = self.add_instance(within, definition, transform)?;
         if !name.is_empty() {
@@ -331,7 +327,6 @@ impl Model {
 #[derive(Debug)]
 pub struct DefinitionMut<'a> {
     model: &'a mut Model,
-    id: DefinitionId,
     position: usize,
 }
 
@@ -355,29 +350,24 @@ impl DefinitionMut<'_> {
             DefinitionKind::Group => "Group",
             DefinitionKind::Image => "Image",
         };
-        let new = unique_name(name, word, || {
-            let all = self.model.raw.definitions.iter().enumerate();
-            all.filter(|x| x.0 != self.position)
-                .map(|x| x.1.name.as_str())
-        });
-        self.model.tables.definition_names = None;
-        // The rows of its placements name it.
+        let at = self.position;
         let model = &mut *self.model;
-        let mut rows = Vec::new();
-        for (r, run) in model.raw.geometry.iter().enumerate() {
-            for (at, p) in run.placed.iter().enumerate() {
-                if model.definition_of_ref(p.defref) == Some(self.id) {
-                    rows.extend(model.tables.row(r, at));
-                }
-            }
-        }
+        let new = model.unique_in(Named::Definition, name, word, Some(at));
+        let old = model.raw.definitions[at].name.clone();
+        model.note_renamed(Named::Definition, &old, &new);
+        // The rows of its placements name it.
+        let rows: Vec<usize> = (model.raw.placements_of(at).iter())
+            .filter_map(|&(run, place)| model.tables.row(run, place))
+            .collect();
+        model.changed = true;
+        let raw = model.raw.keeping_placements();
         for row in rows {
-            let held = &mut model.raw.instances[row].definition;
+            let held = &mut raw.instances[row].definition;
             if held.is_some() {
                 *held = Some(new.clone());
             }
         }
-        self.raw().name = new;
+        raw.definitions[at].name = new;
         Ok(())
     }
 
@@ -460,7 +450,7 @@ impl InstanceMut<'_> {
         let (Some(row), Some((run, at, _))) = (row, found) else {
             return Err(gone("instance"));
         };
-        let raw = &mut *self.model.raw;
+        let raw = self.model.raw.keeping_slots();
         change(&mut raw.geometry[run].placed[at], &mut raw.instances[row]);
         self.model.changed = true;
         Ok(())
@@ -499,6 +489,7 @@ impl InstanceMut<'_> {
         let group = kind == DefinitionKind::Group;
         let id = self.id;
         self.model.tables.greatest_key = None;
+        self.model.note_placed(defref);
         self.model.carry(|m| m.detach_anchors_through(id));
         self.edit(|placed, row| {
             (placed.defref, row.defref) = (defref, defref);

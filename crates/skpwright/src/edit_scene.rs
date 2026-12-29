@@ -1,6 +1,6 @@
 //! Adding and changing scenes and styles.
 
-use crate::edit::{gone, same, unique_name};
+use crate::edit::{gone, same, Named};
 use crate::features::PageExtras;
 use crate::twin::Length;
 use crate::{
@@ -36,20 +36,12 @@ pub(crate) fn axes_to_raw(
 }
 
 impl Model {
-    fn unique_scene_name(&self, name: &str, but: Option<usize>) -> String {
-        unique_name(name, "Scene", || {
-            let all = self.raw.scenes.iter().enumerate();
-            all.filter(move |x| Some(x.0) != but)
-                .map(|x| x.1.name.as_str())
-        })
+    fn unique_scene_name(&mut self, name: &str, but: Option<usize>) -> String {
+        self.unique_in(Named::Scene, name, "Scene", but)
     }
 
-    fn unique_style_name(&self, name: &str, but: Option<usize>) -> String {
-        unique_name(name, "Style", || {
-            let all = self.raw.styles.iter().enumerate();
-            all.filter(move |x| Some(x.0) != but)
-                .map(|x| x.1.name.as_str())
-        })
+    fn unique_style_name(&mut self, name: &str, but: Option<usize>) -> String {
+        self.unique_in(Named::Style, name, "Style", but)
     }
 
     /// Add a scene that saves nothing and takes part in the animation. A
@@ -61,6 +53,7 @@ impl Model {
             ..Default::default()
         };
         let at = self.raw.scenes.len();
+        self.note_added(Named::Scene, &scene.name);
         self.raw.scenes.push(scene);
         // A page without an entry reads as saving the environment.
         self.raw.features.scene_environment.push((at, NOT_SAVED));
@@ -97,6 +90,7 @@ impl Model {
             items: Vec::new(),
         };
         let at = self.raw.styles.len();
+        self.note_added(Named::Style, &style.name);
         self.raw.styles.push(style);
         self.changed = true;
         Ok(StyleId(self.tables.styles.insert(at)))
@@ -161,6 +155,8 @@ impl SceneMut<'_> {
     pub fn set_name(&mut self, name: &str) -> Result<(), Error> {
         if self.held().name != name {
             let name = self.model.unique_scene_name(name, Some(self.at));
+            let old = self.held().name.clone();
+            self.model.note_renamed(Named::Scene, &old, &name);
             self.raw().name = name;
         }
         Ok(())
@@ -647,6 +643,7 @@ impl StyleMut<'_> {
         let shared = others.any(|(i, s)| i != at && s.name == old);
         let carried = &mut self.model.raw.carried;
         carried.rename_style(&old, &new, shared);
+        self.model.note_renamed(Named::Style, &old, &new);
         self.raw().name = new;
         Ok(())
     }

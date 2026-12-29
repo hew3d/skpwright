@@ -884,3 +884,20 @@ fn a_stream_write_notes_the_arc_radii_it_leaves_out() {
     let (found, notes) = count(Release::LATEST);
     assert_eq!(found, 0, "the archive stores the radius: {notes:?}");
 }
+
+/// A procedure of a definition the model does not hold is refused, checked
+/// or not.
+#[test]
+fn a_procedure_of_no_definition_is_refused() {
+    let mut m = Model::new();
+    let d = m.add_definition("D", DefinitionKind::Component).unwrap();
+    m.add_procedure(d, ProcedureData::default()).unwrap();
+    let mut raw = m.into_raw();
+    raw.features.procedures[0].definition = 7;
+    let m = Model::from_raw(raw);
+    let options = WriteOptions::new().release(Release::LATEST);
+    for options in [options.clone(), options.unchecked()] {
+        let e = m.to_bytes(&options).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidModel, "{e}");
+    }
+}

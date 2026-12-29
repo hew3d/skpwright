@@ -99,6 +99,7 @@ impl Model {
 
     /// Put a placement at the end of the run at `run`; its place.
     fn put(&mut self, run: usize, taken: Taken) -> usize {
+        self.note_placed(taken.placed.defref);
         let placed = &mut self.raw.geometry[run].placed;
         let at = self.tables.run_first.first(run) + placed.len();
         placed.push(taken.placed);

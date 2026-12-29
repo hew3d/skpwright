@@ -2,9 +2,10 @@
 //! classifications and the post-2017 kinds), the attribute dictionaries and
 //! the model-wide settings.
 
-use crate::index::Kind;
+use std::collections::HashMap;
+
+use crate::index::{Keyed, Kind, Place};
 use crate::stream_build::inch;
-use crate::tables::folders;
 use crate::views::view_debug;
 use crate::views_mesh::data_layer;
 use crate::{
@@ -456,45 +457,54 @@ impl Model {
             .collect()
     }
 
-    /// Every entity that is not a vertex with a persistent id, as its
-    /// place in the order of the lists: the containers (the model's own
+    /// The container and handle of a listed entry that is not a vertex, and
+    /// its place in the order of the lists: the containers (the model's own
     /// entities, then each definition's), then the kinds, then the file.
-    fn sharers(&self, pid: u32) -> Vec<(usize, Kind, usize, EntityId)> {
-        if pid == 0 {
-            return Vec::new();
-        }
-        let held = self.raw.with_pid(pid).iter().filter_map(|p| {
-            let within = if p.kind.is_annotation() {
-                self.entities_of_map(p.list)?
-            } else {
-                self.tables.owner(p.list?)?
-            };
-            let rank = match within {
-                Entities::Root => 0,
-                Entities::Definition(d) => 1 + self.tables.definitions.position(d.0)?,
-            };
-            let id = self.entity_at(within, p.kind, p.position)?;
-            Some((rank, p.kind, p.position, id))
-        });
-        let mut held: Vec<_> = held.collect();
-        held.sort_unstable_by_key(|&(rank, kind, at, _)| (rank, kind, at));
-        held
+    fn sharer(&self, p: &Place) -> Option<((usize, Kind, usize), EntityId)> {
+        let within = if p.kind.is_annotation() {
+            self.entities_of_map(p.list)?
+        } else {
+            self.tables.owner(p.list?)?
+        };
+        let rank = match within {
+            Entities::Root => 0,
+            Entities::Definition(d) => 1 + self.tables.definitions.position(d.0)?,
+        };
+        let id = self.entity_at(within, p.kind, p.position)?;
+        Some(((rank, p.kind, p.position), id))
     }
 
     /// The entity a persistent id in a list names, whatever its kind: the
     /// last of the model's own in the order they are written, else the first
     /// of the definitions'. The writers resolve the id so.
     pub(crate) fn named(&self, pid: u32) -> Option<EntityId> {
-        let mut held = self.sharers(pid);
-        if let Some(own) = held.iter().rev().find(|s| s.0 == 0) {
-            return Some(own.3);
+        match self.raw.with_pid(pid) {
+            [] => None,
+            [only] => Some(self.sharer(only)?.1),
+            _ => {
+                let chosen = self.raw.named_among(pid, |all| self.choose_shared(all))?;
+                Some(self.sharer(&chosen)?.1)
+            }
         }
-        if held.len() > 1 {
-            let order = crate::ids::written_places(&self.raw);
-            // A definition's rank is one past its position.
-            held.sort_by_key(|s| order.get(s.0 - 1).copied());
-        }
-        held.first().map(|s| s.3)
+    }
+
+    /// The entry each shared persistent id names, worked out once for all.
+    fn choose_shared(&self, all: &HashMap<u32, Vec<Place>>) -> HashMap<u32, Place> {
+        let mut order = None;
+        let shared = all.iter().filter(|(_, places)| places.len() > 1);
+        let chosen = shared.filter_map(|(&pid, places)| {
+            let held = places.iter().filter_map(|p| Some((self.sharer(p)?.0, *p)));
+            let held: Vec<_> = held.collect();
+            let own = held.iter().filter(|h| h.0 .0 == 0).max_by_key(|h| h.0);
+            let first = own.or_else(|| {
+                let order = order.get_or_insert_with(|| crate::ids::written_places(&self.raw));
+                // A definition's rank is one past its position.
+                held.iter()
+                    .min_by_key(|h| (order.get(h.0 .0 - 1).copied(), h.0))
+            });
+            Some((pid, first?.1))
+        });
+        chosen.collect()
     }
 
     /// The current view.
@@ -713,7 +723,7 @@ impl<'a> SceneRef<'a> {
     /// The first style with the name the scene gives.
     pub fn style(&self) -> Option<StyleId> {
         let name = self.scene.style.as_ref()?;
-        let at = self.model.raw.styles.iter().position(|s| &s.name == name)?;
+        let at = self.model.raw.style_named(name)?;
         self.model.tables.styles.id(at).map(StyleId)
     }
 
@@ -770,9 +780,9 @@ impl<'a> SceneRef<'a> {
     /// What the page holds beyond its saved properties.
     pub fn page_extras(&self) -> Option<PageExtras> {
         let model = self.model;
-        let list = &model.raw.features.scene_pages;
-        let (_, extra) = list.iter().find(|p| p.0 == self.position)?;
-        let count = folders(&model.raw.features.layer_folders).len();
+        let at = model.raw.keyed(Keyed::ScenePage, self.position)?;
+        let (_, extra) = model.raw.features.scene_pages.get(at)?;
+        let count = model.raw.folder_count();
         let hidden = extra.hidden_layer_folders.iter();
         Some(PageExtras {
             hidden_layer_folders: hidden
@@ -786,8 +796,9 @@ impl<'a> SceneRef<'a> {
     }
 
     fn page_environment(&self) -> Option<&'a crate::PageEnvironment> {
-        let list = &self.model.raw.features.scene_environment;
-        list.iter().find(|p| p.0 == self.position).map(|p| &p.1)
+        let raw = &self.model.raw;
+        let at = raw.keyed(Keyed::SceneEnvironment, self.position)?;
+        raw.features.scene_environment.get(at).map(|p| &p.1)
     }
 
     /// The page's environment.

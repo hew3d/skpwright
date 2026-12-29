@@ -722,7 +722,6 @@ mod unchecked {
     }
 
     #[test]
-    #[ignore = "the check of a circle is not quadratic: 5 million units, under the limit set here"]
     fn a_big_face_is_left_unchecked_and_not_written() {
         let d = gen::big_face();
         small(|| {
@@ -746,6 +745,24 @@ mod unchecked {
                 .expect("written without the check");
             m.set_limits(&unlimited());
             assert!(!stopped(&m));
+        });
+    }
+
+    /// The crossing check sweeps a circle with about two edges open at a
+    /// time, so it stays under the fuzz limits; a sweep that became
+    /// quadratic on it would not. Measured when written: about 35 ms and
+    /// 4.8 million work units.
+    #[test]
+    fn a_big_circle_is_checked_whole() {
+        let d = gen::big_circle();
+        small(|| {
+            let mut m = Model::parse_with(&d, &unlimited()).expect("reads");
+            m.set_limits(&fuzz());
+            let found = m.validate();
+            assert!(
+                !found.iter().any(|f| f.kind == FindingKind::Unchecked),
+                "{found:?}"
+            );
         });
     }
 }

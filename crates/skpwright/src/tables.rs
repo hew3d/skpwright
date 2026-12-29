@@ -286,9 +286,8 @@ pub(crate) struct Tables {
     /// The slots named without a link, collected when a slot is first
     /// needed; see `edit.rs`.
     pub(crate) unlinked: Option<[std::collections::HashSet<u16>; 2]>,
-    /// The names of the definitions, collected when one is first added;
-    /// `None` again once one is renamed or removed. See `edit_place.rs`.
-    pub(crate) definition_names: Option<crate::edit_place::Names>,
+    /// What the edit calls look up; see `edit.rs`.
+    pub(crate) lookups: crate::edit::Lookups,
     /// The greatest definition key anything names, found when a definition
     /// is first added; `None` again once anything that names one goes.
     pub(crate) greatest_key: Option<u32>,
@@ -378,7 +377,7 @@ impl Tables {
             procedures: Table::new(f.procedures.len()),
             elements: Elements::default(),
             pids: None,
-            definition_names: None,
+            lookups: Default::default(),
             greatest_key: None,
             welds: HashMap::new(),
             instances: Table::default(),

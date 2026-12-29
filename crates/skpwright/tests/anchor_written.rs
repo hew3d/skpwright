@@ -249,3 +249,52 @@ fn a_reused_placement_id_gives_an_anchor_on_its_own_container_no_path() {
         }
     }
 }
+
+/// A definition that places itself before the component that holds the
+/// entity: the path goes through the component once, not through the
+/// definition again and again.
+#[test]
+fn a_path_does_not_go_through_a_definition_that_places_itself() {
+    let mut m = Model::new();
+    let d = m.add_definition("D", DefinitionKind::Component).unwrap();
+    let e = m.add_definition("E", DefinitionKind::Component).unwrap();
+    for (within, placed) in [
+        (Entities::Definition(d), d),
+        (Entities::Definition(d), e),
+        (Entities::Root, d),
+    ] {
+        m.add_instance(within, placed, Transform::IDENTITY).unwrap();
+    }
+    let edge = m
+        .add_edge(Entities::Definition(e), [0.0; 3], [10.0, 0.0, 0.0])
+        .unwrap();
+    let edge = m.edge(edge).unwrap().persistent_id();
+    let anchor = Anchor::Point([0.0; 3]);
+    m.add_text(Entities::Root, "note", anchor, TextData::default())
+        .unwrap();
+    let mut raw = m.into_raw();
+    raw.texts[0].anchor.kind = 4;
+    raw.texts[0].anchor.entity = Some(edge);
+    let m = Model::from_raw(raw);
+    for release in RELEASES {
+        // SketchUp opens no file with such a definition.
+        let options = WriteOptions::new().release(release).unchecked();
+        let written = RawModel::parse(&m.to_bytes(&options).unwrap().bytes).unwrap();
+        let map = |name: &str| {
+            let d = written.definitions.iter().find(|d| d.name == name);
+            d.unwrap().map_index
+        };
+        let of_e = written
+            .definition_links
+            .iter()
+            .find(|l| written.definitions[l.1].map_index == map("E"));
+        let in_d = written.geometry.iter().find(|r| r.def_index == map("D"));
+        let to_e = in_d
+            .unwrap()
+            .placed
+            .iter()
+            .find(|p| p.defref == of_e.unwrap().0);
+        let path = [placement_pid(&written, None), to_e.unwrap().pid];
+        assert_eq!(written.texts[0].anchor.path, path, "{release:?}");
+    }
+}
