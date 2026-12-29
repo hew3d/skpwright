@@ -563,7 +563,11 @@ impl Tables {
     /// holds it.
     pub(crate) fn image_at(&self, run: usize, position: usize) -> ImageId {
         let first = self.image_first.get(run).unwrap_or(0);
-        ImageId(self.images.id(first + position).unwrap_or(u32::MAX))
+        ImageId(
+            self.images
+                .id(first.saturating_add(position))
+                .unwrap_or(u32::MAX),
+        )
     }
 
     /// As [`placement`](Self::placement), for an image.

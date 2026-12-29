@@ -733,7 +733,8 @@ fn watermark_sides(found: &mut Found, p: &Parts<'_>) {
                 let StyleVal::Ptr(ptr) = v else { continue };
                 match ptr.id().map(|id| (id, p.records.get(&id))) {
                     Some((id, Some(Body::Watermark(_)))) => {
-                        sides.entry(id).or_default()[usize::from(background)] = true;
+                        let [front, back]: &mut [bool; 2] = sides.entry(id).or_default();
+                        *(if background { back } else { front }) = true;
                     }
                     _ => background = false,
                 }
@@ -741,9 +742,11 @@ fn watermark_sides(found: &mut Found, p: &Parts<'_>) {
         }
     }
     for (id, at, byte) in held {
-        let other = |side: usize| byte != side as u8;
         let listed = sides.get(&id).copied().unwrap_or_default();
-        if (0..2).any(|side| listed[side] && other(side)) {
+        if (0u8..)
+            .zip(listed)
+            .any(|(side, listed)| listed && byte != side)
+        {
             found.push(F::WatermarkBackground, (id, at), 0, &[byte], false);
         }
     }

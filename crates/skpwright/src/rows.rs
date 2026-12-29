@@ -244,9 +244,12 @@ impl Model {
     }
 
     /// Put an image at the end of the run at `run`; its place.
+    // bound: the callers found `run` in the tables, which hold the model's
+    // runs.
+    #[allow(clippy::indexing_slicing)]
     fn put_image(&mut self, run: usize, image: ImagePlacement) -> usize {
         let images = &mut self.raw.geometry[run].images;
-        let at = self.tables.image_first.first(run) + images.len();
+        let at = (self.tables.image_first.first(run)).saturating_add(images.len());
         images.push(image);
         self.tables.image_first.add_one(run);
         at
@@ -256,8 +259,8 @@ impl Model {
     /// `None`, with nothing moved, for an image the model does not hold.
     pub(crate) fn move_image_entry(&mut self, id: ImageId, to: usize) -> Option<()> {
         let (run, position, _) = self.tables.image(id)?;
-        let from = self.tables.image_first.first(run) + position;
-        let image = self.raw.geometry[run].images.remove(position);
+        let from = (self.tables.image_first.first(run)).saturating_add(position);
+        let image = self.raw.geometry.get_mut(run)?.images.remove(position);
         self.tables.image_first.remove_one(run);
         let at = self.put_image(to, image);
         self.tables.images.relocate(from, at);
@@ -270,15 +273,15 @@ impl Model {
     pub(crate) fn retain_images(&mut self, mut keep: impl FnMut(usize, usize) -> bool) {
         let mut kept = Vec::new();
         for (r, run) in self.raw.geometry.iter_mut().enumerate() {
-            let mut position = 0;
+            let mut position = 0usize;
             run.images.retain(|_| {
                 let k = keep(r, position);
-                position += 1;
+                position = position.saturating_add(1);
                 kept.push(k);
                 k
             });
         }
-        self.tables.images.retain(|at| kept[at]);
+        self.tables.images.retain(|at| kept.get(at) != Some(&false));
         self.count_runs();
     }
 

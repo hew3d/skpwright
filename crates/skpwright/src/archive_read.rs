@@ -1855,7 +1855,8 @@ fn container(
                     .map(|(&([a, b], way), id)| {
                         let at = *edge_at.get(id)?;
                         let e: &MeshEdge = edges.get(at)?;
-                        ([e.v0, e.v1] == [a, b]).then_some((at as u32, way))
+                        let at = u32::try_from(at).ok()?;
+                        ([e.v0, e.v1] == [a, b]).then_some((at, way))
                     })
                     .collect();
                 // The writer turns a ring that runs against the normal.
@@ -1872,7 +1873,8 @@ fn container(
                 if let Some(mut held) = held {
                     // Held in the order of a stream file.
                     held.rotate_left(1);
-                    held_uses.push((rings.len() as u32, held));
+                    let place = u32::try_from(rings.len()).unwrap_or(u32::MAX);
+                    held_uses.push((place, held));
                 }
                 rings.push(ring);
             }
@@ -3059,7 +3061,9 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             planes.read(key, plane);
         }
         for &(face, bits) in &b.face_bits {
-            as_read.read_face_bits(keys[face], bits);
+            if let Some(&key) = keys.get(face) {
+                as_read.read_face_bits(key, bits);
+            }
         }
         bounds_read.push((geometry.len(), b.bounds, b.odd_box.clone()));
         for &(at, offset, equal) in &b.arcs {

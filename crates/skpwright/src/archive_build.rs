@@ -601,6 +601,16 @@ fn set_pair(set: &mut Record, key: &str, value: Record) {
 /// A camera record (§16.9).
 /// The camera's up vector at a right angle to its line of sight, unit
 /// length: what SketchUp stores, and makes of any other on opening.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn upright(c: &Camera) -> [f64; 3] {
     let d = [
         c.target_m[0] - c.eye_m[0],
@@ -3033,6 +3043,16 @@ fn face_record(
 /// Whether `ring` runs the wrong way about `normal`: the outer loop runs
 /// counter-clockwise about it and a `hole` clockwise. A ring that bounds no
 /// area, or has a point that is not finite, runs neither way.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn wound_against(
     ring: &[u32],
     hole: bool,
@@ -3053,16 +3073,27 @@ pub(crate) fn wound_against(
 /// edge and its direction byte. Use `k` names the edge that arrives at
 /// ring[k] from ring[k-1], the first between the two, and is forward when
 /// that edge's start vertex is ring[k] (§16.4).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn derived_uses(
     ring: &[u32],
     edges: &[crate::MeshEdge],
     by_ends: &HashMap<(u32, u32), usize>,
 ) -> Vec<(u32, u8)> {
-    (0..ring.len())
-        .filter_map(|k| {
-            let (a, b) = (ring[(k + ring.len() - 1) % ring.len()], ring[k]);
+    let from = ring.last().into_iter().chain(ring);
+    (from.zip(ring))
+        .filter_map(|(&a, &b)| {
             let &e = by_ends.get(&(a.min(b), a.max(b)))?;
-            Some((e as u32, (edges[e].v0 == b) as u8))
+            let forward = edges.get(e)?.v0 == b;
+            Some((u32::try_from(e).ok()?, u8::from(forward)))
         })
         .collect()
 }

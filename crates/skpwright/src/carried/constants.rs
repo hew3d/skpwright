@@ -147,7 +147,7 @@ impl ConstKey {
     /// The field, of a value of the stream container.
     fn stream_field(&self) -> Option<StreamField> {
         match self.table {
-            TableId::Stream(i) => Some(STREAM[i].field),
+            TableId::Stream(i) => STREAM.get(i).map(|r| r.field),
             TableId::Archive(_) | TableId::Xml(_) => None,
         }
     }
@@ -807,7 +807,7 @@ impl Reader {
                     owner: ConstOwner::Material(index),
                     ordinal: 0,
                 };
-                self.keep(key, mark.off - 6, mark.data);
+                self.keep(key, mark.off.saturating_sub(6), mark.data);
             }
         }
     }
@@ -1165,9 +1165,16 @@ impl Carried {
             };
             let lists = lists.get_or_insert_with(|| Lists::of(model));
             let each = key.places_each();
-            let (at, nth) = (key.ordinal / each, key.ordinal % each);
+            let at = key.ordinal.checked_div(each).unwrap_or(0);
+            let nth = key.ordinal.checked_rem(each).unwrap_or(0);
             let place = lists.place_after(model, taken, (container, kind), at as usize);
-            out.insert(*key, place.map(|p| p as u32 * each + nth));
+            out.insert(
+                *key,
+                place.map(|p| {
+                    let p = u32::try_from(p).unwrap_or(u32::MAX);
+                    p.saturating_mul(each).saturating_add(nth)
+                }),
+            );
         }
         out
     }
@@ -1188,9 +1195,12 @@ impl Carried {
         if self.constants.is_empty() {
             return;
         }
-        let GeometryRun {
+        let Some(GeometryRun {
             def_index, placed, ..
-        } = &model.geometry[run];
+        }) = model.geometry.get(run)
+        else {
+            return;
+        };
         let made = |map: usize| {
             let mut procedures = model.features.procedures.iter();
             procedures.any(|p| {
@@ -1201,8 +1211,8 @@ impl Carried {
         if !def_index.is_some_and(made) {
             return;
         }
-        let placed = placed.len();
-        self.shift_constants(model, None, Owner::Instance(run, placed - 1));
+        let last = placed.len().saturating_sub(1);
+        self.shift_constants(model, None, Owner::Instance(run, last));
     }
 
     fn shift_constants(&mut self, model: &RawModel, from: Option<Owner>, now: Owner) {
@@ -1222,7 +1232,8 @@ impl Carried {
         let place = |owner| match owner {
             Owner::Instance(run, at) | Owner::Image(run, at) => {
                 let container = lists.container_of(model, run)?;
-                Some((ConstOwner::Entities { container, kind }, at as u32))
+                let at = u32::try_from(at).unwrap_or(u32::MAX);
+                Some((ConstOwner::Entities { container, kind }, at))
             }
             _ => None,
         };
@@ -1238,9 +1249,9 @@ impl Carried {
                     };
                     (key.owner, key.ordinal) = now;
                 } else if from.is_some_and(|f| f.0 == key.owner && f.1 < key.ordinal) {
-                    key.ordinal -= 1;
+                    key.ordinal = key.ordinal.saturating_sub(1);
                 } else if now.is_some_and(|n| n.0 == key.owner && n.1 <= key.ordinal) {
-                    key.ordinal += 1;
+                    key.ordinal = key.ordinal.saturating_add(1);
                 }
             }
             self.constants.insert(key, kept);
@@ -1284,7 +1295,7 @@ impl Carried {
                     let Some(to) = run.and_then(|r| face(r, key.ordinal as usize)) else {
                         continue;
                     };
-                    key.ordinal = to as u32;
+                    key.ordinal = u32::try_from(to).unwrap_or(u32::MAX);
                 }
                 if let Some(print) = after.of(&key) {
                     kept.print = print;

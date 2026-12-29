@@ -921,7 +921,8 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
                 slot,
                 pid: if f.release.has_pids() { w.pre.pid } else { 0 },
                 copy: copy.unwrap_or(0),
-                viewed: (place.0.is_none() && same_length).then(|| in_view[place.1]),
+                viewed: (in_view.get(place.1).copied())
+                    .filter(|_| place.0.is_none() && same_length),
             };
             Some((place, record))
         })
@@ -1271,7 +1272,7 @@ fn copies_before(records: &HashMap<u32, Body>) -> HashMap<u32, u32> {
     for (id, d) in images {
         let earlier = equal.entry(&d.data.0).or_default();
         copies.insert(id, *earlier);
-        *earlier += 1;
+        *earlier = earlier.saturating_add(1);
     }
     copies
 }
@@ -1310,7 +1311,9 @@ fn image_copies(
                     };
                     let print = crate::carried::whole_watermark_print(&w);
                     let first = out.entry(print).or_insert_with(|| vec![copy]);
-                    first[0] = copy.min(first[0]);
+                    if let Some(first) = first.first_mut() {
+                        *first = copy.min(*first);
+                    }
                 }
             }
             _ => {}

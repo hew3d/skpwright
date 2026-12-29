@@ -595,10 +595,11 @@ impl Model {
                     continue;
                 };
                 let ends = uses.iter().map(|&(e, way)| {
-                    let e = &mesh.edges[e as usize];
-                    ([e.v0, e.v1], way)
+                    let e = mesh.edges.get(e as usize)?;
+                    Some(([e.v0, e.v1], way))
                 });
-                let ring = crate::mesh::ring_of_uses(&ends.collect::<Vec<_>>());
+                let ends: Option<Vec<_>> = ends.collect();
+                let ring = ends.and_then(|ends| crate::mesh::ring_of_uses(&ends));
                 if ring.is_some_and(|ring| {
                     crate::archive_build::wound_against(&ring, false, face.normal, &mesh.vertices)
                 }) {

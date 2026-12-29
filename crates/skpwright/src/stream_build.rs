@@ -1239,6 +1239,16 @@ pub(crate) fn bounds_no_area(ring: &[u32], vertices: &[[f64; 3]]) -> bool {
 }
 
 /// The first edge between each two vertices, the lower one first.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn edges_by_ends(edges: &[crate::MeshEdge]) -> HashMap<(u32, u32), usize> {
     let mut out = HashMap::with_capacity(edges.len());
     for (i, e) in edges.iter().enumerate() {
@@ -1250,6 +1260,16 @@ pub(crate) fn edges_by_ends(edges: &[crate::MeshEdge]) -> HashMap<(u32, u32), us
 /// The ring `ring` in the order a file holds it: that of the loop `k` of a
 /// face, 0 the outer one, with the normal `n`. A ring wound against the
 /// normal is turned ([`wound_against`](crate::archive_build::wound_against)).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn stored_ring(ring: &[u32], k: usize, vertices: &[[f64; 3]], n: [f64; 3]) -> Vec<u32> {
     let mut ring = ring.to_vec();
     if crate::archive_build::wound_against(&ring, k != 0, n, vertices) {
@@ -1261,27 +1281,49 @@ pub(crate) fn stored_ring(ring: &[u32], k: usize, vertices: &[[f64; 3]], n: [f64
 /// The uses of the loop `ring`, in the order a file holds it: the place of
 /// each one's edge, the first between its two vertices, and the direction
 /// byte, 0 along the edge and 1 against it.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn derived_uses(
     ring: &[u32],
     edges: &[crate::MeshEdge],
     by_ends: &HashMap<(u32, u32), usize>,
 ) -> Vec<(u32, u8)> {
-    (0..ring.len())
-        .filter_map(|j| {
-            let (a, b) = (ring[j], ring[(j + 1) % ring.len()]);
+    (ring.iter().zip(ring.iter().cycle().skip(1)))
+        .filter_map(|(&a, &b)| {
             // `validate` has checked that the edge exists.
             let &e = by_ends.get(&(a.min(b), a.max(b)))?;
-            Some((e as u32, (edges[e].v0 != a) as u8))
+            let against = edges.get(e)?.v0 != a;
+            Some((u32::try_from(e).ok()?, u8::from(against)))
         })
         .collect()
 }
 
 /// The Newell normal of a ring of vertices.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn newell(ring: &[u32], vertices: &[[f64; 3]]) -> [f64; 3] {
     let mut n = [0.0f64; 3];
-    for k in 0..ring.len() {
-        let a = vertices[ring[k] as usize];
-        let b = vertices[ring[(k + 1) % ring.len()] as usize];
+    let point = |v: u32| vertices.get(v as usize);
+    for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        let (Some(a), Some(b)) = (point(a), point(b)) else {
+            continue;
+        };
         n[0] += (a[1] - b[1]) * (a[2] + b[2]);
         n[1] += (a[2] - b[2]) * (a[0] + b[0]);
         n[2] += (a[0] - b[0]) * (a[1] + b[1]);

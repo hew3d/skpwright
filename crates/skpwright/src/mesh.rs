@@ -407,16 +407,17 @@ pub(crate) fn build(map: &[Slot], base: Option<i64>, budget: &Budget) -> (Mesh, 
 }
 
 /// The ring the uses of a loop stand for, given the ends of each use's edge
-/// and its direction byte: the vertex each use starts at. A byte of 0 runs along the edge and any other against it; uses that do
-/// not close so are chained through the vertices they share, from either
-/// end of the first edge. `None` for fewer than two uses and for uses that
+/// and its direction byte: the vertex each use starts at. A byte of 0 runs along
+/// the edge and any other against it; uses that do not close so are chained
+/// through the vertices they share, from either end of the first edge. `None` for fewer than two uses and for uses that
 /// close neither way.
 pub(crate) fn ring_of_uses(uses: &[([u32; 2], u8)]) -> Option<Vec<u32>> {
     if uses.len() < 2 {
         return None;
     }
     let along = |&([a, b], dir): &([u32; 2], u8)| if dir == 0 { (a, b) } else { (b, a) };
-    let closes = (0..uses.len()).all(|k| along(&uses[k]).1 == along(&uses[(k + 1) % uses.len()]).0);
+    let next = uses.iter().cycle().skip(1);
+    let closes = (uses.iter().zip(next)).all(|(u, next)| along(u).1 == along(next).0);
     if closes {
         return Some(uses.iter().map(|u| along(u).0).collect());
     }
@@ -433,7 +434,7 @@ pub(crate) fn ring_of_uses(uses: &[([u32; 2], u8)]) -> Option<Vec<u32>> {
         }
         (at == first).then_some(ring)
     };
-    let [a, b] = uses[0].0;
+    let &([a, b], _) = uses.first()?;
     walk(a).or_else(|| walk(b))
 }
 
@@ -589,7 +590,10 @@ pub(crate) fn build_ranges(
         }) = slot
         {
             if let (Some(a), Some(b)) = (vert_of_child(v0), vert_of_child(v1)) {
-                edge_of_slot.insert(i, mesh.edges.len() as u32);
+                let Ok(index) = u32::try_from(mesh.edges.len()) else {
+                    break;
+                };
+                edge_of_slot.insert(i, index);
                 slots_of.edges.push(i);
                 mesh.edges.push(MeshEdge {
                     pid: *pid,
@@ -667,7 +671,9 @@ pub(crate) fn build_ranges(
         // The outer ring is the one loop marked so; where none or several
         // are, the one that encloses the largest area. Holes are the rest,
         // in serialization order.
-        let mut marked = (0..marks.len()).filter(|&k| marks[k]);
+        let mut marked = (marks.iter().enumerate())
+            .filter(|(_, &outer)| outer)
+            .map(|(k, _)| k);
         let marked = marked.next().filter(|_| marked.next().is_none());
         let largest = || {
             rings
@@ -693,7 +699,8 @@ pub(crate) fn build_ranges(
             // An edge of another range is not in the mesh, to be named.
             let named = uses.len() == ring.len();
             if named && derived_uses(&ring, &mesh.edges, &by_ends) != uses {
-                slots_of.uses.push((mesh.faces.len(), k as u32, uses));
+                let k = u32::try_from(k).unwrap_or(u32::MAX);
+                slots_of.uses.push((mesh.faces.len(), k, uses));
             }
         }
         slots_of.faces.push(i);

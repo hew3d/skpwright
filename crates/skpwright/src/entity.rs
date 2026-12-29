@@ -843,7 +843,7 @@ fn r_cedgeuse(ar: &mut CArchive) -> Result<Entity, Stall> {
 }
 
 fn r_cloop(ar: &mut CArchive) -> Result<Entity, Stall> {
-    let outer = ar.take(5)?[3] == 1; // loop base (00 00 00 01 01)
+    let outer = ar.take(5)?.get(3) == Some(&1); // loop base (00 00 00 01 01)
     let mut edge_uses = Vec::new();
     loop {
         let eu = ar.read_object()?; // null-terminated CEdgeUse list

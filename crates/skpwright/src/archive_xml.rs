@@ -99,6 +99,16 @@ pub(crate) fn esc(s: &str) -> String {
 
 /// [`esc_attr`] for a caller that counts the characters it drops itself,
 /// so that they are not counted twice.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn esc_attr_uncounted(s: &str) -> String {
     attr_breaks(escape(s).0)
 }
@@ -1038,6 +1048,16 @@ pub(crate) fn known_image_format(bytes: &[u8]) -> Option<(u32, &'static str)> {
 /// [`known_image_format`], an image of no known format being taken for a
 /// JPEG, which a write says ([`unknown_format_note`]). A GIF is written as a
 /// JPEG too, as SketchUp writes one (§8.2).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn image_format(bytes: &[u8]) -> (u32, &'static str) {
     known_image_format(bytes)
         .filter(|f| f.0 != 5)
@@ -1054,6 +1074,16 @@ pub(crate) fn unknown_format_note(count: usize) -> crate::Note {
     )
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn image_type(bytes: &[u8]) -> u32 {
     image_format(bytes).0
 }

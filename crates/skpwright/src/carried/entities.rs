@@ -215,7 +215,7 @@ fn grouped(containers: impl Iterator<Item = Option<usize>>) -> Grouped {
 /// `None` for one of them.
 fn left(mut gone: impl Iterator<Item = bool>, at: usize) -> Option<usize> {
     let before = gone.by_ref().take(at).filter(|&g| g).count();
-    (gone.next() != Some(true)).then_some(at - before)
+    (gone.next() != Some(true)).then_some(at.saturating_sub(before))
 }
 
 /// The entities of `list` in `container`, `places` being its groups.
@@ -335,8 +335,12 @@ impl Lists {
                     .map_or(&[][..], |p| &p.results);
                 let all = of.is_some_and(|i| taken.procedures.has(i));
                 let gone = |d: usize| all || taken.definitions.has(d);
-                let place = left(results.iter().map(|r| gone(r.definition)), at - placed)?;
-                Some(cut.map_or(placed, |c| placed - c.len()) + place)
+                let place = left(
+                    results.iter().map(|r| gone(r.definition)),
+                    at.checked_sub(placed)?,
+                )?;
+                let placed = cut.map_or(placed, |c| placed.saturating_sub(c.len()));
+                Some(placed.saturating_add(place))
             }
         }
     }

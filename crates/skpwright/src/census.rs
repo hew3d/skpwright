@@ -373,7 +373,7 @@ pub fn parse_with_occurrences(bytes: &[u8]) -> Result<(crate::RawModel, Vec<Occu
         return Ok((model, Vec::new()));
     }
     let pid_of = pids_by_slot(&mut f);
-    let ident = identities(&f, &pid_of, &IdMap::new());
+    let ident = identities(&f, &pid_of, &IdMap::new())?;
     let mut out: Vec<Occurrence> = placed
         .into_iter()
         .filter_map(|(slot, entity)| {
@@ -498,7 +498,7 @@ pub(crate) fn slot_map(built: &File17, slots: &HashMap<u32, u32>) -> IdMap {
 fn stream_leaves(bytes: &[u8], numbering: &IdMap, sink: &mut dyn FnMut(Leaf)) -> Result<(), Error> {
     let mut f = File17::read(bytes)?;
     let pid_of = pids_by_slot(&mut f);
-    let ident = identities(&f, &pid_of, numbering);
+    let ident = identities(&f, &pid_of, numbering)?;
     drop(pid_of);
     let mut s = Stream::new(&f, Walk::Emit { ident, sink });
     s.file(&f);
@@ -508,7 +508,11 @@ fn stream_leaves(bytes: &[u8], numbering: &IdMap, sink: &mut dyn FnMut(Leaf)) ->
 /// The owner id of every object of the file, by slot (design D12): an
 /// identity-only walk, then the stand-in of each object the file does not
 /// name by an id.
-fn identities(f: &File17, pid_of: &HashMap<u32, u32>, numbering: &IdMap) -> HashMap<u32, u32> {
+fn identities(
+    f: &File17,
+    pid_of: &HashMap<u32, u32>,
+    numbering: &IdMap,
+) -> Result<HashMap<u32, u32>, Error> {
     let mut count: HashMap<u32, u32> = HashMap::new();
     for &pid in pid_of.values().filter(|&&p| p != 0) {
         let n = count.entry(pid).or_default();
@@ -528,7 +532,8 @@ fn identities(f: &File17, pid_of: &HashMap<u32, u32>, numbering: &IdMap) -> Hash
     );
     s.file(f);
     let Walk::Identify(g) = s.walk else {
-        unreachable!()
+        // The walk made above is of this kind to its end.
+        return Ok(HashMap::new());
     };
     g.resolve(numbering)
 }
@@ -620,23 +625,30 @@ struct StandIns {
 }
 
 impl StandIns {
-    fn give(&mut self, class: &str, hash: u64) -> u32 {
-        let class = CLASSES.iter().position(|c| *c == class).unwrap_or(63) as u32;
+    /// An error once a class has no number left.
+    fn give(&mut self, class: &str, hash: u64) -> Result<u32, Error> {
+        let numbered = CLASSES.iter().zip(0u32..);
+        let class = { numbered }.find(|(c, _)| **c == class).map_or(63, |x| x.1);
+        let next = |at: u32| at.wrapping_add(1) % STAND_INS;
         let mut at = match self.last {
             Some((c, h, next)) if (c, h) == (class, hash) => next,
-            _ => (hash % u64::from(STAND_INS)) as u32,
+            _ => (hash.checked_rem(u64::from(STAND_INS)))
+                .and_then(|at| u32::try_from(at).ok())
+                .unwrap_or(0),
         };
-        let mut tries = 0;
+        let mut tries = 0u32;
         while !self.taken.insert(class << CLASS_BITS | at) {
-            at = (at + 1) % STAND_INS;
-            tries += 1;
-            assert!(
-                tries < STAND_INS,
-                "more than {STAND_INS} objects of one class"
-            );
+            at = next(at);
+            tries = tries.saturating_add(1);
+            if tries >= STAND_INS {
+                return Err(Error::limit(format!(
+                    "more than {STAND_INS} objects of one class"
+                )));
+            }
         }
-        self.last = Some((class, hash, (at + 1) % STAND_INS));
-        SYNTHETIC + (class << CLASS_BITS | at)
+        self.last = Some((class, hash, next(at)));
+        // Three fields of one word: no bit is shared.
+        Ok(SYNTHETIC | (class << CLASS_BITS) | at)
     }
 }
 
@@ -649,10 +661,10 @@ impl Graph {
             Body::AttrContainer(_) | Body::AttrNamed(_) | Body::Ftc(_)
         ) || pre.is_none();
         let fixed = match pre {
-            _ if self.slots && !dependent => Some(LOCAL + (slot & 0x7FFF_FFFF)),
+            _ if self.slots && !dependent => Some(LOCAL | (slot & 0x7FFF_FFFF)),
             _ if self.slots => None,
             Some(pre) if pre.pid == 0 => None,
-            Some(pre) if self.shared.contains(&pre.pid) => Some(LOCAL + (slot & 0x7FFF_FFFF)),
+            Some(pre) if self.shared.contains(&pre.pid) => Some(LOCAL | (slot & 0x7FFF_FFFF)),
             Some(pre) => Some(pre.pid),
             None => None,
         };
@@ -691,7 +703,7 @@ impl Graph {
 
     /// The owner id of every object. A stand-in is made of the holder's, so
     /// objects are resolved in layers: those held by named objects first.
-    fn resolve(mut self, numbering: &IdMap) -> HashMap<u32, u32> {
+    fn resolve(mut self, numbering: &IdMap) -> Result<HashMap<u32, u32>, Error> {
         // A slot of the written file that the numbering does not take back
         // to the source is no slot of the source: it is put past every id,
         // so that no stand-in is made of the source's object there.
@@ -700,6 +712,7 @@ impl Graph {
             None if id >= LOCAL && !numbering.is_empty() => u64::from(id) | 1 << 32,
             None => u64::from(id),
         };
+        let class_of = |slot: &u32| self.loose.get(slot).map_or("", |l| l.class);
         let mut out = std::mem::take(&mut self.fixed);
         let mut stand_ins = StandIns::default();
         // Named objects, in the order of their names' hashes.
@@ -711,7 +724,7 @@ impl Graph {
             .collect();
         named.sort_unstable();
         for (h, slot) in named {
-            out.insert(slot, stand_ins.give(self.loose[&slot].class, h));
+            out.insert(slot, stand_ins.give(class_of(&slot), h)?);
         }
         self.held.sort_unstable();
         let mut left: Vec<u32> = self
@@ -725,7 +738,9 @@ impl Graph {
             let mut ready: Vec<(u64, u32)> = Vec::new();
             let mut later = Vec::new();
             for &slot in &left {
-                let l = &self.loose[&slot];
+                let Some(l) = self.loose.get(&slot) else {
+                    continue;
+                };
                 // An object waits for the one that writes it only: what it
                 // holds itself may point back at it.
                 let waits = l
@@ -737,7 +752,8 @@ impl Graph {
                 }
                 let from = self.held.partition_point(|h| h.0 < slot);
                 let mut least: Option<u64> = None;
-                for &(_, holder, field, at) in self.held[from..].iter().take_while(|h| h.0 == slot)
+                for &(_, holder, field, at) in
+                    self.held.iter().skip(from).take_while(|h| h.0 == slot)
                 {
                     let id = match holder {
                         0 => Some(0),
@@ -761,16 +777,16 @@ impl Graph {
                 // Objects that hold each other: by class alone.
                 ready = later
                     .drain(..)
-                    .map(|s| (mix(&[hash(self.loose[&s].class.as_bytes())]), s))
+                    .map(|s| (mix(&[hash(class_of(&s).as_bytes())]), s))
                     .collect();
             }
             ready.sort_unstable();
             for (h, slot) in ready {
-                out.insert(slot, stand_ins.give(self.loose[&slot].class, h));
+                out.insert(slot, stand_ins.give(class_of(&slot), h)?);
             }
             left = later;
         }
-        out
+        Ok(out)
     }
 }
 
@@ -921,7 +937,7 @@ impl Stream<'_> {
                 // The definition's own layers, all named as the default
                 // one: told apart by the definition that holds them.
                 let own_layers = self.path == "Def17.space" && name == "layers";
-                let mut placements = 0;
+                let mut placements = 0u32;
                 for (k, p) in v.iter().enumerate() {
                     let slot = match p {
                         Ptr::Null => continue,
@@ -933,10 +949,11 @@ impl Stream<'_> {
                     };
                     let at = match g.loose.get(&slot) {
                         Some(l) if l.placement => {
-                            placements += 1;
-                            placements - 1
+                            let at = placements;
+                            placements = placements.saturating_add(1);
+                            at
                         }
-                        _ => k as u32,
+                        _ => u32::try_from(k).unwrap_or(u32::MAX),
                     };
                     g.hold(slot, self.holder, field, at);
                 }
@@ -1238,8 +1255,9 @@ impl Stream<'_> {
             let mut place: Vec<usize> = (display.rendering_parts().iter())
                 .flat_map(|&(from, to)| from..to)
                 .collect();
-            let known = place.iter().max().map_or(0, |last| last + 1);
-            place.extend(known..known + b.len().saturating_sub(place.len()));
+            let known = place.iter().max().map_or(0, |last| last.saturating_add(1));
+            let inserted = b.len().saturating_sub(place.len());
+            place.extend(known..known.saturating_add(inserted));
             let block: std::collections::BTreeMap<usize, u8> =
                 place.into_iter().zip(b.iter().copied()).collect();
             let mut covered = std::collections::BTreeSet::new();
@@ -1250,15 +1268,20 @@ impl Stream<'_> {
                     RoKind::U32 | RoKind::Rgba | RoKind::F32 => 4,
                     RoKind::F64 => 8,
                 };
-                let v: Option<Vec<u8>> = (off..off + n).map(|at| block.get(&at).copied()).collect();
+                let held = off..off.saturating_add(n);
+                let v: Option<Vec<u8>> = held.clone().map(|at| block.get(&at).copied()).collect();
                 let Some(v) = v else { continue };
-                covered.extend(off..off + n);
+                covered.extend(held);
                 let value = match f.kind {
-                    RoKind::Bool => LeafValue::Int(v[0] as i128),
+                    RoKind::Bool => match v.first() {
+                        Some(&x) => LeafValue::Int(x as i128),
+                        None => continue,
+                    },
                     RoKind::U32 | RoKind::Rgba => LeafValue::Int(le_u32(&v, 0) as i128),
-                    RoKind::F32 => {
-                        LeafValue::Float(f32::from_le_bytes([v[0], v[1], v[2], v[3]]) as f64)
-                    }
+                    RoKind::F32 => match v.first_chunk() {
+                        Some(x) => LeafValue::Float(f32::from_le_bytes(*x) as f64),
+                        None => continue,
+                    },
                     RoKind::F64 => LeafValue::Float(le_f64(&v, 0)),
                 };
                 s.put(f.name, value);
@@ -2337,7 +2360,9 @@ fn records(
                         RBody::Leaf(b) => Some(mix(&[hash(b"option set"), hash(b)])),
                         RBody::Kids(_) => None,
                     });
-                let owner = set.map(|h| sets.stand_ins.give("option set", h)).or(owner);
+                let owner = set
+                    .and_then(|h| sets.stand_ins.give("option set", h).ok())
+                    .or(owner);
                 records(out, path, k, owner, depth.saturating_add(1), sets);
             }
         }

@@ -23,6 +23,7 @@ SRC = ROOT / "crates" / "skpwright" / "src"
 # Files that hold test code only; their `#[cfg(test)]` is not on the first line.
 TEST_ONLY = {
     "validate_tests.rs",
+    "carried/moves_tests.rs",
     "carried/tests.rs",
     "stream_file/builds_tests.rs",
 }

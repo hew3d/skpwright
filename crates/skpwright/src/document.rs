@@ -390,7 +390,7 @@ pub fn inspect_with(bytes: &[u8], options: &ReadOptions) -> Result<FileInfo, Err
 pub fn header_version(bytes: &[u8]) -> Option<String> {
     // A header opens with the string `SketchUp Model` and the version (§2),
     // in the copy that `header_info` reads.
-    let d = &bytes[crate::ctx::last_copy(bytes)..];
+    let d = bytes.get(crate::ctx::last_copy(bytes)..)?;
     let (first, version) = crate::header::strings(d)?;
     (first == "SketchUp Model").then_some(version)
 }

@@ -209,7 +209,7 @@ impl FaceKeys {
     pub(crate) fn next(&mut self, print: u64) -> u64 {
         let ordinal = self.0.entry(print).or_default();
         let key = FaceKeys::key(print, *ordinal);
-        *ordinal += 1;
+        *ordinal = ordinal.saturating_add(1);
         key
     }
 
@@ -635,18 +635,22 @@ fn record_places(
     for (out, (i, kept)) in out.iter_mut().zip(read) {
         if wholes.get(*i) == Some(&kept.value.1) {
             *out = Some(*i);
-            used[*i] = true;
+            if let Some(used) = used.get_mut(*i) {
+                *used = true;
+            }
         }
     }
     for (out, (_, kept)) in out.iter_mut().zip(read).filter(|(out, _)| out.is_none()) {
-        *out = (0..list.len()).find(|&at| !used[at] && wholes[at] == kept.value.1);
-        if let Some(at) = *out {
-            used[at] = true;
-        }
+        let mut free = wholes.iter().zip(&mut used).enumerate();
+        let found = free.find(|(_, (whole, used))| !**used && **whole == kept.value.1);
+        *out = found.map(|(at, (_, used))| {
+            *used = true;
+            at
+        });
     }
-    let left: Vec<usize> = (0..read.len()).filter(|&k| out[k].is_none()).collect();
-    let was: Vec<(usize, Print)> = (left.iter())
-        .map(|&k| (read[k].0, read[k].1.print))
+    let was: Vec<(usize, Print)> = (out.iter().zip(read))
+        .filter(|(out, _)| out.is_none())
+        .map(|(_, (at, kept))| (*at, kept.print))
         .collect();
     // The print of a whole watermark is that of no name and image.
     let now: Vec<Print> = (list.iter().zip(&wholes))
@@ -659,8 +663,9 @@ fn record_places(
             }
         })
         .collect();
-    for (k, place) in left.into_iter().zip(places(&was, &now)) {
-        out[k] = place;
+    let left = out.iter_mut().filter(|out| out.is_none());
+    for (out, place) in left.zip(places(&was, &now)) {
+        *out = place;
     }
     out
 }
@@ -871,7 +876,7 @@ impl ImageCopies<'_> {
         };
         let given = self.given.entry(print).or_default();
         let copy = copies.get(*given).or(copies.last());
-        *given += 1;
+        *given = given.saturating_add(1);
         copy.copied().unwrap_or(0)
     }
 }
@@ -2711,7 +2716,7 @@ impl Carried {
             let differs = |slot: &mut u32| wholes.get(slot) != Some(whole);
             record.viewed.take_if(differs);
         }
-        read.retain(|(_, shared, _)| slots[shared].len() > 1);
+        read.retain(|(_, shared, _)| slots.get(shared).is_some_and(|s| s.len() > 1));
         read.sort_by_key(|r| r.0);
         for (place, shared, kept) in read {
             let (record, whole) = kept.value;
@@ -3137,7 +3142,7 @@ impl Carried {
             });
         }
         let field = OpaqueField::LoopConvex;
-        for place in 0..loops as u32 {
+        for place in 0..u32::try_from(loops).unwrap_or(u32::MAX) {
             let held = &self.opaque.entities;
             if !keys.iter().any(|&k| held.contains_key(&(field, k, place))) {
                 continue;
@@ -3240,13 +3245,14 @@ impl Model {
         let shared = match (owner, was) {
             (Owner::Face(r, i), Some((print, _))) if self.raw.carried.planes.shares(print) => {
                 let runs = &self.raw.geometry;
-                let pid = runs[r].mesh.faces[i].pid;
+                let own = runs.get(r).and_then(|run| run.mesh.faces.get(i));
+                let pid = own.map(|f| f.pid);
                 let mut held = (0, 0);
                 for (n, run) in runs.iter().enumerate() {
                     for (k, f) in run.mesh.faces.iter().enumerate() {
-                        if f.pid == pid && Planes::print(f, &run.mesh.vertices) == print {
-                            held.0 += u32::from((n, k) < (r, i));
-                            held.1 += 1;
+                        if Some(f.pid) == pid && Planes::print(f, &run.mesh.vertices) == print {
+                            held.0 = u32::saturating_add(held.0, u32::from((n, k) < (r, i)));
+                            held.1 = u32::saturating_add(held.1, 1);
                         }
                     }
                 }
@@ -4226,7 +4232,7 @@ impl Carried {
     /// How many values of entities are carried, but for the uses of loops,
     /// which [`Self::loop_uses_lost`] counts.
     pub(crate) fn opaque_entities(&self) -> usize {
-        self.opaque.entities.len() - self.loop_uses()
+        (self.opaque.entities.len()).saturating_sub(self.loop_uses())
     }
 
     /// How many undecoded fields of a stream file are carried, whether their

@@ -508,13 +508,17 @@ impl Model {
             let new = m.ensure_own_pid(id)?;
             let kept = [false, true].map(|vertex| m.holds_pid(within, old, vertex));
             if kept == [false; 2] {
-                if let Some(run) = m.tables.run(within) {
-                    let pairs = &mut m.raw.geometry[run].relationships;
+                let run = m.tables.run(within);
+                if let Some(run) = run.and_then(|r| m.raw.geometry.get_mut(r)) {
+                    let pairs = &mut run.relationships;
                     pairs.retain(|pair| !pair.contains(&old));
                 }
             }
             for at in lists {
-                let list = &mut m.raw.scenes[at].hidden_entities;
+                let Some(scene) = m.raw.scenes.get_mut(at) else {
+                    continue;
+                };
+                let list = &mut scene.hidden_entities;
                 list.retain(|&x| x != new);
                 if found {
                     list.iter_mut()

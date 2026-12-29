@@ -93,8 +93,8 @@ impl EdgePlaces {
     fn of(mesh: &Mesh) -> EdgePlaces {
         let mut places: HashMap<_, Vec<u32>> = HashMap::with_capacity(mesh.edges.len());
         for i in 0..mesh.edges.len() {
-            if let Some(name) = name_of(mesh, i) {
-                places.entry(name).or_default().push(i as u32);
+            if let (Some(name), Ok(i)) = (name_of(mesh, i), u32::try_from(i)) {
+                places.entry(name).or_default().push(i);
             }
         }
         EdgePlaces(places)
@@ -104,7 +104,8 @@ impl EdgePlaces {
     /// are not as many as were read: which of them is left is not known.
     fn find(&self, u: &HeldUse) -> Option<u32> {
         let held = self.0.get(&u.edge)?;
-        (held.len() == u.nth.1 as usize).then(|| held[u.nth.0 as usize])
+        let place = held.get(u.nth.0 as usize).copied();
+        place.filter(|_| held.len() == u.nth.1 as usize)
     }
 }
 
@@ -142,14 +143,14 @@ impl LoopUses {
                 let nth = alike.iter().position(|&p| p == place)?;
                 Some(HeldUse {
                     edge,
-                    nth: (nth as u32, alike.len() as u32),
+                    nth: (u32::try_from(nth).ok()?, u32::try_from(alike.len()).ok()?),
                     dir,
                 })
             })
             .collect();
-        let ends = uses.iter().map(|&(place, dir)| {
-            let e = &mesh.edges[place as usize];
-            ([e.v0, e.v1], dir)
+        let ends = uses.iter().filter_map(|&(place, dir)| {
+            let e = mesh.edges.get(place as usize)?;
+            Some(([e.v0, e.v1], dir))
         });
         let ends: Vec<_> = ends.collect();
         Some(LoopUses {
@@ -196,7 +197,7 @@ impl LoopUses {
         let ends: Option<Vec<_>> = (self.uses.iter())
             .map(|u| {
                 let place = by_pid.get(&u.edge.pid).copied().flatten()?;
-                let e = &mesh.edges[place as usize];
+                let e = mesh.edges.get(place as usize)?;
                 Some(([e.v0, e.v1], u.dir))
             })
             .collect();
@@ -212,7 +213,7 @@ fn places_by_pid(mesh: &Mesh) -> HashMap<u32, Option<u32>> {
     for (i, e) in mesh.edges.iter().enumerate().filter(|x| x.1.pid != 0) {
         out.entry(e.pid)
             .and_modify(|p| *p = None)
-            .or_insert(Some(i as u32));
+            .or_insert(u32::try_from(i).ok());
     }
     out
 }
@@ -232,15 +233,19 @@ pub(crate) fn keep(mesh: &mut Mesh, odd: &OddLoops, next: &mut u32, kept: &mut K
     }
     let edges = EdgePlaces::of(mesh);
     for (at, k, uses) in odd {
-        let face = &mesh.faces[*at];
+        let Some(face) = mesh.faces.get(*at) else {
+            continue;
+        };
         let Some(value) = LoopUses::read(mesh, &edges, face, *k as usize, uses) else {
             continue;
         };
         let number = HeldLoops::of(face).unwrap_or_else(|| {
-            *next += 1;
+            *next = next.saturating_add(1);
             *next
         });
-        let face = &mut mesh.faces[*at];
+        let Some(face) = mesh.faces.get_mut(*at) else {
+            continue;
+        };
         face.held = HeldLoops(Some(Read {
             face: number,
             pid: face.pid,
@@ -314,8 +319,12 @@ impl Carried {
     fn uses_kept(&self) -> HashMap<u32, Vec<(u32, &LoopUses)>> {
         let mut out: HashMap<u32, Vec<_>> = HashMap::new();
         for (&(field, face, at), value) in self.opaque.entities.iter() {
+            // The key holds the number of a face, which is 32 bits.
+            let Ok(face) = u32::try_from(face) else {
+                continue;
+            };
             if let (OpaqueField::LoopUses, OpaqueValue::Uses(uses)) = (field, value) {
-                out.entry(face as u32).or_default().push((at, &**uses));
+                out.entry(face).or_default().push((at, &**uses));
             }
         }
         out.values_mut().for_each(|v| v.sort_by_key(|x| x.0));
@@ -350,10 +359,9 @@ impl Carried {
                 let mut unmet = Vec::new();
                 for (at, ring) in rings(face).enumerate() {
                     let own = left.iter().position(|x| x.0 as usize == at);
-                    let found = own
-                        .into_iter()
-                        .chain(0..left.len())
-                        .find_map(|i| Some((i, left[i].1.current(mesh, edges, face, at, ring)?)));
+                    let found = own.into_iter().chain(0..left.len()).find_map(|i| {
+                        Some((i, left.get(i)?.1.current(mesh, edges, face, at, ring)?))
+                    });
                     match found {
                         Some((i, uses)) => {
                             let (from, read) = left.remove(i);
@@ -411,16 +419,16 @@ impl Carried {
         }
         let mut gone: HashSet<u32> = self.uses_kept().into_keys().collect();
         let read = gone.clone();
-        let mut lost = 0;
+        let mut lost = 0usize;
         for (r, run) in model.geometry.iter().enumerate() {
             for (f, face) in run.mesh.faces.iter().enumerate() {
                 if let Some(n) = HeldLoops::of(face).filter(|n| read.contains(n)) {
                     gone.remove(&n);
-                    lost += usize::from(!written((r, f)));
+                    lost = lost.saturating_add(usize::from(!written((r, f))));
                 }
             }
         }
-        lost + gone.len()
+        lost.saturating_add(gone.len())
     }
 
     /// Keep what is held by the content of a container: `now`, which this is
@@ -456,7 +464,7 @@ impl Carried {
         }
         self.constants_outlast(was, now, |run, face| {
             let before = out.out.range((run, 0)..(run, face)).count();
-            (!out.leaves_out((run, face))).then_some(face - before)
+            (!out.leaves_out((run, face))).then_some(face.saturating_sub(before))
         });
     }
 
@@ -480,7 +488,8 @@ impl Carried {
             // The first `k` of the records before it are edges like it.
             let entities_before = (place as usize).saturating_sub(k);
             if let Some(edge) = entities.remove(&(field, before, place)) {
-                let place = place - gone(entities_before) as u32;
+                let gone = u32::try_from(gone(entities_before)).unwrap_or(u32::MAX);
+                let place = place.saturating_sub(gone);
                 entities.insert((field, after, place), edge);
             }
         }
@@ -498,7 +507,10 @@ impl Carried {
 
 /// The edges the faces of the run at `run` are written with.
 fn edges_used(model: &RawModel, run: usize) -> HashSet<usize> {
-    let mesh = &model.geometry[run].mesh;
+    let Some(run_held) = model.geometry.get(run) else {
+        return HashSet::new();
+    };
+    let mesh = &run_held.mesh;
     let now = model.carried.loops_now(model);
     let by_ends = crate::stream_build::edges_by_ends(&mesh.edges);
     let mut used = HashSet::new();
@@ -543,7 +555,7 @@ pub(crate) fn without_open_loops(model: &RawModel) -> Result<(Cow<'_, RawModel>,
     if before != after {
         Arc::make_mut(&mut carried.opaque.entities).retain(|k, _| {
             let gone = |n: &u32| before.contains(n) && !after.contains(n);
-            k.0 != OpaqueField::LoopUses || !gone(&(k.1 as u32))
+            k.0 != OpaqueField::LoopUses || !u32::try_from(k.1).is_ok_and(|n| gone(&n))
         });
     }
     left.carried = carried.clone();
@@ -581,8 +593,9 @@ impl Model {
         let mut copied: HashMap<u32, Vec<(u32, OpaqueValue)>> = HashMap::new();
         if !faces.iter().all(|x| named.insert(x.2)) {
             for (&(field, face, at), value) in raw.carried.opaque.entities.iter() {
-                if field == OpaqueField::LoopUses {
-                    let of = copied.entry(face as u32).or_default();
+                let face = u32::try_from(face).ok();
+                if let (OpaqueField::LoopUses, Some(face)) = (field, face) {
+                    let of = copied.entry(face).or_default();
                     of.push((at, value.clone()));
                 }
             }
@@ -595,16 +608,24 @@ impl Model {
             let number = if named.insert(was) {
                 was
             } else {
-                next += 1;
+                next = next.saturating_add(1);
                 next
             };
-            let mesh = &mut raw.geometry[r].mesh;
-            let face = &mut mesh.faces[f];
+            let Some(run) = raw.geometry.get_mut(r) else {
+                continue;
+            };
+            let mesh = &mut run.mesh;
+            let Some(face) = mesh.faces.get_mut(f) else {
+                continue;
+            };
             face.held = HeldLoops(Some(Read {
                 face: number,
                 pid: face.pid,
             }));
-            let (mesh, face) = (&*mesh, &mesh.faces[f]);
+            let mesh = &*mesh;
+            let Some(face) = mesh.faces.get(f) else {
+                continue;
+            };
             let entities = Arc::make_mut(&mut raw.carried.opaque.entities);
             if number != was {
                 for (at, value) in copied.get(&was).into_iter().flatten() {

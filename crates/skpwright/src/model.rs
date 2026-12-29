@@ -2264,7 +2264,8 @@ impl RawModel {
                             layer: *layer,
                             material: *material,
                         };
-                        endless_at.push((run, place as u32, edge));
+                        let place = u32::try_from(place).unwrap_or(u32::MAX);
+                        endless_at.push((run, place, edge));
                     }
                 }
             };
@@ -2537,20 +2538,26 @@ impl RawModel {
         if !endless_at.is_empty() || !unlisted.is_empty() {
             let prints = crate::archive_build::container_prints(&model);
             for (run, place, edge) in endless_at {
+                let Some(&print) = prints.get(run) else {
+                    continue;
+                };
                 let field = crate::carried::OpaqueField::EdgeWithoutVertices;
                 let value = crate::carried::OpaqueValue::Edge(edge);
                 let carried = &mut model.carried;
-                carried.read_opaque_entity(field, prints[run], place, value);
+                carried.read_opaque_entity(field, print, place, value);
             }
             for (run, places) in unlisted {
-                let mesh = &model.geometry[run].mesh;
+                let (Some(held), Some(&print)) = (model.geometry.get(run), prints.get(run)) else {
+                    continue;
+                };
+                let mesh = &held.mesh;
                 let edges =
                     crate::carried::entities::edges_print(mesh, Some(run), &model.edge_textures);
                 let field = crate::carried::OpaqueField::UnlistedEdges;
                 let value = crate::carried::UnlistedEdges { edges, places };
                 let value = crate::carried::OpaqueValue::Unlisted(Box::new(value));
                 let carried = &mut model.carried;
-                carried.read_opaque_entity(field, prints[run], 0, value);
+                carried.read_opaque_entity(field, print, 0, value);
             }
         }
         let mut carried = std::mem::take(&mut model.carried);
