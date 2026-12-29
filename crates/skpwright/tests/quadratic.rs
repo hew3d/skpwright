@@ -1087,6 +1087,19 @@ mod writers {
         Model::parse(&bytes).expect("reads")
     }
 
+    /// What the read of a file of nested folder dictionaries is charged
+    /// grows as the file does: eight times the folders cost about eight
+    /// times the work, where a charge of folders times the tree costs 64.
+    #[test]
+    fn nested_folder_dictionaries_are_charged_linearly() {
+        let _serial = serial();
+        let [small, big] = [1000, 8000].map(|n| {
+            let bytes = write(&nested_folders(n), Release::LATEST);
+            skpwright::unstable::costs(&bytes).expect("reads").read.0
+        });
+        assert!(big < 24 * small, "{small} at 1000, {big} at 8000");
+    }
+
     #[test]
     fn an_edit_of_a_model_with_many_nested_folder_dictionaries() {
         let _serial = serial();

@@ -3803,12 +3803,14 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     }
     carried.read_as_read(as_read);
     // Of a folder the print holds those in it, and its place is counted out
-    // among all of them.
-    let in_folders = nested
+    // among all of them. The folder tree is walked once for the whole read
+    // (`folder_identities`), so its size is charged once, not per block.
+    if nested
         .iter()
-        .filter(|b| matches!(b.0, crate::Owner::LayerFolder(_)));
-    let folders = folders_size(&model.features.layer_folders);
-    budget.charge(in_folders.count().saturating_mul(folders))?;
+        .any(|b| matches!(b.0, crate::Owner::LayerFolder(_)))
+    {
+        budget.charge(folders_size(&model.features.layer_folders))?;
+    }
     carried.read_dictionaries(&model, nested);
     let word = (top.node(0x01FF).ok().flatten())
         .and_then(|s| s.node(0x5FB4).ok().flatten())
