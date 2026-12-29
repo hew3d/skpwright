@@ -376,3 +376,46 @@ fn a_texture_named_like_the_definition_in_another_case_is_refused() {
         assert!(Document::from_model_with(&m, env()).is_err(), "{name}");
     }
 }
+
+/// The list of the instances with a pattern is written the same in any
+/// order, over containers with placements and without, and of two patterns
+/// for one instance the later in the list counts.
+#[test]
+fn a_list_of_instances_in_any_order() {
+    use skpwright::{DefinitionKind, Entities, Transform};
+    let mut m = skpwright::Model::new();
+    let define = |m: &mut skpwright::Model| m.add_definition("D", DefinitionKind::Component);
+    let d = [(); 5].map(|()| define(&mut m).unwrap());
+    // By container: none, two, none, one, none, then the model with three.
+    let held = [(1, 0), (1, 2), (3, 1), (5, 1), (5, 3), (5, 4)];
+    for (within, placed) in held {
+        let within = d
+            .get(within)
+            .map_or(Entities::Root, |&d| Entities::Definition(d));
+        m.add_instance(within, d[placed], Transform::IDENTITY)
+            .unwrap();
+    }
+    for name in ["a", "b", "c"] {
+        let pattern = HatchPattern {
+            name: name.into(),
+            ..HatchPattern::default()
+        };
+        m.add_hatch_pattern(pattern).unwrap();
+    }
+    let mut raw = m.into_raw();
+    let sorted = [(0, 2), (1, 1), (2, 0), (3, 1), (5, 2)];
+    let mut write = |list: &[(usize, usize)]| {
+        raw.features.instance_hatch = list.to_vec();
+        Document::from_model_with(&raw, env())
+            .unwrap()
+            .write()
+            .unwrap()
+    };
+    let bytes = write(&sorted);
+    assert_eq!(
+        Model::parse(&bytes).unwrap().features.instance_hatch,
+        sorted
+    );
+    assert!(write(&[(5, 2), (2, 0), (0, 2), (3, 1), (1, 1)]) == bytes);
+    assert!(write(&[(5, 0), (3, 1), (2, 0), (1, 1), (0, 2), (5, 2)]) == bytes);
+}

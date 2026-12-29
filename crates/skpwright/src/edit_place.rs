@@ -1,8 +1,7 @@
 //! Adding and changing definitions, component instances and groups.
 
-use std::collections::HashSet;
-
 use crate::edit::{gone, Named};
+use crate::nesting::Nesting;
 use crate::twin::Length;
 use crate::{
     Behavior, Camera, Definition, DefinitionId, DefinitionKind, Entities, EntityId, Error,
@@ -112,15 +111,25 @@ impl Model {
             map_index: Some(key as usize),
             ..Default::default()
         };
-        self.carry(|m| m.raw.definitions.push(definition));
-        let link = self.raw.definition_links.partition_point(|l| l.0 < key);
-        self.raw.definition_links.insert(link, (key, at));
+        self.carry(|m| m.raw.adding_definitions().definitions.push(definition));
+        let links = &mut self.raw.adding_definitions().definition_links;
+        let link = links.partition_point(|l| l.0 < key);
+        links.insert(link, (key, at));
         let id = DefinitionId(self.tables.definitions.insert(at));
         let run = GeometryRun {
             def_index: Some(key as usize),
             ..Default::default()
         };
         self.push_run_of(id, run);
+        // Where a link or a result names a place past the list, it may name
+        // the new definition now.
+        let nesting = &mut self.tables.lookups.nesting;
+        if nesting.as_ref().is_some_and(|n| !n.settled) {
+            *nesting = None;
+        }
+        if let Some(nesting) = nesting {
+            nesting.push();
+        }
         self.changed = true;
         Ok(id)
     }
@@ -151,68 +160,88 @@ impl Model {
         })
     }
 
-    /// Whether `target` is placed by `from`, or by a definition it places:
-    /// by a placement, an image or a procedure's result, as the writers
-    /// order definitions.
-    pub(crate) fn contains(&mut self, from: DefinitionId, target: DefinitionId) -> bool {
-        self.procedures_held();
-        let procedures = self.tables.lookups.procedures.as_ref();
-        let mut open = vec![from];
-        let mut seen = HashSet::new();
-        while let Some(d) = open.pop() {
-            let run = self.run(Entities::Definition(d));
-            let placed = run.map_or(&[][..], |r| &r.placed).iter();
-            let images = run.map_or(&[][..], |r| &r.images).iter();
-            let defrefs = placed.map(|p| p.defref).chain(images.map(|i| i.defref));
-            let position = self.tables.definitions.position(d.0);
-            let own = position.and_then(|at| procedures?.get(&at));
-            let results = (own.into_iter().flatten())
-                .filter_map(|&at| self.raw.features.procedures.get(at))
-                .flat_map(|p| &p.results)
-                .filter_map(|r| self.tables.definitions.id(r.definition))
-                .map(DefinitionId);
-            let children = defrefs.filter_map(|r| self.definition_of_ref(r));
-            for child in children.chain(results) {
-                if child == target {
-                    return true;
-                }
-                if seen.insert(child) {
-                    open.push(child);
-                }
-            }
-        }
-        false
-    }
-
-    /// Whether anything may place a definition: false only if nothing does.
-    fn may_be_placed(&mut self, id: DefinitionId) -> bool {
-        if self.tables.lookups.placed.is_none() {
-            let m = &*self.raw;
-            let runs = m.geometry.iter().flat_map(|run| {
+    /// Which definition places which: by a placement, an image or a
+    /// procedure's result, as the writers order definitions.
+    pub(crate) fn nesting(&mut self) -> &mut Nesting {
+        let (m, tables) = (&*self.raw, &self.tables);
+        let made = || {
+            let mut pairs = Vec::new();
+            for (r, run) in m.geometry.iter().enumerate() {
+                let Some(Entities::Definition(holder)) = tables.owner(r) else {
+                    continue;
+                };
                 let placed = run.placed.iter().map(|p| p.defref);
-                placed.chain(run.images.iter().map(|i| i.defref))
-            });
-            let results = m.features.procedures.iter().flat_map(|p| &p.results);
-            let results = results.filter_map(|r| self.tables.definitions.id(r.definition));
-            let placed = runs
-                .filter_map(|r| self.definition_of_ref(r))
-                .chain(results.map(DefinitionId))
-                .collect();
-            self.tables.lookups.placed = Some(placed);
-        }
-        let held = self.tables.lookups.placed.as_ref();
-        held.is_none_or(|h| h.contains(&id))
+                let defrefs = placed.chain(run.images.iter().map(|i| i.defref));
+                let placed = defrefs.filter_map(|r| self.definition_of_ref(r));
+                pairs.extend(placed.map(|d| (holder.0, d.0)));
+            }
+            for p in &m.features.procedures {
+                let Some(holder) = tables.definitions.id(p.definition) else {
+                    continue;
+                };
+                let placed = p.results.iter().map(|r| r.definition);
+                let placed = placed.filter_map(|at| tables.definitions.id(at));
+                pairs.extend(placed.map(|d| (holder, d)));
+            }
+            let mut nesting = Nesting::new(tables.definitions.issued(), &pairs);
+            let held = |at: usize| at < m.definitions.len();
+            let links = &m.definition_links;
+            nesting.settled = links.is_sorted_by(|a, b| a.0 < b.0)
+                && links.iter().all(|l| held(l.1))
+                && (m.features.procedures.iter())
+                    .all(|p| held(p.definition) && p.results.iter().all(|r| held(r.definition)));
+            nesting
+        };
+        let made = match self.tables.lookups.nesting {
+            Some(_) => None,
+            None => Some(made()),
+        };
+        let held = &mut self.tables.lookups.nesting;
+        held.get_or_insert_with(|| made.unwrap_or_default())
     }
 
-    /// The definition with this key is being placed.
-    pub(crate) fn note_placed(&mut self, defref: u32) {
-        if self.tables.lookups.placed.is_none() {
-            return;
+    /// A definition is being placed by another, as [`nesting`](Self::nesting)
+    /// counts it. Every call that adds a placement, an image or a result
+    /// says so here, and one that takes one away says so to
+    /// [`note_unnested`](Self::note_unnested) or drops the lookups.
+    pub(crate) fn note_nested(&mut self, holder: DefinitionId, placed: DefinitionId) {
+        let held = &mut self.tables.lookups.nesting;
+        if held.as_mut().is_some_and(|n| !n.add(holder.0, placed.0)) {
+            *held = None;
         }
-        let id = self.definition_of_ref(defref);
-        if let Some(placed) = &mut self.tables.lookups.placed {
-            placed.extend(id);
+    }
+
+    /// A definition is placed by another once less.
+    pub(crate) fn note_unnested(&mut self, holder: DefinitionId, placed: DefinitionId) {
+        let held = &mut self.tables.lookups.nesting;
+        if held.as_mut().is_some_and(|n| !n.remove(holder.0, placed.0)) {
+            *held = None;
         }
+    }
+
+    /// The definition with this key is being placed in the run at `run`.
+    pub(crate) fn note_placed(&mut self, run: usize, defref: u32) {
+        if let Some((holder, placed)) = self.nested_by(run, defref) {
+            self.note_nested(holder, placed);
+        }
+    }
+
+    /// A placement of the definition with this key is being taken out of
+    /// the run at `run`.
+    pub(crate) fn note_unplaced(&mut self, run: usize, defref: u32) {
+        if let Some((holder, placed)) = self.nested_by(run, defref) {
+            self.note_unnested(holder, placed);
+        }
+    }
+
+    /// The definition that owns a run and the one a key names, while they
+    /// are looked up at all.
+    fn nested_by(&self, run: usize, defref: u32) -> Option<(DefinitionId, DefinitionId)> {
+        self.tables.lookups.nesting.as_ref()?;
+        let Some(Entities::Definition(holder)) = self.tables.owner(run) else {
+            return None;
+        };
+        Some((holder, self.definition_of_ref(defref)?))
     }
 
     /// `InvalidInput` for a container that is an image's definition: its
@@ -249,10 +278,7 @@ impl Model {
         self.check_container(within)?;
         if let Entities::Definition(holder) = within {
             // Placed directly in itself is accepted, as the writers do.
-            if holder != definition
-                && self.may_be_placed(holder)
-                && self.contains(definition, holder)
-            {
+            if holder != definition && self.nesting().contains(definition.0, holder.0) {
                 return Err(Error::invalid_model(
                     "the definition would contain itself".into(),
                 ));
@@ -450,7 +476,7 @@ impl InstanceMut<'_> {
         let (Some(row), Some((run, at, _))) = (row, found) else {
             return Err(gone("instance"));
         };
-        let raw = self.model.raw.keeping_slots();
+        let raw = self.model.raw.changing_fields(None);
         change(&mut raw.geometry[run].placed[at], &mut raw.instances[row]);
         self.model.changed = true;
         Ok(())
@@ -489,7 +515,11 @@ impl InstanceMut<'_> {
         let group = kind == DefinitionKind::Group;
         let id = self.id;
         self.model.tables.greatest_key = None;
-        self.model.note_placed(defref);
+        if let Some((run, at, _)) = self.model.tables.placement(id) {
+            let was = self.model.raw.geometry[run].placed[at].defref;
+            self.model.note_unplaced(run, was);
+            self.model.note_placed(run, defref);
+        }
         self.model.carry(|m| m.detach_anchors_through(id));
         self.edit(|placed, row| {
             (placed.defref, row.defref) = (defref, defref);
@@ -592,5 +622,151 @@ impl InstanceMut<'_> {
         }
         self.model.changed = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::{ErrorKind, ProcedureData, ProcedureResult};
+
+    /// Whether `target` is placed by `from` or by one it places, by a walk
+    /// through the public views.
+    fn walks(m: &Model, from: DefinitionId, target: DefinitionId) -> bool {
+        let (mut open, mut seen) = (vec![from], HashSet::new());
+        while let Some(d) = open.pop() {
+            let within = Entities::Definition(d);
+            let placed = m.instances(within).map(|i| m.instance(i).unwrap());
+            let mut below: Vec<_> = placed.filter_map(|i| i.definition()).collect();
+            below.extend((m.images(within)).filter_map(|i| m.image(i).unwrap().definition()));
+            for p in m.procedures().map(|p| m.procedure(p).unwrap()) {
+                if p.definition() == Some(d) {
+                    below.extend(p.results().iter().filter_map(|r| r.definition));
+                }
+            }
+            for d in below {
+                if d == target {
+                    return true;
+                }
+                if seen.insert(d) {
+                    open.push(d);
+                }
+            }
+        }
+        false
+    }
+
+    /// Definitions that each place some of the others, two of them each
+    /// other in a model `knotted`, as a file can hold them.
+    fn nested(knotted: bool) -> Model {
+        let mut m = Model::new();
+        let t = Transform::IDENTITY;
+        let d = [(); 5].map(|()| m.add_definition("D", DefinitionKind::Component).unwrap());
+        for (a, b) in [(0, 1), (1, 2), (2, 3), (0, 3)] {
+            m.add_instance(Entities::Definition(d[a]), d[b], t).unwrap();
+        }
+        let mut raw = m.into_raw();
+        if knotted {
+            let key = raw.definitions[1].map_index.unwrap();
+            let run = raw.definitions[2].map_index;
+            let run = raw.geometry.iter_mut().find(|r| r.def_index == run);
+            run.unwrap().placed[0].defref = key as u32;
+        }
+        Model::from_raw(raw)
+    }
+
+    /// Whatever was placed, moved, given another definition or removed
+    /// before, a placement is refused where a walk over the model as it is
+    /// finds the cycle, and only there.
+    #[test]
+    fn a_placement_is_refused_where_a_walk_finds_the_cycle() {
+        let mut refusals = 0;
+        for seed in 0..120u64 {
+            let mut state = seed;
+            let mut next = move |n: usize| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 33) as usize % n
+            };
+            let mut m = nested(seed % 3 == 0);
+            for _ in 0..80 {
+                let all: Vec<DefinitionId> = m.definitions().collect();
+                let [a, b, c] = [(); 3].map(|()| all[next(all.len())]);
+                let within = Entities::Definition(a);
+                let cycle = a != b && walks(&m, b, a);
+                let held: Vec<InstanceId> = (all.iter())
+                    .flat_map(|&d| m.instances(Entities::Definition(d)))
+                    .collect();
+                let one = (!held.is_empty()).then(|| held[next(held.len())]);
+                let t = Transform::IDENTITY;
+                let done = match (next(12), one) {
+                    (0, _) => {
+                        let kind = DefinitionKind::Component;
+                        m.add_definition("D", kind).unwrap();
+                        continue;
+                    }
+                    (1, Some(i)) => {
+                        m.remove_instance(i).unwrap();
+                        continue;
+                    }
+                    (2, _) if all.len() > 4 => {
+                        m.remove_definition(c).unwrap();
+                        continue;
+                    }
+                    (3 | 4, Some(i)) => {
+                        let Some(Entities::Definition(from)) = m.entities_of(i.into()) else {
+                            continue;
+                        };
+                        if m.instance(i).unwrap().definition() == Some(b) {
+                            continue;
+                        }
+                        let cycle = from != b && walks(&m, b, from);
+                        (m.instance_mut(i).unwrap().set_definition(b), cycle)
+                    }
+                    (5 | 6, Some(i)) => {
+                        let Some(d) = m.instance(i).unwrap().definition() else {
+                            continue;
+                        };
+                        let stays = m.entities_of(i.into()) == Some(within);
+                        let cycle = !stays && a != d && walks(&m, d, a);
+                        (m.move_instance(i, within), cycle)
+                    }
+                    (7, _) => {
+                        // A result in its own definition is refused too.
+                        let result = ProcedureResult {
+                            definition: Some(b),
+                            ..Default::default()
+                        };
+                        let data = ProcedureData {
+                            results: vec![result],
+                            ..Default::default()
+                        };
+                        let own = m.procedures().find(|&p| {
+                            let p = m.procedure(p).unwrap();
+                            p.definition() == Some(a)
+                        });
+                        let done = match own {
+                            None => m.add_procedure(a, data).map(drop),
+                            Some(p) => m.procedure_mut(p).unwrap().set_results(data.results),
+                        };
+                        (done, cycle || a == b)
+                    }
+                    _ => (m.add_instance(within, b, t).map(drop), cycle),
+                };
+                let (done, cycle) = done;
+                let kind = done.as_ref().map_err(Error::kind);
+                let want = if cycle {
+                    Err(ErrorKind::InvalidModel)
+                } else {
+                    Ok(&())
+                };
+                assert_eq!(kind, want, "{seed}");
+                refusals += usize::from(cycle);
+            }
+        }
+        assert!(refusals > 100, "{refusals}");
     }
 }

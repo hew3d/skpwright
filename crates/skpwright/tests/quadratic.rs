@@ -414,6 +414,268 @@ mod edits {
         assert_eq!(m.definitions().count(), N + 1);
     }
 
+    /// A chain of definitions, each placing the one before; the last is
+    /// first in the list.
+    fn chain(m: &mut Model, name: &str, count: usize) -> Vec<DefinitionId> {
+        let mut held: Vec<DefinitionId> = Vec::with_capacity(count);
+        for k in 0..count {
+            let d = m
+                .add_definition(&format!("{name}{k}"), DefinitionKind::Component)
+                .expect("a definition");
+            if let Some(&below) = held.last() {
+                m.add_instance(Entities::Definition(d), below, step(1))
+                    .expect("a placement");
+            }
+            held.push(d);
+        }
+        held.reverse();
+        held
+    }
+
+    /// Placements of the top of a long chain in a definition that is placed
+    /// itself: each is checked for a cycle.
+    #[test]
+    fn placements_of_a_long_chain_in_a_placed_definition() {
+        let _serial = serial();
+        const N: usize = 20_000;
+        let mut m = Model::new();
+        let top = chain(&mut m, "D", N)[0];
+        let outer = m
+            .add_definition("outer", DefinitionKind::Component)
+            .expect("a definition");
+        m.add_instance(Entities::Root, outer, step(0))
+            .expect("a placement");
+        within(N, |k| {
+            m.add_instance(Entities::Definition(outer), top, step(k))
+                .expect("a placement");
+        });
+        assert_eq!(m.instances(Entities::Definition(outer)).count(), N);
+        let refused = m.add_instance(Entities::Definition(top), outer, step(0));
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidModel);
+    }
+
+    /// One placement given the top of a long chain and an empty definition
+    /// in turn.
+    #[test]
+    fn a_placement_given_a_long_chain_again_and_again() {
+        let _serial = serial();
+        const N: usize = 30_000;
+        let mut m = Model::new();
+        let top = chain(&mut m, "D", N)[0];
+        let mut define = |name| {
+            m.add_definition(name, DefinitionKind::Component)
+                .expect("a definition")
+        };
+        let (empty, outer) = (define("empty"), define("outer"));
+        m.add_instance(Entities::Root, outer, step(0))
+            .expect("a placement");
+        let placed = m
+            .add_instance(Entities::Definition(outer), empty, step(0))
+            .expect("a placement");
+        within(N, |k| {
+            m.instance_mut(placed)
+                .expect("the placement")
+                .set_definition(if k % 2 == 0 { top } else { empty })
+                .expect("placed");
+        });
+        let held = m.instance(placed).expect("the placement").definition();
+        assert_eq!(held, Some(empty));
+    }
+
+    /// Two chains, the first from its top down placing the second from its
+    /// end up.
+    #[test]
+    fn placements_from_one_long_chain_to_another() {
+        let _serial = serial();
+        const N: usize = 14_000;
+        let mut m = Model::new();
+        let below = chain(&mut m, "B", N);
+        let above = chain(&mut m, "A", N);
+        within(N, |k| {
+            m.add_instance(Entities::Definition(above[k]), below[N - 1 - k], step(k))
+                .expect("a placement");
+        });
+        let refused = m.add_instance(Entities::Definition(below[N - 1]), above[0], step(0));
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidModel);
+    }
+
+    /// A model of `count` definitions, the last of which holds a circle of
+    /// as many edges.
+    fn beside_many_definitions(count: usize) -> (Model, Entities, Vec<EdgeId>) {
+        let mut m = Model::new();
+        let mut last = None;
+        for k in 0..count {
+            let d = m.add_definition(&format!("D{k}"), DefinitionKind::Component);
+            last = d.ok();
+        }
+        let within = Entities::Definition(last.expect("a definition"));
+        let points: Vec<[f64; 3]> = (0..count)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / count as f64;
+                [1.0e4 * a.cos(), 1.0e4 * a.sin(), 0.0]
+            })
+            .collect();
+        m.add_face(within, &points, &[]).expect("a face");
+        let edges: Vec<EdgeId> = m.edges(within).collect();
+        let mut arc = CurveArc::default();
+        arc.x_axis = [1.0, 0.0, 0.0];
+        arc.y_axis = [0.0, 1.0, 0.0];
+        arc.normal = [0.0, 0.0, 1.0];
+        arc.radius = 1.0e4;
+        arc.end_rad = std::f64::consts::TAU;
+        m.add_curve(within, &edges, Some(arc)).expect("a curve");
+        (m, within, edges)
+    }
+
+    fn middle(edge: EdgeId) -> Anchor {
+        Anchor::EdgeMidpoint {
+            entity: EntityId::Edge(edge),
+            path: vec![],
+        }
+    }
+
+    #[test]
+    fn many_texts_attached_elsewhere_one_at_a_time() {
+        let _serial = serial();
+        const N: usize = 20_000;
+        let (mut m, holder, edges) = beside_many_definitions(N);
+        m.add_text(holder, "t", middle(edges[0]), Default::default())
+            .expect("a text");
+        let mut raw = m.into_raw();
+        raw.texts = vec![raw.texts[0].clone(); N];
+        let mut m = Model::from_raw(raw);
+        let ids: Vec<TextId> = m.texts(holder).collect();
+        let edges: Vec<EdgeId> = m.edges(holder).collect();
+        within(N, |k| {
+            let mut text = m.text_mut(ids[k]).expect("the text");
+            text.set_anchor(middle(edges[N - 1 - k])).expect("attached");
+            text.set_content("u").expect("written");
+        });
+        let held = m.text(ids[1]).expect("the text").anchor();
+        assert_eq!(held, middle(edges[N - 2]));
+    }
+
+    #[test]
+    fn many_dimensions_measured_elsewhere_one_at_a_time() {
+        let _serial = serial();
+        const N: usize = 20_000;
+        let (mut m, holder, edges) = beside_many_definitions(N);
+        let [from, to] = [0, 1].map(|k| middle(edges[k]));
+        m.add_dimension(holder, from, to, Default::default())
+            .expect("a dimension");
+        m.add_radial_dimension(holder, edges[0], Default::default())
+            .expect("a dimension");
+        let mut raw = m.into_raw();
+        raw.dimensions = vec![raw.dimensions[0].clone(); N];
+        raw.radial_dimensions = vec![raw.radial_dimensions[0].clone(); N];
+        let mut m = Model::from_raw(raw);
+        let ids: Vec<DimensionId> = m.dimensions(holder).collect();
+        let radial: Vec<RadialDimensionId> = m.radial_dimensions(holder).collect();
+        let edges: Vec<EdgeId> = m.edges(holder).collect();
+        within(N, |k| {
+            let edge = edges[N - 1 - k];
+            let mut held = m.dimension_mut(ids[k]).expect("the dimension");
+            held.set_start(middle(edge)).expect("attached");
+            held.set_end(middle(edges[k])).expect("attached");
+            let mut held = m.radial_dimension_mut(radial[k]).expect("the dimension");
+            held.set_edge(edge).expect("attached");
+        });
+        let held = m.radial_dimension(radial[1]).expect("the dimension").edge();
+        assert_eq!(held, Some(edges[N - 2]));
+    }
+
+    /// A model with `count` materials and as many layers beside the default
+    /// one.
+    fn with_materials(count: usize) -> (Model, Vec<(MaterialId, LayerId)>) {
+        let mut m = Model::new();
+        let color = Color::new(1, 2, 3, 255);
+        let held = (0..count)
+            .map(|k| {
+                let material = m.add_material(&format!("m{k}"), color);
+                let layer = m.add_layer(&format!("l{k}"));
+                (material.expect("a material"), layer.expect("a layer"))
+            })
+            .collect();
+        (m, held)
+    }
+
+    fn painted_square(m: &mut Model, x: f64, material: MaterialId, layer: LayerId) {
+        let face = square(m, Entities::Root, x);
+        let mut face = m.face_mut(face).expect("the face");
+        face.set_front_material(Some(material)).expect("painted");
+        face.set_layer(layer).expect("moved");
+    }
+
+    #[test]
+    fn faces_added_and_painted_one_at_a_time() {
+        let _serial = serial();
+        const N: usize = 20_000;
+        let (mut m, held) = with_materials(N);
+        within(N, |k| {
+            let (material, layer) = held[k];
+            painted_square(&mut m, 80.0 * k as f64, material, layer);
+        });
+        assert_eq!(m.faces(Entities::Root).count(), N);
+    }
+
+    /// Painting faces as they are added costs the same however many
+    /// materials and layers the model has. Both runs are timed here, so the
+    /// ratio does not depend on the machine.
+    #[test]
+    fn faces_painted_among_many_materials_cost_as_among_one() {
+        let _serial = serial();
+        const N: usize = 5_000;
+        // The least of a few runs: what else the machine does only adds.
+        let least = |count: usize| {
+            let run = || {
+                let (mut m, held) = with_materials(count);
+                let start = Instant::now();
+                for k in 0..N {
+                    let (material, layer) = held[k % count];
+                    painted_square(&mut m, 80.0 * k as f64, material, layer);
+                }
+                start.elapsed()
+            };
+            (0..5).map(|_| run()).min().expect("a run")
+        };
+        let (one, many) = (least(1), least(N));
+        println!("took {one:?} among one, {many:?} among {N}");
+        assert!(many < one * 20, "{many:?} against {one:?}");
+    }
+
+    /// Every other kind that has a material or a layer, painted as it is
+    /// added.
+    #[test]
+    fn entities_added_and_painted_one_at_a_time() {
+        let _serial = serial();
+        const N: usize = 12_000;
+        let (mut m, held) = with_materials(N);
+        let free = || Anchor::Point([0.0; 3]);
+        within(N, |k| {
+            let (material, layer) = held[k];
+            let (x, root) = (80.0 * k as f64, Entities::Root);
+            let d = m.add_definition(&format!("D{k}"), DefinitionKind::Component);
+            let placed = m.add_instance(root, d.expect("a definition"), step(k));
+            let mut placed = m
+                .instance_mut(placed.expect("a placement"))
+                .expect("the placement");
+            placed.set_material(Some(material)).expect("painted");
+            placed.set_layer(layer).expect("moved");
+            let mut data = GuideData::default();
+            (data.material, data.layer) = (Some(material), Some(layer));
+            m.add_guide(root, [x, 0.0, 0.0], [1.0, 0.0, 0.0], data)
+                .expect("a guide");
+            let mut data = TextData::default();
+            (data.material, data.layer) = (Some(material), Some(layer));
+            m.add_text(root, "t", free(), data).expect("a text");
+            let mut data = DimensionData::default();
+            (data.material, data.layer) = (Some(material), Some(layer));
+            m.add_dimension(root, free(), free(), data)
+                .expect("a dimension");
+        });
+        assert_eq!(m.texts(Entities::Root).count(), N);
+    }
+
     /// Entities that share an id are each looked for among all of them.
     #[test]
     fn many_hidden_entities_of_one_persistent_id() {
@@ -736,6 +998,31 @@ mod writers {
     #[test]
     fn many_definitions_and_guides_as_an_archive_file() {
         definitions_and_guides_cost_as_apart(Release::LATEST);
+    }
+
+    /// As many placements as definitions, each listed several times with a
+    /// hatch pattern, in no order.
+    #[test]
+    fn many_placements_with_hatch_patterns_as_an_archive_file() {
+        let _serial = serial();
+        const N: usize = 70_000;
+        let mut m = Model::new();
+        for k in 0..N {
+            let d = m
+                .add_definition(&format!("D{k}"), DefinitionKind::Component)
+                .expect("a definition");
+            m.add_instance(Entities::Root, d, step(k))
+                .expect("a placement");
+        }
+        let mut pattern = HatchPattern::default();
+        pattern.name = "h".into();
+        m.add_hatch_pattern(pattern).expect("a pattern");
+        let mut raw = m.into_raw();
+        let rows = (0..8 * N).rev().map(|k| (k % N, 0));
+        raw.features.instance_hatch = rows.collect();
+        let m = Model::from_raw(raw);
+        let bytes = timed(|| write(&m, Release::LATEST));
+        assert!(!bytes.is_empty());
     }
 
     fn with_procedures(count: usize) -> Model {

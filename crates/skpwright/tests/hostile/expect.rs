@@ -4,13 +4,14 @@
 //! Where a recursion has a cap, one test reads at the cap and one past it.
 //! Recursions no generator reaches are left to fuzzing: the edit of a
 //! record found by id (its depth is that of a record tree, capped when the
-//! tree is read), the layer folders of a stream file and the descent of a
-//! stream file's placements past the writers' own cap.
+//! tree is read), the descent of a stream file's placements past the writers'
+//! own cap.
 
 use skpwright::unstable::raw::{LayerFolder, RawModel};
 use skpwright::unstable::ArchiveDocument;
 use skpwright::{
-    Color, Diagnostic, Dictionary, Entities, FindingKind, Model, NoteKind, Release, Value,
+    Color, Diagnostic, Dictionary, Entities, ErrorKind, FindingKind, Model, NoteKind, ReadOptions,
+    Release, Value, WriteOptions,
 };
 
 use crate::generate as gen;
@@ -263,6 +264,17 @@ fn deep_objects_of_the_walk_at_and_past_the_cap() {
     });
 }
 
+/// The object that takes the most stack a level, at the walk's cap.
+#[test]
+fn deep_texts_of_the_walk_past_the_cap() {
+    small(|| {
+        for n in [401, 5_000] {
+            let past = parse(&gen::deep_texts_refused(n));
+            assert!(walk_ran_out(&past), "{n}: {:?}", past.diagnostics());
+        }
+    });
+}
+
 #[test]
 fn deep_records_at_and_past_the_cap() {
     small(|| {
@@ -300,6 +312,74 @@ fn deep_folders_at_and_past_the_cap() {
         for n in [65, 500] {
             let past = parse(&gen::deep_folders(n));
             assert!(too_deep(&past), "{n}: {:?}", past.diagnostics());
+        }
+    });
+}
+
+/// The folders of a stream file nest by references, so their depth is not
+/// that of the records.
+#[test]
+fn deep_folders_of_a_stream_file_at_and_past_the_cap() {
+    let too_deep = |m: &Model| {
+        let cut = m.diagnostics().iter().filter(|d| {
+            matches!(d, Diagnostic::Skipped { class, .. } if class == "layer folders nested too deep")
+        });
+        cut.count()
+    };
+    small(|| {
+        let at = parse(&gen::deep_folders_stream(64));
+        let folders = &at.as_raw().features.layer_folders;
+        assert_eq!((folders.len(), folder_depth(folders)), (2, 64));
+        assert_eq!(too_deep(&at), 0, "{:?}", at.diagnostics());
+        for n in [65, 500, gen::DEEP_FOLDERS] {
+            let bytes = gen::deep_folders_stream(n);
+            let past = parse(&bytes);
+            assert_eq!(folder_depth(&past.as_raw().features.layer_folders), 64);
+            assert_eq!(too_deep(&past), 1, "{n}: {:?}", past.diagnostics());
+            assert!(said(&past, |d| *d == Diagnostic::WholeFile), "{n}");
+            // What follows a read recurses over the folders too.
+            let copy = past.clone();
+            assert!(!copy.to_json().is_empty());
+            copy.validate();
+            for release in [Release::R2020, Release::R2027] {
+                let options = WriteOptions::new().release(release).unchecked();
+                let written = copy.to_bytes(&options).expect("writes").bytes;
+                let again = parse(&written);
+                let folders = &again.as_raw().features.layer_folders;
+                assert_eq!(folder_depth(folders), 64, "{n}");
+                assert_eq!(too_deep(&again), 0, "{n}");
+            }
+        }
+    });
+}
+
+/// Folders that each name the one before twice have `2^levels` places. The
+/// readers of the folders and of their dictionaries stop at the same one.
+#[test]
+fn a_fan_out_of_folders_is_read_in_part() {
+    fn count(folders: &[LayerFolder]) -> usize {
+        folders.iter().map(|f| 1 + count(&f.folders)).sum()
+    }
+    small(|| {
+        for n in [24, 64] {
+            let bytes = gen::folder_fan_out(n);
+            let (work, _) = skpwright::unstable::costs(&bytes).expect("reads").read;
+            assert!(work < 1 << 23, "{n}: {work} units");
+            let m = parse(&bytes);
+            assert_eq!(count(&m.as_raw().features.layer_folders), 10_000);
+            let cut = (m.diagnostics().iter())
+                .filter(|d| {
+                    matches!(d, Diagnostic::Skipped { class, bytes, .. }
+                        if class == "layer folders and their dictionaries past 10000 places"
+                            && *bytes > 0)
+                })
+                .count();
+            assert_eq!(cut, 1, "{n}: {:?}", m.diagnostics());
+            for k in 0..32 {
+                let o = ReadOptions::new().work(work / 32 * k);
+                let e = Model::parse_with(&bytes, &o).map(drop).expect_err("work");
+                assert_eq!(e.kind(), ErrorKind::Limit, "{e}");
+            }
         }
     });
 }

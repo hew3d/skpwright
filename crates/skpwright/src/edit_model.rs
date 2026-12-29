@@ -540,14 +540,19 @@ impl Model {
         })
     }
 
-    /// The definitions these results place are placed.
-    fn note_results(&mut self, results: &[crate::features::ProcedureResult]) {
-        if let Some(placed) = &mut self.tables.lookups.placed {
-            let ids = results.iter().filter_map(|r| {
-                let id = self.tables.definitions.id(r.definition)?;
-                Some(DefinitionId(id))
-            });
-            placed.extend(ids);
+    /// The definitions at the positions `placed` are placed by results of
+    /// `own`, those at `was` no longer.
+    fn note_results(&mut self, own: DefinitionId, was: &[usize], placed: &[usize]) {
+        let id = |m: &Model, at: usize| m.tables.definitions.id(at).map(DefinitionId);
+        for &at in was {
+            if let Some(d) = id(self, at) {
+                self.note_unnested(own, d);
+            }
+        }
+        for &at in placed {
+            if let Some(d) = id(self, at) {
+                self.note_nested(own, d);
+            }
         }
     }
 
@@ -614,7 +619,8 @@ impl Model {
         self.register_procedure(&data.name);
         let at = self.raw.features.procedures.len();
         self.procedures_held().entry(position).or_default().push(at);
-        self.note_results(&results);
+        let placed: Vec<usize> = results.iter().map(|r| r.definition).collect();
+        self.note_results(definition, &[], &placed);
         self.raw.features.procedures.push(Procedure {
             definition: position,
             name: data.name,
@@ -941,7 +947,11 @@ impl ProcedureMut<'_> {
         }
         let own = (held.and_then(|h| h.0)).ok_or_else(|| gone("definition"))?;
         let results = self.model.procedure_results(own, &results)?;
-        self.model.note_results(&results);
+        let placed = |held: &[crate::features::ProcedureResult]| -> Vec<usize> {
+            held.iter().map(|r| r.definition).collect()
+        };
+        let (was, new) = (placed(&self.held().results), placed(&results));
+        self.model.note_results(own, &was, &new);
         self.raw().results = results;
         // The old ids are gone.
         self.model.forget_pids();

@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use crate::archive_build::{entry_name, FolderNames};
 use crate::archive_tree::{Body, Record};
 use crate::archive_xml::esc;
+use crate::budget::Repeats;
 use crate::features::{base64, pattern_bytes};
 use crate::model::Error;
 use crate::{ArchiveDocument, Crs, HatchPattern, LayerFolder, RawModel, RenderHatch};
@@ -351,9 +352,13 @@ pub(crate) fn inside(path: &str) -> bool {
         clippy::string_slice
     )
 )]
-pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> Cow<'a, RawModel> {
+pub(crate) fn follow_slot_paths<'a>(
+    model: &'a RawModel,
+    carried: &Carried,
+    repeats: &Repeats,
+) -> Result<Cow<'a, RawModel>, Error> {
     if !carried.has_slot_owners() {
-        return Cow::Borrowed(model);
+        return Ok(Cow::Borrowed(model));
     }
     let folders = crate::archive_build::document_folders(
         &model.materials,
@@ -398,7 +403,7 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> C
         }
     }
     if moved.is_empty() && shared.is_empty() {
-        return Cow::Borrowed(model);
+        return Ok(Cow::Borrowed(model));
     }
 
     // What each entry of the material folders holds, by its name in lower
@@ -445,7 +450,7 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> C
         }
     }
     if moved.is_empty() {
-        return Cow::Borrowed(model);
+        return Ok(Cow::Borrowed(model));
     }
     moved.sort_by_key(|s| (s.0, s.1));
     let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -505,6 +510,8 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> C
                 (m, path)
             }
         };
+        // Many slots can follow the name of one folder.
+        repeats.charge(1, path.len())?;
         if !t.png.is_empty() {
             claims.add(holder, path.clone(), &t.png);
         }
@@ -526,7 +533,7 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> C
             t.path = path;
         }
     }
-    Cow::Owned(model)
+    Ok(Cow::Owned(model))
 }
 
 /// The entries of the material folders that hold an image.

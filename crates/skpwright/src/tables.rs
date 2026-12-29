@@ -57,6 +57,11 @@ impl Table {
         (*self.at.get(id as usize)? as usize).checked_sub(1)
     }
 
+    /// The number of handles issued so far.
+    pub(crate) fn issued(&self) -> usize {
+        self.at.len()
+    }
+
     /// The handles in the order of the list.
     pub(crate) fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.ids.iter().copied()

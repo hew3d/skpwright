@@ -19,6 +19,7 @@ use crate::{Capability, Feature, MaterialId, Note, NoteKind, OwnerId, StyleId, S
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::budget::Repeats;
 use crate::carried::constants::{ConstOwner, Placed, STROKES};
 use crate::carried::{DefinitionLayer, OpaqueField, OpaqueValue, Site};
 use crate::constants::{self, EntityKind, OwnerKind, StreamField as F};
@@ -332,6 +333,10 @@ fn watermark_like(w: &crate::Watermark) -> Alike<'_> {
 
 struct Builder<'m> {
     model: &'m RawModel,
+    /// What the write has made by repeating shared values.
+    repeats: &'m Repeats,
+    /// The style items a note has named, by the name of the style.
+    listed_items: HashMap<String, HashSet<u32>>,
     /// The first run of each definition (`runs_by_def`).
     run_of_def: HashMap<usize, usize>,
     /// The release the file is written as.
@@ -2422,7 +2427,7 @@ impl<'m> Builder<'m> {
         }
         if let Some(OpaqueValue::Items(r)) = self.carried.opaque_dropped(field, index) {
             let r = (**r).clone();
-            let now = style_items(self.release, Some(index), s, &s.settings, &mut Vec::new());
+            let now = style_items(self.release, Some(index), s, &s.settings, None);
             if style_items_lost(&r, &now) {
                 self.opaque_replaced += 1;
             }
@@ -2450,7 +2455,7 @@ impl<'m> Builder<'m> {
         {
             return Some(r);
         }
-        let mut now = style_items(self.release, index, s, settings, &mut Vec::new());
+        let mut now = style_items(self.release, index, s, settings, None);
         follow_switches(self.release, &mut now, model.rendering.as_ref());
         if style_items_lost(&r, &now) {
             self.working_replaced += 1;
@@ -2835,9 +2840,22 @@ impl<'m> Builder<'m> {
         }
     }
 
+    /// Note what is left out of the entity list of the definition
+    /// `container`, `None` for the model's own. A list that many definitions
+    /// share is written for each, with its notes. Past the limit there are
+    /// no more, and the caller finds it passed.
+    fn left_out(
+        &mut self,
+        container: Option<usize>,
+        kind: NoteKind,
+        message: impl FnOnce() -> String,
+    ) {
+        left_out_note(&mut self.notes, self.repeats, container, kind, message);
+    }
+
     /// A run's relationships (§7.1), naming entities the run's list
     /// already holds; one whose entity the run lacks is left out.
-    fn relationships(&mut self, run: &GeometryRun) -> Vec<Ptr> {
+    fn relationships(&mut self, run: &GeometryRun, container: Option<usize>) -> Vec<Ptr> {
         let ri = place_of(&self.model.geometry, run);
         let mut out = Vec::new();
         for [a, b] in &run.relationships {
@@ -2855,9 +2873,9 @@ impl<'m> Builder<'m> {
                     });
                     out.push(Ptr::new(self.id(), body));
                 }
-                _ => self.notes.push(Note::new(NoteKind::DanglingRelationship, format!(
+                _ => self.left_out(container, NoteKind::DanglingRelationship, || format!(
                     "a relationship names entities {a} and {b}, which its list does not hold, and is left out"
-                ))),
+                )),
             }
         }
         out
@@ -3183,12 +3201,11 @@ impl<'m> Builder<'m> {
                         .flatten()
                 });
             let Some(def) = def else {
-                self.notes.push(Note::new(
-                    NoteKind::InstanceWithoutDefinition,
+                self.left_out(container, NoteKind::InstanceWithoutDefinition, || {
                     format!(
                     "instance {model_pid} places a definition that is not written and is left out"
-                ),
-                ));
+                )
+                });
                 continue;
             };
             let id = self.id();
@@ -3406,13 +3423,12 @@ impl<'m> Builder<'m> {
         for (at, &xi) in here(Beside::texts).iter().enumerate() {
             let x = &model.texts[xi];
             let Some(anchor) = self.anchor(&x.anchor, ri, (owner_of(EntityKind::Text), at)) else {
-                self.notes.push(Note::new(
-                    NoteKind::DanglingTextAnchor,
+                self.left_out(container, NoteKind::DanglingTextAnchor, || {
                     format!(
                         "text {:?} is anchored to an entity the file does not hold and is left out",
                         x.content
-                    ),
-                ));
+                    )
+                });
                 continue;
             };
             let id = self.id();
@@ -3474,13 +3490,12 @@ impl<'m> Builder<'m> {
                 self.anchor(&d.start, ri, (list, 2 * at)),
                 self.anchor(&d.end, ri, (list, 2 * at + 1)),
             ) else {
-                self.notes.push(Note::new(
-                    NoteKind::DanglingDimensionAnchor,
+                self.left_out(container, NoteKind::DanglingDimensionAnchor, || {
                     format!(
                     "dimension {} is anchored to an entity the file does not hold and is left out",
                     d.pid
-                ),
-                ));
+                )
+                });
                 continue;
             };
             let id = self.id();
@@ -3534,20 +3549,19 @@ impl<'m> Builder<'m> {
                     (Ptr::Null, Some(p))
                 }
                 (None, None) if d.edge.is_none() => {
-                    self.notes.push(Note::new(
-                        NoteKind::EdgelessRadialDimension,
+                    self.left_out(container, NoteKind::EdgelessRadialDimension, || {
                         format!(
                             "radial dimension {} names no edge and holds no arc and is left out",
                             d.pid
-                        ),
-                    ));
+                        )
+                    });
                     continue;
                 }
                 _ => {
-                    self.notes.push(Note::new(NoteKind::RadialDimensionEdgeMissing, format!(
+                    self.left_out(container, NoteKind::RadialDimensionEdgeMissing, || format!(
                         "radial dimension {} measures an edge its entity list does not hold and is left out",
                         d.pid
-                    )));
+                    ));
                     continue;
                 }
             };
@@ -3649,7 +3663,7 @@ impl<'m> Builder<'m> {
     }
 
     /// A definition (§7.1), with its own copy of the default layer.
-    fn definition(&mut self, index: usize) -> Ptr {
+    fn definition(&mut self, index: usize) -> Result<Ptr, Error> {
         let model = self.model;
         let d = &model.definitions[index];
         let id = self.id();
@@ -3658,6 +3672,9 @@ impl<'m> Builder<'m> {
         // archive assigns before its body (§3.1).
         self.def_ids[index] = Some(id);
         let layer_id = self.id();
+        // Every copy holds the name of the model's first layer twice.
+        let name = model.layers.first().map_or(0, |l| l.name.len());
+        self.repeats.charge(1, name.saturating_mul(4))?;
         let ours = crate::stream_defaults::definition_layer(
             model,
             // A record read from a stream file and not carried held its own
@@ -3670,13 +3687,21 @@ impl<'m> Builder<'m> {
             .or(Some(self.release)),
         );
         let ours = DefinitionLayer {
-            layer: Some(ours),
+            layer: Some(std::sync::Arc::new(ours)),
             null_active: false,
         };
         let layer = match self.opaque(OpaqueField::DefinitionLayer, index, || {
             OpaqueValue::Layer(Box::new(ours.clone()))
         }) {
-            Some(OpaqueValue::Layer(l)) => *l,
+            Some(OpaqueValue::Layer(l)) => {
+                // One record read can be that of many definitions.
+                if let Some(l) = &l.layer {
+                    let texts = [&l.name, &l.internal, &l.empty].map(|t| t.0.len());
+                    let texts = texts.into_iter().fold(0, usize::saturating_add);
+                    self.repeats.charge(1, texts.saturating_mul(2))?;
+                }
+                *l
+            }
             Some(OpaqueValue::LayerNotKept) => {
                 self.opaque_replaced += 1;
                 ours
@@ -3693,12 +3718,13 @@ impl<'m> Builder<'m> {
             _ => Ptr::Null,
         };
         let layers = (layer.layer.into_iter())
-            .map(|l| Ptr::new(layer_id, Body::Layer(Box::new(l))))
+            .map(|l| Ptr::new(layer_id, Body::Layer(Box::new((*l).clone()))))
             .collect();
         let empty = empty_run(d.map_index);
         let run = run_of(model, &self.run_of_def, d.map_index).unwrap_or(&empty);
         let (entities, active_section) = self.entities(run, Some(index));
-        let relationships = self.relationships(run);
+        let relationships = self.relationships(run, Some(index));
+        self.repeats.check()?;
         let ours = crate::stream_defaults::definition_middle(d);
         let mid = self
             .opaque(OpaqueField::DefinitionMiddle, index, || {
@@ -3761,7 +3787,7 @@ impl<'m> Builder<'m> {
         self.space_groups(OwnerKind::Definition, owner, &mut body.space);
         self.space_base(OwnerKind::Definition, owner, &mut body.space);
         body.space.drawbase.material = self.space_material(index);
-        Ptr::new(id, Body::Def(Box::new(body)))
+        Ok(Ptr::new(id, Body::Def(Box::new(body))))
     }
 
     /// A style (§10.8): the settings a style holds over the default
@@ -3783,7 +3809,7 @@ impl<'m> Builder<'m> {
         replay: Option<&StyleItems>,
         switches: Option<&RenderingOptions>,
         owner: ConstOwner,
-    ) -> (Style17, Vec<Ptr>) {
+    ) -> Result<(Style17, Vec<Ptr>), Error> {
         let list = self.watermark_list(watermarks, written, owner);
         let viewed = match owner {
             ConstOwner::File => self.viewed_records(watermarks, written),
@@ -3796,7 +3822,13 @@ impl<'m> Builder<'m> {
                 None => Ptr::Null,
             })
             .collect();
-        let mut derived = style_items(self.release, style_index, s, settings, &mut self.notes);
+        let mut lost = ItemNotes {
+            notes: &mut self.notes,
+            listed: self.listed_items.entry(s.name.clone()).or_default(),
+            repeats: self.repeats,
+        };
+        let mut derived = style_items(self.release, style_index, s, settings, Some(&mut lost));
+        self.repeats.check()?;
         follow_switches(self.release, &mut derived, switches);
         let mut items = match replay {
             Some(r) => replayed(r, &derived, self.release),
@@ -3858,7 +3890,7 @@ impl<'m> Builder<'m> {
             three: self.constant_u32(F::StyleThree, OwnerKind::Style, &[(owner, 0)]),
             ..Default::default()
         };
-        (body, refs)
+        Ok((body, refs))
     }
 }
 
@@ -4017,6 +4049,39 @@ pub(crate) fn follow_switches(
     }
 }
 
+/// Where [`style_items`] notes the items it leaves out.
+pub(crate) struct ItemNotes<'a> {
+    notes: &'a mut Vec<Note>,
+    /// The items already noted for styles of this name. The saved style and
+    /// the current-settings style can leave out the same item.
+    listed: &'a mut HashSet<u32>,
+    repeats: &'a Repeats,
+}
+
+impl ItemNotes<'_> {
+    /// Note the item `id` of `s`, once. A note repeats the style's name,
+    /// escaped; past the limit there are no more, and the caller finds it
+    /// passed.
+    fn left_out(&mut self, s: &crate::Style, id: u32, style_index: Option<usize>) {
+        if !self.listed.insert(id) {
+            return;
+        }
+        // Past the limit the name is not formatted at all.
+        if self.repeats.check().is_err() {
+            return;
+        }
+        let message = format!(
+            "style {:?} item {id} is left out: its value type has no 2017 form",
+            s.name
+        );
+        if self.repeats.charge(1, message.len()).is_err() {
+            return;
+        }
+        let note = Note::new(NoteKind::StyleItemValueType, message);
+        self.notes.push(style_note(note, style_index));
+    }
+}
+
 /// The items the writer gives a style record (§10.8) at `release`: the
 /// settings `settings` names over the default style's, then the style's
 /// own items, in the order of their ids. The watermark list, item 5001, is
@@ -4037,7 +4102,7 @@ pub(crate) fn style_items(
     style_index: Option<usize>,
     s: &crate::Style,
     settings: &RenderingOptions,
-    notes: &mut Vec<Note>,
+    mut lost: Option<&mut ItemNotes<'_>>,
 ) -> Vec<StyleItem> {
     let mut items = Vec::with_capacity(STYLE_ITEMS.len());
     let values = settings.values();
@@ -4136,18 +4201,8 @@ pub(crate) fn style_items(
                 let constant = crate::archive_xml::STYLE_CONSTANTS
                     .iter()
                     .any(|(i, k, t)| *i == id && *k == 6 && *t == text);
-                // The saved style and the current-settings style can
-                // leave out the same item: its note is listed once.
-                let note = Note::new(
-                    NoteKind::StyleItemValueType,
-                    format!(
-                        "style {:?} item {id} is left out: its value type has no 2017 form",
-                        s.name
-                    ),
-                );
-                let note = style_note(note, style_index);
-                if !constant && !notes.iter().any(|n| n.message() == note.message()) {
-                    notes.push(note);
+                if let Some(lost) = lost.as_mut().filter(|_| !constant) {
+                    lost.left_out(s, id, style_index);
                 }
                 continue;
             }
@@ -4175,17 +4230,8 @@ pub(crate) fn style_items(
                 let constant = crate::archive_xml::STYLE_CONSTANTS
                     .iter()
                     .any(|(id, k, t)| *id == x.id && k == kind && t == text);
-                // Listed once per style and item, as above.
-                let note = Note::new(
-                    NoteKind::StyleItemValueType,
-                    format!(
-                        "style {:?} item {} is left out: its value type has no 2017 form",
-                        s.name, x.id
-                    ),
-                );
-                let note = style_note(note, style_index);
-                if !constant && !notes.iter().any(|n| n.message() == note.message()) {
-                    notes.push(note);
+                if let Some(lost) = lost.as_mut().filter(|_| !constant) {
+                    lost.left_out(s, x.id, style_index);
                 }
                 continue;
             }
@@ -4414,7 +4460,7 @@ impl<'m> Builder<'m> {
         }
     }
 
-    fn scene(&mut self, index: usize, s: &Scene, style: Ptr, scene_id: u32) -> Ptr {
+    fn scene(&mut self, index: usize, s: &Scene, style: Ptr, scene_id: u32) -> Result<Ptr, Error> {
         let model = self.model;
         // The seven properties of bits 1 to 64 are shared by every release;
         // the bits past them changed meaning at 2018 (§10.10).
@@ -4504,6 +4550,10 @@ impl<'m> Builder<'m> {
             );
         }
         if has(SceneProperties::CAMERA) {
+            // A scene without a camera of its own repeats the view's.
+            if let (None, Some(view)) = (&s.camera, &model.camera) {
+                self.repeats.charge(1, view.description.len())?;
+            }
             // A scene without a camera of its own takes the view's.
             let held = match s.camera {
                 Some(_) => Site::Scene(index),
@@ -4528,6 +4578,11 @@ impl<'m> Builder<'m> {
             body.style = style;
         }
         if has(SceneProperties::SHADOWS) {
+            // So it does the model's shadow settings.
+            if let (None, Some(x)) = (&s.shadows, &model.shadows) {
+                let texts = x.city.len().saturating_add(x.country.len());
+                self.repeats.charge(1, texts)?;
+            }
             body.shadow = shadow(shadows.unwrap_or(&default_shadows()), self.release);
             self.constant(
                 F::ShadowTail,
@@ -4541,30 +4596,34 @@ impl<'m> Builder<'m> {
             body.axes = axes(s.axes.as_ref().or(model.axes.as_ref()), shown as u8);
             body.axes.drawbase = self.axes_base(F::AxesDrawbaseScene, kind, owner);
         }
-        let refs = |b: &mut Builder, pids: &[u32], what: &str| -> Vec<Ptr> {
+        let refs = |b: &mut Builder, pids: &[u32], what: &str| -> Result<Vec<Ptr>, Error> {
             pids.iter()
                 .filter_map(|p| match b.obj_of_pid.get(p) {
-                    Some(&id) => Some(Ptr::Ref(id)),
+                    Some(&id) => Some(Ok(Ptr::Ref(id))),
                     None => {
-                        b.notes.push(
-                            Note::new(
-                                NoteKind::DanglingSceneReference,
-                                format!(
-                                    "scene {:?} names {what} {p}, which the file does not hold",
-                                    s.name
-                                ),
+                        // Each note repeats the scene's name, escaped.
+                        let message = match repeated_message(b.repeats, || {
+                            format!(
+                                "scene {:?} names {what} {p}, which the file does not hold",
+                                s.name
                             )
-                            .about(crate::Subject::Owner(
-                                crate::OwnerId::Scene(crate::SceneId(index as u32)),
-                            )),
-                        );
+                        }) {
+                            Ok(message) => message,
+                            Err(e) => return Some(Err(e)),
+                        };
+                        b.notes
+                            .push(Note::new(NoteKind::DanglingSceneReference, message).about(
+                                crate::Subject::Owner(crate::OwnerId::Scene(crate::SceneId(
+                                    index as u32,
+                                ))),
+                            ));
                         None
                     }
                 })
                 .collect()
         };
         if has(SceneProperties::HIDDEN_GEOMETRY) {
-            body.hidden_entities = refs(self, &s.hidden_entities, "hidden entity");
+            body.hidden_entities = refs(self, &s.hidden_entities, "hidden entity")?;
         }
         if has(SceneProperties::VISIBLE_LAYERS) {
             body.hidden_layers = s
@@ -4574,9 +4633,9 @@ impl<'m> Builder<'m> {
                 .collect();
         }
         if has(SceneProperties::ACTIVE_SECTION_PLANES) {
-            body.section_planes = refs(self, &s.active_section_planes, "section plane");
+            body.section_planes = refs(self, &s.active_section_planes, "section plane")?;
         }
-        Ptr::new(scene_id, Body::Scene(Box::new(body)))
+        Ok(Ptr::new(scene_id, Body::Scene(Box::new(body))))
     }
 
     // bound: the option sets were set just above, and the last is the units set.
@@ -5365,7 +5424,7 @@ impl<'m> Builder<'m> {
         };
         let order = definition_order_with(model, listed).or_else(|_| definition_order(model))?;
         for index in order {
-            let d = self.definition(index);
+            let d = self.definition(index)?;
             f.space.definitions.push(d);
         }
         let defined: HashSet<usize> = (model.definitions.iter())
@@ -5390,7 +5449,7 @@ impl<'m> Builder<'m> {
             .unwrap_or(&empty);
         let (entities, active) = self.entities(root, None);
         f.space.entities = entities;
-        f.space.relationships = self.relationships(root);
+        f.space.relationships = self.relationships(root, None);
         f.space.active_section = active;
 
         // ---- after the model
@@ -5482,7 +5541,7 @@ impl<'m> Builder<'m> {
                 replay.as_ref(),
                 None,
                 ConstOwner::Style(i),
-            );
+            )?;
             body.pre.attrs = self.container(crate::Owner::Style(i), Vec::new());
             // The default style made here has no id.
             let id = (i < model.styles.len()).then(|| self.claims.style(i));
@@ -5502,7 +5561,7 @@ impl<'m> Builder<'m> {
                 Some(i) if release.has_styles() => self.styles[i].ptr(),
                 _ => Ptr::Null,
             };
-            let mut scene = self.scene(k, s, style, scene_ids[k]);
+            let mut scene = self.scene(k, s, style, scene_ids[k])?;
             if let Ptr::New(o) = &mut scene {
                 if let Body::Scene(b) = &mut o.body {
                     b.pre.attrs = self.container(crate::Owner::Scene(k), Vec::new());
@@ -5638,7 +5697,7 @@ impl<'m> Builder<'m> {
             replay.as_ref(),
             model.rendering.as_ref(),
             ConstOwner::File,
-        );
+        )?;
         let mut body = body;
         body.pre.attrs = self.container(crate::Owner::CurrentStyle, Vec::new());
         f.current_style = Ptr::new(self.id(), Body::Style(Box::new(body)));
@@ -5920,6 +5979,15 @@ fn empty_run(def_index: Option<usize>) -> GeometryRun {
 /// Build the document of `model` as a file of `release`, one whose
 /// every layout the grammar holds (§14).
 pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built, Error> {
+    from_model_within(model, release, &Repeats::new())
+}
+
+/// [`from_model_for`], its repeated bytes charged to `repeats`.
+pub(crate) fn from_model_within(
+    model: &RawModel,
+    release: Release,
+    repeats: &Repeats,
+) -> Result<Built, Error> {
     if !release.grammar() {
         return Err(Error::unsupported_release(format!(
             "{UNSUPPORTED}: a file of release {} is not written: the grammar is that of {}",
@@ -5940,6 +6008,7 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
     let (model, cut) = model.within_nesting();
     let model = &*model;
     crate::archive_build::validate(model)?;
+    crate::repeats::charge_entities(model, &carried, false, repeats)?;
     let max_pid = model.max_pid();
     let mut fonts = model.fonts.clone();
     if fonts.is_empty() {
@@ -5947,6 +6016,8 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
     }
     let mut b = Builder {
         model,
+        repeats,
+        listed_items: HashMap::new(),
         run_of_def: runs_by_def(model),
         release,
         next_id: 0,
@@ -6061,6 +6132,37 @@ fn style_note(note: Note, style_index: Option<usize>) -> Note {
         },
         None => note,
     }
+}
+
+/// Note `kind` on `notes`, its message built by `message`. A note of a
+/// shared list (`container` is `Some`) is charged to `repeats`, and once the
+/// limit is spent it is not built: its message can repeat a name or a whole
+/// text. A note of the model's own list is always held.
+fn left_out_note(
+    notes: &mut Vec<Note>,
+    repeats: &Repeats,
+    container: Option<usize>,
+    kind: NoteKind,
+    message: impl FnOnce() -> String,
+) {
+    if container.is_some() && repeats.check().is_err() {
+        return;
+    }
+    let message = message();
+    let size = size_of::<Note>().saturating_add(message.len());
+    if container.is_none() || repeats.charge(1, size).is_ok() {
+        notes.push(Note::new(kind, message));
+    }
+}
+
+/// The message of a note that repeats a name, built by `message` and charged
+/// to `repeats` at its length. Once the limit is spent it is not built, and
+/// the error is the limit's.
+fn repeated_message(repeats: &Repeats, message: impl FnOnce() -> String) -> Result<String, Error> {
+    repeats.check()?;
+    let message = message();
+    repeats.charge(1, message.len())?;
+    Ok(message)
 }
 
 #[cfg(test)]
@@ -6272,6 +6374,39 @@ mod tests {
         assert_eq!(u, [0.0, 0.0, 1.0]);
     }
 
+    /// A scene record that saves the camera and has a null pointer in its
+    /// place is written with the view's, description and all.
+    #[test]
+    fn the_description_of_the_views_camera_is_charged_for_each_scene() {
+        let of = |letters: usize| {
+            let mut m = crate::Model::new();
+            for k in 0..400 {
+                m.add_scene(&format!("S{k}")).unwrap();
+            }
+            let mut raw = m.into_raw();
+            let camera = raw.camera.get_or_insert_with(Default::default);
+            camera.description = "d".repeat(letters);
+            for s in &mut raw.scenes {
+                s.saved = SceneProperties(SceneProperties::CAMERA);
+                s.camera = Some(Default::default());
+            }
+            let mut f = from_model_for(&raw, Release::R2017).unwrap().file;
+            for p in &mut f.scenes {
+                let Ptr::New(o) = p else { unreachable!() };
+                let Body::Scene(b) = &mut o.body else {
+                    unreachable!()
+                };
+                b.camera = Ptr::Null;
+            }
+            let read = RawModel::parse(&f.write().unwrap()).unwrap();
+            assert!(read.scenes.iter().all(|s| s.camera.is_none()));
+            assert_eq!(read.camera.as_ref().unwrap().description.len(), letters);
+            from_model_for(&read, Release::R2017).map(drop)
+        };
+        of(10).unwrap();
+        assert_eq!(of(1 << 20).unwrap_err().kind(), crate::ErrorKind::Limit);
+    }
+
     /// A scene's axes byte follows its rendering options (§10.10): the
     /// file's model axes stay 0, a scene showing the axes writes 1, a
     /// scene hiding them 0, and a scene without options of its own
@@ -6377,5 +6512,89 @@ mod tests {
             assert_eq!(listed[&None], listed[&Some(0)], "{release:?}");
             assert_eq!(view, [listed[&Some(1)]], "{release:?}");
         }
+    }
+
+    /// Once the repeat limit is spent, an item note does not format the
+    /// style's name. The name here is a megabyte, so formatting ten thousand
+    /// notes would take seconds.
+    #[test]
+    fn left_out_does_not_format_once_the_limit_is_spent() {
+        let repeats = Repeats::new();
+        assert!(repeats.charge(1, usize::MAX).is_err());
+        let s = crate::Style {
+            name: "n".repeat(1 << 20),
+            description: String::new(),
+            guid: String::new(),
+            settings: crate::settings::RenderingOptions::default(),
+            watermarks: Vec::new(),
+            strokes: None,
+            items: Vec::new(),
+        };
+        let mut notes = Vec::new();
+        let mut listed = HashSet::new();
+        let started = std::time::Instant::now();
+        for id in 0..10_000 {
+            let mut items = ItemNotes {
+                notes: &mut notes,
+                listed: &mut listed,
+                repeats: &repeats,
+            };
+            items.left_out(&s, id, None);
+        }
+        let took = started.elapsed();
+        assert!(notes.is_empty());
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "ten thousand skipped notes took {took:?}"
+        );
+    }
+
+    /// A shared list's note is not built once the repeat limit is spent,
+    /// and a note of the model's own list is held whatever the limit.
+    #[test]
+    fn left_out_note_is_not_built_past_the_limit() {
+        let repeats = Repeats::new();
+        assert!(repeats.charge(1, usize::MAX).is_err());
+        let built = std::cell::Cell::new(0);
+        let message = || {
+            built.set(built.get() + 1);
+            "a text the file does not hold".to_string()
+        };
+        let mut notes = Vec::new();
+        left_out_note(
+            &mut notes,
+            &repeats,
+            Some(0),
+            NoteKind::DanglingTextAnchor,
+            message,
+        );
+        assert_eq!(built.get(), 0, "the message is built past the limit");
+        assert!(notes.is_empty());
+        left_out_note(
+            &mut notes,
+            &repeats,
+            None,
+            NoteKind::DanglingTextAnchor,
+            message,
+        );
+        assert_eq!(built.get(), 1);
+        assert_eq!(notes.len(), 1);
+    }
+
+    /// A repeated message is charged while the limit holds, and past it the
+    /// message is not built: the error is the limit's.
+    #[test]
+    fn repeated_message_is_not_built_past_the_limit() {
+        let repeats = Repeats::new();
+        let built = std::cell::Cell::new(0);
+        let message = || {
+            built.set(built.get() + 1);
+            "n".repeat(64)
+        };
+        let held = repeated_message(&repeats, message);
+        assert!(held.is_ok());
+        assert!(repeats.charge(1, usize::MAX).is_err());
+        assert!(repeated_message(&repeats, message).is_err());
+        assert_eq!(built.get(), 1, "the message was built past the limit");
     }
 }

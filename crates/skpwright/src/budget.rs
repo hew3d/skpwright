@@ -139,6 +139,59 @@ impl Counter {
     }
 }
 
+/// The most bytes one write makes by repeating what the model holds once.
+pub(crate) const DEFAULT_REPEATED: u64 = 256 << 20;
+
+/// The bytes a write has made by repeating what the model holds once: a
+/// name, a text or a list of entities that many owners share. A file can
+/// share a long value among many small owners, so the written file, and the
+/// document a writer builds first, can be larger than the model by any
+/// factor. A write charges each copy past the first before it makes it.
+///
+/// As with a [`Budget`], the stop is sticky: a function without an error
+/// channel makes no more copies, and its caller calls [`check`](Self::check).
+#[derive(Debug)]
+pub(crate) struct Repeats {
+    bytes: Counter,
+    spent: Cell<bool>,
+}
+
+impl Repeats {
+    pub(crate) fn new() -> Repeats {
+        Repeats {
+            bytes: Counter::of(DEFAULT_REPEATED),
+            spent: Cell::new(false),
+        }
+    }
+
+    /// Take `copies` more copies of `size` bytes.
+    pub(crate) fn charge(&self, copies: usize, size: usize) -> Result<(), Error> {
+        let bytes = (copies as u64).saturating_mul(size as u64);
+        if !self.spent.get() && self.bytes.add(bytes) {
+            return Ok(());
+        }
+        self.spent.set(true);
+        self.check()
+    }
+
+    /// The error of the limit, if it was passed.
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if self.spent.get() {
+            return Err(Error::limit(format!(
+                "the write passed its limit of {} bytes repeated from shared values",
+                self.bytes.limit
+            )));
+        }
+        Ok(())
+    }
+
+    /// The bytes charged.
+    #[cfg(test)]
+    pub(crate) fn used(&self) -> u64 {
+        self.bytes.used.get()
+    }
+}
+
 /// What is left of the limits of one read, borrowed by every stage of it.
 #[derive(Debug)]
 pub(crate) struct Budget {

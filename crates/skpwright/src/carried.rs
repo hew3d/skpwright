@@ -1635,8 +1635,9 @@ pub(crate) enum OpaqueValue {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DefinitionLayer {
     /// The one layer of the list, with no attribute container, no line
-    /// style and `zero` cleared; `None` for an empty list.
-    pub layer: Option<crate::stream_file::Layer17>,
+    /// style and `zero` cleared; `None` for an empty list. The definitions
+    /// that name one record share it.
+    pub layer: Option<Arc<crate::stream_file::Layer17>>,
     /// The active layer is null rather than the layer of the list.
     pub null_active: bool,
 }
@@ -2004,16 +2005,25 @@ impl Unrecognized {
 
     /// Put the entries in `doc` last before `model.dat`, in the order read.
     /// One whose name the writer has used is left out; the number left out.
-    pub(crate) fn place_entries(&self, doc: &mut crate::ArchiveDocument) -> usize {
+    /// Entries can share their content, and `doc` holds a copy for each.
+    pub(crate) fn place_entries(
+        &self,
+        doc: &mut crate::ArchiveDocument,
+        repeats: &crate::budget::Repeats,
+    ) -> Result<usize, crate::Error> {
         let mut lost = 0usize;
+        let mut copied = std::collections::HashSet::new();
         for (name, content) in &self.entries {
             if doc.entry(name).is_some() {
                 lost = lost.saturating_add(1);
             } else {
+                if !copied.insert(content.as_ptr()) {
+                    repeats.charge(1, content.len())?;
+                }
                 doc.set_entry(name, content.to_vec());
             }
         }
-        lost
+        Ok(lost)
     }
 }
 

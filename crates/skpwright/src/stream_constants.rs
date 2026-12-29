@@ -20,6 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::budget::Budget;
 use crate::carried::constants::{ConstKey, ConstOwner, Reader, TableId, STROKES};
 use crate::carried::Site;
 use crate::constants::{self, stream_literal, EntityKind, Handling, OwnerKind, StreamField as F};
@@ -966,8 +967,16 @@ impl Gathered {
 
     /// Hand what was gathered to `reader`, each value by its owner in
     /// `model`; `places` holds the entity of each slot
-    /// [`asked`](Self::asked) for.
-    pub(crate) fn settle(mut self, model: &RawModel, places: &Places, reader: &mut Reader) {
+    /// [`asked`](Self::asked) for. Any number of owners can have one object,
+    /// so each copy of a value is charged; it ends where `budget` does, which
+    /// the caller sees.
+    pub(crate) fn settle(
+        mut self,
+        model: &RawModel,
+        places: &Places,
+        reader: &mut Reader,
+        budget: &Budget,
+    ) {
         self.derived(model, places);
         let mut lists = Lists::of(model);
         let (row, _) = row_of(F::DibQualityMaterial, None);
@@ -982,6 +991,9 @@ impl Gathered {
             reader.keep(key, odd.next().map_or(0, |o| o.at), &quality.to_le_bytes());
         }
         for odd in std::mem::take(&mut self.found.odd) {
+            if budget.spent().is_some() {
+                return;
+            }
             // The reader clears the pointer of a carried copy.
             if self.copies.contains(&odd.slot) && odd.field != F::LayerZero {
                 continue;
@@ -994,9 +1006,14 @@ impl Gathered {
                     owner,
                     ordinal,
                 };
+                let copy = size_of::<ConstKey>().saturating_add(odd.value.len());
                 let mut keep = |keys: &[ConstKey]| {
-                    reader.keep_shared(keys, odd.at, &odd.value);
                     kept = true;
+                    let charged = budget.copy(copy).is_ok();
+                    if charged {
+                        reader.keep_shared(keys, odd.at, &odd.value);
+                    }
+                    charged
                 };
                 match usual.owner {
                     _ if odd.slot == 0 => {
@@ -1032,7 +1049,9 @@ impl Gathered {
                                 let others = self.sharing.get(&odd.slot).into_iter().flatten();
                                 keys.extend(others.map(|&(owner, place)| key(row, owner, place)));
                             }
-                            keep(&keys);
+                            if !keep(&keys) {
+                                return;
+                            }
                         }
                     }
                 }

@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::archive_build::FolderNames;
-
 use crate::features::{LayerFolder, FOLDER_DEPTH};
+use crate::nesting::Nesting;
 use crate::stream_build::alpha_byte;
 use crate::tables::folders;
 use crate::views::{color_and_average, default_layer, NO_AVERAGE};
 use crate::{
-    Color, DefinitionId, Error, HatchPatternId, LayerFolderId, LayerId, Material, MaterialId,
-    Model, Owner, PbrMaterial, RawModel,
+    Color, Error, HatchPatternId, LayerFolderId, LayerId, Material, MaterialId, Model, Owner,
+    PbrMaterial, RawModel,
 };
 
 /// The error of a handle whose entity is not there.
@@ -128,9 +128,8 @@ pub(crate) struct Lookups {
     /// By run, the number of its section planes and how many are named
     /// `Section n`, by the `n`.
     pub(crate) sections: HashMap<usize, (usize, BTreeMap<u64, usize>)>,
-    /// Every definition that anything places, and perhaps some that nothing
-    /// does any more.
-    pub(crate) placed: Option<HashSet<DefinitionId>>,
+    /// Which definition places which; see `edit_place.rs`.
+    pub(crate) nesting: Option<Nesting>,
     /// The positions of the procedures of each definition, by its position.
     pub(crate) procedures: Option<HashMap<usize, Vec<usize>>>,
     /// The names in the procedure registry, with its length.

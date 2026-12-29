@@ -587,6 +587,23 @@ fn row_size(slot: &crate::carchive::Slot) -> usize {
     }
 }
 
+/// The bytes of the texts a run copies of the object at `slot`.
+fn text_size(slot: &crate::carchive::Slot) -> usize {
+    use crate::entity::Entity;
+    let crate::carchive::Slot::Object(e) = slot else {
+        return 0;
+    };
+    match e {
+        // The identifier is held as 32 digits.
+        Entity::InstancePlaced { .. } => 32,
+        Entity::Image { more, .. } => more.name.len().saturating_add(32),
+        Entity::SectionPlane { names, .. } => (names.iter())
+            .map(String::len)
+            .fold(0, usize::saturating_add),
+        _ => 0,
+    }
+}
+
 /// The curves of the map slots of `ranges`, serialization order, each arc's
 /// 14-f64 body (§6.4: center, normal, x axis, start, end, y axis) turned
 /// into an [`Arc`]. An arc's member count is the number of edges naming it.
@@ -704,7 +721,8 @@ pub enum ErrorKind {
     /// which the message names. A read so refused gives nothing partial.
     /// [`Document::model`](crate::Document::model) is a read and can be
     /// refused so. A call that is refused for want of persistent ids may
-    /// have used some.
+    /// have used some. A write is refused so where the file would repeat a
+    /// value that many things share, such as a long name, past 256 MiB.
     Limit,
     /// The model cannot be written.
     InvalidModel,
@@ -1066,7 +1084,12 @@ impl RawModel {
         }
         m.object_ids = object_ids;
         m.units = Units::from_option_sets(&option_sets);
-        m.keep_opaque(&definition_fields, &space_materials, &space_definitions);
+        m.keep_opaque(
+            &definition_fields,
+            &space_materials,
+            &space_definitions,
+            budget,
+        );
         m.keep_styles(&style_items, current_style);
         m.keep_views();
         let mut carried = std::mem::take(&mut m.carried);
@@ -1112,7 +1135,7 @@ impl RawModel {
         }
         m.diagnostics.insert(0, Diagnostic::WholeFile);
         let mut reader = crate::carried::constants::Reader::new();
-        constants.settle(&m, &places, &mut reader);
+        constants.settle(&m, &places, &mut reader, budget);
         let mut carried = std::mem::take(&mut m.carried);
         let found = reader.finish(&m, &mut carried);
         m.carried = carried;
@@ -1134,7 +1157,8 @@ impl RawModel {
     /// what the writer writes for the model as read: `fields` holds each
     /// definition's own layer list and middle by its slot, `space_materials`
     /// the material its space names, `space_definitions` the slots of the
-    /// definitions its space lists.
+    /// definitions its space lists. It ends where
+    /// `budget` does, which the caller sees.
     fn keep_opaque(
         &mut self,
         fields: &std::collections::HashMap<
@@ -1143,6 +1167,7 @@ impl RawModel {
         >,
         space_materials: &std::collections::HashMap<usize, usize>,
         space_definitions: &std::collections::HashMap<usize, Vec<usize>>,
+        budget: &Budget,
     ) {
         use crate::carried::constants::definition_print as space_print;
         use crate::carried::{definition_print, DefinitionLayer, OpaqueField, OpaqueValue};
@@ -1151,18 +1176,28 @@ impl RawModel {
             return;
         }
         let layer = defaults::definition_layer(self, self.release());
+        // Compared once each, not once for each definition that names it.
+        let mut same = std::collections::HashMap::new();
         let mut carried = std::mem::take(&mut self.carried);
         for (at, d) in self.definitions.iter().enumerate() {
             let Some((copy, mid)) = d.map_index.and_then(|slot| fields.get(&slot)) else {
                 continue;
             };
+            let value = size_of::<(OpaqueField, usize, OpaqueValue)>().saturating_mul(2);
+            if budget.copy(value.saturating_add(mid.len())).is_err() {
+                break;
+            }
             let print = definition_print(d);
-            let writers = DefinitionLayer {
-                layer: Some(layer.clone()),
-                null_active: false,
+            // The writer's own is the first layer, active.
+            let mut writers = |c: &DefinitionLayer| {
+                let held = c.layer.as_ref().filter(|_| !c.null_active);
+                held.is_some_and(|l| {
+                    let same = same.entry(std::sync::Arc::as_ptr(l));
+                    *same.or_insert_with(|| **l == layer)
+                })
             };
             let list = match copy {
-                Some(copy) if *copy == writers => None,
+                Some(copy) if writers(copy) => None,
                 Some(copy) => Some(OpaqueValue::Layer(Box::new(copy.clone()))),
                 None => Some(OpaqueValue::LayerNotKept),
             };
@@ -1220,7 +1255,7 @@ impl RawModel {
         let mut carried = std::mem::take(&mut self.carried);
         if held.len() == self.styles.len() {
             for (i, (s, held)) in self.styles.iter().zip(held).enumerate() {
-                let derived = style_items(release, Some(i), s, &s.settings, &mut Vec::new());
+                let derived = style_items(release, Some(i), s, &s.settings, None);
                 let items = StyleItems::of(release, held, derived);
                 if !items.is_derived() {
                     let value = OpaqueValue::Items(Box::new(items));
@@ -1244,7 +1279,7 @@ impl RawModel {
             // A stream write gives the current style the settings' switches;
             // a 2021+ write takes it from the working style, so that one is
             // also kept where it differs from the active style's alone.
-            let mut derived = style_items(release, index, s, settings, &mut Vec::new());
+            let mut derived = style_items(release, index, s, settings, None);
             let of_style = StyleItems::of(release, &cur.held, derived.clone());
             follow_switches(release, &mut derived, self.rendering.as_ref());
             let items = StyleItems::of(release, &cur.held, derived);
@@ -1531,17 +1566,15 @@ impl RawModel {
         // Definitions, in serialization order, keyed by ACTUAL map slot.
         let mut definitions = Vec::with_capacity(cw.defs.len());
         let mut definition_links: Vec<(u32, usize)> = Vec::new();
-        // The places in the list that name a definition an earlier one does:
-        // the walk takes a reference there for the definition.
-        let mut again = Vec::new();
+        // The list can name a definition an earlier place does: the walk takes
+        // a reference there for the definition.
         let mut listed = std::collections::HashSet::new();
-        for (at, ds) in cw.defs.iter().enumerate() {
+        for ds in &cw.defs {
             let slot = map.get(ds.slot)?;
             let Slot::Object(Entity::ComponentDef { meta, entities, .. }) = slot else {
                 return None;
             };
             if !listed.insert(ds.slot) {
-                again.push(at);
                 let texts = (meta.name.len())
                     .saturating_add(meta.desc.len())
                     .saturating_add(meta.source.len())
@@ -2022,11 +2055,25 @@ impl RawModel {
                 vec![(ds.slot.saturating_add(1), hi)]
             })
             .collect();
-        // A run made of the slots of one before it is charged as they were.
-        for &at in &again {
-            for (_, slot) in slots_of(map, ranges.get(at)?) {
-                budget.charge(1).ok()?;
-                budget.reserve(row_size(slot)).ok()?;
+        // Every slot is charged once. Where the ranges overlap, which those
+        // of a file SketchUp writes do not, each run after the first to hold
+        // a slot is charged for it as the first was.
+        let mut spans: Vec<(usize, usize)> = (ranges.iter().flatten().copied())
+            .filter(|(lo, hi)| lo < hi)
+            .collect();
+        spans.sort_unstable();
+        if spans.windows(2).any(|w| matches!(w, [a, b] if b.0 < a.1)) {
+            budget.reserve(map.len()).ok()?;
+            let mut held = vec![false; map.len()];
+            for range in &ranges {
+                for (at, slot) in slots_of(map, range) {
+                    let Some(held) = held.get_mut(at) else { break };
+                    if std::mem::replace(held, true) {
+                        budget.charge(1).ok()?;
+                        budget.reserve(row_size(slot)).ok()?;
+                        budget.copy(text_size(slot)).ok()?;
+                    }
+                }
             }
         }
         for (ds, members) in cw.defs.iter().zip(&ranges) {

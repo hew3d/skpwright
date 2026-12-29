@@ -145,6 +145,8 @@ pub(crate) struct Collected {
     pub map: Vec<crate::carchive::Slot>,
     /// The definitions, as they ended.
     pub definitions: Vec<Frame>,
+    /// The offset and the length of each layer folder, by its slot.
+    pub layer_folders: HashMap<u32, (usize, usize)>,
     /// Every attribute container an object names in its preamble, as
     /// (the object's slot, the container's slot); the model's own space
     /// names its container as slot 0.
@@ -167,6 +169,7 @@ impl Collected {
             release,
             map: vec![crate::carchive::Slot::Sentinel],
             definitions: Vec::new(),
+            layer_folders: HashMap::new(),
             attributes: Vec::new(),
             file: Frame::default(),
             records: HashMap::new(),
@@ -978,6 +981,10 @@ impl<'a> Ar<'a> {
         }
         if matches!(body, Body::Def(_)) {
             c.definitions.push(frame);
+        }
+        if matches!(body, Body::LayerGroup(_)) {
+            let place = (frame.at, frame.end.saturating_sub(frame.at));
+            c.layer_folders.insert(id, place);
         }
         crate::stream_read::collect_opaque(&body, id, c.release, &mut c.opaque);
         c.found.object(&body, id, at);

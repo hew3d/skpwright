@@ -127,7 +127,8 @@ macro_rules! in_run {
 
             fn raw(&mut self) -> &mut $data {
                 self.model.changed = true;
-                &mut self.model.raw.keeping_slots().geometry[self.run].$($list).+[self.at]
+                let raw = self.model.raw.changing_fields(Some(self.run));
+                &mut raw.geometry[self.run].$($list).+[self.at]
             }
         }
     };
@@ -205,7 +206,7 @@ impl GuideMut<'_> {
 
     fn raw(&mut self) -> &mut Guide {
         self.model.changed = true;
-        &mut self.model.raw.keeping_slots().guides[self.at]
+        &mut self.model.raw.changing_fields(None).guides[self.at]
     }
 
     /// Set the point the line runs through, in inches.
@@ -339,7 +340,7 @@ impl ImageMut<'_> {
 
     fn own_mut(&mut self) -> &mut crate::ImageOwn {
         self.model.changed = true;
-        let raw = self.model.raw.keeping_slots();
+        let raw = self.model.raw.changing_fields(Some(self.run));
         raw.image_own_mut(self.run, self.at)
     }
 
@@ -432,7 +433,7 @@ impl Model {
         entry: T,
     ) -> (Container, u32) {
         let len = self.carry(|m| {
-            let list = list(&mut m.raw.keeping_dictionaries().geometry[run]);
+            let list = list(&mut m.raw.adding(Some(run)).geometry[run]);
             list.push(entry);
             list.len() - 1
         });
@@ -469,7 +470,7 @@ impl Model {
         };
         guide.set_point_in(point);
         let at = self.raw.guides.len();
-        self.carry(|m| m.raw.guides.push(guide));
+        self.carry(|m| m.raw.adding(None).guides.push(guide));
         self.changed = true;
         Ok(GuideId(self.tables.guides.insert(at)))
     }
@@ -651,7 +652,6 @@ impl Model {
             casts_shadows: false,
             receives_shadows: true,
         };
-        self.note_placed(placement.defref);
         Ok((definition, self.push_image(run, placement)))
     }
 }

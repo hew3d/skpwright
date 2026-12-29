@@ -20,6 +20,7 @@ use crate::archive_doc::ArchiveDocument;
 use crate::archive_tree::{Body, Record};
 use crate::archive_xml;
 use crate::below::{Below, Start};
+use crate::budget::Repeats;
 use crate::builds::{Build, Row, CONTAINER_FLAG, FACE_BITS, IS_LIVE, PAGE_715B, PRINT_OPTIONS};
 use crate::carried::absent::{dimension_print, radial_dimension_print, Absent, EntityContainer};
 use crate::carried::constants::{ConstOwner, Placed, Places};
@@ -310,7 +311,12 @@ pub(crate) fn texture_file_name(
 /// The entry each textured material's image goes to. A material read with a
 /// path shares a member only with those read with the same path and still
 /// holding the same image; one without shares with any equal image.
-fn image_members(model: &RawModel, carried: &Carried, folders: &[String]) -> Vec<Option<String>> {
+fn image_members(
+    model: &RawModel,
+    carried: &Carried,
+    folders: &[String],
+    repeats: &Repeats,
+) -> Result<Vec<Option<String>>, Error> {
     let own: Vec<Option<String>> = model
         .materials
         .iter()
@@ -350,11 +356,11 @@ fn image_members(model: &RawModel, carried: &Carried, folders: &[String]) -> Vec
                     Some((source, bytes)) => *holder.entry((&source.path, bytes)).or_insert(i),
                     None => *first.get(b.as_slice()).unwrap_or(&i),
                 };
-                let member = if at < i {
-                    members[at].clone()
-                } else {
-                    own[at].clone()
-                };
+                let shared = if at < i { &members[at] } else { &own[at] };
+                if at != i {
+                    repeats.charge(1, shared.as_ref().map_or(0, String::len))?;
+                }
+                let member = shared.clone();
                 first.entry(b).or_insert(at);
                 member
             }
@@ -362,7 +368,7 @@ fn image_members(model: &RawModel, carried: &Carried, folders: &[String]) -> Vec
         };
         members.push(member);
     }
-    members
+    Ok(members)
 }
 
 /// The `file_name` carried for, and the image `id` of, each of the `count`
@@ -978,15 +984,23 @@ fn line_styles(ids: &mut Ids, row: &Row, carried: &Carried, claims: &Claims) -> 
     )
 }
 
-/// A sketchy-edge style's stroke images beside its document (§16.14).
-fn stroke_entries(doc: &mut ArchiveDocument, folder: &str, strokes: Option<&crate::Strokes>) {
-    let Some(st) = strokes else { return };
+/// A sketchy-edge style's stroke images beside its document (§16.14). The
+/// name of each repeats the style's folder.
+fn stroke_entries(
+    doc: &mut ArchiveDocument,
+    folder: &str,
+    strokes: Option<&crate::Strokes>,
+    repeats: &Repeats,
+) -> Result<(), Error> {
+    let Some(st) = strokes else { return Ok(()) };
+    repeats.charge(st.images.len(), folder.len())?;
     for (k, png) in st.images.iter().enumerate() {
         doc.set_entry(
             &format!("styles/{folder}/{}", archive_xml::stroke_file(st, k)),
             png.clone(),
         );
     }
+    Ok(())
 }
 
 /// Characters kept of a material's folder name, and of a layer color
@@ -1280,7 +1294,9 @@ thread_local! {
 }
 
 /// What the model-level tables resolve to in the new file.
-struct Tables {
+struct Tables<'m> {
+    /// What the write has made by repeating shared values.
+    repeats: &'m Repeats,
     /// Material slot → material id (None for the default material).
     material_of_slot: HashMap<u16, u64>,
     /// Layer slot → layer id, `None` for the default layer.
@@ -1369,12 +1385,12 @@ struct Tables {
     /// The target row stores every container's flags.
     stores_flags: bool,
     /// The constants of entities as read.
-    constants: EntityConstants,
+    constants: EntityConstants<'m>,
     /// The records the file read lacks.
     absent: std::sync::Arc<Absent>,
 }
 
-impl Tables {
+impl Tables<'_> {
     /// The attribute record of an owner (§16.8): its dictionaries, and
     /// `more` (the texture placements of a face or an edge); none when there
     /// is nothing.
@@ -2253,6 +2269,13 @@ fn container(
         .and(ri.and_then(|r| t.container_prints.get(r)))
         .and_then(|&p| t.as_read.odd_box(p));
     if let Some(odd) = odd {
+        // Containers that hold the same share the box; the caller finds the
+        // limit passed.
+        let odd = if t.repeats.charge(1, odd.len()).is_ok() {
+            odd
+        } else {
+            &[]
+        };
         kids.push(Record::leaf(0x13A0, odd.to_vec()));
     } else if let Some(bounds) = bounds {
         kids.push(Record::f64s_of(0x13A0, &bounds));
@@ -3702,9 +3725,10 @@ pub(crate) fn validate_followed(model: &RawModel) -> Result<(), Error> {
     }
     let carried = model.carried.matching(model);
     let (model, _) = model.within_nesting();
-    validate(&crate::archive_build_features::follow_slot_paths(
-        &model, &carried,
-    ))
+    let repeats = Repeats::new();
+    validate(&*crate::archive_build_features::follow_slot_paths(
+        &model, &carried, &repeats,
+    )?)
 }
 
 /// The build `target` names for `model` (§16.27), or the error for a target
@@ -3751,6 +3775,15 @@ pub(crate) fn from_model(
     model: &RawModel,
     target: crate::ArchiveTarget,
 ) -> Result<ArchiveDocument, Error> {
+    from_model_within(model, target, &Repeats::new())
+}
+
+/// [`from_model`], its repeated bytes charged to `repeats`.
+pub(crate) fn from_model_within(
+    model: &RawModel,
+    target: crate::ArchiveTarget,
+    repeats: &Repeats,
+) -> Result<ArchiveDocument, Error> {
     check_arrays(model)?;
     let (model, left_out) = crate::carried::loop_uses::without_open_loops(model)?;
     let model = &*model;
@@ -3770,8 +3803,9 @@ pub(crate) fn from_model(
     let (model, cut) = model.within_nesting();
     let model = &*model;
     // A slot path read from a file follows what it named there.
-    let model = &*crate::archive_build_features::follow_slot_paths(model, &carried);
+    let model = &*crate::archive_build_features::follow_slot_paths(model, &carried, repeats)?;
     validate(model)?;
+    crate::repeats::charge_entities(model, &carried, true, repeats)?;
     crate::archive_build_features::validate_slot_previews(model, &carried)?;
     let by_revision = matches!(
         target,
@@ -3842,6 +3876,7 @@ pub(crate) fn from_model(
             &carried,
             &cut,
             &mut placed,
+            repeats,
         )?;
         doc.notes.splice(0..0, notes);
         doc
@@ -3854,6 +3889,7 @@ pub(crate) fn from_model(
             &carried,
             &cut,
             &mut placed,
+            repeats,
         )?
     };
     let mut doc = doc;
@@ -3919,9 +3955,11 @@ fn build(
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
     placed: &mut Placed,
+    repeats: &Repeats,
 ) -> Result<ArchiveDocument, Error> {
-    let (doc, dropped) =
-        archive_xml::counting(|| build_document(model, snaps, row, unlisted, carried, cut, placed));
+    let (doc, dropped) = archive_xml::counting(|| {
+        build_document(model, snaps, row, unlisted, carried, cut, placed, repeats)
+    });
     let mut doc = doc?;
     if dropped > 0 {
         doc.notes.push(Note::counted(
@@ -3933,6 +3971,7 @@ fn build(
     Ok(doc)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_document(
     model: &RawModel,
     snaps: &[crate::Snap],
@@ -3942,6 +3981,7 @@ fn build_document(
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
     placed: &mut Placed,
+    repeats: &Repeats,
 ) -> Result<ArchiveDocument, Error> {
     let version = unlisted.map_or_else(|| row.version(), str::to_string);
     let mut doc = ArchiveDocument::blank(&version, crate::Revision(row.revision));
@@ -3959,6 +3999,7 @@ fn build_document(
     let claims = Claims::of(model, std::iter::empty());
     let (run_of_map, def_of_map) = map_indexes(model);
     let mut tables = Tables {
+        repeats,
         planes: carried.planes().clone(),
         face_keys: match carried.has_face_values() {
             true => FaceKeys::of(model),
@@ -3979,7 +4020,7 @@ fn build_document(
             crate::Container::Archive => carried.values.empty_containers().collect(),
             _ => HashSet::new(),
         },
-        constants: carried.entity_constants(),
+        constants: carried.entity_constants(repeats),
         absent: carried.values.absent.clone(),
         writes_face_bits: row.has(FACE_BITS),
         material_of_slot: HashMap::new(),
@@ -4040,17 +4081,22 @@ fn build_document(
         .collect();
     {
         // An instance is named by its place in `RawModel::instances`, which
-        // lists the runs' placements in run order.
-        let mut first = 0usize;
-        for (r, run) in model.geometry.iter().enumerate() {
-            for &(i, h) in &model.features.instance_hatch {
-                if (first..first + run.placed.len()).contains(&i) {
-                    tables
-                        .instance_hatch
-                        .insert(crate::Owner::Instance(r, i - first), h);
-                }
+        // lists the runs' placements in run order. The list may be in any
+        // order; of two patterns for one instance the later counts.
+        let mut ends = Vec::with_capacity(model.geometry.len());
+        let mut end = 0usize;
+        for run in &model.geometry {
+            end += run.placed.len();
+            ends.push(end);
+        }
+        for &(i, h) in &model.features.instance_hatch {
+            let r = ends.partition_point(|&end| end <= i);
+            if r < ends.len() {
+                let first = r.checked_sub(1).map_or(0, |before| ends[before]);
+                tables
+                    .instance_hatch
+                    .insert(crate::Owner::Instance(r, i - first), h);
             }
-            first += run.placed.len();
         }
     }
 
@@ -4080,7 +4126,7 @@ fn build_document(
         });
     }
     let (folders, layer_folders) = document_folders(&model.materials, &layers, carried, &mut taken);
-    let members = image_members(model, carried, &folders);
+    let members = image_members(model, carried, &folders, repeats)?;
     let pbr_of = {
         let mut first = HashMap::new();
         for (m, p) in &model.features.material_pbr {
@@ -4624,6 +4670,7 @@ fn build_document(
             def_attrs,
             container_id,
         );
+        repeats.check()?;
         let guid = guid_bytes(&d.guid).unwrap_or_else(|| random_guid(&mut seed));
         let b = &d.behavior;
         def_records.push(Record::kids(
@@ -4715,6 +4762,7 @@ fn build_document(
         geo_attrs,
         root_id,
     );
+    repeats.check()?;
     #[cfg(test)]
     HOLDER_ENTRIES.set(tables.holders.values().map(Vec::len).sum());
 
@@ -4725,35 +4773,42 @@ fn build_document(
     let mut wm_entries: HashMap<(String, String), u64> = HashMap::new(); // (name, path) -> id
     let mut wm_members: HashMap<Vec<u8>, String> = HashMap::new(); // image -> path
     let mut wm_taken = FolderNames::default();
-    let mut watermark_paths =
-        |doc: &mut ArchiveDocument, ids: &mut Ids, ws: &[Watermark]| -> Vec<(usize, String, u64)> {
-            ws.iter()
-                .enumerate()
-                .filter_map(|(i, w)| {
-                    let Some(bytes) = w.image_bytes.as_ref() else {
-                        doc.notes
-                            .push(crate::note::watermark_without_image(&w.name));
-                        return None;
-                    };
-                    let path = match wm_members.get(bytes) {
-                        Some(p) => p.clone(),
-                        None => {
-                            // The member takes what follows the last colon.
-                            let name = w.name.rsplit(':').next().unwrap_or_default();
-                            let base = entry_name(name, &mut wm_taken);
-                            let p = format!("watermarks/{base}.{}", archive_xml::image_ext(bytes));
-                            doc.set_entry(&p, bytes.clone());
-                            wm_members.insert(bytes.clone(), p.clone());
-                            p
+    let mut watermark_paths = |doc: &mut ArchiveDocument,
+                               ids: &mut Ids,
+                               ws: &[Watermark]|
+     -> Result<Vec<(usize, String, u64)>, Error> {
+        ws.iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                let Some(bytes) = w.image_bytes.as_ref() else {
+                    doc.notes
+                        .push(crate::note::watermark_without_image(&w.name));
+                    return None;
+                };
+                let path = match wm_members.get(bytes) {
+                    Some(p) => {
+                        if let Err(e) = repeats.charge(1, p.len()) {
+                            return Some(Err(e));
                         }
-                    };
-                    let id = *wm_entries
-                        .entry((w.name.clone(), path.clone()))
-                        .or_insert_with(|| ids.keep_object(claims.watermark(w)));
-                    Some((i, path, id))
-                })
-                .collect()
-        };
+                        p.clone()
+                    }
+                    None => {
+                        // The member takes what follows the last colon.
+                        let name = w.name.rsplit(':').next().unwrap_or_default();
+                        let base = entry_name(name, &mut wm_taken);
+                        let p = format!("watermarks/{base}.{}", archive_xml::image_ext(bytes));
+                        doc.set_entry(&p, bytes.clone());
+                        wm_members.insert(bytes.clone(), p.clone());
+                        p
+                    }
+                };
+                let id = *wm_entries
+                    .entry((w.name.clone(), path.clone()))
+                    .or_insert_with(|| ids.keep_object(claims.watermark(w)));
+                Some(Ok((i, path, id)))
+            })
+            .collect()
+    };
     // What the style documents take from the current view. A named style's
     // document holds the default fill style off and the plain hatch in
     // black (`corpus/2027/n-base.skp`).
@@ -4804,7 +4859,7 @@ fn build_document(
     let mut active_xml = String::new();
     for (i, s) in styles.iter().enumerate() {
         let guid = guid_bytes(&s.guid).unwrap_or_else(|| random_guid(&mut seed));
-        let wms = watermark_paths(&mut doc, &mut ids, &s.watermarks);
+        let wms = watermark_paths(&mut doc, &mut ids, &s.watermarks)?;
         let wm_ids: Vec<u64> = wms.iter().map(|w| w.2).collect();
         let images = watermark_images(carried, Some(i), s.watermarks.len());
         let mut written_wms = HashSet::new();
@@ -4872,7 +4927,7 @@ fn build_document(
             active_xml = archive_xml::counting(|| document(&written, None)).0;
         }
         doc.set_entry(&format!("styles/{folder}/style.xml"), xml.into_bytes());
-        stroke_entries(&mut doc, &folder, s.strokes.as_ref());
+        stroke_entries(&mut doc, &folder, s.strokes.as_ref(), repeats)?;
         let mut record = vec![
             entity(style_ids[i]),
             Record::leaf(0x6B6D, guid.to_vec()),
@@ -4895,7 +4950,7 @@ fn build_document(
     let current_images = watermark_images(carried, None, model.watermarks.len());
     let mut written_wms = HashSet::new();
     let current_wms: Vec<archive_xml::WatermarkEntry<'_>> =
-        watermark_paths(&mut doc, &mut ids, &model.watermarks)
+        watermark_paths(&mut doc, &mut ids, &model.watermarks)?
             .into_iter()
             .map(|(k, path, _)| {
                 let (file, id) = current_images[k];
@@ -5050,7 +5105,7 @@ fn build_document(
         &format!("styles/{current_folder}/style.xml"),
         written.into_bytes(),
     );
-    stroke_entries(&mut doc, &current_folder, current_strokes);
+    stroke_entries(&mut doc, &current_folder, current_strokes, repeats)?;
     let style_section = Record::kids(
         0x0206,
         vec![Record::kids(
@@ -6054,7 +6109,7 @@ fn build_document(
     doc.reorder_entries();
     // The entries the catalogue does not hold, last before `model.dat`.
     if !renumbered {
-        lost_entries = carried.unrecognized.place_entries(&mut doc);
+        lost_entries = carried.unrecognized.place_entries(&mut doc, repeats)?;
     }
     doc.notes.extend(crate::carried::unrecognized_notes(
         lost_records,

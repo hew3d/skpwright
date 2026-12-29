@@ -208,6 +208,112 @@ mod archive_shared {
     }
 }
 
+/// Records of a stream file that many others name.
+mod stream_shared {
+    use skpwright::{Diagnostic, ErrorKind, Model};
+
+    use super::gen;
+    use super::support::*;
+
+    /// Definitions that name one layer read for the cost of one: the file
+    /// that took 7.8 GB is far under 256 MiB. Under its cost it is a limit,
+    /// never a damaged file or a model without the layer.
+    #[test]
+    fn a_layer_named_by_many_definitions_is_held_once() {
+        small(|| {
+            let (definitions, letters) = gen::SHARED_LAYER;
+            let d = gen::shared_layer(definitions, letters);
+            let read = |memory, work| Model::parse_with(&d, &unlimited().memory(memory).work(work));
+            let m = read(256 << 20, u64::MAX).expect("under 256 MiB");
+            assert_eq!(m.definitions().count(), definitions + 1);
+            assert!(m.diagnostics().contains(&Diagnostic::WholeFile));
+            let (work, memory) = skpwright::unstable::costs(&d).expect("reads").read;
+            assert!(memory < 64 << 20, "{memory} bytes");
+            assert!(work < 1 << 24, "{work} units");
+            read(memory, work).expect("at its cost");
+            for k in 0..64 {
+                for (memory, work) in [(memory / 64 * k, u64::MAX), (u64::MAX, work / 64 * k)] {
+                    let e = read(memory, work).map(drop).expect_err("under its cost");
+                    assert_eq!(e.kind(), ErrorKind::Limit, "{e}");
+                }
+            }
+            for (memory, work) in [(memory - 1, u64::MAX), (u64::MAX, work - 1)] {
+                let e = read(memory, work).map(drop).expect_err("under its cost");
+                assert_eq!(e.kind(), ErrorKind::Limit, "{e}");
+            }
+        });
+    }
+
+    /// Each copy of what many entries name is charged, so the file is over
+    /// the limit; `few`, the same file with little to copy, is not.
+    fn is_charged_for_every_copy(many: &[u8], few: &[u8]) {
+        let o = unlimited().memory(64 << 20);
+        let e = Model::parse_with(many, &o).map(drop).expect_err("a limit");
+        assert_eq!(e.kind(), ErrorKind::Limit);
+        assert!(e.to_string().contains("memory limit"), "{e}");
+        Model::parse_with(few, &o).expect("reads");
+    }
+
+    /// The list of scenes can name one many times, and each holds the city.
+    #[test]
+    fn the_shadow_texts_of_a_scene_are_charged_for_every_listing() {
+        small(|| {
+            let (many, few) = (
+                gen::shared_scene(2_000, 50_000),
+                gen::shared_scene(2_000, 10),
+            );
+            is_charged_for_every_copy(&many, &few);
+            let m = Model::parse_with(&few, &unlimited()).expect("reads");
+            assert_eq!(m.scenes().count(), 2_001);
+            let last = m.as_raw().scenes.last().and_then(|s| s.shadows.as_ref());
+            assert_eq!(last.expect("shadows").city.len(), 10);
+        });
+    }
+
+    /// The list of layers can name one many times, and the text it holds is
+    /// carried for each.
+    #[test]
+    fn the_carried_text_of_a_layer_is_charged_for_every_listing() {
+        small(|| {
+            let of = |letters| gen::shared_layer_text(2_000, letters);
+            is_charged_for_every_copy(&of(50_000), &of(10));
+            let m = Model::parse_with(&of(10), &unlimited()).expect("reads");
+            assert_eq!(m.layers().count(), 2_001);
+        });
+    }
+
+    /// The walk takes a definition to reach up to the next one listed, so
+    /// definitions can overlap, and each holds what lies in it.
+    #[test]
+    fn the_entities_of_overlapping_definitions_are_charged_for_each() {
+        small(|| {
+            let few = gen::overlapping_definitions(30, 300);
+            is_charged_for_every_copy(&gen::overlapping_definitions(1_000, 2_000), &few);
+            let m = Model::parse_with(&few, &unlimited()).expect("reads");
+            let by_walk = |d: &Diagnostic| matches!(d, Diagnostic::ContinuousWalk { .. });
+            assert!(m.diagnostics().iter().any(by_walk), "{:?}", m.diagnostics());
+            let runs = &m.as_raw().geometry;
+            let full = runs.iter().filter(|r| r.guide_points.len() == 300);
+            assert_eq!(full.count(), 30, "each inner definition");
+        });
+    }
+
+    /// So can one definition listed many times, and each time it holds the
+    /// name of the image that lies in it.
+    #[test]
+    fn the_image_names_of_overlapping_definitions_are_charged_for_each() {
+        small(|| {
+            let of = |letters| gen::overlapping_image(2_000, letters);
+            let m = Model::parse_with(&of(10), &unlimited()).expect("reads");
+            let by_walk = |d: &Diagnostic| matches!(d, Diagnostic::ContinuousWalk { .. });
+            assert!(m.diagnostics().iter().any(by_walk), "{:?}", m.diagnostics());
+            let runs = m.as_raw().geometry.iter();
+            assert_eq!(runs.filter(|r| r.images.len() == 1).count(), 2_000);
+            is_charged_for_every_copy(&of(50_000), &of(10));
+        });
+    }
+}
+
 mod surface {
     use skpwright::ReadOptions;
     use skpwright::WriteOptions;
@@ -763,6 +869,232 @@ mod unchecked {
                 !found.iter().any(|f| f.kind == FindingKind::Unchecked),
                 "{found:?}"
             );
+        });
+    }
+}
+
+/// A write repeats some values the model holds once, one for each thing that
+/// shares it. A file whose values repeat past the limit of a write is
+/// refused; the same file with a short value is written.
+mod write_repeats {
+    use skpwright::{Anchor, DefinitionKind, ErrorKind, Model, Release, TextData, WriteOptions};
+
+    use super::gen;
+    use super::support::*;
+
+    fn write(m: &Model, release: Release) -> Result<skpwright::Written, skpwright::Error> {
+        m.to_bytes(&WriteOptions::new().release(release).unchecked())
+    }
+
+    /// `many`, a file under 3 MB, reads and is over the limit of a write as
+    /// each of `releases`; `few` is not.
+    fn is_refused(many: &[u8], few: &[u8], releases: &[Release]) {
+        assert!(many.len() < 3 << 20, "{} bytes", many.len());
+        let (many, few) = (Model::parse(many), Model::parse(few));
+        let (many, few) = (many.expect("reads"), few.expect("reads"));
+        for &release in releases {
+            write(&few, release).unwrap_or_else(|e| panic!("{release:?}: {e}"));
+            match write(&many, release) {
+                Ok(w) => panic!(
+                    "{release:?}: {} bytes and {} of notes",
+                    w.bytes.len(),
+                    w.notes.iter().map(|n| n.message().len()).sum::<usize>()
+                ),
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::Limit, "{release:?}: {e}");
+                    assert!(e.to_string().contains("repeated"), "{release:?}: {e}");
+                }
+            }
+        }
+    }
+
+    const STREAM: &[Release] = &[Release::R2017];
+    const ARCHIVE: &[Release] = &[Release::R2027];
+    const BOTH: &[Release] = &[Release::R2017, Release::R2027];
+
+    #[test]
+    fn the_layer_record_many_definitions_name() {
+        small(|| {
+            let of = |letters| gen::shared_layer(700, letters);
+            is_refused(&of(250_000), &of(10), STREAM);
+        });
+    }
+
+    /// A definition without a layer record of its own takes the first layer.
+    #[test]
+    fn the_first_layer_of_many_definitions() {
+        small(|| {
+            let of = |letters: usize| {
+                let mut m = Model::new();
+                for k in 0..1_000 {
+                    m.add_definition(&format!("D{k}"), DefinitionKind::Component)
+                        .expect("a definition");
+                }
+                let mut raw = m.into_raw();
+                raw.layers[0].name = "l".repeat(letters);
+                write(&Model::from_raw(raw), Release::R2027)
+                    .expect("writes")
+                    .bytes
+            };
+            is_refused(&of(100_000), &of(10), STREAM);
+        });
+    }
+
+    #[test]
+    fn the_entities_of_a_container_many_definitions_name() {
+        small(|| {
+            let of = |points| {
+                gen::shared_container(400, |m, within| {
+                    for k in 0..points {
+                        m.add_guide_point(within, [k as f64, 0.0, 0.0])
+                            .expect("a point");
+                    }
+                })
+            };
+            is_refused(&of(10_000), &of(10), BOTH);
+        });
+    }
+
+    #[test]
+    fn the_box_of_a_container_many_definitions_name() {
+        small(|| {
+            let of = |bytes| gen::shared_box(400, bytes);
+            is_refused(&of(1 << 20), &of(10), ARCHIVE);
+        });
+    }
+
+    #[test]
+    fn the_texts_of_a_container_many_definitions_name() {
+        small(|| {
+            let of = |letters: usize| {
+                gen::shared_container(400, |m, within| {
+                    let text = "t".repeat(letters);
+                    m.add_text(within, &text, Anchor::None, TextData::default())
+                        .expect("a text");
+                })
+            };
+            is_refused(&of(1 << 20), &of(10), BOTH);
+        });
+    }
+
+    #[test]
+    fn the_name_of_placements_with_one_persistent_id() {
+        small(|| {
+            let of = |letters| gen::shared_placement_name(2_000, letters);
+            is_refused(&of(200_000), &of(10), BOTH);
+        });
+    }
+
+    #[test]
+    fn the_member_name_of_an_image_many_materials_hold() {
+        small(|| {
+            let of = |letters| gen::shared_texture(10_000, letters);
+            is_refused(&of(30_000), &of(10), ARCHIVE);
+        });
+    }
+
+    #[test]
+    fn the_member_name_of_an_image_many_watermarks_hold() {
+        small(|| {
+            let of = |letters| gen::shared_watermark(10_000, letters);
+            is_refused(&of(30_000), &of(10), ARCHIVE);
+        });
+    }
+
+    #[test]
+    fn the_name_of_a_scene_that_hides_what_is_not_there() {
+        small(|| {
+            let of = |letters| gen::dangling_hidden(3_000, &"s".repeat(letters));
+            is_refused(&of(100_000), &of(10), STREAM);
+        });
+    }
+
+    #[test]
+    fn the_name_of_a_style_with_many_items_left_out() {
+        small(|| {
+            let of = |letters| gen::style_items_left_out(5_000, &"s".repeat(letters));
+            is_refused(&of(60_000), &of(10), STREAM);
+        });
+    }
+
+    /// A note holds a name as Rust escapes it: six characters for a delete
+    /// character. The names alone are far below the limit.
+    #[test]
+    fn a_scene_name_in_a_note_is_charged_as_the_note_holds_it() {
+        small(|| {
+            let of = |letters| gen::dangling_hidden(3_000, &"\u{7f}".repeat(letters));
+            is_refused(&of(20_000), &of(10), STREAM);
+        });
+    }
+
+    /// Six for a soft hyphen too, which is two bytes.
+    #[test]
+    fn a_style_name_in_a_note_is_charged_as_the_note_holds_it() {
+        small(|| {
+            let of = |letters| gen::style_items_left_out(5_000, &"\u{ad}".repeat(letters));
+            is_refused(&of(15_000), &of(10), STREAM);
+        });
+    }
+
+    /// The same of the content of a text left out of many containers.
+    #[test]
+    fn a_text_left_out_of_a_container_many_definitions_name() {
+        small(|| {
+            let of = |n| gen::shared_dangling_text(400, &"\u{7f}".repeat(n));
+            is_refused(&of(200_000), &of(10), STREAM);
+        });
+    }
+
+    #[test]
+    fn the_relationships_left_out_of_a_container_many_definitions_name() {
+        small(|| {
+            let of = |count| gen::shared_relationships(400, count);
+            is_refused(&of(10_000), &of(10), STREAM);
+        });
+    }
+
+    /// The value of a record that the model carries for an entity.
+    #[test]
+    fn the_carried_values_of_a_container_many_definitions_name() {
+        small(|| {
+            for tag in [0x55F6, 0x55F8, 0x55FB] {
+                let of = |bytes| gen::shared_text_record(400, tag, bytes);
+                is_refused(&of(1 << 20), &of(10), ARCHIVE);
+            }
+        });
+    }
+
+    /// An image that another file entry has the place of is taken from the
+    /// folder of a material that holds it.
+    #[test]
+    fn the_folder_name_that_many_texture_slots_follow() {
+        small(|| {
+            let of = |letters| gen::shared_slots(4_400, letters);
+            is_refused(&of(64_000), &of(10), ARCHIVE);
+        });
+    }
+
+    #[test]
+    fn the_folder_name_of_a_style_with_many_strokes() {
+        small(|| {
+            let of = |letters| gen::many_strokes(4_000, letters);
+            is_refused(&of(100_000), &of(10), ARCHIVE);
+        });
+    }
+
+    #[test]
+    fn the_shadow_texts_of_many_scenes() {
+        small(|| {
+            let of = |letters| gen::bare_scenes(400, letters);
+            is_refused(&of(1 << 20), &of(10), STREAM);
+        });
+    }
+
+    #[test]
+    fn the_content_many_entries_name() {
+        small(|| {
+            let of = |inflated| gen::shared_unknown_entry(400, inflated);
+            is_refused(&of(1 << 20), &of(10), ARCHIVE);
         });
     }
 }

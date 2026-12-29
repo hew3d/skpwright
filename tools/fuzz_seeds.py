@@ -6,7 +6,8 @@ smaller than 300 KB behind framing byte 0, and the model.dat of each such
 archive file behind framing byte 1. Behind framing byte 2 and an entry
 index they get the other entries of the template, and the entries of the
 same kind in the other archive files. A seed longer than the targets'
--max_len is left out. The `edit` target's input is not a file, so it gets
+-max_len is left out. The generated files of GENERATED go to `parse` alone.
+The `edit` target's input is not a file, so it gets
 no seed.
 
 fuzz/skp.dict gets the class names of the stream files' version maps, the
@@ -29,6 +30,9 @@ MAX_SEED = 300_000
 MAX_LEN = 400_000  # the targets' -max_len
 # The file the framing bytes 1 and 2 wrap into, as in the shared module.
 TEMPLATE = ROOT / "corpus" / "2027" / "n-style-edge-colour-restored.skp"
+# Files of crates/skpwright/tests/data/hostile/ whose records name one another
+# in a way no file of the corpus does.
+GENERATED = ("gen-deep-folders-*-2020.bin", "gen-shared-*-2017.bin")
 # A start tag and the attribute names within one.
 ELEMENT = re.compile(rb"<([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*\"[^\"<>]*\")*)")
 ATTRIBUTE = re.compile(rb'([\w.:-]+)\s*=\s*"[^"<>]*"')
@@ -162,6 +166,12 @@ def main():
         count += write(f"raw-{stem}", b"\x00" + data)
         if model is not None:
             count += write(f"dat-{stem}", b"\x01" + model)
+    hostile = ROOT / "crates" / "skpwright" / "tests" / "data" / "hostile"
+    generated = [path for pattern in GENERATED for path in sorted(hostile.glob(pattern))]
+    for path in generated:
+        seed = b"\x00" + path.read_bytes()
+        if len(seed) <= MAX_LEN:
+            (ROOT / "fuzz" / "corpus" / "parse" / f"raw-{path.stem}").write_bytes(seed)
     lines = ["# Written by tools/fuzz_seeds.py.", "# Class names."]
     lines += [quoted(name.encode("utf-16le")) for name in sorted(names)]
     lines += [quoted(name.encode("ascii")) for name in sorted(names)]
@@ -170,7 +180,7 @@ def main():
     lines.append("# XML element and attribute names.")
     lines += [quoted(name) for name in sorted(xml)]
     (ROOT / "fuzz" / "skp.dict").write_text("\n".join(lines) + "\n")
-    print(f"{count} seeds per target, {len(names)} classes, {len(tags)} tags, {len(xml)} XML names")
+    print(f"{count} seeds per target, {len(generated)} more for parse, {len(names)} classes, {len(tags)} tags, {len(xml)} XML names")
 
 
 if __name__ == "__main__":

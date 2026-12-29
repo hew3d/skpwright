@@ -26,6 +26,7 @@
 use crate::budget::Budget;
 use crate::carried::{DefinitionLayer, Transparency};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::carchive::{Child, Slot};
 use crate::entity::{DefMeta, DimensionBody, Entity, Ftc, RadialDimensionBody, TextBody};
@@ -574,41 +575,60 @@ fn collect_ends(ends: &[Ptr; 2], id: u32, out: &mut Opaque17) {
     }
 }
 
-/// Each definition's own layer list and the middle of its body, by its slot
-/// ([`Opaque17::definitions`]).
-fn definition_fields(
-    records: &HashMap<u32, Body>,
-) -> HashMap<usize, (Option<DefinitionLayer>, [u8; 43])> {
-    let mut out = HashMap::new();
-    for (&id, b) in records {
+/// Fill [`Opaque17::definitions`].
+fn definition_fields(records: &Records<'_>, out: &mut Opaque17) {
+    // Each layer is looked at once, whatever names it: whether it is kept.
+    let mut seen: HashMap<u32, Option<Arc<Layer17>>> = HashMap::new();
+    for (&id, b) in &records.held {
         let Body::Def(d) = b else {
             continue;
         };
         let null_active = d.space.active_layer == Ptr::Null;
+        let entry = size_of::<(usize, (Option<DefinitionLayer>, [u8; 43]))>();
+        if records.budget.copy(entry).is_err() {
+            return;
+        }
         let copy = match &d.space.layers[..] {
             [] if null_active => Some(DefinitionLayer {
                 layer: None,
                 null_active,
             }),
-            [p] => match p.id().and_then(|id| records.get(&id)) {
-                Some(Body::Layer(l)) if l.style == Ptr::Null && l.pre.attrs == Ptr::Null => {
-                    Some(DefinitionLayer {
-                        // `zero` names a store slot, which the writer
-                        // assigns.
-                        layer: Some(Layer17 {
-                            zero: 0,
-                            ..(**l).clone()
-                        }),
-                        null_active,
-                    })
-                }
-                _ => None,
-            },
+            [p] => (p.id())
+                .and_then(|layer| {
+                    let held = seen.entry(layer);
+                    held.or_insert_with(|| definition_layer(layer, records))
+                        .clone()
+                })
+                .map(|layer| DefinitionLayer {
+                    layer: Some(layer),
+                    null_active,
+                }),
             _ => None,
         };
-        out.insert(id as usize, (copy, d.mid));
+        out.definitions.insert(id as usize, (copy, d.mid));
     }
-    out
+}
+
+/// The layer at slot `id` as a definition's own is kept, its place in the
+/// store cleared, which the writer assigns; `None` for one with an attribute
+/// container or a line style. Any number of definitions can name one, so it
+/// is held once.
+fn definition_layer(id: u32, records: &Records<'_>) -> Option<Arc<Layer17>> {
+    let Some(Body::Layer(l)) = records.get(&id) else {
+        return None;
+    };
+    if l.style != Ptr::Null || l.pre.attrs != Ptr::Null {
+        return None;
+    }
+    let units = (l.name.0.len())
+        .saturating_add(l.internal.0.len())
+        .saturating_add(l.empty.0.len());
+    let held = size_of::<Layer17>().saturating_add(units.saturating_mul(2));
+    records.budget.copy(held).ok()?;
+    Some(Arc::new(Layer17 {
+        zero: 0,
+        ..(**l).clone()
+    }))
 }
 
 /// The index of the material that the space of each definition names, by the
@@ -673,6 +693,7 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
     let Collected {
         map,
         mut definitions,
+        layer_folders,
         file,
         records,
         attributes: owned,
@@ -685,7 +706,7 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
         held: records,
         budget,
     };
-    opaque.definitions = definition_fields(&records);
+    definition_fields(&records, &mut opaque);
     definitions.sort_by_key(|f| f.id);
 
     // A definition holds the slots from its own to the last assigned
@@ -828,8 +849,14 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
         .collect();
     let attributes = attributes(&f);
     let images = images(&ids, &records);
-    let settings = settings(&f, &ids, &records, &walk, &mut object_ids);
-    let features = features(&f, &records, &mut object_ids);
+    let mut settings = settings(&f, &ids, &records, &walk, &mut object_ids);
+    let features = features(
+        &f,
+        &records,
+        &layer_folders,
+        &mut object_ids,
+        &mut settings.diagnostics,
+    );
     let definition_pids = (definitions.iter())
         .filter(|_| f.release.has_pids())
         .filter_map(|d| match records.get(&d.id)? {
@@ -1106,7 +1133,7 @@ fn settings_dictionaries(
             add(Owner::SceneAxes(i), &sc.axes.pre);
         }
     }
-    // The layer folders in pre-order, as `features` lists them.
+    // The layer folders in pre-order, as `features` lists them and as many.
     fn folders(
         ids: &[Ptr],
         records: &Records<'_>,
@@ -1122,7 +1149,8 @@ fn settings_dictionaries(
             let Some(Body::LayerGroup(g)) = records.get(&id) else {
                 continue;
             };
-            if path.contains(&id) || path.len() >= crate::features::FOLDER_DEPTH {
+            if path.contains(&id) || path.len() >= crate::features::FOLDER_DEPTH || *next >= FOLDERS
+            {
                 continue;
             }
             add(Owner::LayerFolder(*next), &g.pre);
@@ -1180,6 +1208,7 @@ fn contained(
     // dictionary that names it still reads it.
     if level > MAX_NESTING {
         if deep.insert(container)
+            && records.budget.charge(c.dictionaries.len()).is_ok()
             && c.dictionaries
                 .iter()
                 .filter_map(Ptr::id)
@@ -1830,7 +1859,11 @@ fn settings(
         let lists = (sc.hidden_entities.len())
             .saturating_add(sc.section_planes.len())
             .saturating_add(sc.hidden_layers.len());
-        let texts = (sc.name.0.len().saturating_add(sc.description.0.len())).saturating_mul(2);
+        let texts = (sc.name.0.len())
+            .saturating_add(sc.description.0.len())
+            .saturating_add(sc.shadow.city.0.len())
+            .saturating_add(sc.shadow.country.0.len())
+            .saturating_mul(2);
         let held = size_of::<Scene>()
             .saturating_add(lists.saturating_mul(size_of::<usize>()))
             .saturating_add(texts)
@@ -1972,15 +2005,112 @@ fn settings(
     s
 }
 
+/// The most places of layer folders read. A folder is read once for each place
+/// that names it, so a short chain of them can have any number of places.
+const FOLDERS: usize = 10_000;
+
+/// The reader of the layer folders. Folders nest a few levels in practice;
+/// a file that points a folder at itself or at an ancestor, or fans out past
+/// what any file holds, reads as far as `left` allows.
+struct Folders<'a> {
+    layer_ids: &'a [u32],
+    records: &'a Records<'a>,
+    /// The offset and the length of each folder, by its slot.
+    places: &'a HashMap<u32, (usize, usize)>,
+    /// The folders the one being read is in.
+    path: Vec<u32>,
+    /// How many more folders are read.
+    left: usize,
+    /// The persistent ids of the folders read, in pre-order.
+    pids: Vec<u32>,
+    /// The folders left out for their depth, each reported once.
+    cut: HashSet<u32>,
+    /// A folder was left out for want of `left`.
+    full: bool,
+    diagnostics: &'a mut Vec<crate::Diagnostic>,
+}
+
+impl Folders<'_> {
+    fn of(&mut self, list: &[Ptr]) -> Vec<crate::LayerFolder> {
+        let ids = list.iter().filter_map(Ptr::id);
+        ids.filter_map(|id| self.folder(id)).collect()
+    }
+
+    fn folder(&mut self, id: u32) -> Option<crate::LayerFolder> {
+        let records = self.records;
+        let Some(Body::LayerGroup(g)) = records.get(&id) else {
+            return None;
+        };
+        if self.path.contains(&id) {
+            return None;
+        }
+        // Folders nest by references, which the depth of the records does
+        // not bound. The cut is the one of the 2021+ reader.
+        if self.path.len() >= crate::features::FOLDER_DEPTH {
+            if self.cut.insert(id) {
+                let (at, bytes) = self.places.get(&id).copied().unwrap_or_default();
+                self.diagnostics.push(crate::Diagnostic::Skipped {
+                    class: "layer folders nested too deep".into(),
+                    at,
+                    bytes,
+                });
+            }
+            return None;
+        }
+        // The reader of the folders' dictionaries stops at the same place, so
+        // one diagnostic names both.
+        if self.left == 0 {
+            if !std::mem::replace(&mut self.full, true) {
+                let (at, bytes) = self.places.get(&id).copied().unwrap_or_default();
+                self.diagnostics.push(crate::Diagnostic::Skipped {
+                    class: format!("layer folders and their dictionaries past {FOLDERS} places"),
+                    at,
+                    bytes,
+                });
+            }
+            return None;
+        }
+        self.left = self.left.saturating_sub(1);
+        // A folder is read once for each place it has.
+        let texts = g.name.0.len().saturating_mul(2);
+        let layers = g.layers.len().saturating_mul(size_of::<usize>());
+        let turns =
+            (g.layers.len().saturating_mul(self.layer_ids.len())).saturating_add(g.children.len());
+        let held = size_of::<crate::LayerFolder>()
+            .saturating_add(texts)
+            .saturating_add(layers);
+        records.budget.copy(held).ok()?;
+        records.budget.charge(turns).ok()?;
+        self.pids.push(g.pre.pid);
+        let layer_ids = self.layer_ids;
+        let layers = g.layers.iter().filter_map(Ptr::id);
+        let layers = layers
+            .filter_map(|id| layer_ids.iter().position(|x| *x == id))
+            .collect();
+        self.path.push(id);
+        let folders = self.of(&g.children);
+        self.path.pop();
+        Some(crate::LayerFolder {
+            name: g.name.text(),
+            hidden: g.hidden != 0,
+            hidden_on_new_pages: false,
+            layers,
+            folders,
+        })
+    }
+}
+
 /// The layer line styles and layer folders a release 2019 or 2020 file
 /// holds, in the terms of `RawModel::features`: layers by their index in
 /// the layer list, line styles by their place in the file's style list.
+/// `places` holds the offset and the length of each layer folder.
 fn features(
     f: &File17,
     records: &Records<'_>,
+    places: &HashMap<u32, (usize, usize)>,
     object_ids: &mut crate::ObjectIds,
+    diagnostics: &mut Vec<crate::Diagnostic>,
 ) -> crate::Features {
-    use crate::LayerFolder;
     let mut out = crate::Features::default();
     let layer_ids: Vec<u32> = f.space.layers.iter().filter_map(|p| p.id()).collect();
     let styles: Vec<u32> = f.line_styles.iter().filter_map(|p| p.id()).collect();
@@ -2032,84 +2162,19 @@ fn features(
             ));
         }
     }
-    /// Folders nest a few levels in practice; a file that points a folder
-    /// at itself or at an ancestor, or fans out past what any file holds,
-    /// reads as far as `budget` allows.
-    fn folder(
-        id: u32,
-        layer_ids: &[u32],
-        records: &Records<'_>,
-        path: &mut Vec<u32>,
-        budget: &mut usize,
-        pids: &mut Vec<u32>,
-    ) -> Option<LayerFolder> {
-        let Some(Body::LayerGroup(g)) = records.get(&id) else {
-            return None;
-        };
-        if path.contains(&id) {
-            return None;
-        }
-        *budget = budget.checked_sub(1)?;
-        // A folder is read once for each place it has.
-        let texts = g.name.0.len().saturating_mul(2);
-        let layers = g.layers.len().saturating_mul(size_of::<usize>());
-        let turns =
-            (g.layers.len().saturating_mul(layer_ids.len())).saturating_add(g.children.len());
-        records
-            .budget
-            .copy(
-                size_of::<LayerFolder>()
-                    .saturating_add(texts)
-                    .saturating_add(layers),
-            )
-            .ok()?;
-        records.budget.charge(turns).ok()?;
-        path.push(id);
-        pids.push(g.pre.pid);
-        let out = Some(LayerFolder {
-            name: g.name.text(),
-            hidden: g.hidden != 0,
-            hidden_on_new_pages: false,
-            layers: g
-                .layers
-                .iter()
-                .filter_map(|l| {
-                    l.id()
-                        .and_then(|id| layer_ids.iter().position(|x| *x == id))
-                })
-                .collect(),
-            folders: g
-                .children
-                .iter()
-                .filter_map(|c| {
-                    c.id()
-                        .and_then(|id| folder(id, layer_ids, records, path, budget, pids))
-                })
-                .collect(),
-        });
-        path.pop();
-        out
-    }
-    let mut budget = 10_000;
-    let mut pids = Vec::new();
-    out.layer_folders = f
-        .space
-        .groups
-        .2
-        .iter()
-        .filter_map(|p| {
-            p.id().and_then(|id| {
-                folder(
-                    id,
-                    &layer_ids,
-                    records,
-                    &mut Vec::new(),
-                    &mut budget,
-                    &mut pids,
-                )
-            })
-        })
-        .collect();
+    let mut folders = Folders {
+        layer_ids: &layer_ids,
+        records,
+        places,
+        path: Vec::new(),
+        left: FOLDERS,
+        pids: Vec::new(),
+        cut: HashSet::new(),
+        full: false,
+        diagnostics,
+    };
+    out.layer_folders = folders.of(&f.space.groups.2);
+    let pids = folders.pids;
     if f.release.has_pids() {
         for (at, pid) in pids.into_iter().enumerate() {
             crate::ObjectIds::push(&mut object_ids.layer_folders, at, pid);
@@ -2120,6 +2185,7 @@ fn features(
 
 #[cfg(test)]
 mod tests {
+    use crate::stream_file::{AttrContainer, AttrNamed, Body, File17, Pre, Ptr};
     use crate::{header, Diagnostic, RawModel};
     use std::path::PathBuf;
 
@@ -2153,6 +2219,71 @@ mod tests {
         assert!(e.message().starts_with("the read passed its memory limit"));
         let e = crate::StreamDocument::open_within(&file, &limit.budget()).unwrap_err();
         assert_eq!(e.kind(), crate::ErrorKind::Limit);
+    }
+
+    /// A 2020 file whose list of layer folders names one folder `places`
+    /// times. The folder's attribute container holds a chain of `levels`
+    /// dictionaries, each in the container of the one before, and the last
+    /// container the pointers `held` gives for the slot of the folder.
+    fn folder_places(places: usize, levels: usize, held: &dyn Fn(u32) -> Vec<Ptr>) -> Vec<u8> {
+        let mut m = crate::Model::new();
+        m.add_layer_folder("F", None).unwrap();
+        let options = crate::WriteOptions::new().release(crate::Release::R2020);
+        let bytes = m.to_bytes(&options.unchecked()).unwrap().bytes;
+        let mut f = File17::read(&bytes).unwrap();
+        let list = &mut f.space.groups.2;
+        let Ptr::New(folder) = &mut list[0] else {
+            panic!("a folder");
+        };
+        let slot = folder.id;
+        // Ids no object of the file has.
+        let mut next = 1_000_000;
+        let mut id = || {
+            next += 1;
+            next
+        };
+        let container = |id, dictionaries| {
+            let pre = Pre::default();
+            Ptr::new(id, Body::AttrContainer(AttrContainer { pre, dictionaries }))
+        };
+        let mut attrs = container(id(), held(slot));
+        for _ in 0..levels {
+            let mut dictionary = AttrNamed::default();
+            dictionary.pre.attrs = attrs;
+            let named = Ptr::new(id(), Body::AttrNamed(dictionary));
+            attrs = container(id(), vec![named]);
+        }
+        folder.body.pre_mut().unwrap().attrs = attrs;
+        list.extend((1..places).map(|_| Ptr::Ref(slot)));
+        f.write().unwrap()
+    }
+
+    /// Reading the folders again for each of their places looks again at all
+    /// their attribute containers hold, whether it is read or not.
+    #[test]
+    fn what_a_container_holds_is_charged_each_time_it_is_looked_at() {
+        let work = |file: &[u8], places: usize| {
+            let budget = crate::budget::Budget::unlimited();
+            let read = super::read(file, &budget).unwrap();
+            assert_eq!(read.features.layer_folders.len(), places);
+            budget.used().0
+        };
+        let (places, more) = (200, 1000);
+        type Held<'a> = &'a dyn Fn(u32) -> Vec<Ptr>;
+        let other = |n: usize| move |folder: u32| vec![Ptr::Ref(folder); n];
+        let past = super::MAX_NESTING + 1;
+        let cases: [(&str, usize, Held<'_>, Held<'_>); 2] = [
+            ("past the limit", past, &other(1), &other(1 + more)),
+            ("within the limit", 0, &other(1), &other(1 + more)),
+        ];
+        for (case, levels, few, many) in cases {
+            let of = |held: Held<'_>, n| work(&folder_places(n, levels, held), n);
+            // The read of the file itself, without its places.
+            let once = of(many, 1) - of(few, 1);
+            let each = of(many, places) - of(few, places) - once;
+            let least = ((places - 1) * more) as u64;
+            assert!(each >= least, "{case}: {each} units, {least} looked at");
+        }
     }
 
     /// The stream-container files to compare the readers on: the corpus, and the
@@ -2489,7 +2620,6 @@ mod tests {
 
     // ------------------------------------------------ nested dictionaries
 
-    use crate::stream_file::{AttrContainer, AttrNamed, Body, File17, Pre, Ptr};
     use crate::Owner;
     use std::collections::HashMap;
 

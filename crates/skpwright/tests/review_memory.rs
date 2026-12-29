@@ -291,3 +291,22 @@ fn the_census_of_nested_matched_photos_holds_memory_in_proportion() {
         b - a
     );
 }
+
+// ------------------------------------- a layer many definitions name
+
+#[path = "hostile/generate.rs"]
+mod gen;
+
+/// The measure is of a run whose cost, were each definition to hold a copy
+/// of the layer, would be 1 GB.
+#[test]
+fn a_layer_many_definitions_name_is_held_once() {
+    let _one = lock();
+    let file = gen::shared_layer(1_000, 500_000);
+    let most = peak(|| {
+        let m = Model::parse(&file).expect("reads");
+        assert_eq!(m.definitions().count(), 1_001);
+        drop(m.clone());
+    });
+    assert!(most < 32 << 20, "{most} bytes for {}", file.len());
+}

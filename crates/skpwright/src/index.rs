@@ -2,8 +2,10 @@
 //! accessors need over it.
 //!
 //! Each lookup is built when first asked for, from the raw lists alone:
-//! positions in them, no handles. Any mutable access to the raw model drops
-//! them all, so none can go stale; a plain read builds none.
+//! positions in them, no handles. Mutable access to the raw model drops them
+//! all, so none can go stale; a plain read builds none. The calls of [`Held`]
+//! that give mutable access and keep some say what may be changed through
+//! them, and drop every lookup that such a change bears on.
 
 #![cfg_attr(
     not(test),
@@ -69,7 +71,7 @@ impl Kind {
 }
 
 /// An entry of a raw list.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Place {
     pub(crate) kind: Kind,
     /// The position of the run that holds it; for an annotation its
@@ -79,14 +81,14 @@ pub(crate) struct Place {
 }
 
 /// Which definition and which run a map index names: the first of each.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Maps {
     pub(crate) definition: HashMap<usize, usize>,
     pub(crate) run: HashMap<usize, usize>,
 }
 
 /// The annotations of each `def_index`, and the first with each id.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Annotations {
     held: HashMap<(Kind, Option<usize>), Vec<usize>>,
     first: HashMap<(Kind, Option<usize>, u32), usize>,
@@ -118,7 +120,7 @@ pub(crate) enum Keyed {
 /// The number of [`Keyed`] lists.
 const KEYED: usize = 7;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Folder {
     /// The position of the folder that holds this one.
     parent: Option<usize>,
@@ -129,7 +131,7 @@ struct Folder {
 }
 
 /// The layer folder tree, by position in its pre-order.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Folders {
     held: Vec<Folder>,
     /// The first folder that lists a layer, by the layer's position.
@@ -225,16 +227,34 @@ impl Held {
         self.raw.dictionaries.push(entry);
     }
 
-    /// The raw model, to change anything but its dictionaries: their
-    /// lookup is kept, so that building entities and their dictionaries in
-    /// turn stays linear.
-    pub(crate) fn keeping_dictionaries(&mut self) -> &mut RawModel {
-        let dictionaries = std::mem::take(&mut self.index.dictionaries);
-        self.index = Index {
-            dictionaries,
-            ..Default::default()
-        };
+    /// The raw model, to add an entity to the run at `run`, or an annotation
+    /// with none, or to give one of either another id. What is there keeps
+    /// its place, but for the rows of the placements.
+    ///
+    /// The lookups by id go, with those of the run and of its placements.
+    /// Those of what an entity names stay, so that adding entities and
+    /// painting them, or giving them dictionaries, in turn stays linear.
+    pub(crate) fn adding(&mut self, run: Option<usize>) -> &mut RawModel {
+        self.index.annotations = OnceLock::new();
+        self.index.by_pid = OnceLock::new();
+        self.index.named = OnceLock::new();
+        self.index.placements = OnceLock::new();
+        if let Some(cell) = self.index.keyed.get_mut(Keyed::InstanceHatch as usize) {
+            *cell = OnceLock::new();
+        }
+        let runs = self.index.runs.get_mut();
+        if let Some(held) = runs.zip(run).and_then(|(runs, at)| runs.get_mut(at)) {
+            *held = Run::default();
+        }
         &mut self.raw
+    }
+
+    /// The raw model, to add a definition, its link or a run at the end of
+    /// their lists, a link where its key belongs.
+    pub(crate) fn adding_definitions(&mut self) -> &mut RawModel {
+        self.index.maps = OnceLock::new();
+        self.index.runs = OnceLock::new();
+        self.adding(None)
     }
 
     /// The raw model, to change names only: the lookups of the placements
@@ -250,18 +270,22 @@ impl Held {
         &mut self.raw
     }
 
-    /// The raw model, to change anything but the lists of materials and
-    /// layers and their links: the lookups of the slots are kept.
-    pub(crate) fn keeping_slots(&mut self) -> &mut RawModel {
-        let material_slots = std::mem::take(&mut self.index.material_slots);
-        let layer_slots = std::mem::take(&mut self.index.layer_slots);
-        let slots_of = std::mem::take(&mut self.index.slots_of);
-        self.index = Index {
-            material_slots,
-            layer_slots,
-            slots_of,
-            ..Default::default()
-        };
+    /// The raw model, to change fields of an entry of its lists that no
+    /// lookup holds: anything but an id, a `def_index` or map index, a link,
+    /// an owner, a style's name, the curve of an edge and the lists of
+    /// `features`. `run` is the position of the entry's run, none for an
+    /// entry of a list of the model's.
+    ///
+    /// Three lookups hold more of an entry and are dropped: the placements
+    /// of each definition, the entry a shared id names, which goes by the
+    /// order the definitions are written in, and the paint of the run.
+    pub(crate) fn changing_fields(&mut self, run: Option<usize>) -> &mut RawModel {
+        self.index.placements = OnceLock::new();
+        self.index.named = OnceLock::new();
+        let runs = self.index.runs.get_mut();
+        if let Some(held) = runs.zip(run).and_then(|(runs, at)| runs.get_mut(at)) {
+            held.painted = OnceLock::new();
+        }
         &mut self.raw
     }
 
@@ -597,4 +621,463 @@ pub(crate) fn annotation_entries(m: &RawModel) -> impl Iterator<Item = (Place, u
         .chain(of!(texts, Text))
         .chain(of!(dimensions, Dimension))
         .chain(of!(radial_dimensions, RadialDimension))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::*;
+
+    impl Held {
+        /// Build every lookup.
+        fn build_all(&self) {
+            self.maps();
+            self.dictionaries_of(Owner::Model);
+            self.annotations();
+            for run in 0..self.raw.geometry.len() {
+                self.curve_edges(run, 0);
+                self.first_in_run(run, Kind::Edge, 0);
+                self.painted(run);
+            }
+            self.with_pid(0);
+            self.named_among(0, |_| HashMap::new());
+            self.material_slot(0);
+            self.layer_slot(0);
+            self.slots_of();
+            for list in [
+                Keyed::MaterialPbr,
+                Keyed::MaterialHatch,
+                Keyed::InstanceHatch,
+                Keyed::LayerLineStyle,
+                Keyed::LayerPageBehavior,
+                Keyed::ScenePage,
+                Keyed::SceneEnvironment,
+            ] {
+                self.keyed(list, 0);
+            }
+            self.style_named("");
+            self.folders();
+            self.placements_of(0);
+        }
+
+        /// Every lookup that was kept is the one built from the raw model as
+        /// it is.
+        fn check_kept(&self, what: &str) {
+            let anew = Held::new(self.raw.clone());
+            anew.build_all();
+            let (held, anew) = (&self.index, &anew.index);
+            macro_rules! same {
+                ($($name:ident),+) => {$(
+                    if held.$name.get().is_some() {
+                        assert!(held.$name == anew.$name, "{what}: {}", stringify!($name));
+                    }
+                )+};
+            }
+            same!(
+                maps,
+                dictionaries,
+                annotations,
+                by_pid,
+                material_slots,
+                layer_slots
+            );
+            same!(slots_of, styles, folders, placements);
+            for (at, (held, anew)) in held.keyed.iter().zip(&anew.keyed).enumerate() {
+                assert!(held.get().is_none() || held == anew, "{what}: keyed {at}");
+            }
+            let (Some(held), Some(anew)) = (held.runs.get(), anew.runs.get()) else {
+                return;
+            };
+            assert_eq!(held.len(), anew.len(), "{what}: runs");
+            for (at, (held, anew)) in held.iter().zip(anew).enumerate() {
+                let kept = |same: bool, built: bool, name: &str| {
+                    assert!(same || !built, "{what}: {name} of run {at}");
+                };
+                let edges = held.curve_edges.get();
+                kept(
+                    held.curve_edges == anew.curve_edges,
+                    edges.is_some(),
+                    "edges",
+                );
+                kept(
+                    held.first == anew.first,
+                    held.first.get().is_some(),
+                    "first",
+                );
+                kept(
+                    held.painted == anew.painted,
+                    held.painted.get().is_some(),
+                    "paint",
+                );
+            }
+        }
+    }
+
+    type Step = (&'static str, fn(&mut Model));
+
+    /// A model with one of everything, in a definition and beside it.
+    fn model() -> Model {
+        let mut m = Model::new();
+        let t = Transform::IDENTITY;
+        for k in 0..3 {
+            let color = Color::new(1, 2, 3, 255);
+            m.add_material(&format!("m{k}"), color).unwrap();
+            m.add_layer(&format!("l{k}")).unwrap();
+            m.add_layer_folder("F", None).unwrap();
+            m.add_style(&format!("s{k}"), Default::default()).unwrap();
+            m.add_font(Default::default()).unwrap();
+            m.add_definition("D", DefinitionKind::Component).unwrap();
+        }
+        let pattern = HatchPattern {
+            name: "h".into(),
+            ..Default::default()
+        };
+        let pattern = m.add_hatch_pattern(pattern).unwrap();
+        let [d, e, _] = definitions(&m);
+        for within in [Entities::Definition(d), Entities::Root] {
+            for k in 0..2 {
+                let x = 10.0 * f64::from(k);
+                let ring = [[x, 0.0, 0.0], [x + 5.0, 0.0, 0.0], [x + 5.0, 5.0, 0.0]];
+                let f = m.add_face(within, &ring, &[]).unwrap();
+                m.set_attributes(f.into(), vec![Dictionary::new("d")])
+                    .unwrap();
+                m.add_guide_point(within, ring[0]).unwrap();
+                m.add_section_plane(within, [0.0, 0.0, 1.0, x]).unwrap();
+                m.add_image(within, b"\x89PNG\r\n\x1a\n".to_vec(), [1.0; 2], t)
+                    .unwrap();
+                m.add_guide(within, ring[0], ring[1], Default::default())
+                    .unwrap();
+                let i = m.add_instance(within, e, t).unwrap();
+                m.instance_mut(i).unwrap().set_hatch(Some(pattern)).unwrap();
+                let at = || Anchor::Point(ring[0]);
+                m.add_text(within, "t", at(), Default::default()).unwrap();
+                m.add_dimension(within, at(), at(), Default::default())
+                    .unwrap();
+            }
+            let edges: Vec<EdgeId> = m.edges(within).take(3).collect();
+            let arc = CurveArc {
+                x_axis: [1.0, 0.0, 0.0],
+                y_axis: [0.0, 1.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                radius: 1.0,
+                ..Default::default()
+            };
+            m.add_curve(within, &edges, Some(arc)).unwrap();
+            m.add_radial_dimension(within, edges[0], Default::default())
+                .unwrap();
+        }
+        m
+    }
+
+    fn definitions(m: &Model) -> [DefinitionId; 3] {
+        let mut all = m.definitions();
+        [(); 3].map(|()| all.next().unwrap())
+    }
+
+    /// The container the steps work in, and its second or only entity of a
+    /// kind.
+    fn inner(m: &Model) -> Entities {
+        Entities::Definition(definitions(m)[0])
+    }
+
+    macro_rules! last {
+        ($m:ident, $list:ident) => {
+            $m.$list(inner($m)).last().unwrap()
+        };
+    }
+
+    fn paint(m: &Model) -> (Option<MaterialId>, LayerId) {
+        (m.materials().nth(1), m.layers().nth(2).unwrap())
+    }
+
+    macro_rules! dressed {
+        ($list:ident, $get:ident) => {
+            (stringify!($get), |m| {
+                let (id, (material, layer)) = (last!(m, $list), paint(m));
+                let mut held = m.$get(id).unwrap();
+                held.set_material(material).unwrap();
+                held.set_layer(layer).unwrap();
+                held.set_hidden(true).unwrap();
+            })
+        };
+    }
+
+    /// Changes of the fields of an entry.
+    const FIELDS: &[Step] = &[
+        dressed!(edges, edge_mut),
+        dressed!(guides, guide_mut),
+        dressed!(guide_points, guide_point_mut),
+        dressed!(section_planes, section_plane_mut),
+        dressed!(images, image_mut),
+        dressed!(texts, text_mut),
+        dressed!(dimensions, dimension_mut),
+        dressed!(radial_dimensions, radial_dimension_mut),
+        dressed!(instances, instance_mut),
+        ("the paint of a face", |m| {
+            let (id, (material, layer)) = (m.faces(inner(m)).next().unwrap(), paint(m));
+            let mut held = m.face_mut(id).unwrap();
+            held.set_front_material(material).unwrap();
+            held.set_layer(layer).unwrap();
+        }),
+        ("a face turned over", |m| {
+            let id = m.faces(inner(m)).next().unwrap();
+            m.face_mut(id).unwrap().reverse().unwrap();
+        }),
+        ("the definition of a placement", |m| {
+            let (id, d) = (last!(m, instances), definitions(m)[2]);
+            m.instance_mut(id).unwrap().set_definition(d).unwrap();
+        }),
+        ("the name of a placement", |m| {
+            let id = last!(m, instances);
+            m.instance_mut(id).unwrap().set_name("n").unwrap();
+        }),
+        ("the name of an image", |m| {
+            let id = last!(m, images);
+            m.image_mut(id).unwrap().set_name("n").unwrap();
+        }),
+        ("the anchor of a text", |m| {
+            let (id, edge) = (last!(m, texts), last!(m, edges));
+            let anchor = Anchor::EdgeMidpoint {
+                entity: edge.into(),
+                path: vec![],
+            };
+            m.text_mut(id).unwrap().set_anchor(anchor).unwrap();
+        }),
+        ("the end of a dimension", |m| {
+            let (id, vertex) = (last!(m, dimensions), last!(m, vertices));
+            let anchor = Anchor::Vertex {
+                entity: vertex.into(),
+                path: vec![],
+            };
+            m.dimension_mut(id).unwrap().set_end(anchor).unwrap();
+        }),
+        ("the edge of a radial dimension", |m| {
+            let (id, edge) = (last!(m, radial_dimensions), m.edges(inner(m)).nth(1));
+            let mut held = m.radial_dimension_mut(id).unwrap();
+            held.set_edge(edge.unwrap()).unwrap();
+        }),
+        ("a font", |m| {
+            let id = m.fonts().next().unwrap();
+            m.font_mut(id).unwrap().set_family("f").unwrap();
+        }),
+    ];
+
+    /// What adds an entity, a definition or a run, or gives a new id.
+    const ADDED: &[Step] = &[
+        ("an edge", |m| {
+            m.add_edge(inner(m), [0.0; 3], [0.0, 0.0, 9.0]).unwrap();
+        }),
+        ("a face", |m| {
+            let ring = [[0.0; 3], [0.0, 0.0, 9.0], [0.0, 9.0, 9.0]];
+            m.add_face(inner(m), &ring, &[]).unwrap();
+        }),
+        ("a face in a container without a run", |m| {
+            let ring = [[0.0; 3], [0.0, 0.0, 9.0], [0.0, 9.0, 9.0]];
+            let d = definitions(m)[2];
+            let run = m.tables.run(Entities::Definition(d)).unwrap();
+            assert!(m.raw.geometry[run].mesh.faces.is_empty());
+            m.add_face(Entities::Definition(d), &ring, &[]).unwrap();
+        }),
+        ("a curve", |m| {
+            let edges: Vec<EdgeId> = (m.edges(inner(m)))
+                .filter(|&e| m.edge(e).unwrap().curve().is_none())
+                .take(2)
+                .collect();
+            m.add_curve(inner(m), &edges, None).unwrap();
+        }),
+        ("a guide", |m| {
+            let data = Default::default();
+            m.add_guide(inner(m), [0.0; 3], [1.0, 0.0, 0.0], data)
+                .unwrap();
+        }),
+        ("a guide point", |m| {
+            m.add_guide_point(inner(m), [0.0; 3]).unwrap();
+        }),
+        ("a section plane", |m| {
+            m.add_section_plane(inner(m), [0.0, 0.0, 1.0, 7.0]).unwrap();
+        }),
+        ("an image", |m| {
+            let image = b"\x89PNG\r\n\x1a\n".to_vec();
+            m.add_image(inner(m), image, [1.0; 2], Transform::IDENTITY)
+                .unwrap();
+        }),
+        ("a placement before others", |m| {
+            let d = definitions(m)[1];
+            m.add_instance(inner(m), d, Transform::IDENTITY).unwrap();
+        }),
+        ("a group", |m| {
+            m.add_group(inner(m), "g", Transform::IDENTITY).unwrap();
+        }),
+        ("a text", |m| {
+            let anchor = Anchor::Point([0.0; 3]);
+            m.add_text(inner(m), "t", anchor, Default::default())
+                .unwrap();
+        }),
+        ("a dimension", |m| {
+            let anchor = || Anchor::Point([0.0; 3]);
+            let data = Default::default();
+            m.add_dimension(inner(m), anchor(), anchor(), data).unwrap();
+        }),
+        ("a radial dimension", |m| {
+            let edge = m.edges(inner(m)).next().unwrap();
+            m.add_radial_dimension(inner(m), edge, Default::default())
+                .unwrap();
+        }),
+        ("a definition", |m| {
+            m.add_definition("D", DefinitionKind::Component).unwrap();
+        }),
+        ("a material", |m| {
+            m.add_material("m", Color::new(1, 2, 3, 255)).unwrap();
+        }),
+        ("a layer", |m| {
+            m.add_layer("l").unwrap();
+        }),
+        ("a layer folder", |m| {
+            m.add_layer_folder("F", None).unwrap();
+        }),
+        ("a style", |m| {
+            m.add_style("s", Default::default()).unwrap();
+        }),
+        ("a hatch pattern on a placement", |m| {
+            let id = m.instances(inner(m)).next().unwrap();
+            let pattern = m.add_hatch_pattern(Default::default()).unwrap();
+            m.instance_mut(id)
+                .unwrap()
+                .set_hatch(Some(pattern))
+                .unwrap();
+        }),
+        ("ids for entities without one", |m| {
+            m.make_persistent_ids_unique();
+        }),
+        ("an id for an anchored edge", |m| {
+            let (text, edge) = (last!(m, texts), m.edges(inner(m)).next().unwrap());
+            let anchor = Anchor::EdgeMidpoint {
+                entity: edge.into(),
+                path: vec![],
+            };
+            m.text_mut(text).unwrap().set_anchor(anchor).unwrap();
+        }),
+        ("an id for an attached placement", |m| {
+            let (text, d) = (last!(m, texts), definitions(m)[1]);
+            let step = m.instances(inner(m)).next().unwrap();
+            let edge = m.add_edge(Entities::Definition(d), [0.0; 3], [1.0; 3]);
+            m.raw.build_all();
+            let anchor = Anchor::EdgeMidpoint {
+                entity: edge.unwrap().into(),
+                path: vec![step],
+            };
+            m.text_mut(text).unwrap().set_anchor(anchor).unwrap();
+        }),
+    ];
+
+    /// Every other change that a lookup could outlive.
+    const OTHERS: &[Step] = &[
+        ("a definition renamed", |m| {
+            let d = definitions(m)[1];
+            m.definition_mut(d).unwrap().set_name("n").unwrap();
+        }),
+        ("a style renamed", |m| {
+            let s = m.styles().next().unwrap();
+            m.style_mut(s).unwrap().set_name("n").unwrap();
+        }),
+        ("dictionaries of an owner with none", |m| {
+            let edge = last!(m, edges);
+            m.set_attributes(edge.into(), vec![Dictionary::new("d")])
+                .unwrap();
+        }),
+        ("dictionaries taken away", |m| {
+            let face = last!(m, faces);
+            m.set_attributes(face.into(), vec![]).unwrap();
+        }),
+        ("a hatch pattern taken off", |m| {
+            let id = last!(m, instances);
+            m.instance_mut(id).unwrap().set_hatch(None).unwrap();
+        }),
+        ("a placement moved", |m| {
+            let id = last!(m, instances);
+            m.move_instance(id, Entities::Root).unwrap();
+        }),
+        ("a layer put in a folder", |m| {
+            let (_, layer) = paint(m);
+            let folder = m.layer_folders().last();
+            m.layer_mut(layer).unwrap().set_folder(folder).unwrap();
+        }),
+        ("a material removed", |m| {
+            let id = m.materials().next().unwrap();
+            m.remove_material(id).unwrap();
+        }),
+        ("a layer removed", |m| {
+            let id = m.layers().nth(1).unwrap();
+            m.remove_layer(id).unwrap();
+        }),
+        ("a face removed", |m| {
+            let id = m.faces(inner(m)).next().unwrap();
+            m.remove_face(id).unwrap();
+        }),
+        ("a placement removed", |m| {
+            let id = m.instances(inner(m)).next().unwrap();
+            m.remove_instance(id).unwrap();
+        }),
+        ("a text removed", |m| {
+            let id = m.texts(inner(m)).next().unwrap();
+            m.remove_text(id).unwrap();
+        }),
+        ("a definition removed", |m| {
+            let d = definitions(m)[1];
+            m.remove_definition(d).unwrap();
+        }),
+    ];
+
+    /// After each step on a model with every lookup built, those that were
+    /// kept are what the changed model gives; and again with the steps one
+    /// after another on one model.
+    fn check(steps: &[Step]) {
+        let whole = model();
+        let mut all = whole.clone();
+        for (what, step) in steps {
+            let mut one = whole.clone();
+            for m in [&mut one, &mut all] {
+                m.raw.build_all();
+                step(m);
+                m.raw.check_kept(what);
+            }
+        }
+    }
+
+    #[test]
+    fn no_lookup_outlives_a_change_of_fields() {
+        check(FIELDS);
+        // What names a shared id is not built from the raw model alone.
+        let mut m = model();
+        m.raw.build_all();
+        m.raw.changing_fields(None);
+        assert!(m.raw.index.named.get().is_none());
+    }
+
+    #[test]
+    fn no_lookup_outlives_what_is_added() {
+        check(ADDED);
+        // Entities without ids are given some when they are named.
+        let mut raw = model().into_raw();
+        for run in &mut raw.geometry {
+            run.mesh.edges.iter_mut().for_each(|x| x.pid = 0);
+            run.placed.iter_mut().for_each(|x| x.pid = 0);
+        }
+        raw.instances.iter_mut().for_each(|x| x.pid = 0);
+        for (what, step) in &ADDED[ADDED.len() - 3..] {
+            let mut m = Model::from_raw(raw.clone());
+            m.raw.build_all();
+            step(&mut m);
+            m.raw.check_kept(what);
+        }
+        let mut m = model();
+        m.raw.build_all();
+        m.raw.adding(None);
+        assert!(m.raw.index.named.get().is_none());
+    }
+
+    #[test]
+    fn no_lookup_outlives_any_other_change() {
+        check(OTHERS);
+    }
 }

@@ -617,13 +617,15 @@ pub(crate) fn build_ranges(
     // Faces: chain each loop's edge-uses into a ring.
     type Uses = Vec<(u32, u8)>;
     let ring_of_loop = |loop_child: &Child| -> Option<(bool, (Vec<u32>, Uses))> {
-        let Some(Slot::Object(Entity::Loop { outer, edge_uses })) = map.get(deref(loop_child)?)
-        else {
+        let named = deref(loop_child).and_then(|i| map.get(i));
+        let Some(Slot::Object(Entity::Loop { outer, edge_uses })) = named else {
+            budget.charge(1).ok()?;
             return None;
         };
-        // The ends, the uses and the ring, for every face that names the loop.
+        // The ends, the uses and the ring, for every face that names the loop;
+        // a turn where it has none.
         let n = edge_uses.len();
-        budget.charge(n).ok()?;
+        budget.charge(n.max(1)).ok()?;
         budget.reserve_of::<[u32; 6]>(n).ok()?;
         let mut ends = Vec::with_capacity(n);
         let mut uses = Vec::with_capacity(n);
@@ -883,5 +885,40 @@ mod budget_tests {
         let budget = crate::ReadOptions::new().memory(50 * ring).budget();
         assert!(build(&map(101), Some(1), &budget).0.faces.is_empty());
         assert!(budget.check().is_err());
+    }
+
+    /// What makes no ring takes a turn to look at. The first one leaves its
+    /// face out, so each of many faces names one here.
+    #[test]
+    fn a_loop_that_makes_no_ring_is_charged_each_time_it_is_named() {
+        let used = |child: Option<fn() -> Child>| {
+            let face = |_| {
+                Slot::Object(Entity::Face {
+                    pid: 0,
+                    at: 0,
+                    front_material: 0,
+                    back_material: 0,
+                    flags: 0,
+                    layer: 0,
+                    plane: Box::new([0.0, 0.0, 1.0, 0.0]),
+                    loops: child.iter().map(|c| c()).collect(),
+                    attrs: Child::Null,
+                })
+            };
+            let empty = Slot::Object(Entity::Loop {
+                outer: true,
+                edge_uses: vec![],
+            });
+            let mut map = vec![Slot::Sentinel, empty];
+            map.extend((0..1000).map(face));
+            let budget = Budget::unlimited();
+            assert!(build(&map, Some(1), &budget).0.faces.is_empty());
+            budget.used().0
+        };
+        // An empty loop, a face in place of one, and none.
+        let named: [fn() -> Child; 3] = [|| Child::Obj(1), || Child::Obj(2), || Child::Null];
+        for child in named {
+            assert!(used(Some(child)) >= used(None) + 1000);
+        }
     }
 }

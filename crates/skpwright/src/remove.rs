@@ -1421,7 +1421,7 @@ impl Model {
         }
         // Before the rule on image definitions, which has another kind.
         if let (Some(d), Entities::Definition(holder)) = (definition, to) {
-            if holder == d || self.contains(d, holder) {
+            if holder == d || self.nesting().contains(d.0, holder.0) {
                 return Err(Error::invalid_model(
                     "the image's definition would contain itself".into(),
                 ));

@@ -271,7 +271,7 @@ impl Model {
         };
         held.set_leader_offset_in(data.leader_offset);
         let at = self.raw.texts.len();
-        self.carry(|m| m.raw.texts.push(held));
+        self.carry(|m| m.raw.adding(None).texts.push(held));
         self.changed = true;
         Ok(TextId(self.tables.texts.insert(at)))
     }
@@ -316,7 +316,7 @@ impl Model {
         };
         held.set_offset_in(data.offset);
         let at = self.raw.dimensions.len();
-        self.carry(|m| m.raw.dimensions.push(held));
+        self.carry(|m| m.raw.adding(None).dimensions.push(held));
         self.changed = true;
         Ok(DimensionId(self.tables.dimensions.insert(at)))
     }
@@ -368,7 +368,7 @@ impl Model {
             receives_shadows: data.receives_shadows,
         };
         let at = self.raw.radial_dimensions.len();
-        self.carry(|m| m.raw.radial_dimensions.push(held));
+        self.carry(|m| m.raw.adding(None).radial_dimensions.push(held));
         self.changed = true;
         Ok(RadialDimensionId(self.tables.radial_dimensions.insert(at)))
     }
@@ -416,7 +416,7 @@ macro_rules! listed_mut {
 
             fn raw(&mut self) -> &mut $data {
                 self.model.changed = true;
-                &mut self.model.raw.keeping_slots().$list[self.at]
+                &mut self.model.raw.changing_fields(None).$list[self.at]
             }
         }
     };

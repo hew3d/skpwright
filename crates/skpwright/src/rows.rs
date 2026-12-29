@@ -115,16 +115,17 @@ impl Model {
     // runs.
     #[allow(clippy::indexing_slicing)]
     fn put(&mut self, run: usize, taken: Taken) -> usize {
-        self.note_placed(taken.placed.defref);
-        let placed = &mut self.raw.geometry[run].placed;
+        self.note_placed(run, taken.placed.defref);
+        let raw = self.raw.adding(Some(run));
+        let placed = &mut raw.geometry[run].placed;
         let at = self
             .tables
             .run_first
             .first(run)
             .saturating_add(placed.len());
         placed.push(taken.placed);
-        self.raw.instances.insert(at, taken.row);
-        let hatch = &mut self.raw.features.instance_hatch;
+        raw.instances.insert(at, taken.row);
+        let hatch = &mut raw.features.instance_hatch;
         for (row, _) in hatch.iter_mut().filter(|h| h.0 >= at) {
             *row = row.saturating_add(1);
         }
@@ -152,6 +153,7 @@ impl Model {
             true
         });
         self.tables.run_first.remove_one(run);
+        self.note_unplaced(run, self.raw.geometry[run].placed[position].defref);
         Taken {
             placed: self.raw.geometry[run].placed.remove(position),
             row: self.raw.instances.remove(at),
@@ -201,6 +203,7 @@ impl Model {
     ) {
         self.order_rows();
         self.forget_pids();
+        self.tables.lookups.nesting = None;
         let mut kept = Vec::new();
         for (r, run) in self.raw.geometry.iter_mut().enumerate() {
             let mut position = 0usize;
@@ -248,7 +251,8 @@ impl Model {
     // runs.
     #[allow(clippy::indexing_slicing)]
     fn put_image(&mut self, run: usize, image: ImagePlacement) -> usize {
-        let images = &mut self.raw.geometry[run].images;
+        self.note_placed(run, image.defref);
+        let images = &mut self.raw.adding(Some(run)).geometry[run].images;
         let at = (self.tables.image_first.first(run)).saturating_add(images.len());
         images.push(image);
         self.tables.image_first.add_one(run);
@@ -260,6 +264,8 @@ impl Model {
     pub(crate) fn move_image_entry(&mut self, id: ImageId, to: usize) -> Option<()> {
         let (run, position, _) = self.tables.image(id)?;
         let from = (self.tables.image_first.first(run)).saturating_add(position);
+        let placed = self.raw.geometry.get(run)?.images.get(position)?.defref;
+        self.note_unplaced(run, placed);
         let image = self.raw.geometry.get_mut(run)?.images.remove(position);
         self.tables.image_first.remove_one(run);
         let at = self.put_image(to, image);
@@ -271,6 +277,7 @@ impl Model {
     /// handles. `keep` is given the run and the position in it before any
     /// removal. For every removal of images.
     pub(crate) fn retain_images(&mut self, mut keep: impl FnMut(usize, usize) -> bool) {
+        self.tables.lookups.nesting = None;
         let mut kept = Vec::new();
         for (r, run) in self.raw.geometry.iter_mut().enumerate() {
             let mut position = 0usize;
@@ -312,7 +319,7 @@ impl Model {
         self.order_rows();
         self.tables.run_first.push_empty();
         self.tables.image_first.push_empty();
-        self.raw.geometry.push(run);
+        self.raw.adding_definitions().geometry.push(run);
         self.raw.geometry.len().saturating_sub(1)
     }
 

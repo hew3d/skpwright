@@ -824,13 +824,25 @@ impl Model {
             EntityId::Instance(i) => self.placement_row(i),
             _ => None,
         };
+        let run = match owner {
+            Owner::Vertex(r, _)
+            | Owner::Edge(r, _)
+            | Owner::Face(r, _)
+            | Owner::Curve(r, _)
+            | Owner::Instance(r, _)
+            | Owner::Image(r, _)
+            | Owner::SectionPlane(r, _)
+            | Owner::GuidePoint(r, _)
+            | Owner::Polyline(r, _) => Some(r),
+            _ => None,
+        };
         if let Some(row) = row {
-            if let Some(instance) = self.raw.instances.get_mut(row) {
+            if let Some(instance) = self.raw.adding(run).instances.get_mut(row) {
                 instance.pid = new;
             }
         }
         self.carry_id(owner, |m| {
-            *pid_mut(&mut m.raw, owner).ok_or_else(missing)? = new;
+            *pid_mut(m.raw.adding(run), owner).ok_or_else(missing)? = new;
             if let Some(named) = named {
                 named.rename(&mut m.raw, old, new);
             }

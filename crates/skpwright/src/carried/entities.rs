@@ -25,6 +25,7 @@ use std::sync::LazyLock;
 use super::constants::{ConstKey, ConstOwner, Placed, Reader, TableId};
 use super::{Carried, Print};
 use crate::archive_read::{Node, Rec};
+use crate::budget::Repeats;
 use crate::constants::{EntityKind, Handling, OwnerKind, Written, ARCHIVE};
 use crate::model::RawModel;
 use crate::remove::{Cut, Removal};
@@ -635,9 +636,10 @@ fn font(model: &RawModel, at: Option<usize>) -> Option<crate::Font> {
 // ---- writing
 
 /// The values of entities a build takes, and those of them it has written.
-#[derive(Default)]
-pub(crate) struct EntityConstants {
+pub(crate) struct EntityConstants<'a> {
     held: BTreeMap<ConstKey, Vec<u8>>,
+    /// What the copies past the first of each value are charged to.
+    repeats: &'a Repeats,
     pub(crate) placed: Placed,
 }
 
@@ -645,9 +647,11 @@ pub(crate) struct EntityConstants {
 /// `Some(None)` for the model's own; `None` for one that carries nothing.
 pub(crate) type Holder = Option<Option<usize>>;
 
-impl EntityConstants {
+impl EntityConstants<'_> {
     /// The value to write in the record `tag` of the entity at `ordinal`,
-    /// where one is kept.
+    /// where one is kept. Every definition that shares the container takes
+    /// it again; past the limit there are no more, and the caller finds it
+    /// passed.
     pub(crate) fn take(
         &mut self,
         holder: Holder,
@@ -666,9 +670,11 @@ impl EntityConstants {
             },
             ordinal: u32::try_from(ordinal).ok()?,
         };
-        let value = self.held.get(&key)?.clone();
-        self.placed.insert(key);
-        Some(value)
+        let value = self.held.get(&key)?;
+        if !self.placed.insert(key) {
+            self.repeats.charge(1, value.len()).ok()?;
+        }
+        Some(value.clone())
     }
 
     /// The value to write there, the usual one where none is kept.
@@ -692,7 +698,7 @@ impl EntityConstants {
 
 impl Carried {
     /// The values of entities, for a build to take.
-    pub(crate) fn entity_constants(&self) -> EntityConstants {
+    pub(crate) fn entity_constants<'a>(&self, repeats: &'a Repeats) -> EntityConstants<'a> {
         let of_entity = |k: &ConstKey| {
             matches!(
                 (k.owner, k.table),
@@ -704,6 +710,7 @@ impl Carried {
                 .filter(|(key, _)| of_entity(key))
                 .map(|(key, kept)| (*key, kept.value.clone()))
                 .collect(),
+            repeats,
             placed: Placed::new(),
         }
     }
