@@ -1628,7 +1628,7 @@ mod tests {
                 r.number().to_string()
             };
             let d = std::fs::read(corpus.join(&dir).join("box.skp")).unwrap();
-            let listed = crate::inventory(&d).unwrap();
+            let listed = crate::inventory(&d, crate::budget::unlimited()).unwrap();
             let map: Vec<(String, u32)> = r
                 .version_map()
                 .into_iter()

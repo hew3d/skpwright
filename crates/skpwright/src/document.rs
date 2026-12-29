@@ -4,9 +4,10 @@
 use std::path::Path;
 
 use crate::archive_doc::ArchiveDocument;
+use crate::budget::{read_file, Budget};
 use crate::stream_doc::StreamDocument;
 use crate::write::{Built, Inner};
-use crate::{detect_container, Container, Error, Model, Note, Release, WriteOptions};
+use crate::{detect_container, Container, Error, Model, Note, ReadOptions, Release, WriteOptions};
 
 /// A `.skp` file of either container held as it is, for byte-preserving
 /// work: verify it, repack it, change a few values in place and write it
@@ -20,6 +21,8 @@ use crate::{detect_container, Container, Error, Model, Note, Release, WriteOptio
 pub struct Document {
     built: Built,
     version: String,
+    /// The limits the document was read with, or the ones set since.
+    limits: ReadOptions,
 }
 
 impl Document {
@@ -29,22 +32,39 @@ impl Document {
     /// every entity site, so this refuses some files that [`verify`](crate::verify)
     /// accepts.
     pub fn parse(bytes: &[u8]) -> Result<Document, Error> {
+        Self::parse_with(bytes, &ReadOptions::new())
+    }
+
+    /// [`parse`](Self::parse) within the limits of `options`. A read that
+    /// would pass one is an [`ErrorKind::Limit`](crate::ErrorKind::Limit).
+    pub fn parse_with(bytes: &[u8], options: &ReadOptions) -> Result<Document, Error> {
+        Self::parse_charged(bytes, options, &options.budget())
+    }
+
+    fn parse_charged(
+        bytes: &[u8],
+        options: &ReadOptions,
+        budget: &Budget,
+    ) -> Result<Document, Error> {
         match detect_container(bytes) {
             Container::Stream => {
-                let inner = StreamDocument::open(bytes)?;
+                let inner = StreamDocument::open_within(bytes, budget)?;
                 let (version, _) = crate::header_info(bytes)
                     .ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
                 Ok(Document {
                     built: Built::opened(Inner::Stream(inner)),
                     version,
+                    limits: options.clone(),
                 })
             }
             Container::Archive => {
-                let inner = ArchiveDocument::open(bytes)?;
+                let inner = ArchiveDocument::open_within(bytes, budget)?;
+                budget.check()?;
                 let version = inner.version().to_string();
                 Ok(Document {
                     built: Built::opened(Inner::Archive(inner)),
                     version,
+                    limits: options.clone(),
                 })
             }
             _ => Err(no_container(bytes, "not a SketchUp .skp file")),
@@ -53,8 +73,30 @@ impl Document {
 
     /// [`parse`](Self::parse) the file at `path`.
     pub fn read(path: impl AsRef<Path>) -> Result<Document, Error> {
-        let bytes = std::fs::read(path).map_err(|e| Error::io(&e))?;
-        Document::parse(&bytes)
+        Self::read_with(path, &ReadOptions::new())
+    }
+
+    /// [`read`](Self::read) within the limits of `options`. The file's
+    /// length counts against the memory limit, and a longer file is not
+    /// read.
+    pub fn read_with(path: impl AsRef<Path>, options: &ReadOptions) -> Result<Document, Error> {
+        let budget = options.budget();
+        let bytes = read_file(path.as_ref(), &budget)?;
+        Self::parse_charged(&bytes, options, &budget)
+    }
+
+    /// The limits the document was read with; for one made by
+    /// [`from_model`](Self::from_model), the model's.
+    pub fn limits(&self) -> &ReadOptions {
+        &self.limits
+    }
+
+    /// Set the limits of the calls that follow:
+    /// [`model`](Self::model) reads under them. [`verify`](Self::verify),
+    /// [`repack`](Self::repack), [`to_bytes`](Self::to_bytes) and the
+    /// setters are held to none.
+    pub fn set_limits(&mut self, options: &ReadOptions) {
+        self.limits = options.clone();
     }
 
     /// A document of the file [`Model::to_bytes`] writes for `options`,
@@ -71,7 +113,11 @@ impl Document {
                 .ok_or_else(|| Error::internal("the written file has no readable header".into()))?,
             Inner::Archive(d) => d.version().to_string(),
         };
-        Ok(Document { built, version })
+        Ok(Document {
+            built,
+            version,
+            limits: model.limits().clone(),
+        })
     }
 
     /// The container of the file.
@@ -111,12 +157,16 @@ impl Document {
     }
 
     /// The document as a [`Model`], the same decode as [`Model::parse`].
+    /// It is a second read, under [`limits`](Self::limits), which the
+    /// model takes.
     pub fn model(&self) -> Result<Model, Error> {
-        match &self.built.inner {
-            Inner::Stream(d) => d.model(),
-            Inner::Archive(d) => d.model(),
-        }
-        .map(Model::from_raw)
+        let budget = self.limits.budget();
+        let raw = match &self.built.inner {
+            Inner::Stream(d) => d.model_within(&budget),
+            Inner::Archive(d) => d.model_within(&budget),
+        };
+        budget.check()?;
+        Model::from_raw_within(raw?, &self.limits, &budget)
     }
 
     /// Check the document against `original`, the bytes it was parsed
@@ -282,6 +332,13 @@ pub struct FileInfo {
 /// otherwise. Bytes with no header are
 /// [`ErrorKind::NotSketchUp`](crate::ErrorKind::NotSketchUp).
 pub fn inspect(bytes: &[u8]) -> Result<FileInfo, Error> {
+    inspect_with(bytes, &ReadOptions::new())
+}
+
+/// [`inspect`] within the limits of `options`, which only the open of an
+/// archive file is charged to: a stream file's header is read at a
+/// constant cost.
+pub fn inspect_with(bytes: &[u8], options: &ReadOptions) -> Result<FileInfo, Error> {
     let of = |container: Container, version: String| {
         let release = Release::of_version(&version).filter(|r| r.container() == container);
         (version, release)
@@ -300,7 +357,9 @@ pub fn inspect(bytes: &[u8]) -> Result<FileInfo, Error> {
             })
         }
         Container::Archive => {
-            let doc = ArchiveDocument::open(bytes)?;
+            let budget = options.budget();
+            let doc = ArchiveDocument::open_within(bytes, &budget)?;
+            budget.check()?;
             let revision = doc.revision().map(|r| r.number());
             let (version, release) = of(Container::Archive, doc.version().to_string());
             Ok(FileInfo {

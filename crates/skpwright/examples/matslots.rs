@@ -20,7 +20,7 @@ fn main() {
         }
     }
     let mut nrefs = Vec::new();
-    for n in model.scene().iter() {
+    for n in model.scene().unwrap().iter() {
         walk(n, &mut nrefs);
     }
     refs.sort_unstable();

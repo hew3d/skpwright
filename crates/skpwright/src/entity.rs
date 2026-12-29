@@ -467,6 +467,47 @@ impl Entity {
             _ => None,
         }
     }
+    /// The bytes every object of this class has on the heap, beside the
+    /// texts and lists its own body states.
+    pub(crate) fn boxed(&self) -> usize {
+        use std::mem::size_of_val;
+        match self {
+            Entity::Face { plane, .. } => size_of_val(&**plane),
+            Entity::ArcCurve { params, .. } => size_of_val(&**params),
+            Entity::Dimension { body, .. } => size_of_val(&**body),
+            Entity::RadialDimension { body, .. } => size_of_val(&**body),
+            Entity::Text { body, .. } => size_of_val(&**body),
+            Entity::InstancePlaced {
+                transform, more, ..
+            }
+            | Entity::Image {
+                transform, more, ..
+            } => size_of_val(&**transform) + size_of_val(&**more),
+            Entity::SectionPlane { names, .. } => size_of_val(&**names),
+            Entity::ConstructionPoint { points_in, .. } => size_of_val(&**points_in),
+            Entity::ConstructionLine { params, .. } => size_of_val(&**params),
+            Entity::ComponentDef { meta, .. } => size_of_val(&**meta) + meta.guid.len(),
+            Entity::FaceTextureCoords { ftc, .. } => size_of_val(&**ftc),
+            Entity::Vertex { .. }
+            | Entity::Edge { .. }
+            | Entity::Loop { .. }
+            | Entity::EdgeUse { .. }
+            | Entity::Polyline { .. }
+            | Entity::Font { .. }
+            | Entity::VersionMap { .. }
+            | Entity::Layer { .. }
+            | Entity::Thumbnail { .. }
+            | Entity::Camera { .. }
+            | Entity::Dib { .. }
+            | Entity::AttrContainer { .. }
+            | Entity::AttrNamed { .. }
+            | Entity::Curve { .. }
+            | Entity::Relationship { .. }
+            | Entity::Material { .. }
+            | Entity::Other(_) => 0,
+        }
+    }
+
     /// The MFC class name of this object (used by counting + resolution).
     pub fn class_name(&self) -> &str {
         match self {
@@ -594,6 +635,7 @@ fn instance_path(
     if n > 64 {
         return Err(Stall::new(what, ar.pos, ar.map.len()));
     }
+    ar.grow::<Child>(n)?;
     for _ in 0..n {
         path.push(ar.read_object()?);
     }
@@ -702,6 +744,7 @@ fn r_cversionmap(ar: &mut CArchive) -> Result<Entity, Stall> {
         if name == "End-Of-Version-Map" {
             break;
         }
+        ar.grow::<(String, u32)>(1)?;
         entries.push((name, schema));
     }
     Ok(Entity::VersionMap { entries })
@@ -763,6 +806,7 @@ fn r_cloop(ar: &mut CArchive) -> Result<Entity, Stall> {
         if eu == Child::Null {
             break;
         }
+        ar.grow::<Child>(1)?;
         edge_uses.push(eu);
     }
     Ok(Entity::Loop { outer, edge_uses })
@@ -785,9 +829,10 @@ fn r_cface(ar: &mut CArchive) -> Result<Entity, Stall> {
     // allocation before a single loop is read. Cap the reservation (a real
     // face has a handful of loops); the loop still reads `count` elements and
     // stalls naturally at EOF on a truncated/hostile stream.
-    let mut loops = Vec::with_capacity(count.min(4096));
+    let mut loops = ar.counted(count)?;
     for _ in 0..count {
-        loops.push(ar.read_object()?);
+        let c = ar.read_object()?;
+        ar.push_counted(&mut loops, c)?;
     }
     let back_material = ar.u2()?; // back-face material u16 (0 = none)
     Ok(Entity::Face {
@@ -1031,6 +1076,7 @@ fn r_cpolyline3d(ar: &mut CArchive) -> Result<Entity, Stall> {
     if n.saturating_mul(24) > ar.d.len().saturating_sub(ar.pos) {
         return Err(Stall::new("<polyline points>", ar.pos, ar.map.len()));
     }
+    ar.grow::<[f64; 3]>(n)?;
     let mut points_in = Vec::with_capacity(n);
     for _ in 0..n {
         points_in.push([ar.f8()?, ar.f8()?, ar.f8()?]);
@@ -1243,9 +1289,10 @@ fn r_ccomponentdefinition(ar: &mut CArchive) -> Result<Entity, Stall> {
     if count > MAX_DEF_ENTITIES {
         return Err(Stall::new("<def prelude>", ar.pos, ar.map.len()));
     }
-    let mut entities = Vec::with_capacity(count.min(4096));
+    let mut entities = ar.counted(count)?;
     for _ in 0..count {
-        entities.push(ar.read_object()?);
+        let c = ar.read_object()?;
+        ar.push_counted(&mut entities, c)?;
     }
     // Definition tail REVISED (§4s addendum, third revision): `<u32> <one
     // NULLABLE object pointer: the head of a CRelationship chain> <GUID(16)>
@@ -1308,6 +1355,7 @@ fn definition_meta(ar: &mut CArchive) -> Result<Box<DefMeta>, Stall> {
     // the timestamp and the thumbnail varies 42–47 bytes and is not pinned).
     let mut thumb_at = None;
     for q in p..(p + 96).min(ar.d.len().saturating_sub(10)) {
+        ar.charge(1)?;
         let w = u16::from_le_bytes([ar.d[q], ar.d[q + 1]]);
         if w == 0xFFFF && &ar.d[q + 2..q + 10] == b"\x01\x00\x0a\x00CThu" {
             thumb_at = Some(q);
@@ -1380,6 +1428,7 @@ fn r_cattributecontainer(ar: &mut CArchive) -> Result<Entity, Stall> {
         if c == Child::Null {
             break;
         }
+        ar.grow::<Child>(1)?;
         children.push(c);
     }
     Ok(Entity::AttrContainer { children })
@@ -1503,6 +1552,7 @@ fn texture_coords(ar: &mut CArchive) -> Result<Box<Ftc>, Stall> {
             // means a desynced stream — stall rather than consume wildly
             return Err(Stall::new("<ftc pin count>", ar.pos, ar.map.len()));
         }
+        ar.grow::<[f64; 4]>(n as usize)?;
         for _ in 0..n {
             let mut p = [0.0f64; 4]; // (anchor_u, anchor_v, face_x, face_y)
             for c in p.iter_mut() {
@@ -1655,7 +1705,7 @@ mod alloc_dos_tests {
         // loop count = u32::MAX, then the stream ends
         d.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
 
-        let mut ar = CArchive::new(&d, 0);
+        let mut ar = CArchive::new(&d, 0, crate::budget::unlimited());
         // Must return Err (a stall at EOF), reached without a huge allocation.
         assert!(ar.read_object().is_err());
     }
@@ -1672,7 +1722,7 @@ mod attr_value_tests {
     fn walk_spans_transform_and_f32() {
         for (t, len) in [(0x14u8, 104usize), (0x05, 4)] {
             let d = vec![0u8; len + 3];
-            let mut ar = CArchive::new(&d, 0);
+            let mut ar = CArchive::new(&d, 0, crate::budget::unlimited());
             attr_value(&mut ar, t, 0).unwrap();
             assert_eq!(ar.pos, len, "type {t:#x}");
             assert_eq!(crate::matwalk::attr_value_end(&d, 0, t, 0), Some(len));

@@ -13,7 +13,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::archive_catalogue::SKIPPED;
 use crate::archive_tree::Record;
+use crate::budget::Budget;
 use crate::carried::absent::EntityContainer;
 use crate::carried::constants::{Base, ConstOwner, MaterialXml};
 use crate::carried::entities::{odd_bits, odd_placement, odd_record, usual, Odds, FLAGS};
@@ -39,10 +41,43 @@ pub(crate) struct Rec<'a> {
     pub(crate) tag: u16,
     pub(crate) data: &'a [u8],
     pub(crate) off: usize,
+    /// What the read of it is charged to.
+    pub(crate) budget: &'a Budget,
+}
+
+impl Rec<'_> {
+    /// A copy of the payload; empty once the budget is spent.
+    pub(crate) fn to_vec(self) -> Vec<u8> {
+        match self.budget.copy(self.data.len()) {
+            Ok(()) => self.data.to_vec(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// The payload as text; empty once the budget is spent.
+    fn text(self) -> String {
+        match self.budget.copy(self.data.len()) {
+            Ok(()) => String::from_utf8_lossy(self.data).into_owned(),
+            Err(_) => String::new(),
+        }
+    }
+
+    /// The payload in hexadecimal; empty once the budget is spent.
+    pub(crate) fn hex(self) -> String {
+        // Each byte is made into a text of its own.
+        match self.budget.copy(self.data.len().saturating_mul(2)) {
+            Ok(()) => self.data.iter().map(|b| format!("{b:02x}")).collect(),
+            Err(_) => String::new(),
+        }
+    }
 }
 
 /// The child records of a container payload; they must tile it exactly.
-pub(crate) fn records(data: &[u8], base: usize) -> Result<Vec<Rec<'_>>, Error> {
+pub(crate) fn records<'a>(
+    data: &'a [u8],
+    base: usize,
+    budget: &'a Budget,
+) -> Result<Vec<Rec<'a>>, Error> {
     let mut out = Vec::new();
     let mut o = 0usize;
     while o < data.len() {
@@ -55,12 +90,15 @@ pub(crate) fn records(data: &[u8], base: usize) -> Result<Vec<Rec<'_>>, Error> {
             .checked_add(len)
             .and_then(|end| data.get(o + 6..end))
             .ok_or_else(|| err(base + o, &format!("record {tag:#06x} overruns its parent")))?;
+        budget.charge(1)?;
+        budget.reserve_of::<Rec<'_>>(1)?;
         out.try_reserve(1)
             .map_err(|_| err(base + o, "out of memory while listing records"))?;
         out.push(Rec {
             tag,
             data: body,
             off: base + o + 6,
+            budget,
         });
         o += 6 + len;
     }
@@ -112,6 +150,9 @@ pub(crate) fn report_unknown(
 ) {
     for k in &n.kids {
         if !known.contains(&k.tag) {
+            if n.budget.reserve(SKIPPED).is_err() {
+                return;
+            }
             diags.push(Diagnostic::Skipped {
                 class: format!("unknown {where_} record {:#06x}", k.tag),
                 at: k.off - 6,
@@ -130,6 +171,7 @@ pub(crate) struct Node<'a> {
     pub(crate) at: usize,
     pub(crate) len: usize,
     pub(crate) kids: Vec<Rec<'a>>,
+    pub(crate) budget: &'a Budget,
 }
 
 impl<'a> Node<'a> {
@@ -137,7 +179,8 @@ impl<'a> Node<'a> {
         Ok(Node {
             at: r.off,
             len: r.data.len(),
-            kids: records(r.data, r.off)?,
+            kids: records(r.data, r.off, r.budget)?,
+            budget: r.budget,
         })
     }
     /// The children up to the first damaged record header, and the offset
@@ -159,6 +202,10 @@ impl<'a> Node<'a> {
             let Some(body) = (o + 6).checked_add(len).and_then(|e| r.data.get(o + 6..e)) else {
                 break Some(r.off + o);
             };
+            let budget = r.budget;
+            if budget.charge(1).is_err() || budget.reserve_of::<Rec<'_>>(1).is_err() {
+                break Some(r.off + o);
+            }
             if kids.try_reserve(1).is_err() {
                 break Some(r.off + o);
             }
@@ -166,6 +213,7 @@ impl<'a> Node<'a> {
                 tag,
                 data: body,
                 off: r.off + o + 6,
+                budget,
             });
             o += 6 + len;
         };
@@ -174,15 +222,24 @@ impl<'a> Node<'a> {
                 at: r.off,
                 len: r.data.len(),
                 kids,
+                budget: r.budget,
             },
             damaged,
         )
     }
+    /// The first child `tag`; `None` once the budget is spent, as from every
+    /// accessor here that gives an option.
     pub(crate) fn get(&self, tag: u16) -> Option<Rec<'a>> {
-        self.kids.iter().copied().find(|r| r.tag == tag)
+        let at = self.kids.iter().position(|r| r.tag == tag);
+        let scanned = at.map_or(self.kids.len(), |at| at + 1);
+        self.budget.charge(scanned).ok()?;
+        self.kids.get(at?).copied()
     }
+    /// Every child `tag`, ending early once the budget is spent.
     pub(crate) fn all(&self, tag: u16) -> impl Iterator<Item = Rec<'a>> + '_ {
-        self.kids.iter().copied().filter(move |r| r.tag == tag)
+        (self.kids.iter().copied())
+            .take_while(|_| self.budget.charge(1).is_ok())
+            .filter(move |r| r.tag == tag)
     }
     pub(crate) fn node(&self, tag: u16) -> Result<Option<Node<'a>>, Error> {
         self.get(tag).map(Node::of).transpose()
@@ -216,8 +273,7 @@ pub(crate) fn f64s<const N: usize>(r: Option<Rec<'_>>, at: usize) -> Result<[f64
 }
 
 pub(crate) fn text(r: Option<Rec<'_>>) -> String {
-    r.map(|r| String::from_utf8_lossy(r.data).into_owned())
-        .unwrap_or_default()
+    r.map(Rec::text).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- tags
@@ -402,8 +458,13 @@ fn drawing<'a>(n: &Node<'a>) -> Result<Drawing<'a>, Error> {
 /// A packed id list: repeated `<width:u8> <id: width bytes LE>`.
 /// The ids of a packed id list: each a length byte, then that many bytes,
 /// little-endian.
-fn packed_ids(b: &[u8]) -> Vec<u64> {
+fn packed_ids(r: Rec<'_>) -> Vec<u64> {
+    let b = r.data;
     let mut out = Vec::new();
+    // An id of no bytes takes one byte.
+    if r.budget.charge(b.len()).is_err() || r.budget.reserve_of::<u64>(id_list(b)).is_err() {
+        return out;
+    }
     let mut o = 0;
     while let Some(&w) = b.get(o) {
         let Some(v) = b.get(o + 1..o + 1 + w as usize) else {
@@ -460,6 +521,15 @@ pub(crate) fn xml_attrs(xml: &str, prefix: &str) -> Option<HashMap<String, Strin
         rest = &rest[v1 + 1..];
     }
     Some(out)
+}
+
+/// Charge `budget` for the attributes `xml` can hold, each a key and a value
+/// in a map: of five bytes, one can take over a hundred.
+pub(crate) fn charge_attributes(xml: &str, budget: &Budget) -> Result<(), Error> {
+    budget.charge(xml.len())?;
+    let count = xml.matches("=\"").count();
+    budget.reserve_of::<[(String, String); 2]>(count)?;
+    budget.reserve(xml.len())
 }
 
 pub(crate) fn unescape(s: &str) -> String {
@@ -520,6 +590,7 @@ fn slot_owners(
     features: &crate::features::Features,
     materials: &[Material],
     folders: &HashMap<String, usize>,
+    budget: &Budget,
 ) -> BTreeMap<String, String> {
     features
         .material_pbr
@@ -533,6 +604,8 @@ fn slot_owners(
             let (folder, _) = crate::archive_build_features::member_of(&t.path)?;
             let (Material::Solid { name, .. } | Material::Textured { name, .. }) =
                 materials.get(*folders.get(folder)?)?;
+            // Any number of slots can name one material.
+            budget.copy(t.path.len().saturating_add(name.len())).ok()?;
             Some((t.path.clone(), name.clone()))
         })
         .collect()
@@ -549,7 +622,7 @@ fn material(
     // A document that is not UTF-8 is read from its lossy text, and its
     // dictionary block is not one to write back.
     let mut as_read = true;
-    let xml = match zip.read(&entry).map_err(Error::damaged)? {
+    let xml = match zip.read(&entry)? {
         Some(b) => String::from_utf8(b).unwrap_or_else(|e| {
             as_read = false;
             diags.push(Diagnostic::Skipped {
@@ -569,7 +642,7 @@ fn material(
         }
     };
     // The dictionaries' text is free, so the rest is read without them.
-    let (xml, block) = crate::matdict::split(&xml);
+    let (xml, block) = crate::matdict::split(&xml, zip.budget());
     let dictionaries = match &block {
         Ok(Some(b)) => as_read.then(|| b.text.to_string()),
         _ => None,
@@ -604,6 +677,9 @@ fn material(
             None
         }
     };
+    // The attributes, the names and paths made of them, and the block kept.
+    charge_attributes(&xml, zip.budget())?;
+    (zip.budget()).reserve(xml.len().saturating_add(folder.len()).saturating_mul(4))?;
     let a = xml_attrs(&xml, "<mat:material").unwrap_or_default();
     let name = a.get("name").cloned().unwrap_or(folder.clone());
     let num = |k: &str| a.get(k).and_then(|v| v.parse::<f64>().ok());
@@ -676,7 +752,7 @@ fn material(
                 own: path.starts_with(&format!("materials/{folder}/")),
             });
             let size = |k: &str| t.get(k).and_then(|v| v.parse::<f64>().ok());
-            let image_bytes = zip.read(&path).map_err(Error::damaged)?;
+            let image_bytes = zip.read(&path)?;
             if image_bytes.is_none() {
                 diags.push(Diagnostic::UnresolvedSharedTexture { count: 1 });
             }
@@ -925,10 +1001,7 @@ fn placement(x: &Node<'_>, is_group: bool, s: &Slots) -> Result<PlacedInstance, 
         material: s.material(h.material).unwrap_or(0),
         hidden: h.flags & 0x01 != 0,
         layer: s.layer(h.layer),
-        guid: x
-            .get(0x1968)
-            .map(|g| g.data.iter().map(|b| format!("{b:02x}")).collect())
-            .unwrap_or_default(),
+        guid: x.get(0x1968).map(Rec::hex).unwrap_or_default(),
         casts_shadows: h.flags & 0x02 != 0,
         receives_shadows: h.flags & 0x04 != 0,
         locked: h.flags & 0x20 != 0,
@@ -978,6 +1051,7 @@ fn procedure_results(
             }
             ordinal += 1;
         }
+        w.budget.reserve_of::<PlacedInstance>(1)?;
         out.push(p);
         Ok(())
     };
@@ -1030,6 +1104,7 @@ fn snaps(
             odd_record(odds, EntityKind::Snap, out.len(), r);
         }
         let v = |tag: u16| f64s::<3>(sn.get(tag), sn.at);
+        n.budget.reserve_of::<crate::Snap>(1)?;
         let position = v(SNAP_POSITION)?;
         let position_m = position.map(|x| x * M_PER_INCH);
         out.push(crate::Snap {
@@ -1114,6 +1189,24 @@ enum RunOwner {
 }
 
 impl RunOwner {
+    /// The memory of the entity in the model, with what is kept to find it.
+    fn row_size(self) -> usize {
+        use std::mem::size_of;
+        match self {
+            RunOwner::Face(_) => size_of::<(MeshFace, FaceTexture, (u64, [f64; 4]), (u64, u8))>(),
+            RunOwner::Edge(_) => size_of::<(MeshEdge, [u32; 3], (u32, usize))>(),
+            RunOwner::Vertex(_) => size_of::<([[f64; 3]; 2], [u32; 3])>(),
+            RunOwner::Curve(_) => size_of::<(crate::Curve, [usize; 8])>(),
+            // The placement is held twice, beside the instance.
+            RunOwner::Instance(_) => size_of::<([PlacedInstance; 2], Instance, [usize; 4])>(),
+            RunOwner::SectionPlane(_) => size_of::<SectionPlane>(),
+            RunOwner::GuidePoint(_) => size_of::<crate::GuidePoint>(),
+            RunOwner::Polyline(_) => size_of::<crate::Polyline>(),
+            RunOwner::Image(_) => size_of::<(crate::ImagePlacement, crate::ImageOwn)>(),
+            RunOwner::Guide(_) => size_of::<Guide>(),
+        }
+    }
+
     fn owner(self, run: usize, first_guide: usize) -> crate::Owner {
         match self {
             RunOwner::Face(k) => crate::Owner::Face(run, k),
@@ -1172,11 +1265,14 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for d in set.kids.iter().filter(|k| k.tag == ATTR_DICTIONARY) {
+    for d in set.all(ATTR_DICTIONARY) {
+        if set.budget.reserve_of::<ReadDictionary>(1).is_err() {
+            break;
+        }
         let (mut unknown, mut cut, mut long_flags) = (false, None, Vec::new());
         let mut unread_values = Vec::new();
         let Some(dictionary) = read_dictionary(
-            *d,
+            d,
             0,
             &mut unknown,
             &mut cut,
@@ -1185,10 +1281,10 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Dicts {
         ) else {
             continue;
         };
-        let nested = child(*d, ATTR_NESTED).map_or(&[][..], |r| r.data);
+        let nested = child(d, ATTR_NESTED).map_or_else(Vec::new, Rec::to_vec);
         out.push(ReadDictionary {
             dictionary,
-            nested: nested.to_vec(),
+            nested,
             unknown,
             cut,
             long_flags,
@@ -1227,14 +1323,17 @@ fn read_dictionary(
     // inside a block.
     let mut odd = false;
     if let Some(pairs) = d.get(ATTR_PAIRS) {
-        let kids = records(pairs.data, pairs.off).ok()?;
+        let kids = records(pairs.data, pairs.off, pairs.budget).ok()?;
         let mut key: Option<String> = None;
         for k in kids {
             if k.tag == ATTR_KEY {
                 odd |= key.is_some();
-                key = Some(String::from_utf8_lossy(k.data).into_owned());
+                key = Some(k.text());
             } else if k.tag == VALUE {
                 if let Some(key) = key.take() {
+                    k.budget
+                        .reserve_of::<((String, crate::Value), (usize, usize))>(1)
+                        .ok()?;
                     let unread = value_unread(k, 0);
                     if unread {
                         unread_values.push((k.off - 6, k.data.len() + 6));
@@ -1290,7 +1389,7 @@ fn read_block(
     let mut set = Some(block);
     for tag in [ENTITY, ENTITY_ATTRS, ATTR_ROOT, ATTR_SET] {
         set = set.and_then(|r| {
-            let kids = match records(r.data, r.off) {
+            let kids = match records(r.data, r.off, r.budget) {
                 Ok(kids) => kids,
                 // A payload that is not records is not a dictionary: it is
                 // noted when it is lost, unlike an empty wrapper.
@@ -1305,7 +1404,7 @@ fn read_block(
         });
     }
     let Some(set) = set else { return Vec::new() };
-    let Ok(kids) = records(set.data, set.off) else {
+    let Ok(kids) = records(set.data, set.off, set.budget) else {
         *unknown = true;
         return Vec::new();
     };
@@ -1315,12 +1414,14 @@ fn read_block(
             *unknown = true;
         } else if level > MAX_NESTING {
             *cut = Some(level);
+        } else if set.budget.reserve_of::<crate::Dictionary>(1).is_err() {
+            break;
         } else {
             let tags = [ATTR_NESTED, ATTR_NAME, ATTR_PAIRS, ATTR_TAIL];
             // One bit per known tag: an unknown tag or a second of a known
             // one is noted, in time linear in the number of records.
             let mut seen = [false; 4];
-            for k in records(d.data, d.off).unwrap_or_default() {
+            for k in records(d.data, d.off, d.budget).unwrap_or_default() {
                 match tags.iter().position(|&t| t == k.tag) {
                     Some(i) => {
                         *unknown |= seen[i];
@@ -1331,6 +1432,7 @@ fn read_block(
             }
             match read_dictionary(d, level, unknown, cut, long_flags, unread_values) {
                 Some(d) => out.push(d),
+                // Of damage, or of a spent budget, which ends the read.
                 None => *unknown = true,
             }
         }
@@ -1350,7 +1452,7 @@ fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
     if depth > 32 {
         return Value::Nil;
     }
-    let Ok(kids) = records(r.data, r.off) else {
+    let Ok(kids) = records(r.data, r.off, r.budget) else {
         return Value::Nil;
     };
     let Some(v) = kids.first() else {
@@ -1361,17 +1463,18 @@ fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
         VALUE_INT if b.len() == 4 => Value::Int(i32::from_le_bytes(b.try_into().unwrap())),
         VALUE_F64 if b.len() == 8 => Value::Double(f64::from_le_bytes(b.try_into().unwrap())),
         VALUE_BOOL if b.len() == 1 => Value::Bool(b[0] != 0),
-        VALUE_STRING => Value::Text(String::from_utf8_lossy(b).into_owned()),
+        VALUE_STRING => Value::Text(v.text()),
         VALUE_TIME if b.len() == 4 => Value::Time(u32::from_le_bytes(b.try_into().unwrap())),
         VALUE_BYTES8 if b.len() == 8 => Value::Bytes8(b.try_into().unwrap()),
         VALUE_VECTOR if b.len() == 24 => Value::Vector(f64_triple(b)),
         VALUE_DIRECTION if b.len() == 24 => Value::Direction(f64_triple(b)),
         VALUE_ARRAY => Value::Array(
-            records(b, v.off)
+            records(b, v.off, v.budget)
                 .map(|items| {
                     items
                         .into_iter()
                         .filter(|i| i.tag == VALUE)
+                        .take_while(|i| i.budget.reserve_of::<Value>(1).is_ok())
                         .map(|i| dictionary_value_at(i, depth + 1))
                         .collect()
                 })
@@ -1384,14 +1487,14 @@ fn dictionary_value_at(r: Rec<'_>, depth: u32) -> crate::Value {
 /// Whether the value record `r` holds something [`dictionary_value`] does
 /// not take.
 fn value_unread(r: Rec<'_>, depth: u32) -> bool {
-    let Ok(kids) = records(r.data, r.off) else {
+    let Ok(kids) = records(r.data, r.off, r.budget) else {
         return true;
     };
     match kids[..] {
         [] => false,
         [v] if v.tag == VALUE_ARRAY => {
             depth >= 32
-                || records(v.data, v.off).map_or(true, |items| {
+                || records(v.data, v.off, v.budget).map_or(true, |items| {
                     items
                         .into_iter()
                         .any(|i| i.tag != VALUE || value_unread(i, depth + 1))
@@ -1429,8 +1532,14 @@ fn container(
     report_unknown(n, KNOWN_CONTAINER, "entity container", diags);
     let mut odds = Odds::new();
     let mut owned: Vec<(RunOwner, Dicts)> = Vec::new();
-    let mut own = |owner: RunOwner, attrs: Option<Rec<'_>>| {
-        owned.extend(owned_dictionaries(attrs).map(|d| (owner, d)));
+    // Every entity comes by here once, before it is taken.
+    let mut own = |owner: RunOwner, attrs: Option<Rec<'_>>| -> Result<(), Error> {
+        n.budget.reserve(owner.row_size())?;
+        if let Some(d) = owned_dictionaries(attrs) {
+            n.budget.reserve_of::<(RunOwner, Dicts)>(1)?;
+            owned.push((owner, d));
+        }
+        Ok(())
     };
     // Vertices, keyed by persistent id.
     let mut vindex: HashMap<u32, u32> = HashMap::new();
@@ -1441,7 +1550,7 @@ fn container(
         for v in pool.nodes(VERTEX)? {
             let p: [f64; 3] = f64s(v.get(VERTEX_POINT), v.at)?;
             vindex.insert(entity_id(&v)?, vertices.len() as u32);
-            own(RunOwner::Vertex(vertices.len()), attrs_of(&v));
+            own(RunOwner::Vertex(vertices.len()), attrs_of(&v))?;
             vertex_pids.push(entity_id(&v)?);
             // Same conversion as the 2017 mesh (× 0.0254), so both readers
             // produce bit-identical coordinates.
@@ -1467,7 +1576,7 @@ fn container(
         for c in pool.nodes(CURVE)? {
             odd_byte(&c, curves.len(), &mut odds);
             let members = uint(c.get(CURVE_MEMBERS)).unwrap_or(0);
-            own(RunOwner::Curve(curves.len()), attrs_of(&c));
+            own(RunOwner::Curve(curves.len()), attrs_of(&c))?;
             curve_index.insert(entity_id(&c)?, curves.len() as u32);
             end_ids.push(stored_ends(&c));
             curve_members.push(members);
@@ -1484,7 +1593,7 @@ fn container(
             let p: [f64; 16] = f64s(a.get(ARC_FRAME), a.at)?;
             odd_byte(&c, curves.len(), &mut odds);
             let m = |v: [f64; 3]| v.map(|x| x * M_PER_INCH);
-            own(RunOwner::Curve(curves.len()), attrs_of(&c));
+            own(RunOwner::Curve(curves.len()), attrs_of(&c))?;
             curve_index.insert(entity_id(&c)?, curves.len() as u32);
             end_ids.push(stored_ends(&c));
             arcs.push((curves.len(), p[6], p[14] == p[15]));
@@ -1550,7 +1659,7 @@ fn container(
                     h.flags & !EDGE_BITS,
                 );
             }
-            own(RunOwner::Edge(edges.len()), h.attrs);
+            own(RunOwner::Edge(edges.len()), h.attrs)?;
             let held = placements(EntityKind::Edge, edges.len(), &e, h.attrs, &mut odds, diags);
             if !held.is_empty() {
                 edge_textures.push((edges.len(), held));
@@ -1597,7 +1706,7 @@ fn container(
                     unnamed,
                 );
             }
-            own(RunOwner::SectionPlane(sections.len()), h.attrs);
+            own(RunOwner::SectionPlane(sections.len()), h.attrs)?;
             sections.push(SectionPlane {
                 pid: h.id,
                 plane: f64s(sp.get(SECTION_PLANE_EQ), sp.at)?,
@@ -1692,7 +1801,7 @@ fn container(
             // The loops as stored: the outer one first, counter-clockwise
             // about the normal, and the holes clockwise.
             let outer = rings.remove(0);
-            own(RunOwner::Face(faces.len()), h.attrs);
+            own(RunOwner::Face(faces.len()), h.attrs)?;
             let face = MeshFace {
                 pid: h.id,
                 outer,
@@ -1730,7 +1839,9 @@ fn container(
             let unnamed = h.flags & !INSTANCE_BITS;
             odd_bits(&mut odds, EntityKind::Instance, placed.len(), x, unnamed);
         }
-        own(RunOwner::Instance(placed.len()), h.attrs);
+        own(RunOwner::Instance(placed.len()), h.attrs)?;
+        // Held in the run and by the instance, and once more in its row.
+        n.budget.reserve(p.guid.len().saturating_mul(2))?;
         placed.push(p.clone());
         instances.push((p, x.at, text(x.get(INSTANCE_NAME))));
         instance_hatch.push(uint(x.get(crate::archive_read_features::INSTANCE_HATCH)));
@@ -1759,7 +1870,7 @@ fn container(
             own(
                 RunOwner::Guide(guides.len()),
                 drawing(&g.need(GUIDE_BASE)?)?.attrs,
-            );
+            )?;
             let point = [v[0], v[1], v[2]];
             let point_m = point.map(|x| x / INCH);
             guides.push(Guide {
@@ -1798,7 +1909,7 @@ fn container(
             own(
                 RunOwner::GuidePoint(guide_points.len()),
                 drawing(&g.need(GUIDE_BASE)?)?.attrs,
-            );
+            )?;
             let (point_m, anchor_m) = (p.map(|x| x * M_PER_INCH), a.map(|x| x * M_PER_INCH));
             guide_points.push(crate::GuidePoint {
                 twins: GuidePointTwins::read((p, point_m), (a, anchor_m)),
@@ -1821,6 +1932,8 @@ fn container(
             if data.len() % 24 != 0 {
                 return Err(err(pl.at, "polyline points are not whole 3-f64 points"));
             }
+            // The points in inches and in meters, and the pair kept of them.
+            n.budget.copy(data.len().saturating_mul(4))?;
             let points_in: Vec<[f64; 3]> = data
                 .as_chunks::<24>()
                 .0
@@ -1842,7 +1955,7 @@ fn container(
                     unnamed,
                 );
             }
-            own(RunOwner::Polyline(polylines.len()), drawing(&pl)?.attrs);
+            own(RunOwner::Polyline(polylines.len()), drawing(&pl)?.attrs)?;
             polylines.push(crate::Polyline {
                 twin: PointTwins::new(&points_in, &points_m),
                 pid: drawing(&pl)?.id,
@@ -1865,7 +1978,7 @@ fn container(
                 let unnamed = h.flags & !INSTANCE_BITS;
                 odd_bits(&mut odds, EntityKind::Image, images.len(), &x, unnamed);
             }
-            own(RunOwner::Image(images.len()), h.attrs);
+            own(RunOwner::Image(images.len()), h.attrs)?;
             images.push(crate::ImagePlacement {
                 pid: h.id,
                 defref: uint(x.get(INSTANCE_DEFINITION))
@@ -1879,10 +1992,7 @@ fn container(
             // The name, GUID, paint and lock, as a placement's.
             image_own.push(crate::ImageOwn {
                 name: text(x.get(INSTANCE_NAME)),
-                guid: x
-                    .get(0x1968)
-                    .map(|g| g.data.iter().map(|b| format!("{b:02x}")).collect())
-                    .unwrap_or_default(),
+                guid: x.get(0x1968).map(Rec::hex).unwrap_or_default(),
                 material: s.material(h.material).unwrap_or(0),
                 locked: h.flags & 0x20 != 0,
             });
@@ -1919,7 +2029,7 @@ fn container(
         bounds: (n.get(0x13A0)).and_then(|r| f64s::<6>(Some(r), r.off).ok()),
         odd_box: (n.get(0x13A0))
             .filter(|r| r.data.len() != 48)
-            .map(|r| r.data.to_vec()),
+            .map(Rec::to_vec),
         planes,
         arcs,
         run: GeometryRun {
@@ -1967,7 +2077,7 @@ fn container(
         instances,
         instance_hatch,
         snaps,
-        order: n.get(ORDER).map(|r| packed_ids(r.data)).unwrap_or_default(),
+        order: n.get(ORDER).map(packed_ids).unwrap_or_default(),
         curve_ends,
         results,
         guides,
@@ -1979,7 +2089,7 @@ fn container(
 
 /// A typed value holds exactly one child record naming its type.
 fn typed_value(r: Rec<'_>) -> Result<Option<AttrValue>, Error> {
-    let Some(v) = records(r.data, r.off)?.first().copied() else {
+    let Some(v) = records(r.data, r.off, r.budget)?.first().copied() else {
         return Ok(None);
     };
     let b = v.data;
@@ -1999,11 +2109,12 @@ fn typed_value(r: Rec<'_>) -> Result<Option<AttrValue>, Error> {
 /// bool values surface (the same value kinds as the 2017 path).
 fn key_values(r: Rec<'_>, out: &mut Vec<Attribute>) -> Result<(), Error> {
     let mut key: Option<String> = None;
-    for k in records(r.data, r.off)? {
+    for k in records(r.data, r.off, r.budget)? {
         if k.tag == OPTION_KEY {
-            key = Some(String::from_utf8_lossy(k.data).into_owned());
+            key = Some(k.text());
         } else if k.tag == VALUE {
             if let (Some(key), Some(value)) = (key.take(), typed_value(k)?) {
+                k.budget.reserve_of::<Attribute>(1)?;
                 out.push(Attribute { key, value });
             }
         }
@@ -2030,7 +2141,7 @@ fn attributes(r: Rec<'_>, out: &mut Vec<Attribute>, depth: u32) -> Result<(), Er
     if r.data.len() < 6 {
         return Ok(());
     }
-    let Ok(kids) = records(r.data, r.off) else {
+    let Ok(kids) = records(r.data, r.off, r.budget) else {
         return Ok(());
     };
     if kids.iter().any(|k| k.tag == 0) {
@@ -2043,7 +2154,7 @@ fn attributes(r: Rec<'_>, out: &mut Vec<Attribute>, depth: u32) -> Result<(), Er
 }
 
 fn child(r: Rec<'_>, tag: u16) -> Option<Rec<'_>> {
-    records(r.data, r.off)
+    records(r.data, r.off, r.budget)
         .ok()?
         .into_iter()
         .find(|k| k.tag == tag)
@@ -2055,16 +2166,16 @@ fn child(r: Rec<'_>, tag: u16) -> Option<Rec<'_>> {
 fn option_sets(options: Option<Rec<'_>>) -> Vec<(String, Record)> {
     let read = || {
         let list = child(child(options?, 0x61A8)?, 0x61A9)?;
-        records(list.data, list.off)
+        records(list.data, list.off, list.budget)
             .ok()?
             .into_iter()
             .filter(|s| s.tag == 0x61AA)
             .map(|s| {
-                let name = child(s, 0x61AB)?.data;
+                let name = child(s, 0x61AB)?.text();
                 let pairs = child(s, OPTION_PAIRS)?;
-                records(pairs.data, pairs.off).ok()?;
-                let record = Record::parse(s.tag, s.data, 0, &mut Vec::new());
-                Some((String::from_utf8_lossy(name).into_owned(), record))
+                records(pairs.data, pairs.off, pairs.budget).ok()?;
+                let record = Record::parse(s.tag, s.data, 0, &mut Vec::new(), s.budget);
+                Some((name, record))
             })
             .collect::<Option<Vec<_>>>()
     };
@@ -2075,19 +2186,20 @@ fn option_sets(options: Option<Rec<'_>>) -> Vec<(String, Record)> {
 
 /// The model GUID from `meta/meta.dat` (§16.1): a `0x64` container whose
 /// `0x66` record holds 16 bytes.
-fn meta_guid(m: &[u8]) -> Option<String> {
-    let top = *records(m, 0).ok()?.first()?;
-    let g = Node::of(top).ok()?.get(0x66)?.data;
-    (g.len() == 16).then(|| g.iter().map(|b| format!("{b:02x}")).collect())
+fn meta_guid(m: &[u8], budget: &Budget) -> Option<String> {
+    let top = *records(m, 0, budget).ok()?.first()?;
+    let g = Node::of(top).ok()?.get(0x66)?;
+    (g.data.len() == 16).then(|| g.hex())
 }
 
-/// Parse a 2026-container file. `version` is the header's version string.
-pub(crate) fn parse(d: &[u8], version: String) -> Result<RawModel, Error> {
+/// Parse a 2026-container file, charged to `budget`. `version` is the
+/// header's version string.
+pub(crate) fn parse(d: &[u8], version: String, budget: &Budget) -> Result<RawModel, Error> {
     let earlier = crate::ctx::last_copy(d);
     let d = &d[earlier..];
     let start = crate::ctx::zip_start(d)
         .ok_or_else(|| Error::damaged("no ZIP archive after the header".into()))?;
-    let zip = Archive::open(d, start).map_err(Error::damaged)?;
+    let zip = Archive::open(d, start, budget)?;
     let mut m = parse_entries(&zip, version, crate::revision::header_revision(&d[..start]))?;
     note_earlier_copy(&mut m, earlier);
     Ok(m)
@@ -2103,6 +2215,10 @@ pub(crate) fn note_earlier_copy(m: &mut RawModel, len: usize) {
 /// Parse a 2026 model from its archive entries — a file's ZIP, or a
 /// [`crate::ArchiveDocument`] in memory. `header_revision` is the header's
 /// revision byte, checked against the revision of `meta/meta.dat`.
+///
+/// The readers of the parts take an entry they cannot have for an absent one,
+/// so nothing they give, an error included, counts before the budget of
+/// `zip` is seen not to be spent.
 pub(crate) fn parse_entries(
     zip: &dyn Entries,
     version: String,
@@ -2113,11 +2229,13 @@ pub(crate) fn parse_entries(
         read: Default::default(),
         left_out: Default::default(),
     };
-    let mut m = parse_tree(&recorded, version)?;
+    let read = parse_tree(&recorded, version);
+    zip.budget().check()?;
+    let mut m = read?;
     let unnamed = recorded.unnamed();
     m.diagnostics.extend(unnamed);
     let (meta, problems) = match zip.read("meta/meta.dat").ok().flatten() {
-        Some(b) => crate::revision::read_meta(&b),
+        Some(b) => crate::revision::read_meta(&b, zip.budget()),
         None => (
             Default::default(),
             vec!["meta/meta.dat is absent or unreadable".to_string()],
@@ -2172,6 +2290,7 @@ pub(crate) fn parse_entries(
         m.carried.unrecognized.read_newer(r);
         m.revision = Some(crate::Revision::NEWEST.number());
     }
+    zip.budget().check()?;
     Ok(m)
 }
 
@@ -2216,7 +2335,13 @@ impl Recorded<'_> {
     fn unnamed(&self) -> Vec<Diagnostic> {
         let read = self.read.borrow();
         let left_out = self.left_out.borrow();
-        (self.zip.list().into_iter())
+        let listed = self.zip.list();
+        // Each entry is held against every folder left out.
+        let turns = listed.len().saturating_mul(1 + left_out.len());
+        if self.zip.budget().charge(turns).is_err() {
+            return Vec::new();
+        }
+        (listed.into_iter())
             .filter(|(name, _)| {
                 name.contains('/')
                     && !name.ends_with('/')
@@ -2234,14 +2359,18 @@ impl Recorded<'_> {
 }
 
 impl Entries for Recorded<'_> {
-    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+    fn budget(&self) -> &Budget {
+        self.zip.budget()
+    }
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.budget().copy(name.len())?;
         self.read.borrow_mut().insert(name.to_string());
         self.zip.read(name)
     }
     fn list(&self) -> Vec<(String, usize)> {
         self.zip.list()
     }
-    fn peek(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+    fn peek(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         self.zip.read(name)
     }
     fn leave_out(&self, folder: &str) {
@@ -2252,7 +2381,7 @@ impl Entries for Recorded<'_> {
 /// The content of each entry the catalogue does not hold, to be carried
 /// (design D8). Entries of equal content share one copy: a directory may
 /// list any number of names over the same stored bytes. An entry that does
-/// not read is reported, not carried.
+/// not read is reported, not carried. Ends early once the budget is spent.
 fn unrecognized_entries(
     zip: &dyn Entries,
     listed: &[(String, usize)],
@@ -2266,6 +2395,10 @@ fn unrecognized_entries(
             Ok(Some(content)) => content,
             Ok(None) => continue,
             Err(e) => {
+                // The entry may only be out of reach of a spent budget.
+                if zip.budget().charge(listed.len()).is_err() {
+                    break;
+                }
                 let bytes = listed.iter().find(|(n, _)| *n == name).map_or(0, |x| x.1);
                 diagnostics.push(Diagnostic::Skipped {
                     class: format!("unreadable archive entry {name}: {e}"),
@@ -2277,6 +2410,11 @@ fn unrecognized_entries(
         };
         let print = (content.len(), crate::zip::crc32(&content));
         let same = by_print.entry(print).or_default();
+        // A comparison with each content of this print, and the copy kept.
+        let compared = content.len().saturating_mul(same.len());
+        if zip.budget().charge(compared).is_err() || zip.budget().copy(content.len()).is_err() {
+            break;
+        }
         let shared = same
             .iter()
             .map(|&i| &out[i].1)
@@ -2291,13 +2429,69 @@ fn unrecognized_entries(
     out
 }
 
+/// What the print of a hatch pattern goes through.
+fn pattern_size(p: &crate::HatchPattern) -> usize {
+    let lines = p.lines.iter().map(|l| 8 + l.dashes.len()).sum::<usize>();
+    let texture = p.texture.as_ref().map_or(0, |t| t.png.len());
+    p.name.len().saturating_add(lines).saturating_add(texture)
+}
+
+/// The folders of `list` and those in them, with their names and members,
+/// each counted once for every folder it is in and once for itself.
+fn folders_size(list: &[crate::LayerFolder]) -> usize {
+    fn size(f: &crate::LayerFolder, all: &mut usize) -> usize {
+        let inside = f.folders.iter().map(|f| size(f, all));
+        let own = 1 + f.name.len() + f.layers.len();
+        let own = inside.fold(own, usize::saturating_add);
+        *all = all.saturating_add(own);
+        own
+    }
+    let mut all = 0;
+    for f in list {
+        size(f, &mut all);
+    }
+    all
+}
+
+/// Charge what the prints below take of an object once for each owner that
+/// names it: the layers a scene hides, a font, a hatch pattern's name, and
+/// the image of a matched photo.
+fn charge_shared(model: &RawModel, budget: &Budget) -> Result<(), Error> {
+    let layer = |&i: &usize| model.layers.get(i).map_or(0, |l| l.name.len());
+    for s in &model.scenes {
+        for i in &s.hidden_layers {
+            budget.charge(layer(i))?;
+        }
+        budget.charge(s.match_photo.as_ref().map_or(0, |p| p.image.len()))?;
+    }
+    let fonts = (model.texts.iter().map(|x| x.font))
+        .chain(model.dimensions.iter().map(|x| x.font))
+        .chain(model.radial_dimensions.iter().map(|x| x.font));
+    for font in fonts.flatten() {
+        // The print copies the font.
+        budget.copy(model.fonts.get(font).map_or(0, |f| f.family.len()))?;
+    }
+    let patterns = (model.features.instance_hatch.iter().map(|x| x.1)).chain(
+        model
+            .geometry
+            .iter()
+            .flat_map(|r| r.sections.iter())
+            .filter_map(|x| x.hatch),
+    );
+    for h in patterns {
+        let pattern = model.features.hatch_patterns.get(h);
+        budget.charge(pattern.map_or(0, |p| p.name.len()))?;
+    }
+    Ok(())
+}
+
 /// The model of `model.dat` and the entries it names.
 fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
+    let budget = zip.budget();
     let dat = zip
-        .read("model.dat")
-        .map_err(Error::damaged)?
+        .read("model.dat")?
         .ok_or_else(|| Error::damaged("2026 container without model.dat".into()))?;
-    let top_rec = *records(&dat, 0)?
+    let top_rec = *records(&dat, 0, zip.budget())?
         .first()
         .ok_or_else(|| err(0, "empty model.dat"))?;
     let mut diagnostics = Vec::new();
@@ -2320,12 +2514,12 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     // `meta/meta.dat` shares the record format; its `0x66` record is the
     // model GUID (§16.1), new on every conversion.
     let meta = zip.read("meta/meta.dat").ok().flatten();
-    let model_guid = meta.as_deref().and_then(meta_guid);
+    let model_guid = meta.as_deref().and_then(|m| meta_guid(m, zip.budget()));
     // The values the writer has a constant for.
     let mut constants = crate::carried::constants::Reader::new();
     constants.compare(Base::Top, &top, ConstOwner::File, 0);
     if let Some(meta) = &meta {
-        constants.meta(meta);
+        constants.meta(meta, zip.budget());
     }
     let line_styles = (top.node(0x0208).ok().flatten())
         .and_then(|s| s.node(0x4074).ok().flatten())
@@ -2337,7 +2531,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     // skipped elsewhere.
     let listed = zip.list();
     let names: Vec<String> = listed.iter().map(|(n, _)| n.clone()).collect();
-    let outside = crate::archive_catalogue::scan(&dat, meta.as_deref(), &names);
+    let outside = crate::archive_catalogue::scan(&dat, meta.as_deref(), &names, zip.budget());
     diagnostics.extend(outside.skipped);
     let unrecognized_entries =
         unrecognized_entries(zip, &listed, outside.entries, &mut diagnostics);
@@ -2432,9 +2626,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     in_document = Some(b);
                 }
                 let held = d.len();
+                let names: HashSet<String> =
+                    (d.iter()).map(|x| x.dictionary.name.clone()).collect();
                 for x in read_dictionaries(attrs_of(rec)) {
                     let name = &x.dictionary.name;
-                    if d[..held].iter().all(|y| y.dictionary.name != *name) {
+                    if !names.contains(name) {
                         d.push(x);
                     } else {
                         // Two dictionaries of one name cannot both be kept;
@@ -2460,11 +2656,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     dictionaries.push((crate::Owner::Material(materials.len()), d));
                 }
             }
+            budget.reserve_of::<(Material, MaterialSource, [Option<String>; 8])>(1)?;
             slots.material.insert(id, slot);
             ObjectIds::push(&mut object_ids.materials, materials.len(), id);
             materials.push(m);
         }
     }
+    budget.check()?;
     let material_links = (0..materials.len()).map(|i| (i as u16 + 1, i)).collect();
     // The current paint material, by its id, beside the list (§16.6).
     let current_material = section(&top, MATERIALS, &[0x30D4], &mut diagnostics)
@@ -2574,6 +2772,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             if let Some(stored) = stored {
                 carried.read_layer_colour(layers.len(), &layer, stored);
             }
+            budget.reserve_of::<(Layer, LayerColour, [usize; 8])>(1)?;
             slots.layer.insert(id, slot);
             layer_ids.push(id);
             if id != 0 || colour_id != 0 {
@@ -2618,6 +2817,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                         bytes: drec.off + drec.data.len() - at,
                     });
                 }
+                budget.reserve_of::<(Definition, [usize; 24])>(1)?;
                 let ents_rec = d
                     .get(ENTITIES)
                     .ok_or_else(|| err(d.at, &format!("missing record {ENTITIES:#06x}")))?;
@@ -2639,11 +2839,8 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                     });
                     continue;
                 };
-                let guid: String = d
-                    .get(DEFINITION_GUID)
-                    .map(|g| g.data.iter().map(|b| format!("{b:02x}")).collect())
-                    .unwrap_or_default();
-                let rec = d.get(ENTITIES).unwrap();
+                let guid: String = d.get(DEFINITION_GUID).map(Rec::hex).unwrap_or_default();
+                let rec = ents_rec;
                 slots
                     .definition_name
                     .insert(id, text(d.get(DEFINITION_NAME)));
@@ -2731,6 +2928,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     if diagnostics.len() > before {
         zip.leave_out("thumbnails/");
     }
+    budget.check()?;
     let mut definitions = Vec::with_capacity(defs.len());
     let mut definition_links = Vec::with_capacity(defs.len());
     let mut geometry = Vec::with_capacity(defs.len() + 1);
@@ -2757,7 +2955,9 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     let (mut last_held, mut loop_uses) = (0, Vec::new());
     let mut take = |mut b: Built,
                     geometry: &mut Vec<GeometryRun>,
-                    dictionaries: &mut Vec<(crate::Owner, Dicts)>| {
+                    dictionaries: &mut Vec<(crate::Owner, Dicts)>|
+     -> Result<(), Error> {
+        budget.reserve_of::<(GeometryRun, [usize; 16])>(1)?;
         let keys: Vec<u64> = b.planes.iter().map(|x| face_keys.next(x.0)).collect();
         for (&key, &(_, plane)) in keys.iter().zip(&b.planes) {
             planes.read(key, plane);
@@ -2780,10 +2980,13 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             if let Some(Some(h)) = b.instance_hatch.get(k) {
                 instance_hatch_ids.push((instances.len(), *h));
             }
+            // Any number of placements can name one definition.
+            let definition = slots.definition_name.get(&p.defref);
+            budget.copy(definition.map_or(0, String::len))?;
             instances.push(Instance {
                 pid: p.pid,
                 slot: None,
-                definition: slots.definition_name.get(&p.defref).cloned(),
+                definition: definition.cloned(),
                 defref: p.defref,
                 offset: at,
                 translation_m: [
@@ -2835,6 +3038,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         let (mesh, odd) = (&mut b.run.mesh, &b.loop_uses);
         crate::carried::loop_uses::keep(mesh, odd, &mut last_held, &mut loop_uses);
         geometry.push(b.run);
+        Ok(())
     };
     let (fonts, font_ids) = match crate::archive_settings::fonts(&top) {
         Ok(f) => f,
@@ -2855,6 +3059,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     let mut thumbnail_paths = Vec::new();
     for (id, name, guid, ents, rec, behavior, timestamp, provenance, preview, named, flag) in &defs
     {
+        budget.check()?;
+        // The name and the preview are copied from the records read.
+        let copied = [name, guid, &provenance.1, &provenance.2].map(String::len);
+        let held = preview.0.as_ref().map_or(0, Vec::len);
+        budget.copy(copied.iter().sum::<usize>().saturating_add(held))?;
         if let Some(path) = named {
             thumbnail_paths.push((definitions.len(), path.clone()));
         }
@@ -2958,7 +3167,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 if !b.results.is_empty() {
                     result_list.push((at, std::mem::take(&mut b.results)));
                 }
-                take(b, &mut geometry, &mut dictionaries)
+                take(b, &mut geometry, &mut dictionaries)?
             }
             Err(_) => skipped(&mut diagnostics),
         }
@@ -2993,7 +3202,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 constants.entities(None, std::mem::take(&mut b.odds));
                 // The model's snaps come before the definitions'.
                 snap_list.splice(0..0, b.snaps.drain(..));
-                take(b, &mut geometry, &mut dictionaries)
+                take(b, &mut geometry, &mut dictionaries)?
             }
             Err(_) => diagnostics.push(Diagnostic::Skipped {
                 class: "root entity container".into(),
@@ -3059,6 +3268,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         });
     }
 
+    budget.check()?;
     // A damaged settings section is left empty and recorded; the model's
     // geometry does not depend on it.
     let mut lenient = |section: &str, tag: u16, ok: bool| {
@@ -3112,8 +3322,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     let view = match top.node(0x01FB).and_then(|n| {
         n.map(|r| {
             let n = r.need(0x733C)?;
-            let records: Vec<(u16, Vec<u8>)> =
-                n.kids.iter().map(|k| (k.tag, k.data.to_vec())).collect();
+            let records: Vec<(u16, Vec<u8>)> = n.kids.iter().map(|k| (k.tag, k.to_vec())).collect();
             let ro = crate::archive_settings::rendering(&n);
             Ok((ro, crate::archive_settings::paint_flag(&n), records))
         })
@@ -3247,7 +3456,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     }
 
     let material_folders = folder_materials.keys().cloned().collect();
-    let mut bare_procedures = Vec::new();
+    let mut bare_procedures = HashSet::new();
     let mut features = crate::archive_read_features::features(
         &top,
         zip,
@@ -3266,15 +3475,36 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         },
         &mut diagnostics,
     );
-    carried.read_slot_owners(slot_owners(&features, &materials, &folder_materials));
+    carried.read_slot_owners(slot_owners(
+        &features,
+        &materials,
+        &folder_materials,
+        budget,
+    ));
     let units = crate::settings::Units::from_attributes(&attrs);
     let animation = crate::settings::Animation::from_attributes(&attrs);
     features.current_style = st.current.clone();
+    budget.check()?;
+    // The dictionaries of each material, which are in one place of the list.
+    let material_dictionaries: HashMap<usize, &Dicts> = (dictionaries.iter())
+        .filter_map(|(owner, d)| match owner {
+            crate::Owner::Material(i) => Some((*i, d)),
+            _ => None,
+        })
+        .collect();
+    // What the print of a preview takes of the pattern of its material, which
+    // others can name too.
+    let mut patterns: HashMap<usize, usize> = HashMap::new();
+    for &(material, h) in &features.material_hatch {
+        let size = features.hatch_patterns.get(h).map_or(0, pattern_size);
+        let sum = patterns.entry(material).or_default();
+        *sum = sum.saturating_add(size);
+    }
+    let of_features = features.material_pbr.len() + features.material_hatch.len();
     for (i, jpeg) in previews {
-        let d: Vec<_> = dictionaries
-            .iter()
-            .filter(|a| a.0 == crate::Owner::Material(i))
-            .flat_map(|a| a.1.iter().map(|d| d.dictionary.clone()))
+        budget.charge(of_features.saturating_add(patterns.get(&i).copied().unwrap_or(0)))?;
+        let d: Vec<_> = (material_dictionaries.get(&i).into_iter())
+            .flat_map(|d| d.iter().map(|d| d.dictionary.clone()))
             .collect();
         carried.read_material_preview(i, &materials[i], &d, &features, jpeg);
     }
@@ -3346,6 +3576,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
             }
         })
         .collect();
+    budget.check()?;
     let geo_located = crate::model::geo_located_in(&dictionaries);
     object_ids.styles = st.ids;
     object_ids.scenes = scene_ids;
@@ -3437,6 +3668,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         material_links,
         diagnostics,
     };
+    charge_shared(&model, budget)?;
     let mut carried = std::mem::take(&mut model.carried);
     constants.photos(&top, &model.object_ids.photos);
     constants.watermarks(&top, zip, &model);
@@ -3448,13 +3680,26 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     for (at, records) in text_records {
         as_read.read_text(&model.texts[at], records);
     }
+    // The prints of the containers, then their entity lists.
+    let beside = crate::entity_order::Beside::of(&model);
+    for run in &model.geometry {
+        budget.charge(beside.cost(run).saturating_mul(2))?;
+    }
     let prints = crate::archive_build::container_prints(&model);
+    budget.check()?;
     for (run, bounds, odd) in bounds_read {
         if let Some(&print) = prints.get(run) {
             as_read.read_container(print, bounds, odd);
         }
     }
     carried.read_as_read(as_read);
+    // Of a folder the print holds those in it, and its place is counted out
+    // among all of them.
+    let in_folders = nested
+        .iter()
+        .filter(|b| matches!(b.0, crate::Owner::LayerFolder(_)));
+    let folders = folders_size(&model.features.layer_folders);
+    budget.charge(in_folders.count().saturating_mul(folders))?;
     carried.read_dictionaries(&model, nested);
     let word = (top.node(0x01FF).ok().flatten())
         .and_then(|s| s.node(0x5FB4).ok().flatten())
@@ -3486,7 +3731,7 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     let times = crate::archive_settings::watermark_times(&top, zip);
     carried.read_watermark_times(&model, &times);
     for (run, ids) in order_ids {
-        entity_order.read_list(run, crate::entity_order::by_ids(&model, run, &ids));
+        entity_order.read_list(run, crate::entity_order::by_ids(&model, &beside, run, &ids));
     }
     carried.read_entity_order(entity_order);
     model.carried = carried;
@@ -3566,7 +3811,7 @@ mod tests {
             rec(FACES, &cat(&[face(10, &[5, 6, 7]), face(11, &[5, 6, 99])])),
         ]);
         let tree = rec(ENTITIES, &body);
-        let n = Node::of(records(&tree, 0).unwrap()[0]).unwrap();
+        let n = Node::of(records(&tree, 0, crate::budget::unlimited()).unwrap()[0]).unwrap();
         let slots = Slots {
             material: HashMap::new(),
             layer: HashMap::new(),

@@ -12,6 +12,7 @@
 //! read from — materials, layers, scenes, styles — as the grammar's own
 //! typed records.
 
+use crate::budget::Budget;
 use crate::carried::{DefinitionLayer, Transparency};
 use std::collections::{HashMap, HashSet};
 
@@ -610,8 +611,35 @@ fn guide_stipple(tail: &[u8; 4], release: crate::Release) -> u16 {
 /// Read a stream-container file by the grammar. An error names what does not fit:
 /// a structure that is not decoded, a file of another release, a file
 /// that is damaged.
-pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
-    let (f, c) = File17::collect(d)?;
+///
+/// What the model takes from the records is charged to `budget` where the
+/// file can ask for it more than once: a copy of an image, a text or a list
+/// that several pointers name, and a search of a list for each of another.
+/// What is copied once is charged when its record is read. The functions
+/// here have no error to give: one that is refused a charge leaves the
+/// part out, and `read` ends with the error.
+pub(crate) fn read(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
+    let read = read_records(d, budget);
+    budget.check()?;
+    read
+}
+
+/// The records of the file by slot, with the budget that the copies made
+/// of them are charged to.
+struct Records<'a> {
+    held: HashMap<u32, Body>,
+    budget: &'a Budget,
+}
+
+impl std::ops::Deref for Records<'_> {
+    type Target = HashMap<u32, Body>;
+    fn deref(&self) -> &HashMap<u32, Body> {
+        &self.held
+    }
+}
+
+fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
+    let (f, c) = File17::collect_within(d, budget)?;
     let Collected {
         map,
         mut definitions,
@@ -623,6 +651,10 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
         found,
         ..
     } = c;
+    let records = Records {
+        held: records,
+        budget,
+    };
     opaque.definitions = definition_fields(&records);
     definitions.sort_by_key(|f| f.id);
 
@@ -639,6 +671,10 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
             .iter()
             .take_while(|i| i.id <= outer.last)
         {
+            // A definition inside others is met once for each of them.
+            if budget.charge(1).is_err() {
+                break;
+            }
             let (a, b) = (inner.id as usize, inner.last as usize + 1);
             if a < from {
                 continue; // inside a definition already left out
@@ -807,7 +843,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
             matches!(held, Some(Slot::Object(Entity::Edge { .. })))
         })
         .map(|&(owner, container)| {
-            let held = crate::mesh::placements(&walk.map, Some(1), container as usize);
+            let held = crate::mesh::placements(&walk.map, Some(1), container as usize, budget);
             (owner as usize, held)
         })
         .filter(|(_, held)| !held.is_empty())
@@ -885,11 +921,15 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
             .schemas
             .iter()
             .filter_map(|p| match records.get(&p.id()?)? {
-                Body::SchemaZip(z) => Some(crate::Classification {
-                    name: z.name.text(),
-                    source_path: z.path.text(),
-                    data: z.data.0.clone(),
-                }),
+                Body::SchemaZip(z) => {
+                    let texts = 2 * (z.name.0.len() + z.path.0.len());
+                    budget.copy(texts + z.data.0.len()).ok()?;
+                    Some(crate::Classification {
+                        name: z.name.text(),
+                        source_path: z.path.text(),
+                        data: z.data.0.clone(),
+                    })
+                }
                 _ => None,
             })
             .collect(),
@@ -921,7 +961,7 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
             .values()
             .filter_map(|b| match b {
                 Body::Watermark(w) if w.stretched == 0 && w.keep_aspect != 0 => Some(
-                    crate::carried::watermark_print(None, &watermark(w, false, &records)),
+                    crate::carried::watermark_print(None, &watermark(w, false, &records)?),
                 ),
                 _ => None,
             })
@@ -929,9 +969,17 @@ pub(crate) fn read(d: &[u8]) -> Result<Read17, Error> {
     })
 }
 
-/// A value of a dictionary as the model holds it.
-fn value(v: &AttrVal) -> crate::Value {
+/// A value of a dictionary as the model holds it. Several owners can name
+/// one dictionary, so each copy is charged.
+fn value(v: &AttrVal, budget: &Budget) -> crate::Value {
     use crate::Value;
+    let text = match v {
+        AttrVal::Str(s) => 2 * s.0.len(),
+        _ => 0,
+    };
+    if budget.copy(size_of::<Value>() + text).is_err() {
+        return Value::Nil;
+    }
     match v {
         AttrVal::Nil => Value::Nil,
         AttrVal::I32(x) => Value::Int(*x),
@@ -940,7 +988,7 @@ fn value(v: &AttrVal) -> crate::Value {
         AttrVal::Bool(b) => Value::Bool(*b != 0),
         AttrVal::Time(t) => Value::Time(*t),
         AttrVal::Str(s) => Value::Text(s.text()),
-        AttrVal::Array(items) => Value::Array(items.iter().map(value).collect()),
+        AttrVal::Array(items) => Value::Array(items.iter().map(|v| value(v, budget)).collect()),
         AttrVal::Raw8(b) => Value::Bytes8(*b),
         AttrVal::Vec3(p) => Value::Vector(*p),
         AttrVal::Dir3(p) => Value::Direction(*p),
@@ -956,7 +1004,7 @@ fn value(v: &AttrVal) -> crate::Value {
 /// (§5.1) points at them.
 fn settings_dictionaries(
     f: &File17,
-    records: &HashMap<u32, Body>,
+    records: &Records<'_>,
     styles: &[Style],
     cuts: &mut Vec<(crate::Owner, usize)>,
 ) -> Vec<(crate::Owner, Vec<crate::Dictionary>)> {
@@ -987,6 +1035,9 @@ fn settings_dictionaries(
         let Some(Body::Style(st)) = body(p) else {
             continue;
         };
+        if records.budget.charge(styles.len() + seen.len()).is_err() {
+            break;
+        }
         let guid = hex(&st.guid);
         if let Some(i) = styles.iter().position(|s| s.guid == guid) {
             if !seen.contains(&i) {
@@ -1013,12 +1064,15 @@ fn settings_dictionaries(
     // The layer folders in pre-order, as `features` lists them.
     fn folders(
         ids: &[Ptr],
-        records: &HashMap<u32, Body>,
+        records: &Records<'_>,
         path: &mut Vec<u32>,
         next: &mut usize,
         add: &mut dyn FnMut(Owner, &Pre),
     ) {
         for p in ids {
+            if records.budget.charge(1 + path.len()).is_err() {
+                return;
+            }
             let Some(id) = p.id() else { continue };
             let Some(Body::LayerGroup(g)) = records.get(&id) else {
                 continue;
@@ -1050,7 +1104,7 @@ fn settings_dictionaries(
 /// of the first dictionary left out for either reason.
 fn dictionaries_of(
     containers: impl IntoIterator<Item = u32>,
-    records: &HashMap<u32, Body>,
+    records: &Records<'_>,
 ) -> (Vec<crate::Dictionary>, Option<usize>) {
     let mut entered = HashSet::new();
     let mut deep = HashSet::new();
@@ -1068,7 +1122,7 @@ fn dictionaries_of(
 fn contained(
     container: u32,
     level: usize,
-    records: &HashMap<u32, Body>,
+    records: &Records<'_>,
     entered: &mut HashSet<u32>,
     deep: &mut HashSet<u32>,
     cut: &mut Option<usize>,
@@ -1096,9 +1150,16 @@ fn contained(
     }
     let mut out = Vec::new();
     for id in c.dictionaries.iter().filter_map(Ptr::id) {
+        if records.budget.charge(1).is_err() {
+            break;
+        }
         let Some(Body::AttrNamed(d)) = records.get(&id) else {
             continue;
         };
+        let own = size_of::<crate::Dictionary>() + 2 * d.name.0.len();
+        if records.budget.copy(own).is_err() {
+            break;
+        }
         if !entered.insert(id) {
             cut.get_or_insert(level);
             continue;
@@ -1108,7 +1169,11 @@ fn contained(
             entries: d
                 .entries
                 .iter()
-                .map(|e| (e.key.text(), value(&e.value)))
+                .map_while(|e| {
+                    let key = size_of::<String>() + 2 * e.key.0.len();
+                    records.budget.copy(key).ok()?;
+                    Some((e.key.text(), value(&e.value, records.budget)))
+                })
                 .collect(),
             flag: d.tail,
             children: d.pre.attrs.id().map_or_else(Vec::new, |inner| {
@@ -1120,9 +1185,12 @@ fn contained(
 }
 
 /// The image an object pointer names, whatever its format (§8.2).
-fn image_bytes(p: &Ptr, records: &HashMap<u32, Body>) -> Option<Vec<u8>> {
+fn image_bytes(p: &Ptr, records: &Records<'_>) -> Option<Vec<u8>> {
     match records.get(&p.id()?)? {
-        Body::Dib(d) if !d.data.0.is_empty() => Some(d.data.0.clone()),
+        Body::Dib(d) if !d.data.0.is_empty() => {
+            records.budget.copy(d.data.0.len()).ok()?;
+            Some(d.data.0.clone())
+        }
         _ => None,
     }
 }
@@ -1168,7 +1236,7 @@ fn copies_before(records: &HashMap<u32, Body>) -> HashMap<u32, u32> {
 /// their slots in order.
 fn image_copies(
     ids: &[u32],
-    records: &HashMap<u32, Body>,
+    records: &Records<'_>,
     copies: &HashMap<u32, u32>,
 ) -> HashMap<crate::carried::Print, Vec<u32>> {
     let mut out: HashMap<_, Vec<u32>> = HashMap::new();
@@ -1193,7 +1261,9 @@ fn image_copies(
             // Equal watermarks are written as one, with the first image.
             Body::Watermark(w) => {
                 if let Some(copy) = copy(&w.image) {
-                    let w = watermark(w, false, records);
+                    let Some(w) = watermark(w, false, records) else {
+                        break;
+                    };
                     let print = crate::carried::whole_watermark_print(&w);
                     let first = out.entry(print).or_insert_with(|| vec![copy]);
                     first[0] = copy.min(first[0]);
@@ -1220,7 +1290,7 @@ pub(crate) fn own_quality(id: u32, image: u32, records: &HashMap<u32, Body>) -> 
 /// each; the persistent ids go to `object_ids`.
 fn materials(
     ids: &[u32],
-    records: &HashMap<u32, Body>,
+    records: &Records<'_>,
     release: crate::Release,
     object_ids: &mut crate::ObjectIds,
 ) -> (Vec<Material>, Vec<(u16, usize)>, Vec<Transparency>) {
@@ -1297,7 +1367,7 @@ fn attributes(f: &File17) -> Vec<Attribute> {
         .collect()
 }
 
-fn images(ids: &[u32], records: &HashMap<u32, Body>) -> Vec<Image> {
+fn images(ids: &[u32], records: &Records<'_>) -> Vec<Image> {
     ids.iter()
         .filter_map(|id| match records.get(id)? {
             Body::Dib(d) if d.data.0.len() >= 8 => Some(Image {
@@ -1334,9 +1404,12 @@ fn camera(c: &Camera17, release: crate::Release) -> Option<Camera> {
     Some(camera)
 }
 
-fn camera_of(p: &Ptr, records: &HashMap<u32, Body>, release: crate::Release) -> Option<Camera> {
+fn camera_of(p: &Ptr, records: &Records<'_>, release: crate::Release) -> Option<Camera> {
     match records.get(&p.id()?)? {
-        Body::Camera(c) => camera(c, release),
+        Body::Camera(c) => {
+            records.budget.copy(2 * c.description.0.len()).ok()?;
+            camera(c, release)
+        }
         _ => None,
     }
 }
@@ -1410,11 +1483,15 @@ fn axes(a: &Axes17) -> Axes {
     }
 }
 
-fn watermark(w: &Watermark17, background: bool, records: &HashMap<u32, Body>) -> Watermark {
+/// A watermark of a list, which can name one more than once; `None` when
+/// the budget is spent.
+fn watermark(w: &Watermark17, background: bool, records: &Records<'_>) -> Option<Watermark> {
+    let texts = 2 * (w.name.0.len() + w.path.0.len());
+    records.budget.copy(size_of::<Watermark>() + texts).ok()?;
     // The record keeps the aspect-ratio byte set while the control is
     // hidden; it means something for a stretched watermark only (§10.8).
     let stretched = w.stretched != 0;
-    Watermark {
+    Some(Watermark {
         name: w.name.text(),
         source_file: w.path.text(),
         background,
@@ -1427,12 +1504,13 @@ fn watermark(w: &Watermark17, background: bool, records: &HashMap<u32, Body>) ->
         scale: w.scale,
         image_bytes: image_bytes(&w.image, records),
         time: w.time,
-    }
+    })
 }
 
 /// The watermarks a style lists, each after the slot and the id of its
-/// record: backgrounds, a null for the model, then overlays (§10.8).
-fn listed_watermarks(s: &Style17, records: &HashMap<u32, Body>) -> Vec<(u32, u32, Watermark)> {
+/// record: backgrounds, a null for the model, then overlays (§10.8);
+/// cut short once the budget is spent.
+fn listed_watermarks(s: &Style17, records: &Records<'_>) -> Vec<(u32, u32, Watermark)> {
     let mut out = Vec::new();
     for item in s.items.iter().filter(|i| i.id == ITEM_WATERMARKS) {
         let mut background = true;
@@ -1441,7 +1519,10 @@ fn listed_watermarks(s: &Style17, records: &HashMap<u32, Body>) -> Vec<(u32, u32
             let held = p.id().and_then(|id| Some((id, records.get(&id)?)));
             match held {
                 Some((id, Body::Watermark(w))) => {
-                    out.push((id, w.pre.pid, watermark(w, background, records)));
+                    let Some(held) = watermark(w, background, records) else {
+                        return out;
+                    };
+                    out.push((id, w.pre.pid, held));
                 }
                 _ => background = false,
             }
@@ -1454,7 +1535,7 @@ fn listed_watermarks(s: &Style17, records: &HashMap<u32, Body>) -> Vec<(u32, u32
 /// they set, the strokes, and those the settings do not name.
 fn style_onto(
     s: &Style17,
-    records: &HashMap<u32, Body>,
+    records: &Records<'_>,
     mut settings: RenderingOptions,
 ) -> (RenderingOptions, Option<Strokes>, Vec<crate::StyleItem>) {
     let mut strokes = None;
@@ -1524,17 +1605,21 @@ fn style_onto(
 }
 
 /// A scene's matched photo (§10.10).
-fn match_photo(p: &Ptr, records: &HashMap<u32, Body>) -> Option<MatchPhoto> {
+fn match_photo(p: &Ptr, records: &Records<'_>) -> Option<MatchPhoto> {
     match records.get(&p.id()?)? {
-        Body::BackgroundImage(b) => Some(MatchPhoto {
-            path: b.path.text(),
-            image: image_bytes(&b.image, records).unwrap_or_default(),
-            width: b.width,
-            height: b.height,
-            time: b.time,
-            scale: b.scale,
-            points: b.points.clone(),
-        }),
+        Body::BackgroundImage(b) => {
+            let points = size_of_val(b.points.as_slice());
+            records.budget.copy(2 * b.path.0.len() + points).ok()?;
+            Some(MatchPhoto {
+                path: b.path.text(),
+                image: image_bytes(&b.image, records).unwrap_or_default(),
+                width: b.width,
+                height: b.height,
+                time: b.time,
+                scale: b.scale,
+                points: b.points.clone(),
+            })
+        }
         _ => None,
     }
 }
@@ -1546,7 +1631,7 @@ fn text16(s: &S16) -> String {
 fn settings(
     f: &File17,
     ids: &[u32],
-    records: &HashMap<u32, Body>,
+    records: &Records<'_>,
     walk: &Continuous,
     object_ids: &mut crate::ObjectIds,
 ) -> Settings17 {
@@ -1595,6 +1680,9 @@ fn settings(
         if Some(*id) == current {
             continue;
         }
+        if records.budget.charge(s.styles.len()).is_err() {
+            break;
+        }
         let guid = hex(&st.guid);
         if s.styles.iter().any(|x| x.guid == guid) {
             continue;
@@ -1620,6 +1708,8 @@ fn settings(
     s.listed_styles.clone_from(&slot_of_style);
     let style_index = |p: &Ptr| -> Option<usize> {
         let id = p.id()?;
+        // By slot, then by identifier.
+        records.budget.charge(2 * slot_of_style.len()).ok()?;
         slot_of_style.iter().position(|s| *s == id).or_else(|| {
             // A style listed once stands for every object of its
             // identifier.
@@ -1668,6 +1758,17 @@ fn settings(
         let Some(Body::Scene(sc)) = p.id().and_then(|id| records.get(&id)) else {
             continue;
         };
+        // The list can name one scene many times.
+        let lists = sc.hidden_entities.len() + sc.section_planes.len() + sc.hidden_layers.len();
+        let texts = 2 * (sc.name.0.len() + sc.description.0.len());
+        let held = size_of::<Scene>() + lists * size_of::<usize>() + texts + sc.thumb.0.len();
+        let turns = sc
+            .hidden_layers
+            .len()
+            .saturating_mul(walk.layer_slots.len());
+        if records.budget.copy(held).is_err() || records.budget.charge(turns).is_err() {
+            break;
+        }
         let flags = sc.flags;
         let has = |bit: u32| flags & bit != 0;
         let view = has(2)
@@ -1711,7 +1812,11 @@ fn settings(
             },
             rendering: view.map(|(ro, _)| ro),
             style: if has(2) {
-                style_index(&sc.style).map(|i| s.styles[i].name.clone())
+                style_index(&sc.style).and_then(|i| {
+                    let name = &s.styles[i].name;
+                    records.budget.copy(name.len()).ok()?;
+                    Some(name.clone())
+                })
             } else {
                 None
             },
@@ -1748,7 +1853,8 @@ fn settings(
         .and_then(|id| f.scenes.iter().position(|p| p.id() == Some(id)));
 
     // Fonts, texts and dimensions are entities of the map.
-    crate::stream_settings::annotations(&walk.map, &mut s);
+    // `read` sees a spent budget.
+    let _ = crate::stream_settings::annotations(&walk.map, &mut s, records.budget);
     if has_pids {
         let held = s.font_index.iter().filter_map(|(&slot, &at)| {
             match records.get(&u32::try_from(slot).ok()?)? {
@@ -1794,7 +1900,7 @@ fn settings(
 /// the layer list, line styles by their place in the file's style list.
 fn features(
     f: &File17,
-    records: &HashMap<u32, Body>,
+    records: &Records<'_>,
     object_ids: &mut crate::ObjectIds,
 ) -> crate::Features {
     use crate::LayerFolder;
@@ -1814,6 +1920,10 @@ fn features(
         };
         if l.tail != 0 {
             out.layer_page_behavior.push((i, l.tail));
+        }
+        let turns = l.style.id().map_or(0, |_| styles.len());
+        if records.budget.charge(1 + turns).is_err() {
+            break;
         }
         if let Some(s) = l
             .style
@@ -1851,7 +1961,7 @@ fn features(
     fn folder(
         id: u32,
         layer_ids: &[u32],
-        records: &HashMap<u32, Body>,
+        records: &Records<'_>,
         path: &mut Vec<u32>,
         budget: &mut usize,
         pids: &mut Vec<u32>,
@@ -1863,6 +1973,15 @@ fn features(
             return None;
         }
         *budget -= 1;
+        // A folder is read once for each place it has.
+        let texts = 2 * g.name.0.len();
+        let layers = g.layers.len() * size_of::<usize>();
+        let turns = g.layers.len().saturating_mul(layer_ids.len()) + g.children.len();
+        records
+            .budget
+            .copy(size_of::<LayerFolder>() + texts + layers)
+            .ok()?;
+        records.budget.charge(turns).ok()?;
         path.push(id);
         pids.push(g.pre.pid);
         let out = Some(LayerFolder {
@@ -1921,6 +2040,38 @@ fn features(
 mod tests {
     use crate::{header, Diagnostic, RawModel};
     use std::path::PathBuf;
+
+    /// A list that names one scene many times takes two bytes for each, and
+    /// each is a copy of the scene in the model.
+    #[test]
+    fn a_scene_listed_many_times_is_charged_each_time() {
+        let path = "../../corpus/2017/two-scenes.skp";
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path);
+        let bytes = std::fs::read(path).unwrap();
+        let mut f = crate::stream_file::File17::read(&bytes).unwrap();
+        let first = f.scenes[0].id().unwrap();
+        let used = |bytes: &[u8]| {
+            let budget = crate::budget::Budget::unlimited();
+            let scenes = super::read(bytes, &budget).unwrap().settings.scenes;
+            (scenes.len(), budget.used())
+        };
+        let (scenes, once) = used(&bytes);
+        let more = 1000;
+        f.scenes
+            .extend((0..more).map(|_| crate::stream_file::Ptr::Ref(first)));
+        let file = f.write().unwrap();
+        let (listed, many) = used(&file);
+        assert_eq!(listed, scenes + more);
+        let copies = more * std::mem::size_of::<crate::settings::Scene>();
+        assert!(many.1 - once.1 >= copies as u64, "{once:?} {many:?}");
+        // Under a limit between the two the read is refused as a limit.
+        let limit = crate::ReadOptions::new().memory(once.1 + copies as u64 / 2);
+        let e = RawModel::parse_within(&file, &limit.budget()).unwrap_err();
+        assert_eq!(e.kind(), crate::ErrorKind::Limit);
+        assert!(e.message().starts_with("the read passed its memory limit"));
+        let e = crate::StreamDocument::open_within(&file, &limit.budget()).unwrap_err();
+        assert_eq!(e.kind(), crate::ErrorKind::Limit);
+    }
 
     /// The stream-container files to compare the readers on: the corpus, and the
     /// local directories `SKPWRIGHT_WRITE_MODELS` names (searched two
@@ -2068,9 +2219,9 @@ mod tests {
                     continue;
                 }
                 let name = path.display();
-                let mut g =
-                    RawModel::parse_grammar(&d, &hdr).unwrap_or_else(|e| panic!("{name}: {e}"));
-                let w = RawModel::parse_walk(&d, hdr).unwrap();
+                let mut g = RawModel::parse_grammar(&d, &hdr, crate::budget::unlimited())
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let w = RawModel::parse_walk(&d, hdr, crate::budget::unlimited()).unwrap();
                 assert!(
                     g.definitions.iter().any(|d| d.thumbnail_camera.is_some())
                         || g.definitions.is_empty(),
@@ -2146,6 +2297,7 @@ mod tests {
     #[ignore]
     fn survey_what_a_round_trip_loses() {
         use crate::stream_file::{describe, File17};
+        let text = |f: &File17| describe(f, crate::budget::unlimited()).unwrap();
         fn fields(text: &str) -> std::collections::HashMap<String, i64> {
             let mut out: std::collections::HashMap<String, i64> = Default::default();
             // The records a line lies in, by their indentation.
@@ -2202,7 +2354,7 @@ mod tests {
                 continue;
             };
             read += 1;
-            let (a, b) = (fields(&describe(&source)), fields(&describe(&built.file)));
+            let (a, b) = (fields(&text(&source)), fields(&text(&built.file)));
             if let Some(part) = &only {
                 // Both sides of one field, file by file.
                 let side = |m: &std::collections::HashMap<String, i64>,
@@ -2971,12 +3123,14 @@ mod tests {
                 continue;
             }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            let g = RawModel::parse_grammar(&d, &hdr).ok();
-            let w = RawModel::parse_walk(&d, hdr).ok().filter(|m| {
-                m.diagnostics
-                    .iter()
-                    .any(|d| matches!(d, Diagnostic::ContinuousWalk { .. }))
-            });
+            let g = RawModel::parse_grammar(&d, &hdr, crate::budget::unlimited()).ok();
+            let w = RawModel::parse_walk(&d, hdr, crate::budget::unlimited())
+                .ok()
+                .filter(|m| {
+                    m.diagnostics
+                        .iter()
+                        .any(|d| matches!(d, Diagnostic::ContinuousWalk { .. }))
+                });
             let (g, w) = match (g, w) {
                 (Some(g), Some(w)) => (g, w),
                 (Some(_), None) => {
@@ -2987,7 +3141,9 @@ mod tests {
                     walk_only += 1;
                     eprintln!(
                         "WALK ONLY {name}: {:?}",
-                        super::read(&d).err().map(|e| e.message().to_string())
+                        super::read(&d, crate::budget::unlimited())
+                            .err()
+                            .map(|e| e.message().to_string())
                     );
                     continue;
                 }

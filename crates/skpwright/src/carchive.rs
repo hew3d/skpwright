@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+use crate::budget::Budget;
 use crate::entity::{reader_of, Entity};
 
 const W_NULL: u16 = 0x0000;
@@ -27,6 +28,16 @@ const DW_BIG_CLASS: u32 = 0x8000_0000;
 /// [`CArchive::push_slot`]); `Model::parse` turns it into a hard error
 /// rather than a byte-scan fallback, which would only fail the same way.
 pub const OUT_OF_MEMORY: &str = "<out of memory>";
+
+/// The stall class raised when the budget of the read is spent. It says
+/// nothing of the file: whoever drives the walk asks the budget before it
+/// looks at the stall.
+pub const OVER_LIMIT: &str = "<limit>";
+
+/// The elements of a counted list whose memory is taken at once. A count is
+/// only known to be honest once its elements are there, so what is past
+/// these is taken as it is added.
+const FIRST: usize = 4096;
 
 /// Raised when the walker reaches a class with no registered body reader, or
 /// runs off the end of the stream. Carries the exact resume point — this is the
@@ -189,10 +200,15 @@ pub struct CArchive<'a> {
     /// against the padded map.
     pub calibrating: bool,
     depth: u32,
+    /// What the walk is charged to: a unit for each byte and each object
+    /// read, and the memory of the map, the bodies and their lists.
+    budget: &'a Budget,
+    /// The length of `map` whose memory is taken from `budget`.
+    slots_reserved: usize,
 }
 
 impl<'a> CArchive<'a> {
-    pub fn new(d: &'a [u8], pos: usize) -> Self {
+    pub fn new(d: &'a [u8], pos: usize, budget: &'a Budget) -> Self {
         CArchive {
             d,
             pos,
@@ -209,19 +225,83 @@ impl<'a> CArchive<'a> {
             bound: Vec::new(),
             calibrating: false,
             depth: 0,
+            budget,
+            slots_reserved: 1,
         }
     }
 
     /// A continuous-mode archive (SKP_FORMAT §4s) whose map is pre-padded with
     /// `base` placeholder slots — the pre-model region's share of the ONE
-    /// global store map.
-    pub fn new_continuous(d: &'a [u8], pos: usize, base: usize) -> Self {
-        let mut ar = CArchive::new(d, pos);
+    /// global store map. Over the limit it is not padded, and the first read
+    /// stalls.
+    pub fn new_continuous(d: &'a [u8], pos: usize, base: usize, budget: &'a Budget) -> Self {
+        let mut ar = CArchive::new(d, pos, budget);
         ar.continuous = true;
-        for _ in 0..base {
-            ar.map.push(Slot::Pad);
+        let paid = budget
+            .charge(base)
+            .and_then(|()| budget.reserve_of::<Slot>(base));
+        if paid.is_ok() {
+            for _ in 0..base {
+                ar.map.push(Slot::Pad);
+            }
+            ar.slots_reserved += base;
         }
         ar
+    }
+
+    // ---- the budget (a refused charge stalls the walk) ----
+    #[cold]
+    fn over(&self) -> Stall {
+        Stall::new(OVER_LIMIT, self.pos, self.map.len())
+    }
+
+    /// Take `units` of work.
+    #[inline]
+    pub(crate) fn charge(&self, units: usize) -> Result<(), Stall> {
+        self.budget.charge(units).map_err(|_| self.over())
+    }
+
+    /// Take `bytes` of memory, before they are allocated.
+    #[inline]
+    pub(crate) fn reserve(&self, bytes: usize) -> Result<(), Stall> {
+        self.budget.reserve(bytes).map_err(|_| self.over())
+    }
+
+    /// Take the memory of `n` more elements of a list, before they are
+    /// added.
+    #[inline]
+    pub(crate) fn grow<T>(&self, n: usize) -> Result<(), Stall> {
+        self.budget.reserve_of::<T>(n).map_err(|_| self.over())
+    }
+
+    /// An empty list for `count` elements, a count the file states. The
+    /// elements go in by [`push_counted`](Self::push_counted).
+    pub(crate) fn counted<T>(&self, count: usize) -> Result<Vec<T>, Stall> {
+        let first = count.min(FIRST);
+        self.grow::<T>(first)?;
+        Ok(Vec::with_capacity(first))
+    }
+
+    /// Add an element to a list [`counted`](Self::counted) made, which
+    /// holds fewer than its count.
+    #[inline]
+    pub(crate) fn push_counted<T>(&self, list: &mut Vec<T>, v: T) -> Result<(), Stall> {
+        if list.len() >= FIRST {
+            self.grow::<T>(1)?;
+        }
+        list.push(v);
+        Ok(())
+    }
+
+    /// Make room for `n` more map slots at once, or stall with
+    /// [`OUT_OF_MEMORY`].
+    pub(crate) fn reserve_slots(&mut self, n: usize) -> Result<(), Stall> {
+        self.grow::<Slot>(n)?;
+        if self.map.try_reserve(n).is_err() {
+            return Err(Stall::new(OUT_OF_MEMORY, self.pos, self.map.len()));
+        }
+        self.slots_reserved = self.slots_reserved.max(self.map.len()) + n;
+        Ok(())
     }
 
     /// Append a store-map slot, or stall with [`OUT_OF_MEMORY`] when the
@@ -229,6 +309,10 @@ impl<'a> CArchive<'a> {
     /// multi-million object model can exhaust the address space, and a
     /// stall is a typed failure where an infallible push would trap.
     fn push_slot(&mut self, slot: Slot, at: usize) -> Result<(), Stall> {
+        if self.map.len() >= self.slots_reserved {
+            self.grow::<Slot>(1)?;
+            self.slots_reserved = self.map.len() + 1;
+        }
         if self.map.try_reserve(1).is_err() {
             return Err(Stall::new(OUT_OF_MEMORY, at, self.map.len()));
         }
@@ -237,11 +321,13 @@ impl<'a> CArchive<'a> {
     }
 
     // ---- primitives (bounds-checked: OOB stalls instead of panicking) ----
+    /// The next `n` bytes are there, and are charged as read.
+    #[inline]
     fn need(&self, n: usize) -> Result<(), Stall> {
-        if self.pos + n > self.d.len() {
+        if n > self.d.len().saturating_sub(self.pos) {
             Err(Stall::new("<eof>", self.pos, self.map.len()))
         } else {
-            Ok(())
+            self.charge(n)
         }
     }
 
@@ -291,7 +377,7 @@ impl<'a> CArchive<'a> {
     pub fn utf16(&mut self) -> Result<String, Stall> {
         let (n, chars_at) = mfc_strlen(self.d, self.pos)
             .ok_or_else(|| Stall::new("<bad str record>", self.pos, self.map.len()))?;
-        let end = chars_at + n * 2;
+        let end = chars_at.saturating_add(n.saturating_mul(2));
         if end > self.d.len() {
             return Err(Stall::new(
                 "<truncated str record>",
@@ -299,6 +385,9 @@ impl<'a> CArchive<'a> {
                 self.map.len(),
             ));
         }
+        self.charge(end - self.pos)?;
+        // The units, two bytes each, and the text, three at most.
+        self.reserve(n.saturating_mul(5))?;
         let s = decode_utf16le(&self.d[chars_at..end]);
         self.pos = end;
         Ok(s)
@@ -341,7 +430,7 @@ impl<'a> CArchive<'a> {
                 self.depth as usize,
             ));
         }
-        let r = self.read_object_inner();
+        let r = self.charge(1).and_then(|()| self.read_object_inner());
         self.depth -= 1;
         r
     }
@@ -357,7 +446,17 @@ impl<'a> CArchive<'a> {
             return self.skip_object(name, start, index);
         };
         self.map[index] = Slot::Object(read(self)?);
+        self.reserve_boxed(index)?;
         Ok(ReadOutcome::Decoded(Child::Obj(index)))
+    }
+
+    /// Take the memory of what the object at `index` holds behind a box.
+    #[inline(never)]
+    fn reserve_boxed(&self, index: usize) -> Result<(), Stall> {
+        match &self.map[index] {
+            Slot::Object(e) => self.reserve(e.boxed()),
+            _ => Ok(()),
+        }
     }
 
     /// Read a tag and, where it starts an object, give the object its slot.
@@ -415,6 +514,10 @@ impl<'a> CArchive<'a> {
                 return Err(Stall::new("<bad class name>", start, self.map.len()));
             }
             self.pos += namelen;
+            // The slot, the list of classes, the schemas and what is given
+            // back each hold the name.
+            self.reserve(4 * namelen + size_of::<(String, u16)>())?;
+            self.grow::<(String, u32)>(1)?;
             // Phase 0.2: record the stream's own schema declaration for
             // dispatch-time range checks in entity::reader_of.
             self.seen_schemas
@@ -442,6 +545,7 @@ impl<'a> CArchive<'a> {
                     Some(n) => n,
                     None => match (self.map.get(idx), expect) {
                         (Some(Slot::Pad), Some(e)) => {
+                            self.reserve(2 * e.len() + size_of::<(usize, String)>())?;
                             self.map[idx] = Slot::Class(e.to_string());
                             self.bound.push((idx, e.to_string()));
                             e.to_string()
@@ -491,9 +595,14 @@ impl<'a> CArchive<'a> {
                         unique(same_depth)
                     }
                 };
-                let resolved = from_map
-                    .or_else(|| self.seed_classes.get(&idx).cloned())
-                    .or_else(depth_match);
+                let mut resolved = from_map.or_else(|| self.seed_classes.get(&idx).cloned());
+                if resolved.is_none() {
+                    // Every class declared so far is looked at, twice at
+                    // most, and listed.
+                    self.charge(2 * self.classes.len())?;
+                    self.grow::<&String>(2 * self.classes.len())?;
+                    resolved = depth_match();
+                }
                 match resolved {
                     Some(n) => n,
                     None => {
@@ -506,6 +615,7 @@ impl<'a> CArchive<'a> {
         // register the object BEFORE its body (cycle-safe: back-refs to it during
         // the body read resolve to this slot, matching MFC / the Python reference)
         let index = self.map.len();
+        self.reserve(2 * name.len())?; // `name` and the placeholder's
         self.push_slot(Slot::Object(Entity::Other(name.clone())), start)?;
         Ok(Opened::Object { name, start, index })
     }
@@ -535,6 +645,7 @@ impl<'a> CArchive<'a> {
             };
             if let Some(n) = n {
                 if body_start + n <= self.d.len() {
+                    self.reserve(name.len() + size_of::<SkipRecord>())?;
                     self.pos = body_start + n;
                     self.skipped.push(SkipRecord {
                         class: name.clone(),
@@ -606,6 +717,7 @@ pub fn mfc_strlen(d: &[u8], off: usize) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod strlen_tests {
     use super::*;
+    use crate::budget::unlimited;
 
     /// Build a record: marker + escalated length + n×'a' (UTF-16LE).
     fn record(n: usize) -> Vec<u8> {
@@ -626,7 +738,7 @@ mod strlen_tests {
     }
 
     fn read(v: &[u8]) -> String {
-        let mut ar = CArchive::new(v, 0);
+        let mut ar = CArchive::new(v, 0, unlimited());
         ar.utf16().expect("well-formed record")
     }
 
@@ -671,6 +783,7 @@ mod strlen_tests {
 #[cfg(test)]
 mod pid_width_tests {
     use super::*;
+    use crate::budget::unlimited;
     use crate::entity::Entity;
 
     /// `FF FF <schema> <namelen> CVertex` + a body with an arbitrary §4i
@@ -687,7 +800,7 @@ mod pid_width_tests {
     }
 
     fn read_vertex(d: &[u8]) -> Result<(u32, f64, f64, f64), Stall> {
-        let mut ar = CArchive::new(d, 0);
+        let mut ar = CArchive::new(d, 0, unlimited());
         let child = ar.read_object()?;
         match child {
             Child::Obj(idx) => match &ar.map[idx] {
@@ -737,6 +850,7 @@ mod pid_width_tests {
 #[cfg(test)]
 mod skip_tests {
     use super::*;
+    use crate::budget::unlimited;
 
     /// `FF FF <schema> <namelen> <name> <body>` — one new-class record + its
     /// first object's body.
@@ -764,7 +878,7 @@ mod skip_tests {
         let mut d = new_class(1, "CFake", &[9u8; 7]);
         d.extend_from_slice(&new_class(0, "CVertex", &cvertex_body(7, 1.0, 2.0, 3.0)));
 
-        let mut ar = CArchive::new(&d, 0);
+        let mut ar = CArchive::new(&d, 0, unlimited());
         ar.skip_rules.insert("CFake".into(), SkipRule::Fixed(7));
 
         match ar.read_object_outcome().expect("skip, not stall") {
@@ -791,10 +905,71 @@ mod skip_tests {
         }
     }
 
+    /// A class reference the map does not hold is matched against every
+    /// class declared so far, for each such reference.
+    #[test]
+    fn a_reference_looked_up_among_the_classes_is_charged_for_each() {
+        let n = 500;
+        let mut d = Vec::new();
+        for k in 0..n {
+            d.extend_from_slice(&new_class(0, &format!("C{k:04}"), &[]));
+        }
+        let refs_at = d.len();
+        d.extend_from_slice(&0xFFF0u16.to_le_bytes());
+        let budget = crate::budget::Budget::unlimited();
+        let mut ar = CArchive::new(&d, 0, &budget);
+        for k in 0..n {
+            // No reader: the class stays declared, and the walk goes on
+            // behind it.
+            assert_eq!(ar.read_object().unwrap_err().class, format!("C{k:04}"));
+            ar.pos = refs_at / n * (k + 1);
+        }
+        let before = budget.used();
+        assert!(ar.read_object().is_err());
+        assert!(budget.used().0 - before.0 >= 2 * n as u64);
+        assert!(budget.used().1 > before.1);
+    }
+
+    /// A stall for the budget is a stall as any other, and every read after
+    /// it stalls too.
+    #[test]
+    fn a_spent_budget_stalls_every_read() {
+        let d = new_class(0, "CVertex", &cvertex_body(7, 1.0, 2.0, 3.0));
+        let whole = crate::budget::Budget::unlimited();
+        CArchive::new(&d, 0, &whole).read_object().unwrap();
+        let (work, memory) = whole.used();
+        assert!(work > d.len() as u64, "a unit for each byte and object");
+        assert!(memory >= 2 * size_of::<Slot>() as u64, "a class, an object");
+        let options = || crate::ReadOptions::new().work(work).memory(memory);
+        for (o, stops) in [
+            (options(), false),
+            (options().work(work - 1), true),
+            (options().memory(memory - 1), true),
+        ] {
+            let budget = o.budget();
+            let mut ar = CArchive::new(&d, 0, &budget);
+            assert_eq!(ar.read_object().is_err(), stops);
+            assert_eq!(budget.spent().is_some(), stops);
+            if stops {
+                ar.pos = 0;
+                assert_eq!(ar.read_object().unwrap_err().class, OVER_LIMIT);
+            }
+        }
+    }
+
+    /// The map of a continuous walk is not padded past the limit.
+    #[test]
+    fn a_base_past_the_limit_is_not_padded() {
+        let budget = crate::ReadOptions::new().memory(1000).budget();
+        let mut ar = CArchive::new_continuous(&[0, 0], 0, 1 << 20, &budget);
+        assert_eq!(ar.map.len(), 1);
+        assert_eq!(ar.read_object().unwrap_err().class, OVER_LIMIT);
+    }
+
     #[test]
     fn without_a_rule_the_unknown_class_still_stalls() {
         let d = new_class(1, "CFake", &[9u8; 7]);
-        let mut ar = CArchive::new(&d, 0);
+        let mut ar = CArchive::new(&d, 0, unlimited());
         let err = ar.read_object_outcome().unwrap_err();
         assert_eq!(err.class, "CFake");
         assert_eq!(ar.pos, 0, "rewound so the caller sees the tag");
@@ -819,7 +994,7 @@ mod skip_tests {
             Some(4 + n)
         }
 
-        let mut ar = CArchive::new(&d, 0);
+        let mut ar = CArchive::new(&d, 0, unlimited());
         ar.skip_rules
             .insert("CBlob".into(), SkipRule::Dynamic(blob_len));
 
@@ -836,7 +1011,7 @@ mod skip_tests {
     #[test]
     fn oversized_fixed_rule_stalls_instead_of_panicking() {
         let d = new_class(1, "CFake", &[9u8; 3]); // only 3 body bytes present
-        let mut ar = CArchive::new(&d, 0);
+        let mut ar = CArchive::new(&d, 0, unlimited());
         ar.skip_rules.insert("CFake".into(), SkipRule::Fixed(400));
         let err = ar.read_object_outcome().unwrap_err();
         assert_eq!(err.class, "CFake");

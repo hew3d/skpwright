@@ -35,6 +35,8 @@
 //! anchoring surprise makes the caller fall back to the old arithmetic —
 //! loudly, via a diagnostic, never silently.
 
+use crate::budget::Budget;
+
 /// One walked material record: its slot offset relative to material 0.
 pub(crate) struct MatSlot {
     pub rel: usize,
@@ -56,10 +58,10 @@ pub(crate) struct MatSlot {
 /// consumed count back from there. `None` on any structural surprise (a
 /// stall, a non-material element, or the walk not ending at the layer
 /// list) — the caller falls back to the byte-scan walk below.
-pub(crate) fn walk_archive(d: &[u8], base: usize) -> Option<Vec<MatSlot>> {
+pub(crate) fn walk_archive(d: &[u8], base: usize, budget: &Budget) -> Option<Vec<MatSlot>> {
     use crate::carchive::{CArchive, Child, Slot};
     use crate::entity::Entity;
-    let decl = find(d, b"\x09\x00CMaterial")?;
+    let decl = find(d, b"\x09\x00CMaterial", budget)?;
     if decl < 8 || &d[decl - 4..decl - 2] != b"\xff\xff" {
         return None;
     }
@@ -67,11 +69,11 @@ pub(crate) fn walk_archive(d: &[u8], base: usize) -> Option<Vec<MatSlot>> {
     if count == 0 || count > 100_000 {
         return None;
     }
-    let mut ar = CArchive::new_continuous(d, decl - 4, 0);
-    ar.ctx = crate::ctx::Ctx::of(d);
+    let mut ar = CArchive::new_continuous(d, decl - 4, 0, budget);
+    ar.ctx = crate::ctx::Ctx::of_within(d, budget);
     ar.calibrating = true;
     let first_slot = ar.map.len();
-    let mut recs: Vec<(usize, String, Option<usize>)> = Vec::with_capacity(count);
+    let mut recs: Vec<(usize, String, Option<usize>)> = Vec::new();
     for _ in 0..count {
         match ar.read_object_expect("CMaterial") {
             Ok(Child::Obj(i)) => match &ar.map[i] {
@@ -81,6 +83,12 @@ pub(crate) fn walk_archive(d: &[u8], base: usize) -> Option<Vec<MatSlot>> {
                         Child::Obj(j) if *j > i => Some(*j),
                         _ => None,
                     };
+                    // The name, the record and the slot made of it. A
+                    // reference of two bytes can name a material again.
+                    budget.copy(name.len()).ok()?;
+                    budget
+                        .reserve_of::<((usize, String, Option<usize>), MatSlot)>(1)
+                        .ok()?;
                     recs.push((i, name.clone(), dib_slot));
                 }
                 _ => return None,
@@ -93,7 +101,7 @@ pub(crate) fn walk_archive(d: &[u8], base: usize) -> Option<Vec<MatSlot>> {
     // few bytes.
     let end = ar.pos;
     let tail = d.get(end..(end + 24).min(d.len()))?;
-    let clayer = find(tail, b"\xff\xff\x02\x00\x06\x00CLayer")?;
+    let clayer = find(tail, b"\xff\xff\x02\x00\x06\x00CLayer", budget)?;
     if clayer < 8 {
         return None;
     }
@@ -120,8 +128,8 @@ pub(crate) fn walk_archive(d: &[u8], base: usize) -> Option<Vec<MatSlot>> {
 /// in file order, when the region parses record-adjacent END TO END
 /// (count records + 3-byte footer + a plausible layer count). `None` on
 /// any structural surprise.
-pub(crate) fn walk_region(d: &[u8]) -> Option<Vec<MatSlot>> {
-    let decl = find(d, b"\x09\x00CMaterial")?;
+pub(crate) fn walk_region(d: &[u8], budget: &Budget) -> Option<Vec<MatSlot>> {
+    let decl = find(d, b"\x09\x00CMaterial", budget)?;
     if decl < 8 || &d[decl - 4..decl - 2] != b"\xff\xff" {
         return None;
     }
@@ -129,8 +137,10 @@ pub(crate) fn walk_region(d: &[u8]) -> Option<Vec<MatSlot>> {
     if count == 0 || count > 100_000 {
         return None;
     }
+    // The records lie one after the other: every byte is read once.
+    budget.charge(d.len()).ok()?;
     let mut p = decl + 2 + 9; // past namelen + "CMaterial"
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::new();
     let mut rel = 0usize;
 
     // Attribute objects parsed at the END of record k's byte span number
@@ -146,9 +156,10 @@ pub(crate) fn walk_region(d: &[u8]) -> Option<Vec<MatSlot>> {
         let dib_at = rel; // an inline dib takes the record's next owned slot
         let mut dibs = 0usize;
         let mut attrs = 0usize;
-        let (name, np) = record(d, p, &mut dibs, &mut attrs)?;
+        let (name, np) = record(d, p, &mut dibs, &mut attrs, budget)?;
         rel += dibs;
         pending_attrs = attrs;
+        budget.reserve_of::<MatSlot>(1).ok()?;
         out.push(MatSlot {
             rel: start_rel,
             name,
@@ -169,15 +180,21 @@ pub(crate) fn walk_region(d: &[u8]) -> Option<Vec<MatSlot>> {
 /// Parse ONE record starting at its name marker; returns the offset just
 /// past its tail. Bumps `rel` once per additional OWNED object (inline
 /// dib, new holder, attribute object).
-fn record(d: &[u8], mut p: usize, dibs: &mut usize, attrs: &mut usize) -> Option<(String, usize)> {
-    let (name, np) = utf16(d, p)?;
+fn record(
+    d: &[u8],
+    mut p: usize,
+    dibs: &mut usize,
+    attrs: &mut usize,
+    budget: &Budget,
+) -> Option<(String, usize)> {
+    let (name, np) = utf16(d, p, budget)?;
     p = np;
 
     if d.get(p..p + 2)? == b"\x00\x00" {
         // solid: 00 00 + RGBA + emptystr + 8B + opacity
         p += 2 + 4;
-        let (s, np) = utf16(d, p)?;
-        if !s.is_empty() {
+        let (len, np) = utf16_end(d, p)?;
+        if len != 0 {
             return None;
         }
         p = np + 8 + 8;
@@ -203,12 +220,11 @@ fn record(d: &[u8], mut p: usize, dibs: &mut usize, attrs: &mut usize) -> Option
             p += 2;
         }
         p += 16; // applied size w + h
-        let (_fname, np) = utf16(d, p)?;
-        p = np;
-        // rich tail: avg + 00 + avg2 + emptystr + u32 + 4B + opacity f64
+        p = utf16_end(d, p)?.1; // the filename
+                                // rich tail: avg + 00 + avg2 + emptystr + u32 + 4B + opacity f64
         p += 4 + 1 + 4;
-        let (s, np) = utf16(d, p)?;
-        if !s.is_empty() {
+        let (len, np) = utf16_end(d, p)?;
+        if len != 0 {
             return None;
         }
         p = np + 4 + 4 + 8;
@@ -244,12 +260,11 @@ fn record(d: &[u8], mut p: usize, dibs: &mut usize, attrs: &mut usize) -> Option
             }
             *attrs += 1; // one CAttributeNamed dict
             p += 3 + 4; // preamble + 4B
-            let (_dict, np) = utf16(d, p)?;
-            p = np;
+            p = utf16_end(d, p)?.1; // the dictionary's name
             loop {
-                let (key, np) = utf16(d, p)?;
+                let (key_len, np) = utf16_end(d, p)?;
                 p = np;
-                if key.is_empty() {
+                if key_len == 0 {
                     break;
                 }
                 let t = *d.get(p)?;
@@ -275,7 +290,7 @@ pub(crate) fn attr_value_end(d: &[u8], p: usize, t: u8, depth: u32) -> Option<us
         0x14 => Some(p + 104),
         0x06 | 0x0c => Some(p + 8),
         0x07 => Some(p + 1),
-        0x0a => utf16(d, p).map(|(_, np)| np),
+        0x0a => utf16_end(d, p).map(|(_, np)| np),
         0x0b => {
             let n = u32le(d, p)? as usize;
             if n > 1_000_000 {
@@ -296,17 +311,24 @@ pub(crate) fn attr_value_end(d: &[u8], p: usize, t: u8, depth: u32) -> Option<us
 /// placing every referenced slot on a material. `refs` are the distinct
 /// face material back-ref slots; `bound` is an exclusive upper bound for
 /// material slots (the pre-model slot count on the continuous path).
+/// A unit is charged for each reference tried under each shift.
 pub(crate) fn links_from_walk(
     slots: &[MatSlot],
     refs: &[u16],
     bound: usize,
+    budget: &Budget,
 ) -> Option<Vec<(u16, usize)>> {
     if slots.is_empty() || refs.is_empty() {
         return None;
     }
+    // The slots, once in a list and once in a table.
+    budget.charge(slots.len() + refs.len()).ok()?;
+    budget.reserve_of::<[usize; 3]>(slots.len()).ok()?;
     let rels: Vec<usize> = slots.iter().map(|s| s.rel).collect();
+    let at: std::collections::HashSet<usize> = rels.iter().copied().collect();
+    let rmax = *rels.iter().max()?;
     let rmin = *refs.iter().min()? as usize;
-    let mut solutions: Vec<usize> = Vec::new();
+    let mut solution: Option<usize> = None;
     for &r in &rels {
         let Some(shift) = rmin.checked_sub(r) else {
             continue;
@@ -314,20 +336,23 @@ pub(crate) fn links_from_walk(
         if shift == 0 {
             continue; // slot 0 is the MFC null index
         }
-        let set: std::collections::BTreeSet<usize> = rels.iter().map(|&x| x + shift).collect();
-        if refs.iter().all(|&q| set.contains(&(q as usize)))
-            && rels.iter().all(|&x| x + shift < bound)
-        {
-            solutions.push(shift);
+        if solution == Some(shift) || rmax + shift >= bound {
+            continue;
+        }
+        // No reference is below `rmin`, so none is below the shift.
+        let landed = refs
+            .iter()
+            .position(|&q| !at.contains(&(q as usize - shift)));
+        budget.charge(landed.map_or(refs.len(), |k| k + 1)).ok()?;
+        if landed.is_none() {
+            if solution.is_some() {
+                // Multiple fits: ambiguous — refuse rather than guess.
+                return None;
+            }
+            solution = Some(shift);
         }
     }
-    solutions.sort_unstable();
-    solutions.dedup();
-    let &shift = match solutions.as_slice() {
-        [one] => one,
-        // Multiple fits: ambiguous — refuse rather than guess.
-        _ => return None,
-    };
+    let shift = solution?;
     Some(
         rels.iter()
             .enumerate()
@@ -336,7 +361,8 @@ pub(crate) fn links_from_walk(
     )
 }
 
-fn find(d: &[u8], needle: &[u8]) -> Option<usize> {
+fn find(d: &[u8], needle: &[u8], budget: &Budget) -> Option<usize> {
+    budget.charge(d.len()).ok()?;
     d.windows(needle.len()).position(|w| w == needle)
 }
 
@@ -349,11 +375,18 @@ fn u32le(d: &[u8], p: usize) -> Option<u32> {
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// UTF-16 string record at exactly `p` -> (string, end offset).
-fn utf16(d: &[u8], p: usize) -> Option<(String, usize)> {
+/// UTF-16 string record at exactly `p` -> (its characters, end offset).
+fn utf16_end(d: &[u8], p: usize) -> Option<(usize, usize)> {
     let (n, chars_at) = crate::carchive::mfc_strlen(d, p)?;
-    let end = chars_at + n * 2;
-    let raw = d.get(chars_at..end)?;
+    let end = chars_at.checked_add(n.checked_mul(2)?)?;
+    (end <= d.len()).then_some((n, end))
+}
+
+/// UTF-16 string record at exactly `p` -> (string, end offset).
+fn utf16(d: &[u8], p: usize, budget: &Budget) -> Option<(String, usize)> {
+    let (n, end) = utf16_end(d, p)?;
+    budget.reserve(3 * n).ok()?; // three bytes a character at most
+    let raw = &d[end - 2 * n..end];
     let s: String = char::decode_utf16(
         raw.as_chunks::<2>()
             .0
@@ -368,6 +401,7 @@ fn utf16(d: &[u8], p: usize) -> Option<(String, usize)> {
 #[cfg(test)]
 mod specs {
     use super::*;
+    use crate::budget::unlimited;
     use std::path::Path;
 
     fn corpus(name: &str) -> Vec<u8> {
@@ -387,14 +421,14 @@ mod specs {
             ("house.skp", 9),
         ] {
             let d = corpus(file);
-            let slots = walk_region(&d).unwrap_or_else(|| panic!("{file} must walk"));
+            let slots = walk_region(&d, unlimited()).unwrap_or_else(|| panic!("{file} must walk"));
             assert_eq!(slots.len(), mats, "{file} material count");
             eprintln!("{file}: last rel {}", slots.last().unwrap().rel);
         }
         // house.skp's dib layout: five inline dibs, each on the slot after
         // its material; the shared "[Wood Floor Light]1" (rel 11) owns
         // none — its back-ref 23 lands on rel 6 under the file's anchor 17.
-        let slots = walk_region(&corpus("house.skp")).unwrap();
+        let slots = walk_region(&corpus("house.skp"), unlimited()).unwrap();
         let dibs: Vec<(usize, Option<usize>)> = slots.iter().map(|s| (s.rel, s.dib_rel)).collect();
         assert_eq!(
             dibs,
@@ -425,15 +459,16 @@ mod specs {
             "material-one-face.skp",
         ] {
             let d = corpus(file);
-            let base = match crate::walk2::walk(&d) {
+            let base = match crate::walk2::walk(&d, crate::budget::unlimited()) {
                 Ok(cw) => cw.base,
                 Err(e) => panic!(
                     "{file} walks continuously ({} @0x{:x}: {})",
                     e.stage, e.at, e.detail
                 ),
             };
-            let region = walk_region(&d).unwrap();
-            let archive = walk_archive(&d, base).unwrap_or_else(|| panic!("{file} archive walk"));
+            let region = walk_region(&d, unlimited()).unwrap();
+            let archive = walk_archive(&d, base, unlimited())
+                .unwrap_or_else(|| panic!("{file} archive walk"));
             assert_eq!(archive.len(), region.len(), "{file} record count");
             let anchor = archive[0].rel - region[0].rel;
             assert!(anchor > 0, "{file} anchor");
@@ -449,8 +484,11 @@ mod specs {
             }
         }
         let house = corpus("house.skp");
-        let base = crate::walk2::walk(&house).ok().unwrap().base;
-        assert_eq!(walk_archive(&house, base).unwrap()[0].rel, 17);
+        let base = crate::walk2::walk(&house, crate::budget::unlimited())
+            .ok()
+            .unwrap()
+            .base;
+        assert_eq!(walk_archive(&house, base, unlimited()).unwrap()[0].rel, 17);
     }
 
     /// The 10.6 MB production model: all 81 manager materials walk
@@ -462,7 +500,7 @@ mod specs {
         let Ok(d) = std::fs::read(p) else {
             return;
         };
-        let slots = walk_region(&d).expect("theater walks");
+        let slots = walk_region(&d, unlimited()).expect("theater walks");
         assert_eq!(slots.len(), 78);
         assert_eq!(slots.last().unwrap().rel, 92);
     }
@@ -488,10 +526,29 @@ mod specs {
             },
         ];
         // refs {20, 23} fit ONLY shift 20 (mat0->20, mat2->23).
-        let links = links_from_walk(&slots, &[20, 23], 100).expect("unique");
+        let links = links_from_walk(&slots, &[20, 23], 100, unlimited()).expect("unique");
         assert!(links.contains(&(20, 0)));
         assert!(links.contains(&(23, 2)));
         // refs {22} fits shifts 20 AND 22 and 19 -> ambiguous -> None.
-        assert!(links_from_walk(&slots, &[22], 100).is_none());
+        assert!(links_from_walk(&slots, &[22], 100, unlimited()).is_none());
+    }
+
+    /// Dense slots under dense references take a turn for each pair.
+    #[test]
+    fn anchoring_is_charged_for_each_reference_tried() {
+        let slot = |rel| MatSlot {
+            rel,
+            name: String::new(),
+            dib_rel: None,
+        };
+        let slots: Vec<MatSlot> = (0..1000).map(slot).collect();
+        // The last reference lands under no shift.
+        let refs: Vec<u16> = (1000..1500).chain([5000]).collect();
+        let budget = crate::budget::Budget::unlimited();
+        assert!(links_from_walk(&slots, &refs, 10_000, &budget).is_none());
+        assert!(budget.used().0 > 500 * 500);
+        let small = crate::ReadOptions::new().work(10_000).budget();
+        assert!(links_from_walk(&slots, &refs, 10_000, &small).is_none());
+        assert!(small.spent().is_some());
     }
 }

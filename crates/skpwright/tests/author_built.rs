@@ -210,7 +210,7 @@ fn check(read: &Model, what: &str) {
         .map(|v| v[0].max(v[1]).max(v[2]))
         .fold(0.0f64, f64::max);
     assert!((far - 0.5).abs() < 1e-12, "{what}: half a metre, got {far}");
-    let scene = read.scene();
+    let scene = read.scene().unwrap();
     assert_eq!(scene.len(), 2, "{what}: scene nodes");
     let mut xs: Vec<f64> = scene.iter().map(|n| n.world[3]).collect();
     xs.sort_by(|a, b| a.partial_cmp(b).unwrap());

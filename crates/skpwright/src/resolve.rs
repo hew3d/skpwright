@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use crate::budget::Budget;
 use crate::carchive::{Child, Slot};
 use crate::entity::Entity;
 
@@ -32,8 +33,21 @@ pub struct Resolution {
 /// edge-use parent → `CLoop`) — crucially *not* descending into an edge-use's
 /// edge, so edges reachable only via a back-ref contribute no constraints
 /// (matching the Python reference).
-pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
+///
+/// A unit is charged for each object and child visited, and for each turn of
+/// the vote; where the budget is spent nothing is resolved.
+pub(crate) fn resolve(map: &[Slot], objs: &[Child], budget: &Budget) -> Resolution {
+    vote(map, objs, budget).unwrap_or(Resolution {
+        satisfied: 0,
+        constraints: 0,
+        base: None,
+    })
+}
+
+fn vote(map: &[Slot], objs: &[Child], budget: &Budget) -> Option<Resolution> {
     let pool = map;
+    budget.charge(objs.len()).ok()?;
+    budget.reserve_of::<usize>(objs.len()).ok()?;
     let mut cons: Vec<(usize, &'static str)> = Vec::new();
     let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut stack: Vec<usize> = objs
@@ -54,6 +68,19 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
             Some(Slot::Object(e)) => e,
             _ => continue,
         };
+        // What the object names, each a constraint or an object to visit.
+        let names = match e {
+            Entity::Edge { .. } => 3,
+            Entity::Face { loops, .. } => loops.len(),
+            Entity::Loop { edge_uses, .. } => edge_uses.len(),
+            Entity::EdgeUse { .. } => 2,
+            _ => 0,
+        };
+        budget.charge(1 + names).ok()?;
+        budget.reserve_of::<usize>(1).ok()?;
+        budget
+            .reserve_of::<(usize, (usize, &'static str))>(names)
+            .ok()?;
         match e {
             Entity::Edge { v0, v1, curve, .. } => {
                 for c in [v0, v1] {
@@ -97,6 +124,8 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
 
     // pool positions by class (0-based over map[1..], matching the Python slice).
     let slice = &pool[1.min(pool.len())..];
+    budget.charge(slice.len()).ok()?;
+    budget.reserve_of::<usize>(slice.len()).ok()?;
     let mut pos_by_cls: HashMap<&str, Vec<usize>> = HashMap::new();
     for (k, slot) in slice.iter().enumerate() {
         if let Slot::Object(e) = slot {
@@ -162,6 +191,9 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
                 .filter(|(i, _)| *i != si)
                 .map(|(_, &v)| v)
                 .collect();
+            budget
+                .charge(ks.len().saturating_mul(1 + checks.len()))
+                .ok()?;
             let need = checks.len().div_ceil(2);
             let candidates: Vec<i64> = ks
                 .iter()
@@ -171,6 +203,13 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
             if candidates.is_empty() {
                 continue;
             }
+            // The candidates, the tally and the votes for them.
+            budget
+                .charge(candidates.len().saturating_mul(voters.len()))
+                .ok()?;
+            budget
+                .reserve_of::<(i64, (i64, u32), (i64, u32), i64)>(candidates.len())
+                .ok()?;
             let mut tally: Vec<(i64, u32)> = candidates
                 .iter()
                 .map(|&base| {
@@ -195,13 +234,16 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
     if !decided {
         for (r, t) in &voters {
             if let Some(ks) = pos_by_cls.get(t) {
+                budget.charge(ks.len()).ok()?;
                 for &k in ks {
                     let base = *r as i64 - k as i64;
-                    let e = votes.entry(base).or_insert_with(|| {
-                        order.push(base);
-                        0
-                    });
-                    *e += 1;
+                    if let Some(n) = votes.get_mut(&base) {
+                        *n += 1;
+                        continue;
+                    }
+                    budget.reserve_of::<((i64, u32), i64)>(1).ok()?;
+                    votes.insert(base, 1);
+                    order.push(base);
                 }
             }
         }
@@ -221,6 +263,7 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
 
     let mut satisfied = 0usize;
     if let Some(base) = base {
+        budget.charge(cons.len()).ok()?;
         for (r, t) in &cons {
             let j = *r as i64 - base;
             if j >= 0 && (j as usize) < slice.len() {
@@ -232,9 +275,43 @@ pub fn resolve(map: &[Slot], objs: &[Child]) -> Resolution {
             }
         }
     }
-    Resolution {
+    Some(Resolution {
         satisfied,
         constraints: cons.len(),
         base,
+    })
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    /// Edges whose ends are references, and as many vertices: every
+    /// reference votes for every vertex.
+    #[test]
+    fn a_vote_is_charged_for_each_turn() {
+        let d = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017/house.skp"),
+        )
+        .unwrap();
+        let open = Budget::unlimited();
+        let runs = crate::walk::walk_definitions(&d, &open);
+        let run = runs.iter().max_by_key(|r| r.count("CVertex")).unwrap();
+        let whole = Budget::unlimited();
+        let found = resolve(&run.map, &run.objs, &whole);
+        assert!(found.base.is_some() && found.satisfied > 0);
+        let (work, memory) = whole.used();
+        assert!(work > (found.constraints * run.count("CVertex") / 4) as u64);
+        for k in 0..32 {
+            for o in [
+                crate::ReadOptions::new().work(work / 32 * k),
+                crate::ReadOptions::new().memory(memory / 32 * k),
+            ] {
+                let budget = o.budget();
+                let stopped = resolve(&run.map, &run.objs, &budget);
+                assert!(budget.spent().is_some());
+                assert_eq!((stopped.base, stopped.constraints), (None, 0));
+            }
+        }
     }
 }

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use crate::budget::Budget;
 use crate::carchive::{CArchive, Child, Slot};
 
 const GEOM_CLASSES: [&[u8]; 6] = [
@@ -156,9 +157,12 @@ fn pid_field(d: &[u8], p: usize) -> Option<(u32, usize)> {
     Some((pid, 3 + width))
 }
 
-fn candidate_headers(d: &[u8]) -> Vec<Hdr> {
+fn candidate_headers(d: &[u8], budget: &Budget) -> Vec<Hdr> {
     let mut out = Vec::new();
     let n = d.len();
+    if budget.charge(n).is_err() {
+        return out;
+    }
     let mut off = 0usize;
     while off + 7 <= n {
         let v = u16::from_le_bytes([d[off], d[off + 1]]);
@@ -166,6 +170,9 @@ fn candidate_headers(d: &[u8]) -> Vec<Hdr> {
         // shadows this pattern for 5- and 7-char class names (§4i).
         if (v & 0x8000) != 0 && v != 0xFFFF {
             if let Some((pid, flen)) = pid_field(d, off + 2) {
+                if budget.reserve_of::<Hdr>(1).is_err() {
+                    break;
+                }
                 out.push(Hdr {
                     off,
                     tag: v,
@@ -185,12 +192,20 @@ fn candidate_headers(d: &[u8]) -> Vec<Hdr> {
 /// classify by bytes not by hardcoded values). Statistics run over ALL
 /// entity headers (Phase 0.6) — the content rules are self-validating, so
 /// no pid/cluster pre-filter is needed.
-pub fn detect_geometry_tags(d: &[u8]) -> HashMap<usize, String> {
+fn detect_geometry_tags(d: &[u8], budget: &Budget) -> HashMap<usize, String> {
     let mut verts: HashMap<usize, u32> = HashMap::new();
     let mut edges: HashMap<usize, u32> = HashMap::new();
     let mut tags: HashMap<usize, String> = HashMap::new();
 
-    let entities = candidate_headers(d);
+    let entities = candidate_headers(d, budget);
+    // Two passes over the headers. Each names three tags at most, and a
+    // table holds a tag once.
+    let rows = (3 * entities.len()).min(0x8000);
+    let row = size_of::<(usize, String)>() + 2 * size_of::<(usize, u32)>() + "CEdgeUse".len();
+    let paid = budget.charge(2 * entities.len());
+    if paid.and_then(|()| budget.reserve(rows * row)).is_err() {
+        return tags;
+    }
 
     // Pass 1: vertices (coordinate sanity) and faces (unit normal + loop tag).
     for &Hdr {
@@ -297,10 +312,14 @@ fn lazy_def_start(d: &[u8], body_off: usize, back: usize) -> Option<usize> {
     None
 }
 
+/// How far before a body a lazy class definition can start.
+const LAZY_BACK: usize = 48;
+
 /// Start of the user-geometry entity stream (handles top-level class-ref
 /// geometry and component-definition geometry that begins with lazy class defs).
-fn geometry_start(d: &[u8]) -> Option<usize> {
+fn geometry_start(d: &[u8], budget: &Budget) -> Option<usize> {
     let n = d.len();
+    budget.charge(n).ok()?;
     let mut markers: Vec<(usize, usize)> = Vec::new();
     let mut off = 0usize;
     while off + 5 <= n {
@@ -310,7 +329,13 @@ fn geometry_start(d: &[u8]) -> Option<usize> {
             // bit 2 set) carry no upper heuristic.
             let plausible = !(0x4000..=0xFFFF).contains(&pid);
             if plausible {
-                if let Some(lazy) = lazy_def_start(d, off, 48) {
+                // The bytes looked back over, and the marker with its place
+                // in a cluster of its own.
+                budget.charge(LAZY_BACK).ok()?;
+                budget
+                    .reserve_of::<((usize, usize), Vec<(usize, usize)>, (usize, usize))>(1)
+                    .ok()?;
+                if let Some(lazy) = lazy_def_start(d, off, LAZY_BACK) {
                     markers.push((lazy, off));
                 } else if off >= 2 {
                     let tag = u16le(d, off - 2).unwrap_or(0);
@@ -389,8 +414,11 @@ fn header_pid(d: &[u8], p: usize) -> Option<u32> {
 /// This finds definition lists the densest-cluster heuristic provably
 /// misses (mixed-definition's "0.5 box" @0x2f01, long-name @0x2795,
 /// attributes @0x82e7, soft-smooth-edges' stale def @0x2657).
-fn list_candidates(d: &[u8]) -> Vec<usize> {
+fn list_candidates(d: &[u8], budget: &Budget) -> Vec<usize> {
     let mut out = Vec::new();
+    if budget.charge(d.len()).is_err() {
+        return out;
+    }
     for p in 12..d.len().saturating_sub(7) {
         if list_frame(d, p).is_none() {
             continue;
@@ -402,6 +430,9 @@ fn list_candidates(d: &[u8]) -> Vec<usize> {
         }
         if header_pid(d, p).is_none() {
             continue;
+        }
+        if budget.reserve_of::<usize>(1).is_err() {
+            break;
         }
         out.push(p);
     }
@@ -422,19 +453,27 @@ fn is_header(d: &[u8], p: usize) -> bool {
     lazy_header_pid(d, p).is_some()
 }
 
-/// Next header offset in `[from, from+window)`, if any.
-fn next_header(d: &[u8], from: usize, window: usize) -> Option<usize> {
+/// Next header offset in `[from, from+window)`, if any; a unit for each
+/// offset looked at, and none found where the budget is spent.
+fn next_header(d: &[u8], from: usize, window: usize, budget: &Budget) -> Option<usize> {
     let end = (from + window).min(d.len());
-    (from..end).find(|&p| is_header(d, p))
+    let found = (from..end).find(|&p| is_header(d, p));
+    budget
+        .charge(found.map_or(end, |p| p + 1).saturating_sub(from))
+        .ok()?;
+    found
 }
 
 /// Walk EVERY definition's geometry (each with a fresh archive — back-refs are
-/// definition-local). Returns one [`Run`] per geometry run.
-pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
-    let seed = detect_geometry_tags(d);
+/// definition-local). Returns one [`Run`] per geometry run, and those read
+/// so far where the budget is spent.
+pub(crate) fn walk_definitions(d: &[u8], budget: &Budget) -> Vec<Run> {
+    let mut seed = detect_geometry_tags(d, budget);
     // One context for the whole file (Phase 0.1); every per-run archive
     // carries it so body readers can consult the file's declared schemas.
-    let ctx = crate::ctx::Ctx::of(d);
+    // It and the tags are lent to each run in turn: a copy a run would be
+    // quadratic, the class table being as long as the file states.
+    let mut ctx = crate::ctx::Ctx::of_within(d, budget);
     let mut results = Vec::new();
     let n = d.len();
     if n < 7 {
@@ -445,12 +484,12 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
     // unconsumed candidate — so every signature-bearing list is visited.
     // The densest-cluster heuristic survives only as the anchor of last
     // resort, RECORDED as Diagnostic::HeuristicAnchor.
-    let candidates = list_candidates(d);
+    let candidates = list_candidates(d, budget);
     let mut anchor_fallback: Vec<crate::Diagnostic> = Vec::new();
     let mut pos = match candidates.first().copied() {
         Some(a) => Some(a),
         None => {
-            let c = geometry_start(d);
+            let c = geometry_start(d, budget);
             if let Some(at) = c {
                 anchor_fallback.push(crate::Diagnostic::HeuristicAnchor { at });
             }
@@ -462,10 +501,16 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
         if p >= n - 7 || seen.contains(&p) {
             break;
         }
+        // The run, its first slot, and the notes that are its own: framing,
+        // anchor and truncation.
+        let own = size_of::<(Run, Slot, usize)>() + 3 * size_of::<crate::Diagnostic>();
+        if budget.charge(1).and_then(|()| budget.reserve(own)).is_err() {
+            break;
+        }
         seen.insert(p);
-        let mut ar = CArchive::new(d, p);
-        ar.seed_classes = seed.clone();
-        ar.ctx = ctx.clone();
+        let mut ar = CArchive::new(d, p, budget);
+        ar.seed_classes = std::mem::take(&mut seed);
+        ar.ctx = ctx.take();
         let mut objs = Vec::new();
         let mut diagnostics: Vec<crate::Diagnostic> = Vec::new();
         // Phase 1.1: structural framing. When the file declares the list's
@@ -480,17 +525,22 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
                                                   // Phase 1.2: only a structurally framed list has a trustworthy
                                                   // declared owner index (both come from the same prelude).
         let def_index = frame.and_then(|_| list_decl(d, p));
-        let budget = frame.unwrap_or(usize::MAX);
-        while objs.len() < budget && ar.pos < n - 7 {
+        let declared = frame.unwrap_or(usize::MAX);
+        while objs.len() < declared && budget.spent().is_none() && ar.pos < n - 7 {
             if !is_header(d, ar.pos) {
-                match next_header(d, ar.pos + 1, 31) {
+                match next_header(d, ar.pos + 1, 31, budget) {
                     // range(pos+1, pos+32) => window of 31 past pos+1
                     Some(nx) => ar.pos = nx,
                     None => break,
                 }
             }
             match ar.read_object() {
-                Ok(c) => objs.push(c),
+                Ok(c) => {
+                    if budget.reserve_of::<Child>(1).is_err() {
+                        break;
+                    }
+                    objs.push(c)
+                }
                 Err(stall) => {
                     // Phase 0.4: a stall mid-run is a recorded event, never a
                     // silent end. The stream physically ending is Truncated;
@@ -507,8 +557,12 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
                     // ar.pos ahead of stall.pos) — guarantees every resync
                     // moves strictly forward, so this cannot loop.
                     let scan_from = stall.pos.max(ar.pos) + 1;
-                    match next_header(d, scan_from, RESYNC_WINDOW) {
+                    match next_header(d, scan_from, RESYNC_WINDOW, budget) {
                         Some(nx) => {
+                            let note = size_of::<crate::Diagnostic>() + stall.class.len();
+                            if budget.reserve(note).is_err() {
+                                break;
+                            }
                             diagnostics.push(crate::Diagnostic::Resync {
                                 at: stall.pos,
                                 resumed_at: nx,
@@ -521,6 +575,8 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
                 }
             }
         }
+        seed = std::mem::take(&mut ar.seed_classes);
+        ctx = ar.ctx.take();
         // Phase 0.3 skips taken during this run become diagnostics too.
         diagnostics.extend(ar.skipped.iter().map(|s| crate::Diagnostic::Skipped {
             class: s.class.clone(),
@@ -543,11 +599,14 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
         // (`candidates` is in file order, so the first one past `end` is a
         // binary search away; a linear scan here grew with the number of
         // lists in the file.)
-        pos = next_header(d, end + 1, 1499).or_else(|| {
+        pos = next_header(d, end + 1, 1499, budget).or_else(|| {
             candidates
                 .get(candidates.partition_point(|&c| c <= end))
                 .copied()
         });
+        if budget.spent().is_some() {
+            break;
+        }
     }
     results
 }
@@ -555,6 +614,7 @@ pub fn walk_definitions(d: &[u8]) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budget::unlimited;
 
     #[test]
     fn pid_field_follows_the_presence_bitmask() {
@@ -596,7 +656,7 @@ mod tests {
         d.extend_from_slice(&[0u8; 24]);
         assert!(is_header(&d, 0), "lazy-def header must still match");
         assert!(
-            candidate_headers(&d).is_empty(),
+            candidate_headers(&d, unlimited()).is_empty(),
             "a new-class record must never be scanned as a class-ref entity"
         );
     }
@@ -607,8 +667,148 @@ mod tests {
         let mut d = vec![0x1e, 0x80, 0x00, 0x00, 0x07, 0x7a, 0x26, 0x01];
         d.extend_from_slice(&[0u8; 8]);
         assert!(is_header(&d, 0));
-        let hs = candidate_headers(&d);
+        let hs = candidate_headers(&d, unlimited());
         assert_eq!(hs.len(), 1);
         assert_eq!((hs[0].tag, hs[0].pid, hs[0].len), (0x801e, 75_386, 8));
+    }
+}
+
+/// The limits of a read by the byte scan, over all of its passes.
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::{Diagnostic, ErrorKind, RawModel, ReadOptions};
+
+    fn corpus(name: &str) -> Vec<u8> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../corpus/2017")
+            .join(name);
+        std::fs::read(path).unwrap()
+    }
+
+    /// The file with its layer class misnamed, which the grammar and the
+    /// walk refuse and the byte scan reads.
+    fn refused(name: &str) -> Vec<u8> {
+        let mut d = corpus(name);
+        let class = b"\x06\x00CLayer";
+        let at = d.windows(class.len()).position(|w| w == class).unwrap();
+        d[at + 3] = b'X';
+        d
+    }
+
+    fn read(d: &[u8], o: &ReadOptions) -> Result<RawModel, crate::Error> {
+        RawModel::parse_within(d, &o.budget())
+    }
+
+    /// What a read of `d` by the byte scan uses.
+    fn used(d: &[u8]) -> (u64, u64) {
+        let budget = Budget::unlimited();
+        let m = RawModel::parse_within(d, &budget).unwrap();
+        let fell = |x: &Diagnostic| matches!(x, Diagnostic::ContinuousFallback { .. });
+        assert!(m.diagnostics.iter().any(fell), "{:?}", m.diagnostics);
+        budget.used()
+    }
+
+    /// Limits spread over what a read takes, the last one short of it by 1.
+    fn below(whole: u64) -> impl Iterator<Item = u64> {
+        (0..48).map(move |k| whole / 48 * k).chain([whole - 1])
+    }
+
+    #[test]
+    fn a_byte_scan_under_its_cost_is_a_limit() {
+        let names = [
+            "box.skp",
+            "two-components.skp",
+            "two-scenes.skp",
+            "attributes.skp",
+            "style-sketchy.skp",
+            "house.skp",
+        ];
+        for name in names {
+            let d = refused(name);
+            let (work, memory) = used(&d);
+            let none = || ReadOptions::new().work(u64::MAX).memory(u64::MAX);
+            let limits = (below(work).map(|n| none().work(n)))
+                .chain(below(memory).map(|n| none().memory(n)));
+            for o in limits {
+                match read(&d, &o) {
+                    Ok(_) => panic!("{name}: a model at {o:?} of {work}, {memory}"),
+                    Err(e) => assert_eq!(e.kind(), ErrorKind::Limit, "{name} {o:?}: {e}"),
+                }
+            }
+            let at = read(&d, &none().work(work).memory(memory)).expect(name);
+            let whole = RawModel::parse(&d).unwrap();
+            assert_eq!(at.to_json(), whole.to_json(), "{name}");
+            assert_eq!(at.diagnostics, whole.diagnostics, "{name}");
+        }
+    }
+
+    /// Every pass over the file takes its length before it looks at it,
+    /// and gives nothing where that is refused.
+    #[test]
+    fn every_pass_takes_the_length_of_the_file() {
+        type Pass = (&'static str, fn(&[u8], &Budget) -> bool);
+        let passes: [Pass; 14] = [
+            ("headers", |d, b| candidate_headers(d, b).is_empty()),
+            ("lists", |d, b| list_candidates(d, b).is_empty()),
+            ("start", |d, b| geometry_start(d, b).is_none()),
+            ("runs", |d, b| walk_definitions(d, b).is_empty()),
+            ("materials", |d, b| {
+                crate::extract::materials(d, b).0.is_empty()
+            }),
+            ("sites", |d, b| {
+                crate::extract::solid_material_sites(d, b).is_empty()
+            }),
+            ("layers", |d, b| crate::extract::layers(d, b).is_empty()),
+            ("guides", |d, b| crate::extract::guides(d, b).is_empty()),
+            ("attributes", |d, b| {
+                crate::extract::attributes(d, b).is_empty()
+            }),
+            ("images", |d, b| crate::extract::images(d, b).is_empty()),
+            ("components", |d, b| {
+                crate::extract::component_tree(d, &[], b).0.is_empty()
+            }),
+            ("settings", |d, b| {
+                let s = crate::stream_settings::read(d, None, &[], b);
+                s.camera.is_none() && s.styles.is_empty() && s.shadows.is_none()
+            }),
+            ("region", |d, b| crate::matwalk::walk_region(d, b).is_none()),
+            ("archive", |d, b| {
+                crate::matwalk::walk_archive(d, 30, b).is_none()
+            }),
+        ];
+        let d = corpus("house.skp");
+        for (name, pass) in passes {
+            let whole = Budget::unlimited();
+            pass(&d, &whole);
+            assert!(whole.used().0 >= d.len() as u64, "{name}");
+            let short = ReadOptions::new().work(d.len() as u64 - 1).budget();
+            assert!(pass(&d, &short), "{name}");
+            assert!(short.spent().is_some(), "{name}");
+        }
+    }
+
+    /// A hundred more runs cost what the hundred before them did: the class
+    /// table is lent to each and not copied.
+    #[test]
+    fn a_file_of_list_starts_costs_no_more_than_its_length() {
+        let file = |n: usize| {
+            let mut d = corpus("box.skp")[..4096].to_vec();
+            for _ in 0..n {
+                // An owner, a count, and an entity of no known class.
+                d.extend([9, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+                d.extend([0x99, 0x80, 0, 0, 3, 7, 7]);
+                d.extend([1; 1600]);
+            }
+            d
+        };
+        let cost = |n: usize| {
+            let (d, budget) = (file(n), Budget::unlimited());
+            assert_eq!(walk_definitions(&d, &budget).len(), n);
+            budget.used()
+        };
+        let (none, some, more) = (cost(100), cost(200), cost(300));
+        assert_eq!(more.0 - some.0, some.0 - none.0);
+        assert!(more.1 - some.1 <= 2 * (some.1 - none.1));
     }
 }

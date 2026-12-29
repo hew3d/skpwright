@@ -6014,7 +6014,7 @@ mod tests {
     /// The slot of the record of the one watermark of each document, and
     /// those the view's own list names.
     fn watermark_slots(bytes: &[u8]) -> (HashMap<Option<usize>, u32>, Vec<u32>) {
-        let read = crate::stream_read::read(bytes).expect("reads");
+        let read = crate::stream_read::read(bytes, crate::budget::unlimited()).expect("reads");
         let listed = (read.settings.watermark_slots.iter()).map(|&((d, _), slot)| (d, slot));
         let file = File17::read(bytes).expect("reads");
         let view = file.watermarks.iter().filter_map(Ptr::id).collect();

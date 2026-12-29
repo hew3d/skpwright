@@ -6,6 +6,7 @@
 //! `model` reads the same [`Model`] as [`Model::parse`].
 
 use crate::archive_tree::Record;
+use crate::budget::Budget;
 use crate::model::Error;
 use crate::zip::{self, Entries, OutEntry};
 use crate::Note;
@@ -83,23 +84,39 @@ impl ArchiveDocument {
     /// Open an archive-container file's bytes. Refuses what the reader refuses: no
     /// archive, a missing `model.dat`, or an entry that fails its CRC-32.
     pub fn open(d: &[u8]) -> Result<ArchiveDocument, Error> {
+        Self::open_within(d, &crate::ReadOptions::new().budget())
+    }
+
+    /// [`open`](Self::open) within the limits of `options`.
+    pub fn open_with(d: &[u8], options: &crate::ReadOptions) -> Result<ArchiveDocument, Error> {
+        Self::open_within(d, &options.budget())
+    }
+
+    /// [`open`](Self::open), charged to `budget`.
+    pub(crate) fn open_within(d: &[u8], budget: &Budget) -> Result<ArchiveDocument, Error> {
         if crate::detect_container(d) != crate::Container::Archive {
             return Err(Error::not_sketchup("not a 2026 .skp container".into()));
         }
+        budget.charge(d.len())?;
         let earlier = crate::ctx::last_copy(d);
         let d = &d[earlier..];
         let (version, _) =
             crate::header_info(d).ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
         let start = crate::ctx::zip_start(d)
             .ok_or_else(|| Error::damaged("no ZIP archive after the header".into()))?;
-        let zip = zip::Archive::open(d, start).map_err(Error::damaged)?;
+        let zip = zip::Archive::open(d, start, budget)?;
+        // The copies of the header and of the source.
+        budget.reserve(start.saturating_add(d.len()))?;
+        budget.reserve_of::<Entry>(zip.entries.len())?;
         let mut entries = Vec::with_capacity(zip.entries.len());
         for e in &zip.entries {
-            let content = zip.read_entry(e).map_err(Error::damaged)?;
+            let content = zip.read_entry(e)?;
             // The original stream is reused only when it is DEFLATE, the
             // one method the writer declares; a stored entry (method 0)
             // is re-encoded from its content.
-            let raw = (e.method() == 8).then(|| zip.raw(e).to_vec());
+            let raw = (e.method() == 8).then(|| zip.raw(e));
+            budget.reserve(e.name.len() + raw.map_or(0, <[u8]>::len))?;
+            let raw = raw.map(<[u8]>::to_vec);
             entries.push(Entry {
                 name: e.name.clone(),
                 flags: e.flags(),
@@ -167,7 +184,13 @@ impl ArchiveDocument {
     /// it: none of the in-place setters adds a feature of a newer revision.
     pub fn revision(&self) -> Option<crate::Revision> {
         self.entry("meta/meta.dat")
-            .and_then(|m| crate::revision::read_meta(m).0.revision)
+            .and_then(|m| {
+                let budget = crate::ReadOptions::new().budget();
+                let meta = crate::revision::read_meta(m, &budget).0;
+                // Past a limit the header answers.
+                budget.check().ok()?;
+                meta.revision
+            })
             .or_else(|| crate::revision::header_revision(&self.header).map(u16::from))
             .map(crate::Revision)
     }
@@ -352,6 +375,12 @@ impl ArchiveDocument {
     /// the entry it was read from, with every container tiling as
     /// records. An error names the first thing that does not fit.
     pub fn verify(&self, file: &[u8]) -> Result<(), Error> {
+        self.verify_within(file, &Budget::unlimited())
+    }
+
+    /// [`verify`](Self::verify), the read of `model.dat` charged to
+    /// `budget`.
+    pub(crate) fn verify_within(&self, file: &[u8], budget: &Budget) -> Result<(), Error> {
         let file = &file[crate::ctx::last_copy(file)..];
         let written = self.rebuild()?;
         if written != file {
@@ -368,7 +397,7 @@ impl ArchiveDocument {
             .entry("model.dat")
             .ok_or_else(|| Error::damaged("2026 container without model.dat".into()))?;
         let mut notes = Vec::new();
-        let tree = Record::parse_model_dat(dat, &mut notes)?;
+        let tree = Record::parse_model_dat_within(dat, &mut notes, budget)?;
         if let Some(note) = notes.first() {
             return Err(Error::damaged(note.message().to_string()));
         }
@@ -420,10 +449,17 @@ impl ArchiveDocument {
     /// SketchUp wrote next to one written here. A short value is shown
     /// as its bytes, a long one by its length.
     pub fn records(&self) -> Result<String, Error> {
+        self.records_within(&crate::ReadOptions::new().budget())
+    }
+
+    /// [`records`](Self::records), charged to `budget`.
+    pub(crate) fn records_within(&self, budget: &Budget) -> Result<String, Error> {
         use std::fmt::Write;
         let mut out = String::new();
         let _ = writeln!(out, "header {}: {} bytes", self.version, self.header.len());
         for e in &self.entries {
+            // A character of a name can be escaped to ten.
+            budget.copy(e.name.len().saturating_mul(10).saturating_add(120))?;
             let stream = match &e.raw {
                 Some(raw) => format!("{} bytes compressed", raw.len()),
                 None => "stored".to_string(),
@@ -440,9 +476,10 @@ impl ArchiveDocument {
             .entry("model.dat")
             .ok_or_else(|| Error::damaged("2026 container without model.dat".into()))?;
         let mut notes = Vec::new();
-        let tree = Record::parse_model_dat(dat, &mut notes)?;
+        let tree = Record::parse_model_dat_within(dat, &mut notes, budget)?;
         let _ = writeln!(out, "model.dat:");
-        tree.describe_into(&mut out, 1);
+        tree.describe_into(&mut out, 1, budget);
+        budget.check()?;
         for n in notes {
             let _ = writeln!(out, "note: {n}");
         }
@@ -452,8 +489,13 @@ impl ArchiveDocument {
     /// The document as a [`RawModel`](crate::unstable::raw::RawModel), the same
     /// decode as [`RawModel::parse`](crate::unstable::raw::RawModel::parse).
     pub fn model(&self) -> Result<RawModel, Error> {
+        self.model_within(&crate::ReadOptions::new().budget())
+    }
+
+    /// [`model`](Self::model), charged to `budget`.
+    pub(crate) fn model_within(&self, budget: &Budget) -> Result<RawModel, Error> {
         let mut m = crate::archive_read::parse_entries(
-            self,
+            &Held { doc: self, budget },
             self.version.clone(),
             crate::revision::header_revision(&self.header),
         )?;
@@ -539,15 +581,34 @@ impl ArchiveDocument {
     }
 }
 
-impl Entries for ArchiveDocument {
-    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.entry(name).map(<[u8]>::to_vec))
+/// The entries of a document for one read of its model. The budget is of
+/// that read; the document keeps none.
+struct Held<'a> {
+    doc: &'a ArchiveDocument,
+    budget: &'a Budget,
+}
+
+impl Entries for Held<'_> {
+    fn budget(&self) -> &Budget {
+        self.budget
+    }
+    /// A copy, charged each time as an inflation is.
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        let entries = &self.doc.entries;
+        let at = entries.iter().position(|e| e.name == name);
+        let scanned = at.map_or(entries.len(), |i| i + 1);
+        self.budget.charge(zip::lookup_work(scanned, name))?;
+        at.map(|i| {
+            let content = &entries[i].content;
+            self.budget.copy(content.len())?;
+            Ok(content.clone())
+        })
+        .transpose()
     }
     fn list(&self) -> Vec<(String, usize)> {
-        self.entries
-            .iter()
-            .map(|e| (e.name.clone(), e.content.len()))
-            .collect()
+        let entries = &self.doc.entries;
+        let named = entries.iter().map(|e| (e.name.as_str(), e.content.len()));
+        zip::listed(self.budget, entries.len(), named)
     }
 }
 
@@ -669,6 +730,180 @@ mod tests {
                 .collect::<Vec<u8>>()
                 .as_slice()
         );
+    }
+
+    /// Every work and memory limit below what a read uses gives a `Limit`
+    /// and nothing else, whichever entry it runs out at; at its cost the
+    /// read gives what it gives with no limit.
+    fn held_to_its_cost<T>(
+        name: &str,
+        read: impl Fn(&Budget) -> Result<T, Error>,
+        same: impl Fn(&T, &T) -> bool,
+    ) {
+        const STEPS: u64 = 40;
+        let free = Budget::unlimited();
+        let whole = read(&free).unwrap();
+        let (work, memory) = free.used();
+        let limits = |work, memory| crate::ReadOptions::new().work(work).memory(memory).budget();
+        let at = read(&limits(work, memory)).unwrap();
+        assert!(same(&at, &whole), "{name}");
+        for k in 0..=STEPS {
+            let part = |n: u64| (n / STEPS * k).min(n - 1);
+            for budget in [limits(part(work), memory), limits(work, part(memory))] {
+                match read(&budget) {
+                    Ok(_) => panic!("{name}: read at {k} of {STEPS}: {budget:?}"),
+                    Err(e) => assert_eq!(e.kind(), crate::ErrorKind::Limit, "{name} {k}: {e}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_below_the_cost_is_never_an_absent_entry() {
+        let corpus = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        // Files that name entries of every folder.
+        for file in [
+            "2026/feature-pack.skp",
+            "2026/match-photo.skp",
+            "2027/g-env.skp",
+            "2027/n-base.skp",
+        ] {
+            let d = std::fs::read(corpus.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let model = |a: &RawModel, b: &RawModel| {
+                a.to_json() == b.to_json() && a.diagnostics == b.diagnostics
+            };
+            held_to_its_cost(file, |b| RawModel::parse_within(&d, b), model);
+            held_to_its_cost(
+                file,
+                |b| ArchiveDocument::open_within(&d, b),
+                |a, b| a.write().unwrap() == b.write().unwrap(),
+            );
+            let doc = ArchiveDocument::open(&d).unwrap();
+            held_to_its_cost(file, |b| doc.model_within(b), model);
+        }
+    }
+
+    /// `names` entries over one compressed stream of `size` zeros.
+    fn shared(names: usize, size: usize) -> Vec<u8> {
+        let content = vec![0; size];
+        let stream = crate::deflate::compress(&content, 1);
+        let names: Vec<String> = (1..names).map(|k| format!("{k:x}")).collect();
+        let entries: Vec<OutEntry<'_>> = (names.iter().map(String::as_str))
+            .chain(["model.dat"])
+            .map(|name| OutEntry {
+                name,
+                flags: 0x6,
+                crc32: zip::crc32(&content),
+                size,
+                compressed: &stream,
+            })
+            .collect();
+        let mut z = zip::write_archive(&entries).unwrap();
+        // Every directory entry points at the first local header.
+        let end = z.len() - 22;
+        let mut at = u32::from_le_bytes(z[end + 16..end + 20].try_into().unwrap()) as usize;
+        for e in &entries {
+            z[at + 42..at + 46].fill(0);
+            at += 46 + e.name.len();
+        }
+        let mut file = ArchiveDocument::blank("{26.2.0}", crate::Revision::R17).header;
+        file.extend(z);
+        file
+    }
+
+    #[test]
+    fn a_stream_shared_by_many_entries_is_charged_for_each() {
+        // Zeros of this length are whole records, so the reader goes on to
+        // the entries that nothing names.
+        let size = 60_000;
+        let file = shared(200, size);
+        let free = Budget::unlimited();
+        ArchiveDocument::open_within(&file, &free).unwrap();
+        assert!(free.used().1 >= 200 * size as u64);
+        let options = crate::ReadOptions::new().memory(100 * size as u64);
+        for read in [
+            ArchiveDocument::open_within(&file, &options.budget()).map(drop),
+            RawModel::parse_within(&file, &options.budget()).map(drop),
+        ] {
+            let e = read.unwrap_err();
+            assert_eq!(e.kind(), crate::ErrorKind::Limit, "{e}");
+            assert!(e.to_string().contains("memory limit"), "{e}");
+        }
+    }
+
+    /// The fuzz targets' work limit is reached before their memory limit.
+    #[test]
+    fn the_first_limit_a_shared_stream_passes_is_named() {
+        let file = shared(1000, 4 << 20);
+        let fuzz = crate::ReadOptions::new().work(1 << 24).memory(256 << 20);
+        for (options, limit) in [
+            (fuzz.clone(), "work limit"),
+            (fuzz.work(u64::MAX), "memory limit"),
+        ] {
+            let e = ArchiveDocument::open_within(&file, &options.budget()).unwrap_err();
+            assert_eq!(e.kind(), crate::ErrorKind::Limit, "{e}");
+            assert!(e.to_string().contains(limit), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_stream_of_empty_blocks_is_stopped_by_the_work_limit() {
+        // Stored DEFLATE blocks of no bytes, the last one final.
+        let mut stream = [0, 0, 0, 0xFF, 0xFF].repeat(20_000);
+        stream.extend([1, 0, 0, 0xFF, 0xFF]);
+        let entry = OutEntry {
+            name: "model.dat",
+            flags: 0x6,
+            crc32: 0,
+            size: 0,
+            compressed: &stream,
+        };
+        let mut file = ArchiveDocument::blank("{26.2.0}", crate::Revision::R17).header;
+        file.extend(zip::write_archive(&[entry]).unwrap());
+        let free = RawModel::parse_within(&file, &Budget::unlimited()).unwrap_err();
+        assert_eq!(free.kind(), crate::ErrorKind::Damaged, "{free}");
+        let options = crate::ReadOptions::new().work(50_000);
+        for read in [
+            ArchiveDocument::open_within(&file, &options.budget()).map(drop),
+            RawModel::parse_within(&file, &options.budget()).map(drop),
+        ] {
+            let e = read.unwrap_err();
+            assert_eq!(e.kind(), crate::ErrorKind::Limit, "{e}");
+            assert!(e.to_string().contains("work limit"), "{e}");
+        }
+    }
+
+    /// The text of the records is charged beside the reading of them, in
+    /// both containers.
+    #[test]
+    fn the_text_of_the_records_is_charged() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        let archive = std::fs::read(root.join("2026/box.skp")).unwrap();
+        let stream = std::fs::read(root.join("2017/box.skp")).unwrap();
+        let of_archive = |b: &Budget| ArchiveDocument::open_within(&archive, b)?.records_within(b);
+        let of_stream = |b: &Budget| crate::stream_doc::records(&stream, b);
+        type Records<'a> = &'a dyn Fn(&Budget) -> Result<String, Error>;
+        let records: [Records<'_>; 2] = [&of_archive, &of_stream];
+        for records in records {
+            let free = Budget::unlimited();
+            let text = records(&free).unwrap();
+            let (work, memory) = free.used();
+            assert!(work > text.len() as u64 && memory > text.len() as u64);
+            let options = crate::ReadOptions::new;
+            assert_eq!(
+                records(&options().work(work).memory(memory).budget()).unwrap(),
+                text
+            );
+            for options in [
+                options().work(work - 1),
+                options().work(work - text.len() as u64 / 2),
+                options().memory(memory - 1),
+                options().memory(memory - text.len() as u64 / 2),
+            ] {
+                let e = records(&options.budget()).unwrap_err();
+                assert_eq!(e.kind(), crate::ErrorKind::Limit, "{e}");
+            }
+        }
     }
 
     /// An archive entry stored uncompressed (method 0) is not SketchUp's

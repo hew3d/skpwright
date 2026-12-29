@@ -15,6 +15,7 @@ use super::{file_values, image_print, style_items_print, Carried, Kept, Print, S
 use crate::archive_read::{Node, Rec};
 use crate::archive_settings::ImagePrint;
 use crate::archive_tree::Record;
+use crate::budget::Budget;
 use crate::builds::Row;
 use crate::constants::{
     EntityKind, Handling, OwnerKind, Section, StreamField, Written, XmlDocument, ARCHIVE,
@@ -499,12 +500,19 @@ impl Base {
 fn child(r: Rec<'_>, tag: u16) -> Option<Rec<'_>> {
     let mut at = 0;
     loop {
+        r.budget.charge(1).ok()?;
         let head = r.data.get(at..at + 6)?;
         let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
         let data = r.data.get(at + 6..(at + 6).checked_add(len)?)?;
         if u16::from_le_bytes([head[0], head[1]]) == tag {
             let off = r.off + at + 6;
-            return Some(Rec { tag, data, off });
+            let budget = r.budget;
+            return Some(Rec {
+                tag,
+                data,
+                off,
+                budget,
+            });
         }
         at += 6 + len;
     }
@@ -647,6 +655,12 @@ impl Reader {
             if same {
                 continue;
             }
+            // The value kept, or a report of it: many owners can name one
+            // record.
+            let kept = r.budget.reserve(crate::archive_catalogue::SKIPPED);
+            if kept.is_err() || r.budget.copy(r.data.len()).is_err() {
+                break;
+            }
             let start = if row.section == Section::MetaDat {
                 0
             } else {
@@ -708,11 +722,12 @@ impl Reader {
     }
 
     /// Compare the tabled records of `meta/meta.dat`.
-    pub(crate) fn meta(&mut self, meta: &[u8]) {
+    pub(crate) fn meta(&mut self, meta: &[u8], budget: &Budget) {
         let whole = Rec {
             tag: 0,
             data: meta,
             off: 0,
+            budget,
         };
         if let Some(top) = child(whole, 0x0064) {
             let node = Node::of_lenient(top).0;
@@ -890,6 +905,10 @@ impl Reader {
         let mut words: HashMap<(String, Option<ImagePrint>), Option<&[u8]>> = HashMap::new();
         let mut differ: HashSet<(String, Option<ImagePrint>)> = HashSet::new();
         for (node, name, image) in crate::archive_settings::watermark_records(top, zip) {
+            // The name is copied for the record, its word and a difference.
+            if (zip.budget().copy(name.len().saturating_mul(3))).is_err() {
+                return;
+            }
             let word = node.get(0x2EE2);
             let mark = (name, image);
             if let Some(r) = word.filter(|r| odd_at.contains(&r.off)) {
@@ -1346,10 +1365,12 @@ impl<'a> Elements<'a> {
 /// `data`; `None` where there is none.
 fn replaced(data: &[u8], path: &[u16], value: &[u8]) -> Option<Vec<u8>> {
     let (&tag, rest) = path.split_first()?;
+    let budget = Budget::unlimited();
     let whole = Rec {
         tag: 0,
         data,
         off: 0,
+        budget: &budget,
     };
     let held = child(whole, tag)?;
     let new = match rest {

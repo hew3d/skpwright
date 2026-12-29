@@ -21,6 +21,7 @@
 use std::collections::BTreeSet;
 
 use crate::archive_tree::is_container;
+use crate::budget::Budget;
 use crate::Diagnostic;
 
 /// The containers of `meta/meta.dat` (§16.1): the top record, the save
@@ -680,8 +681,9 @@ pub(crate) fn is_known_entry(name: &str) -> bool {
 }
 
 /// The records that tile `data` exactly, with the offset of each payload
-/// (`base` being that of `data`); `None` when they do not tile.
-fn split(data: &[u8], base: usize) -> Option<Vec<(u16, &[u8], usize)>> {
+/// (`base` being that of `data`); `None` when they do not tile, or once
+/// `budget` is spent.
+fn split<'a>(data: &'a [u8], base: usize, budget: &Budget) -> Option<Vec<(u16, &'a [u8], usize)>> {
     let mut out = Vec::new();
     let mut o = 0usize;
     while o < data.len() {
@@ -689,6 +691,10 @@ fn split(data: &[u8], base: usize) -> Option<Vec<(u16, &[u8], usize)>> {
         let tag = u16::from_le_bytes([head[0], head[1]]);
         let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
         let body = (o + 6).checked_add(len).and_then(|e| data.get(o + 6..e))?;
+        budget.charge(1).ok()?;
+        budget
+            .reserve_of::<(Found<'_>, (u16, &[u8], usize))>(1)
+            .ok()?;
         out.push((tag, body, base + o + 6));
         o += 6 + len;
     }
@@ -709,13 +715,16 @@ struct Found<'a> {
 
 /// Walk the records of `data`, depth first in file order, calling `visit`
 /// with each; a record is descended into when it is a container and
-/// `visit` returns true.
+/// `visit` returns true. Ends early once `budget` is spent.
 fn walk<'a>(
     data: &'a [u8],
+    budget: &Budget,
     container: impl Fn(u16) -> bool,
     mut visit: impl FnMut(&Found<'a>) -> bool,
 ) {
-    let Some(top) = split(data, 0) else { return };
+    let Some(top) = split(data, 0, budget) else {
+        return;
+    };
     let mut stack: Vec<Found<'a>> = top
         .into_iter()
         .rev()
@@ -729,10 +738,13 @@ fn walk<'a>(
         })
         .collect();
     while let Some(f) = stack.pop() {
+        if budget.spent().is_some() {
+            return;
+        }
         if !visit(&f) || !container(f.tag) || f.data.is_empty() {
             continue;
         }
-        let Some(kids) = split(f.data, f.off) else {
+        let Some(kids) = split(f.data, f.off, budget) else {
             continue;
         };
         let section = match f.depth {
@@ -755,8 +767,9 @@ fn walk<'a>(
 /// container, and the patterns of `names`: what the `catalogue` command
 /// prints.
 pub(crate) fn pairs_of(dat: &[u8], meta: Option<&[u8]>, names: &[String]) -> [BTreeSet<String>; 3] {
+    let budget = Budget::unlimited();
     let mut model = BTreeSet::new();
-    walk(dat, is_container, |f| {
+    walk(dat, &budget, is_container, |f| {
         model.insert(format!("({:#06X}, {:#06X})", f.parent, f.tag).replace("0X", "0x"));
         true
     });
@@ -764,6 +777,7 @@ pub(crate) fn pairs_of(dat: &[u8], meta: Option<&[u8]>, names: &[String]) -> [BT
     if let Some(meta) = meta {
         walk(
             meta,
+            &budget,
             |t| META_CONTAINERS.contains(&t),
             |f| {
                 metas.insert(format!("({:#06X}, {:#06X})", f.parent, f.tag).replace("0X", "0x"));
@@ -811,10 +825,11 @@ fn known(pairs: &[(u16, u16)], parent: u16, tag: u16) -> bool {
 }
 
 /// Find what lies outside the catalogue in `dat` (`model.dat`), `meta`
-/// (`meta/meta.dat`) and the entry `names`.
-pub(crate) fn scan(dat: &[u8], meta: Option<&[u8]>, names: &[String]) -> Outside {
+/// (`meta/meta.dat`) and the entry `names`. What it finds is cut short once
+/// `budget` is spent.
+pub(crate) fn scan(dat: &[u8], meta: Option<&[u8]>, names: &[String], budget: &Budget) -> Outside {
     let mut out = Outside::default();
-    walk(dat, is_container, |f| {
+    walk(dat, budget, is_container, |f| {
         if known(MODEL_PAIRS, f.parent, f.tag) {
             return true;
         }
@@ -827,13 +842,18 @@ pub(crate) fn scan(dat: &[u8], meta: Option<&[u8]>, names: &[String]) -> Outside
             _ => None,
         };
         if let Some(section) = file_level {
+            if held(f, budget).is_err() {
+                return false;
+            }
             out.records.push(FileRecord {
                 meta: false,
                 section,
                 tag: f.tag,
                 bytes: f.data.to_vec(),
             });
-        } else if f.depth == 1 || !READER_CHECKED.contains(&f.parent) {
+        } else if (f.depth == 1 || !READER_CHECKED.contains(&f.parent))
+            && budget.reserve(SKIPPED).is_ok()
+        {
             out.skipped
                 .push(skipped(&format!("{:#06x} child", f.parent), f));
         }
@@ -842,19 +862,23 @@ pub(crate) fn scan(dat: &[u8], meta: Option<&[u8]>, names: &[String]) -> Outside
     if let Some(meta) = meta {
         walk(
             meta,
+            budget,
             |t| META_CONTAINERS.contains(&t),
             |f| {
                 if known(META_PAIRS, f.parent, f.tag) {
                     return true;
                 }
                 if f.depth == 2 && f.parent == META_TOP {
+                    if held(f, budget).is_err() {
+                        return false;
+                    }
                     out.records.push(FileRecord {
                         meta: true,
                         section: None,
                         tag: f.tag,
                         bytes: f.data.to_vec(),
                     });
-                } else {
+                } else if budget.reserve(SKIPPED).is_ok() {
                     out.skipped.push(skipped("meta.dat", f));
                 }
                 false
@@ -867,6 +891,15 @@ pub(crate) fn scan(dat: &[u8], meta: Option<&[u8]>, names: &[String]) -> Outside
         .cloned()
         .collect();
     out
+}
+
+/// The memory a `Diagnostic::Skipped` is charged as: it and its text.
+pub(crate) const SKIPPED: usize = std::mem::size_of::<Diagnostic>() + 64;
+
+/// Charge a record that is carried whole.
+fn held(f: &Found<'_>, budget: &Budget) -> Result<(), crate::Error> {
+    budget.reserve_of::<FileRecord>(1)?;
+    budget.copy(f.data.len())
 }
 
 fn skipped(place: &str, f: &Found<'_>) -> Diagnostic {

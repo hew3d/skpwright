@@ -34,6 +34,7 @@ mod archive_read_features;
 mod archive_settings;
 mod archive_tree;
 mod archive_xml;
+mod budget;
 mod builds;
 mod capability;
 mod carchive;
@@ -110,6 +111,7 @@ pub use annotations::{
 pub(crate) use archive_doc::ArchiveDocument;
 #[allow(unused_imports)]
 pub(crate) use archive_tree::{Body, Record};
+pub use budget::ReadOptions;
 #[allow(unused_imports)]
 pub(crate) use builds::Build;
 pub use capability::Capability;
@@ -120,7 +122,7 @@ pub(crate) use carried::Carried;
 #[allow(unused_imports)]
 pub(crate) use ctx::Ctx;
 pub use ctx::{detect_container, Container};
-pub use document::{header_version, inspect, Document, FileInfo};
+pub use document::{header_version, inspect, inspect_with, Document, FileInfo};
 pub use edit::{LayerFolderMut, LayerMut, MaterialMut};
 pub use edit_annot::{DimensionMut, FontMut, RadialDimensionMut, TextMut};
 pub use edit_draw::{GuideMut, GuidePointMut, ImageMut, PolylineMut, SectionPlaneMut};
@@ -268,15 +270,65 @@ pub mod unstable {
         crate::records(d)
     }
 
+    /// [`records`] within the limits of `options`.
+    pub fn records_with(d: &[u8], options: &crate::ReadOptions) -> Result<String, crate::Error> {
+        crate::records_with(d, options)
+    }
+
     /// The class inventory a stream-container file states up front.
     pub fn inventory(d: &[u8]) -> Result<Vec<(String, u32)>, Stall> {
-        crate::inventory(d)
+        crate::inventory(d, &crate::budget::Budget::unlimited())
+    }
+
+    /// [`inventory`] within the limits of `options`. A passed limit is a
+    /// stall whose `class` is the message naming it.
+    pub fn inventory_with(
+        d: &[u8],
+        options: &crate::ReadOptions,
+    ) -> Result<Vec<(String, u32)>, Stall> {
+        let budget = options.budget();
+        let classes = crate::inventory(d, &budget);
+        match budget.check() {
+            Ok(()) => classes,
+            Err(e) => Err(crate::Stall_new(e.message())),
+        }
     }
 
     /// Whether a stream-container file is in the 8-bit string form
     /// (SKP_FORMAT §2).
     pub fn is_8bit_form(d: &[u8]) -> bool {
         crate::is_8bit_form(d)
+    }
+
+    /// What a file costs, for choosing the limits of
+    /// [`ReadOptions`](crate::ReadOptions).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct Costs {
+        /// The work and the memory of reading the file as a model.
+        pub read: (u64, u64),
+        /// The work of the model's [`validate`](crate::Model::validate).
+        pub validate: u64,
+        /// The work and the memory of the model's
+        /// [`mesh_json`](crate::Model::mesh_json).
+        pub mesh: (u64, u64),
+    }
+
+    /// Read a file, validate the model and expand its meshes, each with no
+    /// limit, and give what each used. For files known to be sound: nothing stops a hostile one.
+    pub fn costs(bytes: &[u8]) -> Result<Costs, crate::Error> {
+        let budget = crate::budget::Budget::unlimited();
+        let raw = crate::RawModel::parse_within(bytes, &budget)?;
+        let model = crate::Model::from_raw_within(raw, &crate::ReadOptions::new(), &budget)?;
+        let validate = crate::budget::Budget::unlimited();
+        model.validate_within(&validate);
+        let mesh = crate::budget::Budget::unlimited();
+        model.mesh_json_within(&mesh)?;
+        Ok(Costs {
+            read: budget.used(),
+            validate: validate.used().0,
+            mesh: mesh.used(),
+        })
     }
 
     /// The candidate geometry runs of a stream-container file.
@@ -299,9 +351,19 @@ pub mod unstable {
 /// stream-container file is held to the grammar alone, so one that
 /// [`Document::parse`] refuses for its in-place setters can still pass.
 pub fn verify(d: &[u8]) -> Result<(), Error> {
+    verify_with(d, &ReadOptions::new())
+}
+
+/// [`verify`] within the limits of `options`. A check that would pass one
+/// is an [`ErrorKind::Limit`].
+pub fn verify_with(d: &[u8], options: &ReadOptions) -> Result<(), Error> {
+    let budget = options.budget();
     match detect_container(d) {
-        Container::Archive => ArchiveDocument::open(d)?.verify(d),
-        Container::Stream => stream_doc::verify(d),
+        Container::Archive => ArchiveDocument::open_within(d, &budget)?.verify_within(d, &budget),
+        Container::Stream => {
+            budget.charge(d.len())?;
+            stream_doc::verify(d, &budget)
+        }
         Container::Unknown => Err(Error::not_sketchup("not a SketchUp .skp file".into())),
     }
 }
@@ -309,9 +371,18 @@ pub fn verify(d: &[u8]) -> Result<(), Error> {
 /// The records of a file of either container as text:
 /// [`Document::records`] or [`StreamDocument::records`].
 pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
+    records_with(d, &ReadOptions::new())
+}
+
+/// [`records`] within the limits of `options`.
+pub(crate) fn records_with(d: &[u8], options: &ReadOptions) -> Result<String, Error> {
+    let budget = options.budget();
     match detect_container(d) {
-        Container::Archive => ArchiveDocument::open(d)?.records(),
-        Container::Stream => stream_doc::records(d),
+        Container::Archive => ArchiveDocument::open_within(d, &budget)?.records_within(&budget),
+        Container::Stream => {
+            budget.charge(d.len())?;
+            stream_doc::records(d, &budget)
+        }
         Container::Unknown => Err(Error::not_sketchup("not a SketchUp .skp file".into())),
     }
 }
@@ -321,13 +392,24 @@ pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
 /// written from its records. The bytes are the file's own for a file
 /// SketchUp saved.
 pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
+    repack_with(d, &ReadOptions::new())
+}
+
+/// [`repack`] within the limits of `options`, which the read of the file
+/// is charged to. A read that would pass one is an [`ErrorKind::Limit`].
+pub fn repack_with(d: &[u8], options: &ReadOptions) -> Result<Vec<u8>, Error> {
+    let budget = options.budget();
     match detect_container(d) {
         Container::Archive => {
-            let mut doc = ArchiveDocument::open(d)?;
+            let mut doc = ArchiveDocument::open_within(d, &budget)?;
+            budget.check()?;
             doc.repack();
             doc.write()
         }
-        Container::Stream => stream_doc::repacked(d),
+        Container::Stream => {
+            budget.charge(d.len())?;
+            stream_doc::repacked(d, &budget)
+        }
         Container::Unknown => Err(Error::not_sketchup("not a SketchUp .skp file".into())),
     }
 }
@@ -1002,6 +1084,15 @@ pub(crate) fn geometry_runs(d: &[u8]) -> Vec<GeometryRun> {
 /// knows only the UTF-16 form: the result is empty, with one
 /// [`Diagnostic::WholeFileRefused`] that says so.
 pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagnostic>) {
+    geometry_runs_within(d, &budget::Budget::unlimited())
+}
+
+/// [`geometry_runs_with_diagnostics`], charged to `budget`: the runs read
+/// so far where it is spent.
+pub(crate) fn geometry_runs_within(
+    d: &[u8],
+    budget: &budget::Budget,
+) -> (Vec<GeometryRun>, Vec<Diagnostic>) {
     let mut out = Vec::new();
     let mut diagnostics = Vec::new();
     if header::is_8bit(d) {
@@ -1012,7 +1103,28 @@ pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec
         });
         return (out, diagnostics);
     }
-    for run in walk::walk_definitions(d) {
+    for mut run in walk::walk_definitions(d, budget) {
+        // The slots are counted by class and looked through for instances;
+        // a run gives one row, or one note that it was left out.
+        let placed = |s: &&carchive::Slot| {
+            matches!(
+                s,
+                carchive::Slot::Object(entity::Entity::InstancePlaced { .. })
+            )
+        };
+        let row = size_of::<GeometryRun>() + size_of::<Diagnostic>();
+        let paid = budget
+            .charge(2 * run.map.len())
+            .and_then(|()| budget.reserve(row))
+            .and_then(|()| {
+                // The row of an instance and the digits of its GUID.
+                let n = run.map.iter().filter(placed).count();
+                budget.reserve(n * (size_of::<PlacedInstance>() + 32))
+            })
+            .and_then(|()| budget.reserve_of::<Diagnostic>(run.diagnostics.len()));
+        if paid.is_err() {
+            break;
+        }
         // A run the filters DROP was a false-positive candidate (the scan
         // over-generates by design — thumbnails, dynamic-component
         // fragments); its internal stall/resync churn is noise about
@@ -1027,7 +1139,7 @@ pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec
             });
             continue;
         }
-        let res = resolve::resolve(&run.map, &run.objs);
+        let res = resolve::resolve(&run.map, &run.objs, budget);
         let (sat, con) = (res.satisfied, res.constraints);
         // Phase 0.6: with the template-pid filter gone, thumbnail-PNG bytes
         // can fake a list prelude and yield a tiny UNFRAMED run whose
@@ -1051,8 +1163,8 @@ pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec
             });
             continue;
         }
-        diagnostics.extend(run.diagnostics.iter().cloned());
-        let (mesh, slots) = mesh::build(&run.map, res.base);
+        diagnostics.append(&mut run.diagnostics);
+        let (mesh, slots) = mesh::build(&run.map, res.base, budget);
         diagnostics.extend(slots.skipped_faces.into_iter().map(skipped_face));
         out.push(GeometryRun {
             start: run.start,
@@ -1124,13 +1236,13 @@ pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec
 
 /// Enumerate every class in a file via its `CVersionMap`: `(classname, schema)`.
 /// Works on any file (the version map is written up front).
-pub(crate) fn inventory(d: &[u8]) -> Result<Vec<(String, u32)>, Stall> {
+pub(crate) fn inventory(d: &[u8], budget: &budget::Budget) -> Result<Vec<(String, u32)>, Stall> {
     let start = header::object_stream_start(d).ok_or_else(|| Stall_new("<no header>"))?;
-    let mut ar = carchive::CArchive::new(d, start);
+    let mut ar = carchive::CArchive::new(d, start, budget);
     let vm = ar.read_object()?;
     if let carchive::Child::Obj(idx) = vm {
-        if let carchive::Slot::Object(entity::Entity::VersionMap { entries }) = &ar.map[idx] {
-            return Ok(entries.clone());
+        if let carchive::Slot::Object(entity::Entity::VersionMap { entries }) = &mut ar.map[idx] {
+            return Ok(std::mem::take(entries));
         }
     }
     Err(Stall_new("<no version map>"))

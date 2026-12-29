@@ -2060,7 +2060,7 @@ fn the_json_of_an_edited_model_shows_the_edit() {
         .unwrap();
     n.add_guide_point(Entities::Root, [0.0; 3]).unwrap();
     assert!(n.to_json().contains("Mat-91c2"));
-    let _: String = n.mesh_json();
+    let _: String = n.mesh_json().unwrap();
 }
 
 // attribute dictionaries

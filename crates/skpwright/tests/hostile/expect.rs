@@ -10,7 +10,7 @@
 use skpwright::unstable::raw::{LayerFolder, RawModel};
 use skpwright::unstable::ArchiveDocument;
 use skpwright::{
-    Color, Diagnostic, Dictionary, Document, Entities, FindingKind, Model, NoteKind, Release, Value,
+    Color, Diagnostic, Dictionary, Entities, FindingKind, Model, NoteKind, Release, Value,
 };
 
 use crate::generate as gen;
@@ -107,6 +107,8 @@ fn committed_files_are_current() {
     }
 }
 
+/// Guards against a stack overflow and a walk that does not end, not against
+/// any cap's value.
 #[test]
 fn self_placing_reads_validates_and_walks() {
     small(|| {
@@ -130,23 +132,6 @@ fn fan_out_reads() {
             assert_eq!(m.definition_count(), gen::FAN_DEFINITIONS);
             assert_eq!(m.placement_count(100_000), None);
         }
-    });
-}
-
-#[test]
-#[ignore = "scene expansion has no bound; run only under a limit"]
-fn fan_out_mesh_json_ends() {
-    small(|| {
-        let m = parse(&gen::fan_out(Release::R2027));
-        let _ = m.mesh_json();
-    });
-}
-
-#[test]
-#[ignore = "every entry is inflated, 4 GiB in all; run only under a limit"]
-fn shared_stream_parse_ends() {
-    small(|| {
-        let _ = Document::parse(&gen::shared_stream());
     });
 }
 
@@ -289,10 +274,12 @@ fn deep_records_at_and_past_the_cap() {
     });
 }
 
+/// The search for option sets goes no deeper than its cap; in this chain 25
+/// levels are the most it searches whole.
 #[test]
 fn deep_option_search_at_and_past_the_cap() {
     small(|| {
-        for n in [24, 25] {
+        for n in [25, 26, 2000] {
             parse(&gen::deep_record(n));
         }
     });
@@ -317,6 +304,8 @@ fn deep_folders_at_and_past_the_cap() {
     });
 }
 
+/// Guards against a stack overflow and a read that does not end only: what
+/// is asserted holds whatever the cap's value.
 #[test]
 fn deep_material_elements_at_and_past_the_cap() {
     small(|| {

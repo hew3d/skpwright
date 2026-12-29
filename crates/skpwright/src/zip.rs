@@ -2,21 +2,25 @@
 //! §14): the central directory, stored and DEFLATE entries, and a CRC-32
 //! check on every entry read. Follows the public PKWARE APPNOTE layout; no
 //! ZIP64, encryption, or multi-disk support (none observed in `.skp` files).
+//!
+//! Everything here is charged to the read's [`Budget`]: any number of names
+//! may share one compressed stream, so what a file inflates to is bounded by
+//! what it has cost so far and not by its length.
+
+use crate::budget::{Budget, Which};
+use crate::model::Error;
 
 const EOCD_SIG: u32 = 0x0605_4b50;
 const CDIR_SIG: u32 = 0x0201_4b50;
 const LOCAL_SIG: u32 = 0x0403_4b50;
 
-/// Largest entry this reader inflates. Observed `model.dat` entries are a
-/// few MB (theater-2026: 7.6 MB); the ceiling bounds memory on hostile
-/// input without constraining real models.
-const MAX_ENTRY: usize = 1 << 30;
 /// Largest accepted inflate ratio. The most compressible entry in the
 /// corpus is 5.9:1 (style XML; `model.dat` compresses less). The bound is
 /// DEFLATE's own ceiling (a 258-byte match in one bit pair is ~1032:1), so
 /// no stream that inflates cleanly is refused — a `model.dat` of repeated
 /// records written at level 1 can pass 100:1 — while a crafted declared
-/// size is still capped relative to the file.
+/// size is still capped relative to the file. What it may be beyond that is
+/// for the memory limit of the read to say.
 const MAX_DEFLATE_RATIO: usize = 1032;
 /// The general-purpose bits that name the DEFLATE level (bits 1 and 2).
 const LEVEL_FLAGS: u16 = 0x6;
@@ -51,7 +55,32 @@ impl Entry {
 /// precedes it, so every stored offset is relative to the archive start).
 pub struct Archive<'a> {
     data: &'a [u8],
+    budget: &'a Budget,
     pub entries: Vec<Entry>,
+}
+
+/// The work of comparing `name` with `scanned` entry names: a unit for each,
+/// and more for a name so long that one comparison takes longer than that.
+pub(crate) fn lookup_work(scanned: usize, name: &str) -> usize {
+    scanned.saturating_mul(1 + name.len() / 1024)
+}
+
+/// The names and sizes of a directory of `len` entries, charged to `budget`;
+/// cut short where that is spent.
+pub(crate) fn listed<'n>(
+    budget: &Budget,
+    len: usize,
+    entries: impl Iterator<Item = (&'n str, usize)>,
+) -> Vec<(String, usize)> {
+    if budget.charge(len).is_err() || budget.reserve_of::<(String, usize)>(len).is_err() {
+        return Vec::new();
+    }
+    entries
+        .map_while(|(name, size)| {
+            budget.copy(name.len()).ok()?;
+            Some((name.to_string(), size))
+        })
+        .collect()
 }
 
 fn u16_at(d: &[u8], o: usize) -> Option<u16> {
@@ -72,7 +101,9 @@ impl<'a> Archive<'a> {
     /// that must run exactly to the end of the file, and its directory must
     /// place the archive's first byte at `start` — which rejects an EOCD
     /// signature, or a whole second archive, hidden inside the comment.
-    pub fn open(data: &'a [u8], start: usize) -> Result<Archive<'a>, String> {
+    ///
+    /// The archive keeps `budget`, and charges every later read to it.
+    pub fn open(data: &'a [u8], start: usize, budget: &'a Budget) -> Result<Archive<'a>, Error> {
         let lo = data.len().saturating_sub(22 + 0xFFFF);
         let mut found = None;
         for o in (lo..=data.len().saturating_sub(22)).rev() {
@@ -89,7 +120,7 @@ impl<'a> Archive<'a> {
             };
             // ZIP64 marks these fields with all-ones sentinels.
             if count == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_off == 0xFFFF_FFFF {
-                return Err("ZIP64 archives are not supported".into());
+                return Err(damaged("ZIP64 archives are not supported"));
             }
             // Stored offsets count from the archive's first byte; the
             // directory ends where the EOCD begins.
@@ -99,32 +130,38 @@ impl<'a> Archive<'a> {
                 break;
             }
         }
-        let (count, cd_off) =
-            found.ok_or("no ZIP end-of-central-directory record for this archive")?;
+        let (count, cd_off) = found
+            .ok_or_else(|| damaged("no ZIP end-of-central-directory record for this archive"))?;
+        let truncated = || damaged("truncated entry");
         let base = start;
+        budget.charge(count)?;
+        budget.reserve_of::<Entry>(count)?;
         let mut entries = Vec::with_capacity(count);
         let mut o = base + cd_off;
         for _ in 0..count {
             if u32_at(data, o) != Some(CDIR_SIG) {
-                return Err(format!("bad central-directory entry at {o:#x}"));
+                return Err(Error::damaged(format!(
+                    "bad central-directory entry at {o:#x}"
+                )));
             }
-            let flags = u16_at(data, o + 8).ok_or("truncated entry")?;
-            let method = u16_at(data, o + 10).ok_or("truncated entry")?;
-            let crc32 = u32_at(data, o + 16).ok_or("truncated entry")?;
-            let compressed = u32_at(data, o + 20).ok_or("truncated entry")? as usize;
-            let size = u32_at(data, o + 24).ok_or("truncated entry")? as usize;
-            let nlen = u16_at(data, o + 28).ok_or("truncated entry")? as usize;
-            let xlen = u16_at(data, o + 30).ok_or("truncated entry")? as usize;
-            let clen = u16_at(data, o + 32).ok_or("truncated entry")? as usize;
-            let local = u32_at(data, o + 42).ok_or("truncated entry")? as usize;
+            let flags = u16_at(data, o + 8).ok_or_else(truncated)?;
+            let method = u16_at(data, o + 10).ok_or_else(truncated)?;
+            let crc32 = u32_at(data, o + 16).ok_or_else(truncated)?;
+            let compressed = u32_at(data, o + 20).ok_or_else(truncated)? as usize;
+            let size = u32_at(data, o + 24).ok_or_else(truncated)? as usize;
+            let nlen = u16_at(data, o + 28).ok_or_else(truncated)? as usize;
+            let xlen = u16_at(data, o + 30).ok_or_else(truncated)? as usize;
+            let clen = u16_at(data, o + 32).ok_or_else(truncated)? as usize;
+            let local = u32_at(data, o + 42).ok_or_else(truncated)? as usize;
             let name = data
                 .get(o + 46..o + 46 + nlen)
-                .ok_or("truncated entry name")?;
+                .ok_or_else(|| damaged("truncated entry name"))?;
             if flags & 1 != 0 {
-                return Err("encrypted ZIP entries are not supported".into());
+                return Err(damaged("encrypted ZIP entries are not supported"));
             }
+            budget.copy(nlen)?;
             let name = String::from_utf8(name.to_vec())
-                .map_err(|_| format!("entry name at {o:#x} is not UTF-8"))?;
+                .map_err(|_| Error::damaged(format!("entry name at {o:#x} is not UTF-8")))?;
             entries.push(Entry {
                 name,
                 flags,
@@ -136,11 +173,19 @@ impl<'a> Archive<'a> {
             });
             o += 46 + nlen + xlen + clen;
         }
-        Ok(Archive { data, entries })
+        Ok(Archive {
+            data,
+            budget,
+            entries,
+        })
     }
 
-    pub fn entry(&self, name: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.name == name)
+    /// The first entry of the name; `Ok(None)` when absent.
+    pub fn entry(&self, name: &str) -> Result<Option<&Entry>, Error> {
+        let at = self.entries.iter().position(|e| e.name == name);
+        let scanned = at.map_or(self.entries.len(), |i| i + 1);
+        self.budget.charge(lookup_work(scanned, name))?;
+        Ok(at.map(|i| &self.entries[i]))
     }
 
     /// The entry's compressed bytes exactly as stored in the archive.
@@ -152,32 +197,48 @@ impl<'a> Archive<'a> {
         d.get(start..start + e.compressed).unwrap_or(&[])
     }
 
-    /// The uncompressed bytes of `e`, CRC-checked.
-    pub fn read_entry(&self, e: &Entry) -> Result<Vec<u8>, String> {
+    /// The uncompressed bytes of `e`, CRC-checked. Each call inflates the
+    /// entry anew and is charged for it.
+    pub fn read_entry(&self, e: &Entry) -> Result<Vec<u8>, Error> {
+        let bad = |what: String| Error::damaged(format!("{}: {what}", e.name));
+        let truncated = || damaged("truncated local header");
         let d = self.data;
         if u32_at(d, e.local) != Some(LOCAL_SIG) {
-            return Err(format!("{}: bad local header", e.name));
+            return Err(bad("bad local header".into()));
         }
-        let nlen = u16_at(d, e.local + 26).ok_or("truncated local header")? as usize;
-        let xlen = u16_at(d, e.local + 28).ok_or("truncated local header")? as usize;
+        let nlen = u16_at(d, e.local + 26).ok_or_else(truncated)? as usize;
+        let xlen = u16_at(d, e.local + 28).ok_or_else(truncated)? as usize;
         let start = e.local + 30 + nlen + xlen;
         let raw = d
             .get(start..start + e.compressed)
-            .ok_or_else(|| format!("{}: entry data overruns the file", e.name))?;
+            .ok_or_else(|| bad("entry data overruns the file".into()))?;
         // Bound memory before inflating: the declared size is untrusted.
-        if e.size > MAX_ENTRY
-            || e.size
-                > e.compressed
-                    .saturating_mul(MAX_DEFLATE_RATIO)
-                    .saturating_add(1024)
+        if e.size
+            > e.compressed
+                .saturating_mul(MAX_DEFLATE_RATIO)
+                .saturating_add(1024)
         {
-            return Err(format!("{}: implausible declared size {}", e.name, e.size));
+            return Err(bad(format!("implausible declared size {}", e.size)));
         }
+        if e.method == 0 && raw.len() != e.size {
+            return Err(bad(format!("size {} != declared {}", raw.len(), e.size)));
+        }
+        // No buffer is longer than `isize::MAX`, which a size of 32 bits can
+        // pass where the pointers have 32 bits too, whatever the limit says.
+        if isize::try_from(e.size).is_err() {
+            return Err(self.budget.stop(Which::Memory));
+        }
+        // The memory first, so that an entry past both limits names the one
+        // its size is held against. The stream is work of its own: DEFLATE
+        // has blocks that hold nothing, so a long one may inflate to little.
+        self.budget.reserve(e.size)?;
+        self.budget.charge(e.size)?;
+        self.budget.charge(e.compressed)?;
         // The output buffer is reserved fallibly: a host that cannot hold
         // the entry gets an error, not an abort.
         let mut out = Vec::new();
         out.try_reserve_exact(e.size)
-            .map_err(|_| format!("{}: out of memory for {} bytes", e.name, e.size))?;
+            .map_err(|_| bad(format!("out of memory for {} bytes", e.size)))?;
         match e.method {
             0 => out.extend_from_slice(raw),
             8 => {
@@ -188,42 +249,49 @@ impl<'a> Archive<'a> {
                     false,
                     true,
                 )
-                .map_err(|err| format!("{}: inflate failed: {err:?}", e.name))?;
+                .map_err(|err| bad(format!("inflate failed: {err:?}")))?;
                 out.truncate(n);
             }
-            m => return Err(format!("{}: unsupported compression method {m}", e.name)),
+            m => return Err(bad(format!("unsupported compression method {m}"))),
         }
         if out.len() != e.size {
-            return Err(format!(
-                "{}: size {} != declared {}",
-                e.name,
-                out.len(),
-                e.size
-            ));
+            return Err(bad(format!("size {} != declared {}", out.len(), e.size)));
         }
         if crc32(&out) != e.crc32 {
-            return Err(format!("{}: CRC-32 mismatch", e.name));
+            return Err(bad("CRC-32 mismatch".into()));
         }
         Ok(out)
     }
 
     /// [`read_entry`](Self::read_entry) by name; `Ok(None)` when absent.
-    pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        self.entry(name).map(|e| self.read_entry(e)).transpose()
+    pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.entry(name)?.map(|e| self.read_entry(e)).transpose()
     }
+}
+
+/// An archive this reader does not take.
+fn damaged(what: &str) -> Error {
+    Error::damaged(what.into())
 }
 
 /// A source of named entries: the ZIP archive of a file on disk, or a
 /// [`crate::ArchiveDocument`] being edited in memory. The 2026 reader reads
 /// through this so both produce one `Model`.
+///
+/// A caller may take an error for an absent entry, a spent budget among them:
+/// the budget then refuses every later read, and the entry functions of the
+/// reader ask it before they give what they made.
 pub(crate) trait Entries {
+    /// The budget of the read these entries are read for.
+    fn budget(&self) -> &Budget;
     /// The entry's decoded bytes; `Ok(None)` when absent.
-    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String>;
-    /// Every entry's name and decoded size, in archive order.
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error>;
+    /// Every entry's name and decoded size, in archive order; cut short once
+    /// the budget is spent.
     fn list(&self) -> Vec<(String, usize)>;
     /// [`Entries::read`] for a search that may pass the entry over: a
     /// source that records what the file names does not count it.
-    fn peek(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+    fn peek(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         self.read(name)
     }
     /// An owner under `folder` did not read: what it names there is not
@@ -232,14 +300,15 @@ pub(crate) trait Entries {
 }
 
 impl Entries for Archive<'_> {
-    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+    fn budget(&self) -> &Budget {
+        self.budget
+    }
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         Archive::read(self, name)
     }
     fn list(&self) -> Vec<(String, usize)> {
-        self.entries
-            .iter()
-            .map(|e| (e.name.clone(), e.size))
-            .collect()
+        let entries = self.entries.iter().map(|e| (e.name.as_str(), e.size));
+        listed(self.budget, self.entries.len(), entries)
     }
 }
 
@@ -374,6 +443,8 @@ pub fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::budget::unlimited;
+    use crate::{ErrorKind, ReadOptions};
 
     #[test]
     fn crc32_known_vector() {
@@ -425,19 +496,19 @@ pub(crate) mod tests {
     fn eocd_must_end_the_file() {
         let outer = archive("model.dat", b"outer", b"");
         assert_eq!(
-            Archive::open(&outer, 0).unwrap().entries[0].name,
+            Archive::open(&outer, 0, unlimited()).unwrap().entries[0].name,
             "model.dat"
         );
         // A whole second archive smuggled into the comment is not the one
         // read: its EOCD does not end the file.
         let inner = archive("hidden.dat", b"inner", b"");
         let mut outer = archive("model.dat", b"outer", &inner);
-        let a = Archive::open(&outer, 0).unwrap();
+        let a = Archive::open(&outer, 0, unlimited()).unwrap();
         assert_eq!(a.entries.len(), 1);
         assert_eq!(a.entries[0].name, "model.dat");
         assert_eq!(a.read("model.dat").unwrap().unwrap(), b"outer");
         outer.push(0); // trailing garbage: no EOCD ends the file
-        assert!(Archive::open(&outer, 0).is_err());
+        assert!(Archive::open(&outer, 0, unlimited()).is_err());
     }
 
     #[test]
@@ -445,7 +516,11 @@ pub(crate) mod tests {
         let mut z = archive("model.dat", b"abc", b"");
         let eocd = z.len() - 22;
         z[eocd + 12..eocd + 16].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(Archive::open(&z, 0).err().unwrap().contains("ZIP64"));
+        assert!(Archive::open(&z, 0, unlimited())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("ZIP64"));
     }
 
     #[test]
@@ -453,8 +528,12 @@ pub(crate) mod tests {
         // A stored entry has no inflate step: only the CRC-32 notices.
         let mut z = archive("model.dat", b"abcdef", b"");
         z[30 + 9 + 2] ^= 0x01; // one body byte
-        let a = Archive::open(&z, 0).unwrap();
-        assert!(a.read("model.dat").unwrap_err().contains("CRC-32"));
+        let a = Archive::open(&z, 0, unlimited()).unwrap();
+        assert!(a
+            .read("model.dat")
+            .unwrap_err()
+            .to_string()
+            .contains("CRC-32"));
     }
 
     #[test]
@@ -464,8 +543,95 @@ pub(crate) mod tests {
         // the central entry, which starts after the 30+9+3-byte local entry).
         let cd = 30 + 9 + 3;
         z[cd + 24..cd + 28].copy_from_slice(&u32::MAX.to_le_bytes());
-        let a = Archive::open(&z, 0).unwrap();
-        assert!(a.read("model.dat").unwrap_err().contains("implausible"));
+        let a = Archive::open(&z, 0, unlimited()).unwrap();
+        assert!(a
+            .read("model.dat")
+            .unwrap_err()
+            .to_string()
+            .contains("implausible"));
+    }
+
+    /// The error of a read past the limit `o` sets, which stays: the next
+    /// read, of whatever, gives it again.
+    fn stops(z: &[u8], o: ReadOptions, name: &str, limit: &str) {
+        let budget = o.budget();
+        let a = Archive::open(z, 0, &budget).unwrap();
+        for name in [name, name, "absent"] {
+            let e = a.read(name).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Limit, "{e}");
+            assert!(e.to_string().contains(limit), "{e}");
+        }
+        assert!(a.list().is_empty());
+        assert!(budget.check().is_err());
+    }
+
+    #[test]
+    fn an_entry_past_the_memory_limit_is_refused_by_that_limit() {
+        // Three GiB declared, over a stream long enough to hold them.
+        let mut z = archive("model.dat", &vec![0; 4 << 20], b"");
+        let cd = 30 + 9 + (4 << 20);
+        z[cd + 10] = 8;
+        z[cd + 24..cd + 28].copy_from_slice(&(3u32 << 30).to_le_bytes());
+        let memory = ReadOptions::new().memory((3 << 30) - 1);
+        stops(&z, memory.clone(), "model.dat", "memory limit");
+        // Past both limits, the memory limit is the one named.
+        stops(&z, memory.work(1 << 20), "model.dat", "memory limit");
+    }
+
+    #[test]
+    fn every_read_of_an_entry_is_charged() {
+        let z = archive("model.dat", &[7; 1000], b"");
+        let budget = Budget::unlimited();
+        let a = Archive::open(&z, 0, &budget).unwrap();
+        let mut last = budget.used();
+        for _ in 0..3 {
+            a.read("model.dat").unwrap().unwrap();
+            let now = budget.used();
+            assert!(now.0 >= last.0 + 1000 && now.1 == last.1 + 1000);
+            last = now;
+        }
+        // A lookup that finds nothing is work too.
+        assert!(a.read("absent").unwrap().is_none());
+        assert_eq!(budget.used(), (last.0 + 1, last.1));
+        let twice = ReadOptions::new().memory(last.1 - 1).budget();
+        let a = Archive::open(&z, 0, &twice).unwrap();
+        assert!(a.read("model.dat").is_ok() && a.read("model.dat").is_ok());
+        assert_eq!(
+            a.read("model.dat").unwrap_err().kind(),
+            ErrorKind::Limit,
+            "the third"
+        );
+    }
+
+    #[test]
+    fn a_stream_that_inflates_to_nothing_is_charged() {
+        // Stored DEFLATE blocks of no bytes, the last one final.
+        let mut stream = [0, 0, 0, 0xFF, 0xFF].repeat(20_000);
+        stream.extend([1, 0, 0, 0xFF, 0xFF]);
+        let mut z = archive("model.dat", &stream, b"");
+        let cd = 30 + 9 + stream.len();
+        z[cd + 10] = 8;
+        z[cd + 16..cd + 20].fill(0);
+        z[cd + 24..cd + 28].fill(0);
+        let budget = Budget::unlimited();
+        let a = Archive::open(&z, 0, &budget).unwrap();
+        assert_eq!(a.read("model.dat").unwrap().unwrap(), b"");
+        assert!(budget.used().0 >= stream.len() as u64);
+        let work = ReadOptions::new().work(stream.len() as u64);
+        stops(&z, work, "model.dat", "work limit");
+    }
+
+    #[test]
+    fn a_stored_entry_longer_than_declared_is_not_copied() {
+        let mut z = archive("model.dat", &[7; 5000], b"");
+        let cd = 30 + 9 + 5000;
+        z[cd + 24..cd + 28].copy_from_slice(&1u32.to_le_bytes());
+        let budget = Budget::unlimited();
+        let a = Archive::open(&z, 0, &budget).unwrap();
+        let before = budget.used().1;
+        let e = a.read("model.dat").unwrap_err();
+        assert!(e.to_string().contains("size 5000 != declared 1"), "{e}");
+        assert_eq!(budget.used().1, before);
     }
 
     #[test]
@@ -480,8 +646,9 @@ pub(crate) mod tests {
         for p in files {
             let d = std::fs::read(&p).unwrap();
             let start = d.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
-            let a = Archive::open(&d, start).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-            assert!(a.entry("model.dat").is_some(), "{}", p.display());
+            let a = Archive::open(&d, start, unlimited())
+                .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            assert!(a.entry("model.dat").unwrap().is_some(), "{}", p.display());
             for e in &a.entries {
                 a.read_entry(e)
                     .unwrap_or_else(|err| panic!("{}: {err}", p.display()));
@@ -492,8 +659,8 @@ pub(crate) mod tests {
     #[test]
     fn entry_names_must_be_utf8() {
         let z = stored_archive(b"model\xff.dat", b"x", b"");
-        let err = Archive::open(&z, 0).err().unwrap();
-        assert!(err.contains("not UTF-8"), "{err}");
+        let err = Archive::open(&z, 0, unlimited()).err().unwrap();
+        assert!(err.to_string().contains("not UTF-8"), "{err}");
     }
 
     #[test]

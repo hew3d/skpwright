@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use crate::budget::Budget;
 use crate::model::Error;
 use crate::release::ClassVersions;
 use crate::stream_constants::Found;
@@ -209,7 +210,16 @@ pub(crate) struct Ar<'a> {
     /// first reference to them falls (a flattened file,
     /// [`crate::stream_file::write_flat_slots`]).
     pub pending: HashMap<u32, Body>,
+    /// Reading: what the read is charged to. A writer has none.
+    budget: Option<&'a Budget>,
 }
+
+/// The memory one object read takes beside what its body holds: the
+/// object, its entries in the two maps kept of the slots, and, collected,
+/// its place in the store map.
+const OBJECT: usize = std::mem::size_of::<Obj>()
+    + 2 * std::mem::size_of::<(u32, &'static str)>()
+    + std::mem::size_of::<crate::carchive::Slot>();
 
 fn damaged<T>(msg: String) -> R<T> {
     Err(Error::damaged(msg))
@@ -227,8 +237,8 @@ impl<'a> Ar<'a> {
     /// A reader that keeps no tree of objects: each is handed over as
     /// it is read ([`Collected`]), and the pointer to it reads as a
     /// reference.
-    pub fn collector(d: &'a [u8], pos: usize, release: Release) -> Ar<'a> {
-        let mut ar = Ar::reader(d, pos, release);
+    pub fn collector(d: &'a [u8], pos: usize, release: Release, budget: &'a Budget) -> Ar<'a> {
+        let mut ar = Ar::reader(d, pos, release, budget);
         ar.collected = Some(Collected::new(release));
         ar
     }
@@ -360,7 +370,9 @@ impl<'a> Ar<'a> {
         }
     }
 
-    pub fn reader(d: &'a [u8], pos: usize, release: Release) -> Ar<'a> {
+    /// Bytes read are charged to `budget` as work; an object, a list and a
+    /// string are charged as memory before they are allocated.
+    pub fn reader(d: &'a [u8], pos: usize, release: Release, budget: &'a Budget) -> Ar<'a> {
         Ar {
             release,
             classes: ClassVersions::of(release),
@@ -382,6 +394,7 @@ impl<'a> Ar<'a> {
             depth: 0,
             inlined: 0,
             pending: HashMap::new(),
+            budget: Some(budget),
         }
     }
 
@@ -407,6 +420,34 @@ impl<'a> Ar<'a> {
             depth: 0,
             inlined: 0,
             pending: HashMap::new(),
+            budget: None,
+        }
+    }
+
+    /// Reading: take `n` units of work.
+    #[inline]
+    fn charge(&self, n: usize) -> R {
+        match self.budget {
+            Some(b) => b.charge(n),
+            None => Ok(()),
+        }
+    }
+
+    /// Reading: take `bytes` of memory, before they are allocated.
+    #[inline]
+    fn reserve(&self, bytes: usize) -> R {
+        match self.budget {
+            Some(b) => b.reserve(bytes),
+            None => Ok(()),
+        }
+    }
+
+    /// Reading: take the memory of `n` more elements of a list, before
+    /// they are added.
+    pub fn grow<T>(&self, n: usize) -> R {
+        match self.budget {
+            Some(b) => b.reserve_of::<T>(n),
+            None => Ok(()),
         }
     }
 
@@ -483,6 +524,7 @@ impl<'a> Ar<'a> {
                     .checked_add(v.len())
                     .filter(|&e| e <= d.len())
                     .ok_or_else(|| Error::truncated(format!("stream ends at {:#x}", self.pos)))?;
+                self.charge(v.len())?;
                 v.copy_from_slice(&d[self.pos..end]);
                 self.pos = end;
             }
@@ -500,6 +542,8 @@ impl<'a> Ar<'a> {
                     .checked_add(n)
                     .filter(|&e| e <= d.len())
                     .ok_or_else(|| Error::truncated(format!("stream ends at {:#x}", self.pos)))?;
+                self.charge(n)?;
+                self.reserve(n)?;
                 v.clear();
                 v.extend_from_slice(&d[self.pos..end]);
                 self.pos = end;
@@ -606,6 +650,8 @@ impl<'a> Ar<'a> {
                     "string of {n} units at {at:#x} runs past the stream"
                 ));
             }
+            // The bytes, then the units made of them.
+            self.reserve(n.saturating_mul(4))?;
             let mut raw = vec![0u8; n * 2];
             self.bytes(&mut raw)?;
             v.0 = raw
@@ -666,6 +712,8 @@ impl<'a> Ar<'a> {
                     "string of {n} bytes at {at:#x} runs past the stream"
                 ));
             }
+            // The bytes, then the unit made of each.
+            self.reserve(n.saturating_mul(3))?;
             let mut raw = vec![0u8; n];
             let body = self.pos;
             self.bytes(&mut raw)?;
@@ -866,6 +914,7 @@ impl<'a> Ar<'a> {
         self.object_at.insert(id, class);
         let body = Body::new(class)
             .ok_or_else(|| Error::damaged(format!("no layout for class {class} at {at:#x}")))?;
+        self.reserve(OBJECT + body.boxed())?;
         if let Some(c) = self.collected.as_mut() {
             // The slot is taken before the body is read: the objects
             // inside it take the slots that follow.
@@ -1034,6 +1083,7 @@ impl<'a> Ar<'a> {
             let id = INLINE_IDS + self.inlined;
             let mut body = Body::new(class)
                 .ok_or_else(|| Error::damaged(format!("no layout for class {class} at {at:#x}")))?;
+            self.reserve(OBJECT + body.boxed())?;
             crate::stream_file::layout(self, &mut body)
                 .map_err(|e| e.prefixed(&format!("{class} in place at {at:#x}: ")))?;
             if let Some(c) = self.collected.as_mut() {
@@ -1064,10 +1114,18 @@ impl<'a> Ar<'a> {
         let n = self.count(v.len())?;
         if self.reading() {
             v.clear();
-            v.reserve(n.min(1 << 16));
-            for _ in 0..n {
+            // A count is only known to be honest once its elements are
+            // there, so what is past the first allocation is taken as it
+            // is added.
+            let first = n.min(1 << 16);
+            self.grow::<Ptr>(first)?;
+            v.reserve(first);
+            for k in 0..n {
                 let mut p = Ptr::Null;
                 self.ptr(&mut p)?;
+                if k >= first {
+                    self.grow::<Ptr>(1)?;
+                }
                 v.push(p);
             }
         } else {
@@ -1088,6 +1146,7 @@ impl<'a> Ar<'a> {
                 if p == Ptr::Null {
                     return Ok(());
                 }
+                self.grow::<Ptr>(1)?;
                 v.push(p);
             }
         }

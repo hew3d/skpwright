@@ -323,6 +323,38 @@ pub(crate) struct Tables {
 }
 
 impl Tables {
+    /// The number of rows [`of`](Self::of) tables.
+    pub(crate) fn rows_of(m: &RawModel) -> usize {
+        let f = &m.features;
+        let lists = [
+            m.materials.len(),
+            m.layers.len(),
+            folders(&f.layer_folders).len(),
+            m.definitions.len(),
+            m.definition_links.len(),
+            m.guides.len(),
+            m.texts.len(),
+            m.dimensions.len(),
+            m.radial_dimensions.len(),
+            m.scenes.len(),
+            m.styles.len(),
+            m.fonts.len(),
+            m.watermarks.len(),
+            m.classifications.len(),
+            f.hatch_patterns.len(),
+            f.environments.len(),
+            f.snaps.len(),
+            f.procedures.len(),
+            m.geometry.len(),
+            m.instances.len(),
+        ];
+        let placed = m.geometry.iter().map(|r| r.placed.len());
+        lists
+            .into_iter()
+            .chain(placed)
+            .fold(0, usize::saturating_add)
+    }
+
     pub(crate) fn of(m: &RawModel) -> Tables {
         let f = &m.features;
         let mut tables = Tables {

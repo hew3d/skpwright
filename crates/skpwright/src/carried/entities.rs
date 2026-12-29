@@ -72,12 +72,15 @@ pub(crate) type Odds = Vec<Odd>;
 /// Take the record `r` of the entity at `ordinal`.
 #[cold]
 pub(crate) fn odd_record(found: &mut Odds, kind: EntityKind, ordinal: usize, r: Rec<'_>) {
+    if r.budget.reserve_of::<Odd>(1).is_err() {
+        return;
+    }
     found.push(Odd {
         kind,
         tag: r.tag,
         ordinal,
         at: r.off - 6,
-        value: r.data.to_vec(),
+        value: r.to_vec(),
         lost: false,
     });
 }
@@ -113,6 +116,9 @@ pub(crate) fn odd_bits(
     let flags = (node.get(DRAWING))
         .and_then(|r| Node::of(r).ok())
         .and_then(|h| h.get(FLAGS));
+    if node.budget.reserve_of::<(Odd, u8)>(1).is_err() {
+        return;
+    }
     found.push(Odd {
         kind,
         tag: FLAGS,

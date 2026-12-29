@@ -7,6 +7,7 @@ use crate::{Note, NoteKind};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use crate::budget::Budget;
 use crate::ctx::Container;
 use crate::settings::{
     Animation, Axes, Camera, Dimension, DimensionDefaults, Font, RadialDimension, RenderingOptions,
@@ -14,7 +15,7 @@ use crate::settings::{
 };
 use crate::twin::{GuidePointTwins, PointTwins, Twin};
 use crate::{
-    extract, geometry_runs_with_diagnostics, header, AttrValue, Attribute, Definition, Diagnostic,
+    extract, geometry_runs_within, header, AttrValue, Attribute, Definition, Diagnostic,
     GeometryRun, Guide, Image, Instance, Layer, Material, PlacedInstance, RunFilterReason,
     SectionPlane, Topology, INCH, MAX_NESTING,
 };
@@ -326,6 +327,154 @@ fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     out
 }
 
+/// The file spans of a model's runs, to tell whether one of them holds an
+/// offset without looking at each.
+struct RunSpans {
+    /// In order of start: a start, and the furthest end of the spans up to
+    /// it.
+    spans: Vec<(usize, usize)>,
+}
+
+impl RunSpans {
+    fn of(runs: &[GeometryRun]) -> RunSpans {
+        let mut spans: Vec<_> = runs.iter().map(|r| (r.start, r.end)).collect();
+        spans.sort_unstable();
+        let mut furthest = 0;
+        for (_, end) in &mut spans {
+            furthest = furthest.max(*end);
+            *end = furthest;
+        }
+        RunSpans { spans }
+    }
+
+    fn hold(&self, offset: usize) -> bool {
+        let before = self.spans.partition_point(|&(start, _)| start <= offset);
+        self.spans[..before]
+            .last()
+            .is_some_and(|&(_, end)| offset < end)
+    }
+}
+
+/// What places a definition in the scene.
+struct Placing<'a> {
+    defref: u32,
+    local: &'a [f64; 13],
+    /// The material slot in effect: its own, or the one inherited.
+    material: u16,
+    hidden: bool,
+    layer: u16,
+    is_group: Option<bool>,
+    slot: Option<usize>,
+}
+
+/// The expansion of a model's placements into [`Node`]s.
+struct Expansion<'a> {
+    model: &'a RawModel,
+    budget: &'a Budget,
+    /// The first run of each definition.
+    runs: HashMap<usize, usize>,
+    /// The first link of each def-ref.
+    definitions: HashMap<u32, usize>,
+    /// For each run, whether it is open on the path to the node being made.
+    open: Vec<bool>,
+}
+
+impl<'a> Expansion<'a> {
+    /// The work of one node.
+    const NODE: usize = 16;
+
+    /// The lookups of `model`: a unit for each row they and the search for
+    /// the top-level instances take.
+    fn of(model: &'a RawModel, budget: &'a Budget) -> Result<Expansion<'a>, Error> {
+        let (runs, links) = (&model.geometry, &model.definition_links);
+        budget.charge(runs.len() + links.len() + model.instances.len())?;
+        // A run's span, its place in the map and its flag; a link's place.
+        budget.reserve_of::<[usize; 5]>(runs.len())?;
+        budget.reserve_of::<[usize; 2]>(links.len())?;
+        let mut expansion = Expansion {
+            model,
+            budget,
+            runs: HashMap::new(),
+            definitions: HashMap::new(),
+            open: vec![false; runs.len()],
+        };
+        for (i, run) in runs.iter().enumerate() {
+            if let Some(d) = run.def_index {
+                expansion.runs.entry(d).or_insert(i);
+            }
+        }
+        for &(defref, k) in links {
+            expansion.definitions.entry(defref).or_insert(k);
+        }
+        Ok(expansion)
+    }
+
+    /// An empty list with room for `n` nodes, the memory of which is taken
+    /// here.
+    fn list(&self, n: usize) -> Result<Vec<Node>, Error> {
+        self.budget.reserve_of::<Node>(n)?;
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(n)
+            .map_err(|_| Error::limit("the scene does not fit in memory".into()))?;
+        Ok(nodes)
+    }
+
+    /// The node of `placing` under `parent`, with everything below it.
+    fn node(&mut self, placing: &Placing, parent: &[f64; 16], depth: u32) -> Result<Node, Error> {
+        self.budget.charge(Self::NODE)?;
+        let model = self.model;
+        let world = mat_mul(parent, &mat_of(placing.local));
+        let run = self.runs.get(&(placing.defref as usize)).copied();
+        let name = self
+            .definitions
+            .get(&placing.defref)
+            .and_then(|&k| model.definitions.get(k))
+            .map(|d| &d.name);
+        if let Some(name) = name {
+            self.budget.copy(name.len())?;
+        }
+        let mut children = Vec::new();
+        // A definition open on the path is not entered again, and neither
+        // is one past the depth the writers hold.
+        if let Some(ri) = run.filter(|&ri| depth < 64 && !self.open[ri]) {
+            self.open[ri] = true;
+            let placed = &model.geometry[ri].placed;
+            children = self.list(placed.len())?;
+            for p in placed {
+                let child = Placing {
+                    defref: p.defref,
+                    local: &p.transform,
+                    // §4q inheritance: the child's own matref wins
+                    material: if p.material != 0 {
+                        p.material
+                    } else {
+                        placing.material
+                    },
+                    hidden: p.hidden,
+                    layer: p.layer,
+                    is_group: Some(p.is_group),
+                    slot: p.slot,
+                };
+                children.push(self.node(&child, &world, depth + 1)?);
+            }
+            self.open[ri] = false;
+        }
+        Ok(Node {
+            definition: name.cloned(),
+            run,
+            local: *placing.local,
+            world,
+            material: placing.material,
+            hidden: placing.hidden,
+            layer: placing.layer,
+            is_group: placing.is_group,
+            slot: placing.slot,
+            children,
+        })
+    }
+}
+
 fn hex16(b: &[u8; 16]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -368,6 +517,35 @@ pub(crate) fn arc_of(p: &[f64; 14]) -> crate::Arc {
         radius_m,
         start_rad,
         end_rad,
+    }
+}
+
+/// The memory the row of the model takes that is made of the object at
+/// `slot`, beside what it copies of the texts and lists the object holds.
+fn row_size(slot: &crate::carchive::Slot) -> usize {
+    use crate::entity::Entity;
+    let crate::carchive::Slot::Object(e) = slot else {
+        return 0;
+    };
+    match e {
+        Entity::InstancePlaced { .. } => size_of::<Instance>() + size_of::<crate::PlacedInstance>(),
+        Entity::Image { .. } => size_of::<crate::ImagePlacement>() + size_of::<crate::ImageOwn>(),
+        Entity::ComponentDef { .. } => size_of::<Definition>() + size_of::<GeometryRun>(),
+        Entity::Face { .. } => size_of::<crate::MeshFace>(),
+        Entity::Edge { .. } => size_of::<crate::MeshEdge>(),
+        Entity::Curve { .. } | Entity::ArcCurve { .. } => size_of::<crate::Curve>(),
+        Entity::ConstructionLine { .. } => size_of::<Guide>(),
+        Entity::ConstructionPoint { .. } => size_of::<crate::GuidePoint>(),
+        Entity::SectionPlane { .. } => size_of::<SectionPlane>(),
+        Entity::Polyline { points_in, .. } => {
+            // The points in inches and in meters.
+            size_of::<crate::Polyline>() + 2 * size_of_val(points_in.as_slice())
+        }
+        Entity::Text { .. } => size_of::<crate::Text>(),
+        Entity::Dimension { .. } => size_of::<crate::Dimension>(),
+        Entity::RadialDimension { .. } => size_of::<crate::RadialDimension>(),
+        // A vertex, a corner of a ring, and what takes no more than one.
+        _ => size_of::<[f64; 3]>(),
     }
 }
 
@@ -482,8 +660,12 @@ pub enum ErrorKind {
     Truncated,
     /// The data is there but cannot be read.
     Damaged,
-    /// A length or count exceeds what the format holds. A call that is
-    /// refused for want of persistent ids may have used some.
+    /// A length or count exceeds what the format holds, or a read passed the
+    /// work or memory limit of its [`ReadOptions`](crate::ReadOptions),
+    /// which the message names. A read so refused gives nothing partial.
+    /// [`Document::model`](crate::Document::model) is a read and can be
+    /// refused so. A call that is refused for want of persistent ids may
+    /// have used some.
     Limit,
     /// The model cannot be written.
     InvalidModel,
@@ -682,15 +864,29 @@ impl RawModel {
     /// abandoned attempt is recorded as a `ContinuousFallback` diagnostic —
     /// which path ran is never silent.
     pub fn parse(d: &[u8]) -> Result<RawModel, Error> {
+        Self::parse_within(d, &crate::ReadOptions::new().budget())
+    }
+
+    /// [`parse`](Self::parse) within the limits of `options`.
+    pub fn parse_with(d: &[u8], options: &crate::ReadOptions) -> Result<RawModel, Error> {
+        Self::parse_within(d, &options.budget())
+    }
+
+    /// [`parse`](Self::parse), charged to `budget`. A file of neither
+    /// container is refused before any charge.
+    pub(crate) fn parse_within(d: &[u8], budget: &Budget) -> Result<RawModel, Error> {
         // Container gate (Phase 0.1): the 2026 container has its
         // own reader; anything unrecognized is refused cleanly instead of
         // walked. The header alone chooses the kind of that refusal.
         match crate::ctx::detect_container(d) {
-            crate::ctx::Container::Stream => {}
+            crate::ctx::Container::Stream => budget.charge(d.len())?,
             crate::ctx::Container::Archive => {
+                budget.charge(d.len())?;
                 let (version, _) = crate::header_info(d)
                     .ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
-                return crate::archive_read::parse(d, version);
+                let read = crate::archive_read::parse(d, version, budget);
+                budget.check()?;
+                return read;
             }
             crate::ctx::Container::Unknown => {
                 return Err(crate::document::no_container(
@@ -700,7 +896,7 @@ impl RawModel {
                 ))
             }
         }
-        let mut m = Self::parse_stream(d)?;
+        let mut m = Self::parse_stream(d, budget)?;
         m.carried.read_stream_definitions(m.definitions.len());
         let mut carried = std::mem::take(&mut m.carried);
         carried.read_watermark_times(&m, &[]);
@@ -709,15 +905,21 @@ impl RawModel {
     }
 
     /// A stream file, by whichever of its readers takes it.
-    fn parse_stream(d: &[u8]) -> Result<RawModel, Error> {
+    ///
+    /// Each reader's result is looked at only once `budget` is seen not to
+    /// be spent: a reader that stopped for it has not refused the file, and
+    /// the next one must not start.
+    fn parse_stream(d: &[u8], budget: &Budget) -> Result<RawModel, Error> {
         let hdr = header::parse_header(d)
             .ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
         if crate::Release::of_stream_label(&hdr.version).is_none() {
             // A release whose layouts the grammar does not hold (§14).
             return Self::refuse_8bit(d, Err(&hdr.version))
-                .map_or_else(|| Self::parse_walk(d, hdr), Err);
+                .map_or_else(|| Self::parse_walk(d, hdr, budget), Err);
         }
-        match Self::parse_grammar(d, &hdr) {
+        let read = Self::parse_grammar(d, &hdr, budget);
+        budget.check()?;
+        match read {
             Ok(m) => Ok(m),
             Err(refusal) => {
                 let detail = refusal.message().to_string();
@@ -725,7 +927,7 @@ impl RawModel {
                     return Err(e);
                 }
                 // Which reader served the file is never silent.
-                let mut m = Self::parse_walk(d, hdr)?;
+                let mut m = Self::parse_walk(d, hdr, budget)?;
                 m.cut_short = refusal.kind() == ErrorKind::Truncated;
                 m.diagnostics
                     .insert(0, Diagnostic::WholeFileRefused { detail });
@@ -758,8 +960,12 @@ impl RawModel {
     /// reader of a release 17 file. An error says why the grammar does
     /// not read the file — it holds a structure that is not decoded, or
     /// it is damaged — and the walk then serves it.
-    pub(crate) fn parse_grammar(d: &[u8], hdr: &header::Header) -> Result<RawModel, Error> {
-        let mut r = crate::stream_read::read(d)?;
+    pub(crate) fn parse_grammar(
+        d: &[u8],
+        hdr: &header::Header,
+        budget: &Budget,
+    ) -> Result<RawModel, Error> {
+        let mut r = crate::stream_read::read(d, budget)?;
         let style_items = std::mem::take(&mut r.settings.style_items);
         let current_style = r.settings.current_style.take();
         let typed = Typed {
@@ -808,8 +1014,8 @@ impl RawModel {
         let space_definitions = r.opaque.space_definitions;
         let eight_bit = r.eight_bit;
         let mut places = constants.asked();
-        let mut m =
-            Self::from_continuous(d, hdr, r.walk, Some(typed), &mut places).ok_or_else(|| {
+        let mut m = Self::from_continuous(d, hdr, r.walk, Some(typed), &mut places, budget)
+            .ok_or_else(|| {
                 Error::damaged("an instance names a definition the file does not hold".into())
             })?;
         for (at, d) in m.definitions.iter().enumerate() {
@@ -1018,14 +1224,23 @@ impl RawModel {
 
     /// The model by the continuous walk (§4s), and by the run-based path
     /// when the walk does not complete.
-    pub(crate) fn parse_walk(d: &[u8], hdr: header::Header) -> Result<RawModel, Error> {
-        match crate::walk2::walk(d) {
+    pub(crate) fn parse_walk(
+        d: &[u8],
+        hdr: header::Header,
+        budget: &Budget,
+    ) -> Result<RawModel, Error> {
+        let walked = crate::walk2::walk(d, budget);
+        budget.check()?;
+        match walked {
             Ok(cw) => {
                 let end = cw.end;
-                match Self::from_continuous(d, &hdr, cw, None, &mut Default::default()) {
+                let built =
+                    Self::from_continuous(d, &hdr, cw, None, &mut Default::default(), budget);
+                budget.check()?;
+                match built {
                     Some(m) => Ok(m),
                     None => {
-                        let mut m = Self::parse_byte_scan(d, hdr)?;
+                        let mut m = Self::parse_byte_scan(d, hdr, budget)?;
                         m.diagnostics.push(Diagnostic::ContinuousFallback {
                             stage: "validation".into(),
                             at: end,
@@ -1042,7 +1257,7 @@ impl RawModel {
                 d.len()
             ))),
             Err(f) => {
-                let mut m = Self::parse_byte_scan(d, hdr)?;
+                let mut m = Self::parse_byte_scan(d, hdr, budget)?;
                 m.diagnostics.push(Diagnostic::ContinuousFallback {
                     stage: f.stage.into(),
                     at: f.at,
@@ -1055,19 +1270,26 @@ impl RawModel {
 
     /// The byte-scan fallback path (fresh per-run maps + byte-scan
     /// extractors) — every pre-§4s behavior, bit-identical.
-    fn parse_byte_scan(d: &[u8], hdr: header::Header) -> Result<RawModel, Error> {
-        let (geometry, mut diagnostics) = geometry_runs_with_diagnostics(d);
+    fn parse_byte_scan(d: &[u8], hdr: header::Header, budget: &Budget) -> Result<RawModel, Error> {
+        let (geometry, mut diagnostics) = geometry_runs_within(d, budget);
+        budget.check()?;
         // Phase 1.2: linkage consumes the runs' declared map indexes; a
         // fallback to the positional zip is recorded, never silent.
         let (definitions, instances, definition_links, link_diags) =
-            extract::component_tree(d, &geometry);
+            extract::component_tree(d, &geometry, budget);
         diagnostics.extend(link_diags);
         // Shared-texture back-refs stay unresolved on this path: placing
         // the referenced CDib slot needs the §4s global anchor, which the
         // byte-scan path never establishes — recorded rather than a silent
         // image loss.
-        let (materials, shared_refs) = extract::materials(d);
+        let (materials, shared_refs) = extract::materials(d, budget);
         diagnostics.extend(unresolved_shared_texture_diags(shared_refs.len()));
+        // What the faces and edges name.
+        let (faces, edges) = geometry.iter().fold((0, 0), |(f, e), r| {
+            (f + r.mesh.faces.len(), e + r.mesh.edges.len())
+        });
+        budget.charge(2 * (faces + edges))?;
+        budget.reserve_of::<u16>(3 * faces + edges)?;
         // Phase 3.2: link face material slots to the materials list by the
         // documented relative-order rule (SKP_FORMAT §4n).
         let mut refs: Vec<u16> = geometry
@@ -1087,7 +1309,7 @@ impl RawModel {
         } else {
             Vec::new()
         };
-        let layers = extract::layers(d);
+        let layers = extract::layers(d, budget);
         let mut lrefs: Vec<u16> = geometry
             .iter()
             .flat_map(|r| {
@@ -1109,11 +1331,12 @@ impl RawModel {
                 layer_links.extend(lrefs.iter().enumerate().map(|(i, &s)| (s, first + i)));
             }
         }
-        let attributes = extract::attributes(d);
+        let attributes = extract::attributes(d, budget);
+        budget.charge(3 * attributes.len())?;
         let units = Units::from_attributes(&attributes);
         let animation = Animation::from_attributes(&attributes);
         let geo_located = geo_located(&attributes);
-        let mut s17 = crate::stream_settings::read(d, None, &[]);
+        let mut s17 = crate::stream_settings::read(d, None, &[], budget);
         diagnostics.append(&mut s17.diagnostics);
         let mut carried = crate::Carried::default();
         for &(k, flag) in &s17.scene_flags {
@@ -1121,6 +1344,8 @@ impl RawModel {
                 carried.read_scene_flag(k, &scene.name, scene.thumbnail.as_deref(), flag);
             }
         }
+        let (guides, images) = (extract::guides(d, budget), extract::images(d, budget));
+        budget.check()?;
         Ok(RawModel {
             carried,
             object_ids: Default::default(),
@@ -1138,12 +1363,12 @@ impl RawModel {
             current_material: None,
             scenes: s17.scenes,
             selected_scene: None,
-            guides: extract::guides(d),
+            guides,
             attributes,
             dictionaries: Vec::new(),
             edge_textures: Default::default(),
             classifications: Vec::new(),
-            images: extract::images(d),
+            images,
             thumbnail: None,
             preview: None,
             camera: s17.camera,
@@ -1183,13 +1408,15 @@ impl RawModel {
     /// allocation — 64 bytes per object, tens of millions of objects on a
     /// production model) is released as soon as the meshes and instances
     /// are built, before the material extractor copies every texture.
-    /// `places` is filled in for the slots it holds.
+    /// `places` is filled in for the slots it holds. A spent `budget` gives
+    /// `None` too, which the caller tells from the other by asking it.
     fn from_continuous(
         d: &[u8],
         hdr: &header::Header,
         mut cw: crate::walk2::Continuous,
         mut typed: Option<Typed>,
         places: &mut crate::stream_constants::Places,
+        budget: &Budget,
     ) -> Option<RawModel> {
         use crate::carchive::Slot;
         use crate::entity::Entity;
@@ -1201,6 +1428,8 @@ impl RawModel {
         // ACTUAL global map slot (§4s; the "Birch Plywood" declared-index
         // drift proves the read-side slot is the authoritative key).
         for slot in map.iter() {
+            budget.charge(1).ok()?;
+            budget.reserve(row_size(slot)).ok()?;
             if let Slot::Object(Entity::InstancePlaced { defref, .. }) = slot {
                 let ok = matches!(
                     map.get(*defref as usize),
@@ -1220,11 +1449,15 @@ impl RawModel {
             .filter_map(|&s| match &map[s] {
                 Slot::Object(Entity::Layer {
                     name, hidden, rgba, ..
-                }) => Some(Layer {
-                    name: name.clone(),
-                    visible: !hidden,
-                    rgba: *rgba,
-                }),
+                }) => {
+                    // A list can name one layer many times.
+                    budget.copy(size_of::<Layer>() + name.len()).ok()?;
+                    Some(Layer {
+                        name: name.clone(),
+                        visible: !hidden,
+                        rgba: *rgba,
+                    })
+                }
                 _ => None,
             })
             .collect();
@@ -1235,6 +1468,9 @@ impl RawModel {
         let mut layer_links: Vec<(u16, usize)> = vec![(0, 0)];
         for (slot, entry) in map.iter().enumerate() {
             if let Slot::Object(Entity::Layer { name, .. }) = entry {
+                // Every definition holds a layer, each looked for by name.
+                let turn = 1 + name.len() / 1024;
+                budget.charge(layers.len().saturating_mul(turn)).ok()?;
                 if let (Ok(s16), Some(i)) = (
                     u16::try_from(slot),
                     layers.iter().position(|l| &l.name == name),
@@ -1247,10 +1483,23 @@ impl RawModel {
         // Definitions, in serialization order, keyed by ACTUAL map slot.
         let mut definitions = Vec::with_capacity(cw.defs.len());
         let mut definition_links: Vec<(u32, usize)> = Vec::new();
-        for ds in &cw.defs {
-            let Slot::Object(Entity::ComponentDef { meta, .. }) = &map[ds.slot] else {
+        // The places in the list that name a definition an earlier one does:
+        // the walk takes a reference there for the definition.
+        let mut again = Vec::new();
+        let mut listed = std::collections::HashSet::new();
+        for (at, ds) in cw.defs.iter().enumerate() {
+            let slot = &map[ds.slot];
+            let Slot::Object(Entity::ComponentDef { meta, entities, .. }) = slot else {
                 return None;
             };
+            if !listed.insert(ds.slot) {
+                again.push(at);
+                let texts = meta.name.len() + meta.desc.len() + meta.source.len();
+                budget.copy(row_size(slot) + texts + meta.guid.len()).ok()?;
+                // Its entity list, in the order read.
+                let list = size_of::<crate::entity_order::Listed>();
+                budget.copy(entities.len().saturating_mul(list)).ok()?;
+            }
             let (name, guid) = (&meta.name, &meta.guid);
             let (behavior, timestamp) = (&meta.behavior, &meta.timestamp);
             if let Ok(slot) = u32::try_from(ds.slot) {
@@ -1370,7 +1619,7 @@ impl RawModel {
                 }
             }
             drop(guides);
-            let (mut mesh, mesh_slots) = crate::mesh::build_ranges(map, Some(1), ranges);
+            let (mut mesh, mesh_slots) = crate::mesh::build_ranges(map, Some(1), ranges, budget);
             let keys = face_keys.borrow_mut().run(&mesh);
             for (&key, &plane) in keys.iter().zip(&mesh_slots.planes) {
                 planes.borrow_mut().read(key, plane);
@@ -1715,6 +1964,13 @@ impl RawModel {
                 vec![(ds.slot + 1, hi)]
             })
             .collect();
+        // A run made of the slots of one before it is charged as they were.
+        for &at in &again {
+            for (_, slot) in slots_of(map, &ranges[at]) {
+                budget.charge(1).ok()?;
+                budget.reserve(row_size(slot)).ok()?;
+            }
+        }
         for (i, ds) in cw.defs.iter().enumerate() {
             let (top_level, frame) = match &map[ds.slot] {
                 Slot::Object(Entity::ComponentDef {
@@ -1789,6 +2045,7 @@ impl RawModel {
             {
                 let definition = match map.get(*defref as usize) {
                     Some(Slot::Object(Entity::ComponentDef { meta, .. })) => {
+                        budget.copy(meta.name.len()).ok()?;
                         Some(meta.name.clone())
                     }
                     _ => None,
@@ -1820,7 +2077,7 @@ impl RawModel {
 
         let mut s17 = match typed.as_mut() {
             Some(t) => std::mem::take(&mut t.settings),
-            None => crate::stream_settings::read(d, Some(map), &cw.layer_slots),
+            None => crate::stream_settings::read(d, Some(map), &cw.layer_slots, budget),
         };
         // Texts and dimensions belong to the definition whose slot range
         // holds them (§4s: each definition's subtree is contiguous).
@@ -2036,6 +2293,8 @@ impl RawModel {
         }
         // Everything below reads the file, not the map: free it first.
         drop(owned_map);
+        // The runs leave out what was refused a charge.
+        budget.check().ok()?;
         // Materials: content still comes from the byte-scan extractor;
         // BINDING is the §4s slot arithmetic, validated against the
         // observed matrefs (fallback = the documented §4n suffix zip).
@@ -2048,9 +2307,15 @@ impl RawModel {
                 Vec::new(),
             ),
             None => {
-                let (mut materials, shared_refs) = extract::materials(d);
-                let (links, diagnostics) =
-                    continuous_material_links(d, &mut materials, &shared_refs, cw.base, &geometry);
+                let (mut materials, shared_refs) = extract::materials(d, budget);
+                let (links, diagnostics) = continuous_material_links(
+                    d,
+                    &mut materials,
+                    &shared_refs,
+                    cw.base,
+                    &geometry,
+                    budget,
+                );
                 (materials, links, diagnostics)
             }
         };
@@ -2104,11 +2369,11 @@ impl RawModel {
             });
         let attributes = match typed.as_mut() {
             Some(t) => std::mem::take(&mut t.attributes),
-            None => extract::attributes(d),
+            None => extract::attributes(d, budget),
         };
         let images = match typed.as_mut() {
             Some(t) => std::mem::take(&mut t.images),
-            None => extract::images(d),
+            None => extract::images(d, budget),
         };
         let units = Units::from_attributes(&attributes);
         let animation = Animation::from_attributes(&attributes);
@@ -2237,99 +2502,39 @@ impl RawModel {
     /// definition run — in-definition children are reachable through
     /// `GeometryRun::placed` and appear as node children instead). World
     /// transforms compose `parent × local` with translations in meters.
+    /// A definition placed inside itself gives a node with no children
+    /// there, as in the walk of a model.
     ///
     /// The tree is built from file offsets, so it answers for a model as
     /// read and not for one built or changed in code. `Model::walk`
     /// answers for both.
-    pub fn scene(&self) -> Vec<Node> {
-        let top_level = self.instances.iter().filter(|i| {
-            !self
-                .geometry
-                .iter()
-                .any(|r| r.start <= i.offset && i.offset < r.end)
-        });
-        top_level
-            .map(|i| {
-                self.node_for(
-                    i.defref,
-                    &i.transform,
-                    &IDENTITY,
-                    i.material.unwrap_or(0),
-                    i.hidden.unwrap_or(false),
-                    i.layer.unwrap_or(0),
-                    i.is_group,
-                    i.slot,
-                    0,
-                )
-            })
-            .collect()
+    ///
+    /// A tree past the default [`ReadOptions`](crate::ReadOptions) is an
+    /// [`ErrorKind::Limit`]: a small file can place a definition any number
+    /// of times.
+    pub fn scene(&self) -> Result<Vec<Node>, Error> {
+        self.scene_within(&crate::ReadOptions::new().budget())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn node_for(
-        &self,
-        defref: u32,
-        local: &[f64; 13],
-        parent: &[f64; 16],
-        material: u16,
-        hidden: bool,
-        layer: u16,
-        is_group: Option<bool>,
-        slot: Option<usize>,
-        depth: u32,
-    ) -> Node {
-        let world = mat_mul(parent, &mat_of(local));
-        let run = self
-            .geometry
-            .iter()
-            .position(|r| r.def_index == Some(defref as usize));
-        let definition = self
-            .definition_links
-            .iter()
-            .find(|(dr, _)| *dr == defref)
-            .map(|(_, k)| self.definitions[*k].name.clone());
-        let children = if depth < 64 {
-            run.map(|ri| {
-                self.geometry[ri]
-                    .placed
-                    .iter()
-                    .map(|p| {
-                        // §4q inheritance: the child's own matref wins
-                        let m = if p.material != 0 {
-                            p.material
-                        } else {
-                            material
-                        };
-                        self.node_for(
-                            p.defref,
-                            &p.transform,
-                            &world,
-                            m,
-                            p.hidden,
-                            p.layer,
-                            Some(p.is_group),
-                            p.slot,
-                            depth + 1,
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-        } else {
-            Vec::new() // cycle guard: malformed self-referential files
-        };
-        Node {
-            definition,
-            run,
-            local: *local,
-            world,
-            material,
-            hidden,
-            layer,
-            is_group,
-            slot,
-            children,
+    /// [`scene`](Self::scene), charged to `budget`.
+    pub(crate) fn scene_within(&self, budget: &Budget) -> Result<Vec<Node>, Error> {
+        let mut expansion = Expansion::of(self, budget)?;
+        let spans = RunSpans::of(&self.geometry);
+        let top_level = || self.instances.iter().filter(|i| !spans.hold(i.offset));
+        let mut nodes = expansion.list(top_level().count())?;
+        for i in top_level() {
+            let placing = Placing {
+                defref: i.defref,
+                local: &i.transform,
+                material: i.material.unwrap_or(0),
+                hidden: i.hidden.unwrap_or(false),
+                layer: i.layer.unwrap_or(0),
+                is_group: i.is_group,
+                slot: i.slot,
+            };
+            nodes.push(expansion.node(&placing, &IDENTITY, 0)?);
         }
+        Ok(nodes)
     }
 
     /// The layer an entity's drawbase slot refers to (Phase 3.4).
@@ -3493,8 +3698,16 @@ impl RawModel {
     /// row-major world matrix, inherited material slot)` — from which a
     /// consumer assembles the world-space model exactly like the
     /// equivalence harness does.
-    pub fn mesh_json(&self) -> String {
-        let mut j = Json::new();
+    ///
+    /// Text past the default [`ReadOptions`](crate::ReadOptions) is an
+    /// [`ErrorKind::Limit`].
+    pub fn mesh_json(&self) -> Result<String, Error> {
+        self.mesh_json_within(&crate::ReadOptions::new().budget())
+    }
+
+    /// [`mesh_json`](Self::mesh_json), charged to `budget`.
+    pub(crate) fn mesh_json_within(&self, budget: &Budget) -> Result<String, Error> {
+        let mut j = Json::charged(budget);
         j.begin_obj();
         j.key("runs");
         j.arr(&self.geometry, |j, r: &GeometryRun| {
@@ -3556,6 +3769,9 @@ impl RawModel {
         j.key("scene");
         j.begin_arr();
         fn rec(j: &mut Json, n: &Node) {
+            if j.stopped() {
+                return;
+            }
             if let Some(ri) = n.run {
                 j.comma();
                 j.begin_obj();
@@ -3574,7 +3790,7 @@ impl RawModel {
                 rec(j, c);
             }
         }
-        for n in self.scene() {
+        for n in self.scene_within(budget)? {
             rec(&mut j, &n);
         }
         // the root run (loose model-level geometry) at identity — no
@@ -3592,7 +3808,8 @@ impl RawModel {
         }
         j.end_arr();
         j.end_obj();
-        j.out
+        budget.check()?;
+        Ok(j.out)
     }
 }
 
@@ -3625,7 +3842,18 @@ fn continuous_material_links(
     shared_refs: &[(usize, u16)],
     base: usize,
     geometry: &[GeometryRun],
+    budget: &Budget,
 ) -> (Vec<(u16, usize)>, Vec<Diagnostic>) {
+    // The two materials of each face, and the lists below of a row for each
+    // material: the caller sees a spent budget.
+    let faces: usize = geometry.iter().map(|r| r.mesh.faces.len()).sum();
+    let paid = budget
+        .charge(faces + materials.len())
+        .and_then(|()| budget.reserve_of::<[u16; 2]>(faces))
+        .and_then(|()| budget.reserve_of::<(bool, (u16, usize), u16)>(materials.len()));
+    if paid.is_err() {
+        return (Vec::new(), Vec::new());
+    }
     let mut refs: Vec<u16> = geometry
         .iter()
         .flat_map(|r| r.mesh.faces.iter())
@@ -3635,7 +3863,7 @@ fn continuous_material_links(
     refs.sort_unstable();
     refs.dedup();
 
-    let declared = cmaterial_declared_count(d);
+    let declared = cmaterial_declared_count(d, budget);
     let own_dib: Vec<bool> = materials
         .iter()
         .map(|m| {
@@ -3660,7 +3888,11 @@ fn continuous_material_links(
     // Exact-exact path first: the archive walk yields ABSOLUTE slots and
     // needs no anchoring — only the check that every face ref lands on a
     // material. Then the byte-scan walk with its unique-shift anchor.
-    let archive = crate::matwalk::walk_archive(d, base).and_then(|slots| {
+    let archive = crate::matwalk::walk_archive(d, base, budget).and_then(|slots| {
+        budget.charge(slots.len() + refs.len()).ok()?;
+        budget
+            .reserve_of::<(usize, (u16, usize))>(slots.len())
+            .ok()?;
         let set: std::collections::BTreeSet<usize> = slots.iter().map(|s| s.rel).collect();
         refs.iter().all(|&r| set.contains(&(r as usize))).then(|| {
             let links: Vec<(u16, usize)> = slots
@@ -3672,8 +3904,8 @@ fn continuous_material_links(
         })
     });
     let walked = archive.or_else(|| {
-        let slots = crate::matwalk::walk_region(d)?;
-        let links = crate::matwalk::links_from_walk(&slots, &refs, base + 1)?;
+        let slots = crate::matwalk::walk_region(d, budget)?;
+        let links = crate::matwalk::links_from_walk(&slots, &refs, base + 1, budget)?;
         Some((slots, links))
     });
     if let Some((slots, links)) = walked {
@@ -3684,6 +3916,10 @@ fn continuous_material_links(
                     Material::Textured { name, .. } => name,
                 }
             }
+            let row = size_of::<((u16, usize), Option<usize>)>();
+            if budget.reserve(slots.len().saturating_mul(row)).is_err() {
+                return (Vec::new(), Vec::new());
+            }
             let mut mapped: Vec<(u16, usize)> = Vec::with_capacity(links.len());
             let mut by_walk: Vec<Option<usize>> = vec![None; slots.len()];
             let mut j = 0usize;
@@ -3691,6 +3927,10 @@ fn continuous_material_links(
                 let want = &slots[wi].name;
                 let mut k = j;
                 while k < materials.len() && name_of(&materials[k]) != want {
+                    // A name that is not found is looked for to the end.
+                    if budget.charge(1).is_err() {
+                        return (Vec::new(), Vec::new());
+                    }
                     k += 1;
                 }
                 if k < materials.len() {
@@ -3705,7 +3945,8 @@ fn continuous_material_links(
                 // Anchored shared-texture resolution: back-ref slot →
                 // walked dib → owning material's bytes.
                 let shift = links[0].0 as usize - slots[links[0].1].rel;
-                let unresolved = resolve_shared_bytes(materials, shared_refs, |dib_slot| {
+                let unresolved = resolve_shared_bytes(materials, shared_refs, budget, |dib_slot| {
+                    budget.charge(slots.len()).ok()?;
                     slots
                         .iter()
                         .position(|s| s.dib_rel.is_some_and(|r| r + shift == dib_slot as usize))
@@ -3740,7 +3981,8 @@ fn continuous_material_links(
         Some(links) => {
             // Same shared-texture resolution under the arithmetic model:
             // a material's own dib occupies the slot right after it.
-            let unresolved = resolve_shared_bytes(materials, shared_refs, |dib_slot| {
+            let unresolved = resolve_shared_bytes(materials, shared_refs, budget, |dib_slot| {
+                budget.charge(links.len()).ok()?;
                 links.iter().find_map(|&(s, i)| {
                     (own_dib[i] && s as usize + 1 == dib_slot as usize).then_some(i)
                 })
@@ -3793,12 +4035,13 @@ fn unresolved_shared_texture_diags(unresolved: usize) -> Vec<Diagnostic> {
 fn resolve_shared_bytes(
     materials: &mut [Material],
     shared_refs: &[(usize, u16)],
+    budget: &Budget,
     mut owner_of: impl FnMut(u16) -> Option<usize>,
 ) -> usize {
     let mut unresolved = 0;
     for &(mi, dib_slot) in shared_refs {
         match owner_of(dib_slot) {
-            Some(owner) => adopt_shared_bytes(materials, mi, owner),
+            Some(owner) => adopt_shared_bytes(materials, mi, owner, budget),
             None => unresolved += 1,
         }
     }
@@ -3816,7 +4059,7 @@ fn resolve_shared_bytes(
 /// a material with its own inline dib, which a shared-texture material
 /// never has) — kept as cheap defense-in-depth against a malformed file
 /// reaching this differently in the future, not as reachable logic today.
-fn adopt_shared_bytes(materials: &mut [Material], shared: usize, owner: usize) {
+fn adopt_shared_bytes(materials: &mut [Material], shared: usize, owner: usize, budget: &Budget) {
     if shared == owner || shared >= materials.len() || owner >= materials.len() {
         return;
     }
@@ -3827,6 +4070,9 @@ fn adopt_shared_bytes(materials: &mut [Material], shared: usize, owner: usize) {
     else {
         return;
     };
+    if budget.copy(b.len()).is_err() {
+        return; // the read ends with the error
+    }
     let b = b.clone();
     if let Material::Textured { image_bytes, .. } = &mut materials[shared] {
         *image_bytes = Some(b);
@@ -3835,7 +4081,8 @@ fn adopt_shared_bytes(materials: &mut [Material], shared: usize, owner: usize) {
 
 /// The material manager's declared count: the u32 immediately before the
 /// `CMaterial` new-class record (house.skp: 9 @0x11f50, decl @0x11f54).
-fn cmaterial_declared_count(d: &[u8]) -> Option<usize> {
+fn cmaterial_declared_count(d: &[u8], budget: &Budget) -> Option<usize> {
+    budget.charge(d.len()).ok()?;
     let pat = b"\x09\x00CMaterial"; // namelen + name of the FF FF record
     let i = d.windows(pat.len()).position(|w| w == pat)?;
     if i < 8 || d.get(i.checked_sub(4)?..i - 2) != Some(&[0xFF, 0xFF][..]) {
@@ -4678,68 +4925,99 @@ fn behavior_json(j: &mut Json, b: &crate::settings::Behavior) {
 
 /// A tiny, dependency-free JSON writer. Containers push a "has content" flag;
 /// [`Json::comma`] emits a separator before every element/member after the first.
-struct Json {
+///
+/// Text charged to a budget ends where the budget does: the writer adds
+/// nothing more, and whoever asked for the text checks the budget.
+struct Json<'b> {
     out: String,
     need_comma: Vec<bool>,
+    budget: Option<&'b Budget>,
 }
 
-impl Json {
+impl<'b> Json<'b> {
     fn new() -> Self {
         Json {
             out: String::new(),
             need_comma: Vec::new(),
+            budget: None,
+        }
+    }
+    /// A writer whose text is charged to `budget`, byte by byte, as work
+    /// and as memory.
+    fn charged(budget: &'b Budget) -> Self {
+        Json {
+            budget: Some(budget),
+            ..Json::new()
+        }
+    }
+    /// Whether the budget of the text is spent.
+    fn stopped(&self) -> bool {
+        self.budget.is_some_and(|b| b.spent().is_some())
+    }
+    /// Add one token.
+    fn put(&mut self, token: impl FnOnce(&mut String)) {
+        let Some(budget) = self.budget else {
+            return token(&mut self.out);
+        };
+        if budget.spent().is_some() {
+            return;
+        }
+        let at = self.out.len();
+        token(&mut self.out);
+        if budget.copy(self.out.len() - at).is_err() {
+            self.out.truncate(at);
         }
     }
     /// Emit a comma before this element if the current container already has one.
     fn comma(&mut self) {
         if let Some(last) = self.need_comma.last_mut() {
             if *last {
-                self.out.push(',');
+                self.put(|o| o.push(','));
             } else {
                 *last = true;
             }
         }
     }
     fn begin_obj(&mut self) {
-        self.out.push('{');
+        self.put(|o| o.push('{'));
         self.need_comma.push(false);
     }
     fn end_obj(&mut self) {
-        self.out.push('}');
+        self.put(|o| o.push('}'));
         self.need_comma.pop();
     }
     fn begin_arr(&mut self) {
-        self.out.push('[');
+        self.put(|o| o.push('['));
         self.need_comma.push(false);
     }
     fn end_arr(&mut self) {
-        self.out.push(']');
+        self.put(|o| o.push(']'));
         self.need_comma.pop();
     }
     /// Object member key: `,"k":` — the following value writes only its token.
     fn key(&mut self, k: &str) {
         self.comma();
-        escape_into(&mut self.out, k);
-        self.out.push(':');
+        self.put(|o| escape_into(o, k));
+        self.put(|o| o.push(':'));
     }
     // raw value tokens (no comma; caller establishes context)
     fn raw_str(&mut self, s: &str) {
-        escape_into(&mut self.out, s);
+        self.put(|o| escape_into(o, s));
     }
     fn raw_null(&mut self) {
-        self.out.push_str("null");
+        self.put(|o| o.push_str("null"));
     }
     fn raw_bool(&mut self, b: bool) {
-        self.out.push_str(if b { "true" } else { "false" });
+        self.put(|o| o.push_str(if b { "true" } else { "false" }));
     }
     fn raw_usize(&mut self, v: usize) {
-        self.out.push_str(&v.to_string());
+        self.put(|o| o.push_str(&v.to_string()));
     }
     fn raw_i64(&mut self, v: i64) {
-        self.out.push_str(&v.to_string());
+        self.put(|o| o.push_str(&v.to_string()));
     }
     fn raw_f64(&mut self, v: f64) {
-        self.out.push_str(&fmt_f64(v));
+        self.put(|o| o.push_str(&fmt_f64(v)));
     }
     // object members (key + atom)
     fn m_str(&mut self, k: &str, v: &str) {
@@ -4770,7 +5048,7 @@ impl Json {
         self.begin_arr();
         for &x in xs {
             self.comma();
-            self.out.push_str(&x.to_string());
+            self.put(|o| o.push_str(&x.to_string()));
         }
         self.end_arr();
     }
@@ -4779,6 +5057,9 @@ impl Json {
     fn arr<T>(&mut self, items: &[T], mut each: impl FnMut(&mut Json, &T)) {
         self.begin_arr();
         for it in items {
+            if self.stopped() {
+                break;
+            }
             self.comma();
             each(self, it);
         }
@@ -4903,8 +5184,14 @@ mod tests {
         }];
         let mut materials: Vec<Material> = Vec::new();
         let shared_refs = vec![(0usize, 7u16)];
-        let (links, diags) =
-            continuous_material_links(&[], &mut materials, &shared_refs, 10, &geometry);
+        let (links, diags) = continuous_material_links(
+            &[],
+            &mut materials,
+            &shared_refs,
+            10,
+            &geometry,
+            crate::budget::unlimited(),
+        );
         assert!(
             links.is_empty(),
             "no material exists to link the observed matref to"
@@ -4932,7 +5219,8 @@ mod tests {
     fn byte_scan_fallback_flags_unresolved_shared_textures() {
         let d = corpus("house.skp");
         let hdr = header::parse_header(&d).expect("house.skp header");
-        let m = RawModel::parse_byte_scan(&d, hdr).expect("byte-scan fallback parse");
+        let m = RawModel::parse_byte_scan(&d, hdr, crate::budget::unlimited())
+            .expect("byte-scan fallback parse");
         assert!(
             m.materials.iter().any(
                 |mat| matches!(mat, Material::Textured { name, .. } if name.contains("Wood Floor Light"))
@@ -5005,8 +5293,14 @@ mod tests {
         // A shared-texture back-ref naming a dib slot no material owns
         // (the sole material has no inline dib to begin with).
         let shared_refs = vec![(0usize, 99u16)];
-        let (links, diags) =
-            continuous_material_links(&[], &mut materials, &shared_refs, 1, &geometry);
+        let (links, diags) = continuous_material_links(
+            &[],
+            &mut materials,
+            &shared_refs,
+            1,
+            &geometry,
+            crate::budget::unlimited(),
+        );
         assert_eq!(
             links,
             vec![(1u16, 0usize)],
@@ -5018,6 +5312,75 @@ mod tests {
             ),
             "a per-entry resolution failure inside a successful tier must also be flagged: {diags:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod shared_texture_budget {
+    use super::*;
+
+    /// Each material that shares an image is given a copy of it, for two
+    /// bytes of the file.
+    #[test]
+    fn run_spans_hold_what_a_run_holds() {
+        let runs: Vec<GeometryRun> = [(10, 40), (12, 15), (50, 50), (60, 70), (65, 90), (5, 8)]
+            .map(|(start, end)| GeometryRun {
+                start,
+                end,
+                ..Default::default()
+            })
+            .into();
+        let spans = RunSpans::of(&runs);
+        for at in 0..100 {
+            let held = runs.iter().any(|r| r.start <= at && at < r.end);
+            assert_eq!(spans.hold(at), held, "{at}");
+        }
+        assert!(!RunSpans::of(&[]).hold(0));
+    }
+
+    #[test]
+    fn a_shared_image_is_charged_for_every_copy() {
+        let textured = |image: Option<Vec<u8>>| Material::Textured {
+            name: String::new(),
+            texture: Default::default(),
+            applied_size_in: None,
+            jpeg_quality: None,
+            image_bytes: image,
+            avg_rgba: Default::default(),
+            colorized: false,
+            texture_avg_rgba: None,
+            colorize_type: 0,
+            opacity: 1.0,
+        };
+        let copied = |m: &[Material]| {
+            let held = |m: &&Material| {
+                matches!(
+                    m,
+                    Material::Textured {
+                        image_bytes: Some(_),
+                        ..
+                    }
+                )
+            };
+            m[1..].iter().filter(held).count()
+        };
+        let shared: Vec<(usize, u16)> = (1..=100).map(|k| (k, 0)).collect();
+        let fresh = || {
+            let mut m = vec![textured(Some(vec![0; 1000]))];
+            m.extend((0..100).map(|_| textured(None)));
+            m
+        };
+        let (mut m, budget) = (fresh(), Budget::unlimited());
+        assert_eq!(
+            resolve_shared_bytes(&mut m, &shared, &budget, |_| Some(0)),
+            0
+        );
+        assert_eq!(copied(&m), 100);
+        assert_eq!(budget.used(), (100_000, 100_000));
+        let (mut m, budget) = (fresh(), crate::ReadOptions::new().memory(50_500).budget());
+        resolve_shared_bytes(&mut m, &shared, &budget, |_| Some(0));
+        assert_eq!(copied(&m), 50);
+        assert!(budget.check().is_err());
     }
 }
 

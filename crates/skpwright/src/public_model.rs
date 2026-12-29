@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
+use crate::budget::{read_file, Budget};
 use crate::index::Held;
 use crate::tables::Tables;
 use crate::views::default_layer;
 use crate::{
-    Container, Diagnostic, Error, Feature, Note, RawModel, Release, SaveEntry, WriteEnv,
-    WriteOptions, Written,
+    Container, Diagnostic, Error, Feature, Note, RawModel, ReadOptions, Release, SaveEntry,
+    WriteEnv, WriteOptions, Written,
 };
 
 /// A SketchUp model: what was read from a `.skp` file, or one built by a
@@ -20,6 +21,8 @@ pub struct Model {
     /// Changed through the API, or made by [`Model::new`]: the JSON is
     /// then taken from the model written and read back.
     pub(crate) changed: bool,
+    /// The limits the model was read with, or the ones set since.
+    limits: ReadOptions,
 }
 
 impl Default for Model {
@@ -48,7 +51,25 @@ impl Model {
             raw: Held::new(raw),
             tables,
             changed,
+            limits: ReadOptions::new(),
         }
+    }
+
+    /// The model that holds `raw`, the end of a read charged to `budget`,
+    /// which was made of `options`.
+    pub(crate) fn from_raw_within(
+        raw: RawModel,
+        options: &ReadOptions,
+        budget: &Budget,
+    ) -> Result<Model, Error> {
+        let rows = Tables::rows_of(&raw);
+        budget.charge(rows)?;
+        // A handle and its position.
+        budget.reserve_of::<[u32; 2]>(rows)?;
+        let mut model = Model::wrap(raw, false);
+        model.limits = options.clone();
+        budget.check()?;
+        Ok(model)
     }
 
     unstable_pub! {
@@ -81,7 +102,18 @@ impl Model {
     /// Bytes of neither container give the error [`inspect`](crate::inspect)
     /// gives for them.
     pub fn parse(bytes: &[u8]) -> Result<Model, Error> {
-        RawModel::parse(bytes).map(Model::from_raw)
+        Self::parse_with(bytes, &ReadOptions::new())
+    }
+
+    /// [`parse`](Self::parse) within the limits of `options`. A read that
+    /// would pass one is an [`ErrorKind::Limit`](crate::ErrorKind::Limit).
+    pub fn parse_with(bytes: &[u8], options: &ReadOptions) -> Result<Model, Error> {
+        Self::parse_charged(bytes, options, &options.budget())
+    }
+
+    fn parse_charged(bytes: &[u8], options: &ReadOptions, budget: &Budget) -> Result<Model, Error> {
+        let raw = RawModel::parse_within(bytes, budget)?;
+        Model::from_raw_within(raw, options, budget)
     }
 
     /// [`parse`](Self::parse) the file at `path`.
@@ -91,7 +123,28 @@ impl Model {
     /// definitions no map index: a file written from the model holds them
     /// empty.
     pub fn read(path: impl AsRef<Path>) -> Result<Model, Error> {
-        RawModel::read(path).map(Model::from_raw)
+        Self::read_with(path, &ReadOptions::new())
+    }
+
+    /// [`read`](Self::read) within the limits of `options`. The file's
+    /// length counts against the memory limit, and a longer file is not
+    /// read.
+    pub fn read_with(path: impl AsRef<Path>, options: &ReadOptions) -> Result<Model, Error> {
+        let budget = options.budget();
+        let bytes = read_file(path.as_ref(), &budget)?;
+        Self::parse_charged(&bytes, options, &budget)
+    }
+
+    /// The limits the model was read with; the default ones for a model
+    /// made by [`new`](Self::new).
+    pub fn limits(&self) -> &ReadOptions {
+        &self.limits
+    }
+
+    /// Set the limits the model keeps, for the calls that follow. A
+    /// [`Document`](crate::Document) made from the model takes them.
+    pub fn set_limits(&mut self, options: &ReadOptions) {
+        self.limits = options.clone();
     }
 
     /// The model as the bytes of a file of the release `options` name
@@ -106,6 +159,9 @@ impl Model {
     /// it. A finding that the SketchUp of the release's container does not
     /// open is an [`ErrorKind::InvalidModel`](crate::ErrorKind::InvalidModel);
     /// one it changes is noted, one note per kind, after the writer's notes.
+    /// A check that would pass the work limit of the model's
+    /// [`limits`](Self::limits) is an
+    /// [`ErrorKind::Limit`](crate::ErrorKind::Limit).
     /// [`WriteOptions::unchecked`] writes without the check.
     pub fn to_bytes(&self, options: &WriteOptions) -> Result<Written, Error> {
         let found = crate::validate::gate(self, options)?;
@@ -131,30 +187,47 @@ impl Model {
     /// For a model changed through the API, or made by [`new`](Self::new),
     /// this is the JSON of the model written for [`Release::LATEST`] and
     /// read back, so it shows what the file holds; the cost is a write and
-    /// a read. If that write fails it is the JSON of the model as it
-    /// stands.
+    /// a read. If that write fails, or the read would pass the model's
+    /// [`limits`](Self::limits), it is the JSON of the model as it stands.
     pub fn to_json(&self) -> String {
-        self.as_written().as_ref().unwrap_or(&self.raw).to_json()
+        let written = self.as_written(&self.limits.budget());
+        let written = written.ok().flatten();
+        written.as_ref().unwrap_or(&self.raw).to_json()
     }
 
     /// The meshes of the model and the placements that compose them, as
-    /// JSON text. What it shows of a changed model is as for
-    /// [`to_json`](Self::to_json).
-    pub fn mesh_json(&self) -> String {
-        self.as_written().as_ref().unwrap_or(&self.raw).mesh_json()
+    /// JSON text. A changed model is written and read back as for
+    /// [`to_json`](Self::to_json), but a write or a read that fails is the
+    /// error.
+    ///
+    /// The text grows with the placements, and a small file can make any
+    /// number of them. Reading back, expanding the placements and the text
+    /// are held together to the model's [`limits`](Self::limits); past one
+    /// of them it is an [`ErrorKind::Limit`](crate::ErrorKind::Limit).
+    pub fn mesh_json(&self) -> Result<String, Error> {
+        self.mesh_json_within(&self.limits.budget())
     }
 
-    /// A changed model as a file of the latest release reads; `None` for
-    /// one that is not changed, or that cannot be written.
-    fn as_written(&self) -> Option<RawModel> {
+    /// [`mesh_json`](Self::mesh_json), charged to `budget`.
+    pub(crate) fn mesh_json_within(&self, budget: &Budget) -> Result<String, Error> {
+        let written = self.as_written(budget)?;
+        written
+            .as_ref()
+            .unwrap_or(&self.raw)
+            .mesh_json_within(budget)
+    }
+
+    /// A changed model as a file of the latest release reads, the read
+    /// charged to `budget`; `None` for one that is not changed.
+    fn as_written(&self, budget: &Budget) -> Result<Option<RawModel>, Error> {
         if !self.changed {
-            return None;
+            return Ok(None);
         }
         let options = WriteOptions::new()
             .release(Release::LATEST)
             .env(WriteEnv::new(0, 0));
-        let written = self.raw.to_bytes(&options).ok()?;
-        RawModel::parse(&written.bytes).ok()
+        let written = self.raw.to_bytes(&options)?;
+        RawModel::parse_within(&written.bytes, budget).map(Some)
     }
 
     /// Which file layout the model was read from;
@@ -316,7 +389,7 @@ mod tests {
         for name in ["2017/box.skp", "2026/box.skp"] {
             let mut m = Model::parse(&corpus(name)).unwrap();
             assert_eq!(m.to_json(), m.raw.to_json());
-            assert_eq!(m.mesh_json(), m.raw.mesh_json());
+            assert_eq!(m.mesh_json().unwrap(), m.raw.mesh_json().unwrap());
             let same = m.thumbnail().map(<[u8]>::to_vec);
             m.set_thumbnail(same).unwrap();
             assert!(!m.changed, "{name}: the value given is the one held");

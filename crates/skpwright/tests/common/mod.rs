@@ -600,7 +600,7 @@ pub fn assert_equivalent_geometry(a: &Model, b: &Model, what: &str, a_is_2017: b
     }
     let scene = |m: &Model| {
         let mut out = Vec::new();
-        for n in m.scene() {
+        for n in m.scene().unwrap() {
             leaves(m, &n, &mut out);
         }
         multiset(out)

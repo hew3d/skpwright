@@ -326,7 +326,7 @@ fn a_built_box_model_is_the_hand_built_one() {
                 Some("Red")
             );
         }
-        let mut xs: Vec<f64> = read.scene().iter().map(|n| n.world[3]).collect();
+        let mut xs: Vec<f64> = read.scene().unwrap().iter().map(|n| n.world[3]).collect();
         xs.sort_by(f64::total_cmp);
         assert!((xs[0] - 2.0).abs() < 1e-9 && (xs[1] - 3.0).abs() < 1e-9);
     }

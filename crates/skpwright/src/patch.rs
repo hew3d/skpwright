@@ -116,7 +116,13 @@ fn expand(record: &mut Record, depth: usize) {
     if KEPT.contains(&record.tag) {
         if let Tree::Leaf(bytes) = &record.body {
             // Parsed under the top record's tag, which the tree descends.
-            let mut parsed = Record::parse(0x01F4, bytes, 0, &mut Vec::new());
+            let mut parsed = Record::parse(
+                0x01F4,
+                bytes,
+                0,
+                &mut Vec::new(),
+                &crate::budget::Budget::unlimited(),
+            );
             parsed.tag = record.tag;
             *record = parsed;
         }

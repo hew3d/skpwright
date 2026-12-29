@@ -91,6 +91,21 @@ pub fn fan_out(release: Release) -> Vec<u8> {
     write(&m, release)
 }
 
+/// `count` placements of one definition with a name of `length` letters, in
+/// the archive container.
+pub fn named_often(count: usize, length: usize) -> Vec<u8> {
+    let mut m = Model::new();
+    let d = m
+        .add_definition(&"n".repeat(length), DefinitionKind::Component)
+        .expect("a definition");
+    square(&mut m, Entities::Definition(d));
+    for k in 0..count {
+        m.add_instance(Entities::Root, d, step(k))
+            .expect("a placement");
+    }
+    write(&m, Release::R2027)
+}
+
 /// One face of [`BIG_FACE_EDGES`] edges on a circle. Too large to commit.
 pub fn big_face() -> Vec<u8> {
     let n = BIG_FACE_EDGES;

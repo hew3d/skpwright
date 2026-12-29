@@ -102,7 +102,7 @@ fn main() {
         }
     }
     let mut nodes = Vec::new();
-    for n in m.scene() {
+    for n in m.scene().unwrap() {
         walk(&m, &n, &mut nodes);
     }
     let out = json!({

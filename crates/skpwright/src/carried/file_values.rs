@@ -242,9 +242,10 @@ impl FileValues {
         model: &RawModel,
         bare: &[(String, Option<(usize, u32)>)],
     ) {
+        let bare: HashSet<(&str, Option<(usize, u32)>)> =
+            bare.iter().map(|r| (r.0.as_str(), r.1)).collect();
         for w in every_watermark(model) {
-            let image = image_of(w);
-            let lacks = bare.iter().any(|r| r.0 == w.name && r.1 == image);
+            let lacks = bare.contains(&(w.name.as_str(), image_of(w)));
             let set = if lacks {
                 &mut self.bare_watermarks
             } else {

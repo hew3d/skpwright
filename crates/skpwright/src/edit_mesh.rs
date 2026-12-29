@@ -159,12 +159,30 @@ fn plain_chain(ends: &[[u32; 2]], members: &[usize]) -> Result<Chain, Error> {
     Ok(chain)
 }
 
+/// By vertex, the places in a list of edges of those that meet there, in
+/// order.
+pub(crate) struct EdgesAt(HashMap<u32, Vec<usize>>);
+
+impl EdgesAt {
+    pub(crate) fn of(ends: &[[u32; 2]]) -> EdgesAt {
+        let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, &[a, b]) in ends.iter().enumerate() {
+            at.entry(a).or_default().push(i);
+            if a != b {
+                at.entry(b).or_default().push(i);
+            }
+        }
+        EdgesAt(at)
+    }
+}
+
 /// How many edges an open chain passes from its free end `end` before it
-/// reaches the first edge in `ends`.
-pub(crate) fn edges_to_first(ends: &[[u32; 2]], end: u32) -> usize {
+/// reaches the first edge in `ends`, whose edges `at` holds by vertex.
+pub(crate) fn edges_to_first(ends: &[[u32; 2]], at: &EdgesAt, end: u32) -> usize {
     let (mut vertex, mut from) = (end, usize::MAX);
     for passed in 0..ends.len() {
-        let next = (0..ends.len()).find(|&i| i != from && ends[i].contains(&vertex));
+        let meeting = at.0.get(&vertex).map_or(&[][..], Vec::as_slice);
+        let next = meeting.iter().copied().find(|&i| i != from);
         match next {
             Some(0) | None => return passed,
             Some(i) => {
@@ -520,12 +538,14 @@ impl Model {
             *uses.entry(v).or_default() += 1;
         }
         let open = uses.values().any(|&n| n == 1);
+        let edges_at = std::cell::OnceCell::new();
+        let to_first = |v: u32| edges_to_first(ends, edges_at.get_or_init(|| EdgesAt::of(ends)), v);
         let start = |starts: &[u32]| {
             let near = |a: &u32, b: &u32| {
                 let by_parameter = off(*a).total_cmp(&off(*b));
                 by_parameter.then_with(|| {
                     if open {
-                        edges_to_first(ends, *a).cmp(&edges_to_first(ends, *b))
+                        to_first(*a).cmp(&to_first(*b))
                     } else {
                         std::cmp::Ordering::Equal
                     }
@@ -904,7 +924,45 @@ impl FaceMut<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::{edges_to_first, EdgesAt};
     use crate::{Anchor, Entities, Model};
+
+    /// The walk that looks through every edge at each step.
+    fn looked_through(ends: &[[u32; 2]], end: u32) -> usize {
+        let (mut vertex, mut from) = (end, usize::MAX);
+        for passed in 0..ends.len() {
+            let next = (0..ends.len()).find(|&i| i != from && ends[i].contains(&vertex));
+            let Some(i) = next.filter(|&i| i != 0) else {
+                return passed;
+            };
+            let [a, b] = ends[i];
+            vertex = if a == vertex { b } else { a };
+            from = i;
+        }
+        ends.len()
+    }
+
+    /// Chains, branches, loops, edges given twice and edges from a vertex
+    /// to itself.
+    #[test]
+    fn the_walk_to_the_first_edge_takes_the_same_way() {
+        let mut state = 1u32;
+        let mut random = |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % below
+        };
+        for round in 0..4000 {
+            let vertices = 2 + round % 9;
+            let ends: Vec<[u32; 2]> = (0..round % 12)
+                .map(|_| [random(vertices), random(vertices)])
+                .collect();
+            let at = EdgesAt::of(&ends);
+            for end in 0..=vertices {
+                let want = looked_through(&ends, end);
+                assert_eq!(edges_to_first(&ends, &at, end), want, "{ends:?} from {end}");
+            }
+        }
+    }
 
     /// Turning the edge under an anchor changes the parameter and leaves
     /// the anchor's two lengths as they are.

@@ -530,7 +530,7 @@ fn a_ring_of_two_vertices_is_taken_by_every_consumer() {
     let outer = loops(&parsed)[0][0].clone();
     assert!(same_ring(&outer, &[PT, QT]), "{outer:?}");
     assert_eq!(without_area(&parsed), 1);
-    assert!(!parsed.mesh_json().is_empty());
+    assert!(!parsed.mesh_json().expect("mesh").is_empty());
     let face = parsed.faces(ROOT).next().unwrap();
     let material = parsed.materials().next();
     if let Some(material) = material {

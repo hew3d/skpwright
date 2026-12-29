@@ -6,6 +6,7 @@
 //! is what a writer must get right.
 
 use crate::archive_read::{records, Node};
+use crate::budget::Budget;
 
 /// A revision of the archive container's model format (`meta/meta.dat`
 /// `0x74`). Saves of 2021 to 2025 hold 8 to 17, the web app's `{26.2.0}`
@@ -115,11 +116,11 @@ pub(crate) struct Meta {
 /// Read the revision and the save history from the content of
 /// `meta/meta.dat`. A missing or malformed record leaves its field empty
 /// and is named in the second value (one line each), so a damaged
-/// `meta.dat` is never silent.
-pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
+/// `meta.dat` is never silent. Both are cut short once `budget` is spent.
+pub(crate) fn read_meta(meta: &[u8], budget: &Budget) -> (Meta, Vec<String>) {
     let mut out = Meta::default();
     let mut problems = Vec::new();
-    let Some(top) = (match records(meta, 0) {
+    let Some(top) = (match records(meta, 0, budget) {
         Ok(r) => r.first().copied(),
         Err(e) => {
             problems.push(format!("meta.dat does not parse as records: {e}"));
@@ -154,7 +155,7 @@ pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
         .and_then(|r| <[u8; 1]>::try_from(r.data).ok())
         .map(|[b]| b);
     out.strings =
-        [0x6A, 0x6B, 0x6C, 0x6E].map(|tag| top.get(tag).map_or_else(Vec::new, |r| r.data.to_vec()));
+        [0x6A, 0x6B, 0x6C, 0x6E].map(|tag| top.get(tag).map_or_else(Vec::new, |r| r.to_vec()));
     let list = match top.node(0x78) {
         Ok(Some(n)) => match n
             .node(0xC8)
@@ -182,6 +183,10 @@ pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
         None => Vec::new(),
     };
     for e in &entries {
+        // A line may be said of each entry.
+        if budget.reserve_of::<SaveEntry>(1).is_err() || budget.reserve(160).is_err() {
+            break;
+        }
         let time = e.get(0xCC).and_then(|r| <[u8; 4]>::try_from(r.data).ok());
         // The entries of the files of 2021 and 2022 hold no build (0xcd):
         // absent is a shape of the release, a build of another size is not.
@@ -242,7 +247,7 @@ mod tests {
                 &Carried::default(),
                 [&[], &[]],
             );
-            let (meta, problems) = read_meta(&m);
+            let (meta, problems) = read_meta(&m, crate::budget::unlimited());
             assert!(problems.is_empty(), "{problems:?}");
             assert_eq!(meta.revision, Some(rev.number()));
             assert_eq!(meta.history.len(), 2);
@@ -285,13 +290,26 @@ mod tests {
         };
         let mut ok = rec(0xCB, b"SketchUp");
         ok.extend(rec(0xCC, &[1, 2, 3, 4]));
-        let (m, problems) = read_meta(&meta(entry(ok.clone())));
+        let (m, problems) = read_meta(&meta(entry(ok.clone())), crate::budget::unlimited());
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!((m.history[0].time, m.history[0].build), (0x04030201, 0));
         let mut short = ok.clone();
         short.extend(rec(0xCD, &[1, 2, 3]));
-        assert_eq!(read_meta(&meta(entry(short))).1.len(), 1);
-        assert_eq!(read_meta(&meta(entry(rec(0xCB, b"SketchUp")))).1.len(), 1);
+        assert_eq!(
+            read_meta(&meta(entry(short)), crate::budget::unlimited())
+                .1
+                .len(),
+            1
+        );
+        assert_eq!(
+            read_meta(
+                &meta(entry(rec(0xCB, b"SketchUp"))),
+                crate::budget::unlimited()
+            )
+            .1
+            .len(),
+            1
+        );
     }
 
     #[test]
@@ -382,7 +400,7 @@ mod tests {
             ),
         ];
         for (name, meta, revision, entries, problem) in cases {
-            let (m, problems) = read_meta(&meta);
+            let (m, problems) = read_meta(&meta, crate::budget::unlimited());
             assert_eq!(m.revision, revision, "{name}");
             assert_eq!(m.history.len(), entries, "{name}");
             if problem.is_empty() {

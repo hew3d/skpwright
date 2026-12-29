@@ -9,6 +9,7 @@
 //! Fields whose meaning is not decoded are kept as the bytes they hold
 //! (`SKP_FORMAT.md` §15 lists them); nothing in a file is skipped.
 
+use crate::budget::Budget;
 use crate::constants::StreamField;
 use crate::model::Error;
 use crate::release::ClassVersions;
@@ -957,6 +958,47 @@ pub(crate) const CLASSES: &[&str] = &[
 ];
 
 impl Body {
+    /// The bytes of the record itself where it is on the heap.
+    pub fn boxed(&self) -> usize {
+        use std::mem::size_of_val;
+        match self {
+            Body::Camera(v) => size_of_val(&**v),
+            Body::Material(v) => size_of_val(&**v),
+            Body::Layer(v) => size_of_val(&**v),
+            Body::Def(v) => size_of_val(&**v),
+            Body::Edge(v) => size_of_val(&**v),
+            Body::Face(v) => size_of_val(&**v),
+            Body::ArcCurve(v) => size_of_val(&**v),
+            Body::Instance(v) => size_of_val(&**v),
+            Body::Ftc(v) => size_of_val(&**v),
+            Body::Dimension(v) => size_of_val(&**v),
+            Body::RadialDimension(v) => size_of_val(&**v),
+            Body::Polyline(v) => size_of_val(&**v),
+            Body::Text(v) => size_of_val(&**v),
+            Body::SectionPlane(v) => size_of_val(&**v),
+            Body::LineStyle(v) => size_of_val(&**v),
+            Body::LayerGroup(v) => size_of_val(&**v),
+            Body::GuidePoint(v) => size_of_val(&**v),
+            Body::GuideLine(v) => size_of_val(&**v),
+            Body::Scene(v) => size_of_val(&**v),
+            Body::Style(v) => size_of_val(&**v),
+            Body::Watermark(v) => size_of_val(&**v),
+            Body::BackgroundImage(v) => size_of_val(&**v),
+            Body::VersionMap(_)
+            | Body::Dib(_)
+            | Body::Thumbnail(_)
+            | Body::AttrContainer(_)
+            | Body::AttrNamed(_)
+            | Body::Vertex(_)
+            | Body::EdgeUse(_)
+            | Body::Loop(_)
+            | Body::Curve(_)
+            | Body::Relationship(_)
+            | Body::Font(_)
+            | Body::SchemaZip(_) => 0,
+        }
+    }
+
     /// The entity preamble of an object that has one.
     pub fn pre(&self) -> Option<&Pre> {
         Some(match self {
@@ -1223,6 +1265,7 @@ fn attr_value(ar: &mut Ar, v: &mut AttrVal, depth: u32) -> R {
             }
             for i in 0..n {
                 if ar.reading() {
+                    ar.grow::<AttrVal>(1)?;
                     items.push(AttrVal::Nil);
                 }
                 let e = &mut items[i];
@@ -1259,6 +1302,7 @@ fn entries(ar: &mut Ar, v: &mut Vec<Entry>) -> R {
             let mut value = AttrVal::Nil;
             value_type(ar, &mut value)?;
             attr_value(ar, &mut value, 0)?;
+            ar.grow::<Entry>(1)?;
             v.push(Entry { key, value });
         }
     }
@@ -1455,6 +1499,7 @@ fn pins(ar: &mut Ar, v: &mut Vec<[f64; 4]>) -> R {
         if n > SIDE_PINS {
             return Err(ar.layout_err(format!("{n} texture pins on one side")));
         }
+        ar.grow::<[f64; 4]>(n)?;
         v.clear();
         v.resize(n, [0.0; 4]);
     }
@@ -1598,6 +1643,7 @@ fn style(ar: &mut Ar, v: &mut Style17) -> R {
     }
     for i in 0..n {
         if ar.reading() {
+            ar.grow::<StyleItem>(1)?;
             v.items.push(StyleItem::default());
         }
         let item = &mut v.items[i];
@@ -1631,6 +1677,7 @@ fn style(ar: &mut Ar, v: &mut Style17) -> R {
                     }
                 };
                 style_value(ar, &mut value)?;
+                ar.grow::<StyleVal>(1)?;
                 item.values.push(value);
             }
         } else {
@@ -1685,6 +1732,7 @@ fn strokes(ar: &mut Ar, item: &mut StyleItem) -> R {
         if n > 64 {
             return Err(ar.layout_err(format!("{n} stroke lengths at {at:#x}")));
         }
+        ar.grow::<u32>(n)?;
         v.lengths.clear();
         v.lengths.resize(n, 0);
     }
@@ -1696,6 +1744,7 @@ fn strokes(ar: &mut Ar, item: &mut StyleItem) -> R {
         if n > 4096 {
             return Err(ar.layout_err(format!("{n} stroke images at {at:#x}")));
         }
+        ar.grow::<Ptr>(n)?;
         v.images.clear();
         v.images.resize(n, Ptr::Null);
     }
@@ -1755,6 +1804,7 @@ fn photo(ar: &mut Ar, v: &mut BackgroundImage17) -> R {
         if n > 64 {
             return Err(ar.layout_err(format!("{n} points on a matched photo")));
         }
+        ar.grow::<[f64; 3]>(n)?;
         v.points.clear();
         v.points.resize(n, [0.0; 3]);
     }
@@ -1785,6 +1835,16 @@ fn dimension_style(ar: &mut Ar, font: &mut Ptr, aligned: &mut u8, arrow: &mut u3
     ar.u32(arrow)
 }
 
+#[cold]
+#[inline(never)]
+fn points_past_end(ar: &Ar, n: usize) -> Error {
+    Error::truncated(format!(
+        "{n} points at {:#x} exceed the {} bytes that remain",
+        ar.pos(),
+        ar.remaining()
+    ))
+}
+
 /// The body of one object, by class.
 pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
     match b {
@@ -1796,6 +1856,7 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
                     ar.str(&mut name)?;
                     ar.u32(&mut schema)?;
                     let end = name.text() == END_OF_VERSION_MAP;
+                    ar.grow::<(S16, u32)>(1)?;
                     v.push((name, schema));
                     if end {
                         break;
@@ -1972,6 +2033,11 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             drawbase(ar, &mut v.drawbase)?;
             let n = ar.count(v.points.len())?;
             if ar.reading() {
+                // A point takes 24 bytes, in the file and in the list.
+                if n > ar.remaining() / 24 {
+                    return Err(points_past_end(ar, n));
+                }
+                ar.grow::<[f64; 3]>(n)?;
                 v.points.clear();
                 v.points.resize(n, [0.0; 3]);
             }
@@ -2216,6 +2282,7 @@ fn option_sets(ar: &mut Ar, f: &mut File17) -> R {
     }
     for i in 0..n {
         if ar.reading() {
+            ar.grow::<OptionSet>(1)?;
             f.option_sets.push(OptionSet::default());
         }
         let s = &mut f.option_sets[i];
@@ -2400,25 +2467,41 @@ impl File17 {
     /// Read a stream-container file. Every byte is framed: a class without a layout,
     /// a reference that names no object, or bytes left after the last
     /// record are errors.
+    /// The read has the default limits.
     pub fn read(d: &[u8]) -> R<File17> {
+        Self::read_within(d, &crate::ReadOptions::new().budget())
+    }
+
+    /// [`read`](Self::read), charged to `budget`.
+    pub fn read_within(d: &[u8], budget: &Budget) -> R<File17> {
         let release = Self::release_of(d)?;
-        let mut ar = Ar::reader(d, 0, release);
+        let mut ar = Ar::reader(d, 0, release, budget);
         ar.set_eight_bit(crate::header::is_8bit(d));
-        Self::read_with(ar).map(|(f, _)| f)
+        let read = Self::read_with(ar).map(|(f, _)| f);
+        budget.check()?;
+        read
     }
 
     /// Read a stream-container file for the model it holds: the fields between the
     /// objects as a `File17` whose every pointer is a reference, and the
     /// objects as they were collected.
-    pub fn collect(d: &[u8]) -> R<(File17, crate::stream_ar::Collected)> {
+    pub fn collect_within(d: &[u8], budget: &Budget) -> R<(File17, crate::stream_ar::Collected)> {
         let release = Self::release_of(d)?;
-        let mut ar = Ar::collector(d, 0, release);
+        let mut ar = Ar::collector(d, 0, release, budget);
         ar.set_eight_bit(crate::header::is_8bit(d));
-        let (f, ar) = Self::read_with(ar)?;
+        let read = Self::read_with(ar);
+        budget.check()?;
+        let (f, ar) = read?;
         let collected = ar
             .into_collected()
             .ok_or_else(|| Error::damaged("the reader collected nothing".into()))?;
         Ok((f, collected))
+    }
+
+    /// [`collect_within`](Self::collect_within) no limit.
+    #[cfg(test)]
+    pub fn collect(d: &[u8]) -> R<(File17, crate::stream_ar::Collected)> {
+        Self::collect_within(d, crate::budget::unlimited())
     }
 
     /// The release of a file by its header, when the grammar holds its
@@ -2482,6 +2565,7 @@ impl File17 {
                     ar.pos()
                 )));
             }
+            ar.grow::<u8>(ar.remaining())?;
             f.slack = ar.rest().to_vec();
         }
         Ok((f, ar))
@@ -3094,8 +3178,22 @@ pub(crate) fn drop_attributes(f: &mut File17, table: &mut std::collections::Hash
 
 /// The file as text for analysis: every record in stream order, strings
 /// decoded, payloads shown by length, lists of numbers on one line.
-pub(crate) fn describe(f: &File17) -> String {
-    let text = format!("{f:#?}");
+/// Every level of nesting indents the lines below it, so the text can be far
+/// longer than the file: it is charged to `budget` as it is made.
+pub(crate) fn describe(f: &File17, budget: &Budget) -> Result<String, Error> {
+    use std::fmt::Write;
+    let mut text = Charged {
+        text: String::new(),
+        budget,
+        level: 0,
+    };
+    // The one failure is that of the budget.
+    let _ = write!(text, "{f:#?}");
+    budget.check()?;
+    let text = text.text;
+    // The lines, and the text made of them.
+    budget.copy(text.len())?;
+    budget.reserve_of::<&str>(text.lines().count())?;
     let lines: Vec<&str> = text.lines().collect();
     let number = |l: &str| {
         let t = l.trim().trim_end_matches(',');
@@ -3131,7 +3229,31 @@ pub(crate) fn describe(f: &File17) -> String {
         out.push('\n');
         i += 1;
     }
-    out
+    Ok(out)
+}
+
+/// The text of a `{:#?}`, charged as it is written. The formatter hands the
+/// indentation of a line down one level at a time, each through every level
+/// above it, so a write costs its length and the levels it came through.
+struct Charged<'a> {
+    text: String,
+    budget: &'a Budget,
+    /// The levels of indentation written since the last line end.
+    level: usize,
+}
+
+impl std::fmt::Write for Charged<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.level = match s {
+            "    " => self.level + 1,
+            _ if s.ends_with('\n') => 0,
+            _ => self.level,
+        };
+        let charged = (self.budget.charge(self.level)).and_then(|()| self.budget.copy(s.len()));
+        charged.map_err(|_| std::fmt::Error)?;
+        self.text.push_str(s);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -3237,6 +3359,29 @@ mod tests {
     /// exactly the pair the writer chooses from the same members, in
     /// order, in every class: one-edge curves, open chains running one
     /// way or both ways, closed chains, open arcs and full circles.
+    /// A polyline's count is held against the 24 bytes each point takes
+    /// before the list is made, not against one byte each.
+    #[test]
+    fn a_polyline_of_more_points_than_bytes_takes_no_memory() {
+        let mut ar = Ar::writer(Release::R2017);
+        let mut body = Body::new("CPolyline3d").unwrap();
+        layout(&mut ar, &mut body).unwrap();
+        let mut d = ar.into_bytes();
+        let count = d.len() - 4;
+        d.extend([0; 24 * 1000]);
+        let read = |n: u32| {
+            let mut d = d.clone();
+            d[count..count + 4].copy_from_slice(&n.to_le_bytes());
+            let budget = Budget::unlimited();
+            let mut ar = Ar::reader(&d, 0, Release::R2017, &budget);
+            let read = layout(&mut ar, &mut Body::new("CPolyline3d").unwrap());
+            (read.map_err(|e| e.kind()), budget.used().1)
+        };
+        assert_eq!(read(1000), (Ok(()), 24_000));
+        assert_eq!(read(1001), (Err(crate::ErrorKind::Truncated), 0));
+        assert_eq!(read(24_000), (Err(crate::ErrorKind::Truncated), 0));
+    }
+
     #[test]
     fn release_3_saves_store_the_curve_ends_the_writer_chooses() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");

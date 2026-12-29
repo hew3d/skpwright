@@ -27,7 +27,8 @@
 //!
 //! Port of `tools/contwalk.py` (frozen reference; zero desyncs on house.skp).
 
-use crate::carchive::{CArchive, Child, Slot, Stall};
+use crate::budget::Budget;
+use crate::carchive::{CArchive, Child, Slot, Stall, OVER_LIMIT};
 use crate::entity::Entity;
 
 /// The `CLayer` new-class record: `FF FF <schema=2:u16> <namelen=6:u16>`
@@ -100,8 +101,14 @@ impl WalkFail {
 
 /// Attempt the continuous walk. `Err` = the anchor/calibration failed, the
 /// walk died before the root list completed, or the list did not end at
-/// the §4l root tail.
-pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
+/// the §4l root tail, or `budget` is spent. The caller asks `budget` which
+/// it was: the failure does not say.
+pub fn walk(d: &[u8], budget: &Budget) -> Result<Continuous, WalkFail> {
+    budget.charge(d.len()).map_err(|_| WalkFail {
+        stage: "anchor",
+        at: 0,
+        detail: OVER_LIMIT.into(),
+    })?;
     let decl = find(d, CLAYER_DECL).ok_or(WalkFail {
         stage: "anchor",
         at: 0,
@@ -122,9 +129,9 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
             detail: format!("implausible layer count {layer_count}"),
         });
     }
-    let ctx = crate::ctx::Ctx::of(d);
+    let mut ctx = crate::ctx::Ctx::of_within(d, budget);
 
-    let base = calibrate(d, decl, &ctx)?;
+    let base = calibrate(d, decl, &mut ctx, budget)?;
     // Each pre-model slot is a serialized object occupying at least one byte,
     // so a legitimate base cannot exceed the file length. Reject an
     // implausible base before pre-padding the map with it (a crafted
@@ -142,7 +149,7 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
     }
 
     // ---- the real walk, map pre-padded to the calibrated base ----
-    let mut ar = CArchive::new_continuous(d, decl, base);
+    let mut ar = CArchive::new_continuous(d, decl, base, budget);
     ar.ctx = ctx;
     // Production models run one map slot per ~35–50 bytes of MODEL
     // SECTION (the pre-model region ahead of `decl` — thumbnails, embedded
@@ -151,19 +158,12 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
     // final doubling's transient copy (the walk's memory peak: a 464 MB
     // house needed 13.4 M slots) and turns an impossible model into a
     // typed failure before any body is read.
-    if ar
-        .map
-        .try_reserve(d.len().saturating_sub(decl) / 28)
-        .is_err()
-    {
-        return Err(WalkFail {
-            stage: "allocation",
-            at: decl,
-            detail: crate::carchive::OUT_OF_MEMORY.into(),
-        });
-    }
+    ar.reserve_slots(d.len().saturating_sub(decl) / 28)
+        .map_err(|s| WalkFail::from_stall("allocation", s))?;
 
-    let mut layer_slots = Vec::with_capacity(layer_count);
+    let mut layer_slots = ar
+        .counted(layer_count)
+        .map_err(|s| WalkFail::from_stall("layer-list", s))?;
     for _ in 0..layer_count {
         match ar.read_object() {
             Ok(Child::Obj(i)) if matches!(&ar.map[i], Slot::Object(Entity::Layer { .. })) => {
@@ -213,20 +213,24 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
             detail: format!("implausible definition count {ndef}"),
         });
     }
-    let mut defs: Vec<DefSpan> = Vec::with_capacity(ndef.min(4096));
+    let mut defs: Vec<DefSpan> = ar
+        .counted(ndef)
+        .map_err(|s| WalkFail::from_stall("def-list", s))?;
     for _ in 0..ndef {
         let start = ar.pos;
         match ar.read_object() {
             Ok(Child::Obj(i))
                 if matches!(&ar.map[i], Slot::Object(Entity::ComponentDef { .. })) =>
             {
-                defs.push(DefSpan {
+                let span = DefSpan {
                     slot: i,
                     start,
                     end: ar.pos,
                     members: Vec::new(),
                     active_slot: None,
-                });
+                };
+                ar.push_counted(&mut defs, span)
+                    .map_err(|s| WalkFail::from_stall("definitions", s))?;
             }
             Ok(_) => {} // purged slot (null tag / stray back-ref)
             Err(st) => return Err(WalkFail::from_stall("definitions", st)),
@@ -251,6 +255,8 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
             Ok(Child::Obj(i))
                 if matches!(&ar.map[i], Slot::Object(Entity::ComponentDef { .. })) =>
             {
+                ar.grow::<DefSpan>(1)
+                    .map_err(|s| WalkFail::from_stall("trailing-defs", s))?;
                 defs.push(DefSpan {
                     slot: i,
                     start,
@@ -281,12 +287,13 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
         });
     }
     let root_slot_floor = ar.map.len();
-    let mut roots = Vec::with_capacity(rcount.min(4096));
+    let mut roots = ar
+        .counted(rcount)
+        .map_err(|s| WalkFail::from_stall("root-list", s))?;
     for _ in 0..rcount {
-        match ar.read_object() {
-            Ok(c) => roots.push(c),
-            Err(st) => return Err(WalkFail::from_stall("root-list", st)),
-        }
+        ar.read_object()
+            .and_then(|c| ar.push_counted(&mut roots, c))
+            .map_err(|s| WalkFail::from_stall("root-list", s))?;
     }
     // The list is COUNTED, so a body reader that over- or under-consumes
     // can "finish" it on misread elements without a stall (feature-pack.skp
@@ -342,11 +349,18 @@ pub fn walk(d: &[u8]) -> Result<Continuous, WalkFail> {
 /// throwaway numbering delta (19 vs the true 15). The def-list layer
 /// pointer is immune to both, and the main walk re-checks it after the
 /// layer list, so a bad base dies loudly at the def-list header.
-fn calibrate(d: &[u8], decl: usize, ctx: &Option<crate::ctx::Ctx>) -> Result<usize, WalkFail> {
-    let mut ar = CArchive::new_continuous(d, decl, 0);
-    ar.ctx = ctx.clone();
+fn calibrate(
+    d: &[u8],
+    decl: usize,
+    ctx: &mut Option<crate::ctx::Ctx>,
+    budget: &Budget,
+) -> Result<usize, WalkFail> {
+    let mut ar = CArchive::new_continuous(d, decl, 0, budget);
+    ar.ctx = ctx.take(); // lent, the class table being as long as the file states
     ar.calibrating = true;
-    if let Err(s) = ar.read_object() {
+    let first = ar.read_object();
+    *ctx = ar.ctx.take();
+    if let Err(s) = first {
         return Err(WalkFail::from_stall("calibration", s));
     }
     let Some(w) = u16le(d, ar.pos) else {
@@ -388,7 +402,10 @@ pub fn resolve_range(map: &[Slot], lo: usize, hi: usize) -> (usize, usize) {
         matches!(map.get(r), Some(Slot::Object(e)) if e.class_name() == want)
     };
     let (mut sat, mut con) = (0usize, 0usize);
-    for slot in &map[lo.min(map.len())..hi.min(map.len())] {
+    // A list that names an earlier definition again gives the one before it
+    // a range that ends before it starts.
+    let hi = hi.min(map.len());
+    for slot in &map[lo.min(hi)..hi] {
         match slot {
             Slot::Object(Entity::Edge { v0, v1, .. }) => {
                 for c in [v0, v1] {
@@ -508,4 +525,138 @@ fn u16le(d: &[u8], off: usize) -> Option<u16> {
 
 fn u32le(d: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([d[off], d[off + 1], d[off + 2], d[off + 3]])
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::{ErrorKind, RawModel, ReadOptions, StreamDocument};
+
+    fn corpus(name: &str) -> Vec<u8> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../corpus/2017")
+            .join(name);
+        std::fs::read(path).unwrap()
+    }
+
+    /// The file with bytes after its last record, which the grammar refuses
+    /// and the walk reads.
+    fn refused(mut d: Vec<u8>) -> Vec<u8> {
+        d.extend([0; 2048]);
+        d
+    }
+
+    fn used(d: &[u8]) -> (u64, u64) {
+        let budget = Budget::unlimited();
+        let m = RawModel::parse_within(d, &budget).unwrap();
+        let by_walk = |x: &crate::Diagnostic| matches!(x, crate::Diagnostic::ContinuousWalk { .. });
+        assert!(m.diagnostics.iter().any(by_walk), "{:?}", m.diagnostics);
+        budget.used()
+    }
+
+    /// Limits spread over what a read takes, the last one short of it by 1.
+    fn below(whole: u64) -> impl Iterator<Item = u64> {
+        (0..48).map(move |k| whole / 48 * k).chain([whole - 1])
+    }
+
+    #[test]
+    fn the_walk_stops_at_every_limit_below_its_cost() {
+        for name in ["box.skp", "house.skp", "attributes.skp", "pin-four.skp"] {
+            let d = corpus(name);
+            let whole = Budget::unlimited();
+            let walked = walk(&d, &whole).unwrap_or_else(|f| panic!("{name}: {}", f.detail));
+            let (work, memory) = whole.used();
+            // Every byte is scanned, and the model section is then read.
+            assert!(work >= (d.len() + walked.end - walked.root_list_at) as u64);
+            assert!(memory >= (walked.map.len() * size_of::<Slot>()) as u64);
+            let none = || ReadOptions::new();
+            let limits = (below(work).map(|n| none().work(n)))
+                .chain(below(memory).map(|n| none().memory(n)));
+            for o in limits {
+                let budget = o.budget();
+                assert!(walk(&d, &budget).is_err(), "{name} {o:?}");
+                assert!(budget.spent().is_some(), "{name} {o:?}");
+            }
+            let at = none().work(work).memory(memory).budget();
+            assert!(walk(&d, &at).is_ok(), "{name}: at its cost");
+        }
+    }
+
+    #[test]
+    fn a_fallback_read_under_its_memory_is_a_limit() {
+        for name in ["house.skp", "pin-four.skp"] {
+            let d = refused(corpus(name));
+            let whole = used(&d).1;
+            for n in below(whole) {
+                let budget = ReadOptions::new().memory(n).budget();
+                let e = RawModel::parse_within(&d, &budget).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Limit, "{name} {n}: {e}");
+            }
+            let open = Budget::unlimited();
+            StreamDocument::open_within(&d, &open).unwrap();
+            for n in below(open.used().1) {
+                let budget = ReadOptions::new().memory(n).budget();
+                let e = StreamDocument::open_within(&d, &budget).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Limit, "{name} {n}: {e}");
+            }
+        }
+    }
+
+    /// `house.skp` with references added to the end of its definition list,
+    /// each to the first definition of the list (`true`) or to its last.
+    fn listed_again(more: &[bool]) -> Vec<u8> {
+        let d = corpus("house.skp");
+        let walked = walk(&d, crate::budget::unlimited()).ok().unwrap();
+        let count_at = walked.defs[0].start - 4;
+        let n = u32le(&d, count_at) as usize;
+        let (first, mut last) = (walked.defs[0].slot, 0);
+        let mut end = count_at + 4;
+        for _ in 0..n {
+            // A definition, or two bytes for one that was purged.
+            match walked.defs.iter().find(|s| s.start == end) {
+                Some(s) => (end, last) = (s.end, s.slot),
+                None => end += 2,
+            }
+        }
+        assert!(last > first, "the list has two definitions");
+        let mut out = d[..count_at].to_vec();
+        out.extend(((n + more.len()) as u32).to_le_bytes());
+        out.extend(&d[count_at + 4..end]);
+        for &f in more {
+            let slot = if f { first } else { last };
+            out.extend(u16::try_from(slot).unwrap().to_le_bytes());
+        }
+        out.extend(&d[end..]);
+        refused(out)
+    }
+
+    /// A reference in the definition list to an earlier definition gives
+    /// the one before it a range of slots that ends before it starts.
+    #[test]
+    fn a_definition_listed_again_reads() {
+        used(&listed_again(&[true]));
+        used(&listed_again(&[true, false]));
+    }
+
+    /// Two bytes list a definition again, and the model then holds its
+    /// geometry once more.
+    #[test]
+    fn a_definition_listed_again_is_charged_again() {
+        let pairs = |n: usize| [true, false].repeat(n);
+        let (one, many) = (listed_again(&pairs(1)), listed_again(&pairs(51)));
+        let (few, lots) = (used(&one), used(&many));
+        // Each run between the two takes at least the slots of the list.
+        let m = RawModel::parse(&one).unwrap();
+        let run = |m: &RawModel| {
+            let sizes = m.geometry.iter().map(|g| {
+                g.mesh.edges.len() * size_of::<crate::MeshEdge>()
+                    + g.mesh.faces.len() * size_of::<crate::MeshFace>()
+            });
+            sizes.max().unwrap() as u64
+        };
+        assert!(lots.1 - few.1 >= 50 * run(&m), "{few:?} {lots:?}");
+        let budget = ReadOptions::new().memory(few.1 + 25 * run(&m)).budget();
+        let e = RawModel::parse_within(&many, &budget).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Limit);
+    }
 }

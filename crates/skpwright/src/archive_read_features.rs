@@ -3,9 +3,12 @@
 //! `archive_read::parse_entries`; every child record this module knows is
 //! listed, and one it does not know is reported, as in `archive_read`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::archive_read::{entity_id, pool, report_unknown, section, text, uint, Node, Rec};
+use crate::archive_catalogue::SKIPPED;
+use crate::archive_read::{
+    charge_attributes, entity_id, pool, report_unknown, section, text, uint, Node, Rec,
+};
 use crate::archive_settings::ids_checked;
 use crate::carried::Carried;
 use crate::features::{
@@ -131,7 +134,11 @@ impl NameIndex {
                 let Some(bytes) = zip.peek(&entry).ok().flatten() else {
                     continue;
                 };
-                if let Some(n) = name_in(&String::from_utf8_lossy(&bytes)) {
+                let xml = String::from_utf8_lossy(&bytes);
+                if charge_attributes(&xml, zip.budget()).is_err() {
+                    break;
+                }
+                if let Some(n) = name_in(&xml) {
                     map.entry(n).or_insert_with(|| folder.to_string());
                 }
             }
@@ -207,6 +214,7 @@ fn item(
     diags: &mut Vec<Diagnostic>,
 ) -> Result<(u32, HatchPattern), crate::model::Error> {
     let n = Node::of(r)?;
+    n.budget.reserve_of::<[HatchPattern; 2]>(1)?;
     report_unknown(
         &n,
         &[ENTITY, HATCH_NAME, HATCH_NAME_ALT, HATCH_THUMBNAIL],
@@ -298,6 +306,12 @@ fn definition(
     diags: &mut Vec<Diagnostic>,
     r: Rec<'_>,
 ) {
+    // The attributes, and the lines the data of one gives.
+    let budget = zip.budget();
+    let copies = budget.copy(xml.len().saturating_mul(4));
+    if copies.is_err() || charge_attributes(xml, budget).is_err() {
+        return;
+    }
     let Some(a) = crate::archive_read::xml_attrs(xml, "<hp:hatchpattern ") else {
         skipped(
             diags,
@@ -434,7 +448,7 @@ pub(crate) struct Scanned<'a> {
     pub(crate) definition_links: &'a [(u32, usize)],
     /// The definitions whose procedure record holds no parameters, filled
     /// by the read.
-    pub(crate) bare_procedures: &'a mut Vec<usize>,
+    pub(crate) bare_procedures: &'a mut HashSet<usize>,
     /// What the model carries for writing it again.
     pub(crate) carried: &'a mut Carried,
     /// The ids of the objects that are not entities.
@@ -581,6 +595,9 @@ fn folder_children(
             diags,
         );
         let mut members = Vec::new();
+        if n.budget.reserve_of::<LayerFolder>(1).is_err() {
+            break;
+        }
         let (member_ids, cut) = ids_checked(fnode.get(FOLDER_LAYERS));
         if cut {
             skipped(
@@ -594,6 +611,8 @@ fn folder_children(
         for id in member_ids {
             match layer_index(layers, id) {
                 Some(i) => members.push(i),
+                // Of an id of one byte.
+                None if n.budget.reserve(SKIPPED).is_err() => break,
                 None => {
                     skipped(diags, "layer folder member", r.off - 6, r.data.len() + 6);
                     ok = false;
@@ -680,7 +699,10 @@ fn crs(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<Crs> {
     ];
     for k in &n.kids {
         if !KNOWN.contains(&k.tag) {
-            c.unknown.push((k.tag, k.data.to_vec()));
+            if n.budget.reserve_of::<(u16, Vec<u8>)>(1).is_err() {
+                break;
+            }
+            c.unknown.push((k.tag, k.to_vec()));
         }
     }
     Some(c)
@@ -748,6 +770,8 @@ fn render_hatch(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<RenderHat
     };
     let lines = match h.get(RO_PATTERN) {
         None => Vec::new(),
+        // A line is of 24 bytes, and a dash of 8.
+        Some(p) if p.budget.copy(p.data.len().saturating_mul(3)).is_err() => return None,
         Some(p) => match pattern_lines(p.data) {
             Some(l) => l,
             None => {
@@ -756,7 +780,7 @@ fn render_hatch(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<RenderHat
             }
         },
     };
-    let slot = |t: u16| h.get(t).map(|r| r.data.to_vec()).unwrap_or_default();
+    let slot = |t: u16| h.get(t).map(Rec::to_vec).unwrap_or_default();
     let found = RenderHatch {
         color,
         x_scale,
@@ -911,7 +935,17 @@ fn pbr_materials(
             continue;
         };
         let xml = String::from_utf8_lossy(&bytes);
-        let (xml, _) = crate::matdict::split(&xml);
+        let (xml, _) = crate::matdict::split(&xml, zip.budget());
+        // The attributes and elements, and the copies of each: an element of
+        // four bytes is kept with its name and its text.
+        let elements = xml.matches('<').count();
+        let charged = (charge_attributes(&xml, zip.budget()))
+            .and_then(|()| zip.budget().copy(xml.len().saturating_mul(4)))
+            .and_then(|()| zip.budget().reserve_of::<(Elem, [String; 2])>(elements))
+            .and_then(|()| zip.budget().reserve_of::<PbrMaterial>(1));
+        if charged.is_err() {
+            return;
+        }
         let p = pbr_of(
             &xml,
             &folder,
@@ -1232,6 +1266,7 @@ fn environment(
     diags: &mut Vec<Diagnostic>,
 ) -> Result<(u32, Environment), crate::model::Error> {
     let n = Node::of(r)?;
+    n.budget.reserve_of::<Environment>(1)?;
     report_unknown(&n, &[ENTITY, ENV_NAME, ENV_THUMBNAIL], "environment", diags);
     let id = entity_id(&n)?;
     let name = text(n.get(ENV_NAME));
@@ -1260,7 +1295,9 @@ fn environment(
     // A folder holds the environment only if its XML names it: two names
     // can give one folder name.
     let names_it = |bytes: &[u8]| {
-        environment_name_in(&String::from_utf8_lossy(bytes)).as_deref() == Some(name.as_str())
+        let xml = String::from_utf8_lossy(bytes);
+        charge_attributes(&xml, zip.budget()).is_ok()
+            && environment_name_in(&xml).as_deref() == Some(name.as_str())
     };
     let found = [preview, Some(name.clone()), Some(sanitized)]
         .into_iter()
@@ -1287,6 +1324,8 @@ fn environment(
     // The candidates were only looked at; this one the environment names.
     let _ = zip.read(&environment_entry(&folder));
     let xml = String::from_utf8_lossy(&bytes);
+    charge_attributes(&xml, zip.budget())?;
+    zip.budget().copy(xml.len().saturating_mul(2))?;
     let bad = |diags: &mut Vec<Diagnostic>, what: &str| {
         skipped(
             diags,
@@ -1478,6 +1517,7 @@ fn page_extras(top: &Node<'_>, f: &mut Features, diags: &mut Vec<Diagnostic>) {
             for id in hidden {
                 match folder_at.get(&id) {
                     Some(&i) => extra.hidden_layer_folders.push(i),
+                    None if rec.budget.reserve(SKIPPED).is_err() => break,
                     None => skipped(diags, "page layer folder", rec.off - 6, rec.data.len() + 6),
                 }
             }
@@ -1510,12 +1550,14 @@ fn page_extras(top: &Node<'_>, f: &mut Features, diags: &mut Vec<Diagnostic>) {
 /// results, and the registry.
 fn procedures(
     top: &Node<'_>,
-    mut results: Vec<(usize, Vec<PlacedInstance>)>,
+    results: Vec<(usize, Vec<PlacedInstance>)>,
     links: &[(u32, usize)],
-    bare: &mut Vec<usize>,
+    bare: &mut HashSet<usize>,
     f: &mut Features,
     diags: &mut Vec<Diagnostic>,
 ) {
+    // One for a definition at most, in the order of the definitions.
+    let mut results: BTreeMap<usize, Vec<PlacedInstance>> = results.into_iter().collect();
     let index_of = |id: u32| {
         links
             .binary_search_by_key(&id, |l| l.0)
@@ -1547,7 +1589,7 @@ fn procedures(
                     .flatten()
                     .map(|r| r.get(PROCEDURE_PARAMETERS).is_some());
                 if parameters == Some(false) {
-                    bare.push(def);
+                    bare.insert(def);
                 }
                 match procedure(rec, def, &mut results, links, diags) {
                     Some(p) => f.procedures.push(p),
@@ -1591,7 +1633,7 @@ fn procedures(
 fn procedure(
     rec: Rec<'_>,
     definition: usize,
-    results: &mut [(usize, Vec<PlacedInstance>)],
+    results: &mut BTreeMap<usize, Vec<PlacedInstance>>,
     links: &[(u32, usize)],
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Procedure> {
@@ -1610,12 +1652,9 @@ fn procedure(
         "procedure",
         diags,
     );
-    let mut placed = Vec::new();
-    for (d, list) in results.iter_mut() {
-        if *d == definition {
-            placed.append(list);
-        }
-    }
+    let placed = results.remove(&definition).unwrap_or_default();
+    r.budget.reserve_of::<Procedure>(1).ok()?;
+    r.budget.reserve_of::<ProcedureResult>(placed.len()).ok()?;
     let mut out = Vec::new();
     for p in placed {
         let Ok(i) = links.binary_search_by_key(&p.defref, |l| l.0) else {
@@ -1723,7 +1762,10 @@ mod tests {
     }
 
     impl Entries for Counting {
-        fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        fn budget(&self) -> &crate::budget::Budget {
+            crate::budget::unlimited()
+        }
+        fn read(&self, name: &str) -> Result<Option<Vec<u8>>, crate::Error> {
             self.reads.set(self.reads.get() + 1);
             Ok(self
                 .entries

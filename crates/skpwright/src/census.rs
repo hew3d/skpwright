@@ -2211,7 +2211,13 @@ fn descend(tag: u16, payload: &[u8]) -> Option<Record> {
         let t = u16::from_le_bytes([h[0], h[1]]);
         let len = u32::from_le_bytes([h[2], h[3], h[4], h[5]]) as usize;
         let body = payload.get(i + 6..(i + 6).checked_add(len)?)?;
-        kids.push(Record::parse(t, body, 1, &mut Vec::new()));
+        kids.push(Record::parse(
+            t,
+            body,
+            1,
+            &mut Vec::new(),
+            &crate::budget::Budget::unlimited(),
+        ));
         i += 6 + len;
     }
     (!payload.is_empty()).then(|| Record::kids(tag, kids))

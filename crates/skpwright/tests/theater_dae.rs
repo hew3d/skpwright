@@ -412,7 +412,7 @@ fn our_leaves(m: &skpwright::unstable::raw::RawModel) -> Vec<(M4, usize, u16)> {
             rec(c, out);
         }
     }
-    for n in m.scene() {
+    for n in m.scene().unwrap() {
         rec(&n, &mut out);
     }
     let root = m

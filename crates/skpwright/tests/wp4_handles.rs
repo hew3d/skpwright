@@ -412,7 +412,7 @@ fn walk_agrees_with_the_scene_of_every_file() {
         if visits.iter().any(|v| v.recursive()) {
             continue;
         }
-        let scene = raw.scene();
+        let scene = raw.scene().unwrap();
         let mut nodes = Vec::new();
         flatten(&scene, 1, &mut nodes);
         assert_eq!(visits.len(), nodes.len(), "{name}");

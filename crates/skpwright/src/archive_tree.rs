@@ -6,6 +6,7 @@
 //! verbatim, which keeps a re-serialized tree byte-identical to the
 //! `model.dat` it was parsed from whatever the reader knows.
 
+use crate::budget::Budget;
 use crate::model::Error;
 use crate::{Note, NoteKind};
 
@@ -50,6 +51,9 @@ pub struct Record {
     pub body: Body,
 }
 
+/// The memory a note of a parse is charged as: the note and its text.
+const NOTE: usize = std::mem::size_of::<Note>() + 80;
+
 impl Record {
     pub fn leaf(tag: u16, bytes: impl Into<Vec<u8>>) -> Record {
         Record {
@@ -72,8 +76,9 @@ impl Record {
     // ------------------------------------------------------------ parsing
 
     /// Split `data` into the records that tile it exactly; `None` when it
-    /// does not tile.
-    fn split(data: &[u8]) -> Option<Vec<(u16, &[u8])>> {
+    /// does not tile, or once `budget` is spent. Each is charged as the
+    /// record it becomes.
+    fn split<'a>(data: &'a [u8], budget: &Budget) -> Option<Vec<(u16, &'a [u8])>> {
         let mut out = Vec::new();
         let mut o = 0usize;
         while o < data.len() {
@@ -81,6 +86,8 @@ impl Record {
             let tag = u16::from_le_bytes([head[0], head[1]]);
             let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
             let body = (o + 6).checked_add(len).and_then(|e| data.get(o + 6..e))?;
+            budget.charge(1).ok()?;
+            budget.reserve_of::<(Record, (u16, &[u8]))>(1).ok()?;
             out.push((tag, body));
             o += 6 + len;
         }
@@ -90,32 +97,51 @@ impl Record {
     /// Build the record `tag` from `payload`, descending into container
     /// tags. A container whose payload does not tile is kept as a leaf and
     /// noted in `notes` (never silent, never fatal: the bytes still round
-    /// trip). `depth` bounds recursion on hostile input.
-    pub(crate) fn parse(tag: u16, payload: &[u8], depth: u32, notes: &mut Vec<Note>) -> Record {
+    /// trip). `depth` bounds recursion on hostile input. Once `budget` is
+    /// spent the rest is left out, which the caller has to ask about.
+    pub(crate) fn parse(
+        tag: u16,
+        payload: &[u8],
+        depth: u32,
+        notes: &mut Vec<Note>,
+        budget: &Budget,
+    ) -> Record {
+        let kept = |notes: &mut Vec<Note>, note: Option<Note>| {
+            if budget.copy(payload.len()).is_err() {
+                return Record::empty(tag);
+            }
+            if let Some(note) = note {
+                if budget.reserve(NOTE).is_err() {
+                    return Record::empty(tag);
+                }
+                notes.push(note);
+            }
+            Record::leaf(tag, payload)
+        };
         if !is_container(tag) || payload.is_empty() {
-            return Record::leaf(tag, payload);
+            return kept(notes, None);
         }
         if depth > 64 {
-            notes.push(Note::new(
+            let note = Note::new(
                 NoteKind::RecordTooDeep,
                 format!("record {tag:#06x} nested deeper than 64: kept as bytes"),
-            ));
-            return Record::leaf(tag, payload);
+            );
+            return kept(notes, Some(note));
         }
-        match Self::split(payload) {
+        match Self::split(payload, budget) {
             Some(parts) => Record::kids(
                 tag,
                 parts
                     .into_iter()
-                    .map(|(t, p)| Record::parse(t, p, depth + 1, notes))
+                    .map(|(t, p)| Record::parse(t, p, depth + 1, notes, budget))
                     .collect(),
             ),
             None => {
-                notes.push(Note::new(
+                let note = Note::new(
                     NoteKind::RecordNotTiled,
                     format!("container record {tag:#06x} does not tile as records: kept as bytes"),
-                ));
-                Record::leaf(tag, payload)
+                );
+                kept(notes, Some(note))
             }
         }
     }
@@ -123,12 +149,16 @@ impl Record {
     /// This record and those under it as text, one a line, indented by
     /// depth: the tag, then the children's count or the value. A value
     /// of at most 32 bytes is shown in hexadecimal, a longer one by its
-    /// length.
-    pub(crate) fn describe_into(&self, out: &mut String, depth: usize) {
+    /// length. Ends early once `budget`, charged for the text, is spent.
+    pub(crate) fn describe_into(&self, out: &mut String, depth: usize, budget: &Budget) {
         use std::fmt::Write;
         // Iterative, so that the depth of a tree costs no stack.
         let mut pending: Vec<(&Record, usize)> = vec![(self, depth)];
         while let Some((rec, depth)) = pending.pop() {
+            // The indentation, a value of 32 bytes at most and the rest.
+            if budget.copy(depth * 2 + 80).is_err() {
+                return;
+            }
             let _ = write!(out, "{:width$}{:#06x}", "", rec.tag, width = depth * 2);
             match &rec.body {
                 Body::Kids(kids) => {
@@ -152,12 +182,28 @@ impl Record {
         }
     }
 
-    /// Parse a whole `model.dat`: exactly one top-level record.
+    /// Parse a whole `model.dat`: exactly one top-level record. It is held
+    /// to no limit.
     pub fn parse_model_dat(dat: &[u8], notes: &mut Vec<Note>) -> Result<Record, Error> {
-        let parts = Self::split(dat)
-            .ok_or_else(|| Error::damaged("model.dat does not frame as a record".into()))?;
+        Self::parse_model_dat_within(dat, notes, &Budget::unlimited())
+    }
+
+    /// [`parse_model_dat`](Self::parse_model_dat), charged to `budget`.
+    pub(crate) fn parse_model_dat_within(
+        dat: &[u8],
+        notes: &mut Vec<Note>,
+        budget: &Budget,
+    ) -> Result<Record, Error> {
+        let parts = Self::split(dat, budget);
+        budget.check()?;
+        let parts =
+            parts.ok_or_else(|| Error::damaged("model.dat does not frame as a record".into()))?;
         match parts.as_slice() {
-            [(tag, payload)] => Ok(Record::parse(*tag, payload, 0, notes)),
+            [(tag, payload)] => {
+                let record = Record::parse(*tag, payload, 0, notes, budget);
+                budget.check()?;
+                Ok(record)
+            }
             [] => Err(Error::damaged("empty model.dat".into())),
             _ => Err(Error::damaged(format!(
                 "model.dat holds {} top-level records, expected one",
@@ -168,9 +214,10 @@ impl Record {
 
     /// Every top-level record of a `model.dat`, for the walks that read
     /// what the reader reads: it takes the first and leaves the rest, and
-    /// does not refuse a file for them.
+    /// does not refuse a file for them. Those walks are held to no limit.
     pub(crate) fn parse_model_dat_all(dat: &[u8]) -> Result<Vec<Record>, Error> {
-        let parts = Self::split(dat)
+        let budget = Budget::unlimited();
+        let parts = Self::split(dat, &budget)
             .ok_or_else(|| Error::damaged("model.dat does not frame as a record".into()))?;
         if parts.is_empty() {
             return Err(Error::damaged("empty model.dat".into()));
@@ -178,7 +225,7 @@ impl Record {
         let mut notes = Vec::new();
         Ok(parts
             .into_iter()
-            .map(|(tag, payload)| Record::parse(tag, payload, 0, &mut notes))
+            .map(|(tag, payload)| Record::parse(tag, payload, 0, &mut notes, &budget))
             .collect())
     }
 
@@ -416,6 +463,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_of_many_records_stops_at_a_limit() {
+        // Records of no bytes in a container that is the whole content.
+        let mut dat = CONTAINERS[0].to_le_bytes().to_vec();
+        dat.extend(60_000u32.to_le_bytes());
+        dat.extend([0xFF, 0xFF, 0, 0, 0, 0].repeat(10_000));
+        let free = Budget::unlimited();
+        let mut notes = Vec::new();
+        let whole = Record::parse_model_dat_within(&dat, &mut notes, &free).unwrap();
+        assert_eq!(whole.to_bytes(), dat);
+        assert!(free.used().0 > 10_000 && free.used().1 > 600_000);
+        for options in [
+            crate::ReadOptions::new().work(5000),
+            crate::ReadOptions::new().memory(300_000),
+        ] {
+            let e = Record::parse_model_dat_within(&dat, &mut notes, &options.budget());
+            assert_eq!(e.unwrap_err().kind(), crate::ErrorKind::Limit);
+        }
+        // A cut walk is not taken for a container that does not tile.
+        assert!(notes.is_empty());
+    }
+
+    #[test]
     fn narrow_ints_and_id_lists() {
         assert_eq!(Record::narrow(1, 0).bytes().unwrap(), &[0]);
         assert_eq!(Record::narrow(1, 255).bytes().unwrap(), &[255]);
@@ -440,7 +509,7 @@ mod tests {
         for p in files {
             let d = std::fs::read(&p).unwrap();
             let start = d.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
-            let a = crate::zip::Archive::open(&d, start).unwrap();
+            let a = crate::zip::Archive::open(&d, start, crate::budget::unlimited()).unwrap();
             let dat = a.read("model.dat").unwrap().unwrap();
             let mut notes = Vec::new();
             let tree = Record::parse_model_dat(&dat, &mut notes).unwrap();

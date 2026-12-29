@@ -4,11 +4,14 @@
 //! An [`Effect`] is what SketchUp was seen to do with a probe file holding
 //! the condition; `examples/probes.rs` writes those files.
 
+use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 
+use crate::budget::Budget;
 use crate::carried::loop_uses::LoopsNow;
-use crate::edit_mesh::{edges_to_first, newell, NO_AREA};
+use crate::edit_mesh::{edges_to_first, newell, EdgesAt, NO_AREA};
 use crate::handles::Container as Within;
 use crate::mesh::{arc_parameter, dot};
 use crate::tables::Elem;
@@ -57,6 +60,11 @@ const NORMAL_OFF: f64 = 2e-3;
 /// Two edges cross when each one's ends lie on either side of the other's
 /// line and further than this from it, inches.
 const CROSS_DEPTH: f64 = 1e-6;
+/// The work of one vertex of a face's loops, in units: the passes over the
+/// loops and the sorts, all but the search for crossings.
+const LOOP_VERTEX: usize = 16;
+/// The work of one set of display settings, in units: about its values.
+const DISPLAY_SETTINGS: usize = 64;
 
 /// One condition a model holds that SketchUp refuses, changes or keeps.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +179,9 @@ pub enum FindingKind {
     ArcRadiusMismatch,
     /// A model that fails the check both writers make before they write.
     Unwritable,
+    /// A model whose check stopped at the work limit of its
+    /// [`limits`](Model::limits): what was left has no findings.
+    Unchecked,
 }
 
 impl FindingKind {
@@ -197,6 +208,7 @@ impl FindingKind {
         FindingKind::ArcNotCircular,
         FindingKind::ArcRadiusMismatch,
         FindingKind::Unwritable,
+        FindingKind::Unchecked,
     ];
 
     /// The kind in the plural, to read after a count.
@@ -223,6 +235,7 @@ impl FindingKind {
             FindingKind::ArcNotCircular => "arcs that are not circular",
             FindingKind::ArcRadiusMismatch => "arcs whose radius is not that of their axes",
             FindingKind::Unwritable => "faults that stop the model from being written",
+            FindingKind::Unchecked => "checks that stopped at the work limit",
         }
     }
 }
@@ -324,6 +337,8 @@ const EFFECTS: &[(FindingKind, Case, Effect, Effect)] = {
         // p19-radius, archive only: the web app dropped the curve and kept
         // the edges. A stream file stores no radius.
         (K::ArcRadiusMismatch, Case::Only, NotObserved, Altered),
+        // Nothing SketchUp was seen to do: what was not checked is unknown.
+        (K::Unchecked, Case::Only, NotObserved, NotObserved),
     ]
 };
 
@@ -355,7 +370,8 @@ pub(crate) fn gate(model: &Model, options: &WriteOptions) -> Result<Vec<Note>, E
 
 /// [`gate`] on given findings. A finding the target's SketchUp refuses is
 /// an error; each kind it changes gives one note with their count. A model
-/// that cannot be written is left to the writer, which says why.
+/// that cannot be written is left to the writer, which says why. A check
+/// that stopped at its limit is an error whatever it found before that.
 pub(crate) fn gate_findings(
     findings: &[Finding],
     release: Release,
@@ -363,6 +379,9 @@ pub(crate) fn gate_findings(
 ) -> Result<Vec<Note>, Error> {
     if unchecked {
         return Ok(Vec::new());
+    }
+    if let Some(stopped) = findings.iter().find(|f| f.kind == FindingKind::Unchecked) {
+        return Err(Error::limit(stopped.message.clone()));
     }
     let mut refused = findings
         .iter()
@@ -377,7 +396,7 @@ pub(crate) fn gate_findings(
     }
     Ok(FindingKind::ALL
         .iter()
-        .filter(|&&kind| kind != FindingKind::Unwritable)
+        .filter(|&&kind| !matches!(kind, FindingKind::Unwritable | FindingKind::Unchecked))
         .filter_map(|&kind| {
             let count = findings
                 .iter()
@@ -410,12 +429,14 @@ impl<'a> Names<'a> {
     /// earlier thing of the kind has.
     fn check(
         &mut self,
+        budget: &Budget,
         out: &mut Vec<Finding>,
         case: Case,
         subject: Subject,
         what: &str,
         name: &'a str,
-    ) {
+    ) -> Result<(), Error> {
+        budget.charge(name.len().saturating_add(1))?;
         control_characters(out, case, subject, what, name);
         if !self.0.insert(name) {
             out.push(finding(
@@ -425,6 +446,7 @@ impl<'a> Names<'a> {
                 format!("more than one {what} is named {name:?}"),
             ));
         }
+        Ok(())
     }
 }
 
@@ -495,7 +517,17 @@ impl Model {
     /// definition, for one. A model read in part from a file of release
     /// 2017 or later fails that check; one of an earlier release is
     /// checked on what was read.
+    ///
+    /// The check is held to the work limit of the model's
+    /// [`limits`](Self::limits). Past it the findings so far are given,
+    /// and one [`FindingKind::Unchecked`] after them.
     pub fn validate(&self) -> Vec<Finding> {
+        self.validate_within(&self.limits().budget())
+    }
+
+    /// [`validate`](Self::validate) charged to `budget`. The check both
+    /// writers make is charged nothing, as in a write.
+    pub(crate) fn validate_within(&self, budget: &Budget) -> Vec<Finding> {
         if let Err(e) = crate::archive_build::validate_followed(&self.raw) {
             return vec![Finding {
                 kind: FindingKind::Unwritable,
@@ -506,18 +538,34 @@ impl Model {
             }];
         }
         let mut out = Vec::new();
+        if self.check_content(&mut out, budget).is_err() {
+            out.push(finding(
+                FindingKind::Unchecked,
+                Case::Only,
+                Subject::Model,
+                format!(
+                    "validation stopped at the work limit of {} units",
+                    budget.work_limit()
+                ),
+            ));
+        }
+        out
+    }
+
+    /// Every check but the one both writers make, up to the one that spends
+    /// the budget.
+    fn check_content(&self, out: &mut Vec<Finding>, budget: &Budget) -> Result<(), Error> {
         let loops = self.raw.carried.loops_now(&self.raw);
         let read = Loops {
             against: self.loops_against(&loops),
             now: loops,
         };
-        self.check_entities(&mut out, Entities::Root, &read);
+        self.check_entities(out, budget, Entities::Root, &read)?;
         for d in self.definitions() {
-            self.check_entities(&mut out, Entities::Definition(d), &read);
+            self.check_entities(out, budget, Entities::Definition(d), &read)?;
         }
-        self.check_owners(&mut out);
-        self.check_settings(&mut out);
-        out
+        self.check_owners(out, budget)?;
+        self.check_settings(out, budget)
     }
 
     /// The faces, by run and place, whose outer loop is written with uses read
@@ -550,26 +598,37 @@ impl Model {
     }
 
     /// The findings of one entity list, list by list.
-    fn check_entities(&self, out: &mut Vec<Finding>, within: Entities, read: &Loops) {
+    fn check_entities(
+        &self,
+        out: &mut Vec<Finding>,
+        budget: &Budget,
+        within: Entities,
+        read: &Loops,
+    ) -> Result<(), Error> {
+        budget.charge(1)?;
         let run = self
             .tables
             .run(within)
             .and_then(|at| Some((at, self.raw.geometry.get(at)?)));
         if let Some((at, run)) = run {
+            // The list of points and the check of each.
+            budget.charge(run.mesh.vertices.len().saturating_mul(2))?;
             let points: Vec<[f64; 3]> = (0..run.mesh.vertices.len())
                 .map(|i| run.mesh.inches_of(i, crate::stream_build::inch_v))
                 .collect();
+            // Twice for the vertices that edges use.
+            budget.charge(run.mesh.edges.len().saturating_mul(2))?;
             self.check_vertices(out, within, run, &points);
             self.check_edges(out, within, run, &points);
-            self.check_faces(out, within, (at, run), &points, read);
-            self.check_curves(out, within, at, run);
+            self.check_faces(out, budget, within, (at, run), &points, read)?;
+            self.check_curves(out, budget, within, at, run)?;
         }
-        self.check_guides(out, within);
+        self.check_guides(out, budget, within)?;
         if let Some((at, run)) = run {
-            self.check_run_lists(out, within, at, run);
-            self.check_instances(out, within, at, run);
+            self.check_run_lists(out, budget, within, at, run)?;
+            self.check_instances(out, budget, within, at, run)?;
         }
-        self.check_annotations(out, within);
+        self.check_annotations(out, budget, within)
     }
 
     fn element(&self, within: Entities, kind: Elem, position: usize) -> (Within, u32) {
@@ -676,13 +735,17 @@ impl Model {
     fn check_faces(
         &self,
         out: &mut Vec<Finding>,
+        budget: &Budget,
         within: Entities,
         (run_at, run): (usize, &GeometryRun),
         points: &[[f64; 3]],
         read: &Loops,
-    ) {
+    ) -> Result<(), Error> {
         let mut seen: HashMap<Vec<u32>, usize> = HashMap::with_capacity(run.mesh.faces.len());
         for (position, face) in run.mesh.faces.iter().enumerate() {
+            let vertices = (std::iter::once(&face.outer).chain(&face.holes))
+                .fold(1, |n: usize, l| n.saturating_add(l.len()));
+            budget.charge(vertices.saturating_mul(LOOP_VERTEX))?;
             let (c, n) = self.element(within, Elem::Face, position);
             let subject = Subject::Owner(OwnerId::Face(crate::FaceId { within: c, n }));
             if !finite(&face.normal) {
@@ -781,9 +844,13 @@ impl Model {
                 .or_else(|| unit(face.normal));
             if let Some(n) = along {
                 let flat = Flat::along(n);
-                let crossed = loops()
-                    .filter(|l| l.len() > 3)
-                    .find_map(|l| crossing(&[flat.ring(l)], false));
+                let mut crossed = None;
+                for l in loops().filter(|l| l.len() > 3) {
+                    crossed = crossing(&[flat.ring(l)], false, budget)?;
+                    if crossed.is_some() {
+                        break;
+                    }
+                }
                 if let Some(depth) = crossed {
                     push(
                         out,
@@ -803,13 +870,19 @@ impl Model {
                     .collect();
                 let hole_off = if holes.is_empty() {
                     None
-                } else if let Some(depth) = crossing(&rings, true) {
+                } else if let Some(depth) = crossing(&rings, true, budget)? {
                     Some(format!(
                         "an edge of a hole crosses its face's outer loop, {depth} inches deep"
                     ))
                 } else {
-                    (rings[1..].iter().find_map(|h| outside(&rings[0], h)))
-                        .map(|off| format!("a vertex of a hole lies {off} inches outside its face"))
+                    let mut off = None;
+                    for hole in &rings[1..] {
+                        off = outside(&rings[0], hole, budget)?;
+                        if off.is_some() {
+                            break;
+                        }
+                    }
+                    off.map(|off| format!("a vertex of a hole lies {off} inches outside its face"))
                 };
                 if let Some(message) = hole_off {
                     push(out, FindingKind::HoleOutsideFace, message);
@@ -828,9 +901,18 @@ impl Model {
                 seen.insert(key, position);
             }
         }
+        Ok(())
     }
 
-    fn check_curves(&self, out: &mut Vec<Finding>, within: Entities, at: usize, run: &GeometryRun) {
+    fn check_curves(
+        &self,
+        out: &mut Vec<Finding>,
+        budget: &Budget,
+        within: Entities,
+        at: usize,
+        run: &GeometryRun,
+    ) -> Result<(), Error> {
+        budget.charge(run.curves.len())?;
         for (position, curve) in run.curves.iter().enumerate() {
             let Some(raw) = &curve.arc else { continue };
             let (c, n) = self.element(within, Elem::Curve, position);
@@ -876,7 +958,7 @@ impl Model {
                     ),
                 ));
             }
-            if let Some((angle, distance)) = self.off_chain(at, position, run, &arc) {
+            if let Some((angle, distance)) = self.off_chain(budget, at, position, run, &arc)? {
                 if angle > ARC_OFF_RAD {
                     out.push(finding(
                         FindingKind::ArcOffChain,
@@ -890,6 +972,7 @@ impl Model {
                 }
             }
         }
+        Ok(())
     }
 
     /// How far an arc's angles are from the ends of its chain, radians,
@@ -904,14 +987,16 @@ impl Model {
     /// curve are not held in chain order.
     fn off_chain(
         &self,
+        budget: &Budget,
         run_at: usize,
         curve: usize,
         run: &GeometryRun,
         arc: &CurveArc,
-    ) -> Option<(f64, f64)> {
-        let ends: Vec<[u32; 2]> = self
-            .raw
-            .curve_edges(run_at, curve)
+    ) -> Result<Option<(f64, f64)>, Error> {
+        let members = self.raw.curve_edges(run_at, curve);
+        // The ends, the vertices and their parameters.
+        budget.charge(members.len().saturating_mul(8))?;
+        let ends: Vec<[u32; 2]> = members
             .iter()
             .filter_map(|&e| run.mesh.edges.get(e))
             .map(|e| [e.v0, e.v1])
@@ -938,16 +1023,24 @@ impl Model {
             uses.keys().copied().collect()
         };
         candidates.sort_unstable();
+        let edges_at = OnceCell::new();
+        let to_first =
+            |v: u32| edges_to_first(&ends, edges_at.get_or_init(|| EdgesAt::of(&ends)), v);
         let start = candidates.into_iter().min_by(|&a, &b| {
             let by_parameter = turned(a, arc.start_rad).total_cmp(&turned(b, arc.start_rad));
             by_parameter.then_with(|| {
-                if open {
-                    edges_to_first(&ends, a).cmp(&edges_to_first(&ends, b))
+                // Each of the two walks passes every edge at most.
+                if open && budget.charge(ends.len().saturating_mul(2)).is_ok() {
+                    to_first(a).cmp(&to_first(b))
                 } else {
-                    std::cmp::Ordering::Equal
+                    Ordering::Equal
                 }
             })
-        })?;
+        });
+        budget.check()?;
+        let Some(start) = start else {
+            return Ok(None);
+        };
         let mut angle = turned(start, arc.start_rad);
         if open {
             let end = (free.iter().copied())
@@ -961,11 +1054,17 @@ impl Model {
         let (s, c) = arc.start_rad.rem_euclid(TAU).sin_cos();
         let at: [f64; 3] =
             std::array::from_fn(|i| arc.center[i] + arc.x_axis[i] * c + arc.y_axis[i] * s);
-        Some((angle, norm(sub(point(start), at))))
+        Ok(Some((angle, norm(sub(point(start), at)))))
     }
 
-    fn check_guides(&self, out: &mut Vec<Finding>, within: Entities) {
+    fn check_guides(
+        &self,
+        out: &mut Vec<Finding>,
+        budget: &Budget,
+        within: Entities,
+    ) -> Result<(), Error> {
         for id in self.guides(within) {
+            budget.charge(1)?;
             let at = self.tables.guides.position(id.0);
             let Some(guide) = at.and_then(|at| self.raw.guides.get(at)) else {
                 continue;
@@ -990,6 +1089,7 @@ impl Model {
                 ));
             }
         }
+        Ok(())
     }
 
     /// The findings of the guide points, polylines, section planes and
@@ -997,10 +1097,14 @@ impl Model {
     fn check_run_lists(
         &self,
         out: &mut Vec<Finding>,
+        budget: &Budget,
         within: Entities,
         at: usize,
         run: &GeometryRun,
-    ) {
+    ) -> Result<(), Error> {
+        budget.charge(run.guide_points.len())?;
+        budget.charge(run.sections.len())?;
+        budget.charge(run.images.len())?;
         let entity = |id| Subject::Entity { within, id };
         for (position, g) in run.guide_points.iter().enumerate() {
             if !finite(&g.point_m) || !finite(&g.anchor_m) {
@@ -1010,6 +1114,7 @@ impl Model {
             }
         }
         for (position, line) in run.polylines.iter().enumerate() {
+            budget.charge(line.points_m.len().saturating_add(1))?;
             if !line.points_m.iter().all(|p| finite(p)) {
                 let (c, n) = self.element(within, Elem::Polyline, position);
                 let id = EntityId::Polyline(crate::PolylineId { within: c, n });
@@ -1034,16 +1139,19 @@ impl Model {
             let id = EntityId::Image(self.tables.image_at(at, position));
             check_transform(out, Case::Other, entity(id), "an image", &image.transform);
         }
+        Ok(())
     }
 
     fn check_instances(
         &self,
         out: &mut Vec<Finding>,
+        budget: &Budget,
         within: Entities,
         at: usize,
         run: &GeometryRun,
-    ) {
+    ) -> Result<(), Error> {
         for (position, placed) in run.placed.iter().enumerate() {
+            budget.charge(1)?;
             let id = self.tables.instance_at(at, position);
             let subject = Subject::Entity {
                 within,
@@ -1067,15 +1175,23 @@ impl Model {
                 }
             }
             if let Some(instance) = self.instance(id) {
+                budget.charge(instance.name().len())?;
                 control_characters(out, Case::Other, subject, "instance", instance.name());
             }
         }
+        Ok(())
     }
 
     /// The findings of the texts and dimensions of an entity list.
-    fn check_annotations(&self, out: &mut Vec<Finding>, within: Entities) {
+    fn check_annotations(
+        &self,
+        out: &mut Vec<Finding>,
+        budget: &Budget,
+        within: Entities,
+    ) -> Result<(), Error> {
         let entity = |id| Subject::Entity { within, id };
         for id in self.texts(within) {
+            budget.charge(1)?;
             let at = self.tables.texts.position(id.0);
             let Some(t) = at.and_then(|at| self.raw.texts.get(at)) else {
                 continue;
@@ -1090,6 +1206,7 @@ impl Model {
             }
         }
         for id in self.dimensions(within) {
+            budget.charge(1)?;
             let at = self.tables.dimensions.position(id.0);
             let Some(d) = at.and_then(|at| self.raw.dimensions.get(at)) else {
                 continue;
@@ -1104,6 +1221,7 @@ impl Model {
             }
         }
         for id in self.radial_dimensions(within) {
+            budget.charge(1)?;
             let at = self.tables.radial_dimensions.position(id.0);
             let Some(d) = at.and_then(|at| self.raw.radial_dimensions.get(at)) else {
                 continue;
@@ -1120,11 +1238,12 @@ impl Model {
                 non_finite(out, Case::Other, id, "a value of a radial dimension");
             }
         }
+        Ok(())
     }
 
     /// The findings of the definitions, materials, layers, scenes, styles
     /// and hatch patterns.
-    fn check_owners(&self, out: &mut Vec<Finding>) {
+    fn check_owners(&self, out: &mut Vec<Finding>, budget: &Budget) -> Result<(), Error> {
         let mut names = Names::default();
         for id in self.definitions() {
             let DefinitionId(n) = id;
@@ -1133,7 +1252,14 @@ impl Model {
                 continue;
             };
             let subject = Subject::Owner(OwnerId::Definition(id));
-            names.check(out, Case::Definition, subject, "definition", &d.name);
+            names.check(
+                budget,
+                out,
+                Case::Definition,
+                subject,
+                "definition",
+                &d.name,
+            )?;
             if !finite(&d.point_m) {
                 non_finite(out, Case::Other, subject, "a definition's point");
             }
@@ -1157,7 +1283,7 @@ impl Model {
                     ..
                 } => (name, *opacity, *applied_size_in),
             };
-            names.check(out, Case::Material, subject, "material", name);
+            names.check(budget, out, Case::Material, subject, "material", name)?;
             let size = size.map(|(w, h)| [w, h]);
             if !opacity.is_finite() {
                 non_finite(out, Case::Other, subject, "a material's opacity");
@@ -1173,6 +1299,7 @@ impl Model {
                 ));
             }
         }
+        budget.charge(self.raw.features.material_pbr.len())?;
         for (at, pbr) in &self.raw.features.material_pbr {
             let numbers = f32s_finite(&[
                 pbr.metallic_factor,
@@ -1192,7 +1319,7 @@ impl Model {
         for id in self.layers() {
             if let Some(layer) = self.layer(id) {
                 let subject = Subject::Owner(OwnerId::Layer(id));
-                names.check(out, Case::Layer, subject, "layer", layer.name());
+                names.check(budget, out, Case::Layer, subject, "layer", layer.name())?;
             }
         }
         let mut names = Names::default();
@@ -1202,7 +1329,9 @@ impl Model {
                 continue;
             };
             let subject = Subject::Owner(OwnerId::Scene(id));
-            names.check(out, Case::Other, subject, "scene", &scene.name);
+            names.check(budget, out, Case::Other, subject, "scene", &scene.name)?;
+            let points = scene.match_photo.as_ref().map_or(0, |p| p.points.len());
+            budget.charge(points.saturating_add(DISPLAY_SETTINGS))?;
             let camera = scene.camera.as_ref().is_none_or(camera_finite);
             let axes = scene.axes.as_ref().is_none_or(axes_finite);
             if !camera || !axes {
@@ -1222,6 +1351,7 @@ impl Model {
                 non_finite(out, Case::Other, subject, "a scene's matched photo");
             }
         }
+        budget.charge(self.raw.features.scene_pages.len())?;
         for (at, extras) in &self.raw.features.scene_pages {
             let times = [extras.transition_s, extras.delay_s];
             if !times.iter().flatten().all(|x| x.is_finite()) {
@@ -1236,7 +1366,9 @@ impl Model {
             let at = self.tables.styles.position(id.0);
             if let Some(style) = at.and_then(|at| self.raw.styles.get(at)) {
                 let subject = Subject::Owner(OwnerId::Style(id));
-                names.check(out, Case::Other, subject, "style", &style.name);
+                names.check(budget, out, Case::Other, subject, "style", &style.name)?;
+                let lists = style.watermarks.len().saturating_add(style.items.len());
+                budget.charge(lists.saturating_add(DISPLAY_SETTINGS))?;
                 let numbers = rendering_finite(&style.settings)
                     && style.watermarks.iter().all(watermark_finite)
                     && (style.strokes.as_ref())
@@ -1254,20 +1386,30 @@ impl Model {
         for id in self.hatch_patterns() {
             if let Some(pattern) = self.hatch_pattern(id) {
                 let subject = Subject::Owner(OwnerId::HatchPattern(id));
-                names.check(out, Case::Other, subject, "hatch pattern", pattern.name());
+                names.check(
+                    budget,
+                    out,
+                    Case::Other,
+                    subject,
+                    "hatch pattern",
+                    pattern.name(),
+                )?;
             }
             let at = self.tables.hatch_patterns.position(id.0);
             if let Some(p) = at.and_then(|at| self.raw.features.hatch_patterns.get(at)) {
+                budget.charge(hatch_line_values(&p.lines))?;
                 if !finite(&[p.x_scale, p.y_scale, p.rotation]) || !hatch_lines_finite(&p.lines) {
                     let subject = Subject::Owner(OwnerId::HatchPattern(id));
                     non_finite(out, Case::Other, subject, "a value of a hatch pattern");
                 }
             }
         }
+        Ok(())
     }
 
     /// The findings of the model's own values.
-    fn check_settings(&self, out: &mut Vec<Finding>) {
+    fn check_settings(&self, out: &mut Vec<Finding>, budget: &Budget) -> Result<(), Error> {
+        budget.charge(DISPLAY_SETTINGS)?;
         if let Some(camera) = &self.raw.camera {
             if !finite(&camera.eye_m) {
                 non_finite(out, Case::CameraEye, Subject::Model, "the camera's eye");
@@ -1286,6 +1428,17 @@ impl Model {
         let model = Subject::Model;
         let raw = &self.raw;
         let features = &raw.features;
+        let hatch = features.render_hatch.as_ref();
+        for turns in [
+            hatch.map_or(0, |h| hatch_line_values(&h.lines)),
+            raw.watermarks.len(),
+            raw.fonts.len(),
+            features.environments.len(),
+            features.snaps.len(),
+            raw.attributes.len(),
+        ] {
+            budget.charge(turns)?;
+        }
         if !raw.rendering.as_ref().is_none_or(rendering_finite) {
             let subject = Subject::Owner(OwnerId::RenderingOptions);
             non_finite(out, Case::Other, subject, "a display setting");
@@ -1341,6 +1494,7 @@ impl Model {
             }
         }
         for procedure in &features.procedures {
+            budget.charge(procedure.results.len().saturating_add(1))?;
             if !procedure.results.iter().all(|r| finite(&r.transform)) {
                 let subject = definition(procedure.definition);
                 non_finite(
@@ -1359,11 +1513,12 @@ impl Model {
             non_finite(out, Case::Other, model, "a value of the model's attributes");
         }
         for set in &raw.dictionaries {
-            if !dictionaries_finite(&set.dictionaries) {
+            if !dictionaries_finite(&set.dictionaries, budget)? {
                 let subject = self.subject_of(set.owner);
                 non_finite(out, Case::Other, subject, "a value of a dictionary");
             }
         }
+        Ok(())
     }
 
     /// What a finding about something [`Owner`](crate::Owner) names is
@@ -1464,6 +1619,13 @@ fn f32s_finite(values: &[f32]) -> bool {
     values.iter().all(|x| x.is_finite())
 }
 
+/// The turns [`hatch_lines_finite`] takes over `lines`.
+fn hatch_line_values(lines: &[crate::features::HatchLine]) -> usize {
+    lines.iter().fold(0, |n: usize, l| {
+        n.saturating_add(l.dashes.len()).saturating_add(1)
+    })
+}
+
 fn hatch_lines_finite(lines: &[crate::features::HatchLine]) -> bool {
     lines.iter().all(|l| {
         f32s_finite(&[l.angle, l.shift, l.offset])
@@ -1473,10 +1635,11 @@ fn hatch_lines_finite(lines: &[crate::features::HatchLine]) -> bool {
 }
 
 /// Whether every number a dictionary value holds is finite.
-fn value_finite(value: &crate::Value) -> bool {
+fn value_finite(value: &crate::Value, budget: &Budget) -> Result<bool, Error> {
     use crate::Value;
     let mut open = vec![value];
     while let Some(v) = open.pop() {
+        budget.charge(1)?;
         let fine = match v {
             Value::Float(x) => x.is_finite(),
             Value::Double(x) => x.is_finite(),
@@ -1489,25 +1652,28 @@ fn value_finite(value: &crate::Value) -> bool {
             _ => true,
         };
         if !fine {
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 /// Whether every number the dictionaries hold, to the depth the writers
 /// write, is finite.
-fn dictionaries_finite(set: &[crate::Dictionary]) -> bool {
+fn dictionaries_finite(set: &[crate::Dictionary], budget: &Budget) -> Result<bool, Error> {
     let mut open: Vec<(&crate::Dictionary, usize)> = set.iter().map(|d| (d, 1)).collect();
     while let Some((d, depth)) = open.pop() {
-        if !d.entries.iter().all(|(_, v)| value_finite(v)) {
-            return false;
+        budget.charge(1)?;
+        for (_, v) in &d.entries {
+            if !value_finite(v, budget)? {
+                return Ok(false);
+            }
         }
         if depth <= crate::MAX_NESTING {
             open.extend(d.children.iter().map(|c| (c, depth + 1)));
         }
     }
-    true
+    Ok(true)
 }
 
 fn axes_finite(a: &crate::settings::Axes) -> bool {
@@ -1671,8 +1837,9 @@ fn depth(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> f64 {
 /// the closed rings: of two edges of the one ring that do not meet when
 /// not `between`, else of an edge of the first ring with one of another.
 /// A sweep along one axis keeps the pairs tried to those that overlap
-/// there.
-fn crossing(rings: &[Vec<[f64; 2]>], between: bool) -> Option<f64> {
+/// there; rings whose edges all overlap on both axes still try every pair,
+/// so each turn over the open edges is charged.
+fn crossing(rings: &[Vec<[f64; 2]>], between: bool, budget: &Budget) -> Result<Option<f64>, Error> {
     struct Segment {
         ring: usize,
         k: usize,
@@ -1681,7 +1848,7 @@ fn crossing(rings: &[Vec<[f64; 2]>], between: bool) -> Option<f64> {
     }
     let shortest = if between { 1 } else { 4 };
     if rings.len() < 1 + usize::from(between) || rings.iter().all(|r| r.len() < shortest) {
-        return None;
+        return Ok(None);
     }
     let lo = |s: &Segment, i: usize| s.a[i].min(s.b[i]);
     let hi = |s: &Segment, i: usize| s.a[i].max(s.b[i]);
@@ -1713,6 +1880,7 @@ fn crossing(rings: &[Vec<[f64; 2]>], between: bool) -> Option<f64> {
     segments.sort_by(|s, t| lo(s, x).total_cmp(&lo(t, x)));
     let mut active: Vec<usize> = Vec::new();
     for (i, s) in segments.iter().enumerate() {
+        budget.charge(active.len().saturating_add(1))?;
         active.retain(|&j| hi(&segments[j], x) >= lo(s, x));
         for &j in &active {
             let t = &segments[j];
@@ -1728,20 +1896,22 @@ fn crossing(rings: &[Vec<[f64; 2]>], between: bool) -> Option<f64> {
             }
             let d = depth(s.a, s.b, t.a, t.b);
             if d > CROSS_DEPTH {
-                return Some(d);
+                return Ok(Some(d));
             }
         }
         active.push(i);
     }
-    None
+    Ok(None)
 }
 
 /// How far the first vertex of `hole` that lies outside `outer`, farther
 /// than [`CROSS_DEPTH`] from it, does so; `None` when there is none. Every
 /// vertex is tried: a hole that meets the outer loop at its own vertices
-/// can pass outside there without an edge crossing it.
-fn outside(outer: &[[f64; 2]], hole: &[[f64; 2]]) -> Option<f64> {
+/// can pass outside there without an edge crossing it. Each is held to
+/// every edge of `outer`, and each such turn is charged.
+fn outside(outer: &[[f64; 2]], hole: &[[f64; 2]], budget: &Budget) -> Result<Option<f64>, Error> {
     for &p in hole {
+        budget.charge(outer.len())?;
         let mut inside = false;
         let mut near = f64::INFINITY;
         for (k, &a) in outer.iter().enumerate() {
@@ -1755,10 +1925,10 @@ fn outside(outer: &[[f64; 2]], hole: &[[f64; 2]]) -> Option<f64> {
             }
         }
         if near > CROSS_DEPTH && !inside {
-            return Some(near);
+            return Ok(Some(near));
         }
     }
-    None
+    Ok(None)
 }
 
 fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {

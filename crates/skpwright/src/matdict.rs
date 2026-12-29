@@ -13,8 +13,11 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use crate::archive_catalogue::SKIPPED;
+use crate::archive_read::charge_attributes;
 use crate::archive_read::{tag_end, unescape, xml_attrs};
 use crate::archive_xml::{esc_attr_uncounted, g17, xml_char};
+use crate::budget::Budget;
 use crate::{Dictionary, Value, MAX_NESTING};
 
 /// The prefix a generated block uses. A block read from a document keeps
@@ -111,13 +114,14 @@ impl Element<'_> {
 }
 
 /// The element that starts `s`, and its length. `None` for a document that
-/// ends inside it.
-fn element(s: &str) -> Option<(Element<'_>, usize)> {
+/// ends inside it, or once `budget` is spent.
+fn element<'a>(s: &'a str, budget: &Budget) -> Option<(Element<'a>, usize)> {
     let mut open: Vec<Element<'_>> = Vec::new();
     let mut at = 0;
     // The open elements past `DEPTH`, which are not kept.
     let mut deeper = 0usize;
     loop {
+        budget.charge(1).ok()?;
         let rest = &s[at..];
         if let Some(c) = rest.strip_prefix("<![CDATA[") {
             let end = c.find("]]>")?;
@@ -141,6 +145,9 @@ fn element(s: &str) -> Option<(Element<'_>, usize)> {
             }
         } else if rest.starts_with('<') {
             let end = tag_end(rest)?;
+            // The element, what is made of it, and a report of it.
+            budget.reserve_of::<[Element<'_>; 2]>(1).ok()?;
+            budget.reserve(SKIPPED).ok()?;
             let name = rest[1..end]
                 .split(|c: char| c.is_whitespace() || c == '/')
                 .next()?;
@@ -221,12 +228,26 @@ fn value(e: &Element<'_>, found: &mut Found) -> Option<Value> {
 }
 
 /// `xml` without its dictionary block, and the block. The error is for a
-/// block that does not close; the document is then returned whole.
-pub(crate) fn split(xml: &str) -> (Cow<'_, str>, Result<Option<Block<'_>>, ()>) {
+/// block that does not close; the document is then returned whole. That is
+/// also what a spent `budget` gives, which the reader asks about at its end.
+pub(crate) fn split<'a>(
+    xml: &'a str,
+    budget: &Budget,
+) -> (Cow<'a, str>, Result<Option<Block<'a>>, ()>) {
+    // The search for the block.
+    if budget.charge(xml.len()).is_err() {
+        return (Cow::Borrowed(xml), Err(()));
+    }
     let Some((start, prefix)) = open(xml) else {
         return (Cow::Borrowed(xml), Ok(None));
     };
-    let Some((root, len)) = element(&xml[start..]) else {
+    // The text of the elements, that of the values made of them, the names
+    // of what is not read, and the document without the block.
+    let copies = budget.copy(xml.len().saturating_mul(4));
+    if copies.is_err() || charge_attributes(&xml[start..], budget).is_err() {
+        return (Cow::Borrowed(xml), Err(()));
+    }
+    let Some((root, len)) = element(&xml[start..], budget) else {
         return (Cow::Borrowed(xml), Err(()));
     };
     let names = Names {
@@ -456,4 +477,25 @@ pub(crate) fn insert(mut xml: String, block: &str) -> String {
         xml.insert_str(tag, &declaration(prefix));
     }
     xml
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_of_many_elements_stops_at_a_limit() {
+        let xml = format!(
+            "<n0:AttributeDictionaries>{}</n0:AttributeDictionaries>",
+            "<n0:x/>".repeat(10_000)
+        );
+        let free = Budget::unlimited();
+        let (_, block) = split(&xml, &free);
+        assert_eq!(block.unwrap().unwrap().ignored.len(), 10_000);
+        // What is charged before the elements are, and half of those.
+        let work = free.used().0 - 5000;
+        let small = crate::ReadOptions::new().work(work).budget();
+        assert!(split(&xml, &small).1.is_err());
+        assert!(small.check().is_err());
+    }
 }

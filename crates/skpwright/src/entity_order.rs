@@ -383,10 +383,99 @@ pub(crate) fn arrange<T>(items: Vec<(Listed, T)>, listed: &[Listed]) -> (Vec<T>,
     (keyed.into_iter().map(|x| x.1).collect(), moved)
 }
 
+/// What the runs of a model hold outside their own lists, by run: the places
+/// in the model's lists, each in order.
+pub(crate) struct Beside {
+    /// By the definition index the entity carries.
+    guides: Places,
+    texts: Places,
+    dimensions: Places,
+    radials: Places,
+    /// By the place of the definition.
+    snaps: Places,
+    /// The first definition of each map index.
+    definitions: HashMap<usize, usize>,
+    /// The first run without a definition.
+    root: Option<usize>,
+    /// The anchors' paths of the texts and dimensions of each definition
+    /// index, in ids.
+    paths: HashMap<Option<usize>, usize>,
+}
+
+type Places = HashMap<Option<usize>, Vec<usize>>;
+
+impl Beside {
+    pub(crate) fn of(model: &RawModel) -> Beside {
+        fn places(of: impl Iterator<Item = Option<usize>>) -> Places {
+            let mut out = Places::new();
+            for (i, d) in of.enumerate() {
+                out.entry(d).or_default().push(i);
+            }
+            out
+        }
+        let of_anchor = |a: &crate::settings::Anchor| a.path.len() + a.second_path.len();
+        let mut paths = HashMap::new();
+        for x in &model.texts {
+            *paths.entry(x.def_index).or_default() += of_anchor(&x.anchor);
+        }
+        for x in &model.dimensions {
+            *paths.entry(x.def_index).or_default() += of_anchor(&x.start) + of_anchor(&x.end);
+        }
+        let mut definitions = HashMap::new();
+        for (i, d) in model.definitions.iter().enumerate() {
+            if let Some(m) = d.map_index {
+                definitions.entry(m).or_insert(i);
+            }
+        }
+        Beside {
+            guides: places(model.guides.iter().map(|x| x.def_index)),
+            texts: places(model.texts.iter().map(|x| x.def_index)),
+            dimensions: places(model.dimensions.iter().map(|x| x.def_index)),
+            radials: places(model.radial_dimensions.iter().map(|x| x.def_index)),
+            snaps: places(model.features.snaps.iter().map(|x| x.definition)),
+            definitions,
+            root: model.geometry.iter().position(|g| g.def_index.is_none()),
+            paths,
+        }
+    }
+
+    /// The guides of the definition index `d`, and so on.
+    pub(crate) fn guides(&self, d: Option<usize>) -> &[usize] {
+        self.guides.get(&d).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn texts(&self, d: Option<usize>) -> &[usize] {
+        self.texts.get(&d).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn dimensions(&self, d: Option<usize>) -> &[usize] {
+        self.dimensions.get(&d).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn radials(&self, d: Option<usize>) -> &[usize] {
+        self.radials.get(&d).map_or(&[], Vec::as_slice)
+    }
+
+    /// The work of going through what the run holds here once. Runs with one
+    /// definition index hold the same.
+    pub(crate) fn cost(&self, run: &crate::GeometryRun) -> usize {
+        let d = run.def_index;
+        let here = d.and_then(|m| self.definitions.get(&m).copied());
+        let entities = self.guides(d).len()
+            + self.texts(d).len()
+            + self.dimensions(d).len()
+            + self.radials(d).len()
+            + self.snaps.get(&here).map_or(0, Vec::len);
+        // An entity is printed or looked up, an id of a path printed.
+        let paths = self.paths.get(&d).copied().unwrap_or(0);
+        entities.saturating_mul(16).saturating_add(paths)
+    }
+}
+
 /// The list of the run at `run` of `model` that names the entities with the
 /// persistent ids `ids`, in that order. An id two entities hold names them
 /// in the writer's order, one per mention; one no entity holds is left out.
-pub(crate) fn by_ids(model: &RawModel, run: usize, ids: &[u64]) -> Vec<Listed> {
+pub(crate) fn by_ids(model: &RawModel, beside: &Beside, run: usize, ids: &[u64]) -> Vec<Listed> {
     let Some(r) = model.geometry.get(run) else {
         return Vec::new();
     };
@@ -406,13 +495,13 @@ pub(crate) fn by_ids(model: &RawModel, run: usize, ids: &[u64]) -> Vec<Listed> {
     }
     // Annotations belong to the run whose definition index they carry, as
     // the writers place them.
-    let is_root = r.def_index.is_none()
-        && model.geometry.iter().position(|g| g.def_index.is_none()) == Some(run);
-    let owns = |d: Option<usize>| (is_root || r.def_index.is_some()) && d == r.def_index;
-    for (i, g) in model.guides.iter().enumerate() {
-        if owns(g.def_index) {
-            add(g.pid, Listed::Guide(i));
-        }
+    let is_root = beside.root == Some(run);
+    let own = |places: &Places| -> Vec<usize> {
+        let held = (is_root || r.def_index.is_some()).then(|| places.get(&r.def_index));
+        held.flatten().cloned().unwrap_or_default()
+    };
+    for i in own(&beside.guides) {
+        add(model.guides[i].pid, Listed::Guide(i));
     }
     for (i, p) in r.guide_points.iter().enumerate() {
         add(p.pid, Listed::GuidePoint(i));
@@ -423,31 +512,21 @@ pub(crate) fn by_ids(model: &RawModel, run: usize, ids: &[u64]) -> Vec<Listed> {
     for (i, s) in r.sections.iter().enumerate() {
         add(s.pid, Listed::Section(i));
     }
-    for (i, x) in model.texts.iter().enumerate() {
-        if owns(x.def_index) {
-            add(x.pid, Listed::Text(i));
-        }
+    for i in own(&beside.texts) {
+        add(model.texts[i].pid, Listed::Text(i));
     }
-    for (i, d) in model.dimensions.iter().enumerate() {
-        if owns(d.def_index) {
-            add(d.pid, Listed::Dimension(i));
-        }
+    for i in own(&beside.dimensions) {
+        add(model.dimensions[i].pid, Listed::Dimension(i));
     }
-    for (i, d) in model.radial_dimensions.iter().enumerate() {
-        if owns(d.def_index) {
-            add(d.pid, Listed::Radial(i));
-        }
+    for i in own(&beside.radials) {
+        add(model.radial_dimensions[i].pid, Listed::Radial(i));
     }
-    let here = r
-        .def_index
-        .and_then(|m| (model.definitions.iter()).position(|d| d.map_index == Some(m)));
-    for (i, s) in model.features.snaps.iter().enumerate() {
-        let mine = match is_root {
-            true => s.definition.is_none(),
-            false => s.definition.is_some() && s.definition == here,
-        };
-        if mine {
-            add(s.pid, Listed::Snap(i));
+    let here = (r.def_index).and_then(|m| beside.definitions.get(&m).copied());
+    // A snap of no definition is the root's, and only that.
+    if is_root || here.is_some() {
+        let here = here.filter(|_| !is_root);
+        for &i in beside.snaps.get(&here).into_iter().flatten() {
+            add(model.features.snaps[i].pid, Listed::Snap(i));
         }
     }
     (ids.iter())

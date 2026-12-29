@@ -8,6 +8,7 @@
 //! normal agrees with the face plane's and a hole's opposes it in every
 //! file seen, and a ring that runs the other way is not turned.
 
+use crate::budget::Budget;
 use crate::carchive::{Child, Slot};
 use crate::entity::Entity;
 use crate::METERS_PER_INCH;
@@ -387,8 +388,8 @@ impl Default for MeshEdge {
 
 /// Build the mesh from a run's object pool. `base` is the resolver's voted
 /// back-ref base: a back-ref `r` targets `map[r - base + 1]`.
-pub(crate) fn build(map: &[Slot], base: Option<i64>) -> (Mesh, MeshSlots) {
-    build_ranges(map, base, &[(0, map.len())])
+pub(crate) fn build(map: &[Slot], base: Option<i64>, budget: &Budget) -> (Mesh, MeshSlots) {
+    build_ranges(map, base, &[(0, map.len())], budget)
 }
 
 /// The ring the uses of a loop stand for, given the ends of each use's edge
@@ -452,11 +453,19 @@ fn deref(map: &[Slot], base: Option<i64>, c: &Child) -> Option<usize> {
 }
 
 /// The texture placements the attribute container at slot `container`
-/// holds, in file order.
-pub(crate) fn placements(map: &[Slot], base: Option<i64>, container: usize) -> Vec<FaceTexture> {
+/// holds, in file order; none once `budget` is spent.
+pub(crate) fn placements(
+    map: &[Slot],
+    base: Option<i64>,
+    container: usize,
+    budget: &Budget,
+) -> Vec<FaceTexture> {
     let Some(Slot::Object(Entity::AttrContainer { children })) = map.get(container) else {
         return Vec::new();
     };
+    if budget.charge(children.len()).is_err() {
+        return Vec::new();
+    }
     let held = children
         .iter()
         .filter_map(|c| match &map[deref(map, base, c)?] {
@@ -500,11 +509,13 @@ pub(crate) struct MeshSlots {
 /// definition's subtree occupying a contiguous slot range). Back-refs still
 /// dereference against the WHOLE map (with the continuous path's `base = 1`
 /// a back-ref `r` IS `map[r]`), but only in-range vertices/edges/faces
-/// enter the mesh.
+/// enter the mesh. A loop is charged to `budget` for every face that names
+/// it; a face refused the charge is left out, so the caller asks `budget`.
 pub(crate) fn build_ranges(
     map: &[Slot],
     base: Option<i64>,
     ranges: &[(usize, usize)],
+    budget: &Budget,
 ) -> (Mesh, MeshSlots) {
     let mut slots_of = MeshSlots::default();
     // The slots of the ranges, in order, each clipped to the map.
@@ -586,8 +597,12 @@ pub(crate) fn build_ranges(
         let Slot::Object(Entity::Loop { outer, edge_uses }) = &map[deref(loop_child)?] else {
             return None;
         };
-        let mut ends = Vec::with_capacity(edge_uses.len());
-        let mut uses = Vec::with_capacity(edge_uses.len());
+        // The ends, the uses and the ring, for every face that names the loop.
+        let n = edge_uses.len();
+        budget.charge(n).ok()?;
+        budget.reserve_of::<[u32; 6]>(n).ok()?;
+        let mut ends = Vec::with_capacity(n);
+        let mut uses = Vec::with_capacity(n);
         for eu in edge_uses {
             let Slot::Object(Entity::EdgeUse { edge, dir, .. }) = &map[deref(eu)?] else {
                 return None;
@@ -676,7 +691,7 @@ pub(crate) fn build_ranges(
             layer: *layer,
             // They hang off its attribute container (§4s preamble).
             textures: deref(attrs)
-                .map_or_else(Vec::new, |at| placements(map, base, at))
+                .map_or_else(Vec::new, |at| placements(map, base, at, budget))
                 .into(),
             held: Default::default(),
         });
@@ -759,5 +774,83 @@ mod tests {
         assert_eq!(ring_of_uses(&[([0, 1], 0), ([1, 2], 0)]), None);
         assert_eq!(ring_of_uses(&[([0, 0], 0)]), None);
         assert_eq!(ring_of_uses(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    /// A face can name one loop many times, two bytes each: every naming
+    /// makes a ring and is charged for it.
+    #[test]
+    fn a_loop_named_again_is_charged_again() {
+        let vertex = |x: f64, y: f64| {
+            Slot::Object(Entity::Vertex {
+                pid: 0,
+                x,
+                y,
+                z: 0.0,
+                at: 0,
+            })
+        };
+        let edge = |a: usize, b: usize| {
+            Slot::Object(Entity::Edge {
+                pid: 0,
+                at: 0,
+                material: 0,
+                flags: 0,
+                layer: 0,
+                v0: Child::Obj(a),
+                v1: Child::Obj(b),
+                curve: Child::Null,
+            })
+        };
+        let side = |e: usize| {
+            Slot::Object(Entity::EdgeUse {
+                edge: Child::Obj(e),
+                dir: 0,
+                parent: Child::Null,
+            })
+        };
+        let map = |times: usize| {
+            vec![
+                Slot::Sentinel,
+                vertex(0.0, 0.0),
+                vertex(1.0, 0.0),
+                vertex(0.0, 1.0),
+                edge(1, 2),
+                edge(2, 3),
+                edge(3, 1),
+                side(4),
+                side(5),
+                side(6),
+                Slot::Object(Entity::Loop {
+                    outer: true,
+                    edge_uses: (7..10).map(Child::Obj).collect(),
+                }),
+                Slot::Object(Entity::Face {
+                    pid: 0,
+                    at: 0,
+                    front_material: 0,
+                    back_material: 0,
+                    flags: 0,
+                    layer: 0,
+                    plane: Box::new([0.0, 0.0, 1.0, 0.0]),
+                    loops: vec![Child::Obj(10); times],
+                    attrs: Child::Null,
+                }),
+            ]
+        };
+        let (one, many) = (Budget::unlimited(), Budget::unlimited());
+        assert_eq!(build(&map(1), Some(1), &one).0.faces[0].holes.len(), 0);
+        assert_eq!(build(&map(101), Some(1), &many).0.faces[0].holes.len(), 100);
+        let ring = 3 * size_of::<[u32; 3]>() as u64;
+        assert!(many.used().1 - one.used().1 >= 100 * ring);
+        assert!(many.used().0 - one.used().0 >= 300);
+
+        let budget = crate::ReadOptions::new().memory(50 * ring).budget();
+        assert!(build(&map(101), Some(1), &budget).0.faces.is_empty());
+        assert!(budget.check().is_err());
     }
 }

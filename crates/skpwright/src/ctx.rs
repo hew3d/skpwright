@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 
+use crate::budget::Budget;
 use crate::zip::Archive;
 use crate::{header, inventory};
 
@@ -74,7 +75,12 @@ pub(crate) fn last_copy(d: &[u8]) -> usize {
     const HEADER: &[u8] = b"\xff\xfe\xff\x0eS\0k\0e\0t\0c\0h\0U\0p\0 \0M\0o\0d\0e\0l\0";
     /// An end-of-central-directory record without a comment.
     const EOCD_LEN: usize = 22;
-    let whole = |d: &[u8]| zip_start(d).is_some_and(|s| Archive::open(d, s).is_ok());
+    // Not charged: a header is read without a budget too, and the scans
+    // below cost less than the length of the file, which a read has paid.
+    let whole = |d: &[u8]| {
+        let budget = Budget::unlimited();
+        zip_start(d).is_some_and(|s| Archive::open(d, s, &budget).is_ok())
+    };
     if whole(d) || detect_container(d) != Container::Archive {
         return 0;
     }
@@ -102,12 +108,19 @@ impl Ctx {
     /// `CVersionMap` read. `None` when the container is not [`Container::Stream`]
     /// or the version map is unreadable.
     pub fn of(d: &[u8]) -> Option<Ctx> {
+        Self::of_within(d, &Budget::unlimited())
+    }
+
+    /// [`of`](Self::of), charged to `budget`; `None` too when that is spent.
+    pub(crate) fn of_within(d: &[u8], budget: &Budget) -> Option<Ctx> {
         let container = detect_container(d);
         if container != Container::Stream {
             return None;
         }
         let hdr = header::parse_header(d)?;
-        let class_schemas: HashMap<String, u32> = inventory(d).ok()?.into_iter().collect();
+        let classes = inventory(d, budget).ok()?;
+        budget.reserve_of::<(String, u32)>(classes.len()).ok()?;
+        let class_schemas: HashMap<String, u32> = classes.into_iter().collect();
         Some(Ctx {
             file_version: hdr.version.trim_matches(['{', '}']).to_string(),
             container,

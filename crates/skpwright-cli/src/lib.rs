@@ -523,8 +523,16 @@ fn mesh(p: &Parsed, io: &mut Io) -> i32 {
     let Some((_, m)) = read_model(&p.files[0], io) else {
         return FAILED;
     };
-    let _ = writeln!(io.out, "{}", m.mesh_json());
-    OK
+    match m.mesh_json() {
+        Ok(json) => {
+            let _ = writeln!(io.out, "{json}");
+            OK
+        }
+        Err(e) => {
+            io.error(&format!("{}: {e}", p.files[0].display()));
+            FAILED
+        }
+    }
 }
 
 /// The target of `convert`: the latest release (2027) when `--to` is not

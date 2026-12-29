@@ -75,7 +75,7 @@ fn count(nodes: &[Node]) -> u64 {
 #[test]
 fn unmapped_definitions_are_not_empty_and_walk_as_the_scene() {
     let raw = unmapped();
-    let nodes = count(&raw.scene());
+    let nodes = count(&raw.scene().unwrap());
     assert_eq!(nodes, 2);
     let m = Model::from_raw(raw);
     let d1 = m.definitions().next().unwrap();

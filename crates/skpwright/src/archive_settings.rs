@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::archive_read::{entity_id, f64s, text, uint, xml_attrs, Node, Rec};
+use crate::archive_read::{charge_attributes, entity_id, f64s, text, uint, xml_attrs, Node, Rec};
+use crate::budget::Budget;
 use crate::carried::absent::{dimension_print, radial_dimension_print};
 use crate::carried::constants::{Base, ConstOwner, Reader, StyleXml};
 use crate::carried::entities::{odd_bits, odd_record, usual, Odds};
@@ -54,8 +55,15 @@ pub(crate) fn ids_checked(r: Option<Rec<'_>>) -> (Vec<u32>, bool) {
     let Some(b) = r.map(|r| r.data) else {
         return (out, false);
     };
+    let Some(budget) = r.map(|r| r.budget) else {
+        return (out, false);
+    };
     let mut o = 0;
     while o < b.len() {
+        // An id of no bytes takes one byte.
+        if budget.charge(1).is_err() || budget.reserve_of::<u32>(1).is_err() {
+            return (out, true);
+        }
         let w = b[o] as usize;
         let v = match b.get(o + 1..o + 1 + w) {
             Some(v) if w <= 4 => v,
@@ -121,6 +129,10 @@ fn first_byte(r: Option<crate::archive_read::Rec<'_>>) -> u8 {
 pub(crate) fn rendering(n: &Node<'_>) -> RenderingOptions {
     let mut ro = RenderingOptions::default();
     for r in &n.kids {
+        // Each is looked up in the table of fields.
+        if n.budget.charge(4).is_err() {
+            break;
+        }
         ro.set_record(r.tag, r.data);
     }
     ro
@@ -171,14 +183,21 @@ fn item_ids(xml: &str) -> BTreeSet<u32> {
         .collect()
 }
 
-/// The items of a `style.xml` (§16.14).
-fn style_document(xml: &str) -> StyleDocument {
+/// The items of a `style.xml` (§16.14), cut short once `budget` is spent.
+fn style_document(xml: &str, budget: &Budget) -> StyleDocument {
     let mut items = Vec::new();
     let mut watermarks = Vec::new();
     let mut strokes = None;
     let mut constants = StyleXml::default();
+    // The texts of the items, and those of the structured ones.
+    if budget.copy(xml.len().saturating_mul(4)).is_err() {
+        return (items, watermarks, strokes, constants);
+    }
     let mut rest = xml;
     while let Some(i) = rest.find("<sty:item id=\"") {
+        if budget.reserve_of::<(u32, u32, String)>(2).is_err() {
+            break;
+        }
         let item = &rest[i..];
         rest = &rest[i + 14..];
         let Some(q) = rest.find('"') else { break };
@@ -197,9 +216,9 @@ fn style_document(xml: &str) -> StyleDocument {
         let body = &after[gt + 1..];
         let end = body.find("</sty:item>").unwrap_or(body.len());
         if ty == 13 && id == 5001 {
-            watermarks = screen_images(&body[..end]);
+            watermarks = screen_images(&body[..end], budget);
         } else if ty == 13 && id == crate::stream_file::ITEM_STROKES {
-            strokes = npr_edge(&body[..end]).map(|(strokes, files, ids)| {
+            strokes = npr_edge(&body[..end], budget).map(|(strokes, files, ids)| {
                 constants.stroke_ids = ids;
                 (strokes, files)
             });
@@ -226,7 +245,9 @@ fn style_document(xml: &str) -> StyleDocument {
 /// Item 1013 of a sketchy-edge style, `<nprEdge>` (§16.14): the stroke
 /// settings, the lengths, and the image file names in their order (the
 /// variants of the first length first), and their ids.
-fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>, Vec<Option<String>>)> {
+fn npr_edge(xml: &str, budget: &Budget) -> Option<(Strokes, Vec<String>, Vec<Option<String>>)> {
+    charge_attributes(xml, budget).ok()?;
+    budget.reserve(xml.len()).ok()?;
     let a = xml_attrs(xml, ":nprEdge ")?;
     let f = |k: &str| {
         a.get(k)
@@ -252,6 +273,7 @@ fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>, Vec<Option<String>>)> {
     let mut ids = Vec::new();
     let mut rest = xml;
     while let Some(i) = rest.find(":image ") {
+        charge_tag(&rest[i..], budget).ok()?;
         let Some(im) = xml_attrs(&rest[i..], ":image ") else {
             break;
         };
@@ -283,16 +305,29 @@ fn npr_edge(xml: &str) -> Option<(Strokes, Vec<String>, Vec<Option<String>>)> {
     ))
 }
 
+/// Charge the attributes of the start tag `xml` begins with. A name of a tag
+/// can stand in the value of an attribute, so tags found by name can share
+/// their text up to one end.
+fn charge_tag(xml: &str, budget: &Budget) -> Result<(), Error> {
+    let end = crate::archive_read::tag_end(xml).unwrap_or(xml.len());
+    charge_attributes(&xml[..end], budget)
+}
+
 /// The `<screenimage>` entries of a watermark list, in order, without the
 /// `<MODEL SPACE>` separator (§16.14). Entries that say the same are one:
 /// each is given its own copy of the image it names, and a few bytes of
 /// text repeat an entry.
-fn screen_images(xml: &str) -> Vec<ScreenImage> {
+fn screen_images(xml: &str, budget: &Budget) -> Vec<ScreenImage> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut rest = xml;
     let mut background = true;
     while let Some(i) = rest.find(":screenimage ") {
+        // The entry, and its text in the set of those seen.
+        let entry = budget.reserve_of::<[ScreenImage; 6]>(1);
+        if entry.is_err() || charge_tag(&rest[i..], budget).is_err() {
+            break;
+        }
         let Some(a) = xml_attrs(&rest[i..], ":screenimage ") else {
             break;
         };
@@ -315,6 +350,9 @@ fn screen_images(xml: &str) -> Vec<ScreenImage> {
                 .find(":screenimage ")
                 .map(|j| j + 13)
                 .unwrap_or(entry.len());
+            if charge_attributes(&entry[..entry_end], budget).is_err() {
+                break;
+            }
             let self_closing = entry
                 .find('>')
                 .map(|e| entry[..e].ends_with('/'))
@@ -364,7 +402,7 @@ fn screen_images(xml: &str) -> Vec<ScreenImage> {
 /// `style`, or, where `style` does not hold it, from the one in `before`.
 pub(crate) fn style_setting_differs(current: &str, style: &str, before: &str) -> bool {
     let items = |xml| -> HashMap<u32, (u32, String)> {
-        style_document(xml)
+        style_document(xml, &Budget::unlimited())
             .0
             .into_iter()
             // Type 5 is a colour, as type 4 is.
@@ -386,7 +424,7 @@ pub(crate) fn style_setting_differs(current: &str, style: &str, before: &str) ->
 /// `before` does or not at all. An item an edit changed is the edit's.
 pub(crate) fn style_item_lost(replay: &str, written: &str, before: &str) -> bool {
     let items = |xml| -> HashMap<u32, (u32, String)> {
-        style_document(xml)
+        style_document(xml, &Budget::unlimited())
             .0
             .into_iter()
             .map(|(id, ty, value)| (id, (ty, value)))
@@ -448,7 +486,7 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
         return StyleSettings::default();
     };
     let xml = String::from_utf8_lossy(&xml);
-    let (items, watermarks, strokes, constants) = style_document(&xml);
+    let (items, watermarks, strokes, constants) = style_document(&xml, zip.budget());
     let set = StyleSet {
         items: item_ids(&xml),
         fitting: (!watermarks.is_empty()).then(|| xml.contains(" fittingType=\"")),
@@ -638,6 +676,7 @@ pub(crate) fn styles(
     let modified = uint(mgr.get(0x697C)).unwrap_or(0) != 0;
     if let Some(list) = mgr.node(0x6979)? {
         for st in list.nodes(0x6B6C)? {
+            st.budget.reserve_of::<(Style, StyleXml, [usize; 16])>(1)?;
             let id = entity_id(&st)?;
             let name = text(st.get(0x6B6F));
             let mut doc = style_settings(zip, &name);
@@ -650,10 +689,7 @@ pub(crate) fn styles(
             }
             let description =
                 document_description(zip, &name).unwrap_or_else(|| text(st.get(0x6B6E)));
-            let guid: String = st
-                .get(0x6B6D)
-                .map(|g| g.data.iter().map(|b| format!("{b:02x}")).collect())
-                .unwrap_or_default();
+            let guid: String = st.get(0x6B6D).map(Rec::hex).unwrap_or_default();
             // The image names are those of the watermarks as listed here.
             let watermarks = doc.watermarks.clone();
             doc.carry(carried, Some(out.len()), &guid);
@@ -750,6 +786,7 @@ pub(crate) fn scenes(
     let mut scene_ids = Vec::new();
     let mut photo_ids = Vec::new();
     for pg in list.need(0x6D61)?.nodes(0x7148)? {
+        pg.budget.reserve_of::<(Scene, [usize; 8])>(1)?;
         scene_ids.push(entity_id(&pg.need(0x6F54)?).ok());
         let base = pg.need(0x6F54)?;
         let name = text(base.get(0x6F55));
@@ -792,7 +829,7 @@ pub(crate) fn scenes(
             let path = text(t.get(0x2134));
             let inline = t.get(0x2135);
             if path.is_empty() {
-                inline.map(|r| r.data.to_vec()).filter(|b| !b.is_empty())
+                inline.map(Rec::to_vec).filter(|b| !b.is_empty())
             } else {
                 if let Some(r) = inline {
                     diags.push(crate::Diagnostic::Skipped {
@@ -810,6 +847,11 @@ pub(crate) fn scenes(
         let photo_id = uint(pg.get(0x7156)).filter(|id| photos.contains_key(id));
         crate::ObjectIds::push(&mut photo_ids, out.len(), photo_id.unwrap_or(0));
         constants.compare(Base::Scene, &pg, ConstOwner::Scene(out.len()), 0);
+        // Any number of scenes can name one style and one photo.
+        let style = uint(pg.get(0x714C)).and_then(|id| style_names.get(&id));
+        pg.budget.copy(style.map_or(0, String::len))?;
+        let match_photo = uint(pg.get(0x7156)).and_then(|id| photos.get(&id));
+        pg.budget.copy(match_photo.map_or(0, photo_size))?;
         out.push(Scene {
             name,
             description: text(base.get(0x6F56)),
@@ -817,7 +859,7 @@ pub(crate) fn scenes(
             stream_flags: 0,
             camera,
             rendering,
-            style: uint(pg.get(0x714C)).and_then(|id| style_names.get(&id).cloned()),
+            style: style.cloned(),
             shadows,
             axes,
             hidden_entities: ids(pg.get(0x714B)),
@@ -828,7 +870,7 @@ pub(crate) fn scenes(
                 .collect(),
             in_animation: flag(pg.get(0x7152)),
             thumbnail,
-            match_photo: uint(pg.get(0x7156)).and_then(|id| photos.get(&id).cloned()),
+            match_photo: match_photo.cloned(),
         });
     }
     let selected = selected.and_then(|id| scene_ids.iter().position(|x| *x == Some(id)));
@@ -849,6 +891,10 @@ pub(crate) fn watermark_ids(
     object_ids: &mut crate::ObjectIds,
 ) {
     for (w, name, image) in watermark_records(top, zip) {
+        // Each is held against those before it.
+        if zip.budget().charge(object_ids.watermarks.len()).is_err() {
+            return;
+        }
         if let Ok(id) = entity_id(&w) {
             let print = crate::carried::watermark_print_of(None, &name, image);
             object_ids.push_watermark_print(print, id);
@@ -893,6 +939,12 @@ pub(crate) fn watermark_records<'a>(
             bytes.as_deref().map(crate::carried::image_print)
         });
         let name = text(w.get(0x2EE4));
+        if (zip.budget())
+            .reserve_of::<(Node<'_>, String, [usize; 8])>(1)
+            .is_err()
+        {
+            break;
+        }
         out.push((w, name, image));
     }
     out
@@ -923,6 +975,12 @@ pub(crate) fn watermark_times(top: &Node<'_>, zip: &dyn crate::zip::Entries) -> 
         .collect()
 }
 
+/// The bytes a copy of a matched photo takes.
+fn photo_size(p: &MatchPhoto) -> usize {
+    let points = std::mem::size_of_val(p.points.as_slice());
+    (p.image.len().saturating_add(p.path.len())).saturating_add(points)
+}
+
 /// The matched photos of `0x0201` (§16.15) by their ids: each image's
 /// source path, its archive entry, size and time, and the Match Photo
 /// scale and points.
@@ -940,9 +998,14 @@ fn match_photos(
             Some(r) => r.node(0x2328)?.map(|x| text(x.get(0x232A))),
             None => None,
         };
+        p.budget.reserve_of::<(u32, MatchPhoto)>(1)?;
         let points = p
             .get(0x2908)
             .map(|r| {
+                // The points are of the size of the record.
+                if r.budget.copy(r.data.len()).is_err() {
+                    return Vec::new();
+                }
                 r.data
                     .as_chunks::<24>()
                     .0
@@ -982,6 +1045,7 @@ pub(crate) fn fonts(top: &Node<'_>) -> Result<(Vec<Font>, HashMap<u32, usize>), 
         return Ok((out, by_id));
     };
     for f in sec.need(0x4E20)?.need(0x4E21)?.nodes(0x5014)? {
+        f.budget.reserve_of::<(Font, [usize; 4])>(1)?;
         by_id.insert(entity_id(&f)?, out.len());
         let height_in = f64_at(f.get(0x501A));
         out.push(Font {
@@ -1050,6 +1114,7 @@ pub(crate) fn texts(
     };
     let constants = [0x55F6, 0x55F8, 0x55FB, 0x55FF].map(|tag| (tag, usual(EntityKind::Text, tag)));
     for t in list.nodes(0x55F0)? {
+        t.budget.reserve_of::<ReadText>(1)?;
         for (tag, usual) in constants {
             if let Some(r) = t.get(tag).filter(|r| r.data != usual) {
                 odd_record(odds, EntityKind::Text, out.len(), r);
@@ -1128,6 +1193,8 @@ pub(crate) fn dimensions(
         return Ok(out);
     };
     for d in list.nodes(0x5BCC)? {
+        d.budget
+            .reserve_of::<(Dimension, crate::archive_read::Dicts)>(1)?;
         let base = d.need(0x59D8)?;
         let (layer, material, hidden) = slots.drawn(&base)?;
         let (casts_shadows, receives_shadows, unnamed) = slots.shadows(&base)?;
@@ -1181,6 +1248,8 @@ pub(crate) fn radial_dimensions(
         return Ok(out);
     };
     for d in list.nodes(0x5DC0)? {
+        d.budget
+            .reserve_of::<(RadialDimension, crate::archive_read::Dicts)>(1)?;
         let base = d.need(0x59D8)?;
         let (layer, material, hidden) = slots.drawn(&base)?;
         let (casts_shadows, receives_shadows, unnamed) = slots.shadows(&base)?;
@@ -1299,7 +1368,7 @@ mod tests {
             "</n0:screenimage>",
             "<n0:screenimage name=\"C\" info_filename=\"c.png\"><n0:images/></n0:screenimage>",
         );
-        let out = screen_images(xml);
+        let out = screen_images(xml, crate::budget::unlimited());
         let paths: Vec<(String, Option<String>)> =
             out.into_iter().map(|(w, p, ..)| (w.name, p)).collect();
         assert_eq!(

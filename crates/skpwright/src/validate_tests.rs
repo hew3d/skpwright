@@ -1,7 +1,9 @@
-//! `gate_findings`: the rows of the state matrix, with effects given.
+//! `gate_findings`: the rows of the state matrix, with effects given. And
+//! what the check of a model charges.
 
 use super::{gate_findings, Effect, Finding, FindingKind, Subject};
-use crate::{ErrorKind, Note, Release};
+use crate::budget::Budget;
+use crate::{Entities, ErrorKind, Model, Note, ReadOptions, Release, WriteOptions};
 
 use Effect::{Altered, Kept, NotObserved, Refused};
 
@@ -165,7 +167,7 @@ fn unwritable_is_left_to_the_writer() {
 #[test]
 fn every_finding_kind_has_its_note_kind() {
     for &kind in FindingKind::ALL {
-        if kind == FindingKind::Unwritable {
+        if matches!(kind, FindingKind::Unwritable | FindingKind::Unchecked) {
             continue;
         }
         let two = [
@@ -180,4 +182,112 @@ fn every_finding_kind_has_its_note_kind() {
             assert_eq!(notes[0].subject(), None, "{kind:?}");
         }
     }
+}
+
+#[test]
+fn a_check_that_stopped_is_a_limit_whatever_it_found() {
+    let stopped = finding(FindingKind::Unchecked, NotObserved, NotObserved, "stopped.");
+    for before in [Kept, Altered, Refused] {
+        let all = [
+            finding(FindingKind::NonFiniteValue, before, before, "a."),
+            stopped.clone(),
+        ];
+        for release in RELEASES {
+            let e = gate_findings(&all, release, false).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Limit);
+            assert_eq!(e.to_string(), "stopped.");
+            assert!(gate_findings(&all, release, true).unwrap().is_empty());
+        }
+    }
+}
+
+/// A face whose long edges all run side by side at a slant, so that each
+/// overlaps every other on both axes and none crosses.
+fn slanted_comb(teeth: usize) -> Model {
+    let long = 1.0e5;
+    let mut points = Vec::new();
+    for k in 0..teeth {
+        points.push([k as f64, 0.0, 0.0]);
+        points.push([long + k as f64, long, 0.0]);
+    }
+    points.push([long + 2.0 * teeth as f64, -10.0, 0.0]);
+    points.push([-10.0, -10.0, 0.0]);
+    let mut m = Model::new();
+    m.add_face(Entities::Root, &points, &[]).unwrap();
+    m
+}
+
+#[test]
+fn edges_that_all_overlap_are_charged_for_each_pair() {
+    let mut m = slanted_comb(4000);
+    let budget = Budget::unlimited();
+    assert_eq!(m.validate_within(&budget), []);
+    let work = budget.used().0;
+    assert!(work > 8000 * 8000 / 2, "{work}");
+
+    let least = ReadOptions::new().work(work);
+    m.set_limits(&least);
+    assert_eq!(m.validate(), []);
+    m.set_limits(&least.work(work - 1));
+    assert_eq!(m.validate().len(), 1);
+    m.set_limits(&ReadOptions::new().work(1 << 24));
+    let found = m.validate();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, FindingKind::Unchecked);
+    assert_eq!(found[0].subject, Subject::Model);
+    assert_eq!(found[0].in_stream, NotObserved);
+    assert_eq!(found[0].in_archive, NotObserved);
+    assert!(found[0].message.contains("work limit of 16777216 units"));
+    let e = m.to_bytes(&WriteOptions::new()).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Limit);
+    m.to_bytes(&WriteOptions::new().unchecked()).unwrap();
+}
+
+#[test]
+fn a_hole_is_charged_for_each_of_its_vertices_and_edges_of_its_face() {
+    let circle = |n: usize, r: f64| -> Vec<[f64; 3]> {
+        let angle = |k: usize| std::f64::consts::TAU * k as f64 / n as f64;
+        (0..n)
+            .map(|k| [r * angle(k).cos(), r * angle(k).sin(), 0.0])
+            .collect()
+    };
+    let mut m = Model::new();
+    let (outer, hole) = (circle(1000, 1000.0), circle(800, 500.0));
+    m.add_face(Entities::Root, &outer, &[&hole]).unwrap();
+    let budget = Budget::unlimited();
+    assert_eq!(m.validate_within(&budget), []);
+    assert!(budget.used().0 > 1000 * 800, "{:?}", budget.used());
+}
+
+#[test]
+fn a_model_that_cannot_be_written_is_that_under_any_limit() {
+    let mut m = slanted_comb(3);
+    m.raw.geometry[0].mesh.faces[0].normal = [0.0; 3];
+    m.set_limits(&ReadOptions::new().work(0));
+    let kinds: Vec<FindingKind> = m.validate().iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [FindingKind::Unwritable]);
+}
+
+#[test]
+fn what_was_found_before_the_stop_is_kept() {
+    let mut m = slanted_comb(3);
+    m.raw.geometry[0].mesh.vertices[0][0] = f64::NAN;
+    let whole = m.validate();
+    assert!(!whole.is_empty());
+    let mut seen = 0;
+    for work in 0..2000 {
+        m.set_limits(&ReadOptions::new().work(work));
+        let found = m.validate();
+        let Some((last, before)) = found.split_last() else {
+            panic!("no finding at {work}");
+        };
+        if last.kind != FindingKind::Unchecked {
+            assert_eq!(found, whole);
+            assert!(seen > 0);
+            return;
+        }
+        assert_eq!(before, &whole[..before.len()]);
+        seen += before.len();
+    }
+    panic!("never whole");
 }

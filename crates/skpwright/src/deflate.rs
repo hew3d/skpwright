@@ -1480,7 +1480,7 @@ mod tests {
         for p in files {
             let d = std::fs::read(&p).unwrap();
             let start = d.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
-            let a = crate::zip::Archive::open(&d, start).unwrap();
+            let a = crate::zip::Archive::open(&d, start, crate::budget::unlimited()).unwrap();
             for e in &a.entries {
                 let raw = a.raw(e);
                 let level = match e.flags() & 0x6 {

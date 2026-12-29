@@ -25,7 +25,7 @@ use crate::carried::loop_uses::LoopsNow;
 use crate::carried::{Arcs, AsRead, Carried, FaceKeys, Planes, Print, Site};
 use crate::constants::{self, XmlDocument};
 use crate::constants::{EntityKind, DRAWN_BITS, EDGE_BITS, INSTANCE_BITS};
-use crate::entity_order::Listed;
+use crate::entity_order::{Beside, Listed};
 use crate::features::RenderHatch;
 use crate::ids::{Claim, Claims};
 use crate::model::Error;
@@ -2296,17 +2296,22 @@ fn container_prints_with(model: &RawModel, held: &[crate::Snap]) -> Vec<u64> {
     let (run_of_map, def_of_map) = map_indexes(model);
     let live = live_runs(model, &run_of_map);
     let mut cache = HashMap::new();
+    let beside = Beside::of(model);
+    let by_definition = |list: &[crate::Snap]| {
+        let mut count: HashMap<Option<usize>, usize> = HashMap::new();
+        for s in list {
+            *count.entry(s.definition).or_default() += 1;
+        }
+        count
+    };
+    let (all_snaps, held) = (by_definition(&model.features.snaps), by_definition(held));
     (model.geometry.iter().enumerate())
         .map(|(ri, run)| {
-            let owns = |d: Option<usize>| d == run.def_index;
             let here = run.def_index.and_then(|d| def_of_map.get(&d).copied());
-            let snaps = |list: &[crate::Snap]| {
-                (list.iter())
-                    .filter(|s| match run.def_index {
-                        None => s.definition.is_none(),
-                        Some(_) => s.definition.is_some() && s.definition == here,
-                    })
-                    .count()
+            // A run whose definition the model does not hold has none.
+            let snaps = |count: &HashMap<Option<usize>, usize>| {
+                let known = run.def_index.is_none() || here.is_some();
+                known.then(|| count.get(&here).copied()).flatten()
             };
             let mut count = [
                 run.mesh.edges.len(),
@@ -2316,22 +2321,16 @@ fn container_prints_with(model: &RawModel, held: &[crate::Snap]) -> Vec<u64> {
                 run.sections.len(),
                 run.guide_points.len(),
                 run.polylines.len(),
-                model.guides.iter().filter(|x| owns(x.def_index)).count(),
-                model.texts.iter().filter(|x| owns(x.def_index)).count(),
-                model
-                    .dimensions
-                    .iter()
-                    .filter(|x| owns(x.def_index))
-                    .count(),
-                (model.radial_dimensions.iter())
-                    .filter(|x| owns(x.def_index))
-                    .count(),
+                beside.guides(run.def_index).len(),
+                beside.texts(run.def_index).len(),
+                beside.dimensions(run.def_index).len(),
+                beside.radials(run.def_index).len(),
                 0,
             ];
             // A container of snaps alone is empty without them.
             let alone = count.iter().all(|&n| n == 0);
-            count[11] = snaps(if alone { &model.features.snaps } else { held });
-            let geometry = geometry_print(model, ri, &run_of_map, &mut cache, 0);
+            count[11] = snaps(if alone { &all_snaps } else { &held }).unwrap_or(0);
+            let geometry = geometry_print(model, ri, &run_of_map, &beside, &mut cache, 0);
             let placed = run.def_index.is_none() || live.contains(&ri);
             Print::of(&(run.def_index, run.container_flags, placed, count, geometry)).value()
         })
@@ -2346,6 +2345,7 @@ fn geometry_print(
     model: &RawModel,
     ri: usize,
     run_of_map: &HashMap<usize, usize>,
+    beside: &Beside,
     cache: &mut HashMap<usize, u64>,
     depth: usize,
 ) -> u64 {
@@ -2357,13 +2357,13 @@ fn geometry_print(
     }
     cache.insert(ri, 0);
     let run = &model.geometry[ri];
-    let owns = |d: Option<usize>| d == run.def_index;
+    let d = run.def_index;
     let children: Vec<([f64; 13], u64)> = (run.placed.iter())
         .map(|p| (p.defref, p.transform))
         .chain(run.images.iter().map(|i| (i.defref, i.transform)))
         .map(|(defref, t)| {
             let child = run_of_ref(model, run_of_map, defref)
-                .map(|c| geometry_print(model, c, run_of_map, cache, depth + 1));
+                .map(|c| geometry_print(model, c, run_of_map, beside, cache, depth + 1));
             (t, child.unwrap_or(0))
         })
         .collect();
@@ -2373,14 +2373,14 @@ fn geometry_print(
     let arcs: Vec<_> = run.curves.iter().map(|c| c.arc.as_ref()).collect();
     let points: Vec<_> = (run.polylines.iter().flat_map(|p| p.points_in()))
         .chain(run.guide_points.iter().map(|g| g.point_in()))
-        .chain((model.guides.iter().filter(|g| owns(g.def_index))).map(|g| g.point_in()))
+        .chain((beside.guides(d).iter()).map(|&i| model.guides[i].point_in()))
         .collect();
-    let radials: Vec<_> = (model.radial_dimensions.iter())
-        .filter(|d| owns(d.def_index))
+    let radials: Vec<_> = (beside.radials(d).iter())
+        .map(|&i| &model.radial_dimensions[i])
         .map(|d| (d.edge, d.leader))
         .collect();
-    let dimensions: Vec<_> = (model.dimensions.iter())
-        .filter(|d| owns(d.def_index))
+    let dimensions: Vec<_> = (beside.dimensions(d).iter())
+        .map(|&i| &model.dimensions[i])
         .map(|d| {
             (
                 &d.start,
@@ -2392,8 +2392,9 @@ fn geometry_print(
             )
         })
         .collect();
-    let pushpins: Vec<_> = (model.texts.iter())
-        .filter(|x| owns(x.def_index) && x.leader == crate::Leader::Pushpin)
+    let pushpins: Vec<_> = (beside.texts(d).iter())
+        .map(|&i| &model.texts[i])
+        .filter(|x| x.leader == crate::Leader::Pushpin)
         .map(|x| (&x.anchor, x.leader_offset_in()))
         .collect();
     let print = Print::of(&(
@@ -3284,6 +3285,9 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
             ));
         }
     }
+    let maps: HashSet<usize> = (model.definitions.iter())
+        .filter_map(|x| x.map_index)
+        .collect();
     // An annotation names its owner by the definition's map index; one
     // that names no definition would be written nowhere.
     let owners = model
@@ -3299,7 +3303,7 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
         .chain(model.guides.iter().map(|g| ("guide", g.pid, g.def_index)));
     for (kind, pid, def_index) in owners {
         if let Some(d) = def_index {
-            if !model.definitions.iter().any(|x| x.map_index == Some(d)) {
+            if !maps.contains(&d) {
                 return bad(format!(
                     "{kind} {pid} belongs to definition map index {d}, which no definition has"
                 ));

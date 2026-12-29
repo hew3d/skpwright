@@ -487,7 +487,13 @@ pub unsafe extern "C" fn skpwright_mesh_json(m: *mut SkpwrightModel) -> *const c
             return null();
         };
         if handle.mesh_json.is_none() {
-            handle.mesh_json = CString::new(handle.model.mesh_json()).ok();
+            match handle.model.mesh_json() {
+                Ok(json) => handle.mesh_json = CString::new(json).ok(),
+                Err(e) => {
+                    set_error(&e.to_string());
+                    return null();
+                }
+            }
         }
         match &handle.mesh_json {
             Some(c) => c.as_ptr(),

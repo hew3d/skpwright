@@ -15,10 +15,12 @@
 use crate::Note;
 use std::collections::{HashMap, HashSet};
 
+use crate::budget::Budget;
 use crate::carchive::Slot;
 use crate::entity::Entity;
 use crate::model::Error;
 use crate::RawModel;
+use crate::ReadOptions;
 
 const M_PER_INCH: f64 = 0.0254;
 
@@ -37,13 +39,13 @@ enum Site {
 /// the in-place setters' walk of the file has no part in it. A file of a
 /// release the grammar does not hold is refused by its release
 /// ([`crate::Release::grammar`]).
-pub(crate) fn repacked(d: &[u8]) -> Result<Vec<u8>, Error> {
-    crate::stream_file::File17::read(d)?.into_bytes()
+pub(crate) fn repacked(d: &[u8], budget: &Budget) -> Result<Vec<u8>, Error> {
+    crate::stream_file::File17::read_within(d, budget)?.into_bytes()
 }
 
 /// [`StreamDocument::verify`] of a file's bytes.
-pub(crate) fn verify(d: &[u8]) -> Result<(), Error> {
-    let written = repacked(d)?;
+pub(crate) fn verify(d: &[u8], budget: &Budget) -> Result<(), Error> {
+    let written = repacked(d, budget)?;
     if written == d {
         return Ok(());
     }
@@ -58,8 +60,9 @@ pub(crate) fn verify(d: &[u8]) -> Result<(), Error> {
 }
 
 /// [`StreamDocument::records`] of a file's bytes.
-pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
-    crate::stream_file::File17::read(d).map(|f| crate::stream_file::describe(&f))
+pub(crate) fn records(d: &[u8], budget: &Budget) -> Result<String, Error> {
+    let file = crate::stream_file::File17::read_within(d, budget)?;
+    crate::stream_file::describe(&file, budget)
 }
 
 /// A file of the stream container — any SketchUp release from 3 to 8
@@ -86,6 +89,16 @@ impl StreamDocument {
     /// grammar or by the continuous walk (§4s); a file that does not is
     /// refused, since no field offset would be trustworthy.
     pub fn open(d: &[u8]) -> Result<StreamDocument, Error> {
+        Self::open_within(d, &crate::ReadOptions::new().budget())
+    }
+
+    /// [`open`](Self::open) within the limits of `options`.
+    pub fn open_with(d: &[u8], options: &ReadOptions) -> Result<StreamDocument, Error> {
+        Self::open_within(d, &options.budget())
+    }
+
+    /// [`open`](Self::open), charged to `budget`.
+    pub(crate) fn open_within(d: &[u8], budget: &Budget) -> Result<StreamDocument, Error> {
         if crate::detect_container(d) != crate::Container::Stream {
             return Err(Error::not_sketchup(
                 "not a .skp file of the stream container".into(),
@@ -93,10 +106,15 @@ impl StreamDocument {
         }
         // The entities and where each lies: by the grammar, which reads
         // a file of any release it holds whole, else by the walk.
-        let map = match crate::stream_read::read(d) {
+        budget.charge(d.len())?;
+        let read = crate::stream_read::read(d, budget);
+        budget.check()?;
+        let map = match read {
             Ok(r) => r.walk.map,
-            Err(refused) => crate::walk2::walk(d)
-                .map_err(|f| {
+            Err(refused) => {
+                let walked = crate::walk2::walk(d, budget);
+                budget.check()?;
+                walked.map_err(|f| {
                     let form = if crate::header::is_8bit(d) {
                         " (a file in the 8-bit string form (§2) is read by the grammar only)"
                     } else {
@@ -114,7 +132,8 @@ impl StreamDocument {
                     // was; the longer message keeps that kind.
                     refused.with_message(message)
                 })?
-                .map,
+                .map
+            }
         };
         let mut sites: HashMap<u32, Site> = HashMap::new();
         let mut ambiguous: HashSet<u32> = HashSet::new();
@@ -127,6 +146,19 @@ impl StreamDocument {
             }
         };
         for s in &map {
+            // The two tables of ids take as much as this at most.
+            budget.charge(1)?;
+            if matches!(
+                s,
+                Slot::Object(
+                    Entity::Vertex { .. }
+                        | Entity::Edge { .. }
+                        | Entity::Face { .. }
+                        | Entity::InstancePlaced { .. }
+                )
+            ) {
+                budget.reserve_of::<(u32, Site)>(1)?;
+            }
             match s {
                 Slot::Object(Entity::Vertex { pid, at, .. }) => {
                     note(*pid, Site::Vertex(*at as usize))
@@ -150,9 +182,11 @@ impl StreamDocument {
                 _ => {}
             }
         }
-        let materials = crate::extract::solid_material_sites(d)
+        let materials = crate::extract::solid_material_sites(d, budget)
             .into_iter()
             .collect();
+        budget.reserve(d.len())?;
+        budget.check()?;
         Ok(StreamDocument {
             bytes: d.to_vec(),
             sites,
@@ -195,7 +229,8 @@ impl StreamDocument {
         let built =
             crate::env::with_env(env, || crate::stream_build::from_model_for(model, release))?;
         let bytes = built.file.write()?;
-        let mut doc = StreamDocument::open(&bytes)
+        // A writer has no limit, nor has the read that checks it.
+        let mut doc = StreamDocument::open_within(&bytes, &Budget::unlimited())
             .map_err(|e| Error::internal(format!("the written file does not read back: {e}")))?;
         doc.notes = built.notes;
         doc.notes.extend(model.dictionary_cut_note());
@@ -223,7 +258,7 @@ impl StreamDocument {
     /// first structure that does not fit, or an undecoded one
     /// (`SKP_FORMAT.md` §15).
     pub fn verify(&self) -> Result<(), Error> {
-        verify(&self.bytes)
+        verify(&self.bytes, &Budget::unlimited())
     }
 
     /// Write the file anew from its records: what [`verify`](Self::verify)
@@ -231,10 +266,11 @@ impl StreamDocument {
     /// that holds an undecoded structure (`SKP_FORMAT.md` §15), which is
     /// named.
     pub fn repack(&mut self) -> Result<(), Error> {
-        let written = repacked(&self.bytes)?;
+        let budget = Budget::unlimited();
+        let written = repacked(&self.bytes, &budget)?;
         if written != self.bytes {
             // The document changes only once the new one stands.
-            let mut doc = StreamDocument::open(&written).map_err(|e| {
+            let mut doc = StreamDocument::open_within(&written, &budget).map_err(|e| {
                 Error::internal(format!("the written file does not read back: {e}"))
             })?;
             doc.notes = std::mem::take(&mut self.notes);
@@ -248,7 +284,7 @@ impl StreamDocument {
     /// SketchUp wrote next to one written here. Image and schema payloads
     /// are shown by length.
     pub fn records(&self) -> Result<String, Error> {
-        records(&self.bytes)
+        records(&self.bytes, &crate::ReadOptions::new().budget())
     }
 
     /// What the model held that the written file does not: entities left
@@ -275,6 +311,11 @@ impl StreamDocument {
     /// The document as a [`RawModel`](crate::unstable::raw::RawModel).
     pub fn model(&self) -> Result<RawModel, Error> {
         RawModel::parse(&self.bytes)
+    }
+
+    /// [`model`](Self::model), charged to `budget`.
+    pub(crate) fn model_within(&self, budget: &Budget) -> Result<RawModel, Error> {
+        RawModel::parse_within(&self.bytes, budget)
     }
 
     fn site(&self, pid: u32) -> Result<Site, Error> {

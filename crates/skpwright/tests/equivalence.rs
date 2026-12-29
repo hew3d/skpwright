@@ -441,7 +441,7 @@ fn our_leaves(m: &skpwright::unstable::raw::RawModel) -> Vec<(M4, usize, u16)> {
             rec(c, out);
         }
     }
-    for n in m.scene() {
+    for n in m.scene().unwrap() {
         rec(&n, &mut out);
     }
     // the root run: def_index None, file span empty (continuous path)
@@ -629,7 +629,7 @@ fn house_scene_roots_match_dae_nodes() {
     for dir in twin_dirs("house.skp") {
         let m = skpwright::unstable::raw::RawModel::parse(&corpus_at(dir, "house.skp")).unwrap();
         let dae = parse_dae("house.dae");
-        let scene = m.scene();
+        let scene = m.scene().unwrap();
         assert_eq!(scene.len(), dae.root_names.len(), "scene root count");
         // named roots: the exporter replaces spaces with underscores and
         // auto-names anonymous instances (instance_N) — compare the named ones.

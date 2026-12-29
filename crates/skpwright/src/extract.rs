@@ -7,6 +7,7 @@
 //! Port of the `skpparse.*` scanners, `skpwalk.component_*`, and
 //! `extract_images.extract_images`.
 
+use crate::budget::Budget;
 use crate::{AttrValue, Attribute, Definition, Guide, Image, Instance, Layer, Material, INCH};
 
 // ---- shared low-level helpers ----
@@ -61,15 +62,21 @@ fn decode_strict(bytes: &[u8]) -> Option<String> {
     if !bytes.len().is_multiple_of(2) {
         return None;
     }
-    let units: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| u16::from_le_bytes(*c))
-        .collect();
-    char::decode_utf16(units)
+    let units = bytes.as_chunks::<2>().0.iter();
+    char::decode_utf16(units.map(|c| u16::from_le_bytes(*c)))
         .collect::<Result<String, _>>()
         .ok()
+}
+
+/// The `n` UTF-16 characters at `at`, charged before they are decoded: a
+/// unit each, and the three bytes of text each takes at most. Records may
+/// lie over each other in a damaged file, so the length of the file does
+/// not bound what a scan decodes.
+fn text_at(d: &[u8], at: usize, n: usize, budget: &Budget) -> Option<String> {
+    let raw = d.get(at..at.checked_add(n.checked_mul(2)?)?)?;
+    budget.charge(n).ok()?;
+    budget.reserve(3 * n).ok()?;
+    decode_strict(raw)
 }
 
 /// Approximates Python's `str.isprintable()` for the (ASCII-dominant) names we
@@ -82,24 +89,28 @@ pub(crate) fn is_printable(s: &str) -> bool {
 /// All `FF FE FF <len:u8>` string-record markers as `(marker_start, len, end)`
 /// where `end = marker_start + 4` (the start of the UTF-16 payload).
 /// Non-overlapping, left-to-right (matches `re.finditer`).
-pub(crate) fn str_markers(d: &[u8]) -> Vec<(usize, usize, usize)> {
-    let mut out = Vec::new();
-    let n = d.len();
+///
+/// The length of `d` is charged at once. The markers end where the budget
+/// is spent, so a scan over them stops by itself.
+fn str_markers<'a>(
+    d: &'a [u8],
+    budget: &'a Budget,
+) -> impl Iterator<Item = (usize, usize, usize)> + 'a {
     let mut p = 0;
-    while p + 4 <= n {
-        if d[p] == 0xFF && d[p + 1] == 0xFE && d[p + 2] == 0xFF {
-            out.push((p, d[p + 3] as usize, p + 4));
-            p += 4;
-        } else {
+    let _ = budget.charge(d.len());
+    std::iter::from_fn(move || {
+        if budget.spent().is_some() {
+            return None;
+        }
+        while p + 4 <= d.len() {
+            if d[p] == 0xFF && d[p + 1] == 0xFE && d[p + 2] == 0xFF {
+                p += 4;
+                return Some((p - 4, d[p - 1] as usize, p));
+            }
             p += 1;
         }
-    }
-    out
-}
-
-/// Decode the UTF-16 name at a marker `(len, end)`, if present and valid.
-pub(crate) fn marker_name(d: &[u8], len: usize, end: usize) -> Option<String> {
-    d.get(end..end + len * 2).and_then(decode_strict)
+        None
+    })
 }
 
 // ---- materials ----
@@ -108,15 +119,15 @@ pub(crate) fn marker_name(d: &[u8], len: usize, end: usize) -> Option<String> {
 /// as `(material index, referenced CDib global map slot)` — the caller
 /// resolves those slots to owning materials once the §4s anchor is known
 /// (the byte scan alone cannot place slots globally).
-pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
+pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize, u16)>) {
     let n = d.len();
     let mut out = Vec::new();
     let mut shared_refs = Vec::new();
-    for (_start, len, end) in str_markers(d) {
+    for (_start, len, end) in str_markers(d, budget) {
         if len == 0 {
             continue;
         }
-        let name = match marker_name(d, len, end) {
+        let name = match text_at(d, end, len, budget) {
             Some(s) => s,
             None => continue,
         };
@@ -140,6 +151,9 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 Some(b) => [b[0], b[1], b[2], b[3]],
                 None => continue,
             };
+            if budget.reserve_of::<Material>(1).is_err() {
+                break;
+            }
             out.push(Material::Solid {
                 name,
                 rgba,
@@ -158,8 +172,8 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 let je = e + 14 + ln as usize;
                 let win_end = (je + 512).min(n);
                 if let Some(win) = d.get(je..win_end) {
-                    for (_ws, wlen, wend) in str_markers(win) {
-                        if let Some(s) = win.get(wend..wend + wlen * 2).and_then(decode_strict) {
+                    for (_ws, wlen, wend) in str_markers(win, budget) {
+                        if let Some(s) = text_at(win, wend, wlen, budget) {
                             let low = s.to_lowercase();
                             if [".jpg", ".jpeg", ".png", ".tif", ".bmp"]
                                 .iter()
@@ -191,8 +205,11 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
             // image carver finds at the same offset.
             let image_bytes = u32le(d, e + 10).and_then(|ln| {
                 let payload = d.get(e + 14..e + 14 + ln as usize)?;
-                (payload.starts_with(b"\x89PNG") || payload.starts_with(b"\xff\xd8\xff"))
-                    .then(|| payload.to_vec())
+                if !(payload.starts_with(b"\x89PNG") || payload.starts_with(b"\xff\xd8\xff")) {
+                    return None;
+                }
+                budget.copy(payload.len()).ok()?;
+                Some(payload.to_vec())
             });
             // End of the filename record: the rich tail (§8.1) — average
             // colors and opacity — sits at fixed offsets from here.
@@ -215,6 +232,9 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                     .filter(|q| *q <= 100)
             });
             let (colorized, texture_avg_rgba) = ce.map_or((false, None), |ce| textured_kind(d, ce));
+            if budget.reserve_of::<Material>(1).is_err() {
+                break;
+            }
             out.push(Material::Textured {
                 name,
                 texture: tex,
@@ -242,7 +262,7 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
                 _ => continue,
             };
             let fe = e + 22;
-            let tex = mfc_str_at(d, fe).filter(|s| {
+            let tex = mfc_str_at(d, fe, budget).filter(|s| {
                 let low = s.to_lowercase();
                 [".jpg", ".jpeg", ".png", ".tif", ".bmp"]
                     .iter()
@@ -256,7 +276,13 @@ pub fn materials(d: &[u8]) -> (Vec<Material>, Vec<(usize, u16)>) {
             // The back-ref word is the owning material's CDib global map
             // slot; the caller copies that material's bytes here.
             if let Some(r) = u16le(d, e + 4) {
+                if budget.reserve_of::<(usize, u16)>(1).is_err() {
+                    break;
+                }
                 shared_refs.push((out.len(), r));
+            }
+            if budget.reserve_of::<Material>(1).is_err() {
+                break;
             }
             out.push(Material::Textured {
                 name,
@@ -309,9 +335,9 @@ fn textured_opacity(d: &[u8], ce: usize) -> f64 {
 }
 
 /// Decode the MFC utf16 string record at exactly `off`, if one is there.
-pub(crate) fn mfc_str_at(d: &[u8], off: usize) -> Option<String> {
+pub(crate) fn mfc_str_at(d: &[u8], off: usize, budget: &Budget) -> Option<String> {
     let (len, chars_at) = crate::carchive::mfc_strlen(d, off)?;
-    d.get(chars_at..chars_at + len * 2).and_then(decode_strict)
+    text_at(d, chars_at, len, budget)
 }
 
 /// End offset of the MFC utf16 string record at exactly `off` — one past
@@ -366,19 +392,24 @@ pub(crate) fn viewpage_tag_before(d: &[u8], pre: usize) -> bool {
 
 // ---- layers ----
 
-pub fn layers(d: &[u8]) -> Vec<Layer> {
+pub(crate) fn layers(d: &[u8], budget: &Budget) -> Vec<Layer> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (start, len, end) in str_markers(d) {
+    for (start, len, end) in str_markers(d, budget) {
         if len == 0 {
             continue;
         }
-        let s = match marker_name(d, len, end) {
+        let s = match text_at(d, end, len, budget) {
             Some(s) => s,
             None => continue,
         };
         if let Some(display) = s.strip_prefix("Layer_") {
             if !seen.contains(display) && start >= 4 {
+                // The name once more in `seen` and once in the layer.
+                let row = 2 * display.len() + size_of::<(String, Layer)>();
+                if budget.reserve(row).is_err() {
+                    break;
+                }
                 let e = end + len * 2;
                 seen.insert(display.to_string());
                 // the u32 just before 'Layer_<name>' is the hidden flag (1=hidden).
@@ -400,9 +431,12 @@ pub fn layers(d: &[u8]) -> Vec<Layer> {
 
 // ---- guides ----
 
-pub fn guides(d: &[u8]) -> Vec<Guide> {
+pub(crate) fn guides(d: &[u8], budget: &Budget) -> Vec<Guide> {
     let needle = b"CConstructionLine";
     let mut out = Vec::new();
+    if budget.charge(d.len()).is_err() {
+        return out;
+    }
     let mut i = 0;
     while i + needle.len() <= d.len() {
         if &d[i..i + needle.len()] == needle {
@@ -419,6 +453,9 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
                 let dr = [dx, dy, dz];
                 let mag = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
                 if pt.iter().all(|x| x.abs() < 1e5) && (mag - 1.0).abs() < 1e-6 {
+                    if budget.reserve_of::<Guide>(1).is_err() {
+                        break;
+                    }
                     let point_m = pt.map(|x| x / INCH);
                     out.push(Guide {
                         twin: crate::twin::Twin::new(pt, point_m),
@@ -450,13 +487,13 @@ pub fn guides(d: &[u8]) -> Vec<Guide> {
 /// bytes)`: the transparency f64 follows at +16 and its use flag at +24
 /// (§8.1).
 /// The detection is the one `materials` applies to the solid shape.
-pub(crate) fn solid_material_sites(d: &[u8]) -> Vec<(String, usize)> {
+pub(crate) fn solid_material_sites(d: &[u8], budget: &Budget) -> Vec<(String, usize)> {
     let mut out = Vec::new();
-    for (_start, len, end) in str_markers(d) {
+    for (_start, len, end) in str_markers(d, budget) {
         if len == 0 {
             continue;
         }
-        let Some(name) = marker_name(d, len, end) else {
+        let Some(name) = text_at(d, end, len, budget) else {
             continue;
         };
         if !is_printable(&name) {
@@ -465,6 +502,10 @@ pub(crate) fn solid_material_sites(d: &[u8]) -> Vec<(String, usize)> {
         let e = end + len * 2;
         if d.get(e..e + 2) == Some(b"\x00\x00") && d.get(e + 6..e + 10) == Some(b"\xff\xfe\xff\x00")
         {
+            // Once here and once in the caller's table.
+            if budget.reserve_of::<(String, usize)>(2).is_err() {
+                break;
+            }
             out.push((name, e + 2));
         }
     }
@@ -473,14 +514,14 @@ pub(crate) fn solid_material_sites(d: &[u8]) -> Vec<(String, usize)> {
 
 // ---- attributes ----
 
-pub fn attributes(d: &[u8]) -> Vec<Attribute> {
+pub(crate) fn attributes(d: &[u8], budget: &Budget) -> Vec<Attribute> {
     let n = d.len();
     let mut out = Vec::new();
-    for (_start, len, end) in str_markers(d) {
+    for (_start, len, end) in str_markers(d, budget) {
         if len == 0 {
             continue;
         }
-        let key = match marker_name(d, len, end) {
+        let key = match text_at(d, end, len, budget) {
             Some(s) => s,
             None => continue,
         };
@@ -494,6 +535,9 @@ pub fn attributes(d: &[u8]) -> Vec<Attribute> {
         }
         let e = end + len * 2;
         let t = if e < n { d[e] } else { 0 };
+        if matches!(t, 4 | 6 | 7) && budget.reserve_of::<Attribute>(1).is_err() {
+            break;
+        }
         match t {
             0x04 => {
                 if let Some(v) = i32le(d, e + 1) {
@@ -539,13 +583,13 @@ struct RawDef {
     off: usize,
 }
 
-fn component_definitions(d: &[u8]) -> Vec<RawDef> {
+fn component_definitions(d: &[u8], budget: &Budget) -> Vec<RawDef> {
     let mut out = Vec::new();
-    for (start, len, end) in str_markers(d) {
+    for (start, len, end) in str_markers(d, budget) {
         if len == 0 {
             continue;
         }
-        let name = match marker_name(d, len, end) {
+        let name = match text_at(d, end, len, budget) {
             Some(s) => s,
             None => continue,
         };
@@ -554,6 +598,10 @@ fn component_definitions(d: &[u8]) -> Vec<RawDef> {
             && d.get(after..after + 8) == Some(b"\xff\xfe\xff\x00\xff\xfe\xff\x00")
             && start >= 18
         {
+            // The row and the 32 digits of its GUID.
+            if budget.reserve(size_of::<RawDef>() + 32).is_err() {
+                break;
+            }
             out.push(RawDef {
                 name,
                 guid: hex(&d[start - 18..start - 2]),
@@ -571,9 +619,12 @@ struct RawInst {
     transform: [f64; 13],
 }
 
-fn component_instances(d: &[u8]) -> Vec<RawInst> {
+fn component_instances(d: &[u8], budget: &Budget) -> Vec<RawInst> {
     let n = d.len();
     let mut out = Vec::new();
+    if budget.charge(n).is_err() {
+        return out;
+    }
     let mut o = 16usize;
     while o + 104 < n {
         if o >= 14
@@ -599,6 +650,9 @@ fn component_instances(d: &[u8]) -> Vec<RawInst> {
                         (m - 1.0).abs() < 1e-9
                     });
                 if rows_unit {
+                    if budget.reserve_of::<RawInst>(1).is_err() {
+                        break;
+                    }
                     out.push(RawInst {
                         defref,
                         off: o,
@@ -630,6 +684,9 @@ fn component_instances(d: &[u8]) -> Vec<RawInst> {
 /// (every definition claimed by exactly one declared run, every instance
 /// def-ref covered); a partial pairing means some list never surfaced
 /// structurally, and guessing would mislink.
+///
+/// `defs` and `runs` are in file order, so the brackets do not overlap and
+/// the record a run claims is found by halving.
 fn structural_link(
     defs: &[RawDef],
     insts: &[RawInst],
@@ -646,12 +703,8 @@ fn structural_link(
     let mut claimed = vec![false; defs.len()];
     for (k, &(start, idx)) in declared.iter().enumerate() {
         let upper = declared.get(k + 1).map_or(usize::MAX, |&(s, _)| s);
-        let claim = defs
-            .iter()
-            .enumerate()
-            .find(|(j, x)| !claimed[*j] && x.off > start && x.off < upper)
-            .map(|(j, _)| j);
-        if let Some(j) = claim {
+        let j = defs.partition_point(|x| x.off <= start);
+        if defs.get(j).is_some_and(|x| x.off < upper) {
             claimed[j] = true;
             if link.insert(idx as u16, j).is_some() {
                 return None; // duplicate declared index — ambiguous
@@ -673,19 +726,33 @@ fn structural_link(
 /// previously validated positional zip — instance def-refs sorted ascending
 /// correspond to definitions in serialization (file-offset) order.
 #[allow(clippy::type_complexity)]
-pub fn component_tree(
+pub(crate) fn component_tree(
     d: &[u8],
     runs: &[crate::GeometryRun],
+    budget: &Budget,
 ) -> (
     Vec<Definition>,
     Vec<Instance>,
     Vec<(u32, usize)>,
     Vec<crate::Diagnostic>,
 ) {
-    let mut defs = component_definitions(d);
+    let mut defs = component_definitions(d, budget);
     defs.sort_by_key(|x| x.off);
-    let insts = component_instances(d);
+    let insts = component_instances(d, budget);
     let mut diagnostics = Vec::new();
+    // The rows below, each with its share of the tables that link them.
+    // A definition's name is copied for each instance that has it.
+    const LINK: usize = 4 * size_of::<(usize, usize)>();
+    let texts: usize = defs.iter().map(|x| x.name.len() + x.guid.len()).sum();
+    let paid = budget
+        .charge(runs.len() + defs.len() + insts.len())
+        .and_then(|()| budget.copy(texts))
+        .and_then(|()| budget.reserve(runs.len().saturating_mul(LINK)))
+        .and_then(|()| budget.reserve(defs.len().saturating_mul(LINK + size_of::<Definition>())))
+        .and_then(|()| budget.reserve(insts.len().saturating_mul(LINK + size_of::<Instance>())));
+    if paid.is_err() {
+        return Default::default();
+    }
 
     let link = match structural_link(&defs, &insts, runs) {
         Some(link) => link,
@@ -729,7 +796,11 @@ pub fn component_tree(
         .map(|i| Instance {
             pid: 0,
             slot: None,
-            definition: link.get(&i.defref).map(|&k| defs[k].name.clone()),
+            definition: link.get(&i.defref).and_then(|&k| {
+                let name = &defs[k].name;
+                budget.copy(name.len()).ok()?;
+                Some(name.clone())
+            }),
             defref: i.defref as u32,
             offset: i.off,
             translation_m: i.translation_m,
@@ -756,9 +827,12 @@ pub fn component_tree(
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPG_MAGIC: &[u8] = b"\xff\xd8\xff";
 
-pub fn images(d: &[u8]) -> Vec<Image> {
+pub(crate) fn images(d: &[u8], budget: &Budget) -> Vec<Image> {
     let n = d.len();
     let mut out = Vec::new();
+    if budget.charge(n).is_err() {
+        return out;
+    }
     let mut m = 0usize;
     while m < n {
         let (matched, mlen) = if d[m..].starts_with(PNG_MAGIC) {
@@ -773,6 +847,10 @@ pub fn images(d: &[u8]) -> Vec<Image> {
                 let fmt = u32le(d, m - 8).unwrap_or(0);
                 let length = u32le(d, m - 4).unwrap_or(0) as usize;
                 if (fmt == 1 || fmt == 4) && (8..=n - m).contains(&length) {
+                    // The row and the three letters of its kind.
+                    if budget.reserve(size_of::<Image>() + 3).is_err() {
+                        break;
+                    }
                     let kind = if d[m..].starts_with(PNG_MAGIC) {
                         "png"
                     } else {
@@ -790,4 +868,56 @@ pub fn images(d: &[u8]) -> Vec<Image> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    /// A textured material whose image is said to be `image` bytes long.
+    fn textured(image: usize) -> Vec<u8> {
+        let mut d = b"\xff\xfe\xff\x01m\x00\x01\x00\x00\x00\x03\x80".to_vec();
+        d.extend(4u32.to_le_bytes());
+        d.extend((image as u32).to_le_bytes());
+        d.extend(b"\x89PNG");
+        d
+    }
+
+    /// Records that lie in each other's image copy the rest of the file
+    /// each: quadratic in memory, and charged.
+    #[test]
+    fn an_image_is_charged_each_time_it_is_copied() {
+        let one = textured(0).len();
+        let n = 200;
+        let mut d = Vec::new();
+        for k in 0..n {
+            d.extend(textured((n - k) * one - (one - 4)));
+        }
+        let whole = Budget::unlimited();
+        let (found, _) = materials(&d, &whole);
+        let held = found.iter().map(|m| match m {
+            Material::Textured {
+                image_bytes: Some(b),
+                ..
+            } => b.len(),
+            _ => 0,
+        });
+        let held: usize = held.sum();
+        assert_eq!(found.len(), n);
+        assert!(held > n * d.len() / 3, "{held}");
+        assert!(whole.used().0 >= (held + d.len()) as u64);
+        assert!(whole.used().1 >= held as u64);
+        let budget = crate::ReadOptions::new().memory(held as u64 / 2).budget();
+        assert!(materials(&d, &budget).0.len() < n);
+        assert!(budget.spent().is_some());
+    }
+
+    /// Markers four bytes apart, each with the longest short name.
+    #[test]
+    fn overlapping_names_are_charged_each_time() {
+        let d = b"\xff\xfe\xff\xfe".repeat(1000);
+        let budget = Budget::unlimited();
+        attributes(&d, &budget);
+        assert!(budget.used().0 > 100 * d.len() as u64 / 2);
+    }
 }

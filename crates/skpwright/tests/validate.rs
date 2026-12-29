@@ -915,6 +915,7 @@ fn every_kind_is_listed_once_and_described() {
         ArcNotCircular,
         ArcRadiusMismatch,
         Unwritable,
+        Unchecked,
     ];
     assert_eq!(FindingKind::ALL.len(), kinds.len());
     let mut described = std::collections::HashSet::new();

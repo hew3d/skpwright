@@ -293,7 +293,7 @@ fn our_leaf_sets(name: &str) -> Vec<BTreeSet<[i64; 3]>> {
             rec(m, c, out);
         }
     }
-    for n in m.scene() {
+    for n in m.scene().unwrap() {
         rec(&m, &n, &mut out);
     }
     out

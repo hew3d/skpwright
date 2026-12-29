@@ -36,7 +36,7 @@ fn scene_node_is_group_matches_source_class() {
         ("box-component.skp", Some(false)),
     ] {
         let m = skpwright::unstable::raw::RawModel::parse(&corpus(file)).unwrap();
-        let scene = m.scene();
+        let scene = m.scene().unwrap();
         assert_eq!(scene.len(), 1, "{file}: one scene root");
         assert_eq!(scene[0].is_group, want, "{file}: Node::is_group");
     }
@@ -60,7 +60,7 @@ fn is_group_reaches_both_json_surfaces() {
             "{file}: to_json instances[0].is_group"
         );
 
-        let mesh: serde_json::Value = serde_json::from_str(&m.mesh_json()).unwrap();
+        let mesh: serde_json::Value = serde_json::from_str(&m.mesh_json().unwrap()).unwrap();
         let scene = mesh["scene"].as_array().unwrap();
         assert!(
             !scene.is_empty(),
