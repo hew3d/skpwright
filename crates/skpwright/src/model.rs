@@ -385,6 +385,36 @@ struct Placing<'a> {
     slot: Option<usize>,
 }
 
+/// What a part of the scene holds: its nodes and the bytes of their names.
+/// Both saturate, far past any limit.
+#[derive(Debug, Clone, Copy, Default)]
+struct SceneSize {
+    nodes: u64,
+    names: u64,
+}
+
+impl SceneSize {
+    /// The work and the memory of the nodes.
+    fn cost(self) -> (u64, u64) {
+        let of_nodes = |each: usize| self.nodes.saturating_mul(each as u64);
+        (
+            of_nodes(Expansion::NODE).saturating_add(self.names),
+            of_nodes(size_of::<Node>()).saturating_add(self.names),
+        )
+    }
+}
+
+/// The count of a scene, made before any node of it.
+struct SceneCount {
+    size: SceneSize,
+    /// For each run, the levels of nodes below a placement of it; `None`
+    /// for a run that leads to a cycle, where what is below depends on the
+    /// path.
+    heights: Vec<Option<u32>>,
+    /// What is below a run of a height, by the run and the levels taken.
+    below: HashMap<(usize, u32), SceneSize>,
+}
+
 /// The expansion of a model's placements into [`Node`]s.
 struct Expansion<'a> {
     model: &'a RawModel,
@@ -400,6 +430,8 @@ struct Expansion<'a> {
 impl<'a> Expansion<'a> {
     /// The work of one node.
     const NODE: usize = 16;
+    /// The most levels of placements gone into.
+    const DEPTH: u32 = 64;
 
     /// The lookups of `model`: a unit for each row they and the search for
     /// the top-level instances take.
@@ -431,15 +463,133 @@ impl<'a> Expansion<'a> {
         Ok(expansion)
     }
 
-    /// An empty list with room for `n` nodes, the memory of which is taken
-    /// here.
-    fn list(&self, n: usize) -> Result<Vec<Node>, Error> {
-        self.budget.reserve_of::<Node>(n)?;
+    /// An empty list with room for `n` nodes, whose memory
+    /// [`take_scene`](Self::take_scene) has taken.
+    fn list(n: usize) -> Result<Vec<Node>, Error> {
         let mut nodes = Vec::new();
         nodes
             .try_reserve_exact(n)
             .map_err(|_| Error::limit("the scene does not fit in memory".into()))?;
         Ok(nodes)
+    }
+
+    /// The levels of nodes below a placement of each run; see
+    /// [`SceneCount::heights`].
+    fn heights(&self) -> Vec<Option<u32>> {
+        let runs = &self.model.geometry;
+        // For each run, the placements of it, by the run that holds each.
+        let mut holders = vec![Vec::new(); runs.len()];
+        // For each run, its placements of runs not yet measured.
+        let mut pending = vec![0usize; runs.len()];
+        for (holder, (run, waiting)) in runs.iter().zip(&mut pending).enumerate() {
+            for p in &run.placed {
+                let child = self.runs.get(&(p.defref as usize));
+                if let Some(held) = child.and_then(|&c| holders.get_mut(c)) {
+                    held.push(holder);
+                    *waiting = waiting.saturating_add(1);
+                }
+            }
+        }
+        let mut heights: Vec<u32> = runs
+            .iter()
+            .map(|r| u32::from(!r.placed.is_empty()))
+            .collect();
+        let mut measured: Vec<usize> = (pending.iter().enumerate())
+            .filter_map(|(r, &n)| (n == 0).then_some(r))
+            .collect();
+        let mut next = 0;
+        while let Some(&child) = measured.get(next) {
+            next = next.saturating_add(1);
+            let above = heights.get(child).map_or(0, |h| h.saturating_add(1));
+            for &holder in holders.get(child).into_iter().flatten() {
+                if let (Some(h), Some(n)) = (heights.get_mut(holder), pending.get_mut(holder)) {
+                    *h = (*h).max(above);
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        measured.push(holder);
+                    }
+                }
+            }
+        }
+        (heights.into_iter().zip(pending))
+            .map(|(h, n)| (n == 0).then_some(h))
+            .collect()
+    }
+
+    /// Add to `count` the node of a placement of `defref` at `depth` and
+    /// everything below it, as [`node`](Self::node) builds them. `false`
+    /// when the count is past what the budget holds, where it stops.
+    fn count(&mut self, defref: u32, depth: u32, count: &mut SceneCount) -> bool {
+        let name = self
+            .definitions
+            .get(&defref)
+            .and_then(|&k| self.model.definitions.get(k))
+            .map_or(0, |d| d.name.len());
+        let size = &mut count.size;
+        size.nodes = size.nodes.saturating_add(1);
+        size.names = size.names.saturating_add(name as u64);
+        let entered = self.entered(defref, depth);
+        if let Some((ri, entered)) = entered {
+            let height = count.heights.get(ri).copied().flatten();
+            let key = height.map(|h| (ri, h.min(Self::DEPTH.saturating_sub(depth))));
+            if let Some(&known) = key.as_ref().and_then(|k| count.below.get(k)) {
+                let size = &mut count.size;
+                size.nodes = size.nodes.saturating_add(known.nodes);
+                size.names = size.names.saturating_add(known.names);
+            } else {
+                let before = count.size;
+                self.set_open(ri, true);
+                for p in &entered.placed {
+                    if !self.count(p.defref, depth.saturating_add(1), count) {
+                        return false;
+                    }
+                }
+                self.set_open(ri, false);
+                if let Some(key) = key {
+                    let below = SceneSize {
+                        nodes: count.size.nodes.saturating_sub(before.nodes),
+                        names: count.size.names.saturating_sub(before.names),
+                    };
+                    count.below.insert(key, below);
+                }
+            }
+        }
+        let (work, memory) = count.size.cost();
+        self.budget.holds(work, memory)
+    }
+
+    /// Take from the budget the whole scene below the placements `top`, so
+    /// that a scene past a limit is refused before any node of it is built.
+    /// A run that leads to no cycle is counted once for each number of
+    /// levels it is entered with; the others are walked, no further than
+    /// the budget holds.
+    fn take_scene(&mut self, top: impl Iterator<Item = u32>) -> Result<(), Error> {
+        let mut count = SceneCount {
+            size: SceneSize::default(),
+            heights: self.heights(),
+            below: HashMap::new(),
+        };
+        for defref in top {
+            if !self.count(defref, 0, &mut count) {
+                break;
+            }
+        }
+        // A count that stopped left runs open.
+        self.open.fill(false);
+        let (work, memory) = count.size.cost();
+        self.budget.take(work, memory)
+    }
+
+    /// The run that the node of a placement of `defref` at `depth` goes
+    /// into, with its place. A definition open on the path is not entered
+    /// again, and neither is one past the depth the writers hold.
+    fn entered(&self, defref: u32, depth: u32) -> Option<(usize, &'a GeometryRun)> {
+        let model = self.model;
+        let ri = *self.runs.get(&(defref as usize))?;
+        if depth >= Self::DEPTH || self.open.get(ri) != Some(&false) {
+            return None;
+        }
+        Some((ri, model.geometry.get(ri)?))
     }
 
     fn set_open(&mut self, run: usize, open: bool) {
@@ -450,7 +600,6 @@ impl<'a> Expansion<'a> {
 
     /// The node of `placing` under `parent`, with everything below it.
     fn node(&mut self, placing: &Placing, parent: &[f64; 16], depth: u32) -> Result<Node, Error> {
-        self.budget.charge(Self::NODE)?;
         let model = self.model;
         let world = mat_mul(parent, &mat_of(placing.local));
         let run = self.runs.get(&(placing.defref as usize)).copied();
@@ -459,19 +608,11 @@ impl<'a> Expansion<'a> {
             .get(&placing.defref)
             .and_then(|&k| model.definitions.get(k))
             .map(|d| &d.name);
-        if let Some(name) = name {
-            self.budget.copy(name.len())?;
-        }
         let mut children = Vec::new();
-        // A definition open on the path is not entered again, and neither
-        // is one past the depth the writers hold.
-        let entered = run
-            .filter(|&ri| depth < 64 && self.open.get(ri) == Some(&false))
-            .and_then(|ri| Some((ri, model.geometry.get(ri)?)));
-        if let Some((ri, entered)) = entered {
+        if let Some((ri, entered)) = self.entered(placing.defref, depth) {
             self.set_open(ri, true);
             let placed = &entered.placed;
-            children = self.list(placed.len())?;
+            children = Self::list(placed.len())?;
             for p in placed {
                 let child = Placing {
                     defref: p.defref,
@@ -2654,7 +2795,8 @@ impl RawModel {
         let mut expansion = Expansion::of(self, budget)?;
         let spans = RunSpans::of(&self.geometry);
         let top_level = || self.instances.iter().filter(|i| !spans.hold(i.offset));
-        let mut nodes = expansion.list(top_level().count())?;
+        expansion.take_scene(top_level().map(|i| i.defref))?;
+        let mut nodes = Expansion::list(top_level().count())?;
         for i in top_level() {
             let placing = Placing {
                 defref: i.defref,
@@ -5562,5 +5704,136 @@ mod error_tests {
         let io = Error::io(&std::io::Error::from(std::io::ErrorKind::NotFound)).prefixed("p: ");
         assert_eq!(io.kind(), ErrorKind::Io);
         assert_eq!(io.io_kind(), Some(std::io::ErrorKind::NotFound));
+    }
+}
+
+#[cfg(test)]
+mod expansion_tests {
+    use super::*;
+    use crate::{DefinitionKind, Entities, Model, Release, Transform, WriteOptions};
+
+    /// The model read from definitions `F0`, `F1`, .. with a placement in
+    /// `from` of `to` for each `(from, to)`, and one of `F0` in the model.
+    fn placing(definitions: usize, placements: &[(usize, usize)], release: Release) -> RawModel {
+        let mut m = Model::new();
+        let d: Vec<_> = (0..definitions)
+            .map(|k| {
+                m.add_definition(&format!("F{k}"), DefinitionKind::Component)
+                    .expect("a definition")
+            })
+            .collect();
+        for &(from, to) in placements {
+            m.add_instance(Entities::Definition(d[from]), d[to], Transform::IDENTITY)
+                .expect("a placement");
+        }
+        m.add_instance(Entities::Root, d[0], Transform::IDENTITY)
+            .expect("a placement");
+        let options = WriteOptions::new().release(release).unchecked();
+        let written = m.to_bytes(&options).expect("writes");
+        RawModel::parse_within(&written.bytes, &Budget::unlimited()).expect("reads")
+    }
+
+    fn run_of(model: &RawModel, name: &str) -> usize {
+        let k = model.definitions.iter().position(|d| d.name == name);
+        let &(defref, _) = (model.definition_links.iter())
+            .find(|l| Some(l.1) == k)
+            .expect("a definition");
+        (model.geometry.iter())
+            .position(|r| r.def_index == Some(defref as usize))
+            .expect("a run")
+    }
+
+    /// Point a placement of the run of `within` at the definition that the
+    /// placement `of` names: a cycle, which the writers refuse.
+    fn repoint(model: &mut RawModel, within: &str, of: (&str, usize)) {
+        let defref = model.geometry[run_of(model, of.0)].placed[of.1].defref;
+        let at = run_of(model, within);
+        model.geometry[at].placed[0].defref = defref;
+    }
+
+    /// The nodes of a tree and the bytes of the names they hold.
+    fn tally(nodes: &[Node]) -> (u64, u64) {
+        nodes.iter().fold((0, 0), |(n, b), node| {
+            let (below_n, below_b) = tally(&node.children);
+            let name = node.definition.as_ref().map_or(0, String::len) as u64;
+            (n + 1 + below_n, b + name + below_b)
+        })
+    }
+
+    /// The scene is charged what its tree holds, and fits a limit of that
+    /// and no less.
+    fn charged_as_held(model: &RawModel) {
+        let lookups = Budget::unlimited();
+        Expansion::of(model, &lookups).expect("lookups");
+        let all = Budget::unlimited();
+        let (nodes, names) = tally(&model.scene_within(&all).expect("a tree"));
+        let held = (
+            lookups.used().0 + nodes * Expansion::NODE as u64 + names,
+            lookups.used().1 + nodes * size_of::<Node>() as u64 + names,
+        );
+        assert_eq!(all.used(), held);
+        let exact = crate::ReadOptions::new().work(held.0).memory(held.1);
+        model.scene_within(&exact.budget()).expect("fits");
+        for short in [
+            exact.clone().work(held.0 - 1),
+            exact.clone().memory(held.1 - 1),
+        ] {
+            assert!(model.scene_within(&short.budget()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_scene_is_charged_what_it_holds() {
+        for release in [Release::R2017, Release::R2027] {
+            // Definitions shared at several depths.
+            charged_as_held(&placing(
+                4,
+                &[(0, 1), (0, 1), (0, 2), (1, 2), (1, 3), (2, 3), (2, 3)],
+                release,
+            ));
+            // Past the depth cap, with a definition met both above and at it.
+            let mut deep: Vec<_> = (0..70).map(|k| (k, k + 1)).collect();
+            deep.extend([(0, 60), (30, 60), (5, 71), (71, 72)]);
+            charged_as_held(&placing(73, &deep, release));
+            // Cycles.
+            let mut cyclic = placing(
+                5,
+                &[(0, 1), (0, 2), (1, 2), (1, 4), (2, 3), (2, 4), (3, 4)],
+                release,
+            );
+            repoint(&mut cyclic, "F3", ("F0", 0));
+            charged_as_held(&cyclic);
+            repoint(&mut cyclic, "F1", ("F0", 1));
+            charged_as_held(&cyclic);
+        }
+    }
+
+    /// A small file that places a definition ten to the eleventh times is
+    /// refused before any node of its scene is built: the budget holds no
+    /// memory for one.
+    #[test]
+    fn a_scene_past_the_limit_is_refused_before_it_is_built() {
+        // The last placement of each case is `F11` of `F0`, for the cycle.
+        let pairs: Vec<_> = (0..11)
+            .flat_map(|k| std::iter::repeat_n((k, k + 1), 10))
+            .collect();
+        for release in [Release::R2017, Release::R2027] {
+            let acyclic = placing(12, &pairs, release);
+            let mut cyclic = placing(12, &pairs, release);
+            let mut back = cyclic.geometry[run_of(&cyclic, "F0")].placed[0].clone();
+            back.defref = cyclic.instances.last().expect("an instance").defref;
+            let last = run_of(&cyclic, "F11");
+            cyclic.geometry[last].placed.push(back);
+            for (model, limits) in [
+                (&acyclic, crate::ReadOptions::new().memory(1 << 30)),
+                (&cyclic, crate::ReadOptions::new().memory(1 << 30)),
+                (&acyclic, crate::ReadOptions::new()),
+            ] {
+                let budget = limits.budget();
+                let e = model.scene_within(&budget).expect_err("too large");
+                assert_eq!(e.kind(), crate::ErrorKind::Limit);
+                assert!(budget.used().1 < 1 << 20, "{:?}", budget.used());
+            }
+        }
     }
 }

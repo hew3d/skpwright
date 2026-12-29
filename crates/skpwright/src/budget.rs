@@ -143,14 +143,19 @@ impl Counter {
         }
     }
 
+    /// Whether `n` more would pass [`add`](Self::add).
+    #[inline]
+    fn has(&self, n: u64) -> bool {
+        self.used.get().saturating_add(n) <= self.limit
+    }
+
     /// Add `n`, or change nothing and give `false` where that would pass
     /// the limit. The sum saturates, so a limit of `u64::MAX` never fails.
     #[inline]
     fn add(&self, n: u64) -> bool {
-        let used = self.used.get().saturating_add(n);
-        let held = used <= self.limit;
+        let held = self.has(n);
         if held {
-            self.used.set(used);
+            self.used.set(self.used.get().saturating_add(n));
         }
         held
     }
@@ -240,6 +245,25 @@ impl Budget {
             return Ok(());
         }
         Err(self.stop(Which::Memory))
+    }
+
+    /// Take `memory` bytes and `work` units together, for what is counted
+    /// before any of it is made. Either may be more than a `usize` holds.
+    pub(crate) fn take(&self, work: u64, memory: u64) -> Result<(), Error> {
+        if self.spent.get().is_none() {
+            if !self.memory.add(memory) {
+                return Err(self.stop(Which::Memory));
+            }
+            if self.work.add(work) {
+                return Ok(());
+            }
+        }
+        Err(self.stop(Which::Work))
+    }
+
+    /// Whether [`take`](Self::take) of these would pass.
+    pub(crate) fn holds(&self, work: u64, memory: u64) -> bool {
+        self.spent.get().is_none() && self.work.has(work) && self.memory.has(memory)
     }
 
     /// Take the work and the memory of a copy of `bytes`.
