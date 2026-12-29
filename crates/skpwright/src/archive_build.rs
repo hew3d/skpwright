@@ -384,14 +384,18 @@ fn watermark_images(
         .map(|i| carried.watermark_image(document, i))
         .collect();
     let mut taken: HashSet<u32> = read.iter().flatten().filter_map(|r| r.id).collect();
+    // Every number from the place of an earlier watermark to the one given
+    // it is taken, so the search goes on from the last one given.
+    let mut given = 0;
     (0..count)
         .map(|i| {
             let id = read[i].and_then(|r| r.id).unwrap_or_else(|| {
-                let mut n = i as u32 + 1;
+                let mut n = (i as u32 + 1).max(given + 1);
                 while taken.contains(&n) {
                     n += 1;
                 }
                 taken.insert(n);
+                given = n;
                 n
             });
             (read[i].and_then(|r| r.file_name.as_deref()), id)
@@ -3036,7 +3040,9 @@ fn face_record(
             Some(read) => {
                 let mut uses = read.to_vec();
                 // This container starts one use earlier.
-                uses.rotate_right(1);
+                if !uses.is_empty() {
+                    uses.rotate_right(1);
+                }
                 uses
             }
             None => derived_uses(ring, &m.edges, edge_of_ends),
@@ -4198,10 +4204,10 @@ fn build_document(
         if let Some(p) = pbr {
             crate::archive_build_features::set_pbr_images(p, &folder, &mut doc);
         }
-        let stored = carried.transparency(index, mat, Some(&model.features));
+        let stored = carried.transparency(index, mat, pbr);
         // The document has no way to hold a value that is not a number.
         replaced_transparencies += usize::from(stored.is_some_and(|s| !s.value.is_finite()));
-        if let Some(read) = carried.transparency_dropped(index, mat, Some(&model.features)) {
+        if let Some(read) = carried.transparency_dropped(index, mat, pbr) {
             let (Material::Solid { opacity, .. } | Material::Textured { opacity, .. }) = mat;
             let written = archive_xml::trans_attrs_for(*opacity, pbr, None);
             replaced_transparencies +=
@@ -5278,6 +5284,7 @@ fn build_document(
     }
     // The document names a photo in `0x0202`: the only one observed.
     let current_photo = photo_ids.iter().rev().flatten().next().copied();
+    let unsaved = model.unsaved_environments();
     let scene_records: Vec<Record> = model
         .scenes
         .iter()
@@ -5285,7 +5292,7 @@ fn build_document(
         .map(|(k, s)| {
             // Only the builds with `0x715b` save the environment property on
             // every page; before, the mask is kept as it is.
-            let bits = model.newer_scene_word(k, row.has(PAGE_715B));
+            let bits = model.newer_scene_word(k, row.has(PAGE_715B), &unsaved);
             let mut kids = vec![
                 Record::kids(
                     0x6F54,
@@ -5498,11 +5505,24 @@ fn build_document(
     if !as_read && (crate::builds::saved_on_web(model) != row.web || read != wanted) {
         order = held.to_vec();
     }
+    // The first of each name, and those written, since a file can name many
+    // sets alike.
+    let mut first = HashMap::new();
+    for (name, set) in kept {
+        first.entry(name.as_str()).or_insert(set);
+    }
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    for name in &order {
+        *times.entry(name).or_default() += 1;
+    }
+    for (name, n) in times.into_iter().filter(|x| x.1 > 1) {
+        repeats.charge(n, first.get(name).map_or(0, |set| set.payload_len()))?;
+    }
     let order_names = order.clone();
     let sets: Vec<Record> = order
         .into_iter()
         .map(|name| {
-            let Some((_, set)) = kept.iter().find(|(n, _)| n == name) else {
+            let Some(&set) = first.get(name) else {
                 return default_set(name);
             };
             let mut set = set.clone();
@@ -5518,11 +5538,11 @@ fn build_document(
             set
         })
         .collect();
-    let written = (order_names.iter().zip(&sets))
-        .flat_map(|(name, set)| {
-            crate::carried::option_keys(set).map(move |key| (name.to_string(), key))
-        })
-        .collect();
+    let mut written = crate::carried::OptionPairs::new();
+    for (name, set) in order_names.iter().zip(&sets) {
+        let keys = written.entry(name.to_string()).or_default();
+        keys.extend(crate::carried::option_keys(set));
+    }
     if model.carried.loses_option_pairs(&written) {
         // Either the row has no `PrintOptions` to hold the pairs read, or
         // an edit replaced the sets.
@@ -6250,6 +6270,28 @@ pub(crate) fn geo_reference(model: &RawModel) -> Option<crate::Dictionary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Half of the watermarks of a list keep the ids read, the first
+    /// numbers, and each of the others takes the next one free.
+    #[test]
+    fn the_ids_of_many_watermarks_beside_kept_ones_are_given_in_linear_time() {
+        let make = |n: usize| {
+            let mut carried = crate::Carried::default();
+            let watermark = crate::Watermark::default();
+            for k in 0..n {
+                let image = crate::carried::WatermarkImage {
+                    file_name: None,
+                    id: Some(k as u32 + 1),
+                };
+                carried.read_watermark_image(None, None, n + k, &watermark, image);
+            }
+            (carried, n)
+        };
+        crate::growth::assert_near_linear(1_000, make, |(carried, n)| {
+            let ids = watermark_images(carried, None, 2 * *n);
+            assert_eq!(ids[*n - 1].1, 2 * *n as u32);
+        });
+    }
 
     #[test]
     fn folder_names_are_safe_and_distinct() {

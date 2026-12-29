@@ -176,7 +176,9 @@ impl Model {
             hatch: Vec::new(),
         };
         let at = self.carry(|m| m.put(run, new));
-        self.edit_carried(|carried, model| carried.placement_added(model, run));
+        if self.raw.carried.has_constants() && self.has_procedure(run) {
+            self.edit_carried(|carried, model| carried.placement_added(model, run));
+        }
         InstanceId(self.tables.instances.insert(at))
     }
 

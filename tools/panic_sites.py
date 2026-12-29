@@ -3,7 +3,7 @@
 skpwright crate.
 
 Scanned: every line of a file under crates/skpwright/src before its first
-`#[cfg(test)]`, except the three test-only files below. Two patterns count:
+`#[cfg(test)]`, except the test-only files below. Two patterns count:
 
 - `assert!(`, `assert_eq!(`, `assert_ne!(`. `debug_assert` is not matched.
 - `[&` followed by an identifier inside brackets after a name: a map index
@@ -26,6 +26,7 @@ TEST_ONLY = {
     "carried/moves_tests.rs",
     "carried/tests.rs",
     "stream_file/builds_tests.rs",
+    "growth.rs",
 }
 
 PATTERNS = [

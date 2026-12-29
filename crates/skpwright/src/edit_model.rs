@@ -540,6 +540,21 @@ impl Model {
         })
     }
 
+    /// Whether the definition whose entities the run at `run` holds has a
+    /// procedure.
+    pub(crate) fn has_procedure(&mut self, run: usize) -> bool {
+        let raw = &*self.raw;
+        let Some(map) = raw.geometry.get(run).and_then(|r| r.def_index) else {
+            return false;
+        };
+        let maps = self.tables.lookups.procedure_maps.get_or_insert_with(|| {
+            let of = raw.features.procedures.iter().map(|p| p.definition);
+            of.filter_map(|d| raw.definitions.get(d)?.map_index)
+                .collect()
+        });
+        maps.contains(&map)
+    }
+
     /// The definitions at the positions `placed` are placed by results of
     /// `own`, those at `was` no longer.
     fn note_results(&mut self, own: DefinitionId, was: &[usize], placed: &[usize]) {
@@ -619,6 +634,7 @@ impl Model {
         self.register_procedure(&data.name);
         let at = self.raw.features.procedures.len();
         self.procedures_held().entry(position).or_default().push(at);
+        self.tables.lookups.procedure_maps = None;
         let placed: Vec<usize> = results.iter().map(|r| r.definition).collect();
         self.note_results(definition, &[], &placed);
         self.raw.features.procedures.push(Procedure {

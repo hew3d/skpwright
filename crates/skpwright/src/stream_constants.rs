@@ -980,15 +980,28 @@ impl Gathered {
         self.derived(model, places);
         let mut lists = Lists::of(model);
         let (row, _) = row_of(F::DibQualityMaterial, None);
-        for (k, image, quality) in std::mem::take(&mut self.qualities) {
+        // The offset of the quality of each image, the first of its slot.
+        let mut offsets = HashMap::new();
+        if !self.qualities.is_empty() {
             let odd = self.found.odd.iter();
-            let mut odd = odd.filter(|o| o.field == F::DibQuality && o.slot == image);
+            for o in odd.filter(|o| o.field == F::DibQuality) {
+                offsets.entry(o.slot).or_insert(o.at);
+            }
+        }
+        for (k, image, quality) in std::mem::take(&mut self.qualities) {
+            if budget
+                .copy(size_of::<ConstKey>().saturating_add(4))
+                .is_err()
+            {
+                return;
+            }
+            let at = offsets.get(&image).copied().unwrap_or(0);
             let key = ConstKey {
                 table: TableId::Stream(row),
                 owner: ConstOwner::Material(k),
                 ordinal: 0,
             };
-            reader.keep(key, odd.next().map_or(0, |o| o.at), &quality.to_le_bytes());
+            reader.keep(key, at, &quality.to_le_bytes());
         }
         for odd in std::mem::take(&mut self.found.odd) {
             if budget.spent().is_some() {
@@ -1735,5 +1748,47 @@ mod tests {
             assert_eq!(owners(&m), []);
             assert_eq!(lost(&m), [format!("{class} holds another value")]);
         }
+    }
+
+    /// Many materials whose images hold a quality the materials do not.
+    #[test]
+    fn the_shared_qualities_of_many_materials_are_kept_in_linear_time() {
+        let make = |n: usize| {
+            let mut m = crate::Model::new();
+            m.add_material("m", crate::Color::new(1, 2, 3, 255))
+                .unwrap();
+            let mut m = m.into_raw();
+            m.materials = vec![m.materials[0].clone(); n];
+            let mut found = Found::new(Release::R2017);
+            for k in 0..n {
+                let slot = k as u32 + 1;
+                found.push(F::DibQuality, (slot, k + 100), 0, &[50, 0, 0, 0], false);
+            }
+            let gathered = move || {
+                let mut again = Found::new(Release::R2017);
+                for o in &found.odd {
+                    again.push(o.field, (o.slot, o.at), o.place, &o.value, o.lost);
+                }
+                Gathered {
+                    found: again,
+                    slots: HashMap::new(),
+                    sharing: HashMap::new(),
+                    copies: HashSet::new(),
+                    faces: HashMap::new(),
+                    qualities: (0..n).map(|k| (k, k as u32 + 1, 50)).collect(),
+                    tail_count: 0,
+                }
+            };
+            (m, Some(gathered()))
+        };
+        crate::growth::assert_near_linear(4_000, make, |(m, gathered)| {
+            let mut reader = Reader::new();
+            let budget = crate::budget::unlimited();
+            let gathered = gathered.take().unwrap();
+            gathered.settle(m, &Places::new(), &mut reader, budget);
+            let mut carried = std::mem::take(&mut m.carried);
+            reader.finish(m, &mut carried);
+            assert!(carried.shared_quality(m.materials.len() - 1).is_some());
+        });
     }
 }

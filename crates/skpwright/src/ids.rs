@@ -63,6 +63,9 @@ fn keyed<T: Copy + Default>(list: &[(usize, T)], at: usize) -> T {
         .map_or_else(T::default, |x| x.1)
 }
 
+/// The watermark images whose ids a read has recorded.
+pub(crate) type HeldWatermarks = HashSet<(Print, u32)>;
+
 impl ObjectIds {
     pub(crate) fn material(&self, at: usize) -> u32 {
         keyed(&self.materials, at)
@@ -91,11 +94,6 @@ impl ObjectIds {
     pub(crate) fn photo(&self, scene: usize) -> u32 {
         keyed(&self.photos, scene)
     }
-    pub(crate) fn watermark(&self, watermark: &Watermark) -> u32 {
-        let print = watermark_print(None, watermark);
-        let held = self.watermarks.iter().find(|x| x.0 == print);
-        held.map_or(0, |x| x.1)
-    }
     pub(crate) fn environment(&self, at: usize) -> u32 {
         keyed(&self.environments, at)
     }
@@ -103,14 +101,10 @@ impl ObjectIds {
         keyed(&self.hatch_patterns, at)
     }
 
-    /// Record the id of a watermark image, unless it is held for it.
-    pub(crate) fn push_watermark(&mut self, watermark: &Watermark, id: u32) {
-        self.push_watermark_print(watermark_print(None, watermark), id);
-    }
-
-    /// [`push_watermark`](Self::push_watermark) by the watermark's print.
-    pub(crate) fn push_watermark_print(&mut self, print: crate::carried::Print, id: u32) {
-        if id != 0 && !self.watermarks.contains(&(print, id)) {
+    /// Record the id of a watermark image by its print, unless it is among
+    /// the `held`, those recorded so before.
+    pub(crate) fn push_watermark(&mut self, print: Print, id: u32, held: &mut HeldWatermarks) {
+        if id != 0 && held.insert((print, id)) {
             self.watermarks.push((print, id));
         }
     }
@@ -191,6 +185,10 @@ pub(crate) struct Claim {
 pub(crate) struct Claims<'m> {
     held: &'m ObjectIds,
     kept: ObjectIds,
+    /// Of the first id of each watermark image, by its print.
+    watermarks: HashMap<Print, Claim>,
+    /// What each id of a watermark image is written with.
+    watermark_ids: HashMap<(Print, u32), u32>,
 }
 
 macro_rules! claims {
@@ -215,9 +213,17 @@ impl<'m> Claims<'m> {
                 *id = 0;
             }
         }
+        let held = &model.object_ids;
+        let (mut watermarks, mut watermark_ids) = (HashMap::new(), HashMap::new());
+        for (&(print, held), &(_, kept)) in held.watermarks.iter().zip(&kept.watermarks) {
+            watermarks.entry(print).or_insert(Claim { held, kept });
+            watermark_ids.entry((print, held)).or_insert(kept);
+        }
         Claims {
-            held: &model.object_ids,
+            held,
             kept,
+            watermarks,
+            watermark_ids,
         }
     }
 
@@ -242,20 +248,17 @@ impl<'m> Claims<'m> {
     }
 
     pub(crate) fn watermark(&self, watermark: &Watermark) -> Claim {
-        Claim {
-            held: self.held.watermark(watermark),
-            kept: self.kept.watermark(watermark),
-        }
+        let print = watermark_print(None, watermark);
+        self.watermarks.get(&print).copied().unwrap_or_default()
     }
 
     /// Of a watermark whose own record held the id `held`, 0 for none.
     pub(crate) fn watermark_record(&self, watermark: &Watermark, held: u32) -> Claim {
         let print = watermark_print(None, watermark);
-        let mut ids = self.held.watermarks.iter().zip(&self.kept.watermarks);
-        let kept = ids.find(|(was, _)| **was == (print, held));
+        let kept = self.watermark_ids.get(&(print, held));
         Claim {
             held,
-            kept: kept.map_or(0, |(_, now)| now.1),
+            kept: kept.copied().unwrap_or(0),
         }
     }
 }
@@ -1417,5 +1420,34 @@ mod tests {
             .map(|(k, o)| (k.1, o.name.as_str()))
             .collect();
         assert_eq!(names, [(0, "second")]);
+    }
+
+    /// The id of each of many watermark images, of names of their own, is
+    /// kept and claimed.
+    #[test]
+    fn the_ids_of_many_watermarks_are_kept_and_claimed_in_linear_time() {
+        let make = |n: usize| {
+            let watermarks = (0..n)
+                .map(|k| Watermark {
+                    name: format!("w{k}"),
+                    ..Default::default()
+                })
+                .collect();
+            let mut m = RawModel {
+                watermarks,
+                ..Default::default()
+            };
+            let held = m.watermarks.iter().zip(1..);
+            m.object_ids.watermarks = held.map(|(w, id)| (watermark_print(None, w), id)).collect();
+            m
+        };
+        crate::growth::assert_near_linear(8_000, make, |m| {
+            let claims = Claims::of(m, std::iter::empty());
+            for (w, id) in m.watermarks.iter().zip(1..) {
+                assert_eq!(claims.watermark(w).kept, id);
+                assert_eq!(claims.watermark_record(w, id).kept, id);
+                assert_eq!(claims.watermark_record(w, id + 1).kept, 0);
+            }
+        });
     }
 }

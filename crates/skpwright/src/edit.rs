@@ -132,6 +132,8 @@ pub(crate) struct Lookups {
     pub(crate) nesting: Option<Nesting>,
     /// The positions of the procedures of each definition, by its position.
     pub(crate) procedures: Option<HashMap<usize, Vec<usize>>>,
+    /// The map indices of the definitions that have a procedure.
+    pub(crate) procedure_maps: Option<HashSet<usize>>,
     /// The names in the procedure registry, with its length.
     pub(crate) procedure_kinds: Option<(usize, HashSet<String>)>,
     folders: Option<Vec<FolderAt>>,

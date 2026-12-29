@@ -1123,3 +1123,322 @@ fn an_own_layer_that_is_dropped_is_counted() {
     let (_, notes, _) = swapped.to_stream_with_ids(release, env).unwrap();
     assert_eq!(undecoded_replaced(&notes), 2);
 }
+
+/// Watermarks two by two of one name, each with a record of its own, in
+/// another order than read.
+#[test]
+fn many_watermark_records_are_followed_in_linear_time() {
+    let make = |n: usize| {
+        let watermarks = (0..n)
+            .map(|k| Watermark {
+                name: format!("w{}", k / 2),
+                blend: k as f64,
+                ..Default::default()
+            })
+            .collect();
+        let mut m = RawModel {
+            watermarks,
+            ..Default::default()
+        };
+        let record = |k: usize| WatermarkRecord {
+            slot: k as u32,
+            pid: 0,
+            copy: 0,
+            viewed: None,
+        };
+        let records: Vec<_> = (0..n).map(|k| ((None, k), record(k))).collect();
+        let mut carried = Carried::default();
+        carried.read_watermark_records(&m, &records);
+        m.watermarks.reverse();
+        (m, carried)
+    };
+    crate::growth::assert_near_linear(6_000, make, |(m, carried)| {
+        carried.follow_watermark_records(m);
+        let n = m.watermarks.len();
+        let slot = |k: usize| carried.watermark_records[&(None, k)].value.0.slot as usize;
+        assert!((0..n).all(|k| slot(k) == n - 1 - k));
+    });
+}
+
+/// Each scene looks for the environment property its page does not save.
+#[test]
+fn the_words_of_many_scenes_are_read_in_linear_time() {
+    let make = |n: usize| {
+        let mut m = file("2020/box.skp");
+        let page = crate::features::PageEnvironment::default();
+        let scene = file("2017/two-scenes.skp").scenes[0].clone();
+        m.scenes = vec![scene; n];
+        m.features.scene_environment = (0..n).map(|k| (k, page.clone())).collect();
+        m
+    };
+    crate::growth::assert_near_linear(5_000, make, |m| {
+        let mut carried = Carried::default();
+        carried.read_scene_words(m);
+        assert_eq!(carried.scene_words.len(), m.scenes.len());
+        assert_eq!(carried.matching(m).scene_words.len(), m.scenes.len());
+        m.stream_flags_note(true);
+    });
+}
+
+fn constant_of(owner: constants::ConstOwner, ordinal: u32) -> constants::ConstKey {
+    use crate::constants::{EntityKind, OwnerKind, StreamField, STREAM};
+    let of = OwnerKind::Entities(EntityKind::Drawn);
+    let row = (STREAM.iter()).position(|x| x.field == StreamField::DrawbaseSoft && x.owner == of);
+    constants::ConstKey {
+        table: constants::TableId::Stream(row.unwrap()),
+        owner,
+        ordinal,
+    }
+}
+
+/// Many values of the guides of one container, one of which goes.
+#[test]
+fn the_places_of_many_constants_after_a_removal_are_found_in_linear_time() {
+    let make = |n: usize| {
+        let mut m = Model::new();
+        m.add_guide(
+            Entities::Root,
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            GuideData::default(),
+        )
+        .unwrap();
+        let mut raw = m.into_raw();
+        raw.guides = vec![raw.guides[0].clone(); n];
+        let owner = constants::ConstOwner::Entities {
+            container: None,
+            kind: crate::constants::EntityKind::Guide,
+        };
+        for k in 0..n as u32 {
+            let kept = Kept {
+                print: Print::of(&k),
+                value: vec![5],
+            };
+            raw.carried.constants.insert(constant_of(owner, k), kept);
+        }
+        let mut taken = Removal::default();
+        taken.guides.add(1);
+        (raw, taken)
+    };
+    crate::growth::assert_near_linear(4_000, make, |(raw, taken)| {
+        let places = raw.carried.places_after(raw, taken);
+        assert_eq!(places.len(), raw.guides.len());
+        for (key, place) in places {
+            let k = key.ordinal;
+            assert_eq!(place, (k != 1).then_some(k - u32::from(k > 1)));
+        }
+    });
+}
+
+/// A model that holds a constant, and many procedures no placement is of.
+#[test]
+fn placements_beside_many_procedures_and_a_constant_are_added_in_linear_time() {
+    let make = |n: usize| {
+        let mut m = Model::new();
+        let define = |m: &mut Model, k: usize| {
+            m.add_definition(&format!("D{k}"), DefinitionKind::Component)
+                .unwrap()
+        };
+        for k in 0..n {
+            let d = define(&mut m, k);
+            m.add_procedure(d, crate::ProcedureData::default()).unwrap();
+        }
+        let (outer, inner) = (define(&mut m, n), define(&mut m, n + 1));
+        m.add_instance(Entities::Root, outer, Transform::IDENTITY)
+            .unwrap();
+        let kept = Kept {
+            print: Print::of(&0),
+            value: vec![5],
+        };
+        let key = constant_of(constants::ConstOwner::File, 0);
+        m.raw.carried.constants.insert(key, kept);
+        (m, outer, inner, n)
+    };
+    crate::growth::assert_near_linear(1_500, make, |(m, outer, inner, n)| {
+        for _ in 0..*n {
+            m.add_instance(Entities::Definition(*outer), *inner, Transform::IDENTITY)
+                .unwrap();
+        }
+    });
+}
+
+/// `2017/nested-3-deep.skp` with `n` definitions more, whose last lists the
+/// last but one eight times for each.
+#[test]
+fn many_definitions_a_definition_lists_are_found_in_linear_time() {
+    use crate::stream_file::{Body, File17, Ptr};
+    let make = |n: usize| {
+        let mut m = Model::parse(&file_bytes("2017/nested-3-deep.skp")).unwrap();
+        for k in 0..n {
+            m.add_definition(&format!("D{k}"), DefinitionKind::Component)
+                .unwrap();
+        }
+        let options = crate::WriteOptions::new()
+            .release(crate::Release::R2017)
+            .unchecked();
+        let bytes = m.to_bytes(&options).unwrap().bytes;
+        let mut f = File17::read(&bytes).unwrap();
+        let ids: Vec<u32> = f.space.definitions.iter().filter_map(Ptr::id).collect();
+        let [.., one, last] = ids[..] else {
+            panic!("definitions");
+        };
+        let mut table = crate::stream_file::flatten(&mut f);
+        let Some(Body::Def(d)) = table.get_mut(&last) else {
+            panic!("a definition");
+        };
+        d.space.definitions = (0..64 * n).map(|_| Ptr::Ref(one)).collect();
+        crate::stream_file::write_flat_slots(&f, table).unwrap().0
+    };
+    crate::growth::assert_near_linear(500, make, |bytes| {
+        let m = RawModel::parse(bytes).unwrap();
+        let listed = m
+            .carried
+            .opaque(OpaqueField::SpaceDefinitions, m.definitions.len() - 1);
+        let Some(OpaqueValue::Definitions(listed)) = listed else {
+            panic!("a list");
+        };
+        assert!(listed.iter().all(|x| *x == Some(m.definitions.len() - 2)));
+    });
+}
+
+/// Many texts of ids of their own, edited since they were read with records
+/// the writer gives them still.
+#[test]
+fn the_records_of_many_edited_texts_are_looked_for_in_linear_time() {
+    let make = |n: usize| {
+        let mut m = Model::new();
+        m.add_text(
+            Entities::Root,
+            "t",
+            Anchor::Point([0.0; 3]),
+            TextData::default(),
+        )
+        .unwrap();
+        let mut raw = m.into_raw();
+        raw.texts = vec![raw.texts[0].clone(); n];
+        let mut read = AsRead::default();
+        for (k, x) in raw.texts.iter_mut().enumerate() {
+            x.pid = k as u32 + 1;
+            let records = TextRecords {
+                pid: x.pid,
+                word: Some(x.leader_hidden as u32),
+                tail: true,
+            };
+            read.read_text(x, records);
+            x.content = "u".into();
+        }
+        (raw, read)
+    };
+    crate::growth::assert_near_linear(4_000, make, |(raw, read)| {
+        assert_eq!(read.lost(raw), 0);
+    });
+}
+
+/// Many materials, each with physically based properties and a stored
+/// transparency.
+#[test]
+fn the_transparencies_of_many_materials_are_written_in_linear_time() {
+    let make = |n: usize| {
+        let mut m = Model::new();
+        m.add_material("m", Color::new(1, 2, 3, 255)).unwrap();
+        let mut raw = m.into_raw();
+        raw.materials = vec![raw.materials[0].clone(); n];
+        for (k, m) in raw.materials.iter_mut().enumerate() {
+            let print = transparency_print(m);
+            let value = Transparency {
+                value: 0.5,
+                flag: 0,
+            };
+            let kept = Kept { print, value };
+            raw.carried.material_transparency.insert(k, kept);
+            raw.features.material_pbr.push((k, Default::default()));
+        }
+        raw
+    };
+    crate::growth::assert_near_linear(8_000, make, |raw| {
+        let options = crate::WriteOptions::new()
+            .release(crate::Release::R2027)
+            .unchecked();
+        Model::from_raw(raw.clone()).to_bytes(&options).unwrap();
+    });
+}
+
+/// Many watermarks, each read with the hidden keep-aspect-ratio byte set.
+#[test]
+fn the_hidden_bytes_of_many_watermarks_are_found_in_linear_time() {
+    let make = |n: usize| {
+        let watermarks: Vec<_> = (0..n)
+            .map(|k| crate::Watermark {
+                name: k.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let mut c = Carried::default();
+        let prints = watermarks.iter().map(|w| watermark_print(None, w));
+        c.read_hidden_aspect(prints.collect());
+        (watermarks, c)
+    };
+    crate::growth::assert_near_linear(10_000, make, |(watermarks, c)| {
+        assert!(watermarks.iter().all(|w| c.hidden_aspect(w)));
+    });
+}
+
+/// Many materials whose images are kept in the folders of others.
+#[test]
+fn materials_unused_beside_many_shared_images_are_found_in_linear_time() {
+    let make = |n: usize| {
+        let mut m = Model::new();
+        m.add_material("m", Color::new(1, 2, 3, 255)).unwrap();
+        let mut raw = m.into_raw();
+        let one = raw.materials[0].clone();
+        raw.materials.clear();
+        let mut owners = BTreeMap::new();
+        for k in 0..n {
+            let mut material = one.clone();
+            let Material::Solid { name, .. } = &mut material else {
+                panic!("a solid material");
+            };
+            *name = format!("m{k}");
+            raw.materials.push(material);
+            // One path of the next material's folder, one of no folder.
+            let next = format!("m{}", (k + 1) % n);
+            let path = |folder: &str| format!("materials/{folder}/{k}.png");
+            let slot = |path: String| crate::PbrTexture {
+                path,
+                ..Default::default()
+            };
+            owners.insert(path(&next), next.clone());
+            owners.insert(path("gone"), next.clone());
+            let pbr = crate::PbrMaterial {
+                metallic: Some(slot(path(&next))),
+                roughness: Some(slot(path("gone"))),
+                ..Default::default()
+            };
+            raw.features.material_pbr.push((k, pbr));
+        }
+        raw.carried.read_slot_owners(owners);
+        Model::from_raw(raw)
+    };
+    crate::growth::assert_near_linear(1_500, make, |m| {
+        assert_eq!(m.remove_unused_materials(), []);
+    });
+}
+
+/// Sets of one name are each written as the first: many of them repeat what
+/// one holds.
+#[test]
+fn option_sets_of_one_name_past_the_repeat_limit_are_refused() {
+    use crate::archive_tree::Record;
+    let with = |n: usize| {
+        let mut raw = file("2026/box.skp");
+        let sets = &mut raw.carried.option_sets.as_mut().unwrap().value;
+        let big = Record::leaf(0x61AC, vec![0; 1 << 20]);
+        sets.push(("X".into(), Record::kids(0x61AB, vec![big])));
+        sets.extend((1..n).map(|_| ("X".into(), Record::kids(0x61AB, vec![]))));
+        let release = raw.release().unwrap();
+        let options = crate::WriteOptions::new().release(release).unchecked();
+        Model::from_raw(raw).to_bytes(&options).map(drop)
+    };
+    assert!(with(2).is_ok());
+    assert_eq!(with(300).unwrap_err().kind(), crate::ErrorKind::Limit);
+}

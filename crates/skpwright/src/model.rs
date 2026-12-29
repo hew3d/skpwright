@@ -859,10 +859,22 @@ impl RawModel {
                 .is_some_and(|c| c.modified)
     }
 
+    /// The scenes whose page does not save the environment property.
+    pub(crate) fn unsaved_environments(&self) -> std::collections::HashSet<usize> {
+        let pages = self.features.scene_environment.iter();
+        pages.filter(|(_, p)| !p.saved).map(|(k, _)| *k).collect()
+    }
+
     /// The saved word of scene `k` as a file of the archive container holds
     /// it, and a stream file of 2018 to 2020 too (§16.15). `every_page`: the
-    /// writer saves the environment property on every page.
-    pub(crate) fn newer_scene_word(&self, k: usize, every_page: bool) -> u32 {
+    /// writer saves the environment property on every page. `unsaved` is
+    /// [`unsaved_environments`](Self::unsaved_environments).
+    pub(crate) fn newer_scene_word(
+        &self,
+        k: usize,
+        every_page: bool,
+        unsaved: &std::collections::HashSet<usize>,
+    ) -> u32 {
         use crate::SceneProperties as P;
         // bound: every caller passes the position of a scene of `self`.
         #[allow(clippy::indexing_slicing)]
@@ -872,12 +884,7 @@ impl RawModel {
             word |= P::ENVIRONMENT;
         }
         // A page that does not save the environment property.
-        if self
-            .features
-            .scene_environment
-            .iter()
-            .any(|(i, p)| *i == k && !p.saved)
-        {
+        if unsaved.contains(&k) {
             word &= !P::ENVIRONMENT;
         }
         // A 2017 page saves one hidden-geometry property; 2026 splits it in
@@ -895,10 +902,11 @@ impl RawModel {
     /// replaced bits, and any bit past `0xFFF`, which no word carries.
     pub(crate) fn stream_flags_note(&self, every_page: bool) -> Option<Note> {
         use crate::SceneProperties as P;
+        let unsaved = self.unsaved_environments();
         let lost = (self.scenes.iter().enumerate())
             .filter(|&(k, scene)| {
                 let older = scene.stream_flags & !(P::SHARED | P::CARRIED);
-                older & !self.newer_scene_word(k, every_page) != 0
+                older & !self.newer_scene_word(k, every_page, &unsaved) != 0
             })
             .count();
         (lost > 0).then(|| {
@@ -1179,6 +1187,14 @@ impl RawModel {
         // Compared once each, not once for each definition that names it.
         let mut same = std::collections::HashMap::new();
         let mut carried = std::mem::take(&mut self.carried);
+        // The first definition of each slot, for the lists of definitions.
+        let mut place_of = std::collections::HashMap::new();
+        if !space_definitions.is_empty() {
+            let slots = self.definitions.iter().enumerate();
+            for (at, slot) in slots.filter_map(|(at, d)| Some((at, d.map_index?))) {
+                place_of.entry(slot).or_insert(at);
+            }
+        }
         for (at, d) in self.definitions.iter().enumerate() {
             let Some((copy, mid)) = d.map_index.and_then(|slot| fields.get(&slot)) else {
                 continue;
@@ -1215,10 +1231,11 @@ impl RawModel {
             }
             let listed = d.map_index.and_then(|slot| space_definitions.get(&slot));
             if let Some(listed) = listed {
-                let place = |slot: &usize| {
-                    let mut held = self.definitions.iter();
-                    held.position(|d| d.map_index == Some(*slot))
-                };
+                // The list is copied, two bytes of the file an entry.
+                if (budget.copy(size_of_val(&listed[..]).saturating_mul(2))).is_err() {
+                    break;
+                }
+                let place = |slot: &usize| place_of.get(slot).copied();
                 let value = OpaqueValue::Definitions(listed.iter().map(place).collect());
                 carried.read_opaque(OpaqueField::SpaceDefinitions, at, space_print(d), value);
             }

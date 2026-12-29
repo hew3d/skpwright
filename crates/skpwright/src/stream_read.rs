@@ -815,6 +815,9 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
     opaque.space_definitions = (records.iter())
         .filter_map(|(&id, b)| match b {
             Body::Def(d) if !d.space.definitions.is_empty() => {
+                // Two bytes of the file name a definition here.
+                let named = d.space.definitions.len();
+                records.budget.reserve_of::<usize>(named).ok()?;
                 let listed = d.space.definitions.iter().filter_map(Ptr::id);
                 Some((id as usize, listed.map(|id| id as usize).collect()))
             }
@@ -1738,14 +1741,17 @@ fn settings(
     s.style_modified = f.style_changed != 0;
 
     // The watermarks of the style of a document, their ids and slots kept.
+    let mut held = crate::ids::HeldWatermarks::new();
     let watermarks_of = |st: &Style17,
                          document: Option<usize>,
                          slots: &mut Vec<((Option<usize>, usize), u32)>,
-                         object_ids: &mut crate::ObjectIds| {
+                         object_ids: &mut crate::ObjectIds,
+                         held: &mut crate::ids::HeldWatermarks| {
         let mut out = Vec::new();
         for (slot, pid, w) in listed_watermarks(st, records) {
             if has_pids {
-                object_ids.push_watermark(&w, pid);
+                let print = crate::carried::watermark_print(None, &w);
+                object_ids.push_watermark(print, pid, held);
             }
             slots.push(((document, out.len()), slot));
             out.push(w);
@@ -1777,8 +1783,13 @@ fn settings(
             continue;
         }
         let (settings, strokes, items) = style_onto(st, records, RenderingOptions::default());
-        let watermarks =
-            watermarks_of(st, Some(s.styles.len()), &mut s.watermark_slots, object_ids);
+        let watermarks = watermarks_of(
+            st,
+            Some(s.styles.len()),
+            &mut s.watermark_slots,
+            object_ids,
+            &mut held,
+        );
         s.style_items.push(st.items.clone());
         let tables = std::mem::size_of::<((u32, usize), (String, usize))>();
         if records
@@ -1825,7 +1836,7 @@ fn settings(
             .copied()
             .or_else(|| style_index(&f.active_style));
         let (cur_settings, _, _) = style_onto(cur, records, RenderingOptions::default());
-        s.watermarks = watermarks_of(cur, None, &mut s.watermark_slots, object_ids);
+        s.watermarks = watermarks_of(cur, None, &mut s.watermark_slots, object_ids, &mut held);
         // The current style as read, on the display settings (rulings
         // R14.1): fields its record has no item for are the display's.
         let base = s.rendering.clone().unwrap_or_default();

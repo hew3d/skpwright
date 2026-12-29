@@ -181,6 +181,8 @@ impl Reader {
 /// Where the lists of each container are.
 pub(super) struct Lists {
     run_of_map: HashMap<usize, usize>,
+    /// The model's own.
+    root_run: Option<usize>,
     definition_of_map: HashMap<usize, usize>,
     /// The place of each run's first placement among all of them.
     first_row: Vec<usize>,
@@ -212,12 +214,22 @@ fn grouped(containers: impl Iterator<Item = Option<usize>>) -> Grouped {
     out
 }
 
-/// Where the entry at `at` of a list is once those `gone` says are taken;
-/// `None` for one of them.
-fn left(mut gone: impl Iterator<Item = bool>, at: usize) -> Option<usize> {
-    let before = gone.by_ref().take(at).filter(|&g| g).count();
-    (gone.next() != Some(true)).then_some(at.saturating_sub(before))
+/// The places in a list of the entries `gone` says are taken, in order.
+fn taken_of(gone: impl Iterator<Item = bool>) -> Vec<usize> {
+    let gone = gone.enumerate().filter(|x| x.1);
+    gone.map(|x| x.0).collect()
 }
+
+/// Where the entry at `at` of a list is once those at `gone` are taken;
+/// `None` for one of them.
+fn left(gone: &[usize], at: usize) -> Option<usize> {
+    let before = gone.binary_search(&at).err()?;
+    Some(at.saturating_sub(before))
+}
+
+/// The places taken from the lists asked for, by container and kind: many
+/// values can be of one list.
+pub(super) type TakenPlaces = BTreeMap<(Option<usize>, EntityKind), Vec<usize>>;
 
 /// The entities of `list` in `container`, `places` being its groups.
 fn within<'a, T>(
@@ -242,6 +254,7 @@ impl Lists {
             .collect();
         Lists {
             run_of_map,
+            root_run: model.geometry.iter().position(|r| r.def_index.is_none()),
             definition_of_map,
             first_row,
             row_of_slot: (model.instances.iter().enumerate())
@@ -275,16 +288,16 @@ impl Lists {
         (self.definition_of_map.get(&map) == Some(&d)).then_some(Some(map))
     }
 
-    fn run_of_map_index(&self, model: &RawModel, map: Option<usize>) -> Option<usize> {
+    fn run_of_map_index(&self, map: Option<usize>) -> Option<usize> {
         match map {
-            None => model.geometry.iter().position(|r| r.def_index.is_none()),
+            None => self.root_run,
             Some(map) => self.run_of_map.get(&map).copied(),
         }
     }
 
     /// The run of `container`: the one the writer takes its entities from.
     pub(super) fn run_of(&self, model: &RawModel, container: Option<usize>) -> Option<usize> {
-        self.run_of_map_index(model, self.map_of(model, container)?)
+        self.run_of_map_index(self.map_of(model, container)?)
     }
 
     /// The container whose run is the one at `run`.
@@ -298,19 +311,24 @@ impl Lists {
 
     /// Where the entity at `at` of those of `kind` in `container` is among
     /// them after `taken` is taken out of `model`, `None` for one taken.
+    /// `places` keeps what is found of a list for the next one asked for.
     pub(super) fn place_after(
         &self,
         model: &RawModel,
         taken: &Removal,
+        places: &mut TakenPlaces,
         (container, kind): (Option<usize>, EntityKind),
         at: usize,
     ) -> Option<usize> {
         let Some(map) = self.map_of(model, container) else {
             return Some(at);
         };
-        let grouped = |places: &Grouped, of: Option<usize>, cut: &Cut| {
-            let places = places.get(&of).map_or(&[][..], Vec::as_slice);
-            left(places.iter().map(|&i| cut.has(i)), at)
+        let mut grouped = |list: &Grouped, of: Option<usize>, cut: &Cut| {
+            let gone = places.entry((container, kind)).or_insert_with(|| {
+                let list = list.get(&of).map_or(&[][..], Vec::as_slice);
+                taken_of(list.iter().map(|&i| cut.has(i)))
+            });
+            left(gone, at)
         };
         match kind {
             EntityKind::Guide => grouped(&self.guides, map, &taken.guides),
@@ -321,7 +339,7 @@ impl Lists {
             }
             EntityKind::Snap => grouped(&self.snaps, container, &taken.snaps),
             _ => {
-                let run = self.run_of_map_index(model, map);
+                let run = self.run_of_map_index(map);
                 let cut = run.and_then(|r| taken.runs.get(&r)?.of(kind));
                 let moved = |at| cut.map_or(Some(at), |c| c.moved(at));
                 // The results of a procedure count on after the placements.
@@ -330,16 +348,16 @@ impl Lists {
                 if kind != EntityKind::Instance || at < placed {
                     return moved(at);
                 }
-                let of = container.and_then(|d| self.procedures.get(&d).copied());
-                let results = of
-                    .and_then(|i| model.features.procedures.get(i))
-                    .map_or(&[][..], |p| &p.results);
-                let all = of.is_some_and(|i| taken.procedures.has(i));
-                let gone = |d: usize| all || taken.definitions.has(d);
-                let place = left(
-                    results.iter().map(|r| gone(r.definition)),
-                    at.checked_sub(placed)?,
-                )?;
+                let gone = places.entry((container, kind)).or_insert_with(|| {
+                    let of = container.and_then(|d| self.procedures.get(&d).copied());
+                    let results = of
+                        .and_then(|i| model.features.procedures.get(i))
+                        .map_or(&[][..], |p| &p.results);
+                    let all = of.is_some_and(|i| taken.procedures.has(i));
+                    let gone = |d: usize| all || taken.definitions.has(d);
+                    taken_of(results.iter().map(|r| gone(r.definition)))
+                });
+                let place = left(gone, at.checked_sub(placed)?)?;
                 let placed = cut.map_or(placed, |c| placed.saturating_sub(c.len()));
                 Some(placed.saturating_add(place))
             }
@@ -369,7 +387,7 @@ impl Lists {
         kind: EntityKind,
     ) -> Option<(Print, usize)> {
         let map = self.map_of(model, container)?;
-        let at = self.run_of_map_index(model, map);
+        let at = self.run_of_map_index(map);
         let run = at.and_then(|r| model.geometry.get(r));
         let entities: Vec<Print> = match kind {
             EntityKind::Edge => edges(&run?.mesh, at, &model.edge_textures),

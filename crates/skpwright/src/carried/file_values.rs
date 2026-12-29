@@ -293,8 +293,15 @@ impl FileValues {
         {
             self.dimension_word = None;
         }
-        self.bare_procedures.retain(|&i, print| {
-            let held = model.features.procedures.iter().find(|p| p.definition == i);
+        // The first of each definition.
+        let mut procedures: HashMap<usize, &Procedure> = HashMap::new();
+        if !self.bare_procedures.is_empty() {
+            for p in &model.features.procedures {
+                procedures.entry(p.definition).or_insert(p);
+            }
+        }
+        self.bare_procedures.retain(|i, print| {
+            let held = procedures.get(i);
             held.is_some_and(|p| p.parameters.is_empty() && procedure_print(p) == *print)
         });
         self.bare_styles.retain(|&i, print| {
@@ -539,15 +546,76 @@ impl FileValues {
     /// them.
     pub(crate) fn watermarks_given_fitting(&self, model: &RawModel, written: &FileValues) -> usize {
         let images: BTreeSet<_> = self.bare_watermarks.iter().map(|x| x.0).collect();
-        images
-            .into_iter()
-            .filter(|&image| {
-                let mut now = every_watermark(model).filter(|w| image_of(w) == image);
-                now.any(|w| {
-                    !written.bare_watermark(w)
-                        && !self.fitted_watermarks.contains(&watermark_key(w))
+        if images.is_empty() {
+            return 0;
+        }
+        let given: BTreeSet<_> = every_watermark(model)
+            .map(watermark_key)
+            .filter(|k| images.contains(&k.0))
+            .filter(|k| !written.bare_watermarks.contains(k) && !self.fitted_watermarks.contains(k))
+            .map(|k| k.0)
+            .collect();
+        given.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many watermarks, each of an image of its own and read without the
+    /// fitting records.
+    #[test]
+    fn many_images_read_without_fitting_records_are_told_in_linear_time() {
+        let make = |n: usize| {
+            let watermarks = (0..n as u32)
+                .map(|k| Watermark {
+                    image_bytes: Some(k.to_le_bytes().to_vec()),
+                    ..Default::default()
                 })
-            })
-            .count()
+                .collect();
+            let mut m = RawModel {
+                watermarks,
+                ..Default::default()
+            };
+            let values = FileValues {
+                bare_watermarks: m.watermarks.iter().map(watermark_key).collect(),
+                ..Default::default()
+            };
+            // As if every one had been edited since.
+            for w in &mut m.watermarks {
+                w.blend = 0.25;
+            }
+            (m, values)
+        };
+        crate::growth::assert_near_linear(2_000, make, |(m, values)| {
+            let given = values.watermarks_given_fitting(m, &FileValues::default());
+            assert_eq!(given, m.watermarks.len());
+        });
+    }
+
+    #[test]
+    fn many_procedures_read_bare_are_kept_in_linear_time() {
+        let make = |n: usize| {
+            let mut m = crate::Model::new();
+            let kind = crate::DefinitionKind::Component;
+            let d = m.add_definition("D", kind).unwrap();
+            m.add_procedure(d, crate::ProcedureData::default()).unwrap();
+            let mut m = m.into_raw();
+            m.features.procedures = vec![m.features.procedures[0].clone(); n];
+            for (k, p) in m.features.procedures.iter_mut().enumerate() {
+                p.definition = k;
+            }
+            let bare = m.features.procedures.iter();
+            let values = FileValues {
+                bare_procedures: bare.map(|p| (p.definition, procedure_print(p))).collect(),
+                ..Default::default()
+            };
+            (m, values)
+        };
+        crate::growth::assert_near_linear(8_000, make, |(m, values)| {
+            values.retain(m);
+            assert_eq!(values.bare_procedures.len(), m.features.procedures.len());
+        });
     }
 }

@@ -72,6 +72,8 @@ mod entity_order;
 mod env;
 mod extract;
 mod features;
+#[cfg(test)]
+mod growth;
 mod handles;
 mod header;
 mod history;

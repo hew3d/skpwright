@@ -21,7 +21,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::entities::Lists;
+use super::entities::{Lists, TakenPlaces};
 use super::{file_values, image_print, style_items_print, Carried, Kept, Print, Site};
 use crate::archive_read::{Node, Rec};
 use crate::archive_settings::ImagePrint;
@@ -34,7 +34,7 @@ use crate::constants::{
 };
 use crate::model::RawModel;
 use crate::remove::Removal;
-use crate::{Definition, Diagnostic, GeometryRun, MatchPhoto, Material, Owner, Scene, Style};
+use crate::{Definition, Diagnostic, MatchPhoto, Material, Owner, Scene, Style};
 
 /// A row of one of the three tables, by its place there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1159,6 +1159,7 @@ impl Carried {
     pub(crate) fn places_after(&self, model: &RawModel, taken: &Removal) -> PlacesAfter {
         let mut out = PlacesAfter::new();
         let mut lists = None;
+        let mut taken_places = TakenPlaces::new();
         for key in self.constants.keys().filter(|k| k.ordinal < TAKEN) {
             let ConstOwner::Entities { container, kind } = key.owner else {
                 continue;
@@ -1167,7 +1168,13 @@ impl Carried {
             let each = key.places_each();
             let at = key.ordinal.checked_div(each).unwrap_or(0);
             let nth = key.ordinal.checked_rem(each).unwrap_or(0);
-            let place = lists.place_after(model, taken, (container, kind), at as usize);
+            let place = lists.place_after(
+                model,
+                taken,
+                &mut taken_places,
+                (container, kind),
+                at as usize,
+            );
             out.insert(
                 *key,
                 place.map(|p| {
@@ -1188,30 +1195,20 @@ impl Carried {
         self.shift_constants(model, Some(from), now);
     }
 
+    /// Whether any constant is kept.
+    pub(crate) fn has_constants(&self) -> bool {
+        !self.constants.is_empty()
+    }
+
     /// Make room for the placement added at the end of the run at `run`:
     /// before the results of a procedure, where its definition has one.
+    /// The caller has asked [`has_constants`](Self::has_constants) and for
+    /// the procedure.
     pub(crate) fn placement_added(&mut self, model: &RawModel, run: usize) {
-        // Before the procedures are searched, which every placement would do.
-        if self.constants.is_empty() {
-            return;
-        }
-        let Some(GeometryRun {
-            def_index, placed, ..
-        }) = model.geometry.get(run)
-        else {
+        let Some(run_held) = model.geometry.get(run) else {
             return;
         };
-        let made = |map: usize| {
-            let mut procedures = model.features.procedures.iter();
-            procedures.any(|p| {
-                let of = model.definitions.get(p.definition);
-                of.is_some_and(|d| d.map_index == Some(map))
-            })
-        };
-        if !def_index.is_some_and(made) {
-            return;
-        }
-        let last = placed.len().saturating_sub(1);
+        let last = run_held.placed.len().saturating_sub(1);
         self.shift_constants(model, None, Owner::Instance(run, last));
     }
 

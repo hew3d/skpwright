@@ -8,7 +8,7 @@
 //! they name is in the container with the id and the ends it had.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{Carried, OpaqueField, OpaqueValue, Print};
@@ -140,7 +140,8 @@ impl LoopUses {
             .map(|&(place, dir)| {
                 let edge = name_of(mesh, place as usize)?;
                 let alike = edges.0.get(&edge)?;
-                let nth = alike.iter().position(|&p| p == place)?;
+                // In order, so that a loop of many equal edges is no search each.
+                let nth = alike.binary_search(&place).ok()?;
                 Some(HeldUse {
                     edge,
                     nth: (u32::try_from(nth).ok()?, u32::try_from(alike.len()).ok()?),
@@ -162,38 +163,22 @@ impl LoopUses {
         })
     }
 
-    /// The uses for the loop `ring` at `at` of `face`, by the places the
-    /// edges have now, while the loop is as read.
-    fn current(
-        &self,
-        mesh: &Mesh,
-        edges: &EdgePlaces,
-        face: &MeshFace,
-        at: usize,
-        ring: &[u32],
-    ) -> Option<Vec<(u32, u8)>> {
-        if ring_print(ring, mesh) != self.ring {
-            return None;
-        }
-        let uses: Option<Vec<_>> = (self.uses.iter())
+    /// The uses by the places the edges have now, while each is as read.
+    fn current(&self, edges: &EdgePlaces) -> Option<Vec<(u32, u8)>> {
+        (self.uses.iter())
             .map(|u| Some((edges.find(u)?, u.dir)))
-            .collect();
-        // A normal turned since is one the writer turns a loop to.
-        let turned = !self.open && !self.against && runs_against(face, at, ring, mesh);
-        uses.filter(|_| !turned)
+            .collect()
     }
 
-    /// Whether `ring` is still the loop read, though not as read: its points
-    /// are, or it is what these uses arrive at, whose edges may have moved;
-    /// or it is either of these turned round.
-    fn same_loop(&self, mesh: &Mesh, by_pid: &HashMap<u32, Option<u32>>, ring: &[u32]) -> bool {
-        let turned: Vec<u32> = ring.iter().rev().copied().collect();
-        if [ring, &turned]
-            .map(|r| ring_print(r, mesh))
-            .contains(&self.ring)
-        {
-            return true;
-        }
+    /// Whether the uses are those of the loop also where its ring runs
+    /// against the face's normal. A normal turned since is one the writer
+    /// turns a loop to.
+    fn holds_against(&self) -> bool {
+        self.open || self.against
+    }
+
+    /// The ring these uses arrive at, whose edges may have moved.
+    fn ring_now(&self, mesh: &Mesh, by_pid: &HashMap<u32, Option<u32>>) -> Option<Vec<u32>> {
         let ends: Option<Vec<_>> = (self.uses.iter())
             .map(|u| {
                 let place = by_pid.get(&u.edge.pid).copied().flatten()?;
@@ -201,8 +186,123 @@ impl LoopUses {
                 Some(([e.v0, e.v1], u.dir))
             })
             .collect();
-        let now = ends.and_then(|ends| crate::mesh::ring_as_stored(&ends));
-        now.is_some_and(|now| now == ring || now == turned)
+        crate::mesh::ring_as_stored(&ends?)
+    }
+}
+
+/// The uses read for the loops of a face and not given to one yet, by their
+/// places in the list read. A face can have any number of loops, so a loop
+/// finds its uses by its ring.
+struct Unclaimed<'a> {
+    read: &'a [(u32, &'a LoopUses)],
+    /// The uses of each by the places the edges have now, until given.
+    current: Vec<Option<Vec<(u32, u8)>>>,
+    /// Those of a ring that have such uses, and of them those that a loop
+    /// against the face's normal can take.
+    by_ring: HashMap<Print, [BTreeSet<usize>; 2]>,
+    /// The place in the list of the uses read for the loop at a place.
+    of_place: HashMap<usize, usize>,
+}
+
+impl<'a> Unclaimed<'a> {
+    fn of(read: &'a [(u32, &'a LoopUses)], edges: &EdgePlaces) -> Unclaimed<'a> {
+        let current: Vec<_> = read.iter().map(|(_, uses)| uses.current(edges)).collect();
+        let mut by_ring: HashMap<_, [BTreeSet<usize>; 2]> = HashMap::new();
+        for (i, ((_, uses), now)) in read.iter().zip(&current).enumerate() {
+            if now.is_some() {
+                let [all, against] = by_ring.entry(uses.ring).or_default();
+                all.insert(i);
+                if uses.holds_against() {
+                    against.insert(i);
+                }
+            }
+        }
+        Unclaimed {
+            read,
+            current,
+            by_ring,
+            of_place: (read.iter().enumerate())
+                .map(|(i, x)| (x.0 as usize, i))
+                .collect(),
+        }
+    }
+
+    /// The uses for the loop `ring` at `at` of `face`, while it is as read:
+    /// those of its own place before another's, which may have moved here.
+    fn take(&mut self, mesh: &Mesh, face: &MeshFace, at: usize, ring: &[u32]) -> Option<Held> {
+        let [all, against] = self.by_ring.get_mut(&ring_print(ring, mesh))?;
+        if all.is_empty() {
+            return None;
+        }
+        // Where every one can be taken, the winding makes no difference.
+        let turned = against.len() < all.len() && runs_against(face, at, ring, mesh);
+        let free = if turned { &*against } else { &*all };
+        let own = self.of_place.get(&at).filter(|i| free.contains(i));
+        let i = *own.or_else(|| free.first())?;
+        all.remove(&i);
+        against.remove(&i);
+        let (from, read) = self.read.get(i)?;
+        Some(Held {
+            uses: self.current.get_mut(i)?.take()?,
+            open: read.open,
+            from: *from,
+        })
+    }
+}
+
+/// The loops of a face that got no uses, by place.
+struct Unmet<'a> {
+    left: BTreeSet<usize>,
+    /// The places of the loops of a ring and of a ring turned round, by its
+    /// points and by its vertices, the first last.
+    by_print: HashMap<Print, Vec<usize>>,
+    by_ring: HashMap<Cow<'a, [u32]>, Vec<usize>>,
+}
+
+impl<'a> Unmet<'a> {
+    fn of(unmet: &[(usize, &'a Vec<u32>)], mesh: &Mesh) -> Unmet<'a> {
+        let mut by_print: HashMap<_, Vec<usize>> = HashMap::new();
+        let mut by_ring: HashMap<Cow<'a, [u32]>, Vec<usize>> = HashMap::new();
+        for &(at, ring) in unmet.iter().rev() {
+            let turned: Vec<u32> = ring.iter().rev().copied().collect();
+            for ring in [Cow::Borrowed(ring.as_slice()), Cow::Owned(turned)] {
+                by_print
+                    .entry(ring_print(&ring, mesh))
+                    .or_default()
+                    .push(at);
+                by_ring.entry(ring).or_default().push(at);
+            }
+        }
+        Unmet {
+            left: unmet.iter().map(|x| x.0).collect(),
+            by_print,
+            by_ring,
+        }
+    }
+
+    /// Take the first loop that is still the one `read`, though not as read:
+    /// its points are, or it is what the uses arrive at; or it is either of
+    /// these turned round.
+    fn take_same(
+        &mut self,
+        read: &LoopUses,
+        mesh: &Mesh,
+        by_pid: &HashMap<u32, Option<u32>>,
+    ) -> Option<usize> {
+        let left = &self.left;
+        let first = |places: Option<&mut Vec<usize>>| {
+            let places = places?;
+            while places.last().is_some_and(|at| !left.contains(at)) {
+                places.pop();
+            }
+            places.last().copied()
+        };
+        let by_points = first(self.by_print.get_mut(&read.ring));
+        let now = read.ring_now(mesh, by_pid);
+        let by_uses = first(now.and_then(|now| self.by_ring.get_mut(now.as_slice())));
+        let at = by_points.into_iter().chain(by_uses).min()?;
+        self.left.remove(&at);
+        Some(at)
     }
 }
 
@@ -275,7 +375,7 @@ pub(crate) struct LoopsNow {
     whole: HashSet<(usize, usize)>,
     /// The faces left out, with the places of the loops that were read open
     /// and are not as read.
-    out: BTreeMap<(usize, usize), Vec<usize>>,
+    out: BTreeMap<(usize, usize), BTreeSet<usize>>,
 }
 
 impl LoopsNow {
@@ -353,51 +453,55 @@ impl Carried {
                     continue;
                 };
                 let edges = edges.get_or_insert_with(|| EdgePlaces::of(mesh));
-                // The uses not given to a loop yet. A loop takes those of its
-                // own place first: another may have moved into one's place.
-                let mut left = read.clone();
+                let mut free = Unclaimed::of(read, edges);
                 let mut unmet = Vec::new();
+                let mut given = HashSet::new();
                 for (at, ring) in rings(face).enumerate() {
-                    let own = left.iter().position(|x| x.0 as usize == at);
-                    let found = own.into_iter().chain(0..left.len()).find_map(|i| {
-                        Some((i, left.get(i)?.1.current(mesh, edges, face, at, ring)?))
-                    });
-                    match found {
-                        Some((i, uses)) => {
-                            let (from, read) = left.remove(i);
-                            let open = read.open;
-                            now.held.insert((r, f, at), Held { uses, open, from });
+                    match free.take(mesh, face, at, ring) {
+                        Some(held) => {
+                            given.insert(held.from);
+                            now.held.insert((r, f, at), held);
                         }
                         None => unmet.push((at, ring)),
                     }
                 }
-                if left.is_empty() {
+                if given.len() == read.len() {
                     now.whole.insert((r, f));
+                    continue;
+                }
+                let open = read.iter().filter(|x| x.1.open && !given.contains(&x.0));
+                let mut open = open.peekable();
+                if open.peek().is_none() {
+                    // Any other that lost its uses is written from its ring.
                     continue;
                 }
                 // A loop read open is so still, whichever edges join the
                 // vertices its ring has now.
                 let by_pid = by_pid.get_or_insert_with(|| places_by_pid(mesh));
-                let mut out = Vec::new();
-                left.retain(|(_, read)| {
-                    let same = |x: &(usize, &Vec<u32>)| read.same_loop(mesh, by_pid, x.1);
-                    let at = unmet.iter().position(same).filter(|_| read.open);
-                    out.extend(at.map(|i| unmet.remove(i).0));
-                    at.is_none()
-                });
+                let mut unmet = Unmet::of(&unmet, mesh);
+                let mut out = BTreeSet::new();
+                let mut other = Vec::new();
+                for (from, read) in open {
+                    match unmet.take_same(read, mesh, by_pid) {
+                        Some(at) => _ = out.insert(at),
+                        None => other.push((*from as usize, read)),
+                    }
+                }
                 // One whose ring is another is the loop at its place, or any
                 // where the loops changed places. It may be gone where the
                 // face has fewer loops than it had, but for the outer one.
                 let loops = rings(face).count();
-                for (from, read) in left.iter().filter(|x| x.1.open) {
-                    let own = unmet.iter().position(|x| x.0 == *from as usize);
+                for (from, read) in other {
+                    let own = Some(from).filter(|at| unmet.left.contains(at));
                     let now = match loops < read.loops {
-                        true => own.filter(|_| *from == 0),
-                        false => own.or((!unmet.is_empty()).then_some(0)),
+                        true => own.filter(|_| from == 0),
+                        false => own.or_else(|| unmet.left.first().copied()),
                     };
-                    out.extend(now.map(|i| unmet.remove(i).0));
+                    if let Some(at) = now {
+                        unmet.left.remove(&at);
+                        out.insert(at);
+                    }
                 }
-                // Any other that lost its uses is written from its ring.
                 if !out.is_empty() {
                     now.out.insert((r, f), out);
                 }
@@ -446,57 +550,72 @@ impl Carried {
         if listed || self.as_read.has_containers() {
             let prints = crate::archive_build::container_prints;
             let prints = prints(was).into_iter().zip(prints(now)).enumerate();
+            let mut lists = ListsNow::of(self, now);
             for (r, (before, after)) in prints.filter(|(_, (a, b))| a != b) {
                 if self.as_read.has_containers() {
                     Arc::make_mut(&mut self.as_read).outlast(before, after);
                 }
                 if listed {
-                    self.lists_outlast(now, r, (before, after), |place| {
-                        let faces = out.out.keys().filter(|x| x.0 == r);
-                        let list = was.carried.entity_order().list(Some(r));
-                        faces
-                            .filter_map(|x| list.iter().position(|&l| l == Listed::Face(x.1)))
-                            .filter(|&i| i < place)
-                            .count()
-                    });
+                    let gone = || {
+                        let faces = out.out.range((r, 0)..=(r, usize::MAX));
+                        let mut faces: HashSet<usize> = faces.map(|x| x.0 .1).collect();
+                        let list = was.carried.entity_order().list(Some(r)).iter();
+                        (list.enumerate())
+                            .filter(|(_, l)| matches!(l, Listed::Face(f) if faces.remove(f)))
+                            .map(|(i, _)| i)
+                            .collect()
+                    };
+                    self.lists_outlast(&mut lists, r, (before, after), gone);
                 }
             }
         }
+        let mut gone: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &(run, face) in out.out.keys() {
+            gone.entry(run).or_default().push(face);
+        }
         self.constants_outlast(was, now, |run, face| {
-            let before = out.out.range((run, 0)..(run, face)).count();
-            (!out.leaves_out((run, face))).then_some(face.saturating_sub(before))
+            let gone = gone.get(&run).map_or(&[][..], Vec::as_slice);
+            // The search ends at the face itself where it is gone.
+            let before = gone.binary_search(&face).err()?;
+            Some(face.saturating_sub(before))
         });
     }
 
     /// [`Self::outlast`] for the edges without vertices and those no list
     /// names, of the run at `run`, whose container has the second of
-    /// `prints` for the first. `gone` says how many of the first entities of
-    /// its list are left out.
+    /// `prints` for the first. `gone` gives the places in its list of the
+    /// entities left out, in order.
     fn lists_outlast(
         &mut self,
-        model: &RawModel,
+        lists: &mut ListsNow<'_>,
         run: usize,
         (before, after): (u64, u64),
-        gone: impl Fn(usize) -> usize,
+        gone: impl Fn() -> Vec<usize>,
     ) {
         let entities = Arc::make_mut(&mut self.opaque.entities);
         let field = OpaqueField::EdgeWithoutVertices;
-        let of_run = |k: &&(OpaqueField, u64, u32)| k.0 == field && k.1 == before;
-        let mut places: Vec<u32> = entities.keys().filter(of_run).map(|k| k.2).collect();
+        let mut places = lists.endless.remove(&before).unwrap_or_default();
         places.sort_unstable();
+        places.dedup();
+        let gone = if places.is_empty() {
+            Vec::new()
+        } else {
+            gone()
+        };
         for (k, place) in places.into_iter().enumerate() {
             // The first `k` of the records before it are edges like it.
             let entities_before = (place as usize).saturating_sub(k);
             if let Some(edge) = entities.remove(&(field, before, place)) {
-                let gone = u32::try_from(gone(entities_before)).unwrap_or(u32::MAX);
-                let place = place.saturating_sub(gone);
+                let gone = gone.partition_point(|&i| i < entities_before);
+                let place = place.saturating_sub(u32::try_from(gone).unwrap_or(u32::MAX));
                 entities.insert((field, after, place), edge);
+                lists.endless.entry(after).or_default().push(place);
             }
         }
         let field = OpaqueField::UnlistedEdges;
         if let Some(OpaqueValue::Unlisted(mut read)) = entities.remove(&(field, before, 0)) {
             // One that no face left uses has no place but the list.
-            let used = edges_used(model, run);
+            let used = lists.edges_used(run);
             read.places.retain(|e| used.contains(e));
             if !read.places.is_empty() {
                 entities.insert((field, after, 0), OpaqueValue::Unlisted(read));
@@ -505,13 +624,48 @@ impl Carried {
     }
 }
 
-/// The edges the faces of the run at `run` are written with.
-fn edges_used(model: &RawModel, run: usize) -> HashSet<usize> {
+/// What the lists of the containers of a model hold beside its entities.
+struct ListsNow<'a> {
+    model: &'a RawModel,
+    /// The places of the edges without vertices, by the print of their
+    /// container.
+    endless: HashMap<u64, Vec<u32>>,
+    /// Made for the first container with edges no list names.
+    loops: Option<LoopsNow>,
+}
+
+impl<'a> ListsNow<'a> {
+    fn of(carried: &Carried, model: &'a RawModel) -> ListsNow<'a> {
+        let mut endless: HashMap<_, Vec<u32>> = HashMap::new();
+        for &(field, print, place) in carried.opaque.entities.keys() {
+            if field == OpaqueField::EdgeWithoutVertices {
+                endless.entry(print).or_default().push(place);
+            }
+        }
+        ListsNow {
+            model,
+            endless,
+            loops: None,
+        }
+    }
+
+    /// The edges the faces of the run at `run` are written with.
+    fn edges_used(&mut self, run: usize) -> HashSet<usize> {
+        let model = self.model;
+        let loops = self
+            .loops
+            .get_or_insert_with(|| model.carried.loops_now(model));
+        edges_used(model, run, loops)
+    }
+}
+
+/// The edges the faces of the run at `run` are written with, `now` being the
+/// uses read for its loops.
+fn edges_used(model: &RawModel, run: usize, now: &LoopsNow) -> HashSet<usize> {
     let Some(run_held) = model.geometry.get(run) else {
         return HashSet::new();
     };
     let mesh = &run_held.mesh;
-    let now = model.carried.loops_now(model);
     let by_ends = crate::stream_build::edges_by_ends(&mesh.edges);
     let mut used = HashSet::new();
     for (f, face) in mesh.faces.iter().enumerate() {
@@ -954,5 +1108,174 @@ mod tests {
         cut.face_mut(far).unwrap().reverse().unwrap();
         let (back, lost) = written(&cut, Release::R2017);
         assert_eq!((held(&back), lost), (vec![], 3));
+    }
+
+    /// A model of one square with `n` square holes, each loop with uses of
+    /// its own, those of the holes traded so that they do not close if
+    /// `open`.
+    fn with_holes(n: usize, open: bool) -> Model {
+        let square = |x: f64, y: f64, d: f64| {
+            [
+                [x, y, 0.0],
+                [x + d, y, 0.0],
+                [x + d, y + d, 0.0],
+                [x, y + d, 0.0],
+            ]
+        };
+        let mut m = Model::new();
+        let side = 2.0 * n as f64 + 2.0;
+        m.add_face(Entities::Root, &square(0.0, 0.0, side), &[])
+            .unwrap();
+        let r = m.raw.geometry.len() - 1;
+        let mesh = &mut m.raw.geometry[r].mesh;
+        let edge = mesh.edges[0];
+        for k in 0..n {
+            let first = mesh.vertices.len() as u32;
+            let at = 2.0 * k as f64 + 1.0;
+            let mut corners = square(at, at, 1.0);
+            corners.reverse();
+            mesh.vertices.extend(corners);
+            mesh.vertex_pids.extend([0; 4]);
+            for i in 0..4 {
+                let mut e = edge;
+                e.pid = 1000 + first + i;
+                (e.v0, e.v1) = (first + i, first + (i + 1) % 4);
+                mesh.edges.push(e);
+            }
+            mesh.faces[0].holes.push((first..first + 4).collect());
+        }
+        let by_ends = crate::stream_build::edges_by_ends(&mesh.edges);
+        let mut odd = OddLoops::new();
+        for at in 0..=n {
+            let ring = rings(&mesh.faces[0]).nth(at).unwrap();
+            let mut uses = crate::stream_build::derived_uses(ring, &mesh.edges, &by_ends);
+            if open && at > 0 {
+                uses.swap(1, 2);
+                let ends = |&(e, dir): &(u32, u8)| {
+                    let e = &mesh.edges[e as usize];
+                    ([e.v0, e.v1], dir)
+                };
+                let ends: Vec<_> = uses.iter().map(ends).collect();
+                mesh.faces[0].holes[at - 1] = crate::mesh::ring_as_stored(&ends).unwrap();
+            }
+            odd.push((0, at as u32, uses));
+        }
+        let (mut last, mut kept) = (0, Vec::new());
+        keep(mesh, &odd, &mut last, &mut kept);
+        m.raw.carried.read_loop_uses(kept);
+        m
+    }
+
+    /// Holes in another order than read each look for their own uses.
+    #[test]
+    fn the_uses_of_many_holes_in_another_order_are_found_in_linear_time() {
+        let make = |n: usize| {
+            let mut m = with_holes(n, false);
+            let r = root(&m.raw);
+            m.raw.geometry[r].mesh.faces[0].holes.reverse();
+            m
+        };
+        crate::growth::assert_near_linear(150, make, |m| {
+            let now = m.raw.carried.loops_now(&m.raw);
+            let r = root(&m.raw);
+            let n = m.raw.geometry[r].mesh.faces[0].holes.len();
+            assert_eq!(now.held.len(), n + 1);
+            assert!(now.is_whole((r, 0)));
+            assert_eq!(now.held[&(r, 0, 1)].from as usize, n);
+        });
+    }
+
+    /// Open holes in another order than read, whose edges have other ids,
+    /// are each still a loop read open.
+    #[test]
+    fn many_open_holes_with_other_edges_are_told_in_linear_time() {
+        let make = |n: usize| {
+            let mut m = with_holes(n, true);
+            let r = root(&m.raw);
+            let mesh = &mut m.raw.geometry[r].mesh;
+            mesh.faces[0].holes.reverse();
+            mesh.edges.iter_mut().for_each(|e| e.pid += 1 << 20);
+            m
+        };
+        crate::growth::assert_near_linear(150, make, |m| {
+            let now = m.raw.carried.loops_now(&m.raw);
+            let r = root(&m.raw);
+            let n = m.raw.geometry[r].mesh.faces[0].holes.len();
+            assert!(now.held.is_empty() && !now.is_open((r, 0), 0));
+            assert!((1..=n).all(|at| now.is_open((r, 0), at)));
+        });
+    }
+
+    /// A loop can name many edges of one id between the same points.
+    #[test]
+    fn the_uses_of_many_equal_edges_are_kept_in_linear_time() {
+        let make = |n: usize| {
+            let mut m = open_square();
+            let r = root(&m.raw);
+            let mesh = &mut m.raw.geometry[r].mesh;
+            mesh.edges = vec![mesh.edges[0]; n];
+            mesh.clone()
+        };
+        crate::growth::assert_near_linear(8_000, make, |mesh| {
+            let n = mesh.edges.len();
+            let uses = (0..n as u32).map(|e| (e, 1)).collect();
+            let (mut last, mut kept) = (0, Vec::new());
+            keep(mesh, &vec![(0, 0, uses)], &mut last, &mut kept);
+            let nth: Vec<u32> = kept[0].2.uses.iter().map(|u| u.nth.0).collect();
+            assert!(nth.iter().copied().eq(0..n as u32));
+        });
+    }
+
+    /// Many edges without vertices in a list many faces are left out of.
+    #[test]
+    fn many_edges_without_vertices_outlast_many_faces_in_linear_time() {
+        let make = |n: usize| {
+            let mut m = Model::new();
+            for k in 0..n {
+                let x = 20.0 * k as f64;
+                let square = [[x, 0.0, 0.0], [x + 9.0, 0.0, 0.0], [x + 9.0, 9.0, 0.0]];
+                m.add_face(Entities::Root, &square, &[]).unwrap();
+            }
+            let options = WriteOptions::new().release(Release::R2017);
+            let mut m = Model::parse(&m.to_bytes(&options).unwrap().bytes).unwrap();
+            let r = root(&m.raw);
+            let print = crate::archive_build::container_prints(&m.raw)[r];
+            let listed = m.raw.carried.entity_order().list(Some(r)).len();
+            assert_eq!(listed, 4 * n);
+            for k in 0..n {
+                let edge = crate::carried::EndlessEdge {
+                    pid: 1_000_000 + k as u32,
+                    flags: 0x06,
+                    layer: 0,
+                    material: 0,
+                };
+                let place = (listed + k) as u32;
+                let field = OpaqueField::EdgeWithoutVertices;
+                let carried = &mut m.raw.carried;
+                carried.read_opaque_entity(field, print, place, OpaqueValue::Edge(edge));
+            }
+            // Every other face is out.
+            let mut out = LoopsNow::default();
+            for f in (0..n).step_by(2) {
+                out.out.insert((r, f), Default::default());
+            }
+            let mut left = m.clone();
+            left.take_faces(out.out.keys().copied());
+            let left = left.into_raw();
+            (m, left, out, r)
+        };
+        crate::growth::assert_near_linear(60, make, |(m, left, out, r)| {
+            let mut carried = m.raw.carried.clone();
+            carried.outlast(&m.raw, left, out);
+            let print = crate::archive_build::container_prints(left)[*r];
+            let n = m.raw.geometry[*r].mesh.faces.len();
+            let held = |k: usize| {
+                let place = (4 * n + k - n.div_ceil(2)) as u32;
+                let key = (OpaqueField::EdgeWithoutVertices, print, place);
+                matches!(carried.opaque.entities.get(&key),
+                    Some(OpaqueValue::Edge(e)) if e.pid == 1_000_000 + k as u32)
+            };
+            assert!((0..n).all(held));
+        });
     }
 }

@@ -1872,7 +1872,9 @@ fn container(
                 });
                 if let Some(mut held) = held {
                     // Held in the order of a stream file.
-                    held.rotate_left(1);
+                    if !held.is_empty() {
+                        held.rotate_left(1);
+                    }
                     let place = u32::try_from(rings.len()).unwrap_or(u32::MAX);
                     held_uses.push((place, held));
                 }

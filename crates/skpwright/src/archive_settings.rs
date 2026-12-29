@@ -927,14 +927,11 @@ pub(crate) fn watermark_ids(
     zip: &dyn crate::zip::Entries,
     object_ids: &mut crate::ObjectIds,
 ) {
+    let mut held = crate::ids::HeldWatermarks::new();
     for (w, name, image) in watermark_records(top, zip) {
-        // Each is held against those before it.
-        if zip.budget().charge(object_ids.watermarks.len()).is_err() {
-            return;
-        }
         if let Ok(id) = entity_id(&w) {
             let print = crate::carried::watermark_print_of(None, &name, image);
-            object_ids.push_watermark_print(print, id);
+            object_ids.push_watermark(print, id, &mut held);
         }
     }
 }

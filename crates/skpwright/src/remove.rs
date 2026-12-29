@@ -15,10 +15,10 @@ use crate::tables::{Elem, Table};
 use crate::weld::pair;
 use crate::{
     ClassificationId, CurveId, DefinitionId, DefinitionKind, DimensionId, EdgeId, Entities,
-    EntityId, EnvironmentId, Error, FaceId, FontId, GeometryRun, GuideId, GuidePointId,
-    HatchPatternId, ImageId, InstanceId, LayerFolder, LayerFolderId, LayerId, MaterialId, Model,
-    Owner, OwnerId, PolylineId, ProcedureId, RadialDimensionId, RawModel, SceneId, SceneProperties,
-    SectionPlaneId, SnapId, StyleId, TextId, WatermarkId,
+    EntityId, EnvironmentId, Error, FaceId, FontId, GuideId, GuidePointId, HatchPatternId, ImageId,
+    InstanceId, LayerFolder, LayerFolderId, LayerId, MaterialId, Model, Owner, OwnerId, PolylineId,
+    ProcedureId, RadialDimensionId, RawModel, SceneId, SceneProperties, SectionPlaneId, SnapId,
+    StyleId, TextId, WatermarkId,
 };
 
 /// The positions taken out of one list, in order.
@@ -281,6 +281,14 @@ pub(crate) struct Ids {
     pub(crate) all: HashSet<u32>,
     /// With the run each was in.
     by_run: HashSet<(usize, u32)>,
+}
+
+/// The vertices that stay of those with an id something taken had.
+#[derive(Default)]
+struct StayingVertices {
+    /// By run.
+    of_run: HashSet<(usize, u32)>,
+    any: HashSet<u32>,
 }
 
 /// The pairs of vertices the rings of a face join.
@@ -607,9 +615,30 @@ impl Model {
         ids
     }
 
+    /// The run and id of each vertex that stays, of those of an id in `ids`.
+    fn staying_vertices(&self, taken: &Removal, ids: &Ids) -> StayingVertices {
+        let mut out = StayingVertices::default();
+        for (r, held) in self.raw.geometry.iter().enumerate() {
+            for (i, &pid) in held.mesh.vertex_pids.iter().enumerate() {
+                if ids.all.contains(&pid) && taken.owner(Owner::Vertex(r, i)).is_some() {
+                    out.of_run.insert((r, pid));
+                    out.any.insert(pid);
+                }
+            }
+        }
+        out
+    }
+
     /// Whether an entity that stays, a vertex or not, has an id: of a run,
-    /// or of the whole model.
-    fn stays_with_pid(&self, taken: &Removal, run: Option<usize>, pid: u32) -> bool {
+    /// or of the whole model. `vertices` are the
+    /// [`staying_vertices`](Self::staying_vertices).
+    fn stays_with_pid(
+        &self,
+        taken: &Removal,
+        vertices: &StayingVertices,
+        run: Option<usize>,
+        pid: u32,
+    ) -> bool {
         let of_run = |p: &&Place| {
             let r = if p.kind.is_annotation() {
                 let within = self.entities_of_map(p.list);
@@ -619,14 +648,11 @@ impl Model {
             };
             run.is_none() || r == run
         };
-        let vertex = |(r, held): (usize, &GeometryRun)| {
-            let mut found = held.mesh.vertex_pids.iter().enumerate();
-            found.any(|(i, &p)| p == pid && taken.owner(Owner::Vertex(r, i)).is_some())
+        let vertex = match run {
+            Some(r) => vertices.of_run.contains(&(r, pid)),
+            None => vertices.any.contains(&pid),
         };
-        self.staying(taken, pid).any(|p| of_run(&p))
-            || (self.raw.geometry.iter().enumerate())
-                .filter(|x| run.is_none_or(|r| r == x.0))
-                .any(vertex)
+        vertex || self.staying(taken, pid).any(|p| of_run(&p))
     }
 
     /// Take out of the lists that hold ids those that name nothing that
@@ -654,6 +680,9 @@ impl Model {
         });
         let mut inactive = Vec::new();
         let mut pairs = Vec::new();
+        // Each id once, however many relationships name it.
+        let mut vertices = None;
+        let mut stays = HashMap::new();
         for (r, run) in raw.geometry.iter().enumerate() {
             if let Some(cut) = taken.runs.get(&r) {
                 let active = run.active_section;
@@ -665,13 +694,14 @@ impl Model {
             if taken.gone_runs.has(r) {
                 continue;
             }
-            let dead = |pid: u32| {
-                ids.all.contains(&pid)
-                    && if ids.by_run.contains(&(r, pid)) {
-                        !self.stays_with_pid(taken, Some(r), pid)
-                    } else {
-                        !self.stays_with_pid(taken, None, pid)
-                    }
+            let mut dead = |pid: u32| {
+                ids.all.contains(&pid) && {
+                    let run = ids.by_run.contains(&(r, pid)).then_some(r);
+                    let vertices =
+                        vertices.get_or_insert_with(|| self.staying_vertices(taken, ids));
+                    let stays = stays.entry((run, pid));
+                    !*stays.or_insert_with(|| self.stays_with_pid(taken, vertices, run, pid))
+                }
             };
             let lost = Cut::of(&run.relationships, |pair| pair.iter().any(|&p| dead(p)));
             if !lost.is_empty() {
@@ -1468,11 +1498,20 @@ impl Model {
     ) -> Result<(), Error> {
         self.carry(|m| m.detach_anchors(&taken, None));
         let ids = self.taken_ids(&taken);
+        let mut vertices = None;
+        let mut stays = HashMap::new();
         for &run in taken.runs.keys() {
             let held = &self.raw.geometry[run].relationships;
             let lost = Cut::of(held, |pair| {
-                let gone = |&pid: &u32| ids.all.contains(&pid);
-                (pair.iter()).any(|p| gone(p) && !self.stays_with_pid(&taken, Some(run), *p))
+                (pair.iter()).any(|&p| {
+                    ids.all.contains(&p) && {
+                        let vertices =
+                            vertices.get_or_insert_with(|| self.staying_vertices(&taken, &ids));
+                        let stays = stays.entry((run, p));
+                        !*stays
+                            .or_insert_with(|| self.stays_with_pid(&taken, vertices, Some(run), p))
+                    }
+                })
             });
             if !lost.is_empty() {
                 lost.list(&mut self.raw.geometry[run].relationships);
@@ -1528,6 +1567,10 @@ impl Model {
             )
             .0
         });
+        let mut place_of = HashMap::new();
+        for (i, folder) in folders.iter().flatten().enumerate() {
+            place_of.entry(folder.as_str()).or_insert(i);
+        }
         let mut shared = HashSet::new();
         for (m, pbr) in &raw.features.material_pbr {
             for t in crate::archive_build_features::slots_of(pbr)
@@ -1538,8 +1581,8 @@ impl Model {
                     continue;
                 };
                 let folder = crate::archive_build_features::member_of(&t.path).map(|x| x.0);
-                let host = (folders.iter().flatten())
-                    .position(|f| Some(f.as_str()) == folder)
+                let host = folder
+                    .and_then(|f| place_of.get(f).copied())
                     .filter(|&i| crate::edit::material_name(&raw.materials[i]) == name);
                 match host {
                     Some(host) if host != *m => {
@@ -1552,12 +1595,18 @@ impl Model {
                 }
             }
         }
+        let mut first_of = HashMap::new();
+        if !shared.is_empty() {
+            for (i, material) in raw.materials.iter().enumerate() {
+                first_of
+                    .entry(crate::edit::material_name(material))
+                    .or_insert(i);
+            }
+        }
         for (name, m) in shared {
-            let mut named = (raw.materials.iter().enumerate())
-                .filter(|x| crate::edit::material_name(x.1) == name)
-                .map(|x| x.0);
-            if !named.clone().any(|i| i == m) {
-                used.extend(named.next());
+            let own = raw.materials.get(m).map(crate::edit::material_name);
+            if own != Some(name) {
+                used.extend(first_of.get(name));
             }
         }
         let unused = Cut((0..raw.materials.len())
@@ -1901,5 +1950,49 @@ mod tests {
                 assert_eq!(x.2, before[&id].2);
             }
         }
+    }
+
+    /// Many vertices beside many relationships that name what goes.
+    #[test]
+    fn many_relationships_of_a_moved_and_a_removed_placement_cost_linear_time() {
+        let make = |n: usize| {
+            let mut m = Model::new();
+            let kind = crate::DefinitionKind::Component;
+            let [a, b] = ["A", "B"].map(|name| m.add_definition(name, kind).unwrap());
+            let place = crate::Transform::IDENTITY;
+            let i = m.add_instance(Entities::Root, a, place).unwrap();
+            m.add_edge(Entities::Definition(a), [0.0; 3], [1.0, 0.0, 0.0])
+                .unwrap();
+            m.add_edge(Entities::Definition(b), [0.0; 3], [1.0, 0.0, 0.0])
+                .unwrap();
+            m.add_edge(Entities::Root, [0.0; 3], [1.0, 0.0, 0.0])
+                .unwrap();
+            let pid = m.instance(i).unwrap().persistent_id();
+            let mut raw = m.into_raw();
+            let run = (raw.geometry.iter_mut())
+                .find(|r| r.def_index.is_none())
+                .unwrap();
+            for k in 0..n as u32 {
+                run.mesh.vertices.push([f64::from(k) + 2.0, 0.0, 0.0]);
+                run.mesh.vertex_pids.push(1_000_000 + k);
+                run.relationships.push([pid, 1_000_000 + k]);
+            }
+            Model::from_raw(raw)
+        };
+        let root = |m: &Model| {
+            let held = m.raw.geometry.iter().find(|r| r.def_index.is_none());
+            held.unwrap().relationships.len()
+        };
+        crate::growth::assert_near_linear(3_000, make, |m| {
+            let b = m.definitions().nth(1).unwrap();
+            let i = m.instances(Entities::Root).next().unwrap();
+            m.move_instance(i, Entities::Definition(b)).unwrap();
+            assert_eq!(root(m), 0);
+        });
+        crate::growth::assert_near_linear(3_000, make, |m| {
+            let i = m.instances(Entities::Root).next().unwrap();
+            m.remove_instance(i).unwrap();
+            assert_eq!(root(m), 0);
+        });
     }
 }

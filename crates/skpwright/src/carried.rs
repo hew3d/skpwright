@@ -442,9 +442,9 @@ impl AsRead {
 
     /// Whether the records the writer gives the text of `model` with the
     /// id of `read` are those read.
-    fn written_alike(&self, model: &RawModel, read: &TextRecords) -> bool {
-        let now = (model.texts.iter()).find(|x| read.pid != 0 && x.pid == read.pid);
-        now.is_some_and(|x| {
+    /// `texts` are the first of each id but 0.
+    fn written_alike(&self, texts: &HashMap<u32, &crate::Text>, read: &TextRecords) -> bool {
+        texts.get(&read.pid).is_some_and(|x| {
             let (word, tail) = self
                 .text(x)
                 .map_or((Some(x.leader_hidden as u32), true), |r| (r.word, r.tail));
@@ -463,8 +463,12 @@ impl AsRead {
         }
         if !self.texts.is_empty() {
             let held: HashSet<u64> = model.texts.iter().map(text_print).collect();
+            let mut by_pid = HashMap::new();
+            for x in model.texts.iter().filter(|x| x.pid != 0) {
+                by_pid.entry(x.pid).or_insert(x);
+            }
             let changed = (self.texts.iter())
-                .filter(|(k, read)| !held.contains(k) && !self.written_alike(model, read));
+                .filter(|(k, read)| !held.contains(k) && !self.written_alike(&by_pid, read));
             lost = lost.saturating_add(changed.count());
         }
         lost
@@ -619,6 +623,14 @@ fn places_by_name<T>(
     places(&was, &now)
 }
 
+/// The first record read of each whole watermark, by its print.
+type KnownRecords = HashMap<Print, WatermarkRecord>;
+
+fn known_records(read: &[(Print, WatermarkRecord, Print)]) -> KnownRecords {
+    let read = read.iter().rev();
+    read.map(|&(_, record, whole)| (whole, record)).collect()
+}
+
 /// [`places_by_name`] of the records kept of watermarks, which have their
 /// name and image in common. A record belongs to a watermark equal to it in
 /// all, the one at its place before another. Those left belong to the
@@ -627,7 +639,7 @@ fn record_places(
     read: &[(usize, Kept<(WatermarkRecord, Print)>)],
     guid: Option<&str>,
     list: &[Watermark],
-    known: &[(Print, WatermarkRecord, Print)],
+    known: &KnownRecords,
 ) -> Vec<Option<usize>> {
     let wholes: Vec<Print> = list.iter().map(whole_watermark_print).collect();
     let mut out = vec![None; read.len()];
@@ -640,13 +652,15 @@ fn record_places(
             }
         }
     }
+    // The places left of each watermark, the first last.
+    let mut free: HashMap<Print, Vec<usize>> = HashMap::new();
+    for (at, (whole, used)) in wholes.iter().zip(&used).enumerate().rev() {
+        if !used {
+            free.entry(*whole).or_default().push(at);
+        }
+    }
     for (out, (_, kept)) in out.iter_mut().zip(read).filter(|(out, _)| out.is_none()) {
-        let mut free = wholes.iter().zip(&mut used).enumerate();
-        let found = free.find(|(_, (whole, used))| !**used && **whole == kept.value.1);
-        *out = found.map(|(at, (_, used))| {
-            *used = true;
-            at
-        });
+        *out = free.get_mut(&kept.value.1).and_then(Vec::pop);
     }
     let was: Vec<(usize, Print)> = (out.iter().zip(read))
         .filter(|(out, _)| out.is_none())
@@ -655,8 +669,7 @@ fn record_places(
     // The print of a whole watermark is that of no name and image.
     let now: Vec<Print> = (list.iter().zip(&wholes))
         .map(|(w, whole)| {
-            let as_read = known.iter().any(|(_, _, read)| read == whole);
-            if as_read {
+            if known.contains_key(whole) {
                 *whole
             } else {
                 watermark_print(guid, w)
@@ -1414,9 +1427,12 @@ fn up_print(camera: &Camera) -> Print {
 /// What the stored word of the scene at `index` belongs to: its saved
 /// properties and stream flags, and whether it saves the environment, which
 /// a setter changes without changing the word.
-fn word_print(model: &RawModel, index: usize) -> Option<Print> {
+///
+/// `unsaved` holds the scenes that do not save the environment
+/// ([`RawModel::unsaved_environments`]).
+fn word_print(model: &RawModel, index: usize, unsaved: &HashSet<usize>) -> Option<Print> {
     let scene = model.scenes.get(index)?;
-    let unsaved = (model.features.scene_environment.iter()).any(|(i, p)| *i == index && !p.saved);
+    let unsaved = unsaved.contains(&index);
     Some(Print::of(&(scene.saved.0, scene.stream_flags, unsaved)))
 }
 
@@ -1459,6 +1475,9 @@ fn current_text_print(
 fn layer_preview_print(layer: &Layer) -> Print {
     Print::of(&(&layer.name, layer.rgba))
 }
+
+/// The keys of the pairs of option sets, by the name of the set.
+pub(crate) type OptionPairs = HashMap<String, HashSet<String>>;
 
 /// The attributes, units and animation of a model, which the option sets
 /// hold between them.
@@ -1744,7 +1763,7 @@ pub(crate) fn replaced_note(family: CarriedFamily, count: usize) -> Note {
 pub struct Carried {
     /// The watermarks a stream file holds the keep-aspect-ratio byte of
     /// set while they are not stretched (§10.8).
-    hidden_aspect: Vec<Print>,
+    hidden_aspect: HashSet<Print>,
     /// How many image records of the same bytes are before that of a
     /// watermark or of each material of one name and image, where any is.
     image_copies: HashMap<Print, Vec<u32>>,
@@ -2089,12 +2108,13 @@ impl Carried {
     /// Keeps the saved words of the scenes of `model`, read from a stream
     /// file of 2018 to 2020, that the writer would not derive.
     pub(crate) fn read_scene_words(&mut self, model: &RawModel) {
+        let unsaved = model.unsaved_environments();
         for (i, scene) in model.scenes.iter().enumerate() {
             let value = scene.saved.0;
-            if model.newer_scene_word(i, true) == value {
+            if model.newer_scene_word(i, true, &unsaved) == value {
                 continue;
             }
-            if let Some(print) = word_print(model, i) {
+            if let Some(print) = word_print(model, i, &unsaved) {
                 self.scene_words.insert(i, Kept { print, value });
             }
         }
@@ -2462,21 +2482,20 @@ impl Carried {
 
     /// The stored transparency of `material`, the one at `index`, while its
     /// name, colors and opacity are as read. In an archive write, which
-    /// gives the model's `features`, an unused value that the material's
-    /// physically based properties hold too is theirs; a stream file has no
-    /// place for theirs.
+    /// gives the material's physically based properties `pbr`, an unused
+    /// value that these hold too is theirs; a stream file has no place for
+    /// theirs.
     pub(crate) fn transparency(
         &self,
         index: usize,
         material: &Material,
-        features: Option<&Features>,
+        pbr: Option<&crate::PbrMaterial>,
     ) -> Option<Transparency> {
         let kept = self.material_transparency.get(&index)?;
         let (Material::Solid { opacity, .. } | Material::Textured { opacity, .. }) = material;
-        let pbr = features.and_then(|f| f.material_pbr.iter().find(|(m, _)| *m == index));
         let theirs = kept.value.flag != 1
             && *opacity >= 1.0
-            && pbr.is_some_and(|(_, p)| {
+            && pbr.is_some_and(|p| {
                 p.trans_unused.unwrap_or(1.0).to_bits() != kept.value.value.to_bits()
             });
         (!theirs && kept.print == transparency_print(material)).then_some(kept.value)
@@ -2488,10 +2507,10 @@ impl Carried {
         &self,
         index: usize,
         material: &Material,
-        features: Option<&Features>,
+        pbr: Option<&crate::PbrMaterial>,
     ) -> Option<Transparency> {
         let kept = self.material_transparency.get(&index)?;
-        (self.transparency(index, material, features).is_none()).then_some(kept.value)
+        (self.transparency(index, material, pbr).is_none()).then_some(kept.value)
     }
 
     /// `dictionaries` are those the block reads as.
@@ -2739,10 +2758,10 @@ impl Carried {
     /// to a record read is of that, wherever it is listed now, and an edited
     /// one is of its own unless another watermark is equal to that still.
     fn follow_watermark_records(&mut self, model: &RawModel) {
-        let known = &self.watermarks_read;
-        if known.is_empty() {
+        if self.watermarks_read.is_empty() {
             return;
         }
+        let known = &known_records(&self.watermarks_read);
         let records = &mut self.watermark_records;
         follow_watermarks(records, model, |read, guid, list| {
             record_places(read, guid, list, known)
@@ -2758,7 +2777,7 @@ impl Carried {
                 let own = (records.get(&(document, i))).filter(|k| k.value.1 == whole);
                 if let Some(own) = own {
                     held.insert(own.value.0.slot);
-                } else if let Some(&(_, record, _)) = known.iter().find(|r| r.2 == whole) {
+                } else if let Some(&record) = known.get(&whole) {
                     held.insert(record.slot);
                     let print = watermark_print(guid, w);
                     let value = (record, whole);
@@ -2774,13 +2793,10 @@ impl Carried {
         });
     }
 
-    /// Whether the file held several records of the name and image of
-    /// `watermark`.
-    pub(crate) fn has_watermark_records(&self, watermark: &Watermark) -> bool {
-        !self.watermarks_read.is_empty() && {
-            let print = watermark_print(None, watermark);
-            self.watermarks_read.iter().any(|r| r.0 == print)
-        }
+    /// The names and images ([`watermark_print`]) of the watermarks the file
+    /// held several records of.
+    pub(crate) fn several_records(&self) -> HashSet<Print> {
+        self.watermarks_read.iter().map(|r| r.0).collect()
     }
 
     /// The record the watermark at `index` of the list of `document` was
@@ -2797,7 +2813,7 @@ impl Carried {
     }
 
     pub(crate) fn read_hidden_aspect(&mut self, prints: Vec<Print>) {
-        self.hidden_aspect = prints;
+        self.hidden_aspect = prints.into_iter().collect();
     }
 
     /// Whether `watermark` was read with the hidden keep-aspect-ratio byte
@@ -2869,7 +2885,10 @@ impl Carried {
     /// now, before one is removed. What has no place keeps its key.
     pub(crate) fn place_watermarks(&mut self, list: &[Watermark]) {
         place_current(&mut self.watermark_images, list, places_by_name);
-        let known = &self.watermarks_read;
+        if self.watermark_records.is_empty() {
+            return;
+        }
+        let known = &known_records(&self.watermarks_read);
         place_current(&mut self.watermark_records, list, |read, guid, list| {
             record_places(read, guid, list, known)
         });
@@ -3469,7 +3488,10 @@ impl Carried {
         retain(&mut c.camera_ups, |&site| {
             camera_at(model, site).map(up_print)
         });
-        retain(&mut c.scene_words, |&i| word_print(model, i));
+        if !c.scene_words.is_empty() {
+            let unsaved = model.unsaved_environments();
+            retain(&mut c.scene_words, |&i| word_print(model, i, &unsaved));
+        }
         retain(&mut c.definition_ids, |&i| {
             model.definitions.get(i).map(definition_print)
         });
@@ -3928,18 +3950,20 @@ impl Carried {
     }
 
     /// Whether a pair the option sets of the file held, by its set and key,
-    /// is not among `written`. Asked of what was read, so that the pairs of
-    /// a set an edit replaced count too; a pair whose value follows the
-    /// model is there under its key.
-    pub(crate) fn loses_option_pairs(&self, written: &HashSet<(String, String)>) -> bool {
-        let sets = (self.option_sets.iter()).flat_map(|k| &k.value);
-        let archive =
-            sets.flat_map(|(name, set)| option_keys(set).map(move |key| (name.clone(), key)));
-        let stream = (self.stream_option_sets().iter()).flat_map(|s| {
-            let name = s.name.text();
-            (s.entries.iter()).map(move |e| (name.clone(), e.key.text()))
-        });
-        archive.chain(stream).any(|pair| !written.contains(&pair))
+    /// is not among `written`, the keys by the name of their set. Asked of
+    /// what was read, so that the pairs of a set an edit replaced count too;
+    /// a pair whose value follows the model is there under its key.
+    pub(crate) fn loses_option_pairs(&self, written: &OptionPairs) -> bool {
+        // The name is looked up once for each set, however many it holds.
+        fn lost(written: Option<&HashSet<String>>, mut keys: impl Iterator<Item = String>) -> bool {
+            keys.any(|key| written.is_none_or(|w| !w.contains(&key)))
+        }
+        let mut sets = (self.option_sets.iter()).flat_map(|k| &k.value);
+        sets.any(|(name, set)| lost(written.get(name), option_keys(set)))
+            || (self.stream_option_sets().iter()).any(|s| {
+                let keys = s.entries.iter().map(|e| e.key.text());
+                lost(written.get(&s.name.text()), keys)
+            })
     }
 
     /// The option sets as read; empty where none are carried.

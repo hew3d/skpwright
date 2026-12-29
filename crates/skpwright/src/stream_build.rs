@@ -290,14 +290,30 @@ impl Pids {
     }
 }
 
-/// An image object written.
-#[derive(Clone, Copy)]
+/// The image objects written of the same bytes: the id and the quality of
+/// the first of each subtype, and the id of each quality of one. A file can
+/// hold any number of them, told apart by which of the records of these bytes
+/// each was in the file read.
+#[derive(Default)]
 struct Written {
-    id: u32,
-    subtype: u32,
-    quality: u32,
-    /// Which of the records of these bytes it was in the file read.
-    copy: u32,
+    /// By that record and the subtype.
+    first: HashMap<(u32, u32), (u32, u32)>,
+    /// By those and the quality.
+    exact: HashMap<(u32, u32, u32), u32>,
+}
+
+impl Written {
+    fn find(&self, copy: u32, subtype: u32, quality: Option<u32>) -> Option<(u32, u32)> {
+        match quality {
+            Some(q) => Some((*self.exact.get(&(copy, subtype, q))?, q)),
+            None => self.first.get(&(copy, subtype)).copied(),
+        }
+    }
+
+    fn add(&mut self, copy: u32, subtype: u32, (id, quality): (u32, u32)) {
+        self.first.entry((copy, subtype)).or_insert((id, quality));
+        (self.exact.entry((copy, subtype, quality))).or_insert(id);
+    }
 }
 
 /// The quality of a JPEG (§8.1).
@@ -309,26 +325,47 @@ enum Quality<'a> {
     Of(OwnerKind, &'a [(ConstOwner, u32)]),
 }
 
-/// What equal watermarks share: the fields other than the numbers.
-type Alike<'m> = (&'m str, &'m str, Option<&'m [u8]>, [u32; 6]);
+/// What equal watermarks share: the text and image, the other fields, the
+/// time, and the bits of the numbers.
+type Alike<'m> = (&'m str, &'m str, Option<&'m [u8]>, [u32; 7], [u64; 2]);
 
-/// Each watermark held, with its owner and its place in the owner's list.
-type Watermarks<'m> = HashMap<Alike<'m>, Vec<(ConstOwner, u32, &'m crate::Watermark)>>;
+/// The places of the watermarks that are one object, by what they share and
+/// the record they were read from.
+type Watermarks<'m> = HashMap<(Alike<'m>, Option<u32>), Vec<WatermarkPlace>>;
 
-fn watermark_like(w: &crate::Watermark) -> Alike<'_> {
-    (
-        &w.name,
-        &w.source_file,
-        w.image_bytes.as_deref(),
-        [
-            w.position,
-            w.tiled as u32,
-            w.stretched as u32,
-            w.keep_aspect_ratio as u32,
-            w.background as u32,
-            w.mask as u32,
-        ],
-    )
+/// The places of the watermarks a value of their image is kept for.
+type KeptImages<'m> = HashMap<u32, HashMap<&'m [u8], Vec<WatermarkPlace>>>;
+
+/// `None` for a watermark that holds a NaN, which equals none.
+fn watermark_like(w: &crate::Watermark) -> Option<Alike<'_>> {
+    // Every field: a new one has to be told apart here.
+    let crate::Watermark {
+        name,
+        source_file,
+        background,
+        tiled,
+        stretched,
+        keep_aspect_ratio,
+        position,
+        mask,
+        blend,
+        scale,
+        image_bytes,
+        time,
+    } = w;
+    // The two zeros are equal.
+    let bits = |x: f64| (!x.is_nan()).then(|| if x == 0.0 { 0 } else { x.to_bits() });
+    let fields = [
+        *position,
+        u32::from(*tiled),
+        u32::from(*stretched),
+        u32::from(*keep_aspect_ratio),
+        u32::from(*background),
+        u32::from(*mask),
+        *time,
+    ];
+    let numbers = [bits(*blend)?, bits(*scale)?];
+    Some((name, source_file, image_bytes.as_deref(), fields, numbers))
 }
 
 struct Builder<'m> {
@@ -339,6 +376,8 @@ struct Builder<'m> {
     listed_items: HashMap<String, HashSet<u32>>,
     /// The first run of each definition (`runs_by_def`).
     run_of_def: HashMap<usize, usize>,
+    /// The model's own.
+    root_run: Option<usize>,
     /// The release the file is written as.
     release: Release,
     next_id: u32,
@@ -394,11 +433,21 @@ struct Builder<'m> {
     beside: Rc<Beside>,
     /// The first page extras of each scene, made at the first scene.
     pages: Option<HashMap<usize, &'m crate::features::PageExtras>>,
-    /// The watermarks of the styles and the current settings, by name and
-    /// image, made at the first one looked for.
+    /// The scenes that do not save the environment, made at the first scene
+    /// of a release whose word says so.
+    unsaved: Option<HashSet<usize>>,
+    /// The watermarks of the styles and the current settings, those that are
+    /// one object together, made at the first one looked for.
     watermarks: Option<Watermarks<'m>>,
+    /// The places of the watermarks a value of their image is kept for, by
+    /// which of the records of its bytes the image is, then by the bytes;
+    /// made at the first image none of whose own places has one.
+    kept_images: Option<KeptImages<'m>>,
+    /// The names and images of the watermarks the file read held several
+    /// records of.
+    several_records: HashSet<crate::carried::Print>,
     /// Images already written that may be shared, by content.
-    dib_of_image: HashMap<Vec<u8>, Vec<Written>>,
+    dib_of_image: HashMap<Vec<u8>, Written>,
     /// The images written as JPEGs for want of a known format, and whether
     /// the last one asked for is such.
     unknown_images: usize,
@@ -1198,6 +1247,15 @@ fn runs_by_def(model: &RawModel) -> HashMap<usize, usize> {
     runs
 }
 
+/// The first run of the definition the ref `defref` names, `runs` being
+/// `runs_by_def`.
+fn run_of_ref(model: &RawModel, runs: &HashMap<usize, usize>, defref: u32) -> Option<usize> {
+    let links = &model.definition_links;
+    let i = links.binary_search_by_key(&defref, |l| l.0).ok()?;
+    let map_index = model.definitions[model.definition_links[i].1].map_index?;
+    runs.get(&map_index).copied()
+}
+
 /// The first run of the definition with `map_index`, from `runs_by_def`.
 #[cfg_attr(
     not(test),
@@ -1730,14 +1788,6 @@ impl<'m> Builder<'m> {
         through: &[u32],
     ) -> Option<(u32, Vec<u32>)> {
         let model = self.model;
-        let run_of_ref = |runs: &HashMap<usize, usize>, defref: u32| -> Option<usize> {
-            let i = model
-                .definition_links
-                .binary_search_by_key(&defref, |l| l.0)
-                .ok()?;
-            let map_index = model.definitions[model.definition_links[i].1].map_index?;
-            runs.get(&map_index).copied()
-        };
         // A definition placed more than once holds the entity once per
         // placement; the path tells which of them the anchor is on. A
         // path the file left short (a step it does not resolve) is
@@ -1747,23 +1797,13 @@ impl<'m> Builder<'m> {
         let mut path = Vec::with_capacity(through.len());
         let mut at = r;
         for &step in through {
-            let Some(run) = model.geometry.get(at) else {
-                break;
-            };
-            let placed = self.placements.entry(at).or_insert_with(|| {
-                let mut first = HashMap::new();
-                for p in &run.placed {
-                    first.entry(p.pid).or_insert(p.defref);
-                }
-                first
-            });
-            let Some(&defref) = placed.get(&step) else {
+            let Some(defref) = self.placed_by(at, step) else {
                 break;
             };
             let Some(&inst) = self.runs.get(at).and_then(|t| t.instances.get(&step)) else {
                 break;
             };
-            let Some(child) = run_of_ref(&self.run_of_def, defref) else {
+            let Some(child) = self.run_of_ref(defref) else {
                 break;
             };
             path.push(inst);
@@ -1793,9 +1833,9 @@ impl<'m> Builder<'m> {
                 depth: 0,
                 own: false,
             };
-            let below = self
-                .below
-                .get_or_insert_with(|| Below::new(model, |d| run_of_ref(&self.run_of_def, d)));
+            let below = self.below.get_or_insert_with(|| {
+                Below::new(model, |d| run_of_ref(model, &self.run_of_def, d))
+            });
             if let Some((run, more)) = below.find(start, pid, holders) {
                 let id = find(&self.runs, run)?;
                 for (run, step) in more {
@@ -2063,15 +2103,12 @@ impl<'m> Builder<'m> {
     fn dib(&mut self, bytes: &[u8], quality: Quality<'_>, copy: u32) -> Ptr {
         let subtype = self.subtype(bytes, quality);
         let wanted = self.quality(subtype, quality);
-        let mut held = self.dib_of_image.get(bytes).into_iter().flatten();
-        let same = |w: &&Written| {
-            w.copy == copy && w.subtype == subtype && wanted.is_none_or(|q| q == w.quality)
-        };
-        if let Some(&w) = held.find(same) {
+        let held = self.dib_of_image.get(bytes);
+        if let Some((id, held)) = held.and_then(|w| w.find(copy, subtype, wanted)) {
             if let Quality::Material(index, None) = quality {
-                self.shared_quality_placed(index, w.quality);
+                self.shared_quality_placed(index, held);
             }
-            return Ptr::Ref(w.id);
+            return Ptr::Ref(id);
         }
         let id = self.id();
         let new = self.new_dib(id, bytes, subtype, wanted);
@@ -2079,12 +2116,7 @@ impl<'m> Builder<'m> {
             if let Body::Dib(d) = &o.body {
                 let (subtype, quality) = (d.subtype, d.quality);
                 let all = self.dib_of_image.entry(bytes.to_vec()).or_default();
-                all.push(Written {
-                    id,
-                    subtype,
-                    quality,
-                    copy,
-                });
+                all.add(copy, subtype, (id, quality));
             }
         }
         new
@@ -2785,36 +2817,10 @@ impl<'m> Builder<'m> {
     /// followed from the run `owner`; a path that resolves from the root
     /// alone is cut to what lies below `owner`, as
     /// `archive_build::locate` does. A step that does not resolve ends it.
-    fn walk_path(&self, owner: Option<usize>, through: &[u32]) -> Vec<u32> {
-        let model = self.model;
-        let follow = |from: Option<usize>| {
-            let mut steps = Vec::with_capacity(through.len());
-            let Some(mut at) = from else {
-                return steps;
-            };
-            for &step in through {
-                let placed =
-                    (model.geometry.get(at)).and_then(|g| g.placed.iter().find(|p| p.pid == step));
-                let id = self.runs.get(at).and_then(|t| t.instances.get(&step));
-                let child = placed.and_then(|p| {
-                    let i = (model.definition_links)
-                        .binary_search_by_key(&p.defref, |l| l.0)
-                        .ok()?;
-                    let def = &model.definitions[model.definition_links[i].1];
-                    let map_index = def.map_index?;
-                    (model.geometry.iter()).position(|r| r.def_index == Some(map_index))
-                });
-                let (Some(&id), Some(child)) = (id, child) else {
-                    break;
-                };
-                steps.push((id, child));
-                at = child;
-            }
-            steps
-        };
-        let mut steps = follow(owner);
+    fn walk_path(&mut self, owner: Option<usize>, through: &[u32]) -> Vec<u32> {
+        let mut steps = self.steps_of(owner, through);
         if steps.len() < through.len() {
-            let from_root = follow(model.geometry.iter().position(|r| r.def_index.is_none()));
+            let from_root = self.steps_of(self.root_run, through);
             if from_root.len() == through.len() {
                 if let Some(k) = from_root.iter().rposition(|s| Some(s.1) == owner) {
                     steps = from_root[k + 1..].to_vec();
@@ -2822,6 +2828,44 @@ impl<'m> Builder<'m> {
             }
         }
         steps.into_iter().map(|s| s.0).collect()
+    }
+
+    /// The steps of `through` that resolve from the run `from` on: the object
+    /// id of each instance and the run of what it places.
+    fn steps_of(&mut self, from: Option<usize>, through: &[u32]) -> Vec<(u32, usize)> {
+        let mut steps = Vec::with_capacity(through.len());
+        let Some(mut at) = from else {
+            return steps;
+        };
+        for &step in through {
+            let id = self.runs.get(at).and_then(|t| t.instances.get(&step));
+            let Some(&id) = id else { break };
+            let child = self.placed_by(at, step).and_then(|d| self.run_of_ref(d));
+            let Some(child) = child else { break };
+            steps.push((id, child));
+            at = child;
+        }
+        steps
+    }
+
+    /// The ref of the definition that the first placement with the id `step`
+    /// of the run `at` places.
+    fn placed_by(&mut self, at: usize, step: u32) -> Option<u32> {
+        let model = self.model;
+        let run = model.geometry.get(at)?;
+        let placed = self.placements.entry(at).or_insert_with(|| {
+            let mut first = HashMap::new();
+            for p in &run.placed {
+                first.entry(p.pid).or_insert(p.defref);
+            }
+            first
+        });
+        placed.get(&step).copied()
+    }
+
+    /// The first run of the definition the ref `defref` names.
+    fn run_of_ref(&self, defref: u32) -> Option<usize> {
+        run_of_ref(self.model, &self.run_of_def, defref)
     }
 
     /// The inventory of the early build of release 7 (§14), written back
@@ -3969,6 +4013,11 @@ impl StyleItems {
     }
 }
 
+/// The first item of each id.
+fn first_items(items: &[StyleItem]) -> HashMap<u32, &StyleItem> {
+    items.iter().rev().map(|i| (i.id, i)).collect()
+}
+
 /// The items written for a record whose items `r` were read, the writer's
 /// own being `derived`: at the release read, the items as read; at another,
 /// the writer's items for that release, each with the value read for its
@@ -3977,10 +4026,11 @@ pub(crate) fn replayed(r: &StyleItems, derived: &[StyleItem], release: Release) 
     if r.release == release {
         return r.items.clone();
     }
+    let read = first_items(&r.items);
     derived
         .iter()
-        .map(|d| match r.items.iter().find(|i| i.id == d.id) {
-            Some(i) if d.id != ITEM_WATERMARKS && !i.values.is_empty() => i.clone(),
+        .map(|d| match read.get(&d.id) {
+            Some(&i) if d.id != ITEM_WATERMARKS && !i.values.is_empty() => i.clone(),
             _ => d.clone(),
         })
         .collect()
@@ -3991,13 +4041,11 @@ pub(crate) fn replayed(r: &StyleItems, derived: &[StyleItem], release: Release) 
 /// where the written value is the writer's still. An item whose written
 /// value an edit changed is the edit's, and loses nothing.
 pub(crate) fn style_items_lost(r: &StyleItems, now: &[StyleItem]) -> bool {
-    let find = |list: &[StyleItem], id: u32| -> Option<Vec<StyleVal>> {
-        list.iter().find(|i| i.id == id).map(|i| i.values.clone())
-    };
+    let (derived, now) = (first_items(&r.derived), first_items(now));
     r.items.iter().filter(|c| c.id != ITEM_WATERMARKS).any(|c| {
-        let before = find(&r.derived, c.id);
-        let written = find(now, c.id);
-        before.as_ref() != Some(&c.values) && (written.is_none() || written == before)
+        let before = derived.get(&c.id).map(|i| &i.values);
+        let written = now.get(&c.id).map(|i| &i.values);
+        before != Some(&c.values) && (written.is_none() || written == before)
     })
 }
 
@@ -4267,6 +4315,12 @@ impl<'m> Builder<'m> {
         self.carried.watermark_record(document, at as usize, w)
     }
 
+    /// Whether the file held several records of the name and image of `w`.
+    fn has_several_records(&self, w: &crate::Watermark) -> bool {
+        !self.several_records.is_empty()
+            && (self.several_records).contains(&crate::carried::watermark_print(None, w))
+    }
+
     /// The slot of that record, for a watermark as read.
     fn watermark_slot(&self, place: WatermarkPlace, w: &crate::Watermark) -> Option<u32> {
         let (record, _) = self.watermark_record(place, w).filter(|r| r.1)?;
@@ -4303,51 +4357,72 @@ impl<'m> Builder<'m> {
         if !self.kept {
             return Vec::new();
         }
-        let slot = self.watermark_slot(place, w);
         if self.watermarks.is_none() {
             let mut held = Watermarks::new();
-            for ((owner, k), x) in self.listed_watermarks() {
-                held.entry(watermark_like(x))
-                    .or_default()
-                    .push((owner, k, x));
+            for (at, x) in self.listed_watermarks() {
+                if let Some(like) = watermark_like(x) {
+                    let slot = self.watermark_slot(at, x);
+                    held.entry((like, slot)).or_default().push(at);
+                }
             }
             self.watermarks = Some(held);
         }
+        let slot = self.watermark_slot(place, w);
         let held = self.watermarks.as_ref();
-        let like = held.and_then(|h| h.get(&watermark_like(w)));
-        (like.into_iter().flatten())
-            .filter(|x| x.2 == w && self.watermark_slot((x.0, x.1), x.2) == slot)
-            .map(|x| (x.0, x.1))
-            .collect()
+        let alike = held.and_then(|h| h.get(&(watermark_like(w)?, slot)));
+        alike.cloned().unwrap_or_default()
     }
 
     /// The places of the watermarks that hold the image record of `w`, that
     /// at `place`: its own, `places`, first; and which record of these bytes
     /// it is. What is kept for one of them is of the image they share.
     fn image_places(
-        &self,
+        &mut self,
         place: WatermarkPlace,
         w: &crate::Watermark,
         places: &[WatermarkPlace],
     ) -> (Vec<WatermarkPlace>, u32) {
         let copy = self.watermark_image_copy(place, w);
         let mut out = places.to_vec();
-        let kept = |&(owner, place): &WatermarkPlace| {
-            [F::DibQuality, F::DibSubtype].iter().any(|&field| {
-                let carried = &self.model.carried;
-                (carried.stream_constant(field, OwnerKind::Style, owner, place)).is_some()
-            })
+        let model = self.model;
+        let carried = &model.carried;
+        let value = |field: F, &(owner, place): &WatermarkPlace| {
+            let held = carried.stream_constant(field, OwnerKind::Style, owner, place);
+            held.map(|x| x.1)
         };
-        if self.kept && !places.iter().any(kept) {
-            out.extend(
-                (self.listed_watermarks())
-                    .filter(|(at, x)| {
-                        kept(at)
-                            && x.image_bytes == w.image_bytes
-                            && self.watermark_image_copy(*at, x) == copy
-                    })
-                    .map(|(at, _)| at),
-            );
+        const FIELDS: [F; 2] = [F::DibQuality, F::DibSubtype];
+        let kept = |at: &WatermarkPlace| FIELDS.iter().any(|&f| value(f, at).is_some());
+        if !self.kept || places.iter().any(kept) {
+            return (out, copy);
+        }
+        if self.kept_images.is_none() {
+            let mut held = KeptImages::new();
+            for (at, x) in self.listed_watermarks().filter(|(at, _)| kept(at)) {
+                if let Some(bytes) = &x.image_bytes {
+                    let copy = self.watermark_image_copy(at, x);
+                    let held = held.entry(copy).or_default();
+                    held.entry(bytes.as_slice()).or_default().push(at);
+                }
+            }
+            self.kept_images = Some(held);
+        }
+        let bytes = w.image_bytes.as_deref().unwrap_or_default();
+        let held = self.kept_images.as_mut();
+        if let Some(alike) = held.and_then(|h| h.get_mut(&copy)?.get_mut(bytes)) {
+            out.extend(alike.iter().copied());
+            // Any number of watermarks can share the image. With the first
+            // the values of all these are written; the others need no more
+            // than the place each value is taken from.
+            let taken = |field: F| {
+                let mut alike = alike.iter();
+                alike.position(|at| value(field, at).is_some_and(|v| v.len() == 4))
+            };
+            let mut taken: Vec<_> = FIELDS.into_iter().filter_map(taken).collect();
+            taken.sort_unstable();
+            taken.dedup();
+            *alike = (taken.into_iter())
+                .filter_map(|i| alike.get(i).copied())
+                .collect();
         }
         (out, copy)
     }
@@ -4400,7 +4475,7 @@ impl<'m> Builder<'m> {
                     b.pids.keep_record(claim, read.slot)
                 }
                 // The ids held for its name and image are those of others.
-                None if b.carried.has_watermark_records(w) => 0,
+                None if b.has_several_records(w) => 0,
                 None => b.pids.keep_object(b.claims.watermark(w)),
             };
             // The control is hidden unless the image is stretched; the
@@ -4448,13 +4523,19 @@ impl<'m> Builder<'m> {
     }
 
     /// The saved-property flags a scene is written with.
-    fn scene_flags(&self, index: usize, s: &Scene) -> u32 {
+    fn scene_flags(&mut self, index: usize, s: &Scene) -> u32 {
         // From 2018 the word is the archive container's, and every page
         // saves the environment property (§16.15).
         if self.release >= Release::R2018 {
             // The word as read, at the releases that stored it.
             let held = (self.carried.scene_word(index)).filter(|_| self.release <= Release::R2020);
-            held.unwrap_or_else(|| self.model.newer_scene_word(index, true))
+            held.unwrap_or_else(|| {
+                let model = self.model;
+                let unsaved = self
+                    .unsaved
+                    .get_or_insert_with(|| model.unsaved_environments());
+                model.newer_scene_word(index, true, unsaved)
+            })
         } else {
             (s.saved.0 & SceneProperties::SHARED) | s.stream_flags
         }
@@ -5311,12 +5392,11 @@ impl<'m> Builder<'m> {
         if self.carried.has_stream_option_sets() && model.release() == Some(release) {
             f.option_sets = as_read.to_vec();
         }
-        let written = (f.option_sets.iter())
-            .flat_map(|s| {
-                let name = s.name.text();
-                (s.entries.iter()).map(move |e| (name.clone(), e.key.text()))
-            })
-            .collect();
+        let mut written = crate::carried::OptionPairs::new();
+        for s in &f.option_sets {
+            let keys = written.entry(s.name.text()).or_default();
+            keys.extend(s.entries.iter().map(|e| e.key.text()));
+        }
         if model.carried.loses_option_pairs(&written) {
             self.notes.push(crate::carried::replaced_note(
                 crate::CarriedFamily::OptionSet,
@@ -6014,11 +6094,13 @@ pub(crate) fn from_model_within(
     if fonts.is_empty() {
         fonts.push(crate::Font::default());
     }
+    let several_records = carried.several_records();
     let mut b = Builder {
         model,
         repeats,
         listed_items: HashMap::new(),
         run_of_def: runs_by_def(model),
+        root_run: model.geometry.iter().position(|r| r.def_index.is_none()),
         release,
         next_id: 0,
         claims: Claims::of(model, endless.values().flatten().map(|e| e.edge.pid)),
@@ -6058,7 +6140,10 @@ pub(crate) fn from_model_within(
         below: None,
         beside: Rc::new(Beside::of(model)),
         pages: None,
+        unsaved: None,
         watermarks: None,
+        kept_images: None,
+        several_records,
         dib_of_image: HashMap::new(),
         unknown_images: 0,
         guessed: false,
@@ -6596,5 +6681,217 @@ mod tests {
         assert!(repeats.charge(1, usize::MAX).is_err());
         assert!(repeated_message(&repeats, message).is_err());
         assert_eq!(built.get(), 1, "the message was built past the limit");
+    }
+
+    fn as_2017(model: &RawModel) -> Vec<u8> {
+        let built = from_model_for(model, Release::R2017).unwrap();
+        built.file.write().unwrap()
+    }
+
+    /// The view's `n` watermarks each have an image record of their own, all
+    /// of the same bytes.
+    #[test]
+    fn many_image_records_of_the_same_bytes_are_written_in_linear_time() {
+        let make = |n: usize| {
+            let mut m = crate::Model::new();
+            m.add_watermark(crate::Watermark {
+                name: "w".into(),
+                image_bytes: Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 1, 0xFF, 0xD9]),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut f = File17::read(&as_2017(&m.raw)).unwrap();
+            fn list(style: &mut Ptr) -> &mut Vec<StyleVal> {
+                let Ptr::New(style) = style else {
+                    panic!("a new style");
+                };
+                let Body::Style(style) = &mut style.body else {
+                    panic!("a style");
+                };
+                let mut items = style.items.iter_mut();
+                let item = items.find(|i| i.id == crate::stream_file::ITEM_WATERMARKS);
+                &mut item.unwrap().values
+            }
+            // The style holds the record; the current one and the view name it.
+            let held = list(&mut f.styles[0]);
+            let new = |v: &StyleVal| matches!(v, StyleVal::Ptr(Ptr::New(_)));
+            let at = held.iter().position(new).unwrap();
+            let StyleVal::Ptr(Ptr::New(one)) = held.remove(at) else {
+                unreachable!()
+            };
+            f.watermarks.retain(|p| p.id() != Some(one.id));
+            list(&mut f.current_style).retain(|v| *v != StyleVal::Ptr(Ptr::Ref(one.id)));
+            for k in 0..n as u32 {
+                let mut one = one.clone();
+                one.id = 1_000_000 + 2 * k;
+                let Body::Watermark(w) = &mut one.body else {
+                    panic!("a watermark");
+                };
+                w.name = S16::new(&format!("w{k}"));
+                w.pre.pid = 1_000_000 + k;
+                let Ptr::New(image) = &mut w.image else {
+                    panic!("an image");
+                };
+                image.id = 1_000_001 + 2 * k;
+                let Body::Dib(d) = &mut image.body else {
+                    panic!("an image");
+                };
+                d.quality = k % 90;
+                f.watermarks.push(Ptr::Ref(one.id));
+                list(&mut f.current_style).push(StyleVal::Ptr(Ptr::Ref(one.id)));
+                list(&mut f.styles[0]).push(StyleVal::Ptr(Ptr::New(one)));
+            }
+            RawModel::parse(&f.write().unwrap()).unwrap()
+        };
+        crate::growth::assert_near_linear(2_000, make, |m| {
+            let n = m.watermarks.len();
+            let written = RawModel::parse(&as_2017(m)).unwrap();
+            assert_eq!(written.watermarks, m.watermarks);
+            let kept = |m: &RawModel| m.carried.constant_keys().count();
+            assert!(kept(m) > n / 2);
+            assert_eq!(kept(&written), kept(m));
+        });
+    }
+
+    /// The view's `n` watermarks are of one name, file, image and fields,
+    /// each a record of its own with an image of its own quality.
+    #[test]
+    fn many_alike_watermarks_of_records_of_their_own_are_written_in_linear_time() {
+        let make = |n: usize| {
+            let mut image = vec![0; 2 << 10];
+            image[..8].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 1]);
+            let mut m = crate::Model::new();
+            m.add_watermark(crate::Watermark {
+                name: "w".into(),
+                image_bytes: Some(image),
+                time: 1,
+                ..Default::default()
+            })
+            .unwrap();
+            let mut f = File17::read(&as_2017(&m.raw)).unwrap();
+            fn list(style: &mut Ptr) -> &mut Vec<StyleVal> {
+                let Ptr::New(style) = style else {
+                    panic!("a new style");
+                };
+                let Body::Style(style) = &mut style.body else {
+                    panic!("a style");
+                };
+                let mut items = style.items.iter_mut();
+                let item = items.find(|i| i.id == crate::stream_file::ITEM_WATERMARKS);
+                &mut item.unwrap().values
+            }
+            let held = list(&mut f.styles[0]);
+            let new = |v: &StyleVal| matches!(v, StyleVal::Ptr(Ptr::New(_)));
+            let at = held.iter().position(new).unwrap();
+            let StyleVal::Ptr(Ptr::New(one)) = held.remove(at) else {
+                unreachable!()
+            };
+            f.watermarks.retain(|p| p.id() != Some(one.id));
+            list(&mut f.current_style).retain(|v| *v != StyleVal::Ptr(Ptr::Ref(one.id)));
+            for k in 0..n as u32 {
+                let mut one = one.clone();
+                one.id = 1_000_000 + 2 * k;
+                let Body::Watermark(w) = &mut one.body else {
+                    panic!("a watermark");
+                };
+                w.pre.pid = 1_000_000 + k;
+                let Ptr::New(image) = &mut w.image else {
+                    panic!("an image");
+                };
+                image.id = 1_000_001 + 2 * k;
+                let Body::Dib(d) = &mut image.body else {
+                    panic!("an image");
+                };
+                d.quality = k % 90;
+                f.watermarks.push(Ptr::Ref(one.id));
+                list(&mut f.current_style).push(StyleVal::Ptr(Ptr::Ref(one.id)));
+                list(&mut f.styles[0]).push(StyleVal::Ptr(Ptr::New(one)));
+            }
+            RawModel::parse(&f.write().unwrap()).unwrap()
+        };
+        crate::growth::assert_near_linear(100, make, |m| {
+            let written = RawModel::parse(&as_2017(m)).unwrap();
+            assert_eq!(written.watermarks, m.watermarks);
+        });
+    }
+
+    /// Texts that name nothing past the last of many placements.
+    #[test]
+    fn the_paths_of_many_texts_are_followed_in_linear_time() {
+        let make = |n: usize| {
+            let mut m = crate::Model::new();
+            let kind = crate::DefinitionKind::Component;
+            let d = m.add_definition("D", kind).unwrap();
+            let within = crate::Entities::Definition(d);
+            m.add_edge(within, [0.0; 3], [1.0, 0.0, 0.0]).unwrap();
+            let free = crate::Anchor::Point([0.0; 3]);
+            m.add_text(crate::Entities::Root, "t", free, Default::default())
+                .unwrap();
+            for _ in 0..n {
+                m.add_instance(crate::Entities::Root, d, crate::Transform::IDENTITY)
+                    .unwrap();
+            }
+            let mut raw = m.into_raw();
+            let root = raw.geometry.iter().find(|r| r.def_index.is_none());
+            let last = root.unwrap().placed.last().unwrap().pid;
+            raw.texts[0].anchor.path = vec![last];
+            raw.texts = vec![raw.texts[0].clone(); n];
+            raw
+        };
+        crate::growth::assert_near_linear(3_000, make, |m| {
+            let built = from_model_for(m, Release::R2017).unwrap();
+            assert!(!built.file.space.entities.is_empty());
+        });
+    }
+
+    /// An option set of a long name and many entries is written, and looked
+    /// for in what is written, without a copy of the name for each.
+    #[test]
+    fn the_name_of_an_option_set_is_not_copied_for_each_entry() {
+        let make = |n: usize| {
+            let m = crate::Model::new();
+            let mut f = File17::read(&as_2017(&m.raw)).unwrap();
+            let set = f.option_sets.last_mut().unwrap();
+            let entry = set.entries[0].clone();
+            let mut long = set.clone();
+            long.name = S16::new(&"n".repeat(n));
+            long.entries = (0..n)
+                .map(|k| {
+                    let mut e = entry.clone();
+                    e.key = S16::new(&format!("{k}"));
+                    e
+                })
+                .collect();
+            f.option_sets.push(long);
+            RawModel::parse(&f.write().unwrap()).unwrap()
+        };
+        crate::growth::assert_near_linear(3_000, make, |m| {
+            let built = from_model_for(m, Release::R2017).unwrap();
+            assert_eq!(built.file.option_sets.last().unwrap().entries.len(), {
+                m.carried.stream_option_sets().last().unwrap().entries.len()
+            });
+        });
+    }
+
+    /// A style can hold any number of items of ids of their own.
+    #[test]
+    fn many_items_of_a_style_are_replayed_and_compared_in_linear_time() {
+        let make = |n: usize| {
+            let item = |id: usize, value: u8| StyleItem {
+                id: 100_000 + id as u32,
+                values: vec![StyleVal::U8(value)],
+                strokes: None,
+            };
+            StyleItems {
+                release: Release::R2017,
+                items: (0..n).map(|k| item(k, 1)).collect(),
+                strokes_at: None,
+                derived: (0..n).map(|k| item(k, 1)).collect(),
+            }
+        };
+        crate::growth::assert_near_linear(5_000, make, |r| {
+            assert_eq!(replayed(r, &r.derived, Release::R2020), r.items);
+            assert!(!style_items_lost(r, &r.derived));
+        });
     }
 }

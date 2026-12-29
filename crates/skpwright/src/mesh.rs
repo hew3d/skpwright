@@ -484,15 +484,22 @@ pub(crate) fn placements(
     let held = children
         .iter()
         .filter_map(|c| match map.get(deref(map, base, c)?)? {
-            Slot::Object(Entity::FaceTextureCoords { ftc, .. }) => Some(FaceTexture {
-                front: ftc.front,
-                back: ftc.back,
-                front_extra: ftc.front_extra,
-                back_extra: ftc.back_extra,
-                front_pins: ftc.front_pins.clone(),
-                back_pins: ftc.back_pins.clone(),
-                flags: ftc.flags,
-            }),
+            Slot::Object(Entity::FaceTextureCoords { ftc, .. }) => {
+                // Any number of faces and edges can name the container.
+                let pins = size_of_val(&ftc.front_pins[..])
+                    .saturating_add(size_of_val(&ftc.back_pins[..]));
+                let held = size_of::<FaceTexture>().saturating_add(pins);
+                budget.reserve(held).ok()?;
+                Some(FaceTexture {
+                    front: ftc.front,
+                    back: ftc.back,
+                    front_extra: ftc.front_extra,
+                    back_extra: ftc.back_extra,
+                    front_pins: ftc.front_pins.clone(),
+                    back_pins: ftc.back_pins.clone(),
+                    flags: ftc.flags,
+                })
+            }
             _ => None,
         });
     held.collect()
@@ -920,5 +927,39 @@ mod budget_tests {
         for child in named {
             assert!(used(Some(child)) >= used(None) + 1000);
         }
+    }
+
+    /// Any number of faces can name one container: each takes a copy of the
+    /// placements it holds, pins and all.
+    #[test]
+    fn the_placements_of_a_container_named_again_are_memory_again() {
+        let ftc = crate::entity::Ftc {
+            front: [0.0; 9],
+            front_extra: [0.0; 3],
+            back: [0.0; 9],
+            back_extra: [0.0; 3],
+            front_pins: vec![[0.0; 4]; 1000],
+            back_pins: vec![[0.0; 4]; 500],
+            flags: [0; 2],
+        };
+        let ftc = Entity::FaceTextureCoords {
+            pid: 0,
+            ftc: Box::new(ftc),
+        };
+        let children = vec![Child::Obj(1)];
+        let map = [
+            Slot::Object(Entity::AttrContainer { children }),
+            Slot::Object(ftc),
+        ];
+        let of = |memory: u64| {
+            let budget = crate::ReadOptions::new().memory(memory).budget();
+            let held: usize = (0..10)
+                .map(|_| placements(&map, None, 0, &budget).len())
+                .sum();
+            (held, budget.used().1)
+        };
+        let one = size_of::<FaceTexture>() as u64 + 1500 * 32;
+        assert_eq!(of(u64::MAX), (10, 10 * one));
+        assert_eq!(of(3 * one).0, 3);
     }
 }

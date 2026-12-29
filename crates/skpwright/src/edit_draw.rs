@@ -743,7 +743,14 @@ impl Model {
                 "a relationship ties two entities, not one to itself".into(),
             ));
         }
-        if self.relationships(within).contains(&(a, b)) {
+        // One already there names the ids the two have: resolving them all is
+        // for a pair that does.
+        let held = [a, b].map(|id| crate::ids::pid_at(&self.raw, self.raw_owner(id.into())?));
+        let named = (self.run(within)).is_some_and(|run| {
+            let mut pairs = run.relationships.iter();
+            pairs.any(|pair| pair.map(Some) == held)
+        });
+        if named && self.relationships(within).contains(&(a, b)) {
             return Ok(());
         }
         self.check_pids(2)?;
